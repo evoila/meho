@@ -10,14 +10,15 @@ wait for approval. This file checks:
 * the marked op ids are exactly the built-in ``destructive`` op ids;
 * each marked builder gives a valid block when it runs with the examples of
   its operation, against a faked read of the target;
-* no unmarked built-in builder gives a valid block: each one runs with its
-  examples against a faked read of the target, and the few that give no
-  preview in this test are named with the reason;
+* every unmarked built-in builder gives a preview, and none of them gives a
+  valid block: each one runs with its examples, the params it needs and a
+  faked read of the target or a stored record;
 * only the code that registers a builder sets or clears the mark, and a
   builder that fails for one call does not change it.
 
 Each family fakes only its narrowest read: the connector's own command or
-GET method. The real code that builds the block runs. No network.
+GET method. A builder that reads MEHO's own database reads a row the test
+stores. The real code that builds the block runs. No network.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ from kubernetes_asyncio.client import (
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.auth.realm_users import RealmUser
 from meho_backplane.connectors.argocd.connector import ArgoCdConnector
 from meho_backplane.connectors.azure.connector import AzureConnector
 from meho_backplane.connectors.base import Connector
@@ -61,7 +63,7 @@ from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
 from meho_backplane.connectors.pfsense.connector import PfSenseConnector
 from meho_backplane.connectors.windows_dns.connector import WindowsDnsConnector
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, Target
+from meho_backplane.db.models import EndpointDescriptor, OperationPolicyOverride, Target
 from meho_backplane.operations import _preview
 from meho_backplane.operations._preview import (
     BLAST_RADIUS_KEY,
@@ -559,6 +561,65 @@ def _k8s_apply(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> Conn
 Setup = Callable[[pytest.MonkeyPatch, dict[str, Any]], Connector | None]
 
 
+def _setting_on(name: str) -> Setup:
+    """The builder needs the switch *name* on, and no connector.
+
+    The loop that runs the builders clears the cached settings after each
+    one, so the switch is on for this builder only.
+    """
+
+    def setup(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> None:
+        monkeypatch.setenv(name, "true")
+        get_settings.cache_clear()
+
+    return setup
+
+
+def _realm_user(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> None:
+    """The look-up of the person in MEHO's sign-in realm finds one person of the tenant."""
+
+    async def find_in_tenant(*_args: Any, **_kwargs: Any) -> RealmUser:
+        return RealmUser(id=_REALM_USER_ID, username="old-user")
+
+    monkeypatch.setattr("meho_backplane.connectors.tools.ops._find_in_tenant", find_in_tenant)
+
+
+#: Records in MEHO's own database that some builders read. The test stores
+#: them first, then runs the builders: a target, and an override of the risk
+#: level of one built-in operation.
+_STORED_TARGET_ID: Final[uuid.UUID] = uuid.UUID(int=7882)
+_STORED_TARGET_NAME: Final[str] = "stored-example"
+_OVERRIDDEN_CONNECTOR: Final[str] = "k8s-1.x"
+_OVERRIDDEN_OP: Final[str] = "k8s.cronjob.run"
+_REALM_USER_ID: Final[str] = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+_ISSUER: Final[str] = "https://keycloak.test/realms/meho"
+
+
+async def _store_records() -> None:
+    """Store the target and the override that some builders read."""
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            Target(
+                id=_STORED_TARGET_ID,
+                tenant_id=_TENANT_ID,
+                name=_STORED_TARGET_NAME,
+                product="example",
+                host="target.example.com",
+            )
+        )
+        session.add(
+            OperationPolicyOverride(
+                tenant_id=_TENANT_ID,
+                product="k8s",
+                version="1.x",
+                impl_id="k8s",
+                op_id=_OVERRIDDEN_OP,
+                set_by_sub="blast-radius-mark-test",
+                requires_approval=True,
+            )
+        )
+
+
 @dataclass(frozen=True)
 class BuilderCase:
     """How one builder runs: the fake, the target, and the params it needs beyond the examples."""
@@ -636,22 +697,66 @@ UNMARKED_CASES: Final[Mapping[str, BuilderCase]] = {
     "keycloak.user.credential.delete": BuilderCase(
         _keycloak, _KC_TARGET, {"username": "old-user", "credential_type": "otp"}
     ),
-}
-
-#: op id -> why its builder gives no preview in this test. The test checks
-#: this list both ways: a builder named here must give no preview, and every
-#: builder that gives no preview (or raises) must be named here.
-_NO_POLICY_ROW: Final[str] = "the op has no built-in row (the custom policy switch is off)"
-
-NO_PREVIEW_HERE: Final[Mapping[str, str]] = {
-    "policy.apply": _NO_POLICY_ROW,
-    "policy.classify": _NO_POLICY_ROW,
-    "policy.op_edit": _NO_POLICY_ROW,
-    "policy.op_remove_override": _NO_POLICY_ROW,
-    "spaces.import": "the builder needs the spaces switch, which is off in this test",
-    "targets.remove": "the builder reads a stored target by id; this test stores none",
-    "targets.update": "the builder reads a stored target by id; this test stores none",
-    "tools.sign_out": "the builder needs MEHO's Keycloak admin settings, which this test has not",
+    # The four policy ops have no built-in row while the policy switches are
+    # off, so they run with a stand-in row and these params.
+    "policy.apply": BuilderCase(
+        _no_connector,
+        _target("example"),
+        {"scope": "tenant", "file": "policy: v1\nclassifications: []\n"},
+    ),
+    "policy.classify": BuilderCase(
+        _setting_on("POLICY_CLASSIFICATION"),
+        _target("example"),
+        {"match": {"op": _OVERRIDDEN_OP}, "always_wait": True},
+    ),
+    "policy.op_edit": BuilderCase(
+        _no_connector,
+        _target("example"),
+        {
+            "connector_id": _OVERRIDDEN_CONNECTOR,
+            "op_id": _OVERRIDDEN_OP,
+            "tenant_id": str(_TENANT_ID),
+            "requires_approval": True,
+            "reason": "every call waits for approval",
+        },
+    ),
+    "policy.op_remove_override": BuilderCase(
+        _no_connector,
+        _target("example"),
+        {
+            "connector_id": _OVERRIDDEN_CONNECTOR,
+            "op_id": _OVERRIDDEN_OP,
+            "override_tenant_id": str(_TENANT_ID),
+            "reason": "the risk level of the table is right",
+        },
+    ),
+    "spaces.import": BuilderCase(
+        _setting_on("SPACES_ENABLED"),
+        _target("example"),
+        {
+            "manifest": {
+                "environments": [
+                    {
+                        "name": "lab-a",
+                        "targets": [_STORED_TARGET_NAME],
+                        "owner": {"issuer": _ISSUER, "subject": "owner-a"},
+                    }
+                ],
+                "people": [{"issuer": _ISSUER, "subject": "owner-a"}],
+            },
+            "only": ["lab-a"],
+            "reason": "first load",
+        },
+    ),
+    "targets.remove": BuilderCase(
+        _no_connector, _target("example"), {"target_id": str(_STORED_TARGET_ID)}
+    ),
+    "targets.update": BuilderCase(
+        _no_connector,
+        _target("example"),
+        {"target_id": str(_STORED_TARGET_ID), "host": "new.example.com"},
+    ),
+    "tools.sign_out": BuilderCase(_realm_user, _target("example"), {"user": "old-user"}),
 }
 
 
@@ -716,23 +821,29 @@ async def _run_unmarked_builders(
 ) -> UnmarkedRun:
     """Run every builder that is not in *marked* with its fake and its examples.
 
-    A builder that returns nothing, gives the "preview failed" marker or
-    raises counts as "no preview", with the reason. It never counts as
-    "no block".
+    The records some builders read are stored first. A builder that returns
+    nothing, gives the "preview failed" marker or raises counts as "no
+    preview", with the reason. It never counts as "no block".
     """
+    await _store_records()
     run = UnmarkedRun(gives_block=[], no_preview={})
     for op_id in sorted(set(_preview._PREVIEW_BUILDERS) - marked):
         descriptor = descriptors.get(op_id) or _stand_in_descriptor(op_id)
         case = UNMARKED_CASES.get(op_id) or MARKED_CASES.get(op_id) or _NO_CONNECTOR_CASE
         params = {**example_params(descriptor.parameter_schema or {}), **case.params}
+        error: str | None = None
+        effect: dict[str, Any] | None = None
         with monkeypatch.context() as patch:
             connector = case.setup(patch, params)
             try:
                 effect = await _effect(descriptor, connector, case.target, params)
             except Exception as exc:
-                run.no_preview[op_id] = f"raised {type(exc).__name__}: {exc}"
-                continue
-        if effect is None:
+                error = f"raised {type(exc).__name__}: {exc}"
+        # A switch that a fake turns on is on for its own builder only.
+        get_settings.cache_clear()
+        if error is not None:
+            run.no_preview[op_id] = error
+        elif effect is None:
             run.no_preview[op_id] = "the builder returned no preview"
         elif effect.get("preview_unavailable") is True:
             run.no_preview[op_id] = f"the preview failed: {effect.get('preview_error')}"
@@ -742,10 +853,10 @@ async def _run_unmarked_builders(
 
 
 @pytest.mark.asyncio
-async def test_no_unmarked_built_in_builder_gives_the_block(
+async def test_every_unmarked_built_in_builder_gives_a_preview_without_the_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each unmarked builder gives a preview with no valid block, or is in NO_PREVIEW_HERE."""
+    """Each unmarked builder returns its preview, and no preview has a valid block."""
     descriptors = await _built_in_descriptors()
     marked = set(_preview._BLAST_RADIUS_PREVIEWS)
     unmarked = set(_preview._PREVIEW_BUILDERS) - marked
@@ -755,17 +866,14 @@ async def test_no_unmarked_built_in_builder_gives_the_block(
 
     run = await _run_unmarked_builders(monkeypatch, descriptors, marked)
 
+    assert not run.no_preview, (
+        f"builders that gave no preview: {run.no_preview}. Give each one the fake, the stored "
+        "record or the params it needs in UNMARKED_CASES."
+    )
     assert not run.gives_block, (
         f"builders that give the block but have no mark: {run.gives_block}. Register them with "
         "register_preview_builder(..., blast_radius=True)."
     )
-    unlisted = {op: why for op, why in run.no_preview.items() if op not in NO_PREVIEW_HERE}
-    assert not unlisted, (
-        f"builders that gave no preview: {unlisted}. Give them a fake in UNMARKED_CASES, or name "
-        "them with the reason in NO_PREVIEW_HERE."
-    )
-    gave_preview = sorted(set(NO_PREVIEW_HERE) - set(run.no_preview))
-    assert not gave_preview, f"NO_PREVIEW_HERE names builders that gave a preview: {gave_preview}"
 
 
 @pytest.mark.asyncio

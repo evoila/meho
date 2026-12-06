@@ -753,7 +753,8 @@ Who sets it:
   `destructive` operations. `tests/cross/test_blast_radius_preview_marks.py`
   runs each marked builder with the examples of its operation and checks
   the preview with `blast_radius_missing_reason`. It also runs every other
-  built-in builder and checks that none gives the block.
+  built-in builder, with the fake, params or stored record it needs. Each
+  one must return its preview, and no preview may have the block.
 - **Connector packages.** The kit takes the same keyword from kit 1.17
   (`docs-site/extend/connector-kit.md`). A package built for an older kit
   gets the default `False`.

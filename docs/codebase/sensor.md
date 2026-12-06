@@ -743,11 +743,12 @@ A Dashboard and its Sensors can move to another site as one JSON file
 
   When the rule step raises, the evidence holds
   `reason: assertion_evaluation_error`. For a stored rule that does not
-  fit the rule format, the key `error` names the path and the kind of each
-  error, and no value. A key of the stored rule is named by its place in
-  the rule (`<key 3>`), never by its text. For any other error, it holds
-  the error class (`rule_error_text` in `checks/runner.py`). A check on a
-  remote runner does the same.
+  fit the rule format, the key `error` holds an error code and the error
+  class, for example `extra_forbidden: ValidationError`. The code is the
+  kind of the first error. The text holds no path, no key and no message.
+  For any other error, it holds the error class (`rule_error_text` in
+  `checks/runner.py`). A check on a remote runner uses the same helper and
+  stores the same text.
 
   For a check on a remote runner, MEHO keeps only the leading error code
   or class name of the runner's error text, at the one place where the runner's results come

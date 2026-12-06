@@ -295,7 +295,7 @@ def _failing_rule(*_args: object, **_kwargs: object) -> object:
 
 def test_a_rule_step_error_keeps_its_class() -> None:
     """An error of the rule step that is not a refused rule gives its class name."""
-    assert rule_error_text(_ReadError(_TARGET_WORDS), _RULE) == "_ReadError"
+    assert rule_error_text(_ReadError(_TARGET_WORDS)) == "_ReadError"
 
 
 def _stub_central_call(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -368,39 +368,47 @@ def test_a_remote_rule_step_error_keeps_no_text(monkeypatch: pytest.MonkeyPatch)
     assert outcome.evidence == {"reason": "assertion_evaluation_error", "error": "_ReadError"}
 
 
-#: A key text that a stored rule must never copy into the evidence, built at run time.
-_KEY_TEXT = " ".join(("Bearer", "".join(("demo", "Key", "5678"))))
+#: A key name that the rule format does not know, built at run time.
+_KEY_PARTS = ("Bearer", "demo", "Key", "5678")
+_KEY_TEXT = " ".join((_KEY_PARTS[0], "".join(_KEY_PARTS[1:])))
 
 
-def _rule_with_unknown_key() -> dict[str, Any]:
-    """A stored rule with one key that the rule format does not know, at place 3."""
-    return {**_RULE, _KEY_TEXT: 1}
+def _rule_with_extra_key(place: str) -> dict[str, Any]:
+    """A stored rule with one key that the rule format does not know, at *place*."""
+    if place == "top":
+        return {**_RULE, _KEY_TEXT: 1}
+    return {**_RULE, place: {**_RULE[place], _KEY_TEXT: 1}}
 
 
-def _assert_names_key_by_place(evidence: dict[str, object]) -> None:
-    assert evidence["reason"] == "assertion_evaluation_error"
-    text = str(evidence["error"])
-    assert text.startswith("<key 3>: ")
-    assert "(extra_forbidden)" in text
-    assert _KEY_TEXT not in repr(evidence)
-    assert "demoKey" not in repr(evidence)
+_PLACES = pytest.mark.parametrize("place", ["top", "compare", "select"])
 
 
-async def test_a_central_refused_rule_names_a_key_by_its_place(
-    monkeypatch: pytest.MonkeyPatch,
+def _assert_kind_and_class_only(evidence: dict[str, object]) -> None:
+    assert evidence == {
+        "reason": "assertion_evaluation_error",
+        "error": "extra_forbidden: ValidationError",
+    }
+    for part in (*_KEY_PARTS, "compare", "select", "threshold", "<key"):
+        assert part not in str(evidence["error"])
+
+
+@_PLACES
+async def test_a_central_refused_rule_keeps_its_kind_and_class(
+    monkeypatch: pytest.MonkeyPatch, place: str
 ) -> None:
-    """A central check keeps an unknown key of a stored rule as its place, never its text."""
+    """A central check keeps the kind and the class of a refused stored rule, and no path."""
     _stub_central_call(monkeypatch)
-    snap = _snapshot(_rule_with_unknown_key())
+    snap = _snapshot(_rule_with_extra_key(place))
 
     outcome = await checks_runner._run_evaluation(snap)
 
-    _assert_names_key_by_place(dict(outcome.evidence))
+    _assert_kind_and_class_only(dict(outcome.evidence))
 
 
-def test_a_remote_refused_rule_names_a_key_by_its_place() -> None:
-    """A check on a remote runner keeps an unknown key of a stored rule as its place."""
-    sensor: Any = types.SimpleNamespace(assertion=_rule_with_unknown_key())
+@_PLACES
+def test_a_remote_refused_rule_keeps_its_kind_and_class(place: str) -> None:
+    """A check on a remote runner keeps the kind and the class of a refused stored rule."""
+    sensor: Any = types.SimpleNamespace(assertion=_rule_with_extra_key(place))
     item = RunnerResult(
         result_uid="r1", check_ref="c1", op_id="net.tcp_check", status="ok", result={"count": 0}
     )
@@ -409,7 +417,7 @@ def test_a_remote_refused_rule_names_a_key_by_its_place() -> None:
         sensor, item, too_large=False, received_at=datetime.now(UTC)
     )
 
-    _assert_names_key_by_place(dict(outcome.evidence))
+    _assert_kind_and_class_only(dict(outcome.evidence))
 
 
 #: A rule that is valid, so the step reaches the read of the answer.

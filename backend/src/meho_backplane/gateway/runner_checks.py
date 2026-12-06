@@ -318,7 +318,7 @@ def _outcome_for(
         spec = AssertionSpec.model_validate(sensor.assertion)
         return evaluate_assertion(spec, item.result, now=received_at)
     except Exception as exc:
-        return _unknown("assertion_evaluation_error", error=rule_error_text(exc, sensor.assertion))
+        return _unknown("assertion_evaluation_error", error=rule_error_text(exc))
 
 
 def _cleaned(item: RunnerResult, sensor: Sensor | None, tenant_id: uuid.UUID) -> RunnerResult:

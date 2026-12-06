@@ -813,7 +813,10 @@ On, a Sensor with `runner_name = <runner>` is a check of that runner:
   redacted, then cut to 256 characters). The runner cleans the result of a
   Sensor item before it posts it or writes it to its retry file; MEHO cleans
   it again before it stores the row. MEHO reads the Sensor's assertion on
-  the stored, cleaned answer. A runner status other than `ok` reads
+  the stored, cleaned answer. For a stored assertion that does not fit the
+  rule format, the check result holds only an error code and the error
+  class, for example `extra_forbidden: ValidationError`, as for a central
+  check (`rule_error_text` in `checks/runner.py`). A runner status other than `ok` reads
   `unknown` (`runner_refused`, `runner_error`). Of the runner's error text,
   MEHO keeps only the leading error code or class name, in the stored row
   and in the check result (`gateway/runner_checks.py::error_class_only`).

@@ -170,7 +170,6 @@ from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.advisory import advisory_lock
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Sensor, SensorStatus
-from meho_backplane.input_refusal import refusal_text
 from meho_backplane.metrics import note_loop_tick
 from meho_backplane.op_classes import call_always_waits, is_safe_write
 from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
@@ -412,17 +411,19 @@ def error_name(value: str) -> str:
     return value if is_error_name(value) else UNNAMED_ERROR
 
 
-def rule_error_text(exc: Exception, rule: object) -> str:
-    """The ``error`` of a rule step that raised on the stored *rule*.
+def rule_error_text(exc: Exception) -> str:
+    """The ``error`` of a rule step that raised: an error code and the error class.
 
-    A refused rule gives the path and the kind of each error
-    (:func:`~meho_backplane.input_refusal.refusal_text`, no value). A key of
-    the rule is named by its place (``<key N>``), not by its text. Any other
-    error gives its class name (:func:`error_name`).
+    A stored rule that does not fit the rule format gives
+    ``<kind>: ValidationError``, where ``<kind>`` is the kind of its first
+    error (for example ``extra_forbidden``). It holds no path, no key and no
+    message. Any other error gives its class name (:func:`error_name`).
     """
+    name = error_name(type(exc).__name__)
     if isinstance(exc, ValidationError):
-        return refusal_text(exc, sent=rule if isinstance(rule, Mapping) else None)
-    return error_name(type(exc).__name__)
+        kind = exc.errors(include_input=False, include_url=False)[0]["type"]
+        return f"{kind}: {name}" if is_error_name(kind) else name
+    return name
 
 
 def _raised_outcome(snap: _SensorSnapshot, exc: Exception) -> AssertionOutcome:
@@ -430,13 +431,6 @@ def _raised_outcome(snap: _SensorSnapshot, exc: Exception) -> AssertionOutcome:
     error_class = error_name(type(exc).__name__)
     _log().warning("sensor_evaluation_raised", sensor_id=str(snap.id), error_class=error_class)
     return _unknown_outcome("dispatch_error", error=error_class)
-
-
-def _rule_failed_outcome(snap: _SensorSnapshot, exc: Exception) -> AssertionOutcome:
-    """The ``unknown`` outcome of a rule step that raised on the stored rule of *snap*."""
-    return _unknown_outcome(
-        "assertion_evaluation_error", error=rule_error_text(exc, snap.assertion)
-    )
 
 
 def _check_error_text(error: str | None, extras: Mapping[str, object]) -> str | None:
@@ -639,7 +633,7 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
     except Exception as exc:
         # Never-raises contract: a corrupt persisted spec or an unexpected
         # evaluator failure is an ``unknown`` outcome, not a crashed task.
-        return _rule_failed_outcome(snap, exc)
+        return _unknown_outcome("assertion_evaluation_error", error=rule_error_text(exc))
 
 
 def _evaluate_result(

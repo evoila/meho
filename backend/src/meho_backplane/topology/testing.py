@@ -3,7 +3,7 @@
 
 """Reusable contract test assertions for connector ``TopologyHints`` snapshots.
 
-Every connector — built-in in ``evoila/meho`` or external in ``meho-connectors`` —
+Every connector — built-in or packaged externally —
 can call :func:`assert_valid_topology_hints` inside its unit tests to lock in:
 
 1. No duplicate ``(kind, name)`` nodes within a snapshot.

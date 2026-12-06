@@ -3,7 +3,7 @@
 
 """Declarative topology projection engine for passive read harvesting & connector discovery.
 
-Allows any connector (built-in, profiled, or external package in ``meho-connectors``)
+Allows any connector (built-in, profiled, or external connector package)
 to turn standard REST / API read payloads into canonical :class:`TopologyHints`
 using ~15 lines of typed, safe declarative rules (Python or YAML) — zero custom
 per-op glue, no ``eval``, and no arbitrary scripting DSL.

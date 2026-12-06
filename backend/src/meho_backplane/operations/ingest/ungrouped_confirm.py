@@ -21,6 +21,8 @@ which connector, and how many operations. The stored risk level is not
 touched. A later import that changes the method, the path or the
 parameters of such an operation empties its facts, as for an operation in
 a group (:func:`~meho_backplane.operations.ingest._upsert.upsert_one_operation`).
+So does a later import that turns such an operation into a delete while its
+stored answer says it does not delete.
 """
 
 from __future__ import annotations

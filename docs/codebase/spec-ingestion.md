@@ -1819,7 +1819,9 @@ the operation.
   (`"bulk": true`). A later import that changes the method, the path or the
   parameter schema of such an operation empties its facts
   (`_apply_attributes` in `ingest/_upsert.py` does this for every imported
-  row, in a group or not), and the line comes back.
+  row, in a group or not), and the line comes back. So does an import
+  that turns such an operation into a delete against a stored "does not
+  delete" (see "An operation that becomes a delete" below).
 
 **A pack's declared attributes (`attributes_overlay`).** A catalog row can
 declare `attributes_overlay`: a list of entries, each with the exact
@@ -1904,6 +1906,20 @@ not confirmed, the console review drawer lists each operation whose
 import decision is "deletes" while its stored answer is "does not
 delete". The list does not say which change cleared the confirm; the
 audit row names it.
+
+The same rule holds for an imported operation in no group. It has no
+mark, so the import empties its seven stored facts instead
+(`_new_delete_changes` in `ingest/_upsert.py`), and the line "Operations
+in no group" of the console review shows it again. One audit row per
+import names all such operations (`record_emptied_ungrouped_facts` in
+`ingest/group_attributes.py`), in the form of the group row:
+`meho_connector_import_changed_confirmed_answers`, with `group_id`,
+`group_key` and `cleared_confirmed_by` set to `null`, `mark_cleared:
+false`, `facts_emptied: true`, and the same changes. An operation in no
+group that the pack's overlay names keeps the facts the pack declares.
+An import with no operator that would empty such facts stops with
+`ImportNeedsOperatorError` and is rolled back. The stored risk level and
+the approval flag are not changed by this step.
 
 Each import that clears a person's mark on a group, or replaces it with
 the pack's mark, writes one audit row

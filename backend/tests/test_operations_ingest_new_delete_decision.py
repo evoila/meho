@@ -287,7 +287,7 @@ def test_a_decision_from_no_to_yes_against_a_stored_no_is_a_change() -> None:
         pytest.param(True, False, False, True, id="decision-goes-to-no"),
         pytest.param(False, True, True, True, id="stored-answer-deletes"),
         pytest.param(False, True, None, True, id="no-stored-answer"),
-        pytest.param(False, True, False, False, id="no-group"),
+        pytest.param(True, True, False, False, id="no-group-decision-was-yes-already"),
     ],
 )
 def test_no_change_without_a_new_yes_against_a_stored_no(

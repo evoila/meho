@@ -48,6 +48,7 @@ from meho_backplane.operations.ingest.group_attributes import (
     clear_attributes,
     lock_group,
     new_delete_decision,
+    overlay_names,
     stored_answers,
     unconfirm_group,
 )
@@ -514,6 +515,28 @@ async def _apply_attributes(
     return answer_changes(row, before), cleared_by
 
 
+def _new_delete_changes(
+    row: EndpointDescriptor, ctx: UpsertContext, decision_before: bool | None
+) -> list[AnswerChange]:
+    """The change of *row* when the import turned it into a delete against a stored "no".
+
+    A row in a group gets the change, and its group loses a person's mark
+    (:func:`new_delete_decision`). A row in no group has no mark: the import
+    empties its stored facts, so a person confirms it again, and the change
+    goes into one audit row of the import
+    (:func:`~meho_backplane.operations.ingest.group_attributes.record_emptied_ungrouped_facts`).
+    A row in no group that the pack's overlay names keeps the facts the pack
+    declares and gives no change.
+    """
+    changes = new_delete_decision(row, decision_before)
+    if not changes or row.group_id is not None:
+        return changes
+    if overlay_names(row, ctx.overlay):
+        return []
+    clear_attributes(row)
+    return changes
+
+
 async def upsert_one_operation(
     session: AsyncSession,
     ctx: UpsertContext,
@@ -530,7 +553,8 @@ async def upsert_one_operation(
     (first-register rows have no previous value to diff against);
     *answer_changes* lists each stored answer of the row that the import
     changed, and the change of its delete decision from "no" to "yes" when
-    the stored answer says it does not delete; *cleared_mark* is
+    the stored answer says it does not delete (for a row in no group this
+    change empties its stored facts); *cleared_mark* is
     ``(group_id, confirmed_by)`` when the update
     cleared the mark of the row's group, ``None`` otherwise. The three
     branches (skip-re-embed / re-embed / first-register) live in dedicated
@@ -574,7 +598,7 @@ async def upsert_one_operation(
         answer_changes, cleared_by = await _apply_attributes(
             session, existing, ctx, same_shape=same_shape, before=before
         )
-        answer_changes.extend(new_delete_decision(existing, decision_before))
+        answer_changes.extend(_new_delete_changes(existing, ctx, decision_before))
         await session.flush()
         cleared_mark = None
         if group_id is not None and cleared_by is not None:

@@ -831,8 +831,13 @@ class IngestionPipelineService:
             spec_info_versions_compatible=spec_info_versions_compatible,
         )
 
+        # A dry run reads the stored operations of the named tenant, so it
+        # writes the same audit row as an import into another tenant.
+        if tenant_id is not None and tenant_id != self._operator.tenant_id:
+            await self._audit_cross_tenant_ingest(connector_id=connector_id, tenant_id=tenant_id)
+
         if dry_run:
-            # A dry run changes nothing, so the request needs no audit row (#3757).
+            # A dry run changes nothing, so it writes no audit row of an import (#3757).
             note_preview()
             return await self._run_dry_run(
                 product=product,
@@ -844,9 +849,6 @@ class IngestionPipelineService:
                 connector_id=connector_id,
                 log=log,
             )
-
-        if tenant_id is not None and tenant_id != self._operator.tenant_id:
-            await self._audit_cross_tenant_ingest(connector_id=connector_id, tenant_id=tenant_id)
 
         execution_profile = (
             build_ingest_execution_profile(
@@ -1055,10 +1057,11 @@ class IngestionPipelineService:
         does, in one session that is always rolled back. So it runs the
         same checks in the same order, stops with the same refusal (for
         example :exc:`OpIdCollision`), and gives the same counts of
-        inserted, updated, skipped and refused operations. It writes
-        nothing: no row, no group, no stored spec record, no audit row,
-        and it registers no connector class. It computes no embedding
-        (a zero vector stands in) and does not run the grouping.
+        inserted, updated, skipped and refused operations. Its list of
+        safety changes is empty. It writes nothing: no row, no group, no
+        stored spec record, no audit row of an import, and it registers
+        no connector class. It computes no embedding (a zero vector
+        stands in) and does not run the grouping.
         """
         log.info("ingestion_pipeline_dry_run_start")
         parsed = [await self._parse_spec(spec) for spec in specs]
@@ -1078,6 +1081,7 @@ class IngestionPipelineService:
                 )
             finally:
                 await session.rollback()
+        ingestion = dataclasses.replace(ingestion, safety_changes=())
         log.info(
             "ingestion_pipeline_dry_run_complete",
             inserted_count=ingestion.inserted_count,

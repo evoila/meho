@@ -243,9 +243,9 @@ async def _ingest_handler(
     # unpollable ``failed`` job (#2214).
     _authorize_write_scope_or_invalid_params(service, tenant_id)
     # Async offload only when the operator opted in *and* this is a real
-    # write — ``dry_run`` is the parse-only fast path that never blocks
-    # long enough to matter, so it stays inline and ``async`` is ignored
-    # there (mirrors the REST route).
+    # write — ``dry_run`` runs the register step and rolls it back, with
+    # no embedding and no grouping, so it stays inline and ``async`` is
+    # ignored there (mirrors the REST route).
     if bool(arguments.get("async", False)) and not request.dry_run:
         return await _spawn_async_ingest(
             service=service,
@@ -673,7 +673,8 @@ register_mcp_tool(
                         "block past the agent's tool-call deadline when "
                         "run inline. Poll meho_connector_ingest_status "
                         "with the returned job_id. Ignored when "
-                        "dry_run=true (the parse-only path stays inline)."
+                        "dry_run=true (the dry run runs the register "
+                        "step, rolls it back and stays inline)."
                     ),
                 },
                 "tenant_id": _TENANT_ID_PROPERTY,

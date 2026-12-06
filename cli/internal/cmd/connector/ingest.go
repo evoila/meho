@@ -188,7 +188,8 @@ func newIngestCmd() *cobra.Command {
 		"manual mode: when a --spec is a Swagger 2.0 file the CLI converts to OpenAPI 3, also write the "+
 			"converted file here so you can check it and keep it next to the original")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false,
-		"parse and plan without writing to the DB; the response carries an IngestionResult with counts but no GroupingResult")
+		"run the register step of the import and roll it back, so nothing is written to the DB; the response carries "+
+			"an IngestionResult with the counts or the refusal of the real import, but no GroupingResult")
 	cmd.Flags().BoolVar(&noWait, "no-wait", false,
 		"on an async 202 answer, exit 0 with the job handle (job_id + poll URL) instead of polling the job to completion; "+
 			"no effect when the backplane answers synchronously (HTTP 200)")
@@ -360,12 +361,12 @@ func buildIngestRequest(opts ingestOptions) (api.IngestRequest, error) {
 func validateIngestMode(opts ingestOptions) error {
 	if opts.NoWait && opts.DryRun {
 		// Dry runs always execute synchronously backplane-side (the
-		// parse-only leg returns 200 + the inline plan; there is no
-		// job to detach from), so a combined flag set signals a
+		// dry run runs the register step, rolls it back and returns 200
+		// inline; there is no job to detach from), so a combined flag set signals a
 		// misunderstanding worth correcting rather than ignoring.
 		return errors.New(
 			"--no-wait cannot be combined with --dry-run: dry runs always execute " +
-				"synchronously (the backplane returns the parse plan inline)")
+				"synchronously (the backplane runs the register step, rolls it back and returns the answer inline)")
 	}
 	if len(opts.AuthSecretFields) > 0 && opts.AuthScheme == "" {
 		// Naming the secret fields without selecting a scheme is a caller-side

@@ -60,7 +60,7 @@ from meho_backplane.api.v1.connectors_ingest import (
 )
 from meho_backplane.audit import AuditMiddleware
 from meho_backplane.auth.jwt import clear_jwks_cache
-from meho_backplane.auth.operator import TenantRole
+from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.base import Connector
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
@@ -69,7 +69,12 @@ from meho_backplane.db.models import (
     EndpointDescriptor,
     OperationGroup,
     OperationPolicyOverride,
+    Sensor,
+    SensorCadenceKind,
+    Tenant,
 )
+from meho_backplane.mcp.server import McpInvalidParamsError
+from meho_backplane.mcp.tools.connector_ingest import _ingest_handler as _mcp_ingest_handler
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations.ingest import (
     GroupingResult,
@@ -2519,10 +2524,14 @@ paths:
     assert "GET:/items" in detail["message"]
 
 
-def test_ingest_dry_run_returns_parse_counts_without_writes(
+def test_ingest_dry_run_of_a_first_import_counts_inserts_and_registers_nothing(
     client: TestClient, tmp_path: Any
 ) -> None:
-    """``dry_run=true`` parses the spec but does not write or run the LLM."""
+    """A dry run of a first import counts the operations the real import inserts.
+
+    It runs the register step and rolls it back, so it registers no
+    connector class and runs no grouping.
+    """
     spec_path = tmp_path / "spec.yaml"
     spec_path.write_text(
         """openapi: 3.0.3
@@ -2645,7 +2654,7 @@ async def _all_rows() -> dict[str, list[str]]:
 
 
 class _DryRunHarness:
-    """Posts ingests of one connector through the real route (#7909)."""
+    """Posts ingests of one connector through the real route."""
 
     def __init__(self, client: TestClient, router: respx.MockRouter, token: str, tmp_path: Path):
         self._client = client
@@ -2669,6 +2678,25 @@ class _DryRunHarness:
         return self._client.post(
             "/api/v1/connectors/ingest", json=body, headers=_authed(self._token)
         )
+
+    def ingest_via_tool(self, spec_url: str, *, dry_run: bool) -> dict[str, Any]:
+        """The same ingest through the tool ``meho_connector_ingest``, real pipeline."""
+        operator = Operator(
+            sub="op-admin",
+            raw_jwt="header.payload.signature",
+            tenant_id=uuid.uuid4(),
+            tenant_role=TenantRole.TENANT_ADMIN,
+            platform_admin=True,
+        )
+        arguments: dict[str, Any] = {
+            "product": "dryrun",
+            "version": "1.0",
+            "impl_id": "dryrun-impl",
+            "specs": [{"uri": spec_url}],
+            "dry_run": dry_run,
+        }
+        payload: dict[str, Any] = asyncio.run(_mcp_ingest_handler(operator, arguments))
+        return payload
 
 
 @pytest.fixture
@@ -2698,7 +2726,7 @@ def dry_run_harness(client: TestClient, tmp_path: Path) -> Iterator[_DryRunHarne
 
 
 def test_dry_run_gives_the_refusal_of_the_real_import(dry_run_harness: _DryRunHarness) -> None:
-    """The same API file from another address: both runs refuse the same way (#7909)."""
+    """The same API file from another address: both runs refuse the same way."""
     first = dry_run_harness.spec_url("first.yaml", _DRY_RUN_SPEC)
     assert dry_run_harness.ingest(first, dry_run=False).status_code == 200
     other = dry_run_harness.spec_url("other.yaml", _DRY_RUN_SPEC)
@@ -2712,7 +2740,7 @@ def test_dry_run_gives_the_refusal_of_the_real_import(dry_run_harness: _DryRunHa
 
 
 def test_dry_run_counts_equal_the_real_first_import(dry_run_harness: _DryRunHarness) -> None:
-    """A first import: the dry run counts what the real import then does (#7909)."""
+    """A first import: the dry run counts what the real import then does."""
     url = dry_run_harness.spec_url("spec.yaml", _DRY_RUN_SPEC)
 
     dry = _ingest_counts(dry_run_harness.ingest(url, dry_run=True))
@@ -2723,7 +2751,7 @@ def test_dry_run_counts_equal_the_real_first_import(dry_run_harness: _DryRunHarn
 
 
 def test_dry_run_counts_equal_the_real_update(dry_run_harness: _DryRunHarness) -> None:
-    """An update from the same address: one new, one changed, one same (#7909)."""
+    """An update from the same address: one new, one changed, one same."""
     url = dry_run_harness.spec_url("spec.yaml", _DRY_RUN_SPEC)
     assert dry_run_harness.ingest(url, dry_run=False).status_code == 200
     dry_run_harness.spec_url("spec.yaml", _DRY_RUN_SPEC_UPDATED)
@@ -2738,7 +2766,7 @@ def test_dry_run_counts_equal_the_real_update(dry_run_harness: _DryRunHarness) -
 def test_dry_run_counts_equal_the_real_import_of_the_same_file(
     dry_run_harness: _DryRunHarness,
 ) -> None:
-    """The same file again: both runs skip every operation (#7909)."""
+    """The same file again: both runs skip every operation."""
     url = dry_run_harness.spec_url("spec.yaml", _DRY_RUN_SPEC)
     assert dry_run_harness.ingest(url, dry_run=False).status_code == 200
 
@@ -2750,7 +2778,7 @@ def test_dry_run_counts_equal_the_real_import_of_the_same_file(
 
 
 def test_dry_run_leaves_every_table_as_it_was(dry_run_harness: _DryRunHarness) -> None:
-    """A dry run of an update and of a refused import writes no row (#7909)."""
+    """A dry run of an update and of a refused import writes no row."""
     url = dry_run_harness.spec_url("spec.yaml", _DRY_RUN_SPEC)
     assert dry_run_harness.ingest(url, dry_run=False).status_code == 200
     dry_run_harness.spec_url("spec.yaml", _DRY_RUN_SPEC_UPDATED)
@@ -2761,6 +2789,119 @@ def test_dry_run_leaves_every_table_as_it_was(dry_run_harness: _DryRunHarness) -
     assert dry_run_harness.ingest(other, dry_run=True).status_code == 400
 
     assert asyncio.run(_all_rows()) == before
+
+
+#: One operation the delete-name rule leaves at ``caution``.
+_SENSOR_SPEC = """openapi: 3.0.3
+info:
+  title: t
+  version: '1'
+paths:
+  /items:
+    post:
+      operationId: createItem
+      summary: add item
+      responses:
+        '200':
+          description: ok
+"""
+
+#: The same operation with a delete name: its level rises to ``dangerous``.
+_SENSOR_SPEC_DANGEROUS = _SENSOR_SPEC.replace("createItem", "RemoveItem")
+
+
+async def _seed_sensor_on_post_items() -> None:
+    """A sensor that pins ``POST:/items`` of the connector the harness imports."""
+    tenant_id = uuid.uuid4()
+    async with get_sessionmaker()() as session:
+        session.add(Tenant(id=tenant_id, slug="t-dryrun", name="Tenant dryrun"))
+        await session.flush()
+        session.add(
+            Sensor(
+                id=uuid.uuid4(),
+                tenant_id=tenant_id,
+                name="items-watch",
+                connector_id="dryrun-impl-1.0",
+                op_id="POST:/items",
+                assertion={
+                    "select": {"path": "$.count"},
+                    "compare": {"type": "threshold", "op": "lt", "critical": 10},
+                },
+                cadence_kind=SensorCadenceKind.INTERVAL.value,
+                interval_seconds=60,
+                created_by_sub="user-admin",
+            )
+        )
+        await session.commit()
+
+
+@pytest.mark.parametrize("via", ["rest", "tool"])
+def test_dry_run_of_a_level_change_gives_counts_and_no_sensor(
+    dry_run_harness: _DryRunHarness, via: str
+) -> None:
+    """A dry run that raises the level of an operation with a sensor.
+
+    It gives the counts of the real import and an empty list of safety
+    changes, on REST and through the tool ``meho_connector_ingest``. The
+    real import lists the change with its sensor.
+    """
+    url = dry_run_harness.spec_url("spec.yaml", _SENSOR_SPEC)
+    assert dry_run_harness.ingest(url, dry_run=False).status_code == 200
+    asyncio.run(_seed_sensor_on_post_items())
+    dry_run_harness.spec_url("spec.yaml", _SENSOR_SPEC_DANGEROUS)
+
+    if via == "rest":
+        dry = _ingest_counts(dry_run_harness.ingest(url, dry_run=True))
+        real = _ingest_counts(dry_run_harness.ingest(url, dry_run=False))
+    else:
+        dry = dry_run_harness.ingest_via_tool(url, dry_run=True)["ingestion"]
+        real = dry_run_harness.ingest_via_tool(url, dry_run=False)["ingestion"]
+
+    [change] = real["safety_changes"]
+    assert (change["op_id"], change["new_safety_level"]) == ("POST:/items", "dangerous")
+    assert [sensor["name"] for sensor in change["affected_sensors"]] == ["items-watch"]
+    assert dry["safety_changes"] == []
+    for key in _COUNT_KEYS:
+        if key != "safety_changes":
+            assert dry[key] == real[key], key
+
+
+def test_tool_dry_run_counts_equal_the_real_import(dry_run_harness: _DryRunHarness) -> None:
+    """Through the tool, the dry run of an update counts what the real import does."""
+    url = dry_run_harness.spec_url("spec.yaml", _DRY_RUN_SPEC)
+    assert dry_run_harness.ingest_via_tool(url, dry_run=False)["ingestion"]["inserted_count"] == 2
+    dry_run_harness.spec_url("spec.yaml", _DRY_RUN_SPEC_UPDATED)
+
+    dry = dry_run_harness.ingest_via_tool(url, dry_run=True)
+    real = dry_run_harness.ingest_via_tool(url, dry_run=False)
+
+    assert dry["grouping"] is None
+    assert (
+        real["ingestion"]["inserted_count"],
+        real["ingestion"]["updated_count"],
+        real["ingestion"]["skipped_count"],
+    ) == (1, 1, 1)
+    assert {key: dry["ingestion"][key] for key in _COUNT_KEYS} == {
+        key: real["ingestion"][key] for key in _COUNT_KEYS
+    }
+
+
+def test_tool_dry_run_gives_the_refusal_of_the_real_import(
+    dry_run_harness: _DryRunHarness,
+) -> None:
+    """Through the tool, a clash gives the same refusal in the dry run and the real import."""
+    first = dry_run_harness.spec_url("first.yaml", _DRY_RUN_SPEC)
+    dry_run_harness.ingest_via_tool(first, dry_run=False)
+    other = dry_run_harness.spec_url("other.yaml", _DRY_RUN_SPEC)
+
+    with pytest.raises(McpInvalidParamsError) as dry:
+        dry_run_harness.ingest_via_tool(other, dry_run=True)
+    with pytest.raises(McpInvalidParamsError) as real:
+        dry_run_harness.ingest_via_tool(other, dry_run=False)
+
+    assert real.value.data is not None
+    assert real.value.data["detail"] == "op_id_collision"
+    assert (str(dry.value), dry.value.data) == (str(real.value), real.value.data)
 
 
 @pytest.mark.parametrize("dry_run", [False, True])

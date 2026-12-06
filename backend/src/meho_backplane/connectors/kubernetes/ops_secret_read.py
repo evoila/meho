@@ -353,20 +353,18 @@ SECRET_READ_OPS: tuple[KubernetesOp, ...] = (
             "a Vault ``secret_ref`` derived for the caller's tenant "
             "(tenants/<tenant_id>/<register_as>) via the ``vault.kv.put`` "
             "handler (which enforces the tenant-scope guard). Returns ONLY the "
-            "secret_ref + provenance (a keyed fingerprint, HMAC-SHA256 under the "
-            "server key, and the byte length) — the value never "
+            "secret_ref + provenance (SHA-256, byte length) — the value never "
             "enters the result, so a guest-cluster kubeconfig can be registered "
             "as a second k8s target without the kubeconfig ever reaching an "
             "agent transcript. Purpose-built for extracting a VKS guest "
             "cluster's '<cluster>-kubeconfig' Secret from the Supervisor "
             "namespace. Classified credential_read (audit + broadcast collapse "
-            "to aggregate-only). Registered with the risk level dangerous, and "
-            "requires approval."
+            "to aggregate-only) and requires approval."
         ),
         parameter_schema=_PARAMETER_SCHEMA,
         response_schema=_RESPONSE_SCHEMA,
         group_key="config",
-        tags=("read", "secret", "credential", "kubeconfig", "dangerous"),
+        tags=("read", "secret", "credential", "kubeconfig", "caution"),
         safety_level="dangerous",
         requires_approval=True,
         effect="change",

@@ -390,8 +390,25 @@ async def test_invalid_base64_raises_and_writes_nothing(
     assert fake.secrets.kv.v2.put_calls == []
 
 
+_RELEASED_DESCRIPTION = (
+    "Reads ``data[data_key]`` (default 'value') from the named Secret "
+    "on a k8s / vSphere-Supervisor target, decodes it, and writes it to "
+    "a Vault ``secret_ref`` derived for the caller's tenant "
+    "(tenants/<tenant_id>/<register_as>) via the ``vault.kv.put`` "
+    "handler (which enforces the tenant-scope guard). Returns ONLY the "
+    "secret_ref + provenance (SHA-256, byte length) — the value never "
+    "enters the result, so a guest-cluster kubeconfig can be registered "
+    "as a second k8s target without the kubeconfig ever reaching an "
+    "agent transcript. Purpose-built for extracting a VKS guest "
+    "cluster's '<cluster>-kubeconfig' Secret from the Supervisor "
+    "namespace. Classified credential_read (audit + broadcast collapse "
+    "to aggregate-only) and requires approval."
+)
+_RELEASED_TAGS = ("read", "secret", "credential", "kubeconfig", "caution")
+
+
 async def test_the_registered_row_is_destructive_on_a_high_risk_target() -> None:
-    """MEHO's register path stores a credential write; the level reads it on a high-risk target."""
+    """MEHO's register path stores a credential write and the released text an agent searches."""
     from sqlalchemy import select
 
     from meho_backplane.db.engine import get_sessionmaker
@@ -413,6 +430,7 @@ async def test_the_registered_row_is_destructive_on_a_high_risk_target() -> None
             )
         ).scalar_one()
     assert facts_of(row).credential == "write"
+    assert (row.description, row.tags) == (_RELEASED_DESCRIPTION, list(_RELEASED_TAGS))
     assert (row.safety_level, row.requires_approval) == ("dangerous", True)
     has_preview = has_blast_radius_preview(op_id)
     normal = level_in_force(row, high_risk=False, has_preview=has_preview)

@@ -29,6 +29,7 @@ from meho_backplane.policy.model import (
     column_of,
     decide,
 )
+from tests.approval_table import steps_of_calls
 
 _TABLE = Path(__file__).parent / "snapshots" / "approval_table.json"
 
@@ -187,6 +188,29 @@ def test_the_same_step_on_two_targets_is_destructive_in_both_orders() -> None:
     expected = LevelInForce("destructive", ("code_level", f"highest_step:{_KV_PUT}"))
     assert level_in_force(parent, high_risk=False, steps=high_first) == expected
     assert level_in_force(parent, high_risk=False, steps=normal_first) == expected
+
+
+def test_the_table_builder_counts_each_call_on_its_own_in_both_orders() -> None:
+    """The approval table builds one step for each call, with the mark of that call's target."""
+    by_key = {("lvl-1", _KV_PUT): _no_facts("caution", _KV_PUT, credential="write")}
+    parent = _no_facts("caution", "lvl.flow.run")
+    expected = LevelInForce("destructive", ("code_level", f"highest_step:{_KV_PUT}"))
+    for calls in ([(_KV_PUT, True), (_KV_PUT, False)], [(_KV_PUT, False), (_KV_PUT, True)]):
+        steps = steps_of_calls("lvl-1", calls, by_key, frozenset({parent.op_id}))
+        assert [(op_id, step and step.high_risk) for op_id, step in steps] == calls
+        assert level_in_force(parent, high_risk=False, steps=steps) == expected
+
+
+def test_a_high_risk_parent_takes_its_raise_and_the_step_keeps_its_level() -> None:
+    """The parent runs on a high-risk target and stores a credential; its step does not."""
+    step_row = _no_facts("caution", "lvl.widget.set")
+    answer = level_in_force(
+        _no_facts("caution", "lvl.flow.run", credential="write"),
+        high_risk=True,
+        steps=[("lvl.widget.set", Step(step_row, high_risk=False))],
+    )
+    assert answer == LevelInForce("destructive", ("code_level", "high_risk_target"))
+    assert level_in_force(step_row, high_risk=False) == LevelInForce("caution", ("code_level",))
 
 
 def test_a_step_marked_not_high_risk_under_a_high_risk_parent() -> None:

@@ -346,7 +346,11 @@ passes a real mark yet.
    step on the parent's target that is the parent's mark. `steps` is a list
    of pairs (op id, step), one for each declared call: when the operation
    calls the same operation twice, each call is its own step with the mark
-   of its own target. The answer is the same in every order of the steps. A
+   of its own target. The answer is the same in every order of the steps.
+   The approval table (`backend/tests/approval_table.py`) builds one step
+   for each declared call. The register of steps names no target for a
+   call, and a call may go to another target, so the table counts each
+   call on a high-risk target. A
    declared step with no row in the tenant counts as `destructive`. When
    every call of a step waits for a person, every call of the operation
    waits too (`step_always_waits:<op_id>`).

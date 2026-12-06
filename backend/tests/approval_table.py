@@ -113,47 +113,64 @@ def _never_kind(descriptor: EndpointDescriptor, *, custom_policy: bool) -> str |
 type _ByKey = dict[tuple[str, str], EndpointDescriptor]
 
 
-def _steps(
-    descriptor: EndpointDescriptor, by_key: _ByKey, seen: frozenset[str], *, high_risk: bool
-) -> list[tuple[str, Step | None]] | None:
-    """The declared steps of a multi-step *descriptor*; a step with no built-in row is ``None``.
+type Call = tuple[str, bool]
 
-    Each step runs on the target of *descriptor*, so it has its mark *high_risk*.
+
+def declared_calls(descriptor: EndpointDescriptor) -> tuple[str, list[Call]] | None:
+    """The connector id and the declared calls of a multi-step *descriptor*, or ``None``.
+
+    Each call is its op id and the high-risk mark of the target it runs on.
+    The register of steps names no target for a call, and a multi-step
+    operation may send any call to another target (the ``target`` argument of
+    ``DispatchChild``). So the table counts each declared call on a high-risk
+    target: the highest level the call can have.
     """
     surface = governed_subops_for(descriptor.op_id)
     if surface is None:
         return None
+    return surface.connector_id, [(op_id, True) for op_id in surface.sub_op_ids]
+
+
+def steps_of_calls(
+    connector_id: str, calls: list[Call], by_key: _ByKey, seen: frozenset[str]
+) -> list[tuple[str, Step | None]]:
+    """One step for each call in *calls*, with the mark of that call's target.
+
+    Two calls of the same operation are two steps. A call with no built-in
+    row, or one that calls an operation that is in *seen*, is ``None``.
+    """
     steps: list[tuple[str, Step | None]] = []
-    for op_id in surface.sub_op_ids:
-        row = by_key.get((surface.connector_id, op_id))
+    for op_id, high_risk in calls:
+        row = by_key.get((connector_id, op_id))
         if row is None or op_id in seen:
             steps.append((op_id, None))
             continue
         step = Step(
             row,
             high_risk=high_risk,
-            steps=_steps(row, by_key, seen | {op_id}, high_risk=high_risk),
+            steps=_steps(row, by_key, seen | {op_id}),
             has_preview=has_blast_radius_preview(op_id),
         )
         steps.append((op_id, step))
     return steps
 
 
+def _steps(
+    descriptor: EndpointDescriptor, by_key: _ByKey, seen: frozenset[str]
+) -> list[tuple[str, Step | None]] | None:
+    """The declared steps of a multi-step *descriptor*, one for each declared call."""
+    declared = declared_calls(descriptor)
+    if declared is None:
+        return None
+    connector_id, calls = declared
+    return steps_of_calls(connector_id, calls, by_key, seen)
+
+
 def _level_in_force(descriptor: EndpointDescriptor, by_key: _ByKey) -> dict[str, Any]:
-    seen = frozenset({descriptor.op_id})
+    steps = _steps(descriptor, by_key, frozenset({descriptor.op_id}))
     has_preview = has_blast_radius_preview(descriptor.op_id)
-    normal = level_in_force(
-        descriptor,
-        high_risk=False,
-        steps=_steps(descriptor, by_key, seen, high_risk=False),
-        has_preview=has_preview,
-    )
-    high_risk = level_in_force(
-        descriptor,
-        high_risk=True,
-        steps=_steps(descriptor, by_key, seen, high_risk=True),
-        has_preview=has_preview,
-    )
+    normal = level_in_force(descriptor, high_risk=False, steps=steps, has_preview=has_preview)
+    high_risk = level_in_force(descriptor, high_risk=True, steps=steps, has_preview=has_preview)
     return {
         "normal": normal.level,
         "high_risk": high_risk.level,

@@ -47,6 +47,7 @@ from meho_backplane.operations.ingest.group_attributes import (
     apply_overlay,
     clear_attributes,
     lock_group,
+    new_delete_decision,
     stored_answers,
     unconfirm_group,
 )
@@ -528,7 +529,9 @@ async def upsert_one_operation(
     was overwritten with a different value (#2702), ``None`` otherwise
     (first-register rows have no previous value to diff against);
     *answer_changes* lists each stored answer of the row that the import
-    changed; *cleared_mark* is ``(group_id, confirmed_by)`` when the update
+    changed, and the change of its delete decision from "no" to "yes" when
+    the stored answer says it does not delete; *cleared_mark* is
+    ``(group_id, confirmed_by)`` when the update
     cleared the mark of the row's group, ``None`` otherwise. The three
     branches (skip-re-embed / re-embed / first-register) live in dedicated
     helpers; this function is the orchestrator that chooses between them.
@@ -550,6 +553,7 @@ async def upsert_one_operation(
 
         # The answers the person saw, before any update below changes them.
         before = stored_answers(existing)
+        decision_before = existing.deletes_at_import
         safety_change = _capture_safety_change(existing, ctx)
         same_shape = _same_shape(existing, ctx)
 
@@ -570,6 +574,7 @@ async def upsert_one_operation(
         answer_changes, cleared_by = await _apply_attributes(
             session, existing, ctx, same_shape=same_shape, before=before
         )
+        answer_changes.extend(new_delete_decision(existing, decision_before))
         await session.flush()
         cleared_mark = None
         if group_id is not None and cleared_by is not None:

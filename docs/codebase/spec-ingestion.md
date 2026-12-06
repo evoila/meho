@@ -1714,7 +1714,8 @@ the operation.
   stored fact: the level code reads the facts of the operation, not the
   mark of the group, so these are the operations whose calls wait for a
   person. The list `connectors` holds, per connector, the imported
-  operations in no group (`ungrouped_imported_op_count`). The filter
+  operations in no group (`ungrouped_imported_op_count`) and the ones of
+  them with an empty stored fact (`ungrouped_undeclared_op_count`). The filter
   `connector_id` keeps the connector whose listed id (`<impl_id>-<version>`)
   equals the given string, character for character; the read does not split
   the id into parts, so an id copied from the list finds its groups. `unconfirmed=true` keeps the groups
@@ -1779,6 +1780,32 @@ the operation.
   details that are open load again (`meho:review-groups-confirmed`), and a
   group loads again each time it opens. There is no REST route, no CLI
   command and no MCP tool for this step.
+- **Confirm the imported operations in no group (console only).** The same
+  table has one more line at its end, "Operations in no group", while one
+  imported operation of the connector that is in no group has an empty
+  stored fact (`waiting_ungrouped` in `ingest/ungrouped_confirm.py`). The
+  line has the counts of a group line and its own check value: a hash of
+  the scope of the copy of the connector and, per operation, its op id,
+  whether it is switched on, whether a stored fact is empty, and what "as
+  suggested" stores. It reads the rows the list read selects. Opening the
+  line loads its operations (`GET .../review/ungrouped`,
+  `ungrouped_operations`). Its tick box sends the check value as
+  `ungrouped` with the same click; an operation whose delete answer MEHO
+  does not know takes the tick box away, as for a group.
+  `confirm_ungrouped_as_suggested` runs in the same transaction as the
+  ticked groups, after the same person and role checks: it locks every
+  group of the connector, then these rows in the order of the row id,
+  refuses by op id an operation with no delete answer, refuses "the
+  operations in no group changed since this page was built" when the
+  check value differs, and then stores the suggestion of each operation
+  (the seven facts; the stored risk level is not touched). There is no
+  group, so there is no mark: one
+  `meho_connector_confirm_ungrouped_attributes` audit row says who
+  confirmed, for which connector and scope, and how many operations
+  (`"bulk": true`). A later import that changes the method, the path or the
+  parameter schema of such an operation empties its facts
+  (`_apply_attributes` in `ingest/_upsert.py` does this for every imported
+  row, in a group or not), and the line comes back.
 
 **A pack's declared attributes (`attributes_overlay`).** A catalog row can
 declare `attributes_overlay`: a list of entries, each with the exact

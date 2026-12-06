@@ -35,6 +35,10 @@ The step runs :func:`~meho_backplane.operations.ingest.group_attributes.confirm_
 once per group, in one transaction. It writes only the seven stored facts and
 the group's mark, the same as the single "as suggested" button. The stored
 risk level of an operation is not touched.
+
+The table has one more line for the imported operations of the connector
+that are in no group
+(:mod:`~meho_backplane.operations.ingest.ungrouped_confirm`).
 """
 
 from __future__ import annotations
@@ -67,6 +71,9 @@ __all__ = [
     "SuggestedCounts",
     "WaitingGroup",
     "confirm_groups_as_suggested",
+    "row_tenant_clause",
+    "suggested_counts",
+    "suggested_facts",
     "waiting_groups",
 ]
 
@@ -145,12 +152,12 @@ def _refuse_hidden_rows(group_key: str, hidden: int) -> None:
         )
 
 
-def _suggested(rows: Sequence[EndpointDescriptor]) -> list[tuple[str, OperationFacts]]:
+def suggested_facts(rows: Sequence[EndpointDescriptor]) -> list[tuple[str, OperationFacts]]:
     """The suggestion of each row, by op id."""
     return [(row.op_id, suggestion_for(row)) for row in sorted(rows, key=lambda r: r.op_id)]
 
 
-def _counts(suggested: Sequence[tuple[str, OperationFacts]]) -> SuggestedCounts:
+def suggested_counts(suggested: Sequence[tuple[str, OperationFacts]]) -> SuggestedCounts:
     facts = [values for _op_id, values in suggested]
     return SuggestedCounts(
         read=sum(1 for f in facts if f.effect == "read"),
@@ -169,7 +176,8 @@ def _check_value(group: OperationGroup, rows: Sequence[EndpointDescriptor]) -> s
     mark_at = None if confirmed_at is None else confirmed_at.astimezone(UTC).isoformat()
     enabled = {row.op_id: bool(row.is_enabled) for row in rows}
     operations = [
-        [op_id, enabled[op_id], sorted(asdict(facts).items())] for op_id, facts in _suggested(rows)
+        [op_id, enabled[op_id], sorted(asdict(facts).items())]
+        for op_id, facts in suggested_facts(rows)
     ]
     text = json.dumps(
         [
@@ -194,20 +202,20 @@ def _waits(group: OperationGroup, rows: Sequence[EndpointDescriptor]) -> bool:
 def _waiting_group(
     group: OperationGroup, rows: Sequence[EndpointDescriptor], hidden: int
 ) -> WaitingGroup:
-    suggested = _suggested(rows)
+    suggested = suggested_facts(rows)
     return WaitingGroup(
         group_key=group.group_key,
         name=group.name,
         imported_op_count=len(rows),
         enabled_op_count=sum(1 for row in rows if row.is_enabled),
-        stores=_counts(suggested),
+        stores=suggested_counts(suggested),
         unknown_deletes=tuple(unknown_delete_op_ids(suggested)),
         hidden_op_count=hidden,
         check=_check_value(group, rows),
     )
 
 
-def _row_tenant_clause(scope: ConnectorScope) -> ColumnElement[bool]:
+def row_tenant_clause(scope: ConnectorScope) -> ColumnElement[bool]:
     if scope.tenant_id is None:
         return EndpointDescriptor.tenant_id.is_(None)
     return EndpointDescriptor.tenant_id == scope.tenant_id
@@ -231,7 +239,7 @@ async def waiting_groups(session: AsyncSession, scope: ConnectorScope) -> list[W
             and_(
                 EndpointDescriptor.group_id == OperationGroup.id,
                 EndpointDescriptor.source_kind == "ingested",
-                _row_tenant_clause(scope),
+                row_tenant_clause(scope),
             ),
         )
         .where(
@@ -301,7 +309,7 @@ async def _locked_rows(
             .where(
                 EndpointDescriptor.group_id.in_(group_ids),
                 EndpointDescriptor.source_kind == "ingested",
-                _row_tenant_clause(scope),
+                row_tenant_clause(scope),
             )
             .order_by(EndpointDescriptor.id)
             .with_for_update()
@@ -313,7 +321,7 @@ async def _locked_rows(
                 select(EndpointDescriptor)
                 .where(
                     EndpointDescriptor.group_id.in_(group_ids),
-                    _row_tenant_clause(scope),
+                    row_tenant_clause(scope),
                     *listed_imported_row_clauses(),
                 )
                 .execution_options(populate_existing=True)
@@ -377,7 +385,7 @@ async def confirm_groups_as_suggested(
     rows_by_group, hidden = await _locked_rows(session, scope, groups)
     for group in groups:
         rows = rows_by_group[group.id]
-        refuse_unknown_deletes(_suggested(rows), group_key=group.group_key)
+        refuse_unknown_deletes(suggested_facts(rows), group_key=group.group_key)
         _refuse_hidden_rows(group.group_key, hidden[group.id])
         if _check_value(group, rows) != checks[group.group_key]:
             raise AttributesNotConfirmableError(_CHANGED)

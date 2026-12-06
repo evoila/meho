@@ -5,15 +5,17 @@
 //
 // The table (``connectors/_review_bulk_confirm.html``) is a form with
 // ``data-bulk-confirm``. Each group has a tick box ``name="group"`` with the
-// number of its operations in ``data-ops``. The header has a "select all"
-// box (``data-bulk-select-all``), and the form has one button
-// (``data-bulk-confirm-button``).
+// number of its operations in ``data-ops``. The line of the operations in no
+// group has one box ``name="ungrouped"``, also with ``data-ops``. The header
+// has a "select all" box (``data-bulk-select-all``), and the form has one
+// button (``data-bulk-confirm-button``).
 //
 // On every change of a box, this module:
-// - ticks or clears every group box when "select all" changed,
-// - names the totals on the button: groups and operations,
-// - switches the button off while no group is ticked,
-// - ticks "select all" only when every group is ticked.
+// - ticks or clears every box when "select all" changed,
+// - names the totals on the button: groups, the operations in no group, and
+//   operations,
+// - switches the button off while nothing is ticked,
+// - ticks "select all" only when every box is ticked.
 //
 // The drawer loads the table after it opens and loads it again after a
 // confirmation, so the module listens on <body>. Loaded with ``defer`` from
@@ -26,6 +28,7 @@
   var FORM = "[data-bulk-confirm]";
   var ALL = "[data-bulk-select-all]";
   var BOX = 'input[name="group"]';
+  var UNGROUPED = 'input[name="ungrouped"]';
   var BUTTON = "[data-bulk-confirm-button]";
 
   function plural(count, word) {
@@ -33,8 +36,18 @@
   }
 
   // The text of the button for *groups* ticked groups with *ops* operations.
-  function label(groups, ops) {
-    return "Confirm " + plural(groups, "group") + " (" + plural(ops, "operation") + ") as suggested";
+  // *ungrouped* is true when the line of the operations in no group is ticked.
+  function label(groups, ops, ungrouped) {
+    var what = plural(groups, "group");
+    if (ungrouped) {
+      what = groups === 0 ? "the operations in no group"
+        : what + " and the operations in no group";
+    }
+    return "Confirm " + what + " (" + plural(ops, "operation") + ") as suggested";
+  }
+
+  function opsOf(box) {
+    return parseInt(box.getAttribute("data-ops"), 10) || 0;
   }
 
   // Bring the button and "select all" in line with the ticked boxes.
@@ -45,17 +58,23 @@
     for (var i = 0; i < boxes.length; i++) {
       if (boxes[i].checked) {
         groups += 1;
-        ops += parseInt(boxes[i].getAttribute("data-ops"), 10) || 0;
+        ops += opsOf(boxes[i]);
       }
+    }
+    var line = form.querySelector(UNGROUPED);
+    var ungrouped = Boolean(line && line.checked);
+    if (ungrouped) {
+      ops += opsOf(line);
     }
     var button = form.querySelector(BUTTON);
     if (button) {
-      button.textContent = label(groups, ops);
-      button.disabled = groups === 0;
+      button.textContent = label(groups, ops, ungrouped);
+      button.disabled = groups === 0 && !ungrouped;
     }
     var all = form.querySelector(ALL);
     if (all) {
-      all.checked = boxes.length > 0 && groups === boxes.length;
+      var count = boxes.length + (line ? 1 : 0);
+      all.checked = count > 0 && groups + (ungrouped ? 1 : 0) === count;
     }
     return [groups, ops];
   }
@@ -75,6 +94,10 @@
       var boxes = form.querySelectorAll(BOX);
       for (var i = 0; i < boxes.length; i++) {
         boxes[i].checked = target.checked;
+      }
+      var line = form.querySelector(UNGROUPED);
+      if (line) {
+        line.checked = target.checked;
       }
     }
     return update(form);

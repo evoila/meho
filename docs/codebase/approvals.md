@@ -5747,7 +5747,10 @@ shows that order on the surfaces an approver uses. Nothing here changes what
   first (`created_at`, then `id`). It returns a `ChainPosition(work_ref,
   step, total)` per request, only for groups with **two or more** pending
   requests. The numbers count pending requests only: once step 1 is
-  decided, the old step 2 becomes step 1 of the rest.
+  decided, the old step 2 becomes step 1 of the rest. That is the right
+  answer for "which waiting step comes first" and no answer for "may I
+  approve this one" -- a decided step leaves the numbering whether it ran
+  or not. The next section covers the second question.
 - **Sort order.** `list_pending(order="oldest"|"newest")` (default
   `newest`) and `GET /api/v1/approvals?order=` (default `newest`, so a
   client that does not send it gets the same answer as before). `oldest`
@@ -5794,12 +5797,74 @@ shows that order on the surfaces an approver uses. Nothing here changes what
 - **CLI.** `meho approvals list --order oldest|newest`; oldest is the
   default when `--filter-work-ref` is set (see the CLI section above).
 
+### An earlier step of the change ticket did not run
+
+Step numbers say which waiting step comes first. They cannot say that a
+step is missing its prerequisite, because a step that was refused,
+withdrawn, expired, or approved with a run that did not end OK is no
+longer pending: it leaves the numbering, and the step after it is
+numbered step 1 -- the one number that reads as "nothing earlier to worry
+about". A ticket left with one waiting step gets no numbers at all, since
+they are drawn only from two or more pending requests. So on the plain
+list an approver could approve a dependant right after its prerequisite
+was refused, with nothing said, and the dispatch is immediate.
+
+`operations/approval_chain_blocks.py` answers that second question.
+`pending_chain_blocks(session, tenant_id=…, work_ref=None)` reads every
+request of the tenant that has a `work_ref`, groups them by `work_ref`,
+walks each group oldest first (`created_at`, then `id` -- the order the
+step numbers use) and returns, per **pending** request, the earlier
+requests of the same ticket that are finished and did not run OK, oldest
+first. A request with no such earlier step is not in the answer.
+
+A finished step is fine only when it was approved **and** its run ended
+`executed`. That is the same test the in-order run uses to skip a step
+instead of stopping on it, so the group button and the plain list give
+the approver the same advice about the same chain:
+
+| The earlier request is | `ChainBlockReason` |
+|---|---|
+| `rejected` | `rejected` |
+| `expired` | `expired` |
+| `withdrawn` (#4987) | `withdrawn` |
+| `approved`, run `failed` | `failed` |
+| `approved`, run `uncertain` (#5025) | `uncertain` |
+| `approved`, run `started` (claimed, no stored result) | `not_ended` |
+| `approved`, run `not_started` | `not_run_yet` |
+| `approved`, run `executed` | *(none -- it ran)* |
+| `pending` | *(none -- the step numbers cover it)* |
+
+`CHAIN_BLOCK_REASON_TEXT` holds one sentence per reason, and
+`chain_block_message` builds the line each surface prints, so the panel,
+the list row and the modal cannot drift apart. The projection puts them
+on `request.chain_blocked` (`{id, op_id, reason, message}`, oldest
+first, empty when there are none).
+
+- **Bell panel and list row.** A pending row whose ticket has such a step
+  carries a warning badge ("Earlier step did not run"); the panel also
+  prints the sentence. The row the live refresh re-renders
+  (`GET /ui/approvals/{id}/row`) carries the step number and the warning
+  too, so a refresh does not take them off the screen.
+- **Detail modal.** The consequence banner names each earlier step and
+  what happened to it, and the Approve armer opens the same extra confirm
+  the out-of-order step opens (`data-approval-confirm="blocked-step"`
+  beside `data-approval-confirm="out-of-order"`; both arm `approve-early`,
+  so one gate covers both and neither can be clicked past). The button
+  then reads "Approve step k anyway", or "Approve anyway" when the ticket
+  has no step numbers to quote.
+- **Still a console prompt, not a server rule.** Nothing is refused, no
+  permission is added and no order is stored. A change ticket groups the
+  parks one ticket authorised; it is not proof that the steps depend on
+  each other, which is why the console speaks and the approver still
+  decides. REST and CLI are unchanged.
+
 ### Approve a change ticket's requests in order (#3597)
 
-Step numbers (#3596) show the order, but approving still runs one step at a
-time, and nothing stops an approver from approving step 3 after step 2's run
-failed. The in-order action approves the steps for the approver, oldest
-first, and stops at the first failure. It exists on the CLI and in the
+Step numbers (#3596) show the order, and the section above warns an
+approver who is about to approve a step whose earlier step did not run.
+Approving still runs one step at a time, though, so a long chain is a long
+row of single decisions. The in-order action approves the steps for the
+approver, oldest first, and stops at the first failure. It exists on the CLI and in the
 console. Each step is still an ordinary single approval: its own
 `approval.decision` audit row, its own self-approval (#1401), role and
 approver (#3243) checks. There is no bulk-approve endpoint and no new

@@ -17,8 +17,11 @@
   Context:
     requests -- list[dict]: projected pending requests
                 (id / op_id / connector_id / principal_sub /
-                 proposed_effect / created_at / chain)
+                 proposed_effect / created_at / chain / chain_blocked)
                 chain is {work_ref, step, total} or None (#3596)
+                chain_blocked is the earlier steps of the same change
+                ticket that are finished and did not run OK, oldest
+                first; empty when there are none
                 who_can_approve is the approver-routing line or None
 
   Phone layout (#6000): below the ``sm`` width the dialog opens as a sheet
@@ -61,6 +64,15 @@
                   <span class="font-mono">{{ req.chain.work_ref }}</span>
                 </p>
               {% endif %}
+              {#- An earlier step of this change ticket did not run OK. The
+                  panel is the surface an approver reaches first, so it says
+                  so here and not only in the modal. -#}
+              {% for blocked in req.chain_blocked %}
+                <p class="text-xs [overflow-wrap:anywhere]" data-approval-chain-blocked="{{ blocked.reason }}">
+                  {{ badge("Earlier step did not run", variant="warning") }}
+                  <span class="text-subtle">{{ blocked.message }}</span>
+                </p>
+              {% endfor %}
               <p class="text-xs text-subtle [overflow-wrap:anywhere] sm:truncate">
                 <span>{{ req.connector_id }}</span>
                 <span aria-hidden="true">&middot;</span>

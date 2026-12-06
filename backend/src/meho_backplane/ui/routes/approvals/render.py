@@ -24,6 +24,11 @@ from meho_backplane.auth.caller_record import CALLER_KIND_KEY, caller_record_on
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.operations._preview import stored_requester_record
+from meho_backplane.operations.approval_chain_blocks import (
+    ChainBlock,
+    chain_block_message,
+    pending_chain_blocks,
+)
 from meho_backplane.operations.approval_outcome import (
     AWAITING_APPROVAL,
     ResumeOutcome,
@@ -67,6 +72,7 @@ __all__ = [
     "STATUS_PILL_CLASS",
     "WAITS_FOR_STEP_APPROVAL",
     "caller_line",
+    "chain_of_row",
     "console_result_state",
     "parked_request_chain",
     "project_outcome",
@@ -212,6 +218,7 @@ def project_request_to_view(
     target_name: str | None = None,
     operation: OperationRef | None = None,
     *,
+    chain_blocks: Sequence[ChainBlock] = (),
     reader: Operator | None = None,
 ) -> dict[str, Any]:
     """Project an :class:`ApprovalRequest` ORM row into a template dict.
@@ -250,9 +257,9 @@ def project_request_to_view(
     withdrew the request. ``result_state`` and ``outcome``: whether
     an approved request ran and how it ended (``None`` before that).
 
-    ``chain`` (#3596) is ``{"work_ref", "step", "total"}`` when the request
-    is step ``step`` of ``total`` pending requests under one change ticket,
-    else ``None``. Only the callers that computed it pass it.
+    ``chain`` and ``chain_blocked`` say where the request sits in its
+    change ticket and what already went wrong in it: see
+    :func:`_project_chain_keys`. Only the callers that read them pass them.
 
     ``expired_reason`` / ``expired_message`` (#5030) say why an ``expired``
     request expired (its deadline passed, or MEHO was updated while it
@@ -294,7 +301,7 @@ def project_request_to_view(
         "withdraw_reason": row.withdraw_reason,
         "delegation": delegation.to_payload() if delegation is not None else None,
         **_project_run(row),
-        "chain": _project_chain(chain),
+        **_project_chain_keys(chain, chain_blocks),
         **_project_expiry(row),
         **_project_rights(row),
         **_project_policy_rule(row),
@@ -527,11 +534,62 @@ def _project_people_behind(row: ApprovalRequest) -> dict[str, Any]:
     return {"people_behind": people if line is not None else None, "people_behind_line": line}
 
 
-def _project_chain(chain: ChainPosition | None) -> dict[str, Any] | None:
-    """Project a :class:`ChainPosition` into the ``chain`` template dict (#3596)."""
+def _chain_position(chain: ChainPosition | None) -> dict[str, Any] | None:
+    """The ``chain`` dict for one step number, or ``None`` for no number."""
     if chain is None:
         return None
     return {"work_ref": chain.work_ref, "step": chain.step, "total": chain.total}
+
+
+def _project_chain_keys(
+    chain: ChainPosition | None, blocks: Sequence[ChainBlock]
+) -> dict[str, Any]:
+    """The two change-ticket keys: where this step sits, and what broke.
+
+    ``chain`` (#3596) is ``{"work_ref", "step", "total"}`` when the request
+    is step ``step`` of ``total`` **pending** requests under one change
+    ticket, else ``None``.
+
+    ``chain_blocked`` names the earlier steps of the same ticket that are
+    finished and did not run OK, oldest first, and is empty when there are
+    none. It is a different question: the step numbers count the requests
+    that still wait, so a refused step leaves them and the request after it
+    reads as step 1 with nothing said. Each sentence is built from the one
+    copy in
+    :data:`~meho_backplane.operations.approval_chain_blocks.CHAIN_BLOCK_REASON_TEXT`,
+    so the panel, the list row and the modal cannot drift apart.
+    """
+    return {
+        "chain": _chain_position(chain),
+        "chain_blocked": [
+            {
+                "id": str(block.request_id),
+                "op_id": block.op_id,
+                "reason": block.reason.value,
+                "message": chain_block_message(block),
+            }
+            for block in blocks
+        ],
+    }
+
+
+async def chain_of_row(
+    tenant_id: uuid.UUID, row: ApprovalRequest
+) -> tuple[ChainPosition | None, tuple[ChainBlock, ...]]:
+    """The step number and the blocked earlier steps of one request.
+
+    For the surfaces that re-render a single row on their own (the live
+    row refresh), which have no list query to read both off. A request
+    with no ``work_ref`` cannot be in a chain, so it needs no read.
+    """
+    if row.work_ref is None:
+        return None, ()
+    async with get_sessionmaker()() as db_session:
+        positions = await pending_chain_positions(
+            db_session, tenant_id=tenant_id, work_ref=row.work_ref
+        )
+        blocks = await pending_chain_blocks(db_session, tenant_id=tenant_id, work_ref=row.work_ref)
+    return positions.get(row.id), blocks.get(row.id, ())
 
 
 async def parked_request_chain(
@@ -570,7 +628,7 @@ async def parked_request_chain(
         positions = await pending_chain_positions(
             db_session, tenant_id=tenant_id, work_ref=row.work_ref
         )
-    return _project_chain(positions.get(row.id))
+    return _chain_position(positions.get(row.id))
 
 
 def set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:

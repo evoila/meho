@@ -4096,9 +4096,15 @@ def test_modal_first_step_has_no_extra_confirm() -> None:
     assert "data-approval-out-of-order" not in body
 
 
-def test_modal_step_numbers_move_up_once_an_earlier_step_is_decided() -> None:
-    """Step numbers count pending requests only: once step 1 is decided, the
-    old step 2 is the oldest waiting step and needs no extra confirm."""
+def test_modal_step_numbers_move_up_once_an_earlier_step_ran() -> None:
+    """Step numbers count pending requests only: once step 1 has been
+    approved and has run, the old step 2 is the oldest waiting step and the
+    normal approve flow applies.
+
+    The earlier step here ran OK. That is the one finished state that takes
+    nothing away from the steps after it -- see the tests below for the
+    states that do.
+    """
     _seed_tenant(_TENANT_A, "tenant-a")
     base = datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
     _seed_request(
@@ -4107,6 +4113,8 @@ def test_modal_step_numbers_move_up_once_an_earlier_step_is_decided() -> None:
         work_ref=_CHAIN_REF,
         status_value=ApprovalRequestStatus.APPROVED.value,
         reviewed_by=_REVIEWER_SUB,
+        resumed_at=base,
+        resume_result={"status": "ok"},
         created_at=base,
     )
     second = _seed_request(
@@ -4127,6 +4135,242 @@ def test_modal_step_numbers_move_up_once_an_earlier_step_is_decided() -> None:
     assert 'data-approval-chain-step="1"' in body
     assert "1 of 2" in body
     assert 'data-approval-confirm="out-of-order"' not in body
+    assert "data-approval-chain-blocked" not in body
+    assert "armed = 'approve'" in _opening_tag(body, 'data-action="approve"')
+
+
+# ---------------------------------------------------------------------------
+# An earlier step of the change ticket did not run
+# ---------------------------------------------------------------------------
+#
+# The incident behind this: a chain was parked as separate requests under one
+# change ticket, and an approver working the plain list approved a dependant
+# after its prerequisite had already been refused. The step numbers cannot
+# carry that warning -- a refused request is not pending, so it leaves them
+# and the dependant is numbered step 1, the one number that reads as "nothing
+# earlier to worry about". These tests are the reverse-order case end to end.
+
+
+def _seed_broken_chain(
+    *,
+    status_value: str = ApprovalRequestStatus.REJECTED.value,
+    resumed_at: datetime | None = None,
+    resume_result: dict[str, object] | None = None,
+) -> uuid.UUID:
+    """One finished step that did not run OK, then one pending step after it.
+
+    Deliberately only one pending request: the step numbers are drawn only
+    for a ticket with two or more of them, so this ticket gets none at all,
+    and the warning is the only thing that can speak.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    base = datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
+    _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="chain.writesecret",
+        work_ref=_CHAIN_REF,
+        status_value=status_value,
+        reviewed_by=_REVIEWER_SUB if status_value != "withdrawn" else None,
+        decided_at=base,
+        resumed_at=resumed_at,
+        resume_result=resume_result,
+        created_at=base,
+    )
+    return _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="chain.readsecret",
+        work_ref=_CHAIN_REF,
+        created_at=base + timedelta(minutes=1),
+    )
+
+
+def test_modal_of_a_step_after_a_refused_one_asks_one_more_time() -> None:
+    """The dependant of a refused step: the approver is told before deciding.
+
+    Without this the modal shows nothing at all -- the ticket has one
+    pending request, so there are no step numbers, and the plain approve
+    confirm is one click away from dispatching the operation.
+    """
+    dependant = _seed_broken_chain()
+
+    body = _render_chain_modal(dependant)
+
+    # The consequence banner names the earlier step and what happened to it.
+    assert 'data-approval-chain-blocked="rejected"' in body
+    assert "chain.writesecret" in body
+    assert "was rejected, so it never ran" in body
+    # Approve arms the extra confirm, not the plain one.
+    assert "armed = 'approve-early'" in _opening_tag(body, 'data-action="approve"')
+    blocked = body.split('data-approval-confirm="blocked-step"')[1].split("</p>")[0]
+    assert "cannot be un-approved" in blocked
+    # Only the second click reaches the normal approve confirm.
+    assert "armed = 'approve'" in _opening_tag(body, 'data-confirm="out-of-order"')
+
+
+def test_modal_of_a_step_after_a_failed_run_asks_one_more_time() -> None:
+    """Approved and dispatched is not the same as "it worked"."""
+    dependant = _seed_broken_chain(
+        status_value=ApprovalRequestStatus.APPROVED.value,
+        resumed_at=datetime(2026, 6, 1, 9, 0, tzinfo=UTC),
+        resume_result={"status": "error", "error": "connect failed"},
+    )
+
+    body = _render_chain_modal(dependant)
+
+    assert 'data-approval-chain-blocked="failed"' in body
+    assert "its run did not end OK" in body
+    assert "armed = 'approve-early'" in _opening_tag(body, 'data-action="approve"')
+
+
+def test_modal_names_a_waiting_step_and_a_broken_one_together() -> None:
+    """Both reasons to stop are shown; one click cannot skip either.
+
+    A step can be both out of order (an earlier step still waits) and after
+    a step that already failed. The approver reads both before the second
+    click, and the single gate means neither can be clicked past.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    base = datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
+    _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="chain.first",
+        work_ref=_CHAIN_REF,
+        status_value=ApprovalRequestStatus.REJECTED.value,
+        reviewed_by=_REVIEWER_SUB,
+        created_at=base,
+    )
+    _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="chain.second",
+        work_ref=_CHAIN_REF,
+        created_at=base + timedelta(minutes=1),
+    )
+    third = _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="chain.third",
+        work_ref=_CHAIN_REF,
+        created_at=base + timedelta(minutes=2),
+    )
+
+    body = _render_chain_modal(third)
+
+    assert 'data-approval-chain-step="2"' in body
+    assert 'data-approval-confirm="out-of-order"' in body
+    assert 'data-approval-confirm="blocked-step"' in body
+    assert "armed = 'approve-early'" in _opening_tag(body, 'data-action="approve"')
+
+
+def test_the_pending_row_warns_about_the_earlier_step() -> None:
+    """The list is where the approver works, so the row says it too."""
+    _seed_broken_chain()
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        response = client.get("/ui/approvals")
+
+    assert response.status_code == 200, response.text
+    assert 'data-approval-chain-blocked="1"' in response.text
+    assert "Earlier step did not run" in response.text
+
+
+def test_the_bell_panel_warns_about_the_earlier_step() -> None:
+    """The panel is the surface an approver reaches first."""
+    _seed_broken_chain()
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        response = client.get("/ui/approvals", headers=_HX_HEADERS)
+
+    assert response.status_code == 200, response.text
+    assert 'data-approval-chain-blocked="rejected"' in response.text
+    assert "was rejected, so it never ran" in response.text
+
+
+def test_a_refreshed_row_keeps_the_step_number_and_the_warning() -> None:
+    """The list re-asks for a row on a timer and swaps this answer in.
+
+    A row rendered without the chain would take the step badge and the
+    warning off the screen on the next refresh, which is the moment the
+    approver is most likely to be reading it.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    base = datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
+    _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="chain.first",
+        work_ref=_CHAIN_REF,
+        status_value=ApprovalRequestStatus.REJECTED.value,
+        reviewed_by=_REVIEWER_SUB,
+        created_at=base,
+    )
+    _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="chain.second",
+        work_ref=_CHAIN_REF,
+        created_at=base + timedelta(minutes=1),
+    )
+    third = _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="chain.third",
+        work_ref=_CHAIN_REF,
+        created_at=base + timedelta(minutes=2),
+    )
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        response = client.get(f"/ui/approvals/{third}/row", headers=_HX_HEADERS)
+
+    assert response.status_code == 200, response.text
+    assert 'data-approval-chain-step="2"' in response.text
+    assert 'data-approval-chain-blocked="1"' in response.text
+
+
+def test_a_healthy_chain_says_nothing_about_a_broken_step() -> None:
+    """Every step of a chain that is going fine must stay quiet.
+
+    A warning on a healthy chain would be read past within a day, and then
+    it would be read past on the chain that is actually broken.
+    """
+    _seed_chain()
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        page = client.get("/ui/approvals").text
+        panel = client.get("/ui/approvals", headers=_HX_HEADERS).text
+
+    assert "data-approval-chain-blocked" not in page
+    assert "data-approval-chain-blocked" not in panel
+    assert "Earlier step did not run" not in page
+
+
+def test_another_tenants_refused_step_does_not_warn() -> None:
+    """The same change-ticket text in another tenant is another chain."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    base = datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
+    _seed_request(
+        tenant_id=_TENANT_B,
+        op_id="other.tenant.step",
+        work_ref=_CHAIN_REF,
+        status_value=ApprovalRequestStatus.REJECTED.value,
+        reviewed_by=_REVIEWER_SUB,
+        created_at=base,
+    )
+    mine = _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="chain.mine",
+        work_ref=_CHAIN_REF,
+        created_at=base + timedelta(minutes=1),
+    )
+
+    body = _render_chain_modal(mine)
+
+    assert "data-approval-chain-blocked" not in body
+    assert "other.tenant.step" not in body
 
 
 # ---------------------------------------------------------------------------

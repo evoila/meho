@@ -29,6 +29,12 @@ With the ``CUSTOM_POLICY`` switch on, ``policy.op_edit`` and
 operation (:mod:`meho_backplane.connectors.policy.op_edit`). They follow
 the same rules as ``policy.classify``. Only a platform admin approves one
 that ends approval or changes the whole install.
+
+``policy.switch_on`` (:mod:`meho_backplane.connectors.policy.switch_on`)
+is a switch-on of an operation, a group or a connector by any caller that
+is not a person in the web console. It always exists, has no setting and
+waits for an Admin's approval on each call; a platform admin approves a
+switch-on for the whole install.
 """
 
 from meho_backplane.auth.operator import TenantRole
@@ -63,6 +69,13 @@ from meho_backplane.connectors.policy.op_edit import (
 from meho_backplane.connectors.policy.preview import (
     POLICY_CLASSIFY_PREVIEW_OP_ID,
     register_policy_classify_preview_operation,
+)
+from meho_backplane.connectors.policy.switch_on import (
+    SWITCH_ON_OP_ID,
+    build_switch_on_preview,
+    platform_admin_approves_switch_on,
+    register_switch_on_operation,
+    switch_on_park_check,
 )
 from meho_backplane.op_classes import declare_per_call_approval
 from meho_backplane.operations._park_check import register_park_check
@@ -123,6 +136,13 @@ for _op_id, _card, _park_check in (
     register_permission_preflight(_op_id, record_policy_apply_requester)
     register_park_check(_op_id, _park_check)
     register_platform_admin_approves(_op_id, platform_admin_approves)
+
+register_typed_op_registrar(register_switch_on_operation)
+register_role_floor(SWITCH_ON_OP_ID, TenantRole.TENANT_ADMIN)
+declare_per_call_approval([SWITCH_ON_OP_ID])
+register_preview_builder(SWITCH_ON_OP_ID, build_switch_on_preview)
+register_park_check(SWITCH_ON_OP_ID, switch_on_park_check)
+register_platform_admin_approves(SWITCH_ON_OP_ID, platform_admin_approves_switch_on)
 
 __all__ = [
     "register_policy_apply_operation",

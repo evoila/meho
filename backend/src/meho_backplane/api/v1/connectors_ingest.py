@@ -199,6 +199,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi import status as http_status
 from fastapi.responses import JSONResponse, Response
 
+from meho_backplane.api.v1._switch_on import SWITCH_ON_RESPONSES, rest_switch_on
 from meho_backplane.api.v1.operations import connector_not_ingested_404
 from meho_backplane.api.v1.policy_classification import (
     CLASSIFICATION_PATCH_RESPONSES,
@@ -210,6 +211,7 @@ from meho_backplane.api.v1.policy_op_edit import (
     POLICY_EDIT_RESPONSES,
     edit_waits,
     op_edit_params,
+    op_switch_on_params,
     policy_edit_answer,
     remove_override_params,
 )
@@ -1608,6 +1610,19 @@ async def edit_op_endpoint(
     if edit_waits(body):
         params = op_edit_params(connector_id, op_id, body, operator)
         return await _ask_policy_edit(operator, POLICY_OP_EDIT_OP_ID, params)
+    if body.is_enabled is True:
+        # From a caller who is not a person in the web console, a switch-on
+        # waits for an Admin: 202 with the approval request id (_switch_on.py).
+        waiting = await rest_switch_on(
+            operator,
+            op_switch_on_params(connector_id, op_id, body, operator),
+            alone=all(
+                value is None
+                for value in (body.custom_description, body.safety_level, body.requires_approval)
+            ),
+        )
+        if waiting is not None:
+            return waiting
     return await apply_op_edit(
         connector_id,
         op_id,
@@ -1790,6 +1805,7 @@ async def remove_op_override_endpoint(
     "/{connector_id}/enable",
     status_code=http_status.HTTP_204_NO_CONTENT,
     response_class=Response,
+    responses=SWITCH_ON_RESPONSES,
 )
 async def enable_endpoint(
     connector_id: str,
@@ -1801,7 +1817,17 @@ async def enable_endpoint(
     no audit row and returns 204. State-machine guards apply (see
     :meth:`ReviewService.enable_connector`); a forbidden source
     state yields 409.
+
+    A caller who is not a person in the web console gets ``202``: the
+    switch-on waits for an Admin's approval, and the answer names the
+    approval request (:mod:`meho_backplane.api.v1._switch_on`).
     """
+    waiting = await rest_switch_on(
+        operator,
+        {"what": "connector", "connector_id": connector_id, "tenant_id": str(operator.tenant_id)},
+    )
+    if waiting is not None:
+        return waiting
     service = ReviewService(operator)
     try:
         await service.enable_connector(

@@ -151,6 +151,10 @@ from meho_backplane.mcp.tools._connector_shared import (
     raise_invalid_params_for_edit_value_error,
     raise_invalid_params_for_legacy_tenant_copy,
 )
+from meho_backplane.mcp.tools._connector_switch_on import (
+    op_switch_on_from_tool,
+    switch_on_from_tool,
+)
 from meho_backplane.mcp.tools._short_tool_texts import CONNECTOR_LIST_SHORT
 from meho_backplane.operations._catalog_guard import catalog_refuses_target
 from meho_backplane.operations.ingest import (
@@ -702,6 +706,10 @@ async def _edit_op_handler(
     ``requires_approval`` waits for an admin's click in the web console
     (:func:`~meho_backplane.mcp.tools._connector_policy_edit.request_policy_edit_from_tool`);
     it still refuses a looser edit before anything waits.
+
+    ``is_enabled: true`` waits for an Admin's approval when it turns the
+    operation on; it must come in a call of its own
+    (:func:`~meho_backplane.mcp.tools._connector_switch_on.switch_on_from_tool`).
     """
     connector_id: str = arguments["connector_id"]
     op_id: str = arguments["op_id"]
@@ -718,6 +726,9 @@ async def _edit_op_handler(
     if waiting is not None:
         return waiting
     tenant_id = _coerce_tenant_id(arguments.get("tenant_id"))
+    switching = await op_switch_on_from_tool(operator, arguments, tenant_id)
+    if switching is not None:
+        return switching
     patch: dict[str, Any] = {key: arguments[key] for key in _EDIT_OP_FIELDS if key in arguments}
     service = ReviewService(operator)
     try:
@@ -760,9 +771,25 @@ async def _enable_handler(
     operator: Operator,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
-    """Flip every group of a connector to ``review_status='enabled'``."""
+    """Flip every group of a connector to ``review_status='enabled'``.
+
+    An MCP call is never a person in the web console, so a switch-on that
+    turns something on waits for an Admin's approval
+    (:func:`~meho_backplane.mcp.tools._connector_switch_on.switch_on_from_tool`).
+    """
     connector_id: str = arguments["connector_id"]
     tenant_id = _coerce_tenant_id(arguments.get("tenant_id"))
+    switching = await switch_on_from_tool(
+        operator,
+        {
+            "what": "connector",
+            "connector_id": connector_id,
+            "tenant_id": None if tenant_id is None else str(tenant_id),
+        },
+        tool="meho_connector_enable",
+    )
+    if switching is not None:
+        return switching
     service = ReviewService(operator)
     try:
         await service.enable_connector(connector_id, tenant_id=tenant_id)

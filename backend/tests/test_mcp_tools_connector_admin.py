@@ -266,6 +266,21 @@ class _FakeReviewService:
         return self.delete_result
 
 
+def _switch_on_runs_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests check the write with a fake service, not the wait for approval.
+
+    A switch-on from MCP waits for an Admin (``test_switch_on_waits_for_admin.py``);
+    here the check of what it turns on is skipped, so the fake service runs.
+    """
+    import meho_backplane.mcp.tools.connector_admin as ca_mod
+
+    async def _runs_at_once(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(ca_mod, "switch_on_from_tool", _runs_at_once)
+    monkeypatch.setattr(ca_mod, "op_switch_on_from_tool", _runs_at_once)
+
+
 @pytest.fixture
 def stubbed_services(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     """Patch the canonical service classes the MCP handlers construct.
@@ -309,6 +324,7 @@ def stubbed_services(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]
 
     monkeypatch.setattr(ca_mod, "ReviewService", _review_factory)
     monkeypatch.setattr(ca_mod, "list_ingested_connectors", _fake_list_ingested_connectors)
+    _switch_on_runs_at_once(monkeypatch)
 
     yield {
         "review": captured_review,
@@ -1388,6 +1404,7 @@ async def test_connector_handler_maps_not_found_to_invalid_params(
         _connector_not_found_error(),
     )
     monkeypatch.setattr(ca_mod, "ReviewService", _FakeReviewService)
+    _switch_on_runs_at_once(monkeypatch)
     handler = getattr(ca_mod, handler_name)
     op = build_operator(role)
 
@@ -1455,6 +1472,7 @@ async def test_mutating_handler_maps_builtin_forbidden_to_invalid_params(
         _builtin_write_forbidden_error(),
     )
     monkeypatch.setattr(ca_mod, "ReviewService", _FakeReviewService)
+    _switch_on_runs_at_once(monkeypatch)
     handler = getattr(ca_mod, handler_name)
     op = build_operator(TenantRole.TENANT_ADMIN)
 
@@ -1661,6 +1679,7 @@ async def test_edit_handler_maps_value_error_to_invalid_params(
 
     monkeypatch.setattr(_FakeReviewService, "raise_value_error", ValueError(message))
     monkeypatch.setattr(ca_mod, "ReviewService", _FakeReviewService)
+    _switch_on_runs_at_once(monkeypatch)
     handler = getattr(ca_mod, handler_name)
     op = build_operator(TenantRole.TENANT_ADMIN)
 
@@ -1808,6 +1827,7 @@ async def test_connector_handler_maps_legacy_tenant_copy_to_invalid_params(
 
     monkeypatch.setattr(_FakeReviewService, "raise_legacy_copy", _legacy_copy_error())
     monkeypatch.setattr(ca_mod, "ReviewService", _FakeReviewService)
+    _switch_on_runs_at_once(monkeypatch)
     handler = getattr(ca_mod, handler_name)
     op = build_operator(role)
 

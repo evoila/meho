@@ -6,6 +6,7 @@ package connector
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 
 	"github.com/spf13/cobra"
 
@@ -30,14 +31,42 @@ func decodePolicyEditWaiting(body []byte) *api.ClassificationRequestResponse {
 func printPolicyEditWaiting(
 	cmd *cobra.Command, connectorID, opID string, waiting *api.ClassificationRequestResponse, jsonOut bool,
 ) error {
+	return printWaiting(cmd, connectorID+"/"+opID, waiting, jsonOut)
+}
+
+// printWaiting prints a change of *label* that waits for approval.
+func printWaiting(cmd *cobra.Command, label string, waiting *api.ClassificationRequestResponse, jsonOut bool) error {
 	if jsonOut {
 		return output.PrintJSON(cmd.OutOrStdout(), waiting)
 	}
 	w := cmd.OutOrStdout()
-	fmt.Fprintf(w, "%s/%s — not changed yet\n", connectorID, opID)
+	fmt.Fprintf(w, "%s — not changed yet\n", label)
 	fmt.Fprintf(w, "  %s\n", waiting.Message)
 	if waiting.ApprovalRequestId != nil {
 		fmt.Fprintf(w, "  approval request: %s\n", *waiting.ApprovalRequestId)
+	}
+	return nil
+}
+
+// switchOnWaiting is the answer 202 to a switch-on: the backplane switches
+// on at once only for a person in the web console, so a switch-on from the
+// command line waits until an Admin approves it.
+type switchOnWaiting struct {
+	waiting *api.ClassificationRequestResponse
+}
+
+func (e *switchOnWaiting) Error() string {
+	return "the switch-on waits for approval"
+}
+
+// switchOnWaitingFrom returns a *switchOnWaiting for a 202 answer that
+// carries the waiting body, and nil for any other answer.
+func switchOnWaitingFrom(status int, body []byte) error {
+	if status != http.StatusAccepted {
+		return nil
+	}
+	if waiting := decodePolicyEditWaiting(body); waiting != nil {
+		return &switchOnWaiting{waiting: waiting}
 	}
 	return nil
 }

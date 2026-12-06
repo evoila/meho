@@ -5990,7 +5990,7 @@
             }
           },
           "202": {
-            "description": "category / labels were sent: the change waits until a tenant admin approves it in the web console. With CUSTOM_POLICY on, safety_level / requires_approval were sent: the change waits until an admin approves it in the web console.",
+            "description": "category / labels were sent: the change waits until a tenant admin approves it in the web console. With CUSTOM_POLICY on, safety_level / requires_approval were sent: the change waits until an admin approves it in the web console. is_enabled=true from a caller who is not a person in the web console: the switch-on waits until an Admin approves it (a platform admin for the whole install).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6112,7 +6112,7 @@
           "connectors"
         ],
         "summary": "Enable Endpoint",
-        "description": "Transition every group in *connector_id* to ``enabled``.\n\nIdempotent: a re-call against a fully-enabled connector writes\nno audit row and returns 204. State-machine guards apply (see\n:meth:`ReviewService.enable_connector`); a forbidden source\nstate yields 409.",
+        "description": "Transition every group in *connector_id* to ``enabled``.\n\nIdempotent: a re-call against a fully-enabled connector writes\nno audit row and returns 204. State-machine guards apply (see\n:meth:`ReviewService.enable_connector`); a forbidden source\nstate yields 409.\n\nA caller who is not a person in the web console gets ``202``: the\nswitch-on waits for an Admin's approval, and the answer names the\napproval request (:mod:`meho_backplane.api.v1._switch_on`).",
         "operationId": "enable_endpoint_api_v1_connectors__connector_id__enable_post",
         "parameters": [
           {
@@ -6138,6 +6138,16 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "202": {
+            "description": "The caller is not a person in the web console, so the switch-on waits until an Admin approves it (a platform admin for the whole install). Nothing is switched on yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassificationRequestResponse"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -6705,7 +6715,7 @@
           "connectors"
         ],
         "summary": "Set Tenant Operation Setting Endpoint",
-        "description": "Turn one built-in operation on or off for the tenant, or back to the install default.\n\nThe ``op_id`` path parameter uses the ``:path`` converter so an op id\nwith slashes (``GET:/api/vcenter/cluster``) round-trips.",
+        "description": "Turn one built-in operation on or off for the tenant, or back to the install default.\n\nThe ``op_id`` path parameter uses the ``:path`` converter so an op id\nwith slashes (``GET:/api/vcenter/cluster``) round-trips.\n\nA write that turns the operation on, from a caller who is not a person\nin the web console, waits for an Admin's approval: ``202`` with the\napproval request id (:mod:`meho_backplane.api.v1._switch_on`).",
         "operationId": "set_tenant_operation_setting_endpoint_api_v1_connectors__connector_id__tenant_settings_operations__op_id__put",
         "parameters": [
           {
@@ -6771,6 +6781,16 @@
               }
             }
           },
+          "202": {
+            "description": "The caller is not a person in the web console, so the switch-on waits until an Admin approves it (a platform admin for the whole install). Nothing is switched on yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassificationRequestResponse"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -6790,7 +6810,7 @@
           "connectors"
         ],
         "summary": "Set Tenant Group Setting Endpoint",
-        "description": "Turn every built-in operation in one group on or off for the tenant, or back to default.",
+        "description": "Turn every built-in operation in one group on or off for the tenant, or back to default.\n\nA write that turns an operation of the group on, from a caller who is\nnot a person in the web console, waits for an Admin's approval:\n``202`` with the approval request id.",
         "operationId": "set_tenant_group_setting_endpoint_api_v1_connectors__connector_id__tenant_settings_groups__group_key__put",
         "parameters": [
           {
@@ -6852,6 +6872,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TenantGroupSettingResponse"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The caller is not a person in the web console, so the switch-on waits until an Admin approves it (a platform admin for the whole install). Nothing is switched on yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassificationRequestResponse"
                 }
               }
             }

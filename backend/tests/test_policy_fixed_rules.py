@@ -466,7 +466,9 @@ def test_the_floors_take_their_rule_ids_from_the_module() -> None:
 
 #: Operations a person approves on each call for a reason that is not a
 #: fixed rule (the connector's per-call mark). They keep that rule as it is.
-_PER_CALL_ONLY = frozenset({"secret.move", "msad.group.add-member", "msad.group.remove-member"})
+_PER_CALL_ONLY = frozenset(
+    {"secret.move", "msad.group.add-member", "msad.group.remove-member", "policy.switch_on"}
+)
 
 
 @pytest.mark.asyncio

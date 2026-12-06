@@ -193,16 +193,17 @@ func runTenantSettingSet(
 		items  []api.TenantOperationSettingItem
 		result any
 	)
+	label := connectorID + "/" + key
 	if group {
 		resp, gerr := putTenantGroupSetting(cmd.Context(), backplaneURL, connectorID, key, tenantID, body)
 		if gerr != nil {
-			return renderTenantSettingError(cmd, backplaneURL, gerr, flags.jsonOut)
+			return renderTenantSettingSetError(cmd, backplaneURL, label, gerr, flags.jsonOut)
 		}
 		items, result = resp.Items, resp
 	} else {
 		item, oerr := putTenantOperationSetting(cmd.Context(), backplaneURL, connectorID, key, tenantID, body)
 		if oerr != nil {
-			return renderTenantSettingError(cmd, backplaneURL, oerr, flags.jsonOut)
+			return renderTenantSettingSetError(cmd, backplaneURL, label, oerr, flags.jsonOut)
 		}
 		items, result = []api.TenantOperationSettingItem{*item}, item
 	}
@@ -213,6 +214,16 @@ func runTenantSettingSet(
 		connectorID, key, tenantSettingWord(enabled))
 	printTenantSettingItems(cmd.OutOrStdout(), items)
 	return nil
+}
+
+// renderTenantSettingSetError prints a switch-on that waits for approval
+// (202), or the error of the write.
+func renderTenantSettingSetError(cmd *cobra.Command, backplaneURL, label string, err error, jsonOut bool) error {
+	var sw *switchOnWaiting
+	if errors.As(err, &sw) {
+		return printWaiting(cmd, label, sw.waiting, jsonOut)
+	}
+	return renderTenantSettingError(cmd, backplaneURL, err, jsonOut)
 }
 
 func renderTenantSettingError(cmd *cobra.Command, backplaneURL string, err error, jsonOut bool) error {
@@ -305,6 +316,9 @@ func putTenantOperationSetting(
 	if err != nil {
 		return nil, err
 	}
+	if waiting := switchOnWaitingFrom(resp.StatusCode(), resp.Body); waiting != nil {
+		return nil, waiting
+	}
 	if resp.StatusCode() != http.StatusOK || resp.JSON200 == nil {
 		return nil, &httpResponseError{statusCode: resp.StatusCode(), body: resp.Body}
 	}
@@ -333,6 +347,9 @@ func putTenantGroupSetting(
 	)
 	if err != nil {
 		return nil, err
+	}
+	if waiting := switchOnWaitingFrom(resp.StatusCode(), resp.Body); waiting != nil {
+		return nil, waiting
 	}
 	if resp.StatusCode() != http.StatusOK || resp.JSON200 == nil {
 		return nil, &httpResponseError{statusCode: resp.StatusCode(), body: resp.Body}

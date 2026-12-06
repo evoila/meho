@@ -213,6 +213,7 @@ from meho_backplane.operations.grant_approval import (
     grant_facts,
     is_rights_change,
     nobody_approves_reason,
+    platform_admin_card_refusal,
 )
 from meho_backplane.operations.op_class_of import request_op_class
 from meho_backplane.operations.people_behind import (
@@ -5148,9 +5149,12 @@ def _check_approver_role_floor(operator: Operator, request: ApprovalRequest) -> 
     approver is read as recorded at the decision: the agent's own resume
     and the hosted-run resume do not look at who approved again. So the
     role is checked here, at the decision, before any state change. An operation
-    without a floor is not affected.
+    without a floor is not affected. A request whose card needs a platform
+    admin (:func:`~meho_backplane.operations.grant_approval.platform_admin_card_refusal`)
+    is refused for anyone else here too.
     """
     denial = role_floor_denial(request.op_id, operator.tenant_role)
+    denial = denial or platform_admin_card_refusal(operator, request)
     if denial is not None:
         raise ApprovalRoleFloorError(
             request.id,

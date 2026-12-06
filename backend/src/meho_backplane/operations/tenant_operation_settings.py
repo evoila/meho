@@ -52,6 +52,7 @@ from meho_backplane.db.models import (
     TenantOperationSetting,
 )
 from meho_backplane.operations._lookup import parse_connector_id
+from meho_backplane.operations.switch_record import switch_audit_fields
 
 __all__ = [
     "OP_TENANT_OPERATION_SETTING",
@@ -59,6 +60,7 @@ __all__ = [
     "TenantOperationSettingNotFoundError",
     "TenantOperationSettingsResponse",
     "TenantOwnsConnectorError",
+    "builtin_rows_for_setting",
     "list_operation_settings",
     "load_tenant_settings",
     "set_group_setting",
@@ -207,6 +209,75 @@ async def _load_builtin_ops(
     return [(op_id, group_key, bool(is_enabled)) for op_id, group_key, is_enabled in rows.all()]
 
 
+async def _builtin_group_id(
+    session: AsyncSession, triple: tuple[str, str, str], *, connector_id: str, group_key: str
+) -> uuid.UUID:
+    """The id of the built-in group *group_key*; refuse a group that does not exist."""
+    product, version, impl_id = triple
+    group_id = (
+        await session.execute(
+            select(OperationGroup.id).where(
+                OperationGroup.tenant_id.is_(None),
+                OperationGroup.product == product,
+                OperationGroup.version == version,
+                OperationGroup.impl_id == impl_id,
+                OperationGroup.group_key == group_key,
+            )
+        )
+    ).scalar_one_or_none()
+    if group_id is None:
+        raise TenantOperationSettingNotFoundError(
+            f"group {group_key!r} not found on connector {connector_id!r}"
+        )
+    return group_id
+
+
+async def builtin_rows_for_setting(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    connector_id: str,
+    op_id: str | None,
+    group_key: str | None,
+) -> tuple[list[tuple[EndpointDescriptor, str | None]], dict[str, bool]]:
+    """The built-in rows a setting write of *op_id* or *group_key* acts on, and the settings.
+
+    Each row comes with its group key. Refuses like the writes:
+    :class:`TenantOwnsConnectorError` and :class:`TenantOperationSettingNotFoundError`.
+    Reads only.
+    """
+    triple = await _resolve_builtin_connector(
+        session, tenant_id=tenant_id, connector_id=connector_id
+    )
+    product, version, impl_id = triple
+    stmt = (
+        select(EndpointDescriptor, OperationGroup.group_key)
+        .outerjoin(OperationGroup, EndpointDescriptor.group_id == OperationGroup.id)
+        .where(
+            EndpointDescriptor.tenant_id.is_(None),
+            EndpointDescriptor.product == product,
+            EndpointDescriptor.version == version,
+            EndpointDescriptor.impl_id == impl_id,
+        )
+    )
+    if group_key is not None:
+        group_id = await _builtin_group_id(
+            session, triple, connector_id=connector_id, group_key=group_key
+        )
+        stmt = stmt.where(EndpointDescriptor.group_id == group_id)
+    else:
+        stmt = stmt.where(EndpointDescriptor.op_id == op_id)
+    rows = [(row, key) for row, key in (await session.execute(stmt)).all()]
+    if not rows and group_key is None:
+        raise TenantOperationSettingNotFoundError(
+            f"operation {op_id!r} not found on connector {connector_id!r}"
+        )
+    current = await load_tenant_settings(
+        session, tenant_id=tenant_id, product=product, version=version, impl_id=impl_id
+    )
+    return rows, current
+
+
 async def _apply(
     session: AsyncSession,
     *,
@@ -266,7 +337,7 @@ async def _audit(
         operator_sub=operator.sub,
         operator_tenant_id=operator.tenant_id,
         op_id=OP_TENANT_OPERATION_SETTING,
-        payload=payload,
+        payload={**payload, **switch_audit_fields(operator)},
         # A settings change, not a run (#5864).
         event_class=AuditEventClass.CONFIG_CHANGE,
     )
@@ -342,21 +413,9 @@ async def set_group_setting(
         product, version, impl_id = await _resolve_builtin_connector(
             session, tenant_id=tenant_id, connector_id=connector_id
         )
-        group_id = (
-            await session.execute(
-                select(OperationGroup.id).where(
-                    OperationGroup.tenant_id.is_(None),
-                    OperationGroup.product == product,
-                    OperationGroup.version == version,
-                    OperationGroup.impl_id == impl_id,
-                    OperationGroup.group_key == group_key,
-                )
-            )
-        ).scalar_one_or_none()
-        if group_id is None:
-            raise TenantOperationSettingNotFoundError(
-                f"group {group_key!r} not found on connector {connector_id!r}"
-            )
+        group_id = await _builtin_group_id(
+            session, (product, version, impl_id), connector_id=connector_id, group_key=group_key
+        )
         ops = await _load_builtin_ops(
             session, product=product, version=version, impl_id=impl_id, group_id=group_id
         )

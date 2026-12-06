@@ -31,6 +31,7 @@ __all__ = [
     "POLICY_EDIT_RESPONSES",
     "edit_waits",
     "op_edit_params",
+    "op_switch_on_params",
     "policy_edit_answer",
     "remove_override_params",
 ]
@@ -54,7 +55,10 @@ OP_PATCH_RESPONSES: dict[int | str, dict[str, Any]] = {
         "description": (
             "category / labels were sent: the change waits until a tenant admin approves "
             "it in the web console. With CUSTOM_POLICY on, safety_level / requires_approval "
-            "were sent: the change waits until an admin approves it in the web console."
+            "were sent: the change waits until an admin approves it in the web console. "
+            "is_enabled=true from a caller who is not a person in the web console: the "
+            "switch-on waits until an Admin approves it (a platform admin for the whole "
+            "install)."
         ),
     },
 }
@@ -82,6 +86,21 @@ def op_edit_params(
         value = getattr(body, name)
         if value is not None:
             params[name] = value
+    return params
+
+
+def op_switch_on_params(
+    connector_id: str, op_id: str, body: EditOpBody, operator: Operator
+) -> dict[str, Any]:
+    """The params of ``policy.switch_on`` for a PATCH with ``is_enabled=true``."""
+    params: dict[str, Any] = {
+        "what": "operation",
+        "connector_id": connector_id,
+        "op_id": op_id,
+        "tenant_id": str(operator.tenant_id),
+    }
+    if body.reason is not None:
+        params["reason"] = body.reason
     return params
 
 

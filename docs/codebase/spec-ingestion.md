@@ -1919,6 +1919,63 @@ itself only. Other tenants keep the install default.
 - **Scope.** Only on and off. Risk levels and approval flags are not
   per tenant.
 
+### A switch-on waits for an Admin unless a person in the web console makes it
+
+Only a person in the web console (caller kind `person`,
+`auth/caller_kind.py`) switches an operation, a group or a connector on at
+once. Every other caller asks, and the switch-on waits for an Admin's
+approval. That covers a person's token used by a tool (the CLI, REST,
+MCP), an agent login, a service login, a hosted agent run and a runner
+login. There is no setting.
+
+| Path | `what` in `policy.switch_on` |
+|---|---|
+| `PATCH /api/v1/connectors/{id}/operations/{op}` with `is_enabled=true`, MCP `meho_connector_edit_op` | `operation` |
+| `POST /api/v1/connectors/{id}/enable`, MCP `meho_connector_enable` | `connector` |
+| `PUT .../tenant-settings/operations/{op}` | `tenant_operation` |
+| `PUT .../tenant-settings/groups/{group_key}` | `tenant_group` |
+| `call_operation` of `policy-registry-1.x` / `policy.switch_on` (the way an agent asks) | any |
+
+- **Plan first.** `operations/ingest/switch_plan.py` works out what the
+  call turns on, with the rules and the refusals of the write, and writes
+  nothing. A call that turns nothing on (the operation is already on, every
+  group is already enabled, a tenant setting to off) runs as before.
+- **The request.** `connectors/policy/switch_on.py` asks with the typed
+  operation `policy.switch_on` through `call_operation`. It is `dangerous`,
+  needs approval on every call (no standing grant, no run approval) and
+  has the role floor `tenant_admin` for the approver. The REST routes
+  answer `202` with `ClassificationRequestResponse` (the PATCH answer
+  shape); its `message` says who approves and names the request id. The
+  MCP tools answer `status: awaiting_approval` with the request id. The
+  CLI prints the request id and exits 0.
+- **Alone.** From a caller who is not a person, `is_enabled=true` with
+  `custom_description`, `safety_level` or `requires_approval` is refused
+  (`400` / `-32602` `switch_on_alone`). A `reason` may come with it.
+- **The card.** The approval card names the connector, the group or the
+  operation, the scope (`tenant` or `install`), how many operations go
+  from off to on (`ops_switched_on`), their highest risk level (with the
+  stored overrides), the groups, every op id it turns on, and the kind of
+  caller who asked (`requested_by`).
+- **Who approves.** An Admin of the tenant for a switch-on of the tenant.
+  A platform admin for one of the whole install (an import for the
+  install, a built-in connector) or of another tenant: the approval queue
+  checks the card with `grant_approval.platform_admin_card_refusal` next to
+  the role floor. A machine login never approves. A person approves their
+  own request (also one of their own token) only where the rules for an
+  own change allow it.
+- **The run.** The approved run works the card out again with the rights
+  of the person who runs it and refuses when it differs from the approved
+  card. A run that was not approved is refused.
+- **Audit.** Every audit row of a switch change (`meho_connector_edit_op`
+  with `is_enabled`, `meho_connector_enable`, `meho_connector_disable`,
+  `meho_connector_enable_group`, `meho_connector_tenant_setting`) has
+  `caller_kind` and `approval_request_id` in its payload
+  (`operations/switch_record.py`). After an approval, `caller_kind` is the
+  kind of the caller who asked.
+- **Switching off** is not changed: it runs at once for every caller.
+- The web console calls the service in process with a web session, so a
+  person there switches on at once.
+
 ### Operator-selectable auth scheme on a non-catalog ingest (#2289)
 
 Boot stamping (above) makes a *shipped* profile-backed catalog row

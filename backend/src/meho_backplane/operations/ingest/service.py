@@ -178,6 +178,7 @@ from meho_backplane.operations.op_policy import (
     load_overrides,
     remove_override,
 )
+from meho_backplane.operations.switch_record import switch_audit_fields
 from meho_backplane.operations.tenant_operation_settings import load_tenant_settings
 from meho_backplane.settings import get_settings
 
@@ -1216,6 +1217,7 @@ class ReviewService:
             }
             if is_enabled is not None:
                 payload["is_enabled_set_to"] = is_enabled
+                payload.update(switch_audit_fields(self._operator))
             await write_audit_row(
                 session,
                 operator_sub=self._operator.sub,
@@ -1813,6 +1815,7 @@ class ReviewService:
                     "to_status": "enabled",
                     "ops_cascade_count": ops_changed,
                     "ops_excluded_for_operator_override": sorted(overridden_op_ids),
+                    **switch_audit_fields(self._operator),
                 },
             )
             await session.commit()
@@ -2000,6 +2003,7 @@ class ReviewService:
                     "already_at_target_count": len(already_at_target),
                     "ops_cascade_count": ops_changed,
                     "ops_excluded_for_operator_override": sorted(excluded_op_ids),
+                    **switch_audit_fields(self._operator),
                 },
             )
             await session.commit()

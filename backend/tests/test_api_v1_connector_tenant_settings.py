@@ -39,6 +39,7 @@ from meho_backplane.settings import get_settings
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import ISSUER as _ISSUER
 from ._oidc_jwt_helpers import make_rsa_keypair, mint_token, mock_discovery_and_jwks, public_jwks
+from ._rest_write_helpers import switch_on_at_once
 
 _TENANT_A = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaa5029")
 _TENANT_B = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbb5029")
@@ -72,7 +73,9 @@ def client() -> Iterator[TestClient]:
     app.add_middleware(AuditMiddleware)
     app.add_middleware(RequestContextMiddleware)
     app.include_router(router)
-    yield TestClient(app)
+    # These tests check what a write does; a switch-on with a token waits
+    # (test_switch_on_waits_for_admin.py), so the caller is a web session.
+    yield TestClient(switch_on_at_once(app))
 
 
 async def _seed(*, tenant_id: uuid.UUID | None = None) -> None:

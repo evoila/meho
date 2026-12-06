@@ -137,6 +137,7 @@ __all__ = [
     "is_rights_change_op",
     "may_make_alone",
     "nobody_approves_reason",
+    "platform_admin_card_refusal",
     "platform_admin_reason",
     "register_grant_op",
     "register_harmless_keys_rule",
@@ -308,6 +309,18 @@ def register_platform_admin_approves(
     made. :func:`check_rights_change_approval` refuses any other approver.
     """
     _PLATFORM_ADMIN_APPROVES[op_id] = check
+
+
+def platform_admin_card_refusal(operator: Operator, request: ApprovalRequest) -> str | None:
+    """Why *operator* may not approve *request*: its card needs a platform admin; else ``None``.
+
+    The check registered with :func:`register_platform_admin_approves`, for
+    every request of the operation, also one that is not a change of
+    rights. The approval queue runs it with the role floor of the operation.
+    """
+    if operator.platform_admin:
+        return None
+    return _card_check(_PLATFORM_ADMIN_APPROVES, request)
 
 
 #: A check of a call that may wait: (approval card, params, tenant, whether the card

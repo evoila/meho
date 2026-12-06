@@ -151,6 +151,10 @@ func runTransition(cmd *cobra.Command, p transitionParams, opts transitionOption
 	}
 	auditID, err := postTransition(cmd.Context(), backplaneURL, p.Verb, opts.ConnectorID)
 	if err != nil {
+		var sw *switchOnWaiting
+		if errors.As(err, &sw) {
+			return printWaiting(cmd, opts.ConnectorID, sw.waiting, opts.JSONOut)
+		}
 		var he *httpResponseError
 		if errors.As(err, &he) {
 			return renderHTTPStatus(cmd, backplaneURL, he.statusCode, he.body, opts.JSONOut)
@@ -200,6 +204,9 @@ func postTransition(
 		)
 		if rerr != nil {
 			return nil, rerr
+		}
+		if waiting := switchOnWaitingFrom(resp.StatusCode(), resp.Body); waiting != nil {
+			return nil, waiting
 		}
 		if resp.StatusCode() != http.StatusNoContent {
 			return nil, &httpResponseError{statusCode: resp.StatusCode(), body: resp.Body}

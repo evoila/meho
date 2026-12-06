@@ -31,16 +31,23 @@ Errors: 404 when the connector has no built-in operations or the operation /
 group does not exist; 409 ``tenant_owns_connector`` when the tenant has its
 own copy of the connector (its own rows are then the switch). Every change
 writes one audit row (``meho_connector_tenant_setting``).
+
+A write that turns an operation on switches it on at once only for a
+person in the web console. Any other caller gets ``202``: the switch-on
+waits for an Admin's approval (:mod:`meho_backplane.api.v1._switch_on`).
 """
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi import status as http_status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
+from meho_backplane.api.v1._switch_on import SWITCH_ON_RESPONSES, rest_switch_on
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import authorize_tenant_scope, require_role
 from meho_backplane.operations.tenant_operation_settings import (
@@ -103,6 +110,28 @@ def _http_error(
     return HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=exc.message)
 
 
+def _switch_on_params(
+    connector_id: str,
+    tenant_id: UUID,
+    body: TenantSettingBody,
+    *,
+    op_id: str | None = None,
+    group_key: str | None = None,
+) -> dict[str, Any]:
+    """The params of ``policy.switch_on`` for one tenant setting write."""
+    params: dict[str, Any] = {
+        "what": "tenant_group" if group_key is not None else "tenant_operation",
+        "connector_id": connector_id,
+        "tenant_id": str(tenant_id),
+        "enabled": body.enabled,
+    }
+    if group_key is not None:
+        params["group_key"] = group_key
+    else:
+        params["op_id"] = op_id
+    return params
+
+
 @router.get(
     "/{connector_id}/tenant-settings",
     response_model=TenantOperationSettingsResponse,
@@ -123,6 +152,7 @@ async def list_tenant_settings_endpoint(
 @router.put(
     "/{connector_id}/tenant-settings/operations/{op_id:path}",
     response_model=TenantOperationSettingItem,
+    responses=SWITCH_ON_RESPONSES,
 )
 async def set_tenant_operation_setting_endpoint(
     connector_id: str,
@@ -130,13 +160,23 @@ async def set_tenant_operation_setting_endpoint(
     body: TenantSettingBody,
     operator: Operator = _require_admin,
     tenant_id: UUID | None = _TENANT_QUERY,
-) -> TenantOperationSettingItem:
+) -> TenantOperationSettingItem | JSONResponse:
     """Turn one built-in operation on or off for the tenant, or back to the install default.
 
     The ``op_id`` path parameter uses the ``:path`` converter so an op id
     with slashes (``GET:/api/vcenter/cluster``) round-trips.
+
+    A write that turns the operation on, from a caller who is not a person
+    in the web console, waits for an Admin's approval: ``202`` with the
+    approval request id (:mod:`meho_backplane.api.v1._switch_on`).
     """
     target_tenant = authorize_tenant_scope(operator, tenant_id)
+    waiting = await rest_switch_on(
+        operator,
+        _switch_on_params(connector_id, target_tenant, body, op_id=op_id),
+    )
+    if waiting is not None:
+        return waiting
     try:
         return await set_operation_setting(
             operator,
@@ -152,6 +192,7 @@ async def set_tenant_operation_setting_endpoint(
 @router.put(
     "/{connector_id}/tenant-settings/groups/{group_key}",
     response_model=TenantGroupSettingResponse,
+    responses=SWITCH_ON_RESPONSES,
 )
 async def set_tenant_group_setting_endpoint(
     connector_id: str,
@@ -159,9 +200,20 @@ async def set_tenant_group_setting_endpoint(
     body: TenantSettingBody,
     operator: Operator = _require_admin,
     tenant_id: UUID | None = _TENANT_QUERY,
-) -> TenantGroupSettingResponse:
-    """Turn every built-in operation in one group on or off for the tenant, or back to default."""
+) -> TenantGroupSettingResponse | JSONResponse:
+    """Turn every built-in operation in one group on or off for the tenant, or back to default.
+
+    A write that turns an operation of the group on, from a caller who is
+    not a person in the web console, waits for an Admin's approval:
+    ``202`` with the approval request id.
+    """
     target_tenant = authorize_tenant_scope(operator, tenant_id)
+    waiting = await rest_switch_on(
+        operator,
+        _switch_on_params(connector_id, target_tenant, body, group_key=group_key),
+    )
+    if waiting is not None:
+        return waiting
     try:
         items = await set_group_setting(
             operator,

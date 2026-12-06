@@ -319,6 +319,27 @@ The code is in `targets/high_risk.py`. No decision reads the mark yet.
   `host` or `hostaddr` query parameter (`?host=db1:5432&host=db2:5432`,
   or `?host=db1,db2`). A socket path is no host.
 
+**Every Keycloak target is high risk until a Platform Admin lowers it.**
+A target with the product `keycloak` counts as high risk, also when its
+address is not MEHO's login address. A second name or address of MEHO's
+own Keycloak (an IP, a second DNS name) then is high risk from the
+start. MEHO decides this from the stored product only and reads nothing
+from the target over the network.
+
+- The read surfaces show this default with the source `meho`. It is
+  never stored, and never copied to a target at the same address.
+- "Lowered" is stored as `high_risk=false` with `high_risk_source='admin'`
+  (`is_lowered`). A lowered Keycloak target is not high risk.
+- MEHO's own login address wins: a lowered target at that address is
+  high risk.
+- `apply_target_update` takes the lowering away when the `product`,
+  `host`, `port`, `fqdn`, `tls_server_name` or `extras.scheme` changes
+  (`drop_lowering_if_moved`, inside the row lock of the change). The
+  stored source goes back to empty, so the target is high risk again. A
+  change of other fields, for example the notes, keeps the lowering.
+- A write that does not go through `apply_target_update` (a direct
+  database update) keeps the lowering.
+
 Addresses are compared in lower case, without a trailing dot and
 without a port. A name is never resolved to an IP, or an IP to a name.
 When MEHO cannot read its settings, every Keycloak target counts as its
@@ -340,15 +361,17 @@ its `meho` mark when its address changes.
 - A fail-closed answer is not stored: a stored `meho` mark never goes
   away, and the reader gives the fail-closed answer by itself.
 
-**A target change never sets or clears the mark.** `high_risk` and
+**A target change never sets or clears the mark by a sent value.** It
+only takes a lowering away when the address changes (see above). `high_risk` and
 `high_risk_source` are not fields of `TargetCreate` or `TargetUpdate`,
 so a body that sends them gets 422. The two names are refused as keys
 of `extras` and `extras_changes` too (`refuse_mark_keys`).
 
 **Reading the mark.** `is_high_risk(target)` says yes when the stored
-mark is yes, or when `meho_own_reason` says yes now. The read surfaces
-show `high_risk_view(target)`: the same answer, and its source (`meho`
-for a component of MEHO that has no stored mark yet). They are
+mark is yes, when `meho_own_reason` says yes now, or when the target is
+a Keycloak target that is not lowered. The read surfaces show
+`high_risk_view(target)`: the same answer, and its source (`meho` for a
+target that is high risk by MEHO's default and has no stored mark). They are
 `GET /api/v1/targets`, `GET /api/v1/targets/{name}`, MCP
 `list_targets`, `meho targets list` (column `HIGH RISK`),
 `meho targets describe` (line `high_risk:`) and the console target

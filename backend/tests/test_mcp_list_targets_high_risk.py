@@ -57,6 +57,14 @@ _TARGETS = (
         "high_risk_source": "admin",
     },
     {"name": "web", "product": "linux", "host": "web.example"},
+    {"name": "login", "product": "keycloak", "host": "kc.example"},
+    {
+        "name": "lowered",
+        "product": "keycloak",
+        "host": "kc2.example",
+        "high_risk": False,
+        "high_risk_source": "admin",
+    },
 )
 
 
@@ -96,6 +104,8 @@ async def test_list_targets_shows_the_mark_while_the_switch_is_on(
         "cluster": (True, "admin"),
         "store": (True, "meho"),
         "web": (False, None),
+        "login": (True, "meho"),
+        "lowered": (False, None),
     }
 
 
@@ -110,7 +120,9 @@ async def test_list_targets_is_as_before_while_the_switch_is_off(
 
     rows = _list(client)
 
-    assert [sorted(row) for row in rows] == [["aliases", "host", "id", "name", "product"]] * 3
+    assert [sorted(row) for row in rows] == [["aliases", "host", "id", "name", "product"]] * len(
+        _TARGETS
+    )
 
 
 @pytest.mark.parametrize("on", [True, False])

@@ -15,6 +15,13 @@ by itself, with the source ``meho``, on its own components
 * a ``postgres`` target at a host of MEHO's own database address: every
   host of a host list, also the ``host`` and ``hostaddr`` query values.
 
+Every other Keycloak target is high risk too, until a Platform Admin lowers
+it (:func:`is_lowered`): a second name or address of MEHO's own login
+system must not pass as low risk. This default is read from the stored
+product only. It is never stored and never copied to a peer. A change of
+the address takes a lowering away (:func:`drop_lowering_if_moved`), and
+MEHO's own login address is high risk also when it is lowered.
+
 An agent reads the mark only while the switch ``AGENT_TARGET_HIGH_RISK`` is
 on (:func:`agent_sees_mark`); the operator surfaces always show it.
 
@@ -26,7 +33,8 @@ A target at the same ``host`` or ``fqdn`` as a high-risk target of the same
 tenant gets the mark too, with the source ``admin``
 (:func:`mark_after_write`). A high-risk target here has the stored mark, or
 is MEHO's own component by the settings MEHO reads now. A mark is never
-cleared here: the register and change paths only add it.
+cleared here: the register and change paths only add it, and take only a
+lowering away.
 
 :func:`is_high_risk` is the one reader a decision uses. No decision reads it
 yet.
@@ -57,8 +65,11 @@ __all__ = [
     "HighRiskSource",
     "MehoOwnReason",
     "agent_sees_mark",
+    "drop_lowering_if_moved",
     "high_risk_view",
     "is_high_risk",
+    "is_lowered",
+    "lowering_address",
     "mark_after_write",
     "mark_meho_own",
     "meho_own_reason",
@@ -82,6 +93,8 @@ _KEYCLOAK_PRODUCT: Final = "keycloak"
 _POSTGRES_PRODUCT: Final = "postgres"
 _ADDRESS_FIELDS: Final = ("host", "fqdn", "tls_server_name")
 _COPY_FIELDS: Final = ("host", "fqdn")
+#: The fields whose change takes a lowering away, with ``extras.scheme``.
+_LOWERING_FIELDS: Final = ("product", "host", "port", "fqdn", "tls_server_name")
 _OWN_PRODUCTS: Final = (_VAULT_PRODUCT, _KEYCLOAK_PRODUCT, _POSTGRES_PRODUCT)
 _DATABASE_HOST_KEYS: Final = frozenset({"host", "hostaddr"})
 
@@ -220,25 +233,60 @@ def agent_sees_mark() -> bool:
     return bool(settings is not None and settings.agent_target_high_risk)
 
 
-def is_high_risk(target: Any) -> bool:
-    """Whether *target* is high risk: the stored mark, or MEHO's own component now."""
-    if getattr(target, "high_risk", False):
+def is_lowered(target: Any) -> bool:
+    """Whether a Platform Admin lowered *target*: ``high_risk`` no, source ``admin``."""
+    return not getattr(target, "high_risk", False) and (
+        getattr(target, "high_risk_source", None) == SOURCE_ADMIN
+    )
+
+
+def _meho_default(target: Any) -> bool:
+    """Whether MEHO counts *target* as high risk without a stored mark.
+
+    MEHO's own component now, or a Keycloak target that is not lowered.
+    """
+    if meho_own_reason(target, read_settings()) is not None:
         return True
-    return meho_own_reason(target, read_settings()) is not None
+    return _product(target) == _KEYCLOAK_PRODUCT and not is_lowered(target)
+
+
+def is_high_risk(target: Any) -> bool:
+    """Whether *target* is high risk: the stored mark, or MEHO's default (:func:`_meho_default`)."""
+    return bool(getattr(target, "high_risk", False)) or _meho_default(target)
 
 
 def high_risk_view(target: Any) -> tuple[bool, HighRiskSource | None]:
     """The mark a read shows: :func:`is_high_risk`, and who set it.
 
-    A target that is MEHO's own component but carries no stored mark yet
-    shows the source ``meho``.
+    A target that is high risk by MEHO's default, with no stored mark, shows
+    the source ``meho``.
     """
-    source = getattr(target, "high_risk_source", None)
     if getattr(target, "high_risk", False):
-        return True, source
-    if meho_own_reason(target, read_settings()) is not None:
+        return True, getattr(target, "high_risk_source", None)
+    if _meho_default(target):
         return True, SOURCE_MEHO
     return False, None
+
+
+def lowering_address(target: Any) -> tuple[object, ...]:
+    """The values whose change takes a lowering of *target* away.
+
+    The product, ``host``, ``port``, ``fqdn``, ``tls_server_name`` and
+    ``extras.scheme``, as stored.
+    """
+    extras = getattr(target, "extras", None)
+    scheme = extras.get("scheme") if isinstance(extras, dict) else None
+    return (*(getattr(target, name, None) for name in _LOWERING_FIELDS), scheme)
+
+
+def drop_lowering_if_moved(row: TargetORM, before: tuple[object, ...]) -> None:
+    """Take the lowering of *row* away when :func:`lowering_address` changed from *before*.
+
+    The row has no stored mark after this, so a Keycloak target is high
+    risk again by MEHO's default.
+    """
+    if is_lowered(row) and lowering_address(row) != before:
+        row.high_risk_source = None
 
 
 def _stored_reason(target: Any, settings: Settings | None) -> MehoOwnReason | None:

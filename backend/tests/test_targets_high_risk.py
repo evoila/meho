@@ -4,9 +4,11 @@
 """The "high risk" mark of a target (``meho_backplane.targets.high_risk``).
 
 MEHO marks its own secret store, login system and database by itself, with
-the source ``meho``. A target at the address of a marked target gets the
-mark too, with the source ``admin``. A target change never sets or clears
-the mark.
+the source ``meho``. Every other Keycloak target is high risk too, until a
+Platform Admin lowers it; a change of its address takes the lowering away.
+A target at the address of a marked target gets the mark too, with the
+source ``admin``. A target change never sets or clears the mark by a sent
+value.
 
 The tests run the register and change routes as the web console does
 (at once). The test login address is ``https://keycloak.test/realms/meho``.
@@ -78,6 +80,19 @@ def _keycloak(name: str, host: str) -> dict[str, Any]:
     return {"name": name, "product": "keycloak", "host": host, "extras": {"managed_realm": "apps"}}
 
 
+async def _insert_lowered(name: str, host: str) -> TargetORM:
+    """A Keycloak row a Platform Admin lowered: ``high_risk`` no, source ``admin``."""
+    return await _insert_target(
+        name=name,
+        product="keycloak",
+        host=host,
+        port=8443,
+        extras={"managed_realm": "apps", "scheme": "https"},
+        high_risk=False,
+        high_risk_source="admin",
+    )
+
+
 def _settings(**overrides: Any) -> SimpleNamespace:
     values = {
         "keycloak_issuer_url": "https://keycloak.test/realms/meho",
@@ -120,12 +135,93 @@ async def test_a_keycloak_target_found_by_its_tls_server_name_is_marked(
     assert (await _stored("login")).high_risk is True
 
 
-async def test_a_keycloak_target_at_another_host_is_not_marked(client: TestClient) -> None:
+async def test_a_keycloak_target_at_another_host_is_high_risk_without_a_stored_mark(
+    client: TestClient,
+) -> None:
     created = _create(client, **_keycloak("other", "other-keycloak.test"))
 
-    assert (created["high_risk"], created["high_risk_source"]) == (False, None)
+    assert (created["high_risk"], created["high_risk_source"]) == (True, "meho")
+    described = _call(client, "GET", "/api/v1/targets/other").json()
+    assert (described["high_risk"], described["high_risk_source"]) == (True, "meho")
     row = await _stored("other")
     assert (row.high_risk, row.high_risk_source) == (False, None)
+    assert is_high_risk(row) is True
+
+
+async def test_a_lowered_keycloak_target_is_not_high_risk(client: TestClient) -> None:
+    await _insert_lowered("other", "other-keycloak.test")
+
+    described = _call(client, "GET", "/api/v1/targets/other").json()
+
+    assert (described["high_risk"], described["high_risk_source"]) == (False, None)
+    assert is_high_risk(await _stored("other")) is False
+
+
+async def test_a_lowered_keycloak_target_at_meho_login_address_is_high_risk(
+    client: TestClient,
+) -> None:
+    await _insert_lowered("login", "KeyCloak.Test.")
+
+    described = _call(client, "GET", "/api/v1/targets/login").json()
+
+    assert (described["high_risk"], described["high_risk_source"]) == (True, "meho")
+    assert is_high_risk(await _stored("login")) is True
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"product": "Keycloak"},
+        {"host": "moved-keycloak.test"},
+        {"port": 9443},
+        {"fqdn": "moved-keycloak.test"},
+        {"tls_server_name": "moved-keycloak.test"},
+        {"extras_changes": {"scheme": "http"}},
+    ],
+)
+async def test_an_address_change_takes_the_lowering_away(
+    client: TestClient, change: dict[str, Any]
+) -> None:
+    await _insert_lowered("other", "other-keycloak.test")
+
+    response = _call(client, "PATCH", "/api/v1/targets/other", change)
+
+    assert response.status_code == 200, response.text
+    assert (response.json()["high_risk"], response.json()["high_risk_source"]) == (True, "meho")
+    row = await _stored("other")
+    assert (row.high_risk, row.high_risk_source) == (False, None)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"notes": "checked by the team"},
+        {"host": "other-keycloak.test", "port": 8443},
+        {"extras_changes": {"scheme": "https", "note": "kept"}},
+    ],
+)
+async def test_a_change_of_other_fields_keeps_the_lowering(
+    client: TestClient, change: dict[str, Any]
+) -> None:
+    await _insert_lowered("other", "other-keycloak.test")
+
+    response = _call(client, "PATCH", "/api/v1/targets/other", change)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["high_risk"] is False
+    row = await _stored("other")
+    assert (row.high_risk, row.high_risk_source) == (False, "admin")
+
+
+@pytest.mark.parametrize("product", ["linux", "k8s", "postgres", "keycloak-proxy"])
+async def test_targets_of_other_products_are_not_high_risk_by_default(
+    client: TestClient, product: str
+) -> None:
+    created = _create(client, name="web", product=product, host="web.test")
+
+    assert (created["high_risk"], created["high_risk_source"]) == (False, None)
+    response = _call(client, "PATCH", "/api/v1/targets/web", {"host": "moved.test"})
+    assert (response.json()["high_risk"], response.json()["high_risk_source"]) == (False, None)
 
 
 # --- 3. Database ----------------------------------------------------------------

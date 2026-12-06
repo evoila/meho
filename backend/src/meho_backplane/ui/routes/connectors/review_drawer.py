@@ -63,6 +63,7 @@ whatever legal edit arrives (the REST handler is the authority).
 from __future__ import annotations
 
 from typing import Any, Final
+from uuid import UUID
 
 import structlog
 from fastapi import HTTPException, Request
@@ -213,6 +214,19 @@ def _render_error_panel(
     )
 
 
+_AMBIGUOUS_TITLE: Final[str] = "Connector scope is ambiguous"
+
+
+def _ambiguous_message(connector_id: str) -> str:
+    """The text of the panel of an id that names a tenant row and a built-in row."""
+    return (
+        f"{connector_id!r} resolves to both a tenant-curated row and a "
+        "built-in row, so the review cannot pick one without guessing. "
+        "Disambiguate via the MCP sibling (the built-in / global scope is "
+        "tenant_admin-only and not curatable from this console)."
+    )
+
+
 def _render_edit_rejected(request: Request, *, message: str, status_code: int) -> HTMLResponse:
     """Render the "Edit rejected" panel of a refused per-op edit.
 
@@ -256,13 +270,8 @@ def _panel_from_http_exception(
         candidates = detail.get("candidates")
         return _render_error_panel(
             request,
-            title="Connector scope is ambiguous",
-            message=(
-                f"{connector_id!r} resolves to both a tenant-curated row and a "
-                "built-in row, so the review cannot pick one without guessing. "
-                "Disambiguate via the MCP sibling (the built-in / global scope is "
-                "tenant_admin-only and not curatable from this console)."
-            ),
+            title=_AMBIGUOUS_TITLE,
+            message=_ambiguous_message(connector_id),
             status_code=409,
             candidates=candidates if isinstance(candidates, list) else [],
         )
@@ -344,6 +353,9 @@ async def render_review_drawer(
         )
     except HTTPException as exc:
         _require_operator_role(operator)
+        copies = await _render_copies_panel(request, exc, connector_id=connector_id)
+        if copies is not None:
+            return copies
         return _panel_from_http_exception(request, exc, connector_id=connector_id)
     _require_review_role(operator, payload)
 
@@ -368,6 +380,59 @@ async def render_review_drawer(
     )
     _set_csrf_cookie(response, csrf_token)
     return response
+
+
+async def _render_copies_panel(
+    request: Request, exc: HTTPException, *, connector_id: str
+) -> HTMLResponse | None:
+    """The "two copies" panel with one export link per copy that has an import.
+
+    ``None`` when *exc* is not the ``409 connector_scope_ambiguous`` answer,
+    or when no copy has an imported operation; the caller then renders the
+    plain panel.
+    """
+    from meho_backplane.ui.routes.connectors.setup_file_export import (
+        copy_export_links,
+        has_imported_operations,
+    )
+
+    detail = exc.detail
+    if not (
+        exc.status_code == 409
+        and isinstance(detail, dict)
+        and detail.get("detail") == "connector_scope_ambiguous"
+        and isinstance(detail.get("candidates"), list)
+    ):
+        return None
+    with_import = []
+    for candidate in detail["candidates"]:
+        if isinstance(candidate, dict) and await has_imported_operations(
+            product=str(candidate.get("product")),
+            version=str(candidate.get("version")),
+            impl_id=str(candidate.get("impl_id")),
+            tenant_id=_candidate_tenant(candidate.get("tenant_id")),
+        ):
+            with_import.append(candidate)
+    links = copy_export_links(connector_id, with_import)
+    if not links:
+        return None
+    return get_templates().TemplateResponse(
+        request,
+        "connectors/_setup_file_copies.html",
+        {
+            "title": _AMBIGUOUS_TITLE,
+            "message": _ambiguous_message(connector_id),
+            "candidates": detail["candidates"],
+            "export_links": links,
+        },
+        status_code=409,
+    )
+
+
+def _candidate_tenant(value: object) -> UUID | None:
+    if value is None:
+        return None
+    return value if isinstance(value, UUID) else UUID(str(value))
 
 
 async def _can_export(operator: Operator, payload: ConnectorReviewPayload) -> bool:

@@ -22,6 +22,7 @@ import pytest
 import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import select, update
 
 from meho_backplane.api.v1.connectors_ingest import router as connectors_router
 from meho_backplane.auth.jwt import clear_jwks_cache
@@ -32,6 +33,7 @@ from meho_backplane.db.models import (
     OperationGroup,
     OperationPolicyOverride,
     SpecProvenance,
+    Target,
     TenantPolicy,
 )
 from meho_backplane.middleware import RequestContextMiddleware
@@ -296,7 +298,7 @@ async def test_the_file_holds_groups_operations_and_the_api_file_checksum(
     tenant = uuid.uuid4()
     await _seed(tenant)
 
-    response = _get(client, tenant_id=tenant)
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
 
     assert response.status_code == 200, response.text
     assert response.headers["content-type"] == "application/json"
@@ -352,6 +354,7 @@ async def test_the_file_holds_groups_operations_and_the_api_file_checksum(
     )
     assert items["parameter_schema_sha256"] == hashlib.sha256(schema_text.encode()).hexdigest()
     assert ops[("GET", "/loose")]["group"] is None
+    assert body["left_out"] == []
 
 
 @pytest.mark.asyncio
@@ -536,3 +539,206 @@ async def test_another_tenant_sees_neither_the_connector_nor_its_settings(
     assert refused.status_code == 404
     assert items["risk_level"] is None
     assert items["category"] is None
+
+
+@pytest.mark.asyncio
+async def test_an_operator_gets_the_file_without_the_agent_instructions(
+    client: TestClient,
+) -> None:
+    """The agent instructions need the Admin role, as in the operation detail read."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+
+    operator = _get(client, tenant_id=tenant, role="operator")
+    admin = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    assert operator.status_code == 200, operator.text
+    body = operator.json()
+    assert body["left_out"] == ["llm_instructions: needs the Admin role"]
+    assert all("llm_instructions" not in op for op in body["operations"])
+    assert "To find an item." not in operator.text
+    assert _by_path(body)[("GET", "/items")]["custom_description"] == "Lists the items."
+    assert admin.status_code == 200, admin.text
+    assert _by_path(admin.json())[("GET", "/items")]["llm_instructions"] == {
+        "a_hint": "page",
+        "when_to_call": "To find an item.",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_group_of_another_tenant_gives_nothing(client: TestClient) -> None:
+    """An operation whose group id names another tenant's group gets no group text."""
+    tenant_a = uuid.uuid4()
+    tenant_b = uuid.uuid4()
+    other = _group("other_tenant_group", tenant_id=tenant_b)
+    other.when_to_use = "The text of the other tenant."
+    async with get_sessionmaker()() as session:
+        session.add(other)
+        await session.flush()
+        session.add(_op(other.id, "crossed", tenant_id=tenant_a))
+        await session.commit()
+
+    response = _get(client, tenant_id=tenant_a)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["groups"] == []
+    assert _by_path(body)[("GET", "/crossed")]["group"] is None
+    assert "other tenant" not in response.text
+    assert "other_tenant_group" not in response.text
+
+
+async def _set_description(tenant: uuid.UUID, op_id: str, **values: Any) -> None:
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(EndpointDescriptor)
+            .where(EndpointDescriptor.tenant_id == tenant, EndpointDescriptor.op_id == op_id)
+            .values(**values)
+        )
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_an_api_file_address_in_a_description_stops_the_export(
+    client: TestClient,
+) -> None:
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    await _set_description(
+        tenant, "GET:/items", custom_description=f"Lists the items. Spec: {_SPEC_URI}"
+    )
+
+    response = _get(client, tenant_id=tenant)
+
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert "custom_description" in detail
+    assert "operation GET /items" in detail
+    assert "an API file address" in detail
+    assert _SPEC_URI not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("instructions", "field", "kind"),
+    [
+        ({"when_to_call": "Only for lab-vc-01."}, "llm_instructions.when_to_call", "name"),
+        ({"steps": [{"hint": "Use LAB-VC-01 first."}]}, "llm_instructions.steps[0].hint", "name"),
+        ({"hint": "TARGET_ID"}, "llm_instructions.hint", "id of a target"),
+        ({"hint": "TENANT_ID"}, "llm_instructions.hint", "tenant id"),
+    ],
+)
+async def test_a_target_or_the_tenant_in_the_agent_instructions_stops_the_export(
+    client: TestClient, instructions: dict[str, Any], field: str, kind: str
+) -> None:
+    """Guidance at every depth is checked, for an Admin, who gets the guidance."""
+    tenant = uuid.uuid4()
+    target_id = uuid.uuid4()
+    await _seed(tenant)
+    async with get_sessionmaker()() as session:
+        session.add(
+            Target(
+                id=target_id,
+                tenant_id=tenant,
+                name="lab-vc-01",
+                product=_PRODUCT,
+                version=_VERSION,
+                host="vc.example.test",
+            )
+        )
+        await session.commit()
+    text = json.dumps(instructions).replace("TARGET_ID", str(target_id))
+    await _set_description(
+        tenant, "GET:/items", llm_instructions=json.loads(text.replace("TENANT_ID", str(tenant)))
+    )
+
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert field in detail
+    assert kind in detail
+    assert "lab-vc-01" not in detail.lower()
+
+
+@pytest.mark.asyncio
+async def test_a_word_that_only_contains_a_target_name_does_not_stop_the_export(
+    client: TestClient,
+) -> None:
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    async with get_sessionmaker()() as session:
+        session.add(
+            Target(tenant_id=tenant, name="items", product=_PRODUCT, host="items.example.test")
+        )
+        await session.commit()
+    await _set_description(tenant, "GET:/items", custom_description="Lists the itemsets.")
+
+    response = _get(client, tenant_id=tenant)
+
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.asyncio
+async def test_a_target_name_in_a_label_stops_the_export(client: TestClient) -> None:
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    async with get_sessionmaker()() as session:
+        session.add(
+            Target(tenant_id=tenant, name="storage", product=_PRODUCT, host="s.example.test")
+        )
+        await session.commit()
+
+    response = _get(client, tenant_id=tenant)
+
+    assert response.status_code == 422, response.text
+    assert "labels.team" in response.json()["detail"]
+    assert "operation POST /items/create" in response.json()["detail"]
+
+
+async def _set_policy(tenant: uuid.UUID, classifications: list[dict[str, Any]]) -> None:
+    async with get_sessionmaker()() as session:
+        row = (
+            await session.execute(select(TenantPolicy).where(TenantPolicy.tenant_id == tenant))
+        ).scalar_one()
+        row.document = {"classifications": classifications}
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_an_operation_that_moved_group_gets_the_rule_of_its_present_group(
+    client: TestClient,
+) -> None:
+    """A rule with a group condition counts only for the operation's present group.
+
+    ``GET:/items`` is in ``reads``. The rule that names it with ``writes`` is
+    skipped, as the policy matcher skips it. Of the two rules that match, the
+    one that also names the group is more specific and wins the shared key,
+    even though it comes first in the document.
+    """
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    await _set_policy(
+        tenant,
+        [
+            {
+                "match": {"connector": _CONNECTOR_ID, "group": "reads", "op": "GET:/items"},
+                "labels": {"area": "from-reads", "present": "yes"},
+            },
+            {
+                "match": {"connector": _CONNECTOR_ID, "op": "GET:/items"},
+                "category": "inventory",
+                "labels": {"area": "from-op-only"},
+            },
+            {
+                "match": {"connector": _CONNECTOR_ID, "group": "writes", "op": "GET:/items"},
+                "category": "changes",
+                "labels": {"old": "writes"},
+            },
+        ],
+    )
+
+    items = _by_path(_get(client, tenant_id=tenant).json())[("GET", "/items")]
+
+    assert items["labels"] == {"area": "from-reads", "present": "yes"}
+    assert items["category"] == "inventory"

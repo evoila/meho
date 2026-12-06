@@ -1785,7 +1785,8 @@ the operation.
   setup file of the connector: the groups and their texts, and per
   imported operation its texts, category, labels, a stricter level or
   approval, its on/off state and its nine attributes, with the checksum
-  of the API file. Role Operator, like the review read. The format and
+  of the API file. Role Operator, like the review read; the agent
+  instructions are in the file only for a tenant Admin. The format and
   what is never in the file: `docs/codebase/connector-setup-file.md`.
 
 **A pack's declared attributes (`attributes_overlay`).** A catalog row can

@@ -1317,6 +1317,12 @@ const (
 	UiConnectorsOverridesUiConnectorsOverridesGetParamsShowReduced UiConnectorsOverridesUiConnectorsOverridesGetParamsShow = "reduced"
 )
 
+// Defines values for UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParamsPrefer.
+const (
+	UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParamsPreferBuiltin UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParamsPrefer = "builtin"
+	UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParamsPreferTenant  UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParamsPrefer = "tenant"
+)
+
 // Defines values for RunbooksIndexUiRunbooksGetParamsStatus.
 const (
 	RunbooksIndexUiRunbooksGetParamsStatusDeprecated RunbooksIndexUiRunbooksGetParamsStatus = "deprecated"
@@ -15729,6 +15735,15 @@ type UiConnectorsRegistryListUiConnectorsRegistryGetParams struct {
 	Kind    *UnderscoreKindFilter   `form:"kind,omitempty" json:"kind,omitempty"`
 }
 
+// UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParams defines parameters for UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet.
+type UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParams struct {
+	// Prefer The copy to export when the id names both: tenant or builtin.
+	Prefer *UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParamsPrefer `form:"prefer,omitempty" json:"prefer,omitempty"`
+}
+
+// UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParamsPrefer defines parameters for UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet.
+type UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParamsPrefer string
+
 // UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams defines parameters for UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGet.
 type UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams struct {
 	Product         *string `form:"product,omitempty" json:"product,omitempty"`
@@ -20183,7 +20198,7 @@ type ClientInterface interface {
 	UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGet(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet request
-	UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet(ctx context.Context, connectorId string, params *UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBody request with any body
 	UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBody(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -26643,8 +26658,8 @@ func (c *Client) UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConn
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetRequest(c.Server, connectorId)
+func (c *Client) UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet(ctx context.Context, connectorId string, params *UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetRequest(c.Server, connectorId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -50802,7 +50817,7 @@ func NewUiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdRe
 }
 
 // NewUiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetRequest generates requests for UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet
-func NewUiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetRequest(server string, connectorId string) (*http.Request, error) {
+func NewUiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetRequest(server string, connectorId string, params *UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -50825,6 +50840,28 @@ func NewUiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Prefer != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "prefer", runtime.ParamLocationQuery, *params.Prefer); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -59676,7 +59713,7 @@ type ClientWithResponsesInterface interface {
 	UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetWithResponse(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse, error)
 
 	// UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetWithResponse request
-	UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetWithResponse(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetResponse, error)
+	UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetWithResponse(ctx context.Context, connectorId string, params *UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParams, reqEditors ...RequestEditorFn) (*UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetResponse, error)
 
 	// UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBodyWithResponse request with any body
 	UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBodyWithResponse(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse, error)
@@ -75814,8 +75851,8 @@ func (c *ClientWithResponses) UiConnectorsRegistryReviewWaitingGroupsUiConnector
 }
 
 // UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetWithResponse request returning *UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetResponse
-func (c *ClientWithResponses) UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetWithResponse(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetResponse, error) {
-	rsp, err := c.UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet(ctx, connectorId, reqEditors...)
+func (c *ClientWithResponses) UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetWithResponse(ctx context.Context, connectorId string, params *UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParams, reqEditors ...RequestEditorFn) (*UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetResponse, error) {
+	rsp, err := c.UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet(ctx, connectorId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}

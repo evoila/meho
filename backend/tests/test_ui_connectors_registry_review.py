@@ -1871,6 +1871,44 @@ def test_export_button_is_hidden_without_an_imported_operation() -> None:
     assert download.status_code == 404
 
 
+def test_drawer_offers_one_export_per_copy_when_the_id_names_two() -> None:
+    """An import whose id is also a built-in connector's: the person picks the copy."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, groups=(("tenant_group", "Tenant group", "staged"),))
+    _seed_connector(tenant_id=None, groups=(("builtin_group", "Built-in group", "staged"),))
+
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+    )
+    try:
+        drawer = client.get(f"/ui/connectors/registry/{_CONNECTOR_ID}/review")
+        tenant_copy = client.get(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/setup-file?prefer=tenant"
+        )
+        builtin_copy = client.get(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/setup-file?prefer=builtin"
+        )
+        no_choice = client.get(f"/ui/connectors/registry/{_CONNECTOR_ID}/setup-file")
+    finally:
+        mock.stop()
+
+    assert drawer.status_code == 409, drawer.text
+    assert "data-registry-error" in drawer.text
+    assert "data-setup-file-copies" in drawer.text
+    base = f"/ui/connectors/registry/{_CONNECTOR_ID}/setup-file"
+    assert f'href="{base}?prefer=tenant"' in drawer.text
+    assert f'href="{base}?prefer=builtin"' in drawer.text
+    assert "Export setup file (built-in)" in drawer.text
+    assert f"Export setup file (tenant_id={_TENANT_A})" in drawer.text
+    assert tenant_copy.status_code == 200, tenant_copy.text
+    assert [g["key"] for g in tenant_copy.json()["groups"]] == ["tenant_group"]
+    assert builtin_copy.status_code == 200, builtin_copy.text
+    assert [g["key"] for g in builtin_copy.json()["groups"]] == ["builtin_group"]
+    assert no_choice.status_code == 409
+
+
 def test_export_needs_the_operator_role() -> None:
     """A person with read access only cannot download the setup file."""
     _seed_tenant(_TENANT_A, "tenant-a")

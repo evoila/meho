@@ -19,28 +19,44 @@ The setup file holds this work, so it can go to another MEHO.
 - The same stored state gives the same file, byte for byte. Keys are sorted,
   every list is sorted, and the file holds no time of the export. So a
   second export with no change has the same checksum.
+- All rows come from one read moment. On PostgreSQL the export runs in one
+  read-only `REPEATABLE READ` transaction (`begin_one_snapshot`), the form
+  of the topology walk. So a group confirmation that commits during the
+  export is in the file whole (the mark and the new answers) or not at all.
+- The agent instructions (`llm_instructions`) are in the file only for a
+  tenant Admin. The operation detail read (`GET /api/v1/operations/{id}`)
+  shows them only to a tenant Admin, and the export uses the same role
+  check. An Operator can still export: the file then has no
+  `llm_instructions` key in its operations, and `left_out` says
+  `"llm_instructions: needs the Admin role"`.
 
 Ways in, all with the role Operator (like the review read):
 
 | Way | What |
 |---|---|
 | REST | `GET /api/v1/connectors/{connector_id}/setup-file[?prefer=tenant\|builtin\|legacy]` (`api/v1/connectors_ingest.py`, `get_setup_file_endpoint`) |
-| CLI | `meho connector export <connector_id> [-o file] [--prefer ...]` (`cli/internal/cmd/connector/export.go`). Without `-o` the file goes to stdout. The CLI writes the bytes as the backplane sent them. |
-| Console | The button "Export setup file" in the review drawer of a connector (`ui/routes/connectors/setup_file_export.py`, route `GET /ui/connectors/registry/{connector_id}/setup-file`). It shows for an Operator or Admin of the tenant, and only when the connector has an imported operation. |
+| CLI | `meho connector export <connector_id> [-o file] [--prefer ...]` (`cli/internal/cmd/connector/export.go`). Without `-o` the file goes to stdout. The CLI first checks that the answer is a JSON object with the format name `meho-connector-setup` and version 1. Any other answer (for example a sign-in page with status 200) is an error, and nothing is written. With `-o` it writes through `privatefile.Write`: a private file (mode 600) in the same folder first, which then replaces the earlier file in one step. The CLI writes the bytes as the backplane sent them. |
+| Console | The button "Export setup file" in the review drawer of a connector (`ui/routes/connectors/setup_file_export.py`, route `GET /ui/connectors/registry/{connector_id}/setup-file[?prefer=tenant\|builtin]`). It shows for an Operator or Admin of the tenant, and only when the connector has an imported operation. When the id names both an import of the tenant and a built-in connector, the drawer shows the panel that lists the two copies (`built-in`, `tenant_id=<id>`) and, below it, one "Export setup file" link per copy with an imported operation (`_setup_file_copies.html`). The link carries the choice as `?prefer=`. |
 
 There is no MCP tool, no setting and no migration.
 
 ## Key types
 
 - `operations/ingest/setup_file.py`
-  - `build_setup_file(session, *, connector_id, scope, reading_tenant_id)`
-    reads the stored rows and returns the file as a sorted dict.
+  - `begin_one_snapshot(session)` makes the rest of the transaction read one
+    snapshot. It must come before any other statement.
+  - `build_setup_file(session, *, connector_id, scope, reading_tenant_id,
+    with_agent_instructions)` reads the stored rows and returns the file as
+    a sorted dict.
   - `render_setup_file(content)` gives the bytes: JSON with sorted keys, an
     indent of two spaces, UTF-8, one newline at the end.
   - `setup_file_name(connector_id)` is the download name,
     `<connector_id>.meho-setup.json`.
   - `NoImportedOperationsError`: the connector has no imported operation.
     The REST read answers `404`.
+  - `InstallValueInTextError`: a free text holds a value of this install
+    (see "What is never in the file"). The REST read answers `422`; the text
+    names the operation or group and the field, never the value.
 - `ReviewService.get_setup_file` (`operations/ingest/service.py`) finds the
   connector the same way as the review read, with the same `409` (the id
   matches a tenant connector and a built-in one) and `404` answers.
@@ -92,7 +108,8 @@ There is no MCP tool, no setting and no migration.
   ],
   "notes": [
     {"method": "DELETE", "path": "/items/{id}", "note": "approval_turned_off_at_source"}
-  ]
+  ],
+  "left_out": []
 }
 ```
 
@@ -104,18 +121,20 @@ Field by field, with the source:
 | `connector.connector_id`, `product`, `version` | The id the caller gave, and the scope MEHO found. |
 | `connector.auth_scheme` | `ingested_auth_profile.auth_scheme`: only the name of the sign-in type. Not the secret field names. `null` when the import chose none. |
 | `api_files[].sha256` | `spec_provenance.sha256`, one entry per checksum, sorted. Nothing else of that row. |
-| `groups[]` | Each `operation_group` row that holds an imported operation of the connector, sorted by `key`: `group_key`, `name`, `when_to_use`. |
-| `groups[].category`, `labels` | The policy entries that name exactly this connector and this group (`{connector, group}`, no `op`, no wildcard), from the install's policy document and the caller's tenant's. The tenant's value wins; labels add up. |
+| `groups[]` | Each `operation_group` row of the connector's own scope (tenant, product, version, implementation) that holds an imported operation of the connector, sorted by `key`: `group_key`, `name`, `when_to_use`. A group id that points outside the scope gives no group. |
+| `groups[].category`, `labels` | The policy entries that name exactly this connector and this group (`{connector, group}`, no `op`, no wildcard), from the install's policy document and the caller's tenant's. They are ordered by the rank of the policy matcher (`ClassificationEntry.rank`), so the more specific entry, then the tenant's, wins; labels add up. |
 | `groups[].confirmed` | `null`, or the time (UTC) and the kind: `person`, or `connector_package` when a connector package confirmed it (`pack:` in `attributes_confirmed_by`). Never the login id. |
 | `operations[]` | Each imported row (`source_kind = "ingested"`) of the scope, sorted by path, then method. |
 | `parameter_schema_sha256` | SHA-256 of the stored parameter schema as compact JSON with sorted keys. The import on the other MEHO can check that its API file gives the same operation. |
-| `group` | The group key, or `null` for an operation in no group. |
-| `is_enabled`, `custom_description`, `llm_instructions`, `deletes_at_import` | The row's values. |
-| `category`, `labels` | The policy entries that name exactly this operation (`{connector, op}`, no wildcard), then the `category` and `labels` of the overrides of this operation (install, then tenant). Later values win; labels add up. |
+| `group` | The group key, or `null` for an operation in no group (or in a group outside the scope). |
+| `is_enabled`, `custom_description`, `deletes_at_import` | The row's values. |
+| `llm_instructions` | The row's value, only for a tenant Admin. For any other caller the key is not there. |
+| `category`, `labels` | The policy entries that name exactly this operation (`{connector, op}`, with or without `group`, no wildcard) and match it as the policy matcher does (`ClassificationEntry.matches`: every field, the group condition against the operation's present group), ordered by the matcher's rank. Then the `category` and `labels` of the overrides of this operation (install, then tenant). Later values win; labels add up. |
 | `risk_level` | The highest override level above the row's own level, or `null`. |
 | `always_needs_approval` | `true` when an override turns approval on and the row's own flag is off. |
 | `attributes` | The nine attributes (`stored_answers` in `group_attributes.py`): seven stored on the row, the credential class and the caller-address mark from the floors. An attribute nobody confirmed is `null`. |
 | `notes[]` | One note per operation with an override that turns approval off: `approval_turned_off_at_source`. The reason text of that override is never in the file. |
+| `left_out` | `[]` for a tenant Admin; `["llm_instructions: needs the Admin role"]` for any other caller. |
 
 The overrides and the policy entries read are those of the install
 (`tenant_id IS NULL`) and those of the caller's tenant. An override that
@@ -136,14 +155,38 @@ A test reads the file and checks each one
 - typed operations of a mixed connector, and groups that hold only typed
   operations.
 
+People write free text, and a person can type such a value into it. So
+before the export answers, it checks each free text it writes: the group
+`name`, `when_to_use`, `category` and `labels`, and per operation
+`custom_description`, `llm_instructions` (at every depth, keys too),
+`category` and `labels`. It looks for the values of this install it knows:
+
+- the address of each API file of the connector (`spec_provenance.uri`);
+- the tenant id (the connector's and the caller's);
+- the id, name and other names (`aliases`) of each target of the tenant.
+
+A value counts as a whole word, not as part of a longer word, in any case.
+When one is found, the export is refused with `422`. The text names the
+operation (or group) and the field, for example
+`The text custom_description of operation GET /items holds an API file
+address`, so the person corrects the text and exports again. MEHO never
+cuts or changes the text itself.
+
 ## Dependencies
 
 - `operations/ingest/group_attributes.py` (`stored_answers`).
 - `operations/ingest/spec_provenance.py` (`load_spec_provenance`).
-- `policy/classification.py` (`RISK_LEVELS`, `has_wildcard`).
+- `policy/classification.py` (`RISK_LEVELS`, `has_wildcard`,
+  `entries_from_document`, `ClassificationEntry`, `OpCoordinates`).
+- `auth/rbac.py` (`require_role(TenantRole.TENANT_ADMIN)`, the role check of
+  the operation detail read).
 - The tables `endpoint_descriptor`, `operation_group`,
   `operation_policy_override`, `tenant_policy`, `spec_provenance`,
-  `ingested_auth_profile`.
+  `ingested_auth_profile`, `target`.
+- Tests: `tests/test_api_v1_connectors_setup_file.py` (the REST read),
+  `tests/integration/test_setup_file_one_snapshot_pg.py` (one read moment,
+  on PostgreSQL), `tests/test_ui_connectors_registry_review.py` (the
+  console), `cli/internal/cmd/connector/export_test.go` (the CLI).
 
 ## References
 

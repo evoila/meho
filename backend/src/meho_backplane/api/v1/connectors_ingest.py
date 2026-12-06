@@ -304,6 +304,7 @@ from meho_backplane.operations.ingest.list_connectors import (
     next_step_for_registered_connector,
 )
 from meho_backplane.operations.ingest.setup_file import (
+    InstallValueInTextError,
     NoImportedOperationsError,
     setup_file_name,
 )
@@ -1500,6 +1501,20 @@ _SETUP_FILE_RESPONSES: dict[int | str, dict[str, Any]] = {
 }
 
 
+#: The role check of the operation detail read (``GET /api/v1/operations/{id}``),
+#: the read that shows the agent instructions of an operation.
+_AGENT_INSTRUCTIONS_CHECK = require_role(TenantRole.TENANT_ADMIN)
+
+
+def _may_read_agent_instructions(operator: Operator) -> bool:
+    """True when *operator* passes the role check of the operation detail read."""
+    try:
+        _AGENT_INSTRUCTIONS_CHECK(operator)
+    except HTTPException:
+        return False
+    return True
+
+
 @router.get(
     "/{connector_id}/setup-file",
     response_class=Response,
@@ -1519,13 +1534,24 @@ async def get_setup_file_endpoint(
     or its address, and no tenant id, login id, target or secret. The same
     stored state gives the same bytes. Typed operations are left out.
 
+    The agent instructions of the operations are in the file only for a
+    tenant Admin, as in the operation detail read. For an Operator the file
+    leaves them out and its ``left_out`` field says so.
+
     The role and the way the connector is found are those of the review
     read, with the same ``409`` and ``404`` answers. A connector without
-    imported operations answers ``404``.
+    imported operations answers ``404``. A text that holds an API file
+    address, the tenant id, or the name or id of one of the tenant's
+    targets answers ``422`` and names the operation or group and the field.
     """
     service = ReviewService(operator)
     try:
-        content = await service.get_setup_file(connector_id, operator.tenant_id, prefer=prefer)
+        content = await service.get_setup_file(
+            connector_id,
+            operator.tenant_id,
+            prefer=prefer,
+            with_agent_instructions=_may_read_agent_instructions(operator),
+        )
     except (
         AmbiguousConnectorScopeError,
         LegacyTenantConnectorCopyError,
@@ -1534,6 +1560,10 @@ async def get_setup_file_endpoint(
         raise _review_read_error(connector_id, exc) from exc
     except NoImportedOperationsError as exc:
         raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except InstallValueInTextError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
     return Response(
         content=content,
         media_type="application/json",

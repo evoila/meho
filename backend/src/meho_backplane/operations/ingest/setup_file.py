@@ -8,7 +8,19 @@ import: the groups and their texts, and per imported operation its group, its
 texts for agents, its category and labels, a stricter risk level or approval,
 its on/off state and its nine attributes. It also holds the SHA-256 checksum
 of each API file. It never holds the API file, its address, a tenant id, a
-login id, a target, a credential or a secret path.
+login id, a target, a credential or a secret path. Before it answers, it
+checks each free text it writes for the values of the install it knows: the
+addresses of the API files, the tenant id, and the names and ids of the
+tenant's targets. A text with one of them stops the export
+(:class:`InstallValueInTextError`); MEHO never changes the text itself.
+
+The agent instructions of an operation go into the file only for a reader
+who may read them in the operation detail read (a tenant Admin). For any
+other reader the file leaves them out and says so in ``left_out``.
+
+All rows are read in one database snapshot (PostgreSQL ``REPEATABLE READ``),
+so a confirmation that commits during the export is in the file whole or
+not at all.
 
 The same stored state gives the same bytes: keys are sorted, every list is
 sorted, and the file holds no time of the export. The format is in
@@ -26,7 +38,7 @@ from datetime import UTC, datetime
 from typing import Any, Final
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import (
@@ -34,17 +46,28 @@ from meho_backplane.db.models import (
     IngestedAuthProfile,
     OperationGroup,
     OperationPolicyOverride,
+    Target,
     TenantPolicy,
 )
 from meho_backplane.operations.ingest._internals import ConnectorScope
 from meho_backplane.operations.ingest.group_attributes import stored_answers
 from meho_backplane.operations.ingest.spec_provenance import load_spec_provenance
-from meho_backplane.policy.classification import RISK_LEVELS, has_wildcard
+from meho_backplane.policy.classification import (
+    RISK_LEVELS,
+    ClassificationEntry,
+    OpCoordinates,
+    Scope,
+    entries_from_document,
+    has_wildcard,
+)
 
 __all__ = [
+    "LEFT_OUT_AGENT_INSTRUCTIONS",
     "SETUP_FILE_FORMAT",
     "SETUP_FILE_VERSION",
+    "InstallValueInTextError",
     "NoImportedOperationsError",
+    "begin_one_snapshot",
     "build_setup_file",
     "render_setup_file",
     "setup_file_name",
@@ -59,6 +82,19 @@ SETUP_FILE_VERSION: Final[int] = 1
 NOTE_APPROVAL_OFF: Final[str] = "approval_turned_off_at_source"
 
 
+#: The ``left_out`` text when the reader may not read the agent instructions.
+LEFT_OUT_AGENT_INSTRUCTIONS: Final[str] = "llm_instructions: needs the Admin role"
+
+# One read-only snapshot for the whole export (``REPEATABLE READ``, PG 16
+# manual §13.2.2), the form of the topology walk. ``SET TRANSACTION`` must
+# be the first statement of the transaction.
+_ONE_SNAPSHOT_SQL = text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+
+# A value counts only as a whole word: no letter, digit, ``_`` or ``-`` next to it.
+_BEFORE: Final[str] = r"(?<![A-Za-z0-9_-])"
+_AFTER: Final[str] = r"(?![A-Za-z0-9_-])"
+
+
 class NoImportedOperationsError(LookupError):
     """The connector has no imported operation, so it has no setup file."""
 
@@ -67,6 +103,25 @@ class NoImportedOperationsError(LookupError):
             f"connector {connector_id!r} has no imported operations, so it has no setup file."
         )
         self.connector_id = connector_id
+
+
+class InstallValueInTextError(ValueError):
+    """A text the export would write holds a value of this install.
+
+    *where* names the operation (``operation GET /items``) or the group
+    (``group reads``), *field* the field inside it (``llm_instructions.hint``),
+    *kind* what was found (``an API file address``). The value itself is
+    not in the message.
+    """
+
+    def __init__(self, *, where: str, field: str, kind: str) -> None:
+        super().__init__(
+            f"The text {field} of {where} holds {kind}, which a setup file must not carry. "
+            "Correct the text and export again."
+        )
+        self.where = where
+        self.field = field
+        self.kind = kind
 
 
 @dataclass(frozen=True)
@@ -94,6 +149,18 @@ def _schema_sha256(schema: Mapping[str, object] | None) -> str:
 def _utc_text(value: datetime) -> str:
     moment = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
     return moment.isoformat()
+
+
+async def begin_one_snapshot(session: AsyncSession) -> None:
+    """Make the rest of *session*'s transaction read one snapshot.
+
+    Call it before any other statement of the transaction. On PostgreSQL it
+    sets ``REPEATABLE READ READ ONLY``; SQLite (the unit tests) has one
+    writer and reads one state anyway.
+    """
+    conn = await session.connection()
+    if conn.dialect.name == "postgresql":
+        await session.execute(_ONE_SNAPSHOT_SQL)
 
 
 def _confirmed(group: OperationGroup) -> dict[str, str] | None:
@@ -124,10 +191,6 @@ def _visible(column: Any, tenant_id: UUID | None) -> Any:
     return or_(column.is_(None), column == tenant_id)
 
 
-def _exact(value: object, wanted: str) -> bool:
-    return isinstance(value, str) and value == wanted and not has_wildcard(value)
-
-
 def _merge(found: Iterable[tuple[str | None, Mapping[str, object] | None]]) -> _Classified:
     """Later values win: the category is replaced, labels are added key by key."""
     category: str | None = None
@@ -140,8 +203,15 @@ def _merge(found: Iterable[tuple[str | None, Mapping[str, object] | None]]) -> _
     return _Classified(category=category, labels=labels)
 
 
-async def _documents(session: AsyncSession, tenant_id: UUID | None) -> list[Mapping[str, Any]]:
-    """The install's policy document first, then the tenant's."""
+async def _entries(
+    session: AsyncSession, tenant_id: UUID | None, connector_id: str
+) -> list[ClassificationEntry]:
+    """The classification entries that name exactly this connector and one group or operation.
+
+    The install's document and, with a tenant, the tenant's. An entry with
+    a wildcard is a rule of the install, not a setting of this connector,
+    so it is left out.
+    """
     rows = (
         (
             await session.execute(
@@ -151,37 +221,31 @@ async def _documents(session: AsyncSession, tenant_id: UUID | None) -> list[Mapp
         .scalars()
         .all()
     )
-    ordered = sorted(rows, key=lambda r: r.tenant_id is not None)
-    return [r.document for r in ordered if isinstance(r.document, Mapping)]
-
-
-def _entries_for(
-    documents: Sequence[Mapping[str, Any]], connector_id: str, level: str
-) -> dict[str, list[tuple[str | None, Mapping[str, object] | None]]]:
-    """Category and labels of the entries that name exactly one group or one operation.
-
-    *level* is ``group`` (match ``{connector, group}``) or ``op`` (match
-    ``{connector, op}``, with or without ``group``). An entry with a
-    wildcard is a rule of the install, not a setting of this connector, so
-    it is left out.
-    """
-    found: dict[str, list[tuple[str | None, Mapping[str, object] | None]]] = {}
-    for document in documents:
-        for entry in document.get("classifications") or []:
-            match = entry.get("match") if isinstance(entry, Mapping) else None
-            if not isinstance(match, Mapping) or not _exact(match.get("connector"), connector_id):
+    found: list[ClassificationEntry] = []
+    for row in rows:
+        if not isinstance(row.document, Mapping):
+            continue
+        scope: Scope = "install" if row.tenant_id is None else "tenant"
+        for entry in entries_from_document(row.document, scope=scope):
+            patterns = [p for p in (entry.connector, entry.group, entry.op) if p is not None]
+            if entry.connector != connector_id or any(has_wildcard(p) for p in patterns):
                 continue
-            if level == "group" and "op" in match:
-                continue
-            key = match.get(level)
-            if not isinstance(key, str) or has_wildcard(key):
-                continue
-            if "group" in match and not isinstance(match["group"], str):
-                continue
-            if "group" in match and has_wildcard(match["group"]):
-                continue
-            found.setdefault(key, []).append((entry.get("category"), entry.get("labels")))
+            if entry.group is not None or entry.op is not None:
+                found.append(entry)
     return found
+
+
+def _matching(
+    entries: Sequence[ClassificationEntry], coords: OpCoordinates, *, level: str
+) -> list[tuple[str | None, Mapping[str, object] | None]]:
+    """Category and labels of the *level* entries that match *coords*, least specific first.
+
+    The match is the policy matcher's (:meth:`ClassificationEntry.matches`,
+    every field the entry gives, the group too), and the order is its rank,
+    so in :func:`_merge` the most specific entry wins.
+    """
+    matched = [e for e in entries if e.level == level and e.matches(coords)]
+    return [(e.category, e.labels) for e in sorted(matched, key=lambda e: e.rank)]
 
 
 def _stricter_level(code_level: str, overrides: Sequence[OperationPolicyOverride]) -> str | None:
@@ -196,22 +260,25 @@ def _stricter_level(code_level: str, overrides: Sequence[OperationPolicyOverride
 
 def _operation(
     row: EndpointDescriptor,
-    group_keys: Mapping[UUID, str],
+    group_key: str | None,
     overrides: Sequence[OperationPolicyOverride],
     doc_entries: Sequence[tuple[str | None, Mapping[str, object] | None]],
+    *,
+    with_agent_instructions: bool,
 ) -> dict[str, Any]:
     install = [o for o in overrides if o.tenant_id is None]
     tenant = [o for o in overrides if o.tenant_id is not None]
     classified = _merge([*doc_entries, *((o.category, o.labels) for o in [*install, *tenant])])
     approval_on = not row.requires_approval and any(o.requires_approval is True for o in overrides)
+    instructions = {"llm_instructions": row.llm_instructions} if with_agent_instructions else {}
     return {
         "method": row.method,
         "path": row.path,
         "parameter_schema_sha256": _schema_sha256(row.parameter_schema),
-        "group": group_keys.get(row.group_id) if row.group_id is not None else None,
+        "group": group_key,
         "is_enabled": row.is_enabled,
         "custom_description": row.custom_description,
-        "llm_instructions": row.llm_instructions,
+        **instructions,
         "category": classified.category,
         "labels": classified.labels,
         "risk_level": _stricter_level(row.safety_level, overrides),
@@ -244,6 +311,67 @@ async def _overrides(
     return found
 
 
+async def _install_values(
+    session: AsyncSession,
+    *,
+    api_file_addresses: Iterable[str],
+    tenant_ids: Iterable[UUID | None],
+) -> list[tuple[str, str]]:
+    """``(value, kind)`` of each value of the install the file must not carry."""
+    values = [(uri, "an API file address") for uri in api_file_addresses]
+    tenants = {t for t in tenant_ids if t is not None}
+    values += [(str(t), "the tenant id") for t in tenants]
+    if tenants:
+        stmt = select(Target.id, Target.name, Target.aliases).where(Target.tenant_id.in_(tenants))
+        for target_id, name, aliases in (await session.execute(stmt)).all():
+            values.append((str(target_id), "the id of a target"))
+            values += [(n, "the name of a target") for n in [name, *(aliases or [])]]
+    return [(value, kind) for value, kind in values if isinstance(value, str) and value.strip()]
+
+
+def _texts(value: object, field: str) -> Iterable[tuple[str, str]]:
+    """Each text inside *value* with its field path, keys of maps too."""
+    if isinstance(value, str):
+        yield field, value
+    elif isinstance(value, Mapping):
+        for key, inner in value.items():
+            yield f"{field}.{key}", str(key)
+            yield from _texts(inner, f"{field}.{key}")
+    elif isinstance(value, list | tuple):
+        for index, inner in enumerate(value):
+            yield from _texts(inner, f"{field}[{index}]")
+
+
+_GROUP_TEXT_FIELDS: Final[tuple[str, ...]] = ("name", "when_to_use", "category", "labels")
+_OPERATION_TEXT_FIELDS: Final[tuple[str, ...]] = (
+    "custom_description",
+    "llm_instructions",
+    "category",
+    "labels",
+)
+
+
+def _check_no_install_values(content: Mapping[str, Any], values: Sequence[tuple[str, str]]) -> None:
+    """Raise :class:`InstallValueInTextError` for the first free text that holds one of *values*."""
+    patterns = [
+        (re.compile(_BEFORE + re.escape(value) + _AFTER, re.IGNORECASE), kind)
+        for value, kind in values
+    ]
+    places: list[tuple[str, Mapping[str, Any], tuple[str, ...]]] = [
+        (f"group {g['key']}", g, _GROUP_TEXT_FIELDS) for g in content["groups"]
+    ]
+    places += [
+        (f"operation {o['method']} {o['path']}", o, _OPERATION_TEXT_FIELDS)
+        for o in content["operations"]
+    ]
+    for where, item, fields in places:
+        for name in fields:
+            for field, found in _texts(item.get(name), name):
+                for pattern, kind in patterns:
+                    if pattern.search(found):
+                        raise InstallValueInTextError(where=where, field=field, kind=kind)
+
+
 async def _auth_scheme(session: AsyncSession, scope: ConnectorScope) -> str | None:
     stmt = select(IngestedAuthProfile.auth_scheme).where(
         *_scope_clauses(IngestedAuthProfile, scope)
@@ -257,35 +385,56 @@ async def build_setup_file(
     connector_id: str,
     scope: ConnectorScope,
     reading_tenant_id: UUID | None,
+    with_agent_instructions: bool,
 ) -> dict[str, Any]:
     """The setup file of the imported operations of *scope*, as a sorted document.
 
     Only imported operations (``source_kind == "ingested"``) are in it, and
-    only the groups that hold one. The overrides and the policy entries are
-    the install's and those of *reading_tenant_id*. An override counts only
-    when it raises the level or turns approval on; one that turns approval
-    off is a note without its reason. Raises
-    :class:`NoImportedOperationsError` when the scope has no imported operation.
+    only the groups of *scope* that hold one. The overrides and the policy
+    entries are the install's and those of *reading_tenant_id*. An override
+    counts only when it raises the level or turns approval on; one that
+    turns approval off is a note without its reason. With
+    *with_agent_instructions* ``False`` the agent instructions are left out
+    and ``left_out`` says so. Call :func:`begin_one_snapshot` on *session*
+    first, so every read sees one state.
+
+    Raises :class:`NoImportedOperationsError` when the scope has no
+    imported operation, and :class:`InstallValueInTextError` when a free
+    text holds a value of the install.
     """
     rows = await _imported_rows(session, scope)
     if not rows:
         raise NoImportedOperationsError(connector_id)
     group_ids = {row.group_id for row in rows if row.group_id is not None}
     groups = (
-        (await session.execute(select(OperationGroup).where(OperationGroup.id.in_(group_ids))))
+        (
+            await session.execute(
+                select(OperationGroup).where(
+                    OperationGroup.id.in_(group_ids), *_scope_clauses(OperationGroup, scope)
+                )
+            )
+        )
         .scalars()
         .all()
         if group_ids
         else []
     )
     group_keys = {g.id: g.group_key for g in groups}
-    documents = await _documents(session, reading_tenant_id)
-    op_entries = _entries_for(documents, connector_id, "op")
+    entries = await _entries(session, reading_tenant_id, connector_id)
     overrides = await _overrides(session, scope, reading_tenant_id)
-    operations = [
-        _operation(row, group_keys, overrides.get(row.op_id, []), op_entries.get(row.op_id, []))
-        for row in rows
-    ]
+    operations = []
+    for row in rows:
+        key = group_keys.get(row.group_id) if row.group_id is not None else None
+        coords = OpCoordinates(connector_id=connector_id, group_key=key, op_id=row.op_id)
+        operations.append(
+            _operation(
+                row,
+                key,
+                overrides.get(row.op_id, []),
+                _matching(entries, coords, level="op"),
+                with_agent_instructions=with_agent_instructions,
+            )
+        )
     notes = [
         {"method": row.method, "path": row.path, "note": NOTE_APPROVAL_OFF}
         for row in rows
@@ -298,7 +447,7 @@ async def build_setup_file(
         version=scope.version,
         impl_id=scope.impl_id,
     )
-    return {
+    content = {
         "format": SETUP_FILE_FORMAT,
         "format_version": SETUP_FILE_VERSION,
         "connector": {
@@ -308,15 +457,24 @@ async def build_setup_file(
             "auth_scheme": await _auth_scheme(session, scope),
         },
         "api_files": [{"sha256": sha} for sha in sorted({p.sha256 for p in provenance})],
-        "groups": _groups(groups, _entries_for(documents, connector_id, "group")),
+        "groups": _groups(groups, connector_id, entries),
         "operations": sorted(operations, key=lambda o: (o["path"] or "", o["method"] or "")),
         "notes": sorted(notes, key=lambda n: (n["path"] or "", n["method"] or "")),
+        "left_out": [] if with_agent_instructions else [LEFT_OUT_AGENT_INSTRUCTIONS],
     }
+    values = await _install_values(
+        session,
+        api_file_addresses=[p.uri for p in provenance],
+        tenant_ids=[scope.tenant_id, reading_tenant_id],
+    )
+    _check_no_install_values(content, values)
+    return content
 
 
 def _groups(
     groups: Sequence[OperationGroup],
-    entries: Mapping[str, Sequence[tuple[str | None, Mapping[str, object] | None]]],
+    connector_id: str,
+    entries: Sequence[ClassificationEntry],
 ) -> list[dict[str, Any]]:
     """The groups of the file, sorted by key."""
     rendered = [
@@ -324,7 +482,15 @@ def _groups(
             "key": g.group_key,
             "name": g.name,
             "when_to_use": g.when_to_use,
-            **_classified_fields(_merge(entries.get(g.group_key, []))),
+            **_classified_fields(
+                _merge(
+                    _matching(
+                        entries,
+                        OpCoordinates(connector_id=connector_id, group_key=g.group_key, op_id=""),
+                        level="group",
+                    )
+                )
+            ),
             "confirmed": _confirmed(g),
         }
         for g in groups

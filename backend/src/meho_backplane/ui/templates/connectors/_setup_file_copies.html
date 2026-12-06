@@ -1,0 +1,33 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The review drawer's panel for an id that names two copies (an import of
+  the tenant and a built-in connector), with one "Export setup file" link
+  per copy that has an imported operation
+  (docs/codebase/connector-setup-file.md).
+
+  Context contract: the one of ``_registry_error.html`` (``title``,
+  ``message``, ``candidates``), and
+    * ``export_links`` -- list[dict]: each {label, prefer, href}; ``label``
+                          names the copy as the panel does (``built-in``
+                          or ``tenant_id=<id>``).
+-#}
+{% include "connectors/_registry_error.html" %}
+<div class="m-2" data-setup-file-copies>
+  <p class="text-xs">Export the setup file of one copy:</p>
+  <ul class="mt-1 flex flex-wrap gap-2">
+    {% for link in export_links %}
+      <li>
+        <a
+          class="btn btn-outline btn-xs font-mono"
+          href="{{ link.href }}"
+          download
+          data-export-setup-file="{{ link.prefer }}"
+        >
+          Export setup file ({{ link.label }})
+        </a>
+      </li>
+    {% endfor %}
+  </ul>
+</div>

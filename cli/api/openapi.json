@@ -5860,7 +5860,7 @@
           "connectors"
         ],
         "summary": "Get Setup File Endpoint",
-        "description": "Return the setup file of the imported operations of *connector_id*.\n\nThe file holds what people added after the import: groups and their\ntexts, and per imported operation its group, texts, category, labels,\na stricter risk level or approval, its on/off state and its nine\nattributes. It holds the SHA-256 of each API file, never the API file\nor its address, and no tenant id, login id, target or secret. The same\nstored state gives the same bytes. Typed operations are left out.\n\nThe role and the way the connector is found are those of the review\nread, with the same ``409`` and ``404`` answers. A connector without\nimported operations answers ``404``.",
+        "description": "Return the setup file of the imported operations of *connector_id*.\n\nThe file holds what people added after the import: groups and their\ntexts, and per imported operation its group, texts, category, labels,\na stricter risk level or approval, its on/off state and its nine\nattributes. It holds the SHA-256 of each API file, never the API file\nor its address, and no tenant id, login id, target or secret. The same\nstored state gives the same bytes. Typed operations are left out.\n\nThe agent instructions of the operations are in the file only for a\ntenant Admin, as in the operation detail read. For an Operator the file\nleaves them out and its ``left_out`` field says so.\n\nThe role and the way the connector is found are those of the review\nread, with the same ``409`` and ``404`` answers. A connector without\nimported operations answers ``404``. A text that holds an API file\naddress, the tenant id, or the name or id of one of the tenant's\ntargets answers ``422`` and names the operation or group and the field.",
         "operationId": "get_setup_file_endpoint_api_v1_connectors__connector_id__setup_file_get",
         "parameters": [
           {
@@ -19759,7 +19759,7 @@
           "ui-connectors"
         ],
         "summary": "Ui Connectors Registry Setup File",
-        "description": "Send the setup file of *connector_id* as a download.",
+        "description": "Send the setup file of *connector_id* as a download, of the copy *prefer* names.",
         "operationId": "ui_connectors_registry_setup_file_ui_connectors_registry__connector_id__setup_file_get",
         "parameters": [
           {
@@ -19770,6 +19770,22 @@
               "type": "string",
               "title": "Connector Id"
             }
+          },
+          {
+            "name": "prefer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "tenant",
+                "builtin"
+              ],
+              "type": "string",
+              "nullable": true,
+              "description": "The copy to export when the id names both: tenant or builtin.",
+              "title": "Prefer"
+            },
+            "description": "The copy to export when the id names both: tenant or builtin."
           }
         ],
         "responses": {

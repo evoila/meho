@@ -5,15 +5,23 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 
 	"github.com/spf13/cobra"
 
 	"github.com/evoila/meho/cli/internal/api"
 	"github.com/evoila/meho/cli/internal/output"
+	"github.com/evoila/meho/cli/internal/privatefile"
+)
+
+// The format name and version of the setup file this CLI writes. An answer
+// with another name or version is not a setup file it knows.
+const (
+	setupFileFormat  = "meho-connector-setup"
+	setupFileVersion = 1
 )
 
 // newExportCmd returns the `meho connector export` command.
@@ -22,8 +30,9 @@ import (
 //
 //	meho connector export <connector_id> [-o file] [--prefer tenant|builtin|legacy] [--backplane <url>]
 //
-// Hits GET /api/v1/connectors/<connector_id>/setup-file and writes the
-// file as the backplane sent it, byte for byte. Operator role suffices.
+// Hits GET /api/v1/connectors/<connector_id>/setup-file, checks that the
+// answer is a setup file, and writes it as the backplane sent it, byte for
+// byte. Operator role suffices.
 func newExportCmd() *cobra.Command {
 	var (
 		outFile           string
@@ -44,7 +53,13 @@ func newExportCmd() *cobra.Command {
 			"The file holds no tenant id, no login id of a person, no target,\n" +
 			"no credential, no secret path and no address of the API file.\n" +
 			"The same connector state gives the same file, byte for byte.\n\n" +
-			"Without -o the file goes to stdout.\n\n" +
+			"The texts for agents are in the file only for a tenant admin; for\n" +
+			"an operator the file leaves them out and says so in left_out.\n\n" +
+			"The command first checks that the answer is a setup file (its\n" +
+			"format name and version). Any other answer is an error, and no\n" +
+			"file is written. With -o the file is written as a private file\n" +
+			"that replaces an earlier one only when it is complete. Without -o\n" +
+			"the file goes to stdout.\n\n" +
 			"Role: operator.",
 		Args:          cobra.ExactArgs(1),
 		SilenceUsage:  true,
@@ -89,15 +104,36 @@ func runExport(cmd *cobra.Command, opts exportOptions) error {
 		}
 		return renderRequestError(cmd, backplaneURL, err, false)
 	}
+	if err := checkSetupFile(content); err != nil {
+		return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(err.Error()), false)
+	}
 	if opts.OutFile == "" {
 		_, err = cmd.OutOrStdout().Write(content)
 		return err
 	}
-	if err := os.WriteFile(opts.OutFile, content, 0o600); err != nil {
+	if err := privatefile.Write(opts.OutFile, content); err != nil {
 		return output.RenderError(cmd.ErrOrStderr(),
-			output.Unexpected(fmt.Sprintf("could not write %s: %v", opts.OutFile, err)), false)
+			output.Unexpected(privatefile.StdoutHint(opts.OutFile, err, "-o")), false)
 	}
 	fmt.Fprintf(cmd.ErrOrStderr(), "wrote the setup file of %s to %s\n", opts.ConnectorID, opts.OutFile)
+	return nil
+}
+
+// checkSetupFile returns an error when content is not a JSON object with the
+// format name and version of a setup file, for example a sign-in page that a
+// proxy sent with status 200.
+func checkSetupFile(content []byte) error {
+	var head struct {
+		Format        string `json:"format"`
+		FormatVersion int    `json:"format_version"`
+	}
+	if err := json.Unmarshal(content, &head); err != nil {
+		return fmt.Errorf("the backplane did not send a setup file: the answer is not a JSON object (%v)", err)
+	}
+	if head.Format != setupFileFormat || head.FormatVersion != setupFileVersion {
+		return fmt.Errorf("the backplane did not send a setup file: want format %q version %d, got %q version %d",
+			setupFileFormat, setupFileVersion, head.Format, head.FormatVersion)
+	}
 	return nil
 }
 

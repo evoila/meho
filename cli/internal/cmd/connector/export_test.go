@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -21,10 +22,15 @@ const exportFileText = "{\n  \"format\": \"meho-connector-setup\",\n  \"format_v
 
 func exportBackplane(t *testing.T, status int, body string, query *url.Values) string {
 	t.Helper()
+	return exportBackplaneTyped(t, status, "application/json", body, query)
+}
+
+func exportBackplaneTyped(t *testing.T, status int, contentType, body string, query *url.Values) string {
+	t.Helper()
 	srv := mockBackplane(t, map[string]mockHandler{
 		exportPath: func(w http.ResponseWriter, r *http.Request) {
 			*query = r.URL.Query()
-			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Type", contentType)
 			w.WriteHeader(status)
 			_, _ = w.Write([]byte(body))
 		},
@@ -103,5 +109,97 @@ func TestRunExportRefusesAnUnknownPrefer(t *testing.T) {
 	cmd, _, _ := newConfirmGroupTestCmd()
 	if err := runExport(cmd, exportOptions{ConnectorID: "example-rest-1.0", Prefer: "other"}); err == nil {
 		t.Fatal("want an error for --prefer other")
+	}
+}
+
+func TestRunExportReplacesAnEarlierFileAsAPrivateFile(t *testing.T) {
+	var query url.Values
+	backplane := exportBackplane(t, 200, exportFileText, &query)
+	cmd, _, _ := newConfirmGroupTestCmd()
+	target := filepath.Join(t.TempDir(), "setup.json")
+	if err := os.WriteFile(target, []byte("an earlier export that is longer than the new one"), 0o644); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	err := runExport(cmd, exportOptions{ConnectorID: "example-rest-1.0", OutFile: target, BackplaneOverride: backplane})
+	if err != nil {
+		t.Fatalf("runExport: %v", err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(got) != exportFileText {
+		t.Fatalf("file = %q", got)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("mode = %o, want 600", mode)
+	}
+}
+
+func TestRunExportRefusesAnAnswerThatIsNotASetupFile(t *testing.T) {
+	cases := map[string]struct {
+		contentType string
+		body        string
+	}{
+		"sign-in page":  {"text/html", "<html><body>Sign in</body></html>"},
+		"other format":  {"application/json", `{"format":"something-else","format_version":1}`},
+		"other version": {"application/json", `{"format":"meho-connector-setup","format_version":2}`},
+		"not an object": {"application/json", `[1, 2]`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var query url.Values
+			backplane := exportBackplaneTyped(t, 200, tc.contentType, tc.body, &query)
+			cmd, out, errBuf := newConfirmGroupTestCmd()
+			target := filepath.Join(t.TempDir(), "setup.json")
+			const earlier = "the earlier export"
+			if err := os.WriteFile(target, []byte(earlier), 0o600); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+
+			err := runExport(cmd, exportOptions{
+				ConnectorID: "example-rest-1.0", OutFile: target, BackplaneOverride: backplane,
+			})
+			if err == nil {
+				t.Fatal("want an error for an answer that is not a setup file")
+			}
+			got, readErr := os.ReadFile(target)
+			if readErr != nil {
+				t.Fatalf("read: %v", readErr)
+			}
+			if string(got) != earlier {
+				t.Fatalf("the earlier file changed: %q", got)
+			}
+			if out.Len() != 0 {
+				t.Fatalf("stdout should be empty, got %q", out.String())
+			}
+			if errBuf.Len() == 0 {
+				t.Fatal("stderr should name the error")
+			}
+		})
+	}
+}
+
+func TestRunExportPrintsNothingForAnAnswerThatIsNotASetupFile(t *testing.T) {
+	var query url.Values
+	backplane := exportBackplaneTyped(t, 200, "text/html", "<html>Sign in</html>", &query)
+	cmd, out, errBuf := newConfirmGroupTestCmd()
+
+	if err := runExport(cmd, exportOptions{ConnectorID: "example-rest-1.0", BackplaneOverride: backplane}); err == nil {
+		t.Fatal("want an error")
+	}
+	if out.Len() != 0 {
+		t.Fatalf("stdout should be empty, got %q", out.String())
+	}
+	if !strings.Contains(errBuf.String(), "did not send a setup file") {
+		t.Fatalf("stderr = %q", errBuf.String())
 	}
 }

@@ -139,7 +139,12 @@ def _render_template(template: str, item: Mapping[str, Any], target_name: str) -
     return rendered
 
 
-def _resolve_items(payload: Any, items_path: str) -> list[Mapping[str, Any]]:
+def _resolve_items(
+    payload: Any,
+    items_path: str,
+    *,
+    map_key_field: str | None = None,
+) -> list[Mapping[str, Any]]:
     if payload is None:
         return []
     if items_path:
@@ -149,11 +154,22 @@ def _resolve_items(payload: Any, items_path: str) -> list[Mapping[str, Any]]:
             if isinstance(val, list):
                 items.extend(elem for elem in val if isinstance(elem, Mapping))
             elif isinstance(val, Mapping):
-                items.append(val)
+                if map_key_field:
+                    for key, entry in val.items():
+                        if isinstance(entry, Mapping):
+                            items.append({map_key_field: str(key), **entry})
+                else:
+                    items.append(val)
         return items
     if isinstance(payload, list):
         return [elem for elem in payload if isinstance(elem, Mapping)]
     if isinstance(payload, Mapping):
+        if map_key_field:
+            return [
+                {map_key_field: str(key), **entry}
+                for key, entry in payload.items()
+                if isinstance(entry, Mapping)
+            ]
         # Common REST envelope auto-unwrap when items_path is omitted
         for key in ("results", "elements", "items", "value", "data", "servers", "hosts"):
             candidate = payload.get(key)
@@ -223,6 +239,7 @@ class DeclarativeProjectionRule(BaseModel):
     product: str = Field(min_length=1, max_length=64)
     op_id_prefix: str = Field(min_length=1, max_length=128)
     items_path: str = Field(default="", max_length=256)
+    map_key_field: str | None = Field(default=None, min_length=1, max_length=64)
     node: NodeProjectionSpec
     include_target_root: bool = True
     seed_in_refresh: bool = False
@@ -246,7 +263,7 @@ def project_payload_with_rule(
     discovered_at: datetime | None = None,
 ) -> TopologyHints | None:
     """Apply *rule* to *payload* and return :class:`TopologyHints`, or ``None`` if empty."""
-    items = _resolve_items(payload, rule.items_path)
+    items = _resolve_items(payload, rule.items_path, map_key_field=rule.map_key_field)
     if not items:
         return None
 

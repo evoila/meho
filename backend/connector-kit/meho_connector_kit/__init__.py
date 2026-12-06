@@ -21,9 +21,10 @@ and raises the kit version. See ``docs/codebase/connector-packages.md``,
 """
 
 from collections.abc import Mapping
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError, check_before_send
@@ -73,8 +74,11 @@ from meho_backplane.operations.dead_handler_sweep import RetiredOp, register_ret
 from meho_backplane.operations.ingest.catalog import register_connector_catalog
 from meho_backplane.operations.switch_params import FILE_REF_PARAMS_SWITCH, SWITCH_MARKER
 from meho_backplane.operations.typed_register import (
+    TypedOpHandler,
     register_typed_op_registrar,
-    register_typed_operation,
+)
+from meho_backplane.operations.typed_register import (
+    register_typed_operation as _register_typed_operation,
 )
 from meho_backplane.retrieval.embedding import EmbeddingService
 
@@ -140,6 +144,80 @@ def target_cache_key(target: Target) -> tuple[str, str]:
             "target_cache_key needs the target MEHO hands to the connector"
         )
     return _target_cache_key(target)
+
+
+async def register_typed_operation(
+    *,
+    product: str,
+    version: str,
+    impl_id: str,
+    op_id: str,
+    handler: TypedOpHandler,
+    summary: str,
+    description: str,
+    parameter_schema: dict[str, Any],
+    when_to_use: str | None,
+    response_schema: dict[str, Any] | None = None,
+    group_key: str | None = None,
+    tags: list[str] | None = None,
+    safety_level: Literal["safe", "caution", "dangerous", "destructive"] = "safe",
+    requires_approval: bool = False,
+    hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None,
+    changes_rights: bool = False,
+    credential: Literal["none", "read", "mint", "write", "use"] | None = None,
+    caller_address: bool | None = None,
+    effect: Literal["read", "change"] | None = None,
+    deletes: bool | None = None,
+    cannot_be_undone: bool | None = None,
+    runs_caller_code: bool | None = None,
+    turns_off_safeguard: bool | None = None,
+    interrupts_service: bool | None = None,
+    level_reason: str | None = None,
+    llm_instructions: dict[str, Any] | None = None,
+    custom_description: str | None = None,
+    session: AsyncSession | None = None,
+    embedding_service: EmbeddingService | None = None,
+) -> None:
+    """Register one typed operation of a connector package.
+
+    The inputs are those of the core's registration function, which
+    describes each of them. ``changes_rights`` keeps the default of the
+    released kit: a package that leaves it out declares ``False``. A
+    package that leaves out ``credential`` or ``caller_address`` keeps its
+    level and its approval mark, and MEHO writes one warning that names the
+    missing facts.
+    """
+    await _register_typed_operation(
+        product=product,
+        version=version,
+        impl_id=impl_id,
+        op_id=op_id,
+        handler=handler,
+        summary=summary,
+        description=description,
+        parameter_schema=parameter_schema,
+        when_to_use=when_to_use,
+        response_schema=response_schema,
+        group_key=group_key,
+        tags=tags,
+        safety_level=safety_level,
+        requires_approval=requires_approval,
+        hard_to_undo=hard_to_undo,
+        changes_rights=changes_rights,
+        credential=credential,
+        caller_address=caller_address,
+        effect=effect,
+        deletes=deletes,
+        cannot_be_undone=cannot_be_undone,
+        runs_caller_code=runs_caller_code,
+        turns_off_safeguard=turns_off_safeguard,
+        interrupts_service=interrupts_service,
+        level_reason=level_reason,
+        llm_instructions=llm_instructions,
+        custom_description=custom_description,
+        session=session,
+        embedding_service=embedding_service,
+    )
 
 
 def _port_or_default(url: httpx.URL) -> int | None:

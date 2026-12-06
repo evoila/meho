@@ -283,7 +283,7 @@ async def register_secret_broker_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
-        credential="none",
+        credential="write",
         caller_address=False,
         handler=secret_move,
         group_key="broker",

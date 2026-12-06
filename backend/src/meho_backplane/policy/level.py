@@ -36,8 +36,11 @@ The order:
    :data:`~meho_backplane.policy.meho_itself.MEHO_OWN_CONNECTORS`), an
    operation that changes rights, or that stores or makes a credential
    (``credential`` is ``write`` or ``mint``), is ``destructive``. A
-   ``changes_rights`` that is not declared counts as yes. Every other
-   operation keeps its level, and the raise never lowers.
+   ``changes_rights`` that is not declared counts as yes. A ``credential``
+   that is not declared comes from the op class of the row, as for an
+   imported operation: a typed or multi-step row that declares nothing gets
+   the raise its op class gives. Every other operation
+   keeps its level, and the raise never lowers.
 
 Two other parts of the policy read ``changes_rights`` too: the fixed rules
 (``fixed_rules.py``, with the switch ``CUSTOM_POLICY`` on) and the rules for
@@ -51,7 +54,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Protocol
 
-from meho_backplane.operations.attribute_rules import LEVELS, facts_of, lowest_level
+from meho_backplane.operations.attribute_rules import (
+    LEVELS,
+    class_credential,
+    facts_of,
+    lowest_level,
+)
 from meho_backplane.operations.ingest.schemas import SafetyLevel
 from meho_backplane.policy.meho_itself import MEHO_OWN_CONNECTORS
 
@@ -124,9 +132,15 @@ def _high_risk_reason(row: EndpointDescriptor, *, high_risk: bool) -> str | None
         reason = "high_risk_target"
     else:
         return None
-    if row.changes_rights is not False or facts_of(row).credential in ("write", "mint"):
+    if row.changes_rights is not False or _credential(row) in ("write", "mint"):
         return reason
     return None
+
+
+def _credential(row: EndpointDescriptor) -> str:
+    """The declared credential kind of *row*; its op class gives it when not declared."""
+    declared = facts_of(row).credential
+    return class_credential(row) if declared is None else declared
 
 
 def level_in_force(

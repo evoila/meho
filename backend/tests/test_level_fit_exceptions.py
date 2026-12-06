@@ -224,6 +224,14 @@ async def test_a_package_operation_with_a_missing_fact_is_not_counted_as_built_i
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000007749")
 
+#: The SQL Server backup and restore: their ``path`` can be a network share, so
+#: it carries the address mark. The address floor keeps every call waiting for
+#: a person, also with an override that turns approval off, and a typed write
+#: that waits gets the agent preview. Their preview opens in every case.
+_ADDRESS_FROM_CALLER = frozenset(
+    {"mssql-tds-2022.x mssql.backup.database", "mssql-tds-2022.x mssql.backup.restore"}
+)
+
 
 @pytest.mark.asyncio
 async def test_the_mark_of_the_level_move_opens_no_agent_preview_while_the_switch_is_off(
@@ -250,7 +258,8 @@ async def test_the_mark_of_the_level_move_opens_no_agent_preview_while_the_switc
             assert row is not None, op_id
             assert row.requires_approval, op_id
             assert row.safety_level != "destructive", op_id
-            assert _is_previewable(row) is previewable, (op_id, switch)
+            opens = previewable or f"{key[0]} {op_id}" in _ADDRESS_FROM_CALLER
+            assert _is_previewable(row) is opens, (op_id, switch)
 
 
 #: The operation that previews with ``PREVIEW_TYPED_WRITES`` on and did
@@ -363,7 +372,8 @@ async def test_an_agent_gets_the_preview_answer_it_got_on_main(
 
     An operation that the file does not name is not judged, and one that the
     file names but that is gone is passed over, so the file never blocks a
-    later change. Only ``_ALLOWED_DIFFERENCES`` may differ, and all of them do.
+    later change. Only ``_ALLOWED_DIFFERENCES`` may differ, and all of them do. The
+    operations of ``_ADDRESS_FROM_CALLER`` preview in every case.
     """
     on_main = json.loads(_ON_MAIN.read_text(encoding="utf-8"))["answers"]
     rows = [d for d in await register_all_descriptors() if d.tenant_id is None]
@@ -387,6 +397,9 @@ async def test_an_agent_gets_the_preview_answer_it_got_on_main(
                     op_id=row.op_id,
                 )
                 assert seen is not None, key
+                if key in _ADDRESS_FROM_CALLER:
+                    assert _is_previewable(seen), (key, override, custom_policy, switch)
+                    continue
                 expected = on_main[key].split()[group][column] == "1"
                 if _is_previewable(seen) is not expected:
                     differ.add((key, override, custom_policy, switch))
@@ -573,6 +586,11 @@ async def test_the_whole_preview_answer_is_main_s_but_the_level_in_force(
         on_main = moved[key]
         differ = {f for f in set(answer) | set(on_main) if answer.get(f) != on_main.get(f)}
         allowed = _LEVEL_FIELDS | _SHADOW_FIELDS if on else _LEVEL_FIELDS
+        if key in _ADDRESS_FROM_CALLER:
+            # main answered "no preview"; the waiting call gets the preview, which
+            # refuses the empty params.
+            assert "preview_unavailable" not in str(answer.get("error")), key
+            allowed = allowed | {"status", "error", "extras"}
         assert differ <= allowed, (key, sorted(differ - allowed))
         connector_id, op_id = key.split(" ")
         row = next(r for r in rows if connector_id_of(r) == connector_id and r.op_id == op_id)

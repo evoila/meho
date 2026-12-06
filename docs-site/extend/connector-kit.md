@@ -366,9 +366,8 @@ The inputs of `register_typed_operation`:
     still runs. When you fix the mark, the next start uses the operation
     again, with the settings an operator stored on it.
   - `changes_rights=True` when a call gives or takes rights, a login or
-    an access policy in the target system, `False` when it does not.
-    Leave it out (`None`, from kit 1.16 the default) and it is "not
-    declared". MEHO
+    an access policy in the target system, `False` when it does not. The
+    default is `False`. MEHO
     leaves an operation that sets `changes_rights` at the risk level
     `safe` out at registration, and the log line names it. Every other
     operation registers.
@@ -413,8 +412,10 @@ The inputs of `register_typed_operation`:
     decides it.
   - `caller_address`: `True` when a parameter is a host or a web address
     that MEHO or the target connects to. Mark that parameter with
-    `x-meho-caller-address` too (below). A marked parameter counts as
-    `True` in any case.
+    `x-meho-caller-address` too (below). A marked parameter makes a
+    declared `False` count as `True`. Left out, `caller_address` stays
+    "not declared", also with the mark, and every call of a marked
+    operation still waits for a person.
 
   An operation with `deletes=True` must also set `cannot_be_undone` to
   `True` or `False`. Without it, MEHO leaves the operation out at

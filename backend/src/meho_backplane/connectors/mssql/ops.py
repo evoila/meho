@@ -43,6 +43,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from meho_backplane.operations.attribute_rules import Credential
+from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 
 __all__ = [
     "MSSQL_OPS",
@@ -179,6 +180,7 @@ _BACKUP_PATH_PROP: dict[str, Any] = {
         "The backup device path as the SQL Server service account sees it "
         "(e.g. a local path or a UNC share the instance can reach)."
     ),
+    CALLER_ADDRESS_MARKER: True,
 }
 
 

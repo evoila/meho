@@ -256,10 +256,26 @@ async def test_an_empty_row_declares_nothing() -> None:
     assert lowest_level(facts) == Decision("destructive", "effect_not_declared")
 
 
-@pytest.mark.parametrize("column", [None, False])
-def test_an_address_mark_on_a_parameter_makes_caller_address_yes(column: bool | None) -> None:
-    facts = facts_of(_row(parameter_schema=_ADDRESS_SCHEMA, caller_address=column))
+def test_an_address_mark_on_a_parameter_makes_a_declared_no_yes() -> None:
+    facts = facts_of(_row(parameter_schema=_ADDRESS_SCHEMA, caller_address=False))
     assert facts.caller_address is True
+
+
+def test_an_address_mark_does_not_hide_a_caller_address_that_is_not_declared() -> None:
+    """A read with the other eight facts declared and a marked URL stays ``destructive``."""
+    declared = {
+        "effect": "read",
+        "credential": "none",
+        "changes_rights": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
+        "deletes": False,
+    }
+    facts = facts_of(_row(parameter_schema=_ADDRESS_SCHEMA, caller_address=None, **declared))
+    assert facts.caller_address is None
+    assert lowest_level(facts) == Decision("destructive", "caller_address_not_declared")
 
 
 @pytest.mark.parametrize("op_id", ["vault.kv.read", "vault.kv.put", "vault.token.create"])

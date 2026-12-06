@@ -236,6 +236,54 @@ async def test_a_built_in_operation_that_leaves_out_an_older_fact_is_left_out_an
 
 
 @pytest.mark.asyncio
+async def test_a_built_in_spec_list_names_each_op_with_a_missing_fact_and_registers_the_next(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession
+) -> None:
+    """A spec without ``credential``, then one without ``changes_rights``, then a full one."""
+    from meho_backplane.connectors.vault import ops_identity_token
+    from meho_backplane.connectors.vault.ops_identity import IDENTITY_OP_SPECS
+
+    by_id = {spec["op_id"]: spec for spec in IDENTITY_OP_SPECS}
+    no_credential = {
+        k: v for k, v in by_id["vault.identity.entity.read"].items() if k != "credential"
+    }
+    no_rights = {
+        k: v for k, v in by_id["vault.identity.group.read"].items() if k != "changes_rights"
+    }
+    full = by_id["vault.identity.entity.write"]
+    monkeypatch.setattr(ops_identity_token, "IDENTITY_OP_SPECS", (no_credential, no_rights, full))
+    for name in (
+        "IDENTITY_OIDC_OP_SPECS",
+        "TOKEN_OP_SPECS",
+        "TOKEN_ROLE_OP_SPECS",
+        "TOKEN_STORE_OP_SPECS",
+    ):
+        monkeypatch.setattr(ops_identity_token, name, ())
+    embedding = AsyncMock()
+    embedding.encode_one.return_value = [0.1] * 384
+
+    with capture_logs() as logs:
+        await ops_identity_token.register_vault_identity_token_operations(
+            embedding_service=embedding
+        )
+
+    left_out = {e["op_id"]: e["reason"] for e in _events(logs, "operation_left_out")}
+    assert set(left_out) == {"vault.identity.entity.read", "vault.identity.group.read"}
+    assert "it leaves out credential;" in left_out["vault.identity.entity.read"]
+    assert "it leaves out changes_rights;" in left_out["vault.identity.group.read"]
+    stored = (
+        await session.execute(
+            select(EndpointDescriptor.op_id).where(
+                EndpointDescriptor.op_id.in_(
+                    [spec["op_id"] for spec in (no_credential, no_rights, full)]
+                )
+            )
+        )
+    ).scalars()
+    assert set(stored) == {"vault.identity.entity.write"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("fact", _OLDER_FACTS)
 async def test_a_package_operation_that_leaves_out_an_older_fact_keeps_its_level_and_mark(
     session: AsyncSession, fact: str

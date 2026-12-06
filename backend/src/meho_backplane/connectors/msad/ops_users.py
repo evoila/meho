@@ -343,7 +343,7 @@ def _account_action_op(
     safety_level: str,
     requires_approval: bool,
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None,
-    changes_rights: bool = False,
+    changes_rights: bool | None = None,
     effect: Literal["read", "change"],
     deletes: bool,
     cannot_be_undone: bool,

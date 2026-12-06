@@ -14,7 +14,9 @@ nine stored columns, and an empty column stays "not declared". It never
 guesses from an op id, a name, a pattern or a verb. A fact that is not
 declared makes the level ``destructive``: the strictest case. A parameter
 marked as an address (``x-meho-caller-address``) makes "address from the
-caller" yes, also when the column says no or is empty.
+caller" yes when the column says no. An empty column stays "not declared",
+also with the mark; the mark still makes every call wait for a person
+(:mod:`meho_backplane.operations.caller_address`).
 
 An imported operation (``source_kind="ingested"``) keeps its sources: the
 credential kind comes from its op class, "address from the caller" from its
@@ -41,7 +43,15 @@ if TYPE_CHECKING:
     from meho_backplane.db.models import EndpointDescriptor
     from meho_backplane.operations.ingest.schemas import SafetyLevel
 
-__all__ = ["RULES", "Decision", "OperationFacts", "Rule", "facts_of", "lowest_level"]
+__all__ = [
+    "RULES",
+    "Decision",
+    "OperationFacts",
+    "Rule",
+    "class_credential",
+    "facts_of",
+    "lowest_level",
+]
 
 Effect = Literal["read", "change"]
 Credential = Literal["none", "read", "mint", "write", "use"]
@@ -130,7 +140,7 @@ def _effect(descriptor: EndpointDescriptor) -> Effect | None:
     return cast("Effect | None", effect)
 
 
-def _imported_credential(descriptor: EndpointDescriptor) -> Credential:
+def class_credential(descriptor: EndpointDescriptor) -> Credential:
     """``read``, ``mint``, ``write`` or ``use`` for a credential class, else ``none``.
 
     A ``credential_read`` op counts only when its answer can hold a secret
@@ -154,9 +164,10 @@ def _credential(descriptor: EndpointDescriptor) -> Credential | None:
 
 
 def _caller_address(descriptor: EndpointDescriptor) -> bool | None:
-    if has_caller_address(descriptor.parameter_schema):
-        return True
-    return descriptor.caller_address
+    declared = descriptor.caller_address
+    if declared is None:
+        return None
+    return declared or has_caller_address(descriptor.parameter_schema)
 
 
 def facts_of(descriptor: EndpointDescriptor) -> OperationFacts:
@@ -164,7 +175,7 @@ def facts_of(descriptor: EndpointDescriptor) -> OperationFacts:
     imported = descriptor.source_kind == "ingested"
     return OperationFacts(
         effect=_effect(descriptor),
-        credential=_imported_credential(descriptor) if imported else _credential(descriptor),
+        credential=class_credential(descriptor) if imported else _credential(descriptor),
         changes_rights=bool(descriptor.changes_rights) if imported else descriptor.changes_rights,
         caller_address=(
             has_caller_address(descriptor.parameter_schema)

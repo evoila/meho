@@ -90,6 +90,9 @@ OPERATIONS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "none",
+        "changes_rights": False,
+        "caller_address": False,
         "tags": ["read-only"],
         "llm_instructions": {
             "when_to_call": "To find a widget, or its id, before you work with it.",
@@ -129,6 +132,9 @@ OPERATIONS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "none",
+        "changes_rights": False,
+        "caller_address": False,
         "tags": ["write"],
         "llm_instructions": {
             "when_to_call": "When the user asks to rename a widget.",

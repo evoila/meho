@@ -307,7 +307,7 @@ def write_op(
     any_of: list[dict[str, Any]] | None = None,
     dependent_required: dict[str, list[str]] | None = None,
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None,
-    changes_rights: bool = False,
+    changes_rights: bool | None = None,
     effect: Literal["read", "change"],
     deletes: bool,
     cannot_be_undone: bool,

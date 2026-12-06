@@ -352,7 +352,7 @@ and `caller_address` from kit 1.16).
 | Field | Values | Means |
 |---|---|---|
 | `hard_to_undo` | `deletes`, `stops`, `overwrites`, or none (the default) | A call can delete, stop or overwrite something, and no later call of the same connector brings it back. |
-| `changes_rights` | yes, no, or not declared (the default) | A call that changes who or what may reach or use something in the target system: a login, a group or role, an access list, a firewall rule. |
+| `changes_rights` | yes, no, or not declared (the default; `False` is the default of the connector kit) | A call that changes who or what may reach or use something in the target system: a login, a group or role, an access list, a firewall rule. |
 | `credential` | `none`, `read`, `mint`, `write`, `use`, or not declared (the default) | `read`: the answer can hold a secret value. `mint`: the call makes a new credential and returns it. `write`: it sets or stores a password, key, token or certificate. `use`: the request carries a secret, or MEHO sends a stored secret, but nothing is written. `none`: no credential. |
 | `caller_address` | yes, no, or not declared (the default) | A parameter is a host or a web address that MEHO or the target connects to. Sending data out to such an address counts too. That parameter also carries the schema mark `x-meho-caller-address`. |
 | `effect` | `read`, `change`, or not declared (the default) | `read` means that with any parameters the call changes nothing in the target system and nothing in MEHO's stores. MEHO's own record of the call (audit row, stored result, cache) does not count. Anything else is `change`. |
@@ -558,8 +558,9 @@ so no level changes because of it.
   multi-step operation from its nine columns. All nine are declared, and an
   empty column stays "not declared". It never guesses from an op id, a
   name, a pattern or a verb. A parameter with the address mark makes
-  "address from the caller" yes, also when the column says no. It does not
-  read `hard_to_undo`.
+  "address from the caller" yes when the column says no. An empty column
+  stays "not declared", also with the mark; the mark still makes every
+  call wait for a person. It does not read `hard_to_undo`.
 - The approval table reads its attribute columns through `facts_of`.
 - `facts_of` reads the seven stored attributes of an imported row like
   those of a typed row; its credential kind and "address from the caller"
@@ -601,7 +602,10 @@ the row, which a connector's safety floor sets, and the class of the op
 id), "address from the caller" from the parameter schema, and an empty
 "changes rights" as no. A `credential_read` class counts only when the
 answer can hold a secret value. `level_in_force` (`policy/level.py`) reads
-an empty `changes_rights` of an imported row as not declared.
+an empty `changes_rights` of an imported row as not declared. For the
+high-risk raise it takes the credential kind of a typed or multi-step row
+from its op class when the row does not declare one, so such a row gets
+the same raise as from its op class.
 
 `backend/tests/test_attribute_rules.py::test_print_the_review_list` prints
 the review list: the built-in operations whose level today is below or

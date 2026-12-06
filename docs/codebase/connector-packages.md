@@ -858,12 +858,21 @@ pack operation is never left out by these checks
 (`policy-classification.md`, "Registration checks the level").
 
 From kit 1.16 it also takes `credential` (`none`, `read`, `mint`, `write`
-or `use`) and `caller_address`, and `changes_rights` has the default `None`
-("not declared") in place of `False`. A pack operation that leaves one of
-the three out gets the same warning, and keeps its level and its approval
-mark. Every decision of MEHO reads an empty `changes_rights` of a pack
-operation as no, as before, so the changed default breaks no package: the
-kit version goes up by its second number.
+or `use`) and `caller_address`. Both are optional and given only by name,
+so the kit version goes up by its second number. A pack operation that
+leaves `credential` or `caller_address` out gets the same warning, and
+keeps its level and its approval mark. `changes_rights` keeps the default
+`False` of the released kit: the kit's `register_typed_operation` passes
+it on to the core. Only the core's own function, which the built-in
+operations call, has the default `None` ("not declared"), so a built-in
+operation that leaves it out is left out at registration.
+
+The decisions that read `changes_rights` read an empty value of a pack
+operation as no: `changes_rights_in_force` (`policy/fixed_rules.py`), and
+through it the fixed rules, the rules for personal agents and the step
+rules of a run. `level_in_force` (`policy/level.py`) reads an empty value
+as yes for the high-risk raise, and no decision of MEHO calls it in this
+version.
 
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,

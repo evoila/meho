@@ -88,6 +88,43 @@ the operation.
 The cell tests in CI test the same cells with made-up operations inside
 the test process. This test runs them on a whole running install.
 
+## Proven by test
+
+Some "who approves" cells can never get a waiting request on a real
+install, so no run can cover them. Their line has the result "proven by
+test", and its note names the tests in the repo that prove the cell. With
+the plan of release 0.50 these are 33 of the 114 cells, so a run can cover
+at most 81:
+
+- A Reader's own request, and its own agent's request (8 cells). A
+  Reader's call never waits: a change is refused, and a plain read runs
+  at once. The tests: `backend/tests/test_reader_change_refused.py`
+  (`test_a_reader_call_of_each_kind_is_refused`,
+  `test_a_reader_plain_read_runs_at_once`) and
+  `backend/tests/test_policy_approve_rule.py::test_every_cell_of_the_approve_table`.
+- A request whose call runs at once, so nothing waits (25 cells): a
+  person's `safe` and `caution` call (14 cells), and an agent's `safe`
+  call (11 cells). The tests:
+  `backend/tests/test_policy_model.py::test_every_cell_of_the_default_grid`
+  and
+  `backend/tests/test_policy_approve_rule.py::test_every_cell_of_the_approve_table`.
+
+The cases decide which cells these are, not a list in the runner. Each
+"who approves" case has the field `request` in its expected answer:
+`waits`, `runs_at_once` (the default policy lets every kind of caller
+that makes the request run at its level), or `reader_never_waits` (the
+approver makes the request and is a Reader). When a cell of the default
+policy changes, its cases change with it.
+
+"Proven by test" is decided first, before the console way and before any
+login. A cell whose request can wait, but that lacks a login or a way in,
+stays "not covered" with its reason.
+
+One limit: the rule code that these tests check decides calls only after
+the policy switch. Until every way in uses the new policy model, these
+tests prove the plan's rule, not yet what every way in of an install
+answers.
+
 ## Rules
 
 - It starts only on a test install: `/api/v1/health` says `yolo_mode: on`,
@@ -172,8 +209,8 @@ the test process. This test runs them on a whole running install.
   this for each level (`preview_may_be_unavailable`). Today no row says
   `preview: true`, so it is good at every level.
 - Only a level that differs on this install, or a known role limit
-  (HTTP 403 `insufficient_role`, for example a Reader who may not make
-  the request of an approval case), makes a case "not covered".
+  (HTTP 403 `insufficient_role`, for example a Reader login named as a
+  caller), makes a case "not covered".
 - A console line is always "not covered" with the note "not covered:
   the console way is Task #7715". This is decided first, before any
   login, operation or setup result.
@@ -306,8 +343,8 @@ python3 scripts/acceptance/policy_plan_e2e.py \
 Exit codes:
 
 - `0`: no case failed, and no request of the run may still wait.
-- `1`: a case failed, a request of the run may still wait, no cell was
-  covered, or the run stopped early.
+- `1`: a case failed, a request of the run may still wait, no cell ran
+  ("proven by test" does not count), or the run stopped early.
 - `2`: wrong use, a variable is not set, the install is not a test
   install, or a login cannot work in the run's tenant.
 
@@ -318,13 +355,16 @@ an example until the first real run on a test install gives the record.
 
 ```text
 policy plan test, run policy-plan-e2e-1a2b3c4d, install https://meho.example.test
-cells: 114; covered: 66 (passed: 64, failed: 2); not covered: 48
-lines: pass 107, fail 2, not covered 48
+cells: 114; ran and equal: 64; ran and different: 2; proven by test: 33; not covered: 15
+lines: pass 107, fail 2, proven by test 33, not covered 15
 requests of this run rejected at the end: 34; may still wait: 0
 [FAIL] default_policy:caution:service_agent (rest): expected wait, got run; audit row 3f0c...
 ```
 
-- A cell is covered when at least one of its lines ran.
+- The four groups of cells sum to the number of cells. A cell ran when
+  at least one of its lines ran. It is "ran and different" when one of
+  those lines failed, else "ran and equal". A cell that did not run is
+  "proven by test" when its line is, else "not covered".
 - `[FAIL]` names the cell, the way in, what differs, and the audit row.
 - `[left]` names a request of the run that may still wait, or a call
   with no clear answer, with the requests its lookup found.
@@ -337,13 +377,14 @@ The result file (`--out`) has one JSON line per case and way in:
 | `way` | `console`, `rest`, `mcp_call`, `mcp_preview`, `explain`, `approval_read` or `rest_preview`. |
 | `expected` | What the plan says. |
 | `got` | What the install answered. |
-| `result` | `pass`, `fail` or `not covered`. |
+| `result` | `pass`, `fail`, `proven by test` or `not covered`. |
 | `audit_id` | The audit row of the call, when the way in writes one. |
-| `note` | Why it failed, or why it is not covered. |
+| `note` | Why it failed, why it is not covered, or which tests prove it. |
 
-Some cells are never covered by this runner: a request of a call that
-runs at once (no request waits), the console way (Task #7715), and the
-agent-rule and standing-grant cases (Task #7732). A request with nobody
+Some cells are never covered by this runner: a request that can never
+wait is "proven by test" (see above), and the console way (Task #7715)
+and the agent-rule and standing-grant cases (Task #7732) are "not
+covered". A request with nobody
 known behind it is covered only when the stand-in file names a login
 for it under `requesters`.
 

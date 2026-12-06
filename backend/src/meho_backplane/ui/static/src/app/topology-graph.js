@@ -579,6 +579,8 @@
           groups.set(g, {
             label: g,
             nodeIds: new Set(),
+            liveCount: 0,
+            removedCount: 0,
             critical: 0,
             warning: 0,
             healthy: 0,
@@ -587,6 +589,8 @@
         }
         const entry = groups.get(g);
         entry.nodeIds.add(el.data.id);
+        if (el.data.drift === "removed") entry.removedCount += 1;
+        else entry.liveCount += 1;
         const eff = el.data.effective_health;
         if (eff === "critical") entry.critical += 1;
         else if (eff === "warning") entry.warning += 1;
@@ -594,6 +598,17 @@
         if (el.data.drift) entry.driftCount += 1;
       });
       return groups;
+    }
+
+    function pruneCollapsedTargets(groups) {
+      const stats = groups || computeGroupStatsFromRaw();
+      Array.from(collapsedTargets).forEach(function (label) {
+        const info = stats.get(label);
+        if (!info || info.nodeIds.size < 2) {
+          collapsedTargets.delete(label);
+        }
+      });
+      return stats;
     }
 
     function countMultiNodeGroups() {
@@ -610,7 +625,7 @@
     }
 
     function updateCollapseChrome() {
-      const groups = computeGroupStatsFromRaw();
+      const groups = pruneCollapsedTargets();
       let multiTargets = 0;
       groups.forEach(function (info) {
         if (info.nodeIds.size >= 2) multiTargets += 1;
@@ -626,8 +641,8 @@
       }
       if (lodBanner && lodMessage) {
         if (collapsedTargets.size > 0) {
-          const rawNodeCount = rawElements.filter(function (e) {
-            return e.group === "nodes";
+          const liveNodeCount = rawElements.filter(function (e) {
+            return e.group === "nodes" && (!e.data || e.data.drift !== "removed");
           }).length;
           lodMessage.textContent =
             "Collapsed overview: " +
@@ -635,8 +650,8 @@
             " of " +
             multiTargets +
             " targets collapsed (" +
-            rawNodeCount +
-            " total assets). Click any target card to expand it.";
+            liveNodeCount +
+            " live assets). Click any target card to expand it.";
           lodBanner.classList.remove("hidden");
         } else {
           lodBanner.classList.add("hidden");
@@ -645,7 +660,7 @@
     }
 
     function rebuildCanvasForCollapsedState(runLayout) {
-      const groups = computeGroupStatsFromRaw();
+      const groups = pruneCollapsedTargets();
       const hiddenNodeToSuper = new Map();
       const nextElements = [];
 
@@ -672,10 +687,13 @@
         if (info.driftCount > 0) {
           classes.push("drift-modified");
         }
-        let suffix = " (" + info.nodeIds.size + " assets";
+        let suffix =
+          " (" + info.liveCount + (info.liveCount === 1 ? " asset" : " assets");
         if (info.critical > 0) suffix += " · " + info.critical + " crit";
         else if (info.warning > 0) suffix += " · " + info.warning + " warn";
-        if (info.driftCount > 0) suffix += " · " + info.driftCount + " Δ";
+        if (info.removedCount > 0) suffix += " · -" + info.removedCount + " removed";
+        const nonRemovedDrift = info.driftCount - info.removedCount;
+        if (nonRemovedDrift > 0) suffix += " · " + nonRemovedDrift + " Δ";
         suffix += ")";
         nextElements.push({
           group: "nodes",
@@ -685,7 +703,8 @@
             display_label: label + suffix,
             kind: "collapsed-group",
             collapsed_target: label,
-            child_count: info.nodeIds.size,
+            child_count: info.liveCount,
+            removed_count: info.removedCount,
             effective_health: worstHealth,
             drift: info.driftCount > 0 ? "modified" : "",
           },
@@ -717,21 +736,35 @@
           summaryEdges.set(pairKey, {
             source: mappedSrc,
             target: mappedTgt,
-            count: 0,
+            liveCount: 0,
+            removedCount: 0,
             stitched: false,
             drift: "",
           });
         }
         const agg = summaryEdges.get(pairKey);
-        agg.count += 1;
+        if (el.data.drift === "removed") agg.removedCount += 1;
+        else agg.liveCount += 1;
         if (el.data.stitched) agg.stitched = true;
-        if (el.data.drift) agg.drift = el.data.drift;
+        if (el.data.drift && (!agg.drift || el.data.drift === "added")) {
+          agg.drift = el.data.drift;
+        }
       });
 
       summaryEdges.forEach(function (agg, pairKey) {
         const classes = ["summary-edge"];
         if (agg.stitched) classes.push("stitched");
         if (agg.drift) classes.push("drift-" + agg.drift);
+        const labelParts = [];
+        if (agg.liveCount > 0) {
+          labelParts.push(agg.liveCount + (agg.liveCount === 1 ? " link" : " links"));
+        }
+        if (agg.removedCount > 0) {
+          labelParts.push("-" + agg.removedCount + " removed");
+        }
+        if (agg.stitched) {
+          labelParts.push("stitch");
+        }
         nextElements.push({
           group: "edges",
           data: {
@@ -741,8 +774,7 @@
             kind: agg.stitched ? "stitched" : "links",
             stitched: agg.stitched,
             drift: agg.drift,
-            summary_label:
-              agg.count + (agg.count === 1 ? " link" : " links") + (agg.stitched ? " · stitch" : ""),
+            summary_label: labelParts.join(" · "),
           },
           classes: classes.join(" "),
         });
@@ -756,7 +788,7 @@
         applyTargetGrouping(true, false);
       }
       if (sensorsToggle && !sensorsToggle.checked) {
-        cy.nodes().not(".group-container").addClass("sensors-off");
+        cy.nodes().not(".group-container, .collapsed-group").addClass("sensors-off");
       }
       updateCollapseChrome();
       if (runLayout) {
@@ -834,9 +866,12 @@
 
     let activeLens = "all";
     let activeImpactRootId = null;
+    let activeNeighborhoodRootId = null;
+    let activeNeighborhoodHops = 2;
 
     function clearFocusClasses() {
       activeImpactRootId = null;
+      activeNeighborhoodRootId = null;
       cy.elements().removeClass("dimmed impact-downstream impact-upstream impact-edge search-hit");
       if (resetBtn) resetBtn.classList.add("hidden");
       if (impactStatus) {
@@ -845,14 +880,15 @@
       }
     }
 
-    function highlightNeighborhood(rootId, maxHops) {
+    function highlightNeighborhood(rootId, maxHops, skipFit) {
       const targetId = rootId || currentSelectedId;
       if (!targetId) return;
       const root = cy.getElementById(targetId);
       if (!root || root.length === 0) return;
       clearFocusClasses();
 
-      const depthCap = maxHops && maxHops > 0 ? maxHops : 99;
+      const normalizedHops = typeof maxHops === "number" && !isNaN(maxHops) ? maxHops : 2;
+      const depthCap = normalizedHops > 0 ? normalizedHops : 99;
       const keepNodes = new Set([targetId]);
       const keepEdges = new Set();
       let frontier = [targetId];
@@ -889,10 +925,14 @@
       });
 
       root.select();
-      cy.fit(cy.elements().not(".dimmed"), 40);
+      activeNeighborhoodRootId = root.id();
+      activeNeighborhoodHops = normalizedHops;
+      if (!skipFit) {
+        cy.fit(cy.elements().not(".dimmed"), 40);
+      }
       if (resetBtn) resetBtn.classList.remove("hidden");
       if (impactStatus) {
-        const hopText = maxHops && maxHops > 0 ? maxHops + "-hop" : "all-hop";
+        const hopText = normalizedHops > 0 ? normalizedHops + "-hop" : "all-hop";
         impactStatus.textContent =
           hopText + " neighborhood: " + Math.max(0, keepNodes.size - 1) + " neighbors";
         impactStatus.classList.remove("hidden");
@@ -1014,7 +1054,7 @@
         });
       } else if (lens === "compute") {
         const okKinds = new Set([
-          "target", "node", "cluster", "datacenter", "workload-domain",
+          "target", "collapsed-group", "node", "cluster", "datacenter", "workload-domain",
           "baremetal", "server", "host", "vm", "datastore", "appliance",
         ]);
         cy.nodes().forEach(function (n) {
@@ -1022,7 +1062,7 @@
         });
       } else if (lens === "network") {
         const okKinds = new Set([
-          "target", "network", "gateway", "segment", "virtual-service",
+          "target", "collapsed-group", "network", "gateway", "segment", "virtual-service",
           "pool", "pool-member", "load-balancer", "vip", "host", "vm",
           "dns-record", "ingress", "service",
         ]);
@@ -1111,6 +1151,23 @@
         }
       });
     }
+    function reapplyActiveLensIfNeeded() {
+      if (activeLens && activeLens !== "all") {
+        applyLens(activeLens);
+      }
+    }
+
+    function matchesQuickFind(name, kind, groupLabel, term) {
+      const hay = (
+        (name || "") +
+        " " +
+        (kind || "") +
+        " " +
+        (groupLabel || "")
+      ).toLowerCase();
+      return hay.indexOf(term) !== -1;
+    }
+
     if (collapseBtn) {
       collapseBtn.addEventListener("click", function () {
         if (collapsedTargets.size > 0) {
@@ -1121,12 +1178,14 @@
           });
         }
         rebuildCanvasForCollapsedState(true);
+        reapplyActiveLensIfNeeded();
       });
     }
     if (lodExpandAllBtn) {
       lodExpandAllBtn.addEventListener("click", function () {
         collapsedTargets.clear();
         rebuildCanvasForCollapsedState(true);
+        reapplyActiveLensIfNeeded();
       });
     }
     if (fitBtn) {
@@ -1155,14 +1214,9 @@
         cy.nodes().removeClass("search-hit");
         if (!term) return;
         cy.nodes().not(".group-container").forEach(function (n) {
-          const hay = (
-            (n.data("name") || "") +
-            " " +
-            (n.data("kind") || "") +
-            " " +
-            (n.data("group_label") || "")
-          ).toLowerCase();
-          if (hay.indexOf(term) !== -1) n.addClass("search-hit");
+          if (matchesQuickFind(n.data("name"), n.data("kind"), n.data("group_label"), term)) {
+            n.addClass("search-hit");
+          }
         });
       });
       quickFindInput.addEventListener("keydown", function (event) {
@@ -1173,12 +1227,12 @@
         // If the match lives inside a collapsed target, expand that target automatically!
         const matchRaw = rawElements.find(function (el) {
           if (el.group !== "nodes" || !el.data) return false;
-          const hay = ((el.data.name || "") + " " + (el.data.kind || "")).toLowerCase();
-          return hay.indexOf(term) !== -1;
+          return matchesQuickFind(el.data.name, el.data.kind, el.data.group_label, term);
         });
         if (matchRaw && matchRaw.data && matchRaw.data.group_label && collapsedTargets.has(matchRaw.data.group_label)) {
           collapsedTargets.delete(matchRaw.data.group_label);
           rebuildCanvasForCollapsedState(true);
+          reapplyActiveLensIfNeeded();
         }
         const hit = matchRaw ? cy.getElementById(matchRaw.data.id) : cy.nodes(".search-hit").first();
         if (hit && hit.length > 0) {
@@ -1188,15 +1242,22 @@
           currentSelectedId = hit.id();
           syncSelectionButtons(true);
           cy.animate({ center: { eles: hit }, zoom: Math.max(cy.zoom(), 1.1) }, { duration: 180 });
-          if (hit.data("drift") === "removed") renderGhostDrawer(hit);
-          else openDrawerForNode(hit.id());
+          if (hit.data("drift") === "removed") {
+            renderGhostDrawer(hit);
+            updateSelectedInUrl(null);
+            updateTableLink(null);
+          } else {
+            openDrawerForNode(hit.id());
+            updateSelectedInUrl(hit.id());
+            updateTableLink(hit.id());
+          }
         }
       });
     }
     if (sensorsToggle) {
       sensorsToggle.addEventListener("change", function () {
         const show = sensorsToggle.checked;
-        cy.nodes().not(".group-container").toggleClass("sensors-off", !show);
+        cy.nodes().not(".group-container, .collapsed-group").toggleClass("sensors-off", !show);
       });
     }
     if (groupToggle) {
@@ -1214,6 +1275,7 @@
         if (label) {
           collapsedTargets.delete(label);
           rebuildCanvasForCollapsedState(true);
+          reapplyActiveLensIfNeeded();
         }
         return;
       }
@@ -1224,6 +1286,8 @@
       node.select();
       if (node.data("drift") === "removed") {
         renderGhostDrawer(node);
+        updateSelectedInUrl(null);
+        updateTableLink(null);
         return;
       }
       openDrawerForNode(nodeId);
@@ -1237,6 +1301,7 @@
       if (!label) return;
       collapsedTargets.add(label);
       rebuildCanvasForCollapsedState(true);
+      reapplyActiveLensIfNeeded();
     });
 
     // Background tap clears the selection.
@@ -1351,7 +1416,10 @@
         return;
       }
       rawElements = fresh.slice();
+      pruneCollapsedTargets();
       const prevImpactRoot = activeImpactRootId;
+      const prevNeighborhoodRoot = activeNeighborhoodRootId;
+      const prevNeighborhoodHops = activeNeighborhoodHops;
       const prevLens = activeLens;
       if (collapsedTargets.size > 0) {
         rebuildCanvasForCollapsedState(false);
@@ -1364,18 +1432,22 @@
           applyTargetGrouping(true, false);
         }
         if (sensorsToggle && !sensorsToggle.checked) {
-          cy.nodes().not(".group-container").addClass("sensors-off");
+          cy.nodes().not(".group-container, .collapsed-group").addClass("sensors-off");
         }
         updateCollapseChrome();
       }
       const layoutSelectEl = document.getElementById("topology-graph-layout");
       const layoutName = layoutSelectEl ? layoutSelectEl.value : "cose-bilkent";
       cy.layout(layoutOptions(layoutName, true)).run();
-      // Re-apply active focus (blast-radius or lens) so 30s polls preserve operator view.
+      // Re-apply active focus (blast-radius, neighborhood, or lens) so 30s polls preserve operator view.
       if (prevImpactRoot && cy.getElementById(prevImpactRoot).length > 0) {
         highlightBlastRadius(prevImpactRoot);
+      } else if (prevNeighborhoodRoot && cy.getElementById(prevNeighborhoodRoot).length > 0) {
+        highlightNeighborhood(prevNeighborhoodRoot, prevNeighborhoodHops, true);
       } else if (prevLens && prevLens !== "all") {
         applyLens(prevLens);
+      } else {
+        clearFocusClasses();
       }
       // Re-apply the path highlight if the new payload carries one.
       const newPathNodes = readJsonIsland("topology-graph-path-nodes") || [];

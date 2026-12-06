@@ -216,7 +216,6 @@ def _node_to_cy_element(
     health: NodeHealth | None = None,
     group_label: str | None = None,
     drift: str | None = None,
-    drift_keys: list[str] | None = None,
 ) -> dict[str, object]:
     """Project one node to a Cytoscape element JSON object with live health & drift classes."""
     classes = [f"kind-{node.kind}"]
@@ -249,8 +248,6 @@ def _node_to_cy_element(
         data["group_label"] = group_label
     if drift:
         data["drift"] = drift
-    if drift_keys:
-        data["drift_keys"] = drift_keys
 
     return {
         "group": "nodes",
@@ -295,7 +292,6 @@ def _build_elements(
         n.target_id: n.name for n in nodes if n.kind == "target" and n.target_id is not None
     }
     node_drift = drift_overlay.node_status if drift_overlay is not None else {}
-    node_drift_keys = drift_overlay.node_changed_keys if drift_overlay is not None else {}
     edge_drift = drift_overlay.edge_status if drift_overlay is not None else {}
     elements: list[dict[str, object]] = [
         _node_to_cy_element(
@@ -303,7 +299,6 @@ def _build_elements(
             health=hmap.get(n.id),
             group_label=target_group_by_id.get(n.target_id) if n.target_id is not None else None,
             drift=node_drift.get(n.id),
-            drift_keys=node_drift_keys.get(n.id),
         )
         for n in nodes
     ]
@@ -626,6 +621,7 @@ def _build_overlay_template_context(
             "edges_removed": 0,
             "total": 0,
         },
+        "drift_truncated": False,
         "drift_presets": DRIFT_PRESET_LABELS,
         # The polling-refresh target URL the HTMX wrapper hits every
         # 30s (G10.5-T3 (#882) work-item #3).
@@ -656,6 +652,7 @@ def _build_full_template_context(
     csrf_token: str,
     drift_window: str = "",
     drift_summary: dict[str, int] | None = None,
+    drift_truncated: bool = False,
 ) -> dict[str, object]:
     """Wrap :func:`_build_template_context` with the full-view overlay
     bindings set to their inactive defaults.
@@ -699,6 +696,7 @@ def _build_full_template_context(
                 "edges_removed": 0,
                 "total": 0,
             },
+            "drift_truncated": drift_truncated,
             "drift_presets": DRIFT_PRESET_LABELS,
             # Polling-refresh URL: on the full inventory branch the
             # refresh re-fetches the inventory with the same kind +
@@ -741,6 +739,46 @@ def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
     )
 
 
+async def _load_graph_health(
+    db_session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    node_ids: list[uuid.UUID],
+) -> dict[uuid.UUID, NodeHealth]:
+    """Load direct + propagated sensor health for *node_ids*."""
+    if not node_ids:
+        return {}
+    orm_nodes = list(
+        (
+            await db_session.execute(
+                select(GraphNode).where(
+                    GraphNode.tenant_id == tenant_id,
+                    GraphNode.id.in_(node_ids),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    orm_edges = list(
+        (
+            await db_session.execute(
+                select(GraphEdge).where(
+                    GraphEdge.tenant_id == tenant_id,
+                    GraphEdge.last_seen.is_not(None),
+                    GraphEdge.from_node_id.in_(node_ids),
+                    GraphEdge.to_node_id.in_(node_ids),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    health_map = await load_tenant_node_health(db_session, tenant_id, nodes=orm_nodes)
+    compute_propagated_health(health_map, orm_edges, {n.id: n.name for n in orm_nodes})
+    return health_map
+
+
 async def _render_full_inventory(
     request: Request,
     *,
@@ -776,38 +814,9 @@ async def _render_full_inventory(
         node_ids=[node.id for node in nodes],
     )
     node_ids = [node.id for node in nodes]
-    health_map: dict[uuid.UUID, NodeHealth] = {}
-    if node_ids:
-        orm_nodes = list(
-            (
-                await db_session.execute(
-                    select(GraphNode).where(
-                        GraphNode.tenant_id == session_ctx.tenant_id,
-                        GraphNode.id.in_(node_ids),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        orm_edges = list(
-            (
-                await db_session.execute(
-                    select(GraphEdge).where(
-                        GraphEdge.tenant_id == session_ctx.tenant_id,
-                        GraphEdge.last_seen.is_not(None),
-                        GraphEdge.from_node_id.in_(node_ids),
-                        GraphEdge.to_node_id.in_(node_ids),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        health_map = await load_tenant_node_health(
-            db_session, session_ctx.tenant_id, nodes=orm_nodes
-        )
-        compute_propagated_health(health_map, orm_edges, {n.id: n.name for n in orm_nodes})
+    health_map = await _load_graph_health(
+        db_session, tenant_id=session_ctx.tenant_id, node_ids=node_ids
+    )
 
     drift_window, drift_since = parse_drift_window(drift)
     drift_overlay: DriftOverlay | None = None
@@ -823,6 +832,8 @@ async def _render_full_inventory(
             window=drift_window,
             since=drift_since,
             target_group_by_id=target_group_by_id,
+            kind=kind,
+            name_contains=name_contains,
         )
 
     elements = _build_elements(nodes, edges, health_map=health_map, drift_overlay=drift_overlay)
@@ -838,6 +849,7 @@ async def _render_full_inventory(
         csrf_token=csrf_token,
         drift_window=drift_window,
         drift_summary=drift_overlay.summary if drift_overlay is not None else None,
+        drift_truncated=drift_overlay.truncated if drift_overlay is not None else False,
     )
     context["health_summary"] = _summarize_health(node_ids, edges, health_map)
     template_name = "topology/_graph_data_island.html" if htmx_fragment else "topology/graph.html"

@@ -166,6 +166,11 @@
           (edges: +{{ _ds.edges_added }} / &minus;{{ _ds.edges_removed }})
         </span>
       {% endif %}
+      {% if drift_truncated | default(false) %}
+        <span class="badge badge-ghost badge-xs font-mono" data-test="drift-truncated">
+          (window capped)
+        </span>
+      {% endif %}
       <a
         href="/ui/topology?view=graph{% if kind_filter %}&kind={{ kind_filter | urlencode }}{% endif %}{% if name_filter %}&q={{ name_filter | urlencode }}{% endif %}"
         class="btn btn-ghost btn-xs ml-auto"
@@ -244,6 +249,9 @@
           {% for key, label in drift_presets.items() %}
             <option value="{{ key }}" {% if key == _dw %}selected{% endif %}>{{ label }}</option>
           {% endfor %}
+          {% if _dw and _dw not in drift_presets %}
+            <option value="{{ _dw }}" selected>Custom ({{ _dw }})</option>
+          {% endif %}
         </select>
       </label>
       {{ button("Apply", variant="primary", class="self-end", type="submit") }}

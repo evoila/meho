@@ -377,9 +377,13 @@ mean the same login system. `same_login_keys(target)` answers
 server name). No product path calls them yet.
 
 - MEHO reads its own key list fresh from its own login address, with no
-  cache. It reads the list of the same realm from the target, with the
-  target's TLS settings (`verify_tls`, `tls_ca_pin`, `tls_server_name`).
-  Both lists are public, so MEHO sends no credential.
+  cache. Its login realm is the one in `keycloak_issuer_url`, else the
+  one in `keycloak_admin_url`. It reads the list of the same realm from
+  the target, with the target's TLS settings (`verify_tls`,
+  `tls_ca_pin`, `tls_server_name`). Both lists are public, so MEHO sends
+  no credential.
+- A target whose host is a bare IPv6 address is read, and reported, in
+  the URL form with brackets (`https://[fd00::10]`).
 - **Two paths.** MEHO reads the target at the root and at `/auth`,
   because MEHO's chart serves Keycloak under `/auth`. Each path has its
   own time limit of 5 seconds. One match at either path is enough, also
@@ -389,12 +393,24 @@ server name). No product path calls them yet.
   has no route for the path, and an HTML page for a path outside its
   base path. Only the first says the realm is missing. The other two
   prove nothing.
+- Only keys that can sign a login are compared. A key marked
+  `"use": "enc"` is left out on both sides. A key with no `use` counts
+  as a signing key.
 - Keys are compared by key id and by the key itself, written out in one
-  fixed form, so the same key in another encoding is the same key.
-- `other_login_keys` needs every path to give other keys or "realm does
-  not exist", and every entry of both lists to be readable. Anything
-  else is `not_checked`.
-- A block refusal (`PrincipalBlockedStepError`) is raised to the caller.
+  fixed form, so the same key in another encoding is the same key. The
+  same key under another key id is another key.
+- A match at one path is enough, also when MEHO could not read every
+  entry of its own list.
+- `other_login_keys` needs three things: every entry of MEHO's own list
+  is readable; every path gives other keys (every entry readable),
+  "realm does not exist", or a 404 that proves nothing; and at least
+  one path gives other keys or "realm does not exist". So "realm does
+  not exist" at one path and a 404 with no route at the other is
+  `other_login_keys`. Anything else is `not_checked`.
+- A refusal is raised to the caller, on the read of the target and on
+  the read of MEHO's own keys: the block list (`PrincipalBlockedStepError`)
+  and the address check of the target (a connect error that carries the
+  address rule's own error in `refusal`). It never becomes `not_checked`.
 - It opens no database session, writes nothing and keeps no state.
 
 ## A target that has never answered

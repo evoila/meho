@@ -27,10 +27,12 @@ from meho_backplane.auth import jwt
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError
 from meho_backplane.connectors.keycloak.connector import KeycloakConnector
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.settings import get_settings
 from meho_backplane.targets import keycloak_same_login
 
 from ._oidc_jwt_helpers import (
     DEFAULT_TENANT_ID,
+    ISSUER,
     JWKS_URL,
     make_rsa_keypair,
     mock_discovery_and_jwks,
@@ -46,6 +48,8 @@ _OTHER_KEY = make_rsa_keypair("other-kid")
 _LOOK_ALIKE = make_rsa_keypair("meho-login-kid")
 _LOGIN_JWK = public_jwks(_LOGIN_KEY)["keys"][0]
 _OTHER_JWK = public_jwks(_OTHER_KEY)["keys"][0]
+#: A key both sides share, marked as an encryption key: it cannot sign a login.
+_SHARED_ENC_JWK = {**public_jwks(make_rsa_keypair("shared-enc-kid"))["keys"][0], "use": "enc"}
 _HOST = "kc-alias.test"
 
 Answer = Callable[[httpx.Request], Any]
@@ -97,6 +101,7 @@ _SAME = _keys(_OTHER_JWK, _LOGIN_JWK)
 _OTHER = _keys(_OTHER_JWK)
 _OWN = public_jwks(_LOGIN_KEY)
 _OWN_WITH_BROKEN_ENTRY = {"keys": [_LOGIN_JWK, _broken(public_jwks(_OTHER_KEY)["keys"][0])]}
+_OWN_WITH_SHARED_ENC = {"keys": [_LOGIN_JWK, _SHARED_ENC_JWK]}
 _TLS = {"verify_tls": False, "tls_server_name": "kc-cert.test"}
 
 #: (root answer, ``/auth`` answer, MEHO's own list, target fields, the result).
@@ -112,6 +117,27 @@ _ROWS: dict[str, tuple[Answer, Answer, dict[str, Any], dict[str, Any], Any]] = {
         _OWN,
         {},
         "other_login_keys",
+    ),
+    "same-key-other-key-id": (
+        _keys({**_LOGIN_JWK, "kid": "another-kid"}),
+        _NO_REALM,
+        _OWN,
+        {},
+        "other_login_keys",
+    ),
+    "only-a-shared-encryption-key": (
+        _keys(_OTHER_JWK, _SHARED_ENC_JWK),
+        _NO_REALM,
+        _OWN_WITH_SHARED_ENC,
+        {},
+        "other_login_keys",
+    ),
+    "signing-key-match-next-to-an-encryption-key": (
+        _keys(_SHARED_ENC_JWK, _LOGIN_JWK),
+        _NO_REALM,
+        _OWN_WITH_SHARED_ENC,
+        {},
+        "same_login_keys",
     ),
     "no-realm-at-both-paths": (_NO_REALM, _NO_REALM, _OWN, {}, "other_login_keys"),
     "no-realm-and-no-route": (_NO_REALM, _NO_ROUTE, _OWN, {}, "other_login_keys"),
@@ -146,6 +172,13 @@ _ROWS: dict[str, tuple[Answer, Answer, dict[str, Any], dict[str, Any], Any]] = {
         "not_checked",
     ),
     "unreadable-entry-on-meho-side": (_OTHER, _NO_REALM, _OWN_WITH_BROKEN_ENTRY, {}, "not_checked"),
+    "unreadable-entry-on-meho-side-and-no-realm-at-both-paths": (
+        _NO_REALM,
+        _NO_REALM,
+        _OWN_WITH_BROKEN_ENTRY,
+        {},
+        "not_checked",
+    ),
     "unreadable-entry-on-meho-side-but-a-match": (
         _SAME,
         _NO_REALM,
@@ -307,10 +340,11 @@ async def test_no_credential_is_sent_to_the_target() -> None:
             "https://kc-alias.test:8443 kc-cert.test",
         ),
         ({"extras": {"scheme": "http"}}, "http://kc-alias.test"),
+        ({"host": "fd00::10", "port": 8443}, "https://[fd00::10]:8443"),
         ({"extras": {"scheme": "ftp"}}, None),
         ({"product": "linux"}, None),
     ],
-    ids=["https", "port-and-server-name", "http", "unknown-scheme", "other-product"],
+    ids=["https", "port-and-server-name", "http", "ipv6", "unknown-scheme", "other-product"],
 )
 def test_login_address(fields: dict[str, Any], address: str | None) -> None:
     assert keycloak_same_login.login_address(_target(**fields)) == address
@@ -323,3 +357,77 @@ async def test_a_target_of_another_product_is_not_checked() -> None:
         assert router.calls.call_count == 0
 
     assert answer == "not_checked"
+
+
+async def test_a_bare_ipv6_target_is_read_in_bracket_form() -> None:
+    target = _target(host="fd00::10")
+
+    with respx.mock as router:
+        mock_discovery_and_jwks(router, _OWN)
+        base = "https://[fd00::10]"
+        router.get(f"{base}/realms/meho/protocol/openid-connect/certs").mock(side_effect=_SAME)
+        router.get(f"{base}/auth/realms/meho/protocol/openid-connect/certs").mock(
+            side_effect=_NO_REALM
+        )
+        assert await keycloak_same_login.same_login_keys(target) == "same_login_keys"
+        sent = [call.request for call in router.calls if call.request.url.host == "fd00::10"]
+
+    assert len(sent) == 2
+
+
+#: The cloud metadata address: the address check of a target always refuses it.
+_REFUSED_HOST = "169.254.169.254"
+
+
+async def _address_check_refusal() -> httpx.ConnectError:
+    """The error the address check of the target raises for a refused address."""
+    with pytest.raises(httpx.ConnectError) as caught:
+        await KeycloakConnector()._ephemeral_http_client(_target(host=_REFUSED_HOST))
+    assert getattr(caught.value, "refusal", None) is not None
+    return caught.value
+
+
+async def test_the_address_check_refusal_on_the_target_reaches_the_caller() -> None:
+    with respx.mock as router:
+        mock_discovery_and_jwks(router, _OWN)
+        with pytest.raises(httpx.ConnectError) as caught:
+            await keycloak_same_login.same_login_keys(_target(host=_REFUSED_HOST))
+        assert all(call.request.url.host != _REFUSED_HOST for call in router.calls)
+
+    assert getattr(caught.value, "refusal", None) is not None
+
+
+@pytest.mark.parametrize("kind", ["block-list", "address-check"])
+async def test_a_refusal_on_the_read_of_meho_own_keys_reaches_the_caller(kind: str) -> None:
+    refusal: Exception = (
+        PrincipalBlockedStepError(unavailable=False)
+        if kind == "block-list"
+        else await _address_check_refusal()
+    )
+
+    def refuse(_request: httpx.Request) -> httpx.Response:
+        raise refusal
+
+    with respx.mock as router:
+        _mock(router, _SAME, _NO_REALM, _OWN)
+        router.get(JWKS_URL).mock(side_effect=refuse)
+        with pytest.raises(type(refusal)) as caught:
+            await keycloak_same_login.same_login_keys(_target())
+
+    assert caught.value is refusal
+
+
+async def test_the_login_realm_can_come_from_the_admin_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The issuer address has no realms part; the admin address names the realm.
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/")
+    monkeypatch.setenv("KEYCLOAK_DISCOVERY_URL", ISSUER)
+    monkeypatch.setenv("KEYCLOAK_ADMIN_URL", "https://keycloak.test/admin/realms/meho")
+    get_settings.cache_clear()
+
+    with respx.mock as router:
+        sent = _mock(router, _SAME, _NO_REALM, _OWN)
+        assert await keycloak_same_login.same_login_keys(_target()) == "same_login_keys"
+
+    assert len(sent) == 2

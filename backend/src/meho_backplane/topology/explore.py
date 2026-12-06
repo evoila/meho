@@ -15,7 +15,8 @@ from __future__ import annotations
 import json
 import uuid
 from collections import Counter, defaultdict
-from typing import Any
+from collections.abc import Collection
+from typing import Any, Final
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,9 +34,181 @@ from meho_backplane.topology.resolvers import AmbiguousNodeError, NodeNotFoundEr
 
 __all__ = [
     "analyze_impact",
+    "compute_estate_health",
     "inspect_node",
     "search_nodes",
 ]
+
+#: Maximum number of IDs per SQL ``IN (...)`` batch so PostgreSQL's 32,767
+#: bind-parameter ceiling can never be exceeded on large tenants.
+_SQL_IN_CHUNK_SIZE: Final[int] = 500
+
+#: Identity key types normalized during free-text/identifier lookup.
+_LOOKUP_KEY_TYPES: Final[tuple[str, ...]] = (
+    "ip",
+    "fqdn",
+    "mac",
+    "bios-uuid",
+    "serial",
+    "cloud-id",
+    "moid",
+)
+
+
+def _chunked_ids(
+    ids: Collection[uuid.UUID],
+    *,
+    chunk_size: int = _SQL_IN_CHUNK_SIZE,
+) -> list[list[uuid.UUID]]:
+    """Split *ids* into deterministic chunks of at most *chunk_size*."""
+    ordered = list(ids)
+    if not ordered:
+        return []
+    return [ordered[i : i + chunk_size] for i in range(0, len(ordered), chunk_size)]
+
+
+async def _load_identities_for_nodes(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    node_ids: Collection[uuid.UUID],
+) -> dict[uuid.UUID, list[dict[str, str]]]:
+    """Load canonical identities for *node_ids* in bounded SQL ``IN`` chunks."""
+    idents_by_node: dict[uuid.UUID, list[dict[str, str]]] = defaultdict(list)
+    for chunk in _chunked_ids(node_ids):
+        rows = (
+            (
+                await session.execute(
+                    select(GraphNodeIdentity).where(
+                        GraphNodeIdentity.tenant_id == tenant_id,
+                        GraphNodeIdentity.node_id.in_(chunk),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for ident in rows:
+            idents_by_node[ident.node_id].append(
+                {"key_type": ident.key_type, "key_value": ident.key_value}
+            )
+    return idents_by_node
+
+
+async def _load_nodes_by_ids(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    node_ids: Collection[uuid.UUID],
+    *,
+    include_stale: bool = True,
+    exclude_legacy: bool = False,
+    target_id: uuid.UUID | None = None,
+    kind: str | None = None,
+) -> list[GraphNode]:
+    """Load :class:`GraphNode` rows for *node_ids* in bounded SQL ``IN`` chunks."""
+    out: list[GraphNode] = []
+    for chunk in _chunked_ids(node_ids):
+        stmt = select(GraphNode).where(
+            GraphNode.tenant_id == tenant_id,
+            GraphNode.id.in_(chunk),
+        )
+        if not include_stale:
+            stmt = stmt.where(GraphNode.last_seen.is_not(None))
+        if exclude_legacy:
+            stmt = stmt.where(
+                or_(
+                    GraphNode.source_scope.is_(None),
+                    GraphNode.source_scope.not_like("legacy:%"),
+                )
+            )
+        if target_id is not None:
+            stmt = stmt.where(GraphNode.target_id == target_id)
+        if kind:
+            stmt = stmt.where(GraphNode.kind == kind)
+        out.extend((await session.execute(stmt)).scalars().all())
+    return out
+
+
+async def _find_identity_matching_node_ids(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    q_clean: str,
+) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
+    """Query ``graph_node_identity`` directly for exact and substring matches on *q_clean*."""
+    candidate_vals = {q_clean}
+    for kt in _LOOKUP_KEY_TYPES:
+        norm = normalize_identity(kt, q_clean)
+        if norm is not None:
+            candidate_vals.add(norm[1])
+
+    escaped_q = q_clean.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    rows = (
+        await session.execute(
+            select(GraphNodeIdentity.node_id, GraphNodeIdentity.key_value).where(
+                GraphNodeIdentity.tenant_id == tenant_id,
+                or_(
+                    GraphNodeIdentity.key_value.in_(candidate_vals),
+                    GraphNodeIdentity.key_value.ilike(f"%{escaped_q}%", escape="\\"),
+                ),
+            )
+        )
+    ).all()
+
+    exact_ids: set[uuid.UUID] = set()
+    sub_ids: set[uuid.UUID] = set()
+    for node_id, key_value in rows:
+        if key_value in candidate_vals:
+            exact_ids.add(node_id)
+        if q_clean in key_value:
+            sub_ids.add(node_id)
+    return exact_ids, sub_ids
+
+
+async def compute_estate_health(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+) -> dict[uuid.UUID, NodeHealth]:
+    """Compute direct + 4-hop propagated health consistently across all explore facets.
+
+    Shared by :func:`search_nodes`, :func:`inspect_node`, and
+    :func:`analyze_impact` so every facet sees identical 4-hop propagated
+    health over the tenant's live non-superseded edges and live non-legacy nodes.
+    """
+    health_map = await load_tenant_node_health(session, tenant_id)
+    if not health_map:
+        return health_map
+    name_rows = (
+        await session.execute(
+            select(GraphNode.id, GraphNode.name).where(
+                GraphNode.tenant_id == tenant_id,
+                GraphNode.last_seen.is_not(None),
+                or_(
+                    GraphNode.source_scope.is_(None),
+                    GraphNode.source_scope.not_like("legacy:%"),
+                ),
+            )
+        )
+    ).all()
+    node_names = {row.id: row.name for row in name_rows}
+    live_edges = list(
+        (
+            await session.execute(
+                select(GraphEdge).where(
+                    GraphEdge.tenant_id == tenant_id,
+                    GraphEdge.last_seen.is_not(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    active_edges = [
+        edge
+        for edge in live_edges
+        if not (edge.properties or {}).get("superseded_by")
+        and edge.from_node_id in node_names
+        and edge.to_node_id in node_names
+    ]
+    return compute_propagated_health(health_map, active_edges, node_names)
 
 
 def _property_matches(
@@ -73,6 +246,7 @@ async def search_nodes(
     property_value: str | None = None,
     include_stale: bool = False,
     limit: int = 50,
+    include_sensor_details: bool = False,
 ) -> dict[str, Any]:
     """Search topology nodes by name, identity (IP/MAC/FQDN/UUID), property, or health."""
     capped_limit = max(1, min(limit, 200))
@@ -121,53 +295,16 @@ async def search_nodes(
     if not all_nodes:
         return {"nodes": [], "total_matched": 0, "truncated": False}
 
-    node_ids = [n.id for n in all_nodes]
-    ident_rows = (
-        (
-            await session.execute(
-                select(GraphNodeIdentity).where(
-                    GraphNodeIdentity.tenant_id == tenant_id,
-                    GraphNodeIdentity.node_id.in_(node_ids),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    idents_by_node: dict[uuid.UUID, list[dict[str, str]]] = defaultdict(list)
-    for ident in ident_rows:
-        idents_by_node[ident.node_id].append(
-            {"key_type": ident.key_type, "key_value": ident.key_value}
+    # Query GraphNodeIdentity directly in SQL when a query string is provided
+    # instead of passing all tenant node IDs into a single huge IN (...) clause.
+    ident_exact_ids: set[uuid.UUID] = set()
+    ident_sub_ids: set[uuid.UUID] = set()
+    if q_clean:
+        ident_exact_ids, ident_sub_ids = await _find_identity_matching_node_ids(
+            session, tenant_id, q_clean
         )
 
-    # Load target-fallback health across all live non-legacy targets (not just
-    # filtered search candidates) and full live id->name map for propagation.
-    health_map = await load_tenant_node_health(session, tenant_id)
-    live_edges = list(
-        (
-            await session.execute(
-                select(GraphEdge).where(
-                    GraphEdge.tenant_id == tenant_id,
-                    GraphEdge.last_seen.is_not(None),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    name_rows = (
-        await session.execute(
-            select(GraphNode.id, GraphNode.name).where(
-                GraphNode.tenant_id == tenant_id,
-                GraphNode.last_seen.is_not(None),
-                or_(
-                    GraphNode.source_scope.is_(None),
-                    GraphNode.source_scope.not_like("legacy:%"),
-                ),
-            )
-        )
-    ).all()
-    compute_propagated_health(health_map, live_edges, {row.id: row.name for row in name_rows})
+    health_map = await compute_estate_health(session, tenant_id)
 
     matched: list[tuple[int, GraphNode]] = []
     for node in all_nodes:
@@ -191,14 +328,11 @@ async def search_nodes(
         score = 10
         if q_clean:
             name_l = node.name.lower()
-            node_idents = idents_by_node.get(node.id, [])
-            ident_exact = any(i["key_value"] == q_clean for i in node_idents)
-            ident_sub = any(q_clean in i["key_value"] for i in node_idents)
-            if name_l == q_clean or ident_exact:
+            if name_l == q_clean or node.id in ident_exact_ids:
                 score = 1
             elif q_clean in name_l:
                 score = 2
-            elif ident_sub:
+            elif node.id in ident_sub_ids:
                 score = 3
             elif _property_matches(props, q_lower=q_clean, prop_key=None, prop_val_lower=None):
                 score = 4
@@ -219,6 +353,9 @@ async def search_nodes(
     )
     total = len(matched)
     page = matched[:capped_limit]
+    page_ids = [node.id for _score, node in page]
+    idents_by_node = await _load_identities_for_nodes(session, tenant_id, page_ids)
+
     rows: list[dict[str, Any]] = []
     for _score, node in page:
         nh = health_map.get(node.id)
@@ -233,9 +370,9 @@ async def search_nodes(
                 "last_seen": node.last_seen.isoformat() if node.last_seen else None,
                 "properties": dict(node.properties or {}),
                 "identities": idents_by_node.get(node.id, []),
-                "health": nh.to_dict(include_sensors=False)
+                "health": nh.to_dict(include_sensors=include_sensor_details)
                 if nh is not None
-                else NodeHealth(node.id).to_dict(),
+                else NodeHealth(node.id).to_dict(include_sensors=include_sensor_details),
             }
         )
     return {
@@ -253,12 +390,39 @@ async def _resolve_node_or_identity(
     kind: str | None = None,
     target_id: uuid.UUID | None = None,
 ) -> GraphNode:
+    raw = name_or_ident.strip()
+
+    # 1. Direct tenant-scoped UUID lookup FIRST so ambiguous names returned by
+    # ``search`` (e.g. two ``default`` K8s namespaces) can be opened via ``id``.
+    try:
+        parsed_uuid = uuid.UUID(raw)
+    except ValueError:
+        parsed_uuid = None
+
+    if parsed_uuid is not None:
+        id_stmt = select(GraphNode).where(
+            GraphNode.tenant_id == tenant_id,
+            GraphNode.id == parsed_uuid,
+            GraphNode.last_seen.is_not(None),
+            or_(
+                GraphNode.source_scope.is_(None),
+                GraphNode.source_scope.not_like("legacy:%"),
+            ),
+        )
+        if target_id is not None:
+            id_stmt = id_stmt.where(GraphNode.target_id == target_id)
+        if kind:
+            id_stmt = id_stmt.where(GraphNode.kind == kind)
+        by_id = (await session.execute(id_stmt)).scalar_one_or_none()
+        if by_id is not None:
+            return by_id
+
     if target_id is not None:
         # Target-scoped resolution: never fall back to a same-named node on another target.
         stmt = select(GraphNode).where(
             GraphNode.tenant_id == tenant_id,
             GraphNode.target_id == target_id,
-            GraphNode.name == name_or_ident.strip(),
+            GraphNode.name == raw,
             GraphNode.last_seen.is_not(None),
             or_(
                 GraphNode.source_scope.is_(None),
@@ -282,9 +446,8 @@ async def _resolve_node_or_identity(
             pass
 
     # Fallback: look up by exact canonical identity (e.g. IP, FQDN, MAC, BIOS UUID)
-    raw = name_or_ident.strip()
     candidate_vals = {raw.lower()}
-    for kt in ("ip", "fqdn", "mac", "bios-uuid"):
+    for kt in _LOOKUP_KEY_TYPES:
         norm = normalize_identity(kt, raw)
         if norm is not None:
             candidate_vals.add(norm[1])
@@ -304,20 +467,15 @@ async def _resolve_node_or_identity(
     )
     if not ident_node_ids:
         raise NodeNotFoundError(name_or_ident, kind=kind)
-    q = select(GraphNode).where(
-        GraphNode.tenant_id == tenant_id,
-        GraphNode.id.in_(ident_node_ids),
-        GraphNode.last_seen.is_not(None),
-        or_(
-            GraphNode.source_scope.is_(None),
-            GraphNode.source_scope.not_like("legacy:%"),
-        ),
+    candidates = await _load_nodes_by_ids(
+        session,
+        tenant_id,
+        ident_node_ids,
+        include_stale=False,
+        exclude_legacy=True,
+        target_id=target_id,
+        kind=kind,
     )
-    if target_id is not None:
-        q = q.where(GraphNode.target_id == target_id)
-    if kind:
-        q = q.where(GraphNode.kind == kind)
-    candidates = list((await session.execute(q)).scalars().all())
     if len(candidates) == 1:
         return candidates[0]
     if len(candidates) > 1:
@@ -333,8 +491,9 @@ async def inspect_node(
     name_or_ident: str,
     *,
     kind: str | None = None,
+    include_sensor_details: bool = False,
 ) -> dict[str, Any]:
-    """Return full details, identities, live sensors, and 1-hop neighbors for one node."""
+    """Return full details, identities, live health, and 1-hop neighbors for one node."""
     tenant_id = operator.tenant_id
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
@@ -353,7 +512,7 @@ async def inspect_node(
             .all()
         )
 
-        edges = list(
+        raw_edges = list(
             (
                 await session.execute(
                     select(GraphEdge).where(
@@ -369,25 +528,14 @@ async def inspect_node(
             .scalars()
             .all()
         )
+        edges = [e for e in raw_edges if not (e.properties or {}).get("superseded_by")]
 
         peer_ids = {e.to_node_id if e.from_node_id == node.id else e.from_node_id for e in edges}
         peer_ids.add(node.id)
-        peer_nodes = list(
-            (
-                await session.execute(
-                    select(GraphNode).where(
-                        GraphNode.tenant_id == tenant_id,
-                        GraphNode.id.in_(peer_ids),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+        peer_nodes = await _load_nodes_by_ids(session, tenant_id, peer_ids)
         peer_map = {n.id: n for n in peer_nodes}
 
-        health_map = await load_tenant_node_health(session, tenant_id, nodes=peer_nodes)
-        compute_propagated_health(health_map, edges, {n.id: n.name for n in peer_nodes})
+        health_map = await compute_estate_health(session, tenant_id)
 
         outgoing: list[dict[str, Any]] = []
         incoming: list[dict[str, Any]] = []
@@ -450,7 +598,7 @@ async def inspect_node(
                 {"key_type": r.key_type, "key_value": r.key_value}
                 for r in sorted(ident_rows, key=lambda r: (r.key_type, r.key_value))
             ],
-            "health": node_health.to_dict(include_sensors=True),
+            "health": node_health.to_dict(include_sensors=include_sensor_details),
             "dependencies": outgoing,
             "dependents": incoming,
         }
@@ -505,6 +653,7 @@ async def analyze_impact(
     target_id: uuid.UUID | None = None,
     depth: int = 8,
     include_stale: bool = False,
+    include_sensor_details: bool = False,
 ) -> dict[str, Any]:
     """Compute blast-radius dependents + upstream causes enriched with live sensor health."""
     tenant_id = operator.tenant_id
@@ -543,18 +692,14 @@ async def analyze_impact(
         up_hits = _bfs_closure(root.id, active_edges, direction="dependencies", max_depth=depth)
 
         all_ids = {root.id} | {nid for nid, _, _ in dep_hits} | {nid for nid, _, _ in up_hits}
-        node_stmt = select(GraphNode).where(
-            GraphNode.tenant_id == tenant_id,
-            GraphNode.id.in_(all_ids),
-            or_(
-                GraphNode.source_scope.is_(None),
-                GraphNode.source_scope.not_like("legacy:%"),
-            ),
+        node_rows = await _load_nodes_by_ids(
+            session,
+            tenant_id,
+            all_ids,
+            include_stale=include_stale,
+            exclude_legacy=True,
         )
-        if not include_stale:
-            node_stmt = node_stmt.where(GraphNode.last_seen.is_not(None))
-        node_rows = list((await session.execute(node_stmt)).scalars().all())
-        health_map = await load_tenant_node_health(session, tenant_id)
+        health_map = await compute_estate_health(session, tenant_id)
 
         high_risk_target_ids = set(
             (
@@ -595,10 +740,10 @@ async def analyze_impact(
             "high_risk": is_hr,
             "health": nh.to_dict(include_sensors=False)
             if nh is not None
-            else NodeHealth(nid).to_dict(),
+            else NodeHealth(nid).to_dict(include_sensors=False),
         }
         impacted_rows.append(entry)
-        if nh is not None and nh.state in ("critical", "warning"):
+        if nh is not None and nh.effective_state in ("critical", "warning"):
             unhealthy_dependents.append(entry)
 
     upstream_causes: list[dict[str, Any]] = []
@@ -613,7 +758,7 @@ async def analyze_impact(
                     "name": orm_row.name,
                     "depth": hop_depth,
                     "edge_kind": via_edge_kind,
-                    "health": nh.to_dict(include_sensors=True),
+                    "health": nh.to_dict(include_sensors=include_sensor_details),
                 }
             )
 
@@ -624,7 +769,7 @@ async def analyze_impact(
             "kind": root.kind,
             "name": root.name,
             "properties": dict(root.properties or {}),
-            "health": root_health.to_dict(include_sensors=True),
+            "health": root_health.to_dict(include_sensors=include_sensor_details),
         },
         "blast_radius_count": len(impacted_rows),
         "by_kind": dict(sorted(by_kind.items())),

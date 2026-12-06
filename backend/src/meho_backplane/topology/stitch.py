@@ -5,29 +5,43 @@
 
 Runs inside the same transaction as ``refresh_target_topology`` and
 ``upsert_observed_topology`` to correlate assets discovered by separate
-targets/connectors into one connected estate graph:
+targets/connectors into one connected estate graph.
 
+Auto-stitching only matches on strong canonical identity keys:
+``bios-uuid``, ``cloud-id``, ``serial``, ``mac``, and ``fqdn``.
+Raw IP addresses are indexed in ``graph_node_identity`` for search/inspect
+lookups, but an IP address alone NEVER stitches nodes across targets so
+unrelated hosts behind shared NAT or overlapping private subnets are never
+falsely joined.
+
+Edge kinds produced:
+
+* **Bare-metal underlay (``runs-on``):**
+  - Hypervisor ``host``, ``node``, ``vm``, or ``target`` <-> physical server
+    (``baremetal``, ``server``, or Hetzner Robot ``host``) ->
+    ``guest --runs-on--> physical_server``.
 * **Nested virtualization / VCF labs (``runs-on``):**
   - Inner ESXi ``host`` <-> outer vCenter ``vm`` sharing ``bios-uuid``,
-    ``mac``, ``ip``, or ``fqdn`` -> ``host --runs-on--> vm``.
+    ``serial``, ``mac``, or ``fqdn`` -> ``host --runs-on--> vm``.
   - Appliance ``target`` (vCenter, NSX Manager, SDDC Manager, K8s cluster)
-    <-> hosting ``vm`` sharing ``ip`` or ``fqdn`` -> ``target --runs-on--> vm``.
+    <-> hosting ``vm`` sharing ``fqdn`` -> ``target --runs-on--> vm``.
   - K8s worker ``node`` or NSX ``edge-node`` <-> hypervisor ``vm`` sharing
-    ``bios-uuid``, ``mac``, ``ip``, or ``fqdn`` -> ``node --runs-on--> vm``.
+    ``bios-uuid``, ``serial``, ``mac``, or ``fqdn`` -> ``node --runs-on--> vm``.
 * **Cross-connector same physical asset (``same-as``):**
   - vCenter ESXi ``host`` <-> NSX ``HostNode`` (``host``) sharing
-    ``bios-uuid``, ``mac``, ``ip``, or ``fqdn`` -> ``same-as``.
+    ``bios-uuid``, ``serial``, ``mac``, or ``fqdn`` -> ``same-as``.
 * **DNS resolution (``resolves-to``):**
-  - ``dns-record`` <-> any live node sharing ``fqdn`` or ``ip`` ->
+  - ``dns-record`` <-> any live node sharing ``fqdn`` ->
     ``dns-record --resolves-to--> node``.
 
 Safety guardrails:
 * Never stitches two nodes belonging to the same ``target_id`` (intra-target
   edges belong to the connector itself).
-* Never creates hairball cliques on shared/VIP/NAT addresses: an identity key
-  that matches more than one peer node inside the same peer target is treated
-  as ambiguous and skipped.
-* Never overwrites ``source='curated'`` operator assertions.
+* Never creates hairball cliques on shared addresses: an identity key
+  that matches more than one peer node of the same kind inside the same
+  target is treated as ambiguous and skipped.
+* Never overwrites ``source='curated'`` operator assertions or clears
+  operator conflict/supersede markers (``superseded_by``, ``conflicts_with``).
 """
 
 from __future__ import annotations
@@ -76,7 +90,13 @@ _GUEST_ON_VM_KINDS: Final[frozenset[str]] = frozenset(
 )
 
 #: Kinds representing physical bare-metal servers (e.g. Hetzner Robot, iDRAC, iLO).
-_BAREMETAL_KINDS: Final[frozenset[str]] = frozenset({"baremetal", "server"})
+_PHYSICAL_SERVER_KINDS: Final[frozenset[str]] = frozenset({"baremetal", "server"})
+_BAREMETAL_KINDS: Final[frozenset[str]] = _PHYSICAL_SERVER_KINDS
+
+#: Connector slugs that model physical bare-metal servers using ``kind='host'``.
+_PHYSICAL_HOST_DISCOVERED_BY: Final[frozenset[str]] = frozenset(
+    {"hetzner", "hetzner-robot", "hetzner_robot"}
+)
 
 #: Kinds that can run directly on a physical bare-metal server.
 _HOST_ON_BAREMETAL_KINDS: Final[frozenset[str]] = frozenset(
@@ -98,6 +118,17 @@ _SECURITY_AGENT_KINDS: Final[frozenset[str]] = frozenset({"security-agent", "end
 _BACKUP_CLIENT_KINDS: Final[frozenset[str]] = frozenset({"backup-client"})
 
 
+def _is_physical_server(node: GraphNode) -> bool:
+    """Return ``True`` if *node* represents a physical bare-metal server."""
+    if node.kind in _PHYSICAL_SERVER_KINDS:
+        return True
+    if node.kind == "host":
+        discovered_by = (node.discovered_by or "").strip().lower()
+        if discovered_by in _PHYSICAL_HOST_DISCOVERED_BY:
+            return True
+    return False
+
+
 def _decide_stitched_edge(
     a: GraphNode,
     b: GraphNode,
@@ -112,9 +143,11 @@ def _decide_stitched_edge(
         return (b.id, a.id, "resolves-to")
 
     # 2. Bare-metal physical underlay (e.g. outer ESXi host running on Hetzner server)
-    if bk in _BAREMETAL_KINDS and ak in _HOST_ON_BAREMETAL_KINDS:
+    a_phys = _is_physical_server(a)
+    b_phys = _is_physical_server(b)
+    if b_phys and not a_phys and ak in _HOST_ON_BAREMETAL_KINDS:
         return (a.id, b.id, "runs-on")
-    if ak in _BAREMETAL_KINDS and bk in _HOST_ON_BAREMETAL_KINDS:
+    if a_phys and not b_phys and bk in _HOST_ON_BAREMETAL_KINDS:
         return (b.id, a.id, "runs-on")
 
     # 3. Nested hypervisor / appliance / K8s node / NSX edge running as a VM
@@ -336,12 +369,21 @@ async def stitch_tenant_identities(
         elif edge_row.source == "curated":
             edge_row.last_seen = now
         else:
+            existing_props = dict(edge_row.properties or {})
+            if existing_props.get("superseded_by"):
+                # Operator superseded this auto edge via a curated annotation:
+                # keep its operator-superseded properties untouched and never
+                # clear ``superseded_by`` or revive a removed superseded edge.
+                if edge_row.last_seen is not None:
+                    edge_row.last_seen = now
+                continue
+            merged_props = {**existing_props, **props}
             was_removed = edge_row.last_seen is None
-            changed = was_removed or dict(edge_row.properties or {}) != props
+            changed = was_removed or existing_props != merged_props
             before = edge_snapshot(edge_row) if changed else None
             edge_row.last_seen = now
             if changed:
-                edge_row.properties = props
+                edge_row.properties = merged_props
                 edge_row.discovered_by = STITCH_DISCOVERED_BY
                 record_edge_change(
                     session,

@@ -112,35 +112,46 @@ def _format_summary(
 async def build_operation_topology_advisory(
     tenant_id: uuid.UUID,
     *,
+    target_id: uuid.UUID | None = None,
     target_name: str | None = None,
     params: Mapping[str, Any] | None = None,
     allow_param_anchor: bool = False,
+    include_sensor_details: bool = False,
 ) -> dict[str, Any] | None:
     """Compute a compact, target-scoped topology blast-radius advisory, or ``None``.
 
-    Every lookup is strictly scoped to the resolved :class:`Target` row for
-    *target_name* so a same-named asset on another target can never be shown.
+    Every lookup is strictly scoped to the resolved :class:`Target` row (by
+    *target_id* when provided, otherwise by *target_name*) so a same-named asset
+    on another target or tenant can never be shown.
     When *allow_param_anchor* is ``False`` (the default, used by the Approval
     Review modal), operation *params* are never inspected so an agent cannot
     steer the approver's blast-radius banner by choosing parameter values.
+    When *include_sensor_details* is ``False`` (the default), individual sensor
+    rows are omitted from upstream root-cause entries.
     """
-    if not isinstance(target_name, str) or not target_name.strip():
+    clean_target_name = (
+        target_name.strip() if isinstance(target_name, str) and target_name.strip() else None
+    )
+    if target_id is None and clean_target_name is None:
         return None
-    clean_target_name = target_name.strip()
     try:
         async with get_sessionmaker()() as session:
-            target_row = (
-                await session.execute(
-                    select(Target.id, Target.name).where(
-                        Target.tenant_id == tenant_id,
-                        Target.name == clean_target_name,
-                        Target.deleted_at.is_(None),
-                    )
+            if target_id is not None:
+                target_stmt = select(Target.id, Target.name).where(
+                    Target.tenant_id == tenant_id,
+                    Target.id == target_id,
+                    Target.deleted_at.is_(None),
                 )
-            ).one_or_none()
+            else:
+                target_stmt = select(Target.id, Target.name).where(
+                    Target.tenant_id == tenant_id,
+                    Target.name == clean_target_name,
+                    Target.deleted_at.is_(None),
+                )
+            target_row = (await session.execute(target_stmt)).one_or_none()
         if target_row is None:
             return None
-        target_id, resolved_target_name = target_row
+        resolved_target_id, resolved_target_name = target_row
 
         candidates = (
             _candidate_anchors(resolved_target_name, params)
@@ -157,7 +168,8 @@ async def build_operation_topology_advisory(
                     advisory_op,
                     query,
                     kind=kind,
-                    target_id=target_id,
+                    target_id=resolved_target_id,
+                    include_sensor_details=include_sensor_details,
                 )
             except (NodeNotFoundError, AmbiguousNodeError):
                 continue
@@ -168,6 +180,11 @@ async def build_operation_topology_advisory(
             by_kind = dict(result.get("by_kind") or {})
             high_risk = [str(item) for item in (result.get("high_risk_impacted") or [])]
             unhealthy_up = list(result.get("unhealthy_upstream_causes") or [])
+            if not include_sensor_details:
+                for entry in unhealthy_up:
+                    health_blob = entry.get("health")
+                    if isinstance(health_blob, dict):
+                        health_blob.pop("sensors", None)
             topo_url = f"/ui/topology?view=graph&from={quote(anchor_name, safe='')}"
             if isinstance(anchor_kind, str) and anchor_kind:
                 topo_url += f"&from_kind={quote(anchor_kind, safe='')}"
@@ -196,6 +213,7 @@ async def build_operation_topology_advisory(
             "topology_advisory_skipped",
             tenant_id=str(tenant_id),
             target=target_name,
+            target_id=str(target_id) if target_id is not None else None,
             error=str(exc),
         )
     return None

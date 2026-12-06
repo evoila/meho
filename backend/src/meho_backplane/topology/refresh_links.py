@@ -49,14 +49,34 @@ from meho_backplane.topology.refresh import (
     _soft_remove_edge,
     _update_existing_auto_edge,
 )
+from meho_backplane.topology.stitch import STITCH_DISCOVERED_BY
 
 __all__ = ["LINK_EDGE_KIND", "reconcile_links"]
 
-#: The one edge kind a link makes.
+#: Default edge kind a link makes (custom kinds like ``depends-on`` are supported too).
 LINK_EDGE_KIND = "resolves-to"
+
+#: Property marker stamped on edges created by :func:`reconcile_links`.
+_LINK_HINT_MARKER = "source_link_hint"
 
 _LinkKey = tuple[uuid.UUID, uuid.UUID, str]
 _Candidate = tuple[uuid.UUID, str, str]
+
+
+def _is_link_hint_edge(row: GraphEdge) -> bool:
+    """Return ``True`` when *row* carries a link-hint ownership marker."""
+    props = row.properties or {}
+    return bool(props.get(_LINK_HINT_MARKER) or props.get("link_hint"))
+
+
+def _is_managed_link_edge(row: GraphEdge) -> bool:
+    """Return ``True`` when :func:`reconcile_links` may soft-delete *row* if absent."""
+    if row.source == "curated" or row.last_seen is None:
+        return False
+    props = row.properties or {}
+    if props.get("stitched") or row.discovered_by == STITCH_DISCOVERED_BY:
+        return False
+    return _is_link_hint_edge(row) or row.kind == LINK_EDGE_KIND
 
 
 async def _load_candidates(
@@ -112,13 +132,15 @@ def _discovered_links(
         if len(matches) != 1:
             continue
         to_id, to_kind, to_name = next(iter(matches))
+        props = dict(link.properties or {})
+        props[_LINK_HINT_MARKER] = True
         hint = EdgeHint(
             from_kind=link.from_kind,
             from_name=link.from_name,
             to_kind=to_kind,
             to_name=to_name,
             kind=link.kind,
-            properties=link.properties,
+            properties=props,
         )
         out[(from_id, to_id, link.kind)] = (from_id, to_id, hint)
     return out
@@ -129,14 +151,24 @@ async def _load_existing_link_edges(
     *,
     tenant_id: uuid.UUID,
     own_ids: set[uuid.UUID],
+    incoming_kinds: set[str],
 ) -> dict[_LinkKey, GraphEdge]:
-    """Load the ``resolves-to`` edges from this target's nodes to other nodes."""
+    """Load link-hint edges (all kinds) from this target's nodes to other nodes.
+
+    Includes:
+    * any existing edge of an incoming ``LinkHint`` kind (so repeated refreshes
+      update idempotently and never collide on the ``(tenant, from, to, kind)``
+      unique index, even when reviving a previously soft-deleted row);
+    * any ``resolves-to`` edge (legacy default kind);
+    * any edge previously stamped with ``source_link_hint`` / ``link_hint``
+      (so a removed link hint of any custom kind soft-deletes cleanly even when
+      the new snapshot sends no hints of that kind).
+    """
     rows = (
         (
             await session.execute(
                 select(GraphEdge).where(
                     GraphEdge.tenant_id == tenant_id,
-                    GraphEdge.kind == LINK_EDGE_KIND,
                     GraphEdge.from_node_id.in_(own_ids),
                 )
             )
@@ -148,6 +180,7 @@ async def _load_existing_link_edges(
         (row.from_node_id, row.to_node_id, row.kind): row
         for row in rows
         if row.to_node_id not in own_ids
+        and (row.kind == LINK_EDGE_KIND or row.kind in incoming_kinds or _is_link_hint_edge(row))
     }
 
 
@@ -176,7 +209,13 @@ async def reconcile_links(
             session, tenant_id=tenant_id, links=links, own_ids=own_ids
         )
         discovered = _discovered_links(links, candidates, live_node_key_to_id)
-    existing = await _load_existing_link_edges(session, tenant_id=tenant_id, own_ids=own_ids)
+    incoming_kinds = {link.kind for link in links}
+    existing = await _load_existing_link_edges(
+        session,
+        tenant_id=tenant_id,
+        own_ids=own_ids,
+        incoming_kinds=incoming_kinds,
+    )
 
     added = updated = removed = 0
     for key, (from_id, to_id, hint) in discovered.items():
@@ -209,7 +248,7 @@ async def reconcile_links(
             updated += 1
 
     for key, row in existing.items():
-        if key in discovered or row.last_seen is None or row.source == "curated":
+        if key in discovered or not _is_managed_link_edge(row):
             continue
         _soft_remove_edge(session, row=row, tenant_id=tenant_id, now=now, audit_id=audit_id)
         removed += 1

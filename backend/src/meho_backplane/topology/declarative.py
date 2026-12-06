@@ -15,6 +15,7 @@ the topology graph, syncs canonical identities, and triggers cross-layer stitchi
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
@@ -27,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from meho_backplane.connectors.schemas import (
     EdgeHint,
     IdentityHint,
+    LinkHint,
     NodeHint,
     TopologyHints,
 )
@@ -386,6 +388,7 @@ def merge_topology_hints(
     merged_props: dict[tuple[str, str], dict[str, Any]] = {}
     merged_idents: dict[tuple[str, str], dict[tuple[str, str], IdentityHint]] = {}
     merged_edges: dict[tuple[str, str, str, str, str], EdgeHint] = {}
+    merged_links: dict[tuple[str, str, str, tuple[str, ...], tuple[str, ...], str], LinkHint] = {}
 
     for h in hint_sets:
         if h is None:
@@ -403,6 +406,17 @@ def merge_topology_hints(
             ekey = (e.from_kind, e.from_name, e.to_kind, e.to_name, e.kind)
             if ekey not in merged_edges:
                 merged_edges[ekey] = e
+        for link in h.links:
+            lkey = (
+                link.from_kind,
+                link.from_name,
+                link.kind,
+                link.to_kinds,
+                link.match_names,
+                json.dumps(dict(link.properties), sort_keys=True, default=str),
+            )
+            if lkey not in merged_links:
+                merged_links[lkey] = link
 
     nodes = tuple(
         NodeHint(
@@ -416,6 +430,7 @@ def merge_topology_hints(
     hints = TopologyHints(
         nodes=nodes,
         edges=tuple(merged_edges.values()),
+        links=tuple(merged_links.values()),
         discovered_at=discovered_at or datetime.now(UTC),
     )
     if include_target_root:

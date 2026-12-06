@@ -1304,7 +1304,7 @@ async def _maybe_harvest_topology_read(
     from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
     from meho_backplane.topology.observe import harvest_read_operation
 
-    if descriptor.op_class in CREDENTIAL_OP_CLASSES:
+    if descriptor_op_class(descriptor) in CREDENTIAL_OP_CLASSES:
         return
     await harvest_read_operation(
         operator=operator,

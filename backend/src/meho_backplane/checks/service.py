@@ -567,10 +567,12 @@ async def resolve_sensor_graph_node_id(
             raise SensorGraphNodeNotFoundError(str(graph_node_id))
         return exists
 
-    if graph_node is None or not graph_node.strip():
+    if graph_node is None:
         return None
 
     ref = graph_node.strip()
+    if not ref:
+        raise SensorGraphNodeNotFoundError(graph_node)
     # 1. Try UUID string directly
     try:
         parsed = uuid.UUID(ref)

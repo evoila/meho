@@ -197,7 +197,7 @@
   </form>
 
   {# ---------- Operational Lens Bar + Live Health + Controls ---------- #}
-  {% set _hs = health_summary | default({"critical": 0, "warning": 0, "healthy": 0, "monitored": 0, "stitched": 0}) %}
+  {% set _hs = health_summary | default({"total": node_count, "critical": 0, "warning": 0, "degraded": 0, "healthy": 0, "unknown": node_count, "unhealthy": 0, "monitored": 0, "stitched": 0}) %}
   <div class="rounded-box border border-base-300 bg-base-100 px-3.5 py-2.5 shadow-sm space-y-2">
     <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
       {# Instant client-side lens buttons #}
@@ -207,9 +207,11 @@
         {% if not overlay_mode %}
         <button type="button" class="btn btn-xs btn-ghost" data-topo-lens="unhealthy" aria-pressed="false">
           Unhealthy
-          {% if _hs.critical + _hs.warning > 0 %}
-            <span class="badge badge-error badge-xs ml-1">{{ _hs.critical + _hs.warning }}</span>
-          {% endif %}
+          <span
+            id="topology-unhealthy-badge"
+            data-health-count="unhealthy"
+            class="badge badge-error badge-xs ml-1{% if _hs.unhealthy == 0 %} hidden{% endif %}"
+          >{{ _hs.unhealthy }}</span>
         </button>
         {% endif %}
         <button type="button" class="btn btn-xs btn-ghost" data-topo-lens="compute" aria-pressed="false">Compute &amp; Storage</button>
@@ -217,9 +219,11 @@
         {% if not overlay_mode %}
         <button type="button" class="btn btn-xs btn-ghost" data-topo-lens="stitched" aria-pressed="false">
           Stitched seams
-          {% if _hs.stitched > 0 %}
-            <span class="badge badge-primary badge-xs ml-1">{{ _hs.stitched }}</span>
-          {% endif %}
+          <span
+            id="topology-stitched-badge"
+            data-health-count="stitched"
+            class="badge badge-primary badge-xs ml-1{% if _hs.stitched == 0 %} hidden{% endif %}"
+          >{{ _hs.stitched }}</span>
         </button>
         {% endif %}
       </div>
@@ -228,7 +232,7 @@
       <div class="flex flex-wrap items-center gap-2">
         <span id="topology-impact-status" class="hidden badge badge-warning badge-sm font-mono"></span>
         <button type="button" id="topology-blast-btn" class="btn btn-outline btn-xs" disabled>
-          Highlight impact
+          Highlight affected
         </button>
         <button type="button" id="topology-reset-btn" class="btn btn-ghost btn-xs hidden">
           Reset focus
@@ -265,16 +269,29 @@
     <div class="flex flex-wrap items-center justify-between gap-2 border-t border-base-300/60 pt-2 text-xs text-muted">
       <div class="flex flex-wrap items-center gap-3">
         <span>
-          Rendering <span class="font-mono font-medium text-base-content">{{ node_count }}</span> nodes /
-          <span class="font-mono font-medium text-base-content">{{ edge_count }}</span> edges
+          Rendering <span id="topology-node-count" data-health-count="total" class="font-mono font-medium text-base-content">{{ node_count }}</span> nodes /
+          <span id="topology-edge-count" class="font-mono font-medium text-base-content">{{ edge_count }}</span> edges
         </span>
-        {% if _hs.monitored > 0 %}
-          <span class="flex items-center gap-2">
-            {% if _hs.critical > 0 %}{{ badge(_hs.critical ~ " critical", variant="error", size="xs") }}{% endif %}
-            {% if _hs.warning > 0 %}{{ badge(_hs.warning ~ " warning", variant="warning", size="xs") }}{% endif %}
-            {% if _hs.healthy > 0 %}{{ badge(_hs.healthy ~ " healthy", variant="success", size="xs") }}{% endif %}
-          </span>
-        {% endif %}
+        <span
+          id="topology-health-summary-badges"
+          class="flex items-center gap-2{% if _hs.monitored == 0 and _hs.unhealthy == 0 %} hidden{% endif %}"
+        >
+          <span
+            id="topology-health-critical"
+            data-health-count="critical"
+            class="badge badge-error badge-xs{% if _hs.critical == 0 %} hidden{% endif %}"
+          >{{ _hs.critical }} critical</span>
+          <span
+            id="topology-health-warning"
+            data-health-count="degraded"
+            class="badge badge-warning badge-xs{% if _hs.warning == 0 %} hidden{% endif %}"
+          >{{ _hs.warning }} warning</span>
+          <span
+            id="topology-health-healthy"
+            data-health-count="healthy"
+            class="badge badge-success badge-xs{% if _hs.healthy == 0 %} hidden{% endif %}"
+          >{{ _hs.healthy }} healthy</span>
+        </span>
         {%- if truncated %}
           {{ badge("Capped at " ~ graph_node_cap ~ " -- narrow the filter or use the dependents query (T3) for larger sets.", variant="warning") }}
         {%- endif %}

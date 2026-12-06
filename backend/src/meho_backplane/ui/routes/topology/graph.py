@@ -138,6 +138,7 @@ class _GraphEdgeRow:
     from_id: uuid.UUID
     to_id: uuid.UUID
     stitched: bool = False
+    superseded: bool = False
 
 
 async def _fetch_edges_for_nodes(
@@ -173,6 +174,7 @@ async def _fetch_edges_for_nodes(
             GraphEdge.kind.label("edge_kind"),
             GraphEdge.source.label("edge_source"),
             GraphEdge.discovered_by.label("edge_discovered_by"),
+            GraphEdge.properties.label("edge_properties"),
             GraphEdge.from_node_id.label("from_id"),
             GraphEdge.to_node_id.label("to_id"),
         )
@@ -199,6 +201,7 @@ async def _fetch_edges_for_nodes(
             from_id=row.from_id,
             to_id=row.to_id,
             stitched=row.edge_discovered_by == "stitcher",
+            superseded=bool((row.edge_properties or {}).get("superseded_by")),
         )
         for row in result.all()
     ]
@@ -250,6 +253,8 @@ def _edge_to_cy_element(edge: _GraphEdgeRow) -> dict[str, object]:
     classes = f"kind-{edge.kind}"
     if edge.stitched:
         classes = f"{classes} stitched"
+    if edge.superseded:
+        classes = f"{classes} superseded"
     return {
         "group": "edges",
         "data": {
@@ -258,6 +263,7 @@ def _edge_to_cy_element(edge: _GraphEdgeRow) -> dict[str, object]:
             "target": str(edge.to_id),
             "kind": edge.kind,
             "stitched": edge.stitched,
+            "superseded": edge.superseded,
         },
         "classes": classes,
     }
@@ -286,15 +292,31 @@ def _build_elements(
     return elements
 
 
+def _empty_health_summary(total: int = 0) -> dict[str, int]:
+    """Return a zeroed health-summary bag matching :func:`_summarize_health`."""
+    return {
+        "total": total,
+        "critical": 0,
+        "warning": 0,
+        "degraded": 0,
+        "healthy": 0,
+        "unknown": total,
+        "unhealthy": 0,
+        "monitored": 0,
+        "stitched": 0,
+    }
+
+
 def _summarize_health(
     node_ids: list[uuid.UUID],
     edges: list[_GraphEdgeRow],
     health_map: dict[uuid.UUID, NodeHealth],
 ) -> dict[str, int]:
-    critical = warning = healthy = monitored = 0
+    critical = warning = healthy = unknown = monitored = 0
     for nid in node_ids:
         nh = health_map.get(nid)
         if nh is None:
+            unknown += 1
             continue
         if nh.sensor_count > 0:
             monitored += 1
@@ -305,11 +327,17 @@ def _summarize_health(
             warning += 1
         elif eff == "ok":
             healthy += 1
+        else:
+            unknown += 1
     stitched = sum(1 for e in edges if e.stitched)
     return {
+        "total": len(node_ids),
         "critical": critical,
         "warning": warning,
+        "degraded": warning,
         "healthy": healthy,
+        "unknown": unknown,
+        "unhealthy": critical + warning,
         "monitored": monitored,
         "stitched": stitched,
     }
@@ -585,6 +613,7 @@ def _build_overlay_template_context(
         "overlay_total_hops": total_hops if total_hops is not None else "",
         # JSON-serialisable list for the data island.
         "overlay_path_node_ids": [str(nid) for nid in path_node_ids],
+        "health_summary": _empty_health_summary(node_count),
         # The polling-refresh target URL the HTMX wrapper hits every
         # 30s (G10.5-T3 (#882) work-item #3).
         "refresh_url": _build_refresh_url(
@@ -685,6 +714,69 @@ def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
     )
 
 
+async def _load_tenant_health_map(
+    db_session: AsyncSession,
+    tenant_id: uuid.UUID,
+) -> dict[uuid.UUID, NodeHealth]:
+    """Compute direct and propagated health on the tenant's full live graph.
+
+    Evaluated across all live, non-legacy nodes and edges for *tenant_id*
+    before ``?kind=`` / ``?q=`` display filters or the render cap are
+    applied, so a filtered view (such as ``?kind=vm``) keeps upstream
+    health propagated from a failing host, datastore, or target.
+    """
+    live_nodes = list(
+        (
+            await db_session.execute(
+                select(GraphNode).where(
+                    GraphNode.tenant_id == tenant_id,
+                    GraphNode.last_seen.is_not(None),
+                    not_legacy_scope(GraphNode.source_scope),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not live_nodes:
+        return {}
+    live_node_names = {n.id: n.name for n in live_nodes}
+    live_node_ids = set(live_node_names)
+
+    from_alias = aliased(GraphNode)
+    to_alias = aliased(GraphNode)
+    live_edges = list(
+        (
+            await db_session.execute(
+                select(GraphEdge)
+                .join(from_alias, from_alias.id == GraphEdge.from_node_id)
+                .join(to_alias, to_alias.id == GraphEdge.to_node_id)
+                .where(
+                    GraphEdge.tenant_id == tenant_id,
+                    from_alias.tenant_id == tenant_id,
+                    to_alias.tenant_id == tenant_id,
+                    from_alias.last_seen.is_not(None),
+                    to_alias.last_seen.is_not(None),
+                    not_legacy_scope(from_alias.source_scope),
+                    not_legacy_scope(to_alias.source_scope),
+                    GraphEdge.last_seen.is_not(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    tenant_live_edges = [
+        edge
+        for edge in live_edges
+        if edge.from_node_id in live_node_ids and edge.to_node_id in live_node_ids
+    ]
+    health_map = await load_tenant_node_health(db_session, tenant_id, nodes=live_nodes)
+    if health_map and tenant_live_edges:
+        compute_propagated_health(health_map, tenant_live_edges, live_node_names)
+    return health_map
+
+
 async def _render_full_inventory(
     request: Request,
     *,
@@ -719,38 +811,9 @@ async def _render_full_inventory(
         node_ids=[node.id for node in nodes],
     )
     node_ids = [node.id for node in nodes]
-    health_map: dict[uuid.UUID, NodeHealth] = {}
-    if node_ids:
-        orm_nodes = list(
-            (
-                await db_session.execute(
-                    select(GraphNode).where(
-                        GraphNode.tenant_id == session_ctx.tenant_id,
-                        GraphNode.id.in_(node_ids),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        orm_edges = list(
-            (
-                await db_session.execute(
-                    select(GraphEdge).where(
-                        GraphEdge.tenant_id == session_ctx.tenant_id,
-                        GraphEdge.last_seen.is_not(None),
-                        GraphEdge.from_node_id.in_(node_ids),
-                        GraphEdge.to_node_id.in_(node_ids),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        health_map = await load_tenant_node_health(
-            db_session, session_ctx.tenant_id, nodes=orm_nodes
-        )
-        compute_propagated_health(health_map, orm_edges, {n.id: n.name for n in orm_nodes})
+    health_map = (
+        await _load_tenant_health_map(db_session, session_ctx.tenant_id) if node_ids else {}
+    )
     elements = _build_elements(nodes, edges, health_map=health_map)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context = _build_full_template_context(

@@ -40,6 +40,13 @@ def _gb(raw_bytes: Any) -> float | None:
     return None
 
 
+def _datastore_node_name(item: Mapping[str, Any], storage_name: str, host_name: str) -> str:
+    """Return the datastore node key, scoping local storage to its host."""
+    if item.get("shared") not in (1, True) and host_name:
+        return f"{host_name}:{storage_name}"
+    return storage_name
+
+
 def build_proxmox_topology_hints(
     target_name: str,
     resources: list[dict[str, Any]],
@@ -110,7 +117,12 @@ def build_proxmox_topology_hints(
             storage_name = str(item.get("storage") or item.get("name") or "").strip()
             if not storage_name:
                 continue
-            ds_props: dict[str, Any] = {"proxmox_type": "storage"}
+            host_name = str(item.get("node") or "").strip()
+            ds_name = _datastore_node_name(item, storage_name, host_name)
+            ds_props: dict[str, Any] = {
+                "proxmox_type": "storage",
+                "storage": storage_name,
+            }
             if isinstance(item.get("plugintype"), str):
                 ds_props["datastore_type"] = item["plugintype"]
             if isinstance(item.get("status"), str):
@@ -124,11 +136,10 @@ def build_proxmox_topology_hints(
                 ds_props["used_pct"] = round((used_gb / cap_gb) * 100.0, 1)
             if item.get("shared") is not None:
                 ds_props["shared"] = bool(item["shared"])
-            add_node("datastore", storage_name, ds_props)
-            add_edge("datastore", storage_name, "belongs-to", "target", target_name)
-            host_name = str(item.get("node") or "").strip()
+            add_node("datastore", ds_name, ds_props)
+            add_edge("datastore", ds_name, "belongs-to", "target", target_name)
             if host_name and ("host", host_name) in nodes:
-                add_edge("host", host_name, "mounts", "datastore", storage_name)
+                add_edge("host", host_name, "mounts", "datastore", ds_name)
 
     # Second pass: QEMU VMs & LXC containers (and link storage->host if host came later)
     for item in resources:
@@ -139,7 +150,8 @@ def build_proxmox_topology_hints(
             storage_name = str(item.get("storage") or item.get("name") or "").strip()
             host_name = str(item.get("node") or "").strip()
             if storage_name and host_name and ("host", host_name) in nodes:
-                add_edge("host", host_name, "mounts", "datastore", storage_name)
+                ds_name = _datastore_node_name(item, storage_name, host_name)
+                add_edge("host", host_name, "mounts", "datastore", ds_name)
             continue
 
         if rtype not in ("qemu", "lxc"):
@@ -191,7 +203,9 @@ async def discover_proxmox_topology(
     """Read ``/api2/json/cluster/resources`` and build :class:`TopologyHints`."""
     payload = await get_json("/api2/json/cluster/resources")
     raw = payload.get("data") if isinstance(payload, Mapping) else payload
-    resources = [dict(r) for r in raw if isinstance(r, Mapping)] if isinstance(raw, list) else []
+    if not isinstance(raw, list):
+        raise RuntimeError("Proxmox /api2/json/cluster/resources response did not carry a list")
+    resources = [dict(r) for r in raw if isinstance(r, Mapping)]
     return build_proxmox_topology_hints(
         target_name,
         resources,

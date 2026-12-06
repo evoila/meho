@@ -3,10 +3,13 @@
 
 """Topology discovery for Keycloak Admin REST (:class:`KeycloakConnector`).
 
-Reads only GET admin endpoints:
-* ``GET /admin/realms`` -> ``kind="realm"`` nodes (``belongs-to`` target)
-* Optional ``GET /admin/realms/{realm}/identity-provider/instances`` (tolerates 403/404)
+Reads only GET admin endpoints scoped to the target's configured
+``managed_realm`` (never ``GET /admin/realms`` across all realms):
+* ``GET /admin/realms/{managed_realm}`` -> ``kind="realm"`` node (``belongs-to`` target)
+* ``GET /admin/realms/{managed_realm}/identity-provider/instances``
   -> ``kind="identity-provider"`` nodes with ``realm --authenticates-via--> idp`` edges.
+
+Fails closed on any HTTP error (403/404/501/5xx) or non-object/non-array body.
 """
 
 from __future__ import annotations
@@ -14,21 +17,22 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import quote
 
-import httpx
-import structlog
-
+from meho_backplane.connectors.keycloak._paths import (
+    _ADMIN_REALM_PATH,
+    _IDENTITY_PROVIDERS_PATH,
+    fill_path,
+)
 from meho_backplane.connectors.schemas import EdgeHint, NodeHint, TopologyHints
 
 __all__ = [
+    "KeycloakGetJson",
     "KeycloakGetList",
     "build_keycloak_topology_hints",
     "discover_keycloak_topology",
 ]
 
-_log = structlog.get_logger(__name__)
-
+KeycloakGetJson = Callable[[str], Awaitable[Any]]
 KeycloakGetList = Callable[[str], Awaitable[list[Any]]]
 
 
@@ -107,38 +111,45 @@ def build_keycloak_topology_hints(
 
 async def discover_keycloak_topology(
     target_name: str,
+    managed_realm: str,
+    get_json: KeycloakGetJson,
     get_list: KeycloakGetList,
     *,
     target_host: str | None = None,
     now: datetime | None = None,
 ) -> TopologyHints:
-    """Query Keycloak realms and optional identity providers."""
-    raw_realms = await get_list("/admin/realms")
-    realms = [dict(r) for r in raw_realms if isinstance(r, Mapping)]
-    idps_by_realm: dict[str, list[dict[str, Any]]] = {}
-    for realm in realms:
-        rname = str(realm.get("realm") or "").strip()
-        if not rname:
-            continue
-        try:
-            raw_idps = await get_list(
-                f"/admin/realms/{quote(rname, safe='')}/identity-provider/instances"
+    """Query only the target's configured managed realm and its identity providers."""
+    if not isinstance(managed_realm, str) or not managed_realm.strip():
+        raise ValueError("Keycloak topology discovery requires a non-empty managed_realm")
+
+    realm_path = fill_path(_ADMIN_REALM_PATH, {"realm": managed_realm})
+    raw_realm = await get_json(realm_path)
+    if not isinstance(raw_realm, Mapping):
+        raise ValueError(
+            f"Keycloak {realm_path} response must be a JSON object, got {type(raw_realm).__name__}"
+        )
+    if raw_realm.get("realm") != managed_realm:
+        raise ValueError(f"Keycloak {realm_path} did not return managed realm {managed_realm!r}")
+
+    idp_path = fill_path(_IDENTITY_PROVIDERS_PATH, {"realm": managed_realm})
+    raw_idps = await get_list(idp_path)
+    if not isinstance(raw_idps, list):
+        raise ValueError(
+            f"Keycloak {idp_path} response must be a JSON array, got {type(raw_idps).__name__}"
+        )
+    idps: list[dict[str, Any]] = []
+    for item in raw_idps:
+        if not isinstance(item, Mapping):
+            raise ValueError(
+                f"Keycloak {idp_path} returned a non-object identity provider entry: "
+                f"{type(item).__name__}"
             )
-            idps_by_realm[rname] = [dict(i) for i in raw_idps if isinstance(i, Mapping)]
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code in (403, 404):
-                _log.info(
-                    "keycloak_topology_idps_skipped",
-                    target=target_name,
-                    realm=rname,
-                    status=exc.response.status_code,
-                )
-                continue
-            raise
+        idps.append(dict(item))
+
     return build_keycloak_topology_hints(
         target_name,
-        realms,
-        idps_by_realm,
+        [dict(raw_realm)],
+        {managed_realm: idps},
         target_host=target_host,
         now=now,
     )

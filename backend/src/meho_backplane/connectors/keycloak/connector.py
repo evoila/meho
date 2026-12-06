@@ -1722,20 +1722,48 @@ class KeycloakConnector(HttpConnector):
         *,
         operator: Operator | None = None,
     ) -> Any:
-        """Discover Keycloak realms and federated identity providers."""
+        """Discover the target's managed Keycloak realm and federated identity providers."""
         from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
         from meho_backplane.connectors.keycloak._topology import discover_keycloak_topology
 
+        managed_realm = resolve_realm_config(target).managed_realm
         eff_operator = operator if operator is not None else synthesise_system_operator()
+        page_size = 100
+        max_pages = 100
+
+        async def get_json(path: str) -> Any:
+            return await self._get_admin_json(target, path, operator=eff_operator)
 
         async def get_list(path: str) -> list[Any]:
-            return await self._get_admin_list(target, path, operator=eff_operator)
+            rows: list[Any] = []
+            for page in range(max_pages):
+                batch = await self._get_admin_list(
+                    target,
+                    path,
+                    operator=eff_operator,
+                    params={"first": page * page_size, "max": page_size},
+                    strict=True,
+                )
+                if not isinstance(batch, list):
+                    raise ValueError(
+                        f"expected a JSON array from {path}, got {type(batch).__name__}"
+                    )
+                rows.extend(batch)
+                if len(batch) < page_size:
+                    return rows
+            raise RuntimeError(
+                f"Keycloak {path} exceeded {max_pages * page_size} identity providers; "
+                "refusing incomplete topology snapshot"
+            )
 
-        return await discover_keycloak_topology(
-            target.name,
-            get_list,
-            target_host=getattr(target, "host", None),
-        )
+        with self._realm_checks.run():
+            return await discover_keycloak_topology(
+                target.name,
+                managed_realm,
+                get_json,
+                get_list,
+                target_host=getattr(target, "host", None),
+            )
 
     async def aclose(self) -> None:
         """Clear cached admin tokens then tear down the httpx pool.

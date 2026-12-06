@@ -2241,24 +2241,35 @@ Migration `0204` adds `graph_node_identity` and nullable
 behaviour is gated behind `Settings.topology_estate_graph`
 (`TOPOLOGY_ESTATE_GRAPH`, `AGENT_FACING`, default `false`):
 
+- **Open node and edge kinds:** Both node and edge kinds follow the open
+  lowercase slug pattern (`KIND_SLUG_PATTERN`); well-known enum sets are
+  advisory, not closed gates.
 - **Identity sync & auto-stitcher (`topology/refresh.py`,
   `topology/stitch.py`):** Only run during `refresh_target_topology` while
   `TOPOLOGY_ESTATE_GRAPH` is on. Auto-stitching joins assets across targets
   only on strong identifiers (`bios-uuid`, `cloud-id`, `serial`, `mac`,
   `fqdn`) — never on private or public IP addresses alone.
 - **Passive harvesting (`operations/dispatcher.py`, `topology/observe.py`):**
-  Runs only when `TOPOLOGY_ESTATE_GRAPH=true` and `secret_view == "hidden"`,
-  with `hide_secret_values(...)` applied before persisting properties.
+  Runs only when `TOPOLOGY_ESTATE_GRAPH=true`, `secret_view == "hidden"`,
+  and `descriptor_op_class(descriptor)` is not a credential class, with
+  `hide_secret_values(...)` applied before persisting properties.
 - **MCP surfaces (`mcp/tools/topology.py`, `topology_refresh.py`,
-  `sensors.py`):** `query_topology` `search` / `inspect` / `impact` (each
-  routed through `bounded_answer`), `meho_topology_refresh`, and
-  `meho_sensor_create`'s `graph_node` / `graph_node_id` inputs are exposed
-  and accepted only while `TOPOLOGY_ESTATE_GRAPH=true`.
-- **Blast-radius advisories (`operations/meta_tools.py`,
+  `sensors.py`, `agent/toolset_discovery.py`):** `query_topology`
+  `search` / `inspect` / `impact` (each routed through `bounded_answer`,
+  with per-sensor details gated on `mcp:admin` scope and large `inspect`
+  neighbors/identities/sensors stored in a result handle),
+  `meho_topology_refresh` (requires `TOPOLOGY_ESTATE_GRAPH=true`), and
+  `meho_sensor_create`'s `graph_node` / `graph_node_id` inputs plus MCP
+  `graph_node_id` output are exposed and accepted only while
+  `TOPOLOGY_ESTATE_GRAPH=true`.
+- **Affected-systems advisories (`operations/meta_tools.py`,
   `ui/routes/approvals/routes.py`, `topology/advisory.py`):** Target-scoped
-  `topology_impact` runs only while `TOPOLOGY_ESTATE_GRAPH=true`. The
-  Approval Review modal always sets `allow_param_anchor=False` so agent
-  params cannot steer the banner.
+  `topology_impact` runs only while `TOPOLOGY_ESTATE_GRAPH=true`.
+  `preview_operation` omits `topology_impact` whenever a hosted agent
+  connector allow-list or a restricted MCP tool profile applies, and omits
+  per-sensor rows without `mcp:admin`. The approval review window always
+  sets `allow_param_anchor=False` so agent params cannot steer what the
+  approver sees.
 - **New populators (`keycloak`, `proxmox`):** Marked
   `topology_requires_estate_graph_switch = True` so refreshing them while
   the switch is off behaves identically to a no-populator product.

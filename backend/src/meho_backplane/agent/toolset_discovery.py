@@ -86,6 +86,7 @@ run does not get, with the reason.
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 from typing import Any
 
 import jsonschema
@@ -118,6 +119,7 @@ from meho_backplane.mcp.tools import operations as _operations_tools  # noqa: F4
 from meho_backplane.mcp.tools import result_query as _result_query_tools  # noqa: F401
 from meho_backplane.mcp.tools import topology as _topology_tools  # noqa: F401
 from meho_backplane.mcp.tools.connector_admin import keep_connector_rows, list_connector_rows
+from meho_backplane.mcp.tools.topology import estate_graph_for_settings
 
 __all__ = [
     "CONNECTOR_LIST",
@@ -248,23 +250,30 @@ def _mcp_tool(name: str) -> tuple[ToolDefinition, _MetaToolHandler]:
     return definition, handler
 
 
-def _governed_handler(definition: ToolDefinition, handler: _MetaToolHandler) -> _MetaToolHandler:
+def _governed_handler(
+    definition: ToolDefinition,
+    handler: _MetaToolHandler,
+    *,
+    for_settings: Callable[[ToolDefinition], ToolDefinition] | None = None,
+) -> _MetaToolHandler:
     """Wrap *handler* with the gates MCP ``tools/call`` runs before it.
 
     Role and capability are read from the operator of *this call*, so a
     model tool call cannot reach the handler under an identity the gate
     would refuse, even if the tool was registered. The arguments are checked
-    against the registered ``inputSchema`` with the same validator and format
-    checker :func:`~meho_backplane.mcp.handlers.handle_tools_call` uses.
+    against the registered ``inputSchema`` (adjusted by *for_settings* when
+    supplied) with the same validator and format checker
+    :func:`~meho_backplane.mcp.handlers.handle_tools_call` uses.
     """
     name = definition.name
 
     async def _wrapped(operator: Operator, arguments: dict[str, Any]) -> dict[str, Any]:
-        if not role_at_least(operator.tenant_role, definition.required_role):
+        effective = for_settings(definition) if for_settings is not None else definition
+        if not role_at_least(operator.tenant_role, effective.required_role):
             # A Reader at a write tool gets the code and the Reader sentence.
-            refusal = tool_role_refusal(name, definition, operator).removesuffix(".")
+            refusal = tool_role_refusal(name, effective, operator).removesuffix(".")
             raise ModelRetry(f"{refusal}. Do not retry it.")
-        if not capability_satisfied(operator, definition.required_capability):
+        if not capability_satisfied(operator, effective.required_capability):
             raise ModelRetry(
                 f"forbidden: {name!r} requires a capability this tenant does not have. "
                 "Do not retry it."
@@ -272,7 +281,7 @@ def _governed_handler(definition: ToolDefinition, handler: _MetaToolHandler) -> 
         try:
             jsonschema.validate(
                 instance=arguments,
-                schema=definition.inputSchema,
+                schema=effective.inputSchema,
                 cls=jsonschema.Draft202012Validator,
                 format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER,
             )
@@ -329,11 +338,44 @@ async def _hosted_status(operator: Operator, arguments: dict[str, Any]) -> dict[
     return {k: v for k, v in health.items() if k not in _MCP_SESSION_STATUS_FIELDS}
 
 
+class _SettingsAwareMetaToolSpec(MetaToolSpec):
+    """A bridged :class:`MetaToolSpec` whose description and wire schema follow a switch."""
+
+    __slots__ = ("_definition", "_description_override", "_for_settings")
+
+    def __init__(
+        self,
+        *,
+        definition: ToolDefinition,
+        for_settings: Callable[[ToolDefinition], ToolDefinition],
+        handler: _MetaToolHandler,
+        description_override: str | None = None,
+    ) -> None:
+        self._definition = definition
+        self._for_settings = for_settings
+        self._description_override = description_override
+        self.name = definition.name
+        self.handler = handler
+        self.required_role = definition.required_role
+        self.required_capability = definition.required_capability
+
+    @property
+    def description(self) -> str:  # type: ignore[override]
+        if self._description_override is not None:
+            return self._description_override
+        return self._for_settings(self._definition).description
+
+    @property
+    def parameter_schema(self) -> dict[str, Any]:  # type: ignore[override]
+        return copy.deepcopy(self._for_settings(self._definition).to_wire()["inputSchema"])
+
+
 def _bridge(
     name: str,
     *,
     description: str | None = None,
     handler: _MetaToolHandler | None = None,
+    for_settings: Callable[[ToolDefinition], ToolDefinition] | None = None,
 ) -> MetaToolSpec:
     """Build one :class:`MetaToolSpec` from the registered MCP tool *name*.
 
@@ -342,12 +384,25 @@ def _bridge(
     top-level combinators the Anthropic Messages API rejects. The role floor
     is the MCP tool's own ``required_role``, and the capability its own
     ``required_capability``. *handler* replaces the MCP handler; the MCP
-    gates still run in front of it.
+    gates still run in front of it. When *for_settings* is given, the wire
+    schema, description, and argument check track that switch dynamically.
     """
     definition, mcp_handler = _mcp_tool(name)
+    wrapped = _governed_handler(
+        definition,
+        handler or mcp_handler,
+        for_settings=for_settings,
+    )
+    if for_settings is not None:
+        return _SettingsAwareMetaToolSpec(
+            definition=definition,
+            for_settings=for_settings,
+            handler=wrapped,
+            description_override=description,
+        )
     return MetaToolSpec(
         name=name,
-        handler=_governed_handler(definition, handler or mcp_handler),
+        handler=wrapped,
         description=description if description is not None else definition.description,
         parameter_schema=copy.deepcopy(definition.to_wire()["inputSchema"]),
         required_role=definition.required_role,
@@ -394,7 +449,10 @@ def build_retrieval_meta_tools() -> tuple[MetaToolSpec, ...]:
         _bridge(name, description=_mcp_tool(name)[0].description + _HOSTED_READ_NOTE)
         for name in (_SEARCH_MEMORY, _SEARCH_KNOWLEDGE)
     )
-    return (_bridge(_QUERY_TOPOLOGY), *search_tools)
+    return (
+        _bridge(_QUERY_TOPOLOGY, for_settings=estate_graph_for_settings),
+        *search_tools,
+    )
 
 
 def build_write_meta_tools() -> tuple[MetaToolSpec, ...]:

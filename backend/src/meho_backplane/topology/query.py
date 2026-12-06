@@ -133,9 +133,9 @@ from __future__ import annotations
 import json
 import math
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Final, Literal
 from uuid import UUID
 
@@ -147,6 +147,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.settings import get_settings
 from meho_backplane.topology.evidence import relation_class_kind_filter
 from meho_backplane.topology.resolvers import (
     AmbiguousNodeError,
@@ -173,6 +174,15 @@ from meho_backplane.topology.timeline_cursor import (
     decode_timeline_cursor,
     encode_timeline_cursor,
 )
+
+
+def _estate_graph_enabled() -> bool:
+    """Return True when TOPOLOGY_ESTATE_GRAPH is on, defaulting False if Settings env is unset."""
+    try:
+        return bool(get_settings().topology_estate_graph)
+    except KeyError:
+        return False
+
 
 # ``AmbiguousNodeError`` was historically defined in this module and is
 # part of the G9.1 read-half public surface; Task #594 (G9.2-T2) moved
@@ -212,6 +222,25 @@ _DEFAULT_DEPTH = 16
 #: default because a *path* between two named nodes is a much shorter
 #: structure than a full dependent/dependency closure.
 _DEFAULT_MAX_HOPS = 8
+
+
+def _is_stitched_edge_row(
+    source: str,
+    kind: str,
+    discovered_by: str | None,
+    properties: Mapping[str, Any] | None,
+) -> bool:
+    """Return ``True`` for auto-stitched estate-graph edges hidden when switch is off."""
+    if source != "auto":
+        return False
+    props = properties or {}
+    return bool(
+        kind == "same-as"
+        or discovered_by == "stitcher"
+        or props.get("stitched") is True
+        or props.get("stitch_key") is not None
+        or props.get("stitched_by") is not None
+    )
 
 
 def _row_to_node(row: Row[Any]) -> TopologyNode:
@@ -343,6 +372,90 @@ _TRAVERSAL_SQL_REVERSE = text(
           )
           AND e.properties->>'superseded_by' IS NULL
           AND (
+              e.source <> 'auto'
+              OR (
+                  e.kind <> 'same-as'
+                  AND COALESCE(e.discovered_by, '') <> 'stitcher'
+                  AND COALESCE(e.properties->>'stitched', '') <> 'true'
+                  AND e.properties->>'stitch_key' IS NULL
+                  AND e.properties->>'stitched_by' IS NULL
+              )
+          )
+          AND (
+              CAST(:include_stale AS boolean)
+              OR (n.last_seen IS NOT NULL AND e.last_seen IS NOT NULL)
+          )
+    ) CYCLE id SET is_cycle USING path
+    SELECT id, kind, name, source, source_scope, properties, last_seen, depth,
+           via_edge_kind, parent_node_id, via_edge_id, via_edge_source,
+           via_edge_last_seen
+    FROM (
+        SELECT DISTINCT ON (id)
+            id, kind, name, source, source_scope, properties, last_seen, depth,
+            via_edge_kind, parent_node_id, via_edge_id, via_edge_source,
+            via_edge_last_seen
+        FROM walk
+        WHERE depth <= :depth
+          AND NOT is_cycle
+        ORDER BY id, depth, name, parent_node_id, via_edge_id
+    ) deduped
+    ORDER BY depth, name, id
+    """
+)
+
+_TRAVERSAL_SQL_REVERSE_WITH_STITCHED = text(
+    """
+    WITH RECURSIVE walk AS (
+        SELECT
+            n.id            AS id,
+            n.kind          AS kind,
+            n.name          AS name,
+            n.source        AS source,
+            n.source_scope  AS source_scope,
+            n.properties    AS properties,
+            n.last_seen     AS last_seen,
+            0               AS depth,
+            CAST(NULL AS text) AS via_edge_kind,
+            CAST(NULL AS uuid) AS parent_node_id,
+            CAST(NULL AS uuid) AS via_edge_id,
+            CAST(NULL AS text) AS via_edge_source,
+            CAST(NULL AS timestamptz) AS via_edge_last_seen
+        FROM graph_node n
+        WHERE n.id = :anchor_id
+          AND n.tenant_id = :tenant_id
+        UNION ALL
+        SELECT
+            n.id,
+            n.kind,
+            n.name,
+            n.source,
+            n.source_scope,
+            n.properties,
+            n.last_seen,
+            w.depth + 1,
+            e.kind,
+            w.id,
+            e.id,
+            e.source,
+            e.last_seen
+        FROM graph_edge e
+        JOIN walk w ON e.to_node_id = w.id
+        JOIN graph_node n ON n.id = e.from_node_id
+        WHERE e.tenant_id = :tenant_id
+          AND n.tenant_id = :tenant_id
+          AND w.depth < :depth
+          AND (n.source_scope IS NULL OR n.source_scope NOT LIKE 'legacy:%')
+          AND (CAST(:kind_filter AS text) IS NULL OR e.kind = :kind_filter)
+          AND (
+              CAST(:class_kinds AS text[]) IS NULL
+              OR e.kind = ANY(CAST(:class_kinds AS text[]))
+          )
+          AND (
+              CAST(:class_excluded_kinds AS text[]) IS NULL
+              OR e.kind <> ALL(CAST(:class_excluded_kinds AS text[]))
+          )
+          AND e.properties->>'superseded_by' IS NULL
+          AND (
               CAST(:include_stale AS boolean)
               OR (n.last_seen IS NOT NULL AND e.last_seen IS NOT NULL)
           )
@@ -371,6 +484,90 @@ _TRAVERSAL_SQL_REVERSE = text(
 # guard, closure-wide DISTINCT ON dedupe, ordering, §6 superseded-edge
 # exclusion, #2538 chain provenance + staleness opt-out) is identical.
 _TRAVERSAL_SQL_FORWARD = text(
+    """
+    WITH RECURSIVE walk AS (
+        SELECT
+            n.id            AS id,
+            n.kind          AS kind,
+            n.name          AS name,
+            n.source        AS source,
+            n.source_scope  AS source_scope,
+            n.properties    AS properties,
+            n.last_seen     AS last_seen,
+            0               AS depth,
+            CAST(NULL AS text) AS via_edge_kind,
+            CAST(NULL AS uuid) AS parent_node_id,
+            CAST(NULL AS uuid) AS via_edge_id,
+            CAST(NULL AS text) AS via_edge_source,
+            CAST(NULL AS timestamptz) AS via_edge_last_seen
+        FROM graph_node n
+        WHERE n.id = :anchor_id
+          AND n.tenant_id = :tenant_id
+        UNION ALL
+        SELECT
+            n.id,
+            n.kind,
+            n.name,
+            n.source,
+            n.source_scope,
+            n.properties,
+            n.last_seen,
+            w.depth + 1,
+            e.kind,
+            w.id,
+            e.id,
+            e.source,
+            e.last_seen
+        FROM graph_edge e
+        JOIN walk w ON e.from_node_id = w.id
+        JOIN graph_node n ON n.id = e.to_node_id
+        WHERE e.tenant_id = :tenant_id
+          AND n.tenant_id = :tenant_id
+          AND w.depth < :depth
+          AND (n.source_scope IS NULL OR n.source_scope NOT LIKE 'legacy:%')
+          AND (CAST(:kind_filter AS text) IS NULL OR e.kind = :kind_filter)
+          AND (
+              CAST(:class_kinds AS text[]) IS NULL
+              OR e.kind = ANY(CAST(:class_kinds AS text[]))
+          )
+          AND (
+              CAST(:class_excluded_kinds AS text[]) IS NULL
+              OR e.kind <> ALL(CAST(:class_excluded_kinds AS text[]))
+          )
+          AND e.properties->>'superseded_by' IS NULL
+          AND (
+              e.source <> 'auto'
+              OR (
+                  e.kind <> 'same-as'
+                  AND COALESCE(e.discovered_by, '') <> 'stitcher'
+                  AND COALESCE(e.properties->>'stitched', '') <> 'true'
+                  AND e.properties->>'stitch_key' IS NULL
+                  AND e.properties->>'stitched_by' IS NULL
+              )
+          )
+          AND (
+              CAST(:include_stale AS boolean)
+              OR (n.last_seen IS NOT NULL AND e.last_seen IS NOT NULL)
+          )
+    ) CYCLE id SET is_cycle USING path
+    SELECT id, kind, name, source, source_scope, properties, last_seen, depth,
+           via_edge_kind, parent_node_id, via_edge_id, via_edge_source,
+           via_edge_last_seen
+    FROM (
+        SELECT DISTINCT ON (id)
+            id, kind, name, source, source_scope, properties, last_seen, depth,
+            via_edge_kind, parent_node_id, via_edge_id, via_edge_source,
+            via_edge_last_seen
+        FROM walk
+        WHERE depth <= :depth
+          AND NOT is_cycle
+        ORDER BY id, depth, name, parent_node_id, via_edge_id
+    ) deduped
+    ORDER BY depth, name, id
+    """
+)
+
+_TRAVERSAL_SQL_FORWARD_WITH_STITCHED = text(
     """
     WITH RECURSIVE walk AS (
         SELECT
@@ -589,6 +786,110 @@ _CLOSURE_STEP_SQL_REVERSE = text(
           )
           AND e.properties->>'superseded_by' IS NULL
           AND (
+              e.source <> 'auto'
+              OR (
+                  e.kind <> 'same-as'
+                  AND COALESCE(e.discovered_by, '') <> 'stitcher'
+                  AND COALESCE(e.properties->>'stitched', '') <> 'true'
+                  AND e.properties->>'stitch_key' IS NULL
+                  AND e.properties->>'stitched_by' IS NULL
+              )
+          )
+          AND (
+              CAST(:include_stale AS boolean)
+              OR (n.last_seen IS NOT NULL AND e.last_seen IS NOT NULL)
+          )
+    ),
+    picked AS (
+        SELECT id, name
+        FROM reached
+        GROUP BY id, name
+        ORDER BY name, id
+        LIMIT :row_limit
+    ),
+    via AS (
+        SELECT DISTINCT ON (id)
+               id, via_edge_kind, parent_node_id, via_edge_id, via_edge_source, via_edge_last_seen
+        FROM reached
+        WHERE id IN (SELECT id FROM picked)
+        ORDER BY id, parent_node_id, via_edge_id
+    ),
+    ordered AS (
+        SELECT array_agg(id ORDER BY name, id) AS ids
+        FROM picked
+    ),
+    loaded AS (
+        SELECT 1 AS pos,
+               n.id, n.kind, n.name, n.source, n.source_scope, n.last_seen,
+               CAST(n.properties AS text) AS properties_text,
+               CAST(:bytes_before AS bigint) AS bytes_before
+        FROM ordered
+        JOIN graph_node n ON n.id = ordered.ids[1]
+        WHERE CAST(:bytes_before AS bigint) <= CAST(:byte_budget AS bigint)
+        UNION ALL
+        SELECT loaded.pos + 1,
+               n.id, n.kind, n.name, n.source, n.source_scope, n.last_seen,
+               CAST(n.properties AS text),
+               loaded.bytes_before + prev.row_bytes
+        FROM loaded
+        CROSS JOIN LATERAL (
+            SELECT octet_length(loaded.kind) + octet_length(loaded.name)
+                       + COALESCE(octet_length(loaded.source_scope), 0)
+                       + COALESCE(octet_length(loaded.properties_text), 0) AS row_bytes
+        ) prev
+        CROSS JOIN ordered
+        JOIN graph_node n ON n.id = ordered.ids[loaded.pos + 1]
+        WHERE loaded.bytes_before + prev.row_bytes <= CAST(:byte_budget AS bigint)
+    ),
+    sized AS (
+        SELECT loaded.*,
+               octet_length(kind) + octet_length(name)
+                   + COALESCE(octet_length(source_scope), 0)
+                   + COALESCE(octet_length(properties_text), 0) AS row_bytes
+        FROM loaded
+    )
+    SELECT sized.id, kind, name, source, source_scope,
+           CASE WHEN bytes_before + row_bytes <= CAST(:byte_budget AS bigint)
+                THEN CAST(properties_text AS jsonb) END AS properties,
+           last_seen,
+           CAST(:depth AS integer) AS depth,
+           via_edge_kind, parent_node_id, via_edge_id, via_edge_source,
+           via_edge_last_seen,
+           bytes_before + row_bytes AS cumulative_bytes
+    FROM sized
+    JOIN via ON via.id = sized.id
+    ORDER BY name, sized.id
+    """
+)
+
+_CLOSURE_STEP_SQL_REVERSE_WITH_STITCHED = text(
+    """
+    WITH RECURSIVE reached AS NOT MATERIALIZED (
+        SELECT n.id            AS id,
+               n.name          AS name,
+               e.kind          AS via_edge_kind,
+               e.to_node_id    AS parent_node_id,
+               e.id            AS via_edge_id,
+               e.source        AS via_edge_source,
+               e.last_seen     AS via_edge_last_seen
+        FROM graph_edge e
+        JOIN graph_node n ON n.id = e.from_node_id
+        WHERE e.to_node_id = ANY(CAST(:frontier AS uuid[]))
+          AND e.tenant_id = :tenant_id
+          AND n.tenant_id = :tenant_id
+          AND n.id <> ALL(CAST(:visited AS uuid[]))
+          AND (n.source_scope IS NULL OR n.source_scope NOT LIKE 'legacy:%')
+          AND (CAST(:kind_filter AS text) IS NULL OR e.kind = :kind_filter)
+          AND (
+              CAST(:class_kinds AS text[]) IS NULL
+              OR e.kind = ANY(CAST(:class_kinds AS text[]))
+          )
+          AND (
+              CAST(:class_excluded_kinds AS text[]) IS NULL
+              OR e.kind <> ALL(CAST(:class_excluded_kinds AS text[]))
+          )
+          AND e.properties->>'superseded_by' IS NULL
+          AND (
               CAST(:include_stale AS boolean)
               OR (n.last_seen IS NOT NULL AND e.last_seen IS NOT NULL)
           )
@@ -658,6 +959,110 @@ _CLOSURE_STEP_SQL_REVERSE = text(
 # Forward hop (dependencies): the mirror of the reverse hop. Only the two
 # join columns and the parent column differ.
 _CLOSURE_STEP_SQL_FORWARD = text(
+    """
+    WITH RECURSIVE reached AS NOT MATERIALIZED (
+        SELECT n.id            AS id,
+               n.name          AS name,
+               e.kind          AS via_edge_kind,
+               e.from_node_id  AS parent_node_id,
+               e.id            AS via_edge_id,
+               e.source        AS via_edge_source,
+               e.last_seen     AS via_edge_last_seen
+        FROM graph_edge e
+        JOIN graph_node n ON n.id = e.to_node_id
+        WHERE e.from_node_id = ANY(CAST(:frontier AS uuid[]))
+          AND e.tenant_id = :tenant_id
+          AND n.tenant_id = :tenant_id
+          AND n.id <> ALL(CAST(:visited AS uuid[]))
+          AND (n.source_scope IS NULL OR n.source_scope NOT LIKE 'legacy:%')
+          AND (CAST(:kind_filter AS text) IS NULL OR e.kind = :kind_filter)
+          AND (
+              CAST(:class_kinds AS text[]) IS NULL
+              OR e.kind = ANY(CAST(:class_kinds AS text[]))
+          )
+          AND (
+              CAST(:class_excluded_kinds AS text[]) IS NULL
+              OR e.kind <> ALL(CAST(:class_excluded_kinds AS text[]))
+          )
+          AND e.properties->>'superseded_by' IS NULL
+          AND (
+              e.source <> 'auto'
+              OR (
+                  e.kind <> 'same-as'
+                  AND COALESCE(e.discovered_by, '') <> 'stitcher'
+                  AND COALESCE(e.properties->>'stitched', '') <> 'true'
+                  AND e.properties->>'stitch_key' IS NULL
+                  AND e.properties->>'stitched_by' IS NULL
+              )
+          )
+          AND (
+              CAST(:include_stale AS boolean)
+              OR (n.last_seen IS NOT NULL AND e.last_seen IS NOT NULL)
+          )
+    ),
+    picked AS (
+        SELECT id, name
+        FROM reached
+        GROUP BY id, name
+        ORDER BY name, id
+        LIMIT :row_limit
+    ),
+    via AS (
+        SELECT DISTINCT ON (id)
+               id, via_edge_kind, parent_node_id, via_edge_id, via_edge_source, via_edge_last_seen
+        FROM reached
+        WHERE id IN (SELECT id FROM picked)
+        ORDER BY id, parent_node_id, via_edge_id
+    ),
+    ordered AS (
+        SELECT array_agg(id ORDER BY name, id) AS ids
+        FROM picked
+    ),
+    loaded AS (
+        SELECT 1 AS pos,
+               n.id, n.kind, n.name, n.source, n.source_scope, n.last_seen,
+               CAST(n.properties AS text) AS properties_text,
+               CAST(:bytes_before AS bigint) AS bytes_before
+        FROM ordered
+        JOIN graph_node n ON n.id = ordered.ids[1]
+        WHERE CAST(:bytes_before AS bigint) <= CAST(:byte_budget AS bigint)
+        UNION ALL
+        SELECT loaded.pos + 1,
+               n.id, n.kind, n.name, n.source, n.source_scope, n.last_seen,
+               CAST(n.properties AS text),
+               loaded.bytes_before + prev.row_bytes
+        FROM loaded
+        CROSS JOIN LATERAL (
+            SELECT octet_length(loaded.kind) + octet_length(loaded.name)
+                       + COALESCE(octet_length(loaded.source_scope), 0)
+                       + COALESCE(octet_length(loaded.properties_text), 0) AS row_bytes
+        ) prev
+        CROSS JOIN ordered
+        JOIN graph_node n ON n.id = ordered.ids[loaded.pos + 1]
+        WHERE loaded.bytes_before + prev.row_bytes <= CAST(:byte_budget AS bigint)
+    ),
+    sized AS (
+        SELECT loaded.*,
+               octet_length(kind) + octet_length(name)
+                   + COALESCE(octet_length(source_scope), 0)
+                   + COALESCE(octet_length(properties_text), 0) AS row_bytes
+        FROM loaded
+    )
+    SELECT sized.id, kind, name, source, source_scope,
+           CASE WHEN bytes_before + row_bytes <= CAST(:byte_budget AS bigint)
+                THEN CAST(properties_text AS jsonb) END AS properties,
+           last_seen,
+           CAST(:depth AS integer) AS depth,
+           via_edge_kind, parent_node_id, via_edge_id, via_edge_source,
+           via_edge_last_seen,
+           bytes_before + row_bytes AS cumulative_bytes
+    FROM sized
+    JOIN via ON via.id = sized.id
+    ORDER BY name, sized.id
+    """
+)
+
+_CLOSURE_STEP_SQL_FORWARD_WITH_STITCHED = text(
     """
     WITH RECURSIVE reached AS NOT MATERIALIZED (
         SELECT n.id            AS id,
@@ -834,7 +1239,15 @@ async def _traverse(
       use case and is the RDC #789 N2 false-negative this resolution
       closes.
     """
-    sql = _TRAVERSAL_SQL_REVERSE if reverse else _TRAVERSAL_SQL_FORWARD
+    include_stitched = _estate_graph_enabled()
+    if include_stitched:
+        sql = (
+            _TRAVERSAL_SQL_REVERSE_WITH_STITCHED
+            if reverse
+            else _TRAVERSAL_SQL_FORWARD_WITH_STITCHED
+        )
+    else:
+        sql = _TRAVERSAL_SQL_REVERSE if reverse else _TRAVERSAL_SQL_FORWARD
     tenant_id = str(operator.tenant_id)
     class_kinds, class_excluded_kinds = relation_class_kind_filter(relation_class)
 
@@ -913,7 +1326,15 @@ async def _bounded_walk(
     rows is in hand, or when a hop returns nothing. ``None`` means the
     time budget ran out.
     """
-    step_sql = _CLOSURE_STEP_SQL_REVERSE if reverse else _CLOSURE_STEP_SQL_FORWARD
+    include_stitched = _estate_graph_enabled()
+    if include_stitched:
+        step_sql = (
+            _CLOSURE_STEP_SQL_REVERSE_WITH_STITCHED
+            if reverse
+            else _CLOSURE_STEP_SQL_FORWARD_WITH_STITCHED
+        )
+    else:
+        step_sql = _CLOSURE_STEP_SQL_REVERSE if reverse else _CLOSURE_STEP_SQL_FORWARD
     rows = await _execute_within_deadline(
         session, _CLOSURE_ANCHOR_SQL, {**params, "anchor_id": anchor_id}, deadline
     )
@@ -1253,6 +1674,105 @@ _PATH_SQL = text(
         WHERE tenant_id = :tenant_id
           AND CAST(:walk_forward AS boolean)
           AND properties->>'superseded_by' IS NULL
+          AND (
+              source <> 'auto'
+              OR (
+                  kind <> 'same-as'
+                  AND COALESCE(discovered_by, '') <> 'stitcher'
+                  AND COALESCE(properties->>'stitched', '') <> 'true'
+                  AND properties->>'stitch_key' IS NULL
+                  AND properties->>'stitched_by' IS NULL
+              )
+          )
+          AND (CAST(:include_stale AS boolean) OR last_seen IS NOT NULL)
+          AND (
+              CAST(:class_kinds AS text[]) IS NULL
+              OR kind = ANY(CAST(:class_kinds AS text[]))
+          )
+          AND (
+              CAST(:class_excluded_kinds AS text[]) IS NULL
+              OR kind <> ALL(CAST(:class_excluded_kinds AS text[]))
+          )
+        UNION ALL
+        SELECT to_node_id AS src, from_node_id AS dst, kind, id
+        FROM graph_edge
+        WHERE tenant_id = :tenant_id
+          AND CAST(:walk_reverse AS boolean)
+          AND properties->>'superseded_by' IS NULL
+          AND (
+              source <> 'auto'
+              OR (
+                  kind <> 'same-as'
+                  AND COALESCE(discovered_by, '') <> 'stitcher'
+                  AND COALESCE(properties->>'stitched', '') <> 'true'
+                  AND properties->>'stitch_key' IS NULL
+                  AND properties->>'stitched_by' IS NULL
+              )
+          )
+          AND (CAST(:include_stale AS boolean) OR last_seen IS NOT NULL)
+          AND (
+              CAST(:class_kinds AS text[]) IS NULL
+              OR kind = ANY(CAST(:class_kinds AS text[]))
+          )
+          AND (
+              CAST(:class_excluded_kinds AS text[]) IS NULL
+              OR kind <> ALL(CAST(:class_excluded_kinds AS text[]))
+          )
+    ),
+    walk AS (
+        SELECT
+            n.id                                   AS node_id,
+            0                                      AS hops,
+            ARRAY[n.id]                            AS node_ids,
+            CAST(ARRAY[] AS text[])                AS edge_kinds,
+            CAST(ARRAY[] AS uuid[])                AS edge_ids
+        FROM graph_node n
+        WHERE n.id = :from_id
+          AND n.tenant_id = :tenant_id
+        UNION ALL
+        SELECT
+            be.dst,
+            w.hops + 1,
+            w.node_ids || be.dst,
+            w.edge_kinds || be.kind,
+            w.edge_ids || be.id
+        FROM bi_edge be
+        JOIN walk w ON be.src = w.node_id
+        JOIN graph_node dn ON dn.id = be.dst
+        WHERE w.hops < :max_hops
+          AND dn.tenant_id = :tenant_id
+          AND (dn.source_scope IS NULL OR dn.source_scope NOT LIKE 'legacy:%')
+          AND (
+              CAST(:include_stale AS boolean)
+              OR dn.last_seen IS NOT NULL
+              OR EXISTS (SELECT 1 FROM target t WHERE t.id = dn.id)
+          )
+          AND NOT EXISTS (SELECT 1 FROM target t WHERE t.id = w.node_id)
+    ) CYCLE node_id SET is_cycle USING visited
+    SELECT w.hops, w.node_ids, w.edge_kinds, w.edge_ids
+    FROM walk w
+    WHERE w.node_id = :to_id
+      AND NOT w.is_cycle
+    ORDER BY w.hops
+    LIMIT 1
+    """
+)
+
+_PATH_SQL_WITH_STITCHED = text(
+    """
+    WITH RECURSIVE
+    target AS (
+        SELECT id
+        FROM graph_node
+        WHERE id = :to_id
+          AND tenant_id = :tenant_id
+    ),
+    bi_edge AS (
+        SELECT from_node_id AS src, to_node_id AS dst, kind, id
+        FROM graph_edge
+        WHERE tenant_id = :tenant_id
+          AND CAST(:walk_forward AS boolean)
+          AND properties->>'superseded_by' IS NULL
           AND (CAST(:include_stale AS boolean) OR last_seen IS NOT NULL)
           AND (
               CAST(:class_kinds AS text[]) IS NULL
@@ -1463,8 +1983,9 @@ async def find_path(
         )
         if from_id is None or to_id is None:
             return None
+        path_sql = _PATH_SQL_WITH_STITCHED if _estate_graph_enabled() else _PATH_SQL
         path_result = await session.execute(
-            _PATH_SQL,
+            path_sql,
             {
                 "tenant_id": tenant_id,
                 "from_id": str(from_id),
@@ -1576,6 +2097,64 @@ _LIST_EDGES_SQL = text(
       AND e.last_seen IS NOT NULL
       AND (f.source_scope IS NULL OR f.source_scope NOT LIKE 'legacy:%')
       AND (t.source_scope IS NULL OR t.source_scope NOT LIKE 'legacy:%')
+      AND (
+          e.source <> 'auto'
+          OR (
+              e.kind <> 'same-as'
+              AND COALESCE(e.discovered_by, '') <> 'stitcher'
+              AND COALESCE(e.properties->>'stitched', '') <> 'true'
+              AND e.properties->>'stitch_key' IS NULL
+              AND e.properties->>'stitched_by' IS NULL
+          )
+      )
+      AND (CAST(:kind AS text) IS NULL OR e.kind = :kind)
+      AND (
+          CAST(:class_kinds AS text[]) IS NULL
+          OR e.kind = ANY(CAST(:class_kinds AS text[]))
+      )
+      AND (
+          CAST(:class_excluded_kinds AS text[]) IS NULL
+          OR e.kind <> ALL(CAST(:class_excluded_kinds AS text[]))
+      )
+      AND (CAST(:source AS text) IS NULL OR e.source = :source)
+      AND (CAST(:from_node_id AS uuid) IS NULL OR e.from_node_id = :from_node_id)
+      AND (CAST(:to_node_id AS uuid) IS NULL OR e.to_node_id = :to_node_id)
+      AND (
+          NOT :conflicts_only
+          OR (
+              jsonb_typeof(e.properties -> 'conflicts_with') = 'array'
+              AND jsonb_array_length(e.properties -> 'conflicts_with') > 0
+          )
+      )
+    ORDER BY e.last_seen DESC NULLS LAST, e.id
+    LIMIT :limit
+    OFFSET :offset
+    """
+)
+
+_LIST_EDGES_SQL_WITH_STITCHED = text(
+    """
+    SELECT
+        e.id                AS id,
+        e.kind              AS kind,
+        e.source            AS source,
+        e.properties        AS properties,
+        e.last_seen         AS last_seen,
+        f.id                AS from_id,
+        f.kind              AS from_kind,
+        f.name              AS from_name,
+        f.source_scope      AS from_source_scope,
+        t.id                AS to_id,
+        t.kind              AS to_kind,
+        t.name              AS to_name,
+        t.source_scope      AS to_source_scope
+    FROM graph_edge e
+    JOIN graph_node f ON f.id = e.from_node_id
+    JOIN graph_node t ON t.id = e.to_node_id
+    WHERE e.tenant_id = :tenant_id
+      AND e.last_seen IS NOT NULL
+      AND (f.source_scope IS NULL OR f.source_scope NOT LIKE 'legacy:%')
+      AND (t.source_scope IS NULL OR t.source_scope NOT LIKE 'legacy:%')
       AND (CAST(:kind AS text) IS NULL OR e.kind = :kind)
       AND (
           CAST(:class_kinds AS text[]) IS NULL
@@ -1660,6 +2239,109 @@ async def _resolve_ref_or_empty(
     except NodeNotFoundError:
         return None
     return node.id
+
+
+async def _list_edges_sqlite(
+    session: AsyncSession,
+    tenant_id: UUID,
+    *,
+    kind: str | None,
+    class_kinds: list[str] | None,
+    class_excluded_kinds: list[str] | None,
+    source: str | None,
+    from_node_id: UUID | None,
+    to_node_id: UUID | None,
+    conflicts_only: bool,
+    include_stitched: bool,
+    limit: int,
+    offset: int,
+) -> list[TopologyEdge]:
+    """Dialect-portable ORM mirror of :data:`_LIST_EDGES_SQL` for SQLite unit tests."""
+    from sqlalchemy import asc, desc, or_, select
+    from sqlalchemy.orm import aliased
+
+    from meho_backplane.db.models import GraphEdge, GraphNode
+
+    from_node = aliased(GraphNode)
+    to_node = aliased(GraphNode)
+    stmt = (
+        select(
+            GraphEdge.id,
+            GraphEdge.kind,
+            GraphEdge.source,
+            GraphEdge.discovered_by,
+            GraphEdge.properties,
+            GraphEdge.last_seen,
+            from_node.id.label("from_id"),
+            from_node.kind.label("from_kind"),
+            from_node.name.label("from_name"),
+            from_node.source_scope.label("from_source_scope"),
+            to_node.id.label("to_id"),
+            to_node.kind.label("to_kind"),
+            to_node.name.label("to_name"),
+            to_node.source_scope.label("to_source_scope"),
+        )
+        .join(from_node, from_node.id == GraphEdge.from_node_id)
+        .join(to_node, to_node.id == GraphEdge.to_node_id)
+        .where(
+            GraphEdge.tenant_id == tenant_id,
+            GraphEdge.last_seen.is_not(None),
+            or_(from_node.source_scope.is_(None), from_node.source_scope.not_like("legacy:%")),
+            or_(to_node.source_scope.is_(None), to_node.source_scope.not_like("legacy:%")),
+        )
+    )
+    if kind is not None:
+        stmt = stmt.where(GraphEdge.kind == kind)
+    if class_kinds is not None:
+        stmt = stmt.where(GraphEdge.kind.in_(class_kinds))
+    if class_excluded_kinds is not None:
+        stmt = stmt.where(GraphEdge.kind.not_in(class_excluded_kinds))
+    if source is not None:
+        stmt = stmt.where(GraphEdge.source == source)
+    if from_node_id is not None:
+        stmt = stmt.where(GraphEdge.from_node_id == from_node_id)
+    if to_node_id is not None:
+        stmt = stmt.where(GraphEdge.to_node_id == to_node_id)
+
+    stmt = stmt.order_by(desc(GraphEdge.last_seen).nulls_last(), asc(GraphEdge.id))
+    rows = (await session.execute(stmt)).all()
+    filtered: list[TopologyEdge] = []
+    for row in rows:
+        m = row._mapping
+        props = m["properties"] or {}
+        if not include_stitched and _is_stitched_edge_row(
+            m["source"], m["kind"], m["discovered_by"], props
+        ):
+            continue
+        if conflicts_only:
+            conflicts = props.get("conflicts_with") if isinstance(props, Mapping) else None
+            if not isinstance(conflicts, list) or len(conflicts) == 0:
+                continue
+        last_seen = m["last_seen"]
+        if isinstance(last_seen, datetime) and last_seen.tzinfo is None:
+            last_seen = last_seen.replace(tzinfo=UTC)
+        filtered.append(
+            TopologyEdge(
+                id=m["id"],
+                from_endpoint=TopologyEdgeEndpoint(
+                    id=m["from_id"],
+                    kind=m["from_kind"],
+                    name=m["from_name"],
+                    source_scope=m["from_source_scope"],
+                ),
+                to_endpoint=TopologyEdgeEndpoint(
+                    id=m["to_id"],
+                    kind=m["to_kind"],
+                    name=m["to_name"],
+                    source_scope=m["to_source_scope"],
+                ),
+                kind=m["kind"],
+                source=m["source"],
+                properties=props,
+                last_seen=last_seen,
+            )
+        )
+    return filtered[offset : offset + limit]
 
 
 async def list_edges(
@@ -1787,8 +2469,27 @@ async def list_edges(
         if to_node_id is None:
             return []
 
+    include_stitched = _estate_graph_enabled()
+    bind = getattr(session, "bind", None)
+    if bind is not None and getattr(getattr(bind, "dialect", None), "name", None) == "sqlite":
+        return await _list_edges_sqlite(
+            session,
+            tenant_id,
+            kind=kind,
+            class_kinds=class_kinds,
+            class_excluded_kinds=class_excluded_kinds,
+            source=source,
+            from_node_id=from_node_id,
+            to_node_id=to_node_id,
+            conflicts_only=conflicts_only,
+            include_stitched=include_stitched,
+            limit=limit,
+            offset=offset,
+        )
+
+    edges_sql = _LIST_EDGES_SQL_WITH_STITCHED if include_stitched else _LIST_EDGES_SQL
     result = await session.execute(
-        _LIST_EDGES_SQL,
+        edges_sql,
         {
             "tenant_id": str(tenant_id),
             "kind": kind,
@@ -2009,7 +2710,7 @@ async def list_nodes(
     # rather than at module top avoids a circular-import risk with the
     # broader topology package and matches the existing per-helper
     # localisation pattern in this module.
-    from sqlalchemy import asc, desc, func, select
+    from sqlalchemy import and_, asc, desc, func, or_, select
 
     from meho_backplane.db.models import GraphEdge, GraphNode
 
@@ -2021,13 +2722,25 @@ async def list_nodes(
     }[sort]
     order_clause = asc(sort_column) if direction == "asc" else desc(sort_column)
 
+    children_count_filters: list[Any] = [
+        GraphEdge.tenant_id == tenant_id,
+        GraphEdge.to_node_id == GraphNode.id,
+        GraphEdge.last_seen.is_not(None),
+    ]
+    if not _estate_graph_enabled():
+        children_count_filters.append(
+            or_(
+                GraphEdge.source != "auto",
+                and_(
+                    GraphEdge.kind != "same-as",
+                    or_(GraphEdge.discovered_by.is_(None), GraphEdge.discovered_by != "stitcher"),
+                ),
+            )
+        )
+
     children_count_subq = (
         select(func.count(GraphEdge.id))
-        .where(
-            GraphEdge.tenant_id == tenant_id,
-            GraphEdge.to_node_id == GraphNode.id,
-            GraphEdge.last_seen.is_not(None),
-        )
+        .where(*children_count_filters)
         .correlate(GraphNode)
         .scalar_subquery()
     )

@@ -172,7 +172,7 @@
           "border-color": graphColour("node-border", "#1f2937"),
         },
       },
-      // Blast-radius / lens dimming & emphasis
+      // Affected-systems / lens dimming & emphasis
       {
         selector: ".dimmed",
         style: {
@@ -521,8 +521,9 @@
       }
     }
 
-    // Client-side cross-layer blast radius highlight (walks same-as bidirectionally)
-    function highlightBlastRadius(rootId) {
+    // Client-side cross-layer affected-systems highlight (walks same-as bidirectionally,
+    // skipping superseded edges so UI matches topology/explore.py).
+    function highlightImpact(rootId) {
       const targetId = rootId || currentSelectedId;
       if (!targetId) return;
       const root = cy.getElementById(targetId);
@@ -540,6 +541,7 @@
         const cur = downQueue.shift();
         const curNode = cy.getElementById(cur);
         curNode.connectedEdges().forEach(function (edge) {
+          if (edge.data("superseded")) return;
           const kind = edge.data("kind");
           const src = edge.data("source");
           const tgt = edge.data("target");
@@ -565,6 +567,7 @@
         const cur = upQueue.shift();
         const curNode = cy.getElementById(cur);
         curNode.connectedEdges().forEach(function (edge) {
+          if (edge.data("superseded")) return;
           const kind = edge.data("kind");
           const src = edge.data("source");
           const tgt = edge.data("target");
@@ -615,7 +618,7 @@
       if (resetBtn) resetBtn.classList.remove("hidden");
       if (impactStatus) {
         impactStatus.textContent =
-          "Impact: " + downstream.size + " downstream · " + upstream.size + " upstream";
+          "Affected: " + downstream.size + " downstream · " + upstream.size + " upstream";
         impactStatus.classList.remove("hidden");
       }
     }
@@ -698,7 +701,7 @@
 
     if (blastBtn) {
       blastBtn.addEventListener("click", function () {
-        if (currentSelectedId) highlightBlastRadius(currentSelectedId);
+        if (currentSelectedId) highlightImpact(currentSelectedId);
       });
     }
     if (resetBtn) {
@@ -795,7 +798,7 @@
       });
     }
 
-    // Delegated handler for the drawer's "Highlight impact" button (graph view only).
+    // Delegated handler for the drawer's "Highlight affected" button (graph view only).
     document.body.addEventListener("click", function (event) {
       const btn =
         event.target && event.target.closest
@@ -803,10 +806,10 @@
           : null;
       if (!btn) return;
       const targetId = btn.getAttribute("data-node-id") || currentSelectedId;
-      if (targetId) highlightBlastRadius(targetId);
+      if (targetId) highlightImpact(targetId);
     });
 
-    // Reveal the graph-only "Highlight impact" button whenever a drawer swaps in.
+    // Reveal the graph-only "Highlight affected" button whenever a drawer swaps in.
     document.body.addEventListener("htmx:afterSwap", function (event) {
       const target = event && event.detail ? event.detail.target : null;
       if (!target || target.id !== "node-drawer") return;
@@ -821,6 +824,87 @@
     // ``layout`` option: fit-to-canvas + randomized starting positions
     // so cose-bilkent finds a clean arrangement for first-seen data.
     cy.layout(layoutOptions("cose-bilkent", false)).run();
+
+    // Update live KPI bar counters and lens badges from the refreshed data island
+    // using textContent only (no innerHTML).
+    function readIntAttr(el, name) {
+      if (!el) return 0;
+      const parsed = parseInt(el.getAttribute(name) || "0", 10);
+      return Number.isNaN(parsed) ? 0 : parsed;
+    }
+
+    function updateHealthSummaryFromIsland() {
+      const wrapper = document.getElementById("topology-graph-data-wrapper");
+      const summary = readJsonIsland("topology-graph-health-summary");
+      const total =
+        summary && typeof summary.total === "number"
+          ? summary.total
+          : readIntAttr(wrapper, "data-health-total");
+      const nodeCount = wrapper ? readIntAttr(wrapper, "data-node-count") : total;
+      const edgeCount = wrapper ? readIntAttr(wrapper, "data-edge-count") : 0;
+      const critical =
+        summary && typeof summary.critical === "number"
+          ? summary.critical
+          : readIntAttr(wrapper, "data-health-critical");
+      const warning =
+        summary && typeof summary.warning === "number"
+          ? summary.warning
+          : summary && typeof summary.degraded === "number"
+            ? summary.degraded
+            : readIntAttr(wrapper, "data-health-degraded");
+      const healthy =
+        summary && typeof summary.healthy === "number"
+          ? summary.healthy
+          : readIntAttr(wrapper, "data-health-healthy");
+      const unhealthy =
+        summary && typeof summary.unhealthy === "number"
+          ? summary.unhealthy
+          : readIntAttr(wrapper, "data-health-unhealthy");
+      const monitored =
+        summary && typeof summary.monitored === "number"
+          ? summary.monitored
+          : readIntAttr(wrapper, "data-health-monitored");
+      const stitched =
+        summary && typeof summary.stitched === "number"
+          ? summary.stitched
+          : readIntAttr(wrapper, "data-health-stitched");
+
+      const nodeCountEl = document.getElementById("topology-node-count");
+      if (nodeCountEl) nodeCountEl.textContent = String(nodeCount);
+      const edgeCountEl = document.getElementById("topology-edge-count");
+      if (edgeCountEl) edgeCountEl.textContent = String(edgeCount);
+
+      const unhealthyBadge = document.getElementById("topology-unhealthy-badge");
+      if (unhealthyBadge) {
+        unhealthyBadge.textContent = String(unhealthy);
+        unhealthyBadge.classList.toggle("hidden", unhealthy <= 0);
+      }
+      const stitchedBadge = document.getElementById("topology-stitched-badge");
+      if (stitchedBadge) {
+        stitchedBadge.textContent = String(stitched);
+        stitchedBadge.classList.toggle("hidden", stitched <= 0);
+      }
+
+      const summaryGroup = document.getElementById("topology-health-summary-badges");
+      if (summaryGroup) {
+        summaryGroup.classList.toggle("hidden", monitored <= 0 && unhealthy <= 0);
+      }
+      const criticalEl = document.getElementById("topology-health-critical");
+      if (criticalEl) {
+        criticalEl.textContent = String(critical) + " critical";
+        criticalEl.classList.toggle("hidden", critical <= 0);
+      }
+      const warningEl = document.getElementById("topology-health-warning");
+      if (warningEl) {
+        warningEl.textContent = String(warning) + " warning";
+        warningEl.classList.toggle("hidden", warning <= 0);
+      }
+      const healthyEl = document.getElementById("topology-health-healthy");
+      if (healthyEl) {
+        healthyEl.textContent = String(healthy) + " healthy";
+        healthyEl.classList.toggle("hidden", healthy <= 0);
+      }
+    }
 
     // ----- G10.5-T3 (#882) polling-refresh handler -----
     //
@@ -857,15 +941,17 @@
       const layoutSelectEl = document.getElementById("topology-graph-layout");
       const layoutName = layoutSelectEl ? layoutSelectEl.value : "cose-bilkent";
       cy.layout(layoutOptions(layoutName, true)).run();
-      // Re-apply active focus (blast-radius or lens) so 30s polls preserve operator view.
+      // Re-apply active focus (affected-systems highlight or lens) so 30s polls preserve operator view.
       if (prevImpactRoot && cy.getElementById(prevImpactRoot).length > 0) {
-        highlightBlastRadius(prevImpactRoot);
+        highlightImpact(prevImpactRoot);
       } else if (prevLens && prevLens !== "all") {
         applyLens(prevLens);
       }
       // Re-apply the path highlight if the new payload carries one.
       const newPathNodes = readJsonIsland("topology-graph-path-nodes") || [];
       highlightPathNodes(cy, newPathNodes);
+      // Refresh KPI bar counts + lens badges from the newly swapped island.
+      updateHealthSummaryFromIsland();
     }
 
     document.body.addEventListener("htmx:afterSwap", function (event) {

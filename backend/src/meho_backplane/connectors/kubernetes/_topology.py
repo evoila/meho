@@ -49,6 +49,7 @@ from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors.kubernetes.ops_core import namespace_row, node_row
 from meho_backplane.connectors.schemas import EdgeHint, IdentityHint, NodeHint, TopologyHints
+from meho_backplane.settings import get_settings
 from meho_backplane.topology.declarative import (
     DeclarativeProjectionRule,
     EdgeProjectionSpec,
@@ -122,6 +123,13 @@ def namespace_node_hint(ns: V1Namespace, *, now: datetime | None = None) -> Node
     return NodeHint(kind="namespace", name=name, properties=properties)
 
 
+def _estate_graph_enabled() -> bool:
+    try:
+        return bool(get_settings().topology_estate_graph)
+    except KeyError:
+        return False
+
+
 def node_node_hint(node: V1Node, *, now: datetime | None = None) -> NodeHint:
     """Project a :class:`V1Node` into a ``node`` :class:`NodeHint`.
 
@@ -138,6 +146,9 @@ def node_node_hint(node: V1Node, *, now: datetime | None = None) -> NodeHint:
     row = node_row(node, now=now)
     name = row["name"] or ""
     properties = {k: v for k, v in row.items() if k != "name"}
+
+    if not _estate_graph_enabled():
+        return NodeHint(kind="node", name=name, properties=properties)
 
     idents: list[IdentityHint] = []
     sys_uuid = properties.get("system_uuid")

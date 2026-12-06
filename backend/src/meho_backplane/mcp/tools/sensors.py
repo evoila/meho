@@ -76,7 +76,10 @@ _SENSOR_OP_IDS: Final[dict[str, str]] = {
 
 def _row_to_dict(entry: SensorRead) -> dict[str, Any]:
     """Serialise a :class:`SensorRead` to the MCP wire dict."""
-    return entry.model_dump(mode="json")
+    data = entry.model_dump(mode="json")
+    if not get_settings().topology_estate_graph:
+        data.pop("graph_node_id", None)
+    return data
 
 
 def _require_sensor_id(arguments: dict[str, Any]) -> uuid.UUID:

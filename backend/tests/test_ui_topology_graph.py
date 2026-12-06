@@ -52,10 +52,11 @@ from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
-from meho_backplane.db.models import GraphEdge, GraphNode, Tenant
+from meho_backplane.db.models import GraphEdge, GraphNode, Sensor, Tenant
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import (
     SESSION_COOKIE_NAME,
@@ -198,6 +199,8 @@ def _seed_edge(
     to_node_id: uuid.UUID,
     kind: str = "runs-on",
     source: str = "auto",
+    discovered_by: str = "test",
+    properties: dict[str, object] | None = None,
 ) -> uuid.UUID:
     """Insert one ``graph_edge`` row and return its id."""
     edge_id = uuid.uuid4()
@@ -213,8 +216,8 @@ def _seed_edge(
                     to_node_id=to_node_id,
                     kind=kind,
                     source=source,
-                    properties={},
-                    discovered_by="test",
+                    properties=dict(properties) if properties else {},
+                    discovered_by=discovered_by,
                     first_seen=datetime.now(UTC),
                     last_seen=datetime.now(UTC),
                 ),
@@ -222,6 +225,48 @@ def _seed_edge(
 
     asyncio.run(_do())
     return edge_id
+
+
+def _seed_sensor(
+    *,
+    tenant_id: uuid.UUID,
+    graph_node_id: uuid.UUID,
+    name: str = "host-health",
+    last_state: str = "ok",
+    severity: str = "critical",
+) -> uuid.UUID:
+    """Insert one active ``sensor`` row bound directly to *graph_node_id*."""
+    sensor_id = uuid.uuid4()
+    now = datetime.now(UTC)
+
+    async def _do() -> None:
+        sessionmaker = get_sessionmaker()
+        async with sessionmaker() as session, session.begin():
+            session.add(
+                Sensor(
+                    id=sensor_id,
+                    tenant_id=tenant_id,
+                    name=name,
+                    connector_id="vmware-rest-9.x",
+                    op_id="vmware.host.get",
+                    target={},
+                    graph_node_id=graph_node_id,
+                    params={},
+                    assertion={"path": "$.status", "op": "eq", "value": "green"},
+                    status="active",
+                    cadence_kind="interval",
+                    interval_seconds=60,
+                    severity=severity,
+                    last_state=last_state,
+                    last_value="green" if last_state == "ok" else "red",
+                    last_evaluated_at=now,
+                    state_since=now,
+                    created_by_sub="topology-test-operator",
+                )
+            )
+
+    asyncio.run(_do())
+    return sensor_id
 
 
 def _seed_session_sync(
@@ -921,3 +966,176 @@ def test_invalid_view_mode_returns_422() -> None:
         client = _authenticated_client(session_id)
         response = client.get("/ui/topology?view=hologram")
     assert response.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# Live health propagation, HTMX polling KPI counts, superseded edges, lens bar
+# ---------------------------------------------------------------------------
+
+
+def test_graph_kind_filter_preserves_upstream_propagated_health() -> None:
+    """Filtering ``?kind=vm`` still propagates upstream health from a failing host."""
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    host_id = _seed_node(tenant_id=_TENANT_A, kind="host", name="esxi-01")
+    vm_id = _seed_node(tenant_id=_TENANT_A, kind="vm", name="app-vm-01")
+    _seed_edge(tenant_id=_TENANT_A, from_node_id=vm_id, to_node_id=host_id, kind="runs-on")
+    _seed_sensor(tenant_id=_TENANT_A, graph_node_id=host_id, name="host-fan", last_state="critical")
+
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        response = client.get("/ui/topology?view=graph&kind=vm")
+    assert response.status_code == 200, response.text
+
+    elements = _extract_data_island(response.text, "topology-graph-data")
+    assert isinstance(elements, list)
+    nodes = [e for e in elements if isinstance(e, dict) and e.get("group") == "nodes"]
+    assert len(nodes) == 1
+    vm_el = nodes[0]
+    assert vm_el["data"]["name"] == "app-vm-01"
+    assert vm_el["data"]["health"] == "none"
+    assert vm_el["data"]["propagated_health"] == "critical"
+    assert vm_el["data"]["effective_health"] == "critical"
+    assert "health-critical" in vm_el["classes"]
+    assert "propagated" in vm_el["classes"]
+
+    summary = _extract_data_island(response.text, "topology-graph-health-summary")
+    assert isinstance(summary, dict)
+    assert summary["total"] == 1
+    assert summary["critical"] == 1
+    assert summary["unhealthy"] == 1
+
+
+def test_graph_htmx_poll_updates_health_summary_counts() -> None:
+    """HTMX polling fragments deliver fresh health summary counts after a sensor flips."""
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    host_id = _seed_node(tenant_id=_TENANT_A, kind="host", name="esxi-01")
+    vm_id = _seed_node(tenant_id=_TENANT_A, kind="vm", name="app-vm-01")
+    _seed_edge(tenant_id=_TENANT_A, from_node_id=vm_id, to_node_id=host_id, kind="runs-on")
+    sensor_id = _seed_sensor(
+        tenant_id=_TENANT_A,
+        graph_node_id=host_id,
+        name="host-storage",
+        last_state="ok",
+    )
+
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        poll_before = client.get("/ui/topology?view=graph", headers={"HX-Request": "true"})
+    assert poll_before.status_code == 200, poll_before.text
+    assert 'data-health-total="2"' in poll_before.text
+    assert 'data-health-healthy="1"' in poll_before.text
+    assert 'data-health-critical="0"' in poll_before.text
+    assert 'data-health-unhealthy="0"' in poll_before.text
+    summary_before = _extract_data_island(poll_before.text, "topology-graph-health-summary")
+    assert isinstance(summary_before, dict)
+    assert summary_before["healthy"] == 1
+    assert summary_before["critical"] == 0
+    assert summary_before["unhealthy"] == 0
+
+    async def _flip_critical() -> None:
+        sessionmaker = get_sessionmaker()
+        async with sessionmaker() as session, session.begin():
+            await session.execute(
+                update(Sensor).where(Sensor.id == sensor_id).values(last_state="critical")
+            )
+
+    asyncio.run(_flip_critical())
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        poll_after = client.get("/ui/topology?view=graph", headers={"HX-Request": "true"})
+    assert poll_after.status_code == 200, poll_after.text
+    assert 'data-health-total="2"' in poll_after.text
+    assert 'data-health-healthy="0"' in poll_after.text
+    assert 'data-health-critical="2"' in poll_after.text
+    assert 'data-health-unhealthy="2"' in poll_after.text
+    summary_after = _extract_data_island(poll_after.text, "topology-graph-health-summary")
+    assert isinstance(summary_after, dict)
+    assert summary_after["healthy"] == 0
+    assert summary_after["critical"] == 2
+    assert summary_after["unhealthy"] == 2
+
+
+def test_graph_emits_superseded_flag_on_superseded_edges() -> None:
+    """Superseded edges carry ``superseded: true`` so UI impact highlighting skips them."""
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    vm_id = _seed_node(tenant_id=_TENANT_A, kind="vm", name="vm-1")
+    old_host_id = _seed_node(tenant_id=_TENANT_A, kind="host", name="host-old")
+    new_host_id = _seed_node(tenant_id=_TENANT_A, kind="host", name="host-new")
+    superseded_edge_id = _seed_edge(
+        tenant_id=_TENANT_A,
+        from_node_id=vm_id,
+        to_node_id=old_host_id,
+        kind="runs-on",
+        properties={"superseded_by": "edge-replacement"},
+    )
+    active_edge_id = _seed_edge(
+        tenant_id=_TENANT_A,
+        from_node_id=vm_id,
+        to_node_id=new_host_id,
+        kind="runs-on",
+    )
+
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        response = client.get("/ui/topology?view=graph")
+    assert response.status_code == 200, response.text
+
+    elements = _extract_data_island(response.text, "topology-graph-data")
+    assert isinstance(elements, list)
+    edges_by_id = {
+        e["data"]["id"]: e for e in elements if isinstance(e, dict) and e.get("group") == "edges"
+    }
+    assert edges_by_id[str(superseded_edge_id)]["data"]["superseded"] is True
+    assert "superseded" in edges_by_id[str(superseded_edge_id)]["classes"]
+    assert edges_by_id[str(active_edge_id)]["data"]["superseded"] is False
+    assert "superseded" not in edges_by_id[str(active_edge_id)]["classes"]
+
+
+def test_graph_page_renders_lens_bar_and_health_summary_hooks() -> None:
+    """The full graph page renders the lens bar, live KPI hooks, and health counts."""
+    _seed_tenant_row(_TENANT_A, "tenant-a")
+    host_id = _seed_node(tenant_id=_TENANT_A, kind="host", name="esxi-01")
+    vm_bad = _seed_node(tenant_id=_TENANT_A, kind="vm", name="vm-bad")
+    vm_good = _seed_node(tenant_id=_TENANT_A, kind="vm", name="vm-good")
+    _seed_edge(
+        tenant_id=_TENANT_A,
+        from_node_id=vm_bad,
+        to_node_id=host_id,
+        kind="runs-on",
+        discovered_by="stitcher",
+    )
+    _seed_sensor(
+        tenant_id=_TENANT_A, graph_node_id=host_id, name="host-crit", last_state="critical"
+    )
+    _seed_sensor(tenant_id=_TENANT_A, graph_node_id=vm_good, name="vm-ok", last_state="ok")
+
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        response = client.get("/ui/topology?view=graph")
+    assert response.status_code == 200, response.text
+    body = response.text
+
+    # Operational lens bar buttons + badge hooks.
+    assert 'id="topology-lens-bar"' in body
+    assert 'data-topo-lens="unhealthy"' in body
+    assert 'data-topo-lens="compute"' in body
+    assert 'data-topo-lens="network"' in body
+    assert 'data-topo-lens="stitched"' in body
+    assert 'id="topology-unhealthy-badge"' in body
+    assert 'data-health-count="unhealthy"' in body
+    assert 'id="topology-stitched-badge"' in body
+    assert 'data-health-count="stitched"' in body
+
+    # KPI bar health count hooks + rendered numbers.
+    assert 'id="topology-health-critical"' in body
+    assert 'data-health-count="critical"' in body
+    assert "2 critical" in body
+    assert 'id="topology-health-healthy"' in body
+    assert 'data-health-count="healthy"' in body
+    assert "1 healthy" in body
+    assert "Highlight affected" in body

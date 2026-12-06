@@ -119,6 +119,7 @@ from meho_backplane.db.models import GraphEdgeKind, Tenant
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.mcp.profiles import profile_connectors, profile_target_denial
 from meho_backplane.mcp.registry import (
+    MCP_ADMIN_SCOPE,
     READ_ONLY,
     ToolDefinition,
     ToolSurface,
@@ -510,7 +511,7 @@ _ESTATE_GRAPH_INPUT_PROPERTIES: Final[dict[str, Any]] = {
 }
 
 
-def _estate_graph_for_settings(definition: ToolDefinition) -> ToolDefinition:
+def estate_graph_for_settings(definition: ToolDefinition) -> ToolDefinition:
     """Expose estate-graph ``query_topology`` facets only while ``TOPOLOGY_ESTATE_GRAPH`` is on."""
     if not get_settings().topology_estate_graph:
         return definition
@@ -639,30 +640,66 @@ async def _query_topology_answer(
                 query_limit="row_limit" if res.get("truncated") else None,
                 limits={"limit": search_limit},
             )
+        can_see_sensor_details = MCP_ADMIN_SCOPE in operator.scopes
         if kind == "inspect":
             res = await inspect_node(
                 operator,
                 arguments["target"],
                 kind=arguments.get("node_kind"),
+                include_sensor_details=can_see_sensor_details,
             )
             deps_rows = res.pop("dependencies")
             dependents_rows = res.pop("dependents")
-            neighbors = [{"direction": "dependency", **row} for row in deps_rows] + [
-                {"direction": "dependent", **row} for row in dependents_rows
-            ]
-            return await bounded_answer(
+            identities_rows = res.pop("identities", [])
+            health = dict(res.get("health") or {})
+            sensor_rows = health.pop("sensors", None) if can_see_sensor_details else None
+            health.pop("sensors", None)
+            res["health"] = health
+            detail_rows: list[dict[str, Any]] = (
+                [{"section": "neighbor", "direction": "dependency", **row} for row in deps_rows]
+                + [
+                    {"section": "neighbor", "direction": "dependent", **row}
+                    for row in dependents_rows
+                ]
+                + [{"section": "identity", **row} for row in identities_rows]
+                + [{"section": "sensor", **row} for row in (sensor_rows or [])]
+            )
+            answer = await bounded_answer(
                 operator,
                 {
                     "kind": kind,
                     "dependency_count": len(deps_rows),
                     "dependent_count": len(dependents_rows),
+                    "identity_count": len(identities_rows),
                     **res,
                 },
-                "neighbors",
-                neighbors,
+                "details",
+                detail_rows,
                 query_limit=None,
                 limits={},
             )
+            if "details" in answer and "handle" not in answer:
+                inline_details = answer.pop("details")
+                answer["neighbors"] = [
+                    {k: v for k, v in row.items() if k != "section"}
+                    for row in inline_details
+                    if row.get("section") == "neighbor"
+                ]
+                answer["identities"] = [
+                    {k: v for k, v in row.items() if k != "section"}
+                    for row in inline_details
+                    if row.get("section") == "identity"
+                ]
+                if can_see_sensor_details:
+                    answer["health"] = {
+                        **answer["health"],
+                        "sensors": [
+                            {k: v for k, v in row.items() if k != "section"}
+                            for row in inline_details
+                            if row.get("section") == "sensor"
+                        ],
+                    }
+            return answer
         if kind == "impact":
             depth_arg = int(arguments.get("depth") or _DEPTH_DEFAULT)
             res = await analyze_impact(
@@ -671,6 +708,7 @@ async def _query_topology_answer(
                 kind=arguments.get("node_kind"),
                 depth=depth_arg,
                 include_stale=bool(arguments.get("include_stale", False)),
+                include_sensor_details=can_see_sensor_details,
             )
             dependent_rows = res.pop("dependents")
             return await bounded_answer(
@@ -1241,7 +1279,7 @@ register_mcp_tool(
         name=_QUERY_TOPOLOGY_NAME,
         annotations=READ_ONLY,
         surface=ToolSurface.WORKING,
-        for_settings=with_short_text(QUERY_TOPOLOGY_SHORT, then=_estate_graph_for_settings),
+        for_settings=with_short_text(QUERY_TOPOLOGY_SHORT, then=estate_graph_for_settings),
         description=_QUERY_TOPOLOGY_DESCRIPTION,
         inputSchema=_QUERY_TOPOLOGY_INPUT_SCHEMA,
         outputSchema={

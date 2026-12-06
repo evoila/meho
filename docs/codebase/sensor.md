@@ -240,6 +240,22 @@ dashboard member view) leaves `runner_name` out unless it is set and the
 switch is on, so with the switch off the answers keep their old shape and
 the console names no runner.
 
+### Topology node binding (`graph_node_id`)
+
+`sensor.graph_node_id` (nullable FK to `graph_node.id`, `ON DELETE SET NULL`)
+pins a Sensor onto one tracked topology node instead of falling back to the
+target's root node. At create time, REST (`POST /api/v1/sensors`), CLI, and
+MCP (`meho_sensor_create`, only while `TOPOLOGY_ESTATE_GRAPH=true`) accept
+either `graph_node_id` (UUID) or `graph_node` (live node name, UUID, or
+canonical IP/FQDN/MAC/BIOS UUID), mutually exclusive. Blank, ambiguous,
+unknown, stale, or cross-tenant references fail closed with 422
+`sensor_graph_node_not_found`. Editing or clearing an existing binding is
+REST-only (`PATCH /api/v1/sensors/{id}`): pass `graph_node_id` or
+`graph_node` to rebind, or `clear_graph_node: true` to unbind; explicit
+`null` values on pause/resume/rename keep the existing binding untouched.
+On MCP (`meho_sensor_list` and `meho_sensor_create`), `graph_node_id` is
+omitted from sensor responses while `TOPOLOGY_ESTATE_GRAPH` is off.
+
 ### Connector fit (#5858)
 
 `checks/connector_fit.py` answers one question: does the Sensor's

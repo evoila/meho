@@ -2159,17 +2159,25 @@ async def preview_operation(
         envelope.get("status") == "ok"
         and resolved_target is not None
         and get_settings().topology_estate_graph
+        and allowed_connectors_var.get() is None
     ):
+        from meho_backplane.mcp.profiles import profile_admits, profile_connectors
+        from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE
         from meho_backplane.topology.advisory import build_operation_topology_advisory
 
-        advisory = await build_operation_topology_advisory(
-            operator.tenant_id,
-            target_name=getattr(resolved_target, "name", None),
-            params=params,
-            allow_param_anchor=True,
-        )
-        if advisory is not None:
-            envelope["topology_impact"] = advisory
+        if profile_connectors(operator.mcp_tool_profile) is None and profile_admits(
+            operator.mcp_tool_profile, "query_topology"
+        ):
+            advisory = await build_operation_topology_advisory(
+                operator.tenant_id,
+                target_id=getattr(resolved_target, "id", None),
+                target_name=getattr(resolved_target, "name", None),
+                params=params,
+                allow_param_anchor=True,
+                include_sensor_details=(MCP_ADMIN_SCOPE in operator.scopes),
+            )
+            if advisory is not None:
+                envelope["topology_impact"] = advisory
     _log.info(
         "preview_operation",
         connector_id=connector_id,

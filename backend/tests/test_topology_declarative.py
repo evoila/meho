@@ -23,7 +23,7 @@ from meho_backplane.connectors.hetzner_robot._topology import (
 from meho_backplane.connectors.kubernetes._topology import (
     build_topology_hints as build_k8s_hints,
 )
-from meho_backplane.connectors.schemas import EdgeHint, NodeHint, TopologyHints
+from meho_backplane.connectors.schemas import EdgeHint, LinkHint, NodeHint, TopologyHints
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import GraphEdge, GraphNode, Target, Tenant
 from meho_backplane.settings import get_settings
@@ -425,10 +425,10 @@ async def test_expanded_stitch_rules_baremetal_lb_edr_backup_and_k8s() -> None:
         [
             {
                 "server_number": 123456,
-                "server_name": "esxi-01.hetzner.evoila.de",
-                "server_ip": "95.216.10.20",
+                "server_name": "node-01.example.test",
+                "server_ip": "198.51.100.10",
                 "product": "AX102",
-                "dc": "FSN1-DC14",
+                "dc": "dc-01",
                 "status": "ready",
             }
         ],
@@ -438,8 +438,8 @@ async def test_expanded_stitch_rules_baremetal_lb_edr_backup_and_k8s() -> None:
     )
     assert_valid_topology_hints(hetzner_hints, require_target_root=True)
     server_node = next(n for n in hetzner_hints.nodes if n.kind == "host")
-    assert ("ip", "95.216.10.20") in extract_node_identities(server_node)
-    assert ("fqdn", "esxi-01.hetzner.evoila.de") in extract_node_identities(server_node)
+    assert ("ip", "198.51.100.10") in extract_node_identities(server_node)
+    assert ("fqdn", "node-01.example.test") in extract_node_identities(server_node)
     assert ("cloud-id", "hetzner-server:123456") in extract_node_identities(server_node)
 
 
@@ -500,3 +500,52 @@ async def test_declarative_rule_harvests_via_read_operation() -> None:
     finally:
         clear_declarative_rules_for_testing()
         clear_read_projectors_for_testing()
+
+
+def test_merge_topology_hints_preserves_and_deduplicates_links_in_order() -> None:
+    """Merging snapshots (e.g. DNS hints) preserves ``links`` in order without duplicates."""
+    now = datetime.now(UTC)
+    target = SimpleNamespace(name="bind9-corp", product="dns", host="dns.example.test", port=53)
+    link_fqdn = LinkHint(
+        from_kind="dns-record",
+        from_name="app.example.test",
+        kind="resolves-to",
+        to_kinds=("vm", "host"),
+        match_names=("app.example.test",),
+        properties={"record_type": "A"},
+    )
+    link_short = LinkHint(
+        from_kind="dns-record",
+        from_name="app.example.test",
+        kind="resolves-to",
+        to_kinds=("vm", "host"),
+        match_names=("app",),
+        properties={"record_type": "A"},
+    )
+    link_other = LinkHint(
+        from_kind="dns-record",
+        from_name="db.example.test",
+        kind="resolves-to",
+        to_kinds=("vm",),
+        match_names=("db.example.test",),
+    )
+
+    dns_snapshot_a = TopologyHints(
+        nodes=(
+            NodeHint(kind="dns-record", name="app.example.test"),
+            NodeHint(kind="dns-record", name="db.example.test"),
+        ),
+        edges=(),
+        links=(link_fqdn, link_short),
+        discovered_at=now,
+    )
+    dns_snapshot_b = TopologyHints(
+        nodes=(NodeHint(kind="dns-record", name="db.example.test"),),
+        edges=(),
+        links=(link_short, link_other),
+        discovered_at=now,
+    )
+
+    merged = merge_topology_hints(target, [dns_snapshot_a, None, dns_snapshot_b], discovered_at=now)
+    assert_valid_topology_hints(merged, require_target_root=True)
+    assert merged.links == (link_fqdn, link_short, link_other)

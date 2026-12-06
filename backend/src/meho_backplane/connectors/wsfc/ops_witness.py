@@ -384,6 +384,9 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to check the quorum witness — which resource is the "
@@ -452,6 +455,9 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=True,
         llm_instructions={
             "when_to_use": (
                 "Reconfigure the quorum witness (disk / file-share / node "

@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.15",
+  "kit_version": "1.16",
   "names": {
     "AUTH_REASON_MISSING_RIGHT": {
       "kind": "value",
@@ -409,7 +409,9 @@
         "safety_level: Literal['safe', 'caution', 'dangerous', 'destructive'] = 'safe'",
         "requires_approval: bool = False",
         "hard_to_undo: Literal['deletes', 'stops', 'overwrites'] | None = None",
-        "changes_rights: bool = False",
+        "changes_rights: bool | None = None",
+        "credential: Literal['none', 'read', 'mint', 'write', 'use'] | None = None",
+        "caller_address: bool | None = None",
         "effect: Literal['read', 'change'] | None = None",
         "deletes: bool | None = None",
         "cannot_be_undone: bool | None = None",

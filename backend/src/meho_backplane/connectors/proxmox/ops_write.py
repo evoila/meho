@@ -161,6 +161,8 @@ PROXMOX_WRITE_OPS: tuple[ProxmoxOp, ...] = (
         runs_caller_code=True,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="none",
+        caller_address=False,
     ),
 )
 

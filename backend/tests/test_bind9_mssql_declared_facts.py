@@ -66,7 +66,7 @@ def test_the_rule_table_gives_caution_for_bind9_record_add() -> None:
     assert op.cannot_be_undone is False
     facts = OperationFacts(
         effect=op.effect,
-        credential=None,
+        credential=op.credential,
         changes_rights=op.changes_rights,
         caller_address=has_caller_address(op.parameter_schema),
         cannot_be_undone=op.cannot_be_undone,

@@ -132,6 +132,8 @@ USER_ENABLED_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.user.enable",
@@ -164,5 +166,7 @@ USER_ENABLED_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
 )

@@ -19,6 +19,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
+from meho_backplane.operations.attribute_rules import Credential
+
 __all__ = ["NO_PARAMS", "TEXT_OR_NULL", "AzureTypedOp"]
 
 
@@ -45,7 +47,7 @@ class AzureTypedOp:
     #: What a call can do for good (``register_typed_operation``): delete,
     #: stop or overwrite something, and whether it gives or takes rights.
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool = False
+    changes_rights: bool | None = None
     #: The six facts of what a call does (``register_typed_operation``). None means
     #: "not declared"; every operation here declares all six.
     effect: Literal["read", "change"] | None = None
@@ -54,6 +56,8 @@ class AzureTypedOp:
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
 
 
 #: The parameter schema of an operation that takes no parameters.

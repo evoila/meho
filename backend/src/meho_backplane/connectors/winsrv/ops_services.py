@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.winsrv.ops import SSH_TRANSPORT_NOTE, WinsrvOp, normalise_json_rows
+from meho_backplane.operations.attribute_rules import Credential
 from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
@@ -215,6 +216,9 @@ def _action_op(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    credential: Credential,
+    caller_address: bool,
+    changes_rights: bool,
     safety_level: Literal["caution", "dangerous", "destructive"],
     requires_approval: bool = False,
 ) -> WinsrvOp:
@@ -249,6 +253,9 @@ def _action_op(
         runs_caller_code=runs_caller_code,
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
+        credential=credential,
+        changes_rights=changes_rights,
+        caller_address=caller_address,
         llm_instructions={
             "when_to_use": (
                 f"{verb.capitalize()} a named Windows service (e.g. restart "
@@ -284,6 +291,9 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate Windows services or find a service's short "
@@ -329,6 +339,9 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read one named Windows service's current state "
@@ -349,6 +362,9 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         safety_level="caution",
     ),
     _action_op(
@@ -362,6 +378,9 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         safety_level="dangerous",
         requires_approval=True,
     ),
@@ -376,6 +395,9 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         safety_level="dangerous",
     ),
 )

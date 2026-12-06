@@ -1400,6 +1400,8 @@ FILTER_RULE_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     PfSenseOp(
         op_id=_DELETE_OP_ID,
@@ -1433,6 +1435,8 @@ FILTER_RULE_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
 )
 

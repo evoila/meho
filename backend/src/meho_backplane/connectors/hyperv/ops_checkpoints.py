@@ -48,6 +48,7 @@ from meho_backplane.connectors.hyperv.ops import (
     HypervOp,
     hyperv_list_read,
 )
+from meho_backplane.operations.attribute_rules import Credential
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -237,6 +238,9 @@ def _checkpoint_write_op(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    credential: Credential,
+    caller_address: bool,
+    changes_rights: bool,
 ) -> HypervOp:
     """Build one identity-based checkpoint write op (revert / delete)."""
     note = (
@@ -269,6 +273,9 @@ def _checkpoint_write_op(
         runs_caller_code=runs_caller_code,
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
+        credential=credential,
+        changes_rights=changes_rights,
+        caller_address=caller_address,
         hard_to_undo=hard_to_undo,
         llm_instructions={
             "when_to_use": (
@@ -314,6 +321,9 @@ CHECKPOINT_OPS: tuple[HypervOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate a VM's checkpoints (snapshots). Read-only. " + SSH_TRANSPORT_NOTE
@@ -361,6 +371,9 @@ CHECKPOINT_OPS: tuple[HypervOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Create a checkpoint of a VM (e.g. before a cutover step). "
@@ -390,6 +403,9 @@ CHECKPOINT_OPS: tuple[HypervOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     _checkpoint_write_op(
         "hyperv.checkpoints.delete",
@@ -405,5 +421,8 @@ CHECKPOINT_OPS: tuple[HypervOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
 )

@@ -406,6 +406,8 @@ async def register_tools_sign_out_operation(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        caller_address=False,
         handler=tools_sign_out,
         group_key=_GROUP_KEY,
         when_to_use=_GROUP_WHEN_TO_USE,

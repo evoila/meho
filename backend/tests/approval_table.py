@@ -11,8 +11,8 @@ Each row also shows ten facts the operation declares in its code:
 ``effect``, ``deletes``, ``credential``, ``changes_rights``,
 ``caller_address``, ``hard_to_undo``, ``cannot_be_undone``,
 ``runs_caller_code``, ``turns_off_safeguard`` and ``interrupts_service``.
-They come only from declared sources: the stored columns, the parameter
-schema, and the op class. The nine attributes are read through
+They come only from declared sources: the stored columns, and the address
+mark of the parameter schema. The nine attributes are read through
 ``facts_of`` (``meho_backplane.operations.attribute_rules``); only
 ``hard_to_undo`` is read from its column here.
 Three more columns say who may call and what a grant may cover:

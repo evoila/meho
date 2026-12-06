@@ -24,7 +24,10 @@ _READ_VERBS = frozenset({"GET", "HEAD"})
 
 @dataclass(frozen=True)
 class FloorMarks:
-    """The two attributes the floors of an imported operation set."""
+    """The two attributes the floors of an imported operation set.
+
+    ``credential`` is ``None`` for no credential, as in :class:`DeclaredAttributes`.
+    """
 
     credential: Credential | None
     caller_address: bool
@@ -33,7 +36,8 @@ class FloorMarks:
 def floor_marks_of(descriptor: EndpointDescriptor) -> FloorMarks:
     """Return the credential class and the caller-address mark stored on *descriptor*."""
     facts = facts_of(descriptor)
-    return FloorMarks(credential=facts.credential, caller_address=bool(facts.caller_address))
+    credential = None if facts.credential == "none" else facts.credential
+    return FloorMarks(credential=credential, caller_address=bool(facts.caller_address))
 
 
 def suggest_attributes(method: str, floors: FloorMarks) -> OperationFacts:
@@ -47,7 +51,7 @@ def suggest_attributes(method: str, floors: FloorMarks) -> OperationFacts:
     is_delete = verb == "DELETE"
     return OperationFacts(
         effect="read" if verb in _READ_VERBS else "change",
-        credential=floors.credential,
+        credential=floors.credential or "none",
         changes_rights=False,
         caller_address=floors.caller_address,
         cannot_be_undone=is_delete,

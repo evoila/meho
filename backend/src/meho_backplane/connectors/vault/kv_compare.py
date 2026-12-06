@@ -304,6 +304,9 @@ KV_COMPARE_OP_SPEC: dict[str, Any] = {
     "runs_caller_code": False,
     "turns_off_safeguard": False,
     "interrupts_service": False,
+    "credential": "none",
+    "changes_rights": False,
+    "caller_address": False,
     "handler": vault_kv_compare,
     "summary": "Check that 2 to 10 Vault copies of one secret hold the same value.",
     "description": (

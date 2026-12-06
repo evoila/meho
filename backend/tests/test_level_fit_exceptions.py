@@ -201,6 +201,9 @@ async def test_a_package_operation_with_a_missing_fact_is_not_counted_as_built_i
                 cannot_be_undone=False,
                 runs_caller_code=False,
                 turns_off_safeguard=False,
+                credential="none",
+                changes_rights=False,
+                caller_address=False,
                 session=session,
             )
             await session.commit()

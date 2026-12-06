@@ -61,6 +61,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.winsrv.ops import SSH_TRANSPORT_NOTE, WinsrvOp, normalise_json_rows
+from meho_backplane.operations.attribute_rules import Credential
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.operations.effect_sentence import register_effect_sentence
 
@@ -268,6 +269,9 @@ def _list_op(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    credential: Credential,
+    caller_address: bool,
+    changes_rights: bool,
 ) -> WinsrvOp:
     """Build one safe storage list op."""
     return WinsrvOp(
@@ -299,6 +303,9 @@ def _list_op(
         runs_caller_code=runs_caller_code,
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
+        credential=credential,
+        changes_rights=changes_rights,
+        caller_address=caller_address,
         llm_instructions={
             "when_to_use": (
                 f"Call to enumerate {noun} on a Windows Server host (e.g. "
@@ -324,6 +331,9 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     _list_op(
         "winsrv.storage.volume.list",
@@ -337,6 +347,9 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     _list_op(
         "winsrv.storage.iscsi.list",
@@ -350,6 +363,9 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     WinsrvOp(
         op_id="winsrv.storage.iscsi.connect",
@@ -416,6 +432,9 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=True,
         llm_instructions={
             "when_to_use": (
                 "Attach an iSCSI target to a Windows Server host (e.g. a SQL "
@@ -508,6 +527,9 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Provision a newly-attached raw disk (e.g. after "

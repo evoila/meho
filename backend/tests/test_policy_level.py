@@ -256,6 +256,7 @@ def _built_in(table_row: dict[str, Any]) -> EndpointDescriptor:
         impl_id=impl_id,
         op_class=table_row["class"],
         changes_rights=table_row["changes_rights"],
+        credential=table_row["credential"],
     )
 
 

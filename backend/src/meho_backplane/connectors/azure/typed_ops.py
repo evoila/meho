@@ -333,6 +333,9 @@ _ACCOUNT_OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=AZURE_READ_LLM_INSTRUCTIONS["azure.about"],
     ),
     AzureTypedOp(
@@ -357,6 +360,9 @@ _ACCOUNT_OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=AZURE_READ_LLM_INSTRUCTIONS["azure.location.list"],
     ),
     AzureTypedOp(
@@ -381,6 +387,9 @@ _ACCOUNT_OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=AZURE_READ_LLM_INSTRUCTIONS["azure.operation.status"],
     ),
 )
@@ -501,6 +510,8 @@ async def register_azure_typed_operations(
             runs_caller_code=op.runs_caller_code,
             turns_off_safeguard=op.turns_off_safeguard,
             interrupts_service=op.interrupts_service,
+            credential=op.credential,
+            caller_address=op.caller_address,
             llm_instructions=op.llm_instructions,
             embedding_service=embedding_service,
         )

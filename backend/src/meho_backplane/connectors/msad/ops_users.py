@@ -39,6 +39,7 @@ from meho_backplane.connectors.msad.ops import (
     ad_list_read,
     validate_limit,
 )
+from meho_backplane.operations.attribute_rules import Credential
 from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
@@ -349,6 +350,8 @@ def _account_action_op(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    credential: Credential,
+    caller_address: bool,
 ) -> MsadOp:
     """Build one identity-only user write op (enable / disable / delete)."""
     note = (
@@ -381,6 +384,8 @@ def _account_action_op(
         runs_caller_code=runs_caller_code,
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
+        credential=credential,
+        caller_address=caller_address,
         hard_to_undo=hard_to_undo,
         changes_rights=changes_rights,
         llm_instructions={
@@ -418,6 +423,9 @@ USER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate AD user accounts (bounded by ``limit``). "
@@ -462,6 +470,9 @@ USER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read one AD user's attributes and enabled state by "
@@ -506,6 +517,9 @@ USER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to find AD users whose name or SAM account name contains "
@@ -565,6 +579,8 @@ USER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         changes_rights=True,
         llm_instructions={
             "when_to_use": (
@@ -612,6 +628,9 @@ USER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Update an AD user's display name / description / email / given / "
@@ -636,6 +655,8 @@ USER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     _account_action_op(
         "msad.user.disable",
@@ -651,6 +672,8 @@ USER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     _account_action_op(
         "msad.user.delete",
@@ -667,6 +690,8 @@ USER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
 )
 

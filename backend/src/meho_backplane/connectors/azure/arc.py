@@ -53,6 +53,7 @@ from meho_backplane.connectors.azure.arc_schemas import (
     WINDOW_FIELDS,
 )
 from meho_backplane.connectors.azure.session import AzureTargetLike
+from meho_backplane.operations.attribute_rules import Credential
 
 if TYPE_CHECKING:
     from meho_backplane.connectors.azure.connector import AzureConnector
@@ -211,6 +212,9 @@ def _op(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    credential: Credential,
+    caller_address: bool,
+    changes_rights: bool,
 ) -> AzureTypedOp:
     """One operation of this family, in group ``arc``. Only ``safe`` needs no approval."""
     return AzureTypedOp(
@@ -230,6 +234,9 @@ def _op(
         runs_caller_code=runs_caller_code,
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
+        credential=credential,
+        changes_rights=changes_rights,
+        caller_address=caller_address,
         llm_instructions=guidance,
     )
 
@@ -252,6 +259,9 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     _op(
         "azure.arc.machine.show",
@@ -269,6 +279,9 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     _op(
         "azure.patching.assessment.list",
@@ -286,6 +299,9 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     _op(
         "azure.patching.installation.list",
@@ -303,6 +319,9 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     _op(
         "azure.patching.assessment.start",
@@ -321,6 +340,9 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
 )
 

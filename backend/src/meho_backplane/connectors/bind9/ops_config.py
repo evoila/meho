@@ -1562,6 +1562,9 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     Bind9Op(
         op_id="bind9.config.apply_file",
@@ -1589,6 +1592,8 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="none",
+        caller_address=False,
     ),
     Bind9Op(
         op_id="bind9.config.apply_views",
@@ -1619,6 +1624,8 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="none",
+        caller_address=False,
     ),
     Bind9Op(
         op_id="bind9.config.backup",
@@ -1646,6 +1653,9 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     Bind9Op(
         op_id="bind9.config.reload",
@@ -1673,6 +1683,9 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
 )
 

@@ -412,6 +412,9 @@ _TOOL_WHICH_OP = LinuxOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
 )
 
 _IDENTITY_SHOW_OP = LinuxOp(
@@ -482,6 +485,9 @@ _IDENTITY_SHOW_OP = LinuxOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
 )
 
 _HTTP_HEAD_OP = LinuxOp(
@@ -557,6 +563,9 @@ _HTTP_HEAD_OP = LinuxOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=True,
 )
 
 

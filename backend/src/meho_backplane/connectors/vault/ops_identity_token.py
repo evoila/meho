@@ -123,6 +123,8 @@ async def register_vault_identity_token_operations(
             runs_caller_code=spec["runs_caller_code"],
             turns_off_safeguard=spec["turns_off_safeguard"],
             interrupts_service=spec["interrupts_service"],
+            credential=spec["credential"],
+            caller_address=spec["caller_address"],
             handler=spec["handler"],
             summary=spec["summary"],
             description=spec["description"],

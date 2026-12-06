@@ -174,6 +174,9 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_APP_WRITE,
             "parameter_hints": {
@@ -241,6 +244,9 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_APP_WRITE,
             "parameter_hints": {
@@ -300,6 +306,9 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         runs_caller_code=True,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_APP_WRITE,
             "parameter_hints": {
@@ -352,6 +361,9 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_APP_WRITE,
             "parameter_hints": {
@@ -414,6 +426,9 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         hard_to_undo="deletes",
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_APP_WRITE,
@@ -468,6 +483,8 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         hard_to_undo="overwrites",
         changes_rights=True,
         llm_instructions={
@@ -519,6 +536,8 @@ ARGOCD_WRITE_OPS: tuple[ArgoCdOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         hard_to_undo="overwrites",
         changes_rights=True,
         llm_instructions={

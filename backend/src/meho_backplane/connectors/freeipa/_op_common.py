@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from meho_backplane.connectors.freeipa.reads import DEFAULT_LIMIT, MAX_LIMIT
+from meho_backplane.operations.attribute_rules import Credential
 
 __all__ = [
     "APPROVAL_NOTE",
@@ -85,13 +86,15 @@ class FreeipaTypedOp:
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool = False
+    changes_rights: bool | None = None
     effect: Literal["read", "change"] | None = None
     deletes: bool | None = None
     cannot_be_undone: bool | None = None
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
 
 
 _TEXT_SCHEMA: Final[dict[str, Any]] = {
@@ -179,6 +182,9 @@ def list_op(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_call": when_to_call,
             "output_shape": (
@@ -240,6 +246,9 @@ def show_op(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_call": when_to_call,
             "output_shape": f"{{entry}}: {entry}. {_ATTRIBUTES_NOTE}",
@@ -305,6 +314,8 @@ def write_op(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    credential: Credential,
+    caller_address: bool,
 ) -> FreeipaTypedOp:
     """A write. It always waits until a second person approves.
 
@@ -342,4 +353,6 @@ def write_op(
         runs_caller_code=runs_caller_code,
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
+        credential=credential,
+        caller_address=caller_address,
     )

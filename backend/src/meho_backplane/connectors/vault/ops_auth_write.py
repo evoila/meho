@@ -336,6 +336,8 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "write",
+        "caller_address": False,
         "handler": vault_auth_userpass_write,
         "summary": "Create or update a userpass user (password + token policies).",
         "description": (
@@ -369,6 +371,8 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "write",
+        "caller_address": False,
         "handler": vault_auth_userpass_update_password,
         "summary": "Rotate an existing userpass user's password.",
         "description": (
@@ -398,6 +402,8 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "none",
+        "caller_address": False,
         "handler": vault_auth_userpass_delete,
         "summary": "Delete a userpass user.",
         "description": (
@@ -424,6 +430,8 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": True,
         "interrupts_service": False,
+        "credential": "none",
+        "caller_address": False,
         "handler": vault_auth_approle_write,
         "summary": "Create or update an AppRole's token/SecretID config.",
         "description": (
@@ -451,6 +459,8 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "none",
+        "caller_address": False,
         "handler": vault_auth_approle_delete,
         "summary": "Delete an AppRole.",
         "description": (
@@ -477,6 +487,8 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "mint",
+        "caller_address": False,
         "handler": vault_auth_approle_generate_secret_id,
         "summary": "Make a SecretID for an AppRole and store it in Vault KV.",
         "description": (
@@ -549,6 +561,8 @@ async def register_vault_auth_write_operations(
             runs_caller_code=spec["runs_caller_code"],
             turns_off_safeguard=spec["turns_off_safeguard"],
             interrupts_service=spec["interrupts_service"],
+            credential=spec["credential"],
+            caller_address=spec["caller_address"],
             handler=spec["handler"],
             summary=spec["summary"],
             description=spec["description"],

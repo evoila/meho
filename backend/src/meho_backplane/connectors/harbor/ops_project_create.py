@@ -188,6 +188,8 @@ async def register_harbor_project_create_operation(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         changes_rights=True,
         llm_instructions=_PROJECT_CREATE_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,

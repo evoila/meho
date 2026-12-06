@@ -310,6 +310,9 @@ CLUSTER_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call for a one-shot cluster health snapshot — how many nodes "
@@ -354,6 +357,9 @@ CLUSTER_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read the cluster's quorum configuration — which "
@@ -390,6 +396,9 @@ CLUSTER_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to see which cluster validation reports exist and when "
@@ -456,6 +465,9 @@ CLUSTER_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Run cluster validation (e.g. before adding a node or after a "

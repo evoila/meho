@@ -136,7 +136,7 @@ def facts_from_declared(declared: DeclaredAttributes) -> OperationFacts:
 
     return OperationFacts(
         effect=declared.effect,
-        credential=declared.credential,
+        credential=declared.credential or "none",
         changes_rights=declared.changes_rights,
         caller_address=declared.caller_address,
         cannot_be_undone=declared.cannot_be_undone,
@@ -151,7 +151,8 @@ def _check_floor_answer(row: EndpointDescriptor, facts: OperationFacts) -> None:
     from meho_backplane.operations.ingest.attribute_suggestion import floor_marks_of
 
     floors = floor_marks_of(row)
-    if facts.credential != floors.credential or facts.caller_address != floors.caller_address:
+    credential = None if facts.credential == "none" else facts.credential
+    if credential != floors.credential or facts.caller_address != floors.caller_address:
         raise AttributesNotConfirmableError(
             f"operation {row.op_id!r}: the credential class and the caller-address mark come "
             "from the connector's code and its spec corrections, so the answer must be "

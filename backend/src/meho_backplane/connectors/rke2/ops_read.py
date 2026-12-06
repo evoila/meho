@@ -434,6 +434,9 @@ _RKE2_POSTURE_OP = Rke2Op(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call to audit an RKE2 node's config-surface posture: the "
@@ -722,6 +725,9 @@ _RKE2_SERVICE_STATUS_OP = Rke2Op(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call to check whether an RKE2 node's systemd service is up "
@@ -994,6 +1000,9 @@ _RKE2_CONFIG_GET_OP = Rke2Op(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call to read an RKE2 node's config.yaml content and verify "

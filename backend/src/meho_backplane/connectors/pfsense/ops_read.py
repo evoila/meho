@@ -1196,6 +1196,9 @@ READ_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     PfSenseOp(
         op_id="pfsense.firewall.rules",
@@ -1249,6 +1252,9 @@ READ_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     PfSenseOp(
         op_id="pfsense.firewall.state",
@@ -1307,6 +1313,9 @@ READ_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     PfSenseOp(
         op_id="pfsense.nat.rules",
@@ -1359,6 +1368,9 @@ READ_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     PfSenseOp(
         op_id="pfsense.interface.list",
@@ -1418,6 +1430,9 @@ READ_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     PfSenseOp(
         op_id="pfsense.gateway.list",
@@ -1498,6 +1513,9 @@ READ_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     PfSenseOp(
         op_id="pfsense.config.show",
@@ -1563,6 +1581,9 @@ READ_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     PfSenseOp(
         op_id="pfsense.dhcp.leases",
@@ -1628,5 +1649,8 @@ READ_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
 )

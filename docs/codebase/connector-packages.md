@@ -853,9 +853,17 @@ run counts it as a skipped target, not a failure (see `topology.md`).
 operation that leaves out a fact keeps its level and its approval mark.
 MEHO writes one warning at registration, `operation_facts_warning`, that
 names the missing facts. The level does not change. A pack level below the
-table, with all six facts declared, also stays, with the same warning. A
+table, with all nine facts declared, also stays, with the same warning. A
 pack operation is never left out by these checks
 (`policy-classification.md`, "Registration checks the level").
+
+From kit 1.16 it also takes `credential` (`none`, `read`, `mint`, `write`
+or `use`) and `caller_address`, and `changes_rights` has the default `None`
+("not declared") in place of `False`. A pack operation that leaves one of
+the three out gets the same warning, and keeps its level and its approval
+mark. Every decision of MEHO reads an empty `changes_rights` of a pack
+operation as no, as before, so the changed default breaks no package: the
+kit version goes up by its second number.
 
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,

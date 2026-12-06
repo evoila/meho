@@ -44,6 +44,9 @@ HA_OPS: tuple[MssqlOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to validate Availability Group topology and per-replica "
@@ -93,6 +96,9 @@ HA_OPS: tuple[MssqlOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to validate Failover Cluster Instance topology (which "
@@ -131,6 +137,9 @@ HA_OPS: tuple[MssqlOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to check per-database AG sync health (is every database "

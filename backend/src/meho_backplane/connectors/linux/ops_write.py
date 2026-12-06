@@ -1450,6 +1450,8 @@ _FILE_WRITE_OP = LinuxOp(
     runs_caller_code=True,
     turns_off_safeguard=True,
     interrupts_service=True,
+    credential="write",
+    caller_address=False,
 )
 
 
@@ -1520,6 +1522,9 @@ _SERVICE_CONTROL_OP = LinuxOp(
     runs_caller_code=False,
     turns_off_safeguard=True,
     interrupts_service=True,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
 )
 
 
@@ -1696,6 +1701,8 @@ _SCRIPT_RUN_OP = LinuxOp(
     runs_caller_code=True,
     turns_off_safeguard=True,
     interrupts_service=True,
+    credential="write",
+    caller_address=False,
 )
 
 
@@ -1767,6 +1774,8 @@ _SYSCTL_WRITE_OP = LinuxOp(
     runs_caller_code=True,
     turns_off_safeguard=True,
     interrupts_service=True,
+    credential="none",
+    caller_address=False,
 )
 
 
@@ -1861,6 +1870,8 @@ _FIREWALL_LOAD_OP = LinuxOp(
     runs_caller_code=True,
     turns_off_safeguard=True,
     interrupts_service=False,
+    credential="none",
+    caller_address=False,
 )
 
 

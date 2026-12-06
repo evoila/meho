@@ -2185,6 +2185,8 @@ DELETE_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     PfSenseOp(
         op_id="pfsense.alias.delete",
@@ -2219,6 +2221,9 @@ DELETE_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     PfSenseOp(
         op_id="pfsense.route.static.delete",
@@ -2253,6 +2258,9 @@ DELETE_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     PfSenseOp(
         op_id="pfsense.gateway.delete",
@@ -2290,6 +2298,9 @@ DELETE_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     PfSenseOp(
         op_id="pfsense.alias.member.remove",
@@ -2330,6 +2341,8 @@ DELETE_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
 )
 

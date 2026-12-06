@@ -53,20 +53,32 @@ so a tenant-A operator's page can never surface tenant-B announcements.
 
 from __future__ import annotations
 
-from typing import Final
+from datetime import UTC, datetime, timedelta
+from typing import Any, Final
 from urllib.parse import urlencode
 
+import structlog
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.broadcast.history import event_matches, row_to_announcement
 from meho_backplane.db.engine import get_raw_session
+from meho_backplane.db.models import AgentAnnouncement
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.auth.tenant import PAGE_TENANT_FORM_FIELD
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
 from meho_backplane.ui.templating import get_templates
+
+_log = structlog.get_logger(__name__)
+
+#: Number of recent announcements preloaded into the Live feed on open so
+#: operators immediately see recent activity instead of an empty screen.
+_LIVE_SEED_LIMIT: Final[int] = 50
 
 __all__ = [
     "IN_DOM_ROW_CAP",
@@ -151,12 +163,60 @@ async def _target_names(db_session: AsyncSession, tenant_id: object) -> list[str
     return list(result.scalars().all())
 
 
+async def _fetch_live_seed(
+    db_session: AsyncSession,
+    session_ctx: UISessionContext,
+    *,
+    principal: str,
+    target: str,
+) -> list[dict[str, Any]]:
+    """Preload the newest announcements (within retention) for the Live tab.
+
+    Uses the request's existing read-only ``db_session`` (no nested session
+    or write lock) and fails soft to ``[]`` so the SSE feed always mounts.
+    """
+    since = datetime.now(UTC) - timedelta(hours=get_settings().broadcast_retention_hours)
+    stmt = (
+        select(AgentAnnouncement)
+        .where(
+            AgentAnnouncement.tenant_id == session_ctx.tenant_id,
+            AgentAnnouncement.created_at >= since,
+        )
+        .order_by(AgentAnnouncement.created_at.desc())
+        .limit(_LIVE_SEED_LIMIT)
+    )
+    try:
+        rows = list((await db_session.execute(stmt)).scalars().all())
+    except (SQLAlchemyError, OSError) as exc:
+        _log.warning(
+            "ui_broadcast_live_seed_unavailable",
+            tenant_id=str(session_ctx.tenant_id),
+            error_class=type(exc).__name__,
+        )
+        return []
+    events: list[dict[str, Any]] = []
+    for row in rows:
+        try:
+            ev = row_to_announcement(row)
+        except Exception:
+            continue
+        if event_matches(
+            ev,
+            op_class=None,
+            principal=principal or None,
+            target=target or None,
+        ):
+            events.append(ev.model_dump(mode="json"))
+    return events
+
+
 def _feed_context(
     *,
     target_names: list[str],
     principal: str,
     target: str,
     page_tenant: str,
+    initial_events: list[dict[str, Any]] | None = None,
 ) -> dict[str, object]:
     """Build the context shared by the full page and the feed fragment.
 
@@ -175,6 +235,7 @@ def _feed_context(
         ),
         "in_dom_row_cap": IN_DOM_ROW_CAP,
         "target_options": target_names,
+        "initial_events": initial_events or [],
         # Echoed filter selections -- keep the <select>/<input> values
         # after an HTMX swap.
         "principal_filter": principal,
@@ -211,6 +272,12 @@ async def _render_page(
     produces); the filter bar is the in-chrome surface's affordance.
     """
     target_names = await _target_names(db_session, session_ctx.tenant_id)
+    initial_events = await _fetch_live_seed(
+        db_session,
+        session_ctx,
+        principal="" if wall else principal,
+        target="" if wall else target,
+    )
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, object] = {
         "page_title": "Broadcast",
@@ -223,6 +290,7 @@ async def _render_page(
             principal=principal,
             target=target,
             page_tenant=str(session_ctx.tenant_id),
+            initial_events=initial_events,
         ),
     }
     template = "broadcast/wall.html" if wall else "broadcast/feed.html"
@@ -256,11 +324,18 @@ async def _render_fragment(
     node) and opens the new filtered one.
     """
     target_names = await _target_names(db_session, session_ctx.tenant_id)
+    initial_events = await _fetch_live_seed(
+        db_session,
+        session_ctx,
+        principal=principal,
+        target=target,
+    )
     context = _feed_context(
         target_names=target_names,
         principal=principal,
         target=target,
         page_tenant=str(session_ctx.tenant_id),
+        initial_events=initial_events,
     )
     return get_templates().TemplateResponse(request, "broadcast/_feed.html", context)
 
@@ -339,7 +414,7 @@ def build_feed_router() -> APIRouter:
     router.add_api_route(
         "/ui/broadcast",
         _page_handler,
-        methods=["GET"],
+        methods=["GET", "HEAD"],
         name="ui_broadcast_feed",
         response_class=HTMLResponse,
     )

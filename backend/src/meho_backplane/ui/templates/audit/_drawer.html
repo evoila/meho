@@ -2,353 +2,428 @@
   SPDX-License-Identifier: Apache-2.0
   Copyright (c) 2026 evoila Group
 
-  Audit row detail drawer fragment (Initiative #1841 G10.15, Task #1945;
-  substance pass internal#236).
+  Audit row detail slide-over drawer fragment (Initiative #1841 G10.15,
+  Task #1945; wide slide-over redesign).
 
-  Rendered by ``GET /ui/audit/show/{audit_id}`` and swapped into the
-  ``#audit-drawer`` slot on the T1 query page via HTMX (outerHTML) on a
-  row click, or rendered directly on a deep-link (paste an ``audit_id``
-  into a ticket and open the drawer). Shares the reference-resolution
-  macros (``_references.html``) with the broadcast event drawer so every
-  reference GUID renders as named, linked substance identically on both
-  surfaces.
+  Renders as a full-height ``max-w-2xl`` (672px) right-hand slide-over
+  sheet with backdrop and ESC-to-close, organized into 3 clean tabs:
+    * Overview & Params (plain-language summary, structured params table,
+      operation metadata, lineage, stored session, identifiers)
+    * Flight Recorder (ordered redacted spans with full room for URLs &
+      JSON bodies)
+    * Raw JSON (full payload or Decision #3 🔒 aggregate-only gate)
 
-  Sections:
-    1. Header       -- op_id + op_class badge + close.
-    2. What happened -- the plain-language op + target + outcome line.
-    3. Operation    -- principal, operation summary/group, target link,
-                       method/path, humanized status + timestamp.
-    4. Lineage      -- labelled parent / replay-session / run links
-                       (replay TENANT_ADMIN-gated, disabled w/ tooltip).
-       Stored session -- the agent session the call is part of (#4904),
-                       only for a viewer who may read sessions.
-    5. Flight recorder -- the operator read of the dispatch trace (#3215):
-                       ordered redacted+capped spans w/ method/URL/status/
-                       duration, expandable redacted bodies + truncation
-                       markers, and the redaction-uncertainty banner. Empty
-                       state when no trace was captured (opt-in/best-effort).
-    6. Identifiers  -- the raw audit_id / request_id / work_ref (the raw
-                       ids always reachable here, plus on every chip title).
-    7. Payload      -- the full request payload JSON when the op is not
-                       aggregate-only; the 🔒 placeholder otherwise
-                       (a sensitive op never leaks its payload -- decision #3).
-
-  Context variables:
-    row            -- AuditLog: the resolved audit row (method/path/duration)
-    op_id          -- str: the classified op id
-    op_class       -- str: the sensitivity class
-    badge_class    -- str: the DaisyUI badge variant for op_class
-    aggregate_only -- bool: whether the payload is withheld (🔒)
-    request_payload-- dict: the stripped request payload (empty when gated)
-    gated_op_classes -- list[str]: the withheld op-class names (🔒 copy)
-    references     -- AuditReferences: resolved named/linked substance
-    trace          -- dict: projected flight-recorder trace pane (#3215);
-                       always carries a ``present`` discriminator
-    is_execution   -- bool: the row is an ``operation_execution`` record; only
-                       then does the drawer read a trace (#3747)
-    event_class_label -- str: plain label of the row's record type
-    tenant_label   -- str: the row's tenant name, or its id when the tenant
-                       row is gone (#5238)
-    via_label      -- str | None: "<client> (<channel>)" from the row's
-                       ``client`` block, or None when it has none
-    secret_read_as -- str | None: the login the secret store accepted for
-                       the call; None when the call read no secret or
-                       AUDIT_SECRET_READ_AS is off
+  Uses ``x-show`` (never ``x-if``) so every section and data attribute
+  stays present in the server-rendered response.
 -#}
-
 {% from "_components.html" import badge %}
+{% from "_icons.html" import icon %}
 {% from "_references.html" import what_happened, principal_chip, operation_ref, target_ref, status_badge, timestamp, work_ref_ref, lineage %}
 <aside
   id="audit-drawer"
-  class="card bg-base-100 border-base-300 border shadow-sm self-start"
   aria-label="Audit row detail drawer"
-  x-data="{ open: true }"
+  role="dialog"
+  aria-modal="true"
+  class="fixed inset-0 z-50 flex justify-end"
+  x-data="{ open: true, tab: 'overview', copied: false }"
   x-show="open"
-  x-on:click.outside="open = false"
   x-on:keydown.escape.window="open = false"
 >
-  <div class="card-body space-y-3">
-    <header class="flex items-start justify-between gap-2">
-      <div>
-        <h2 class="card-title text-base">
+  {# Backdrop #}
+  <div
+    class="fixed inset-0 bg-base-content/35 backdrop-blur-[1px]"
+    aria-hidden="true"
+    x-on:click="open = false"
+  ></div>
+
+  {# Slide-over panel (672px max width on desktop, full width on phone) #}
+  <div class="relative z-10 flex h-full w-full max-w-2xl flex-col border-l border-base-300 bg-base-100 shadow-2xl">
+    {# Sticky Header #}
+    <header class="flex items-start justify-between gap-3 border-b border-base-300 px-6 py-4">
+      <div class="min-w-0 space-y-1">
+        <div class="flex flex-wrap items-center gap-2">
           <span class="badge badge-sm {{ badge_class }}">{{ op_class }}</span>
-          <span class="font-mono text-sm break-all">{{ op_id }}</span>
+          {{ status_badge(references.status) }}
+          <span class="badge badge-outline badge-xs" data-event-class="{{ row.event_class }}">{{ event_class_label }}</span>
+        </div>
+        <h2 class="font-mono text-base font-semibold text-base-content [overflow-wrap:anywhere]">
+          {{ op_id }}
         </h2>
-        <p class="text-xs text-muted">Audit row detail</p>
+        <p class="text-xs text-muted">
+          {{ timestamp(references.time) }}
+          {% if row.duration_ms is not none %}
+            <span aria-hidden="true">&middot;</span>
+            <span class="font-mono">{{ row.duration_ms }} ms</span>
+          {% endif %}
+        </p>
       </div>
       <button
         type="button"
-        class="btn btn-ghost btn-xs"
+        class="btn btn-ghost btn-sm btn-square shrink-0"
         aria-label="Close audit row detail drawer"
         x-on:click="open = false"
       >
-        Close
+        {{ icon("x", class="size-4") }}
       </button>
     </header>
 
-    {# ---------- What happened ---------- #}
-    {{ what_happened(references) }}
-
-    {# ---------- Operation ---------- #}
-    <section aria-label="Operation">
-      <h3 class="text-sm font-semibold uppercase text-subtle">Operation</h3>
-      <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-sm">
-        <dt class="text-subtle">Tenant</dt>
-        <dd data-tenant>{{ tenant_label }}</dd>
-        <dt class="text-subtle">Principal</dt>
-        <dd>{{ principal_chip(references.principal) }}</dd>
-        {% if via_label %}
-          <dt class="text-subtle">Via</dt>
-          <dd data-via>{{ via_label }}</dd>
+    {# Tab bar #}
+    <div role="tablist" class="tabs tabs-bordered border-b border-base-300 bg-base-200/30 px-6">
+      <button
+        type="button"
+        role="tab"
+        class="tab text-sm"
+        :class="tab === 'overview' ? 'tab-active font-medium' : ''"
+        x-on:click="tab = 'overview'"
+      >
+        Overview &amp; Params
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="tab gap-1.5 text-sm"
+        :class="tab === 'trace' ? 'tab-active font-medium' : ''"
+        x-on:click="tab = 'trace'"
+      >
+        Flight Recorder
+        {% if is_execution and trace.present %}
+          <span class="badge badge-xs badge-primary">{{ trace.span_count }}</span>
         {% endif %}
-        {% if secret_read_as %}
-          <dt class="text-subtle">Secret read as</dt>
-          <dd data-secret-read-as class="font-mono text-xs break-all">{{ secret_read_as }}</dd>
-        {% endif %}
-        <dt class="text-subtle">Operation</dt>
-        <dd>{{ operation_ref(references.operation) }}</dd>
-        {% if references.target.present %}
-          <dt class="text-subtle">Target</dt>
-          <dd>{{ target_ref(references.target) }}</dd>
-        {% endif %}
-        <dt class="text-subtle">Method</dt>
-        <dd>
-          {{ badge(row.method, variant="outline", size="xs") }}
-          <span class="font-mono text-xs break-all">{{ row.path }}</span>
-        </dd>
-        <dt class="text-subtle">Record type</dt>
-        <dd data-event-class="{{ row.event_class }}">{{ event_class_label }}</dd>
-        <dt class="text-subtle">Status</dt>
-        <dd>{{ status_badge(references.status) }}</dd>
-        <dt class="text-subtle">Occurred</dt>
-        <dd>{{ timestamp(references.time) }}</dd>
-        {% if row.duration_ms is not none %}
-          <dt class="text-subtle">Duration (ms)</dt>
-          <dd>{{ row.duration_ms }}</dd>
-        {% endif %}
-      </dl>
-    </section>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="tab text-sm"
+        :class="tab === 'raw' ? 'tab-active font-medium' : ''"
+        x-on:click="tab = 'raw'"
+      >
+        Raw Payload
+      </button>
+    </div>
 
-    {# ---------- Lineage (labelled parent / replay / run links) ---------- #}
-    {{ lineage(references, "audit") }}
+    {# Scrollable Body #}
+    <div class="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+      {# ---------- Tab 1: Overview & Params ---------- #}
+      <div x-show="tab === 'overview'" class="space-y-5">
+        {# Plain-language summary #}
+        {{ what_happened(references) }}
 
-    {# ---------- Stored session (#4904; only for a viewer who may read sessions) ---------- #}
-    {% if stored_session %}
-      <section aria-label="Stored session" data-stored-session>
-        <h3 class="text-sm font-semibold uppercase text-subtle">Stored session</h3>
-        {% if stored_session.href %}
-          <a
-            class="btn btn-ghost btn-xs gap-1"
-            href="{{ stored_session.href }}"
-            title="{{ stored_session.session_id }}"
-            aria-label="Open the agent run this call came from"
-          >agent run: {{ stored_session.session_id }}</a>
-        {% else %}
-          <p class="text-sm">
-            This call is part of the stored session
-            <span class="font-mono break-all">{{ stored_session.session_id }}</span>.
-          </p>
-          <p class="text-sm text-subtle">
-            Read it with <code class="font-mono break-all">{{ stored_session.command }}</code>.
-          </p>
+        {# Inline error callout when present and not aggregate-gated #}
+        {% if not aggregate_only and request_payload and (request_payload.get('error_message') or request_payload.get('denial_reason')) %}
+          <div class="alert alert-error items-start text-sm" role="alert">
+            <div>
+              <p class="font-semibold">
+                {{ request_payload.get('error_code') or 'Operation error' }}
+              </p>
+              <p class="mt-0.5 text-xs [overflow-wrap:anywhere]">
+                {{ request_payload.get('error_message') or request_payload.get('denial_reason') }}
+              </p>
+            </div>
+          </div>
         {% endif %}
-      </section>
-    {% endif %}
 
-    {# ---------- Flight recorder trace (operator read surface, #3215) ---------- #}
-    <section aria-label="Flight recorder trace">
-      <h3 class="text-sm font-semibold uppercase text-subtle">Flight recorder</h3>
-      {% if not is_execution %}
-        <p class="text-sm text-subtle" data-trace-not-applicable>
-          This record is not an operation run, so it has no trace.
-        </p>
-      {% elif not trace.present %}
-        <p class="text-sm text-subtle">
-          No trace captured for this dispatch (capture is per-tenant opt-in and best-effort).
-        </p>
-      {% else %}
-        {% if trace.redaction_uncertain %}
-          <p class="flex items-center gap-1 text-sm text-warning" role="status">
-            <span aria-hidden="true">&#x26A0;&#xFE0F;</span>
-            <span>
-              Redaction uncertain — this trace was withheld from agents and is
-              visible on the operator plane only.
-            </span>
-          </p>
-        {% endif %}
-        <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-sm">
-          <dt class="text-subtle">Spans</dt>
-          <dd>{{ trace.span_count }}</dd>
-          <dt class="text-subtle">Captured</dt>
-          <dd><time datetime="{{ trace.created_at }}">{{ trace.created_at }} UTC</time></dd>
-          <dt class="text-subtle">Expires</dt>
-          <dd><time datetime="{{ trace.expires_at }}">{{ trace.expires_at }} UTC</time></dd>
-          <dt class="text-subtle">Trace ID</dt>
-          <dd class="font-mono break-all">{{ trace.trace_id }}</dd>
-        </dl>
-        {% if trace.spans %}
-          <ol class="mt-2 space-y-2" aria-label="Trace spans">
-            {% for span in trace.spans %}
-              <li class="border-base-300 rounded border p-2">
-                <details>
-                  <summary class="flex cursor-pointer flex-wrap items-center gap-2 text-sm">
-                    <span class="font-mono text-xs text-subtle">#{{ span.seq }}</span>
-                    <span class="badge badge-sm {{ span.kind_badge }}">{{ span.span_kind }}</span>
-                    <span class="font-mono text-xs break-all">{{ span.name }}</span>
-                    {% if span.status %}
-                      <span class="badge badge-sm {{ span.status_tone }}">{{ span.status }}</span>
-                    {% endif %}
-                    {% if span.duration_ms is not none %}
-                      <span class="text-xs text-subtle">{{ span.duration_ms }} ms</span>
-                    {% endif %}
-                    {% if span.truncated %}
-                      {{ badge("truncated", variant="warning", size="xs", title="Body exceeded the capture cap and was truncated at capture time.") }}
-                    {% endif %}
-                  </summary>
-                  <div class="mt-2 space-y-2 text-xs">
-                    <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1">
-                      {% if span.method %}
-                        <dt class="text-subtle">Method</dt>
-                        <dd>{{ badge(span.method, variant="outline", size="xs") }}</dd>
-                      {% endif %}
-                      {% if span.url %}
-                        <dt class="text-subtle">URL</dt>
-                        <dd class="font-mono break-all">{{ span.url }}</dd>
-                      {% endif %}
-                      {% if span.op_id %}
-                        <dt class="text-subtle">Operation</dt>
-                        <dd class="font-mono break-all">{{ span.op_id }}</dd>
-                      {% endif %}
-                      {% if span.connector_id %}
-                        <dt class="text-subtle">Connector</dt>
-                        <dd class="font-mono break-all">{{ span.connector_id }}</dd>
-                      {% endif %}
-                      {% if span.source_kind %}
-                        <dt class="text-subtle">Source kind</dt>
-                        <dd>{{ span.source_kind }}</dd>
-                      {% endif %}
-                      <dt class="text-subtle">Started</dt>
-                      <dd><time datetime="{{ span.started_at }}">{{ span.started_at }}</time></dd>
-                    </dl>
-
-                    {% if span.collapsed %}
-                      <p class="text-subtle">
-                        Collapsed group of {{ span.collapsed_count }} spans (capture cap reached).
-                      </p>
-                    {% endif %}
-
-                    {% if span.input_rows is not none or span.handle %}
-                      <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1">
-                        {% if span.input_rows is not none %}
-                          <dt class="text-subtle">Input rows</dt>
-                          <dd>
-                            {{ span.input_rows }}{% if span.total_rows is not none %} / {{ span.total_rows }} total{% endif %}
-                          </dd>
+        {# Structured parameters table (if present and not aggregate-gated) #}
+        {% if not aggregate_only and request_payload and request_payload.get('params') is mapping and request_payload.get('params') %}
+          <section aria-label="Parameters" class="space-y-2">
+            <h3 class="text-xs font-semibold uppercase tracking-wide text-subtle">Parameters</h3>
+            <div class="overflow-x-auto rounded-box border border-base-300">
+              <table class="table table-xs">
+                <tbody>
+                  {% for key, value in request_payload.get('params') | dictsort %}
+                    <tr>
+                      <th class="w-40 align-top font-mono font-normal text-subtle">{{ key }}</th>
+                      <td class="font-mono text-xs [overflow-wrap:anywhere]">
+                        {% if value is mapping or (value is sequence and value is not string) %}
+                          <pre class="whitespace-pre-wrap">{{ value | tojson(indent=2) }}</pre>
+                        {% else %}
+                          {{ value }}
                         {% endif %}
-                        {% if span.kept_fields %}
-                          <dt class="text-subtle">Kept fields</dt>
-                          <dd class="font-mono break-all">{{ span.kept_fields | join(", ") }}</dd>
-                        {% endif %}
-                        {% if span.output_bytes is not none %}
-                          <dt class="text-subtle">Output bytes</dt>
-                          <dd>{{ span.output_bytes }}</dd>
-                        {% endif %}
-                        {% if span.handle %}
-                          <dt class="text-subtle">Handle</dt>
-                          <dd class="font-mono break-all">{{ span.handle }}</dd>
-                        {% endif %}
-                      </dl>
-                    {% endif %}
+                      </td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        {% endif %}
 
-                    {% if span.redaction_reasons %}
-                      <div>
-                        <p class="text-subtle">Redaction notes</p>
-                        <ul class="list-disc pl-4">
-                          {% for reason in span.redaction_reasons %}
-                            <li>{{ reason }}</li>
-                          {% endfor %}
-                        </ul>
+        {# Operation metadata #}
+        <section aria-label="Operation" class="space-y-2">
+          <h3 class="text-xs font-semibold uppercase tracking-wide text-subtle">Operation</h3>
+          <dl class="grid grid-cols-[9rem_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-box border border-base-300 bg-base-200/25 p-3.5 text-sm">
+            <dt class="text-subtle">Tenant</dt>
+            <dd data-tenant>{{ tenant_label }}</dd>
+            <dt class="text-subtle">Principal</dt>
+            <dd>{{ principal_chip(references.principal) }}</dd>
+            {% if via_label %}
+              <dt class="text-subtle">Via</dt>
+              <dd data-via>{{ via_label }}</dd>
+            {% endif %}
+            {% if secret_read_as %}
+              <dt class="text-subtle">Secret read as</dt>
+              <dd data-secret-read-as class="font-mono text-xs break-all">{{ secret_read_as }}</dd>
+            {% endif %}
+            <dt class="text-subtle">Operation</dt>
+            <dd>{{ operation_ref(references.operation) }}</dd>
+            {% if references.target.present %}
+              <dt class="text-subtle">Target</dt>
+              <dd>{{ target_ref(references.target) }}</dd>
+            {% endif %}
+            <dt class="text-subtle">Method</dt>
+            <dd class="flex flex-wrap items-center gap-1.5">
+              {{ badge(row.method, variant="outline", size="xs") }}
+              <span class="font-mono text-xs break-all">{{ row.path }}</span>
+            </dd>
+            <dt class="text-subtle">Record type</dt>
+            <dd data-event-class="{{ row.event_class }}">{{ event_class_label }}</dd>
+            <dt class="text-subtle">Status</dt>
+            <dd>{{ status_badge(references.status) }}</dd>
+            <dt class="text-subtle">Occurred</dt>
+            <dd>{{ timestamp(references.time) }}</dd>
+            {% if row.duration_ms is not none %}
+              <dt class="text-subtle">Duration (ms)</dt>
+              <dd class="font-mono">{{ row.duration_ms }}</dd>
+            {% endif %}
+          </dl>
+        </section>
+
+        {# Lineage #}
+        {{ lineage(references, "audit") }}
+
+        {# Stored session (#4904) #}
+        {% if stored_session %}
+          <section aria-label="Stored session" data-stored-session class="space-y-1.5">
+            <h3 class="text-xs font-semibold uppercase tracking-wide text-subtle">Stored session</h3>
+            {% if stored_session.href %}
+              <a
+                class="btn btn-outline btn-xs gap-1"
+                href="{{ stored_session.href }}"
+                title="{{ stored_session.session_id }}"
+                aria-label="Open the agent run this call came from"
+              >agent run: {{ stored_session.session_id }}</a>
+            {% else %}
+              <p class="text-sm">
+                This call is part of the stored session
+                <span class="font-mono break-all">{{ stored_session.session_id }}</span>.
+              </p>
+              <p class="text-xs text-subtle">
+                Read it with <code class="font-mono break-all">{{ stored_session.command }}</code>.
+              </p>
+            {% endif %}
+          </section>
+        {% endif %}
+
+        {# Identifiers #}
+        <section aria-label="Identifiers" class="space-y-2">
+          <h3 class="text-xs font-semibold uppercase tracking-wide text-subtle">Identifiers</h3>
+          <dl class="grid grid-cols-[9rem_minmax(0,1fr)] gap-x-4 gap-y-1.5 rounded-box border border-base-300 bg-base-200/25 p-3.5 text-xs">
+            <dt class="text-subtle">Audit ID</dt>
+            <dd class="font-mono break-all">{{ references.audit_id }}</dd>
+            <dt class="text-subtle">Request ID</dt>
+            <dd class="font-mono break-all">
+              {% if references.request_id %}{{ references.request_id }}{% else %}<span class="text-subtle">—</span>{% endif %}
+            </dd>
+            <dt class="text-subtle">Work ref</dt>
+            <dd class="break-all">{{ work_ref_ref(references.work_ref) }}</dd>
+          </dl>
+        </section>
+      </div>
+
+      {# ---------- Tab 2: Flight Recorder ---------- #}
+      <div x-show="tab === 'trace'" x-cloak>
+        <section aria-label="Flight recorder trace" class="space-y-3">
+          <h3 class="text-xs font-semibold uppercase tracking-wide text-subtle">Flight recorder</h3>
+          {% if not is_execution %}
+            <p class="text-sm text-subtle" data-trace-not-applicable>
+              This record is not an operation run, so it has no trace.
+            </p>
+          {% elif not trace.present %}
+            <p class="text-sm text-subtle">
+              No trace captured for this dispatch (capture is per-tenant opt-in and best-effort).
+            </p>
+          {% else %}
+            {% if trace.redaction_uncertain %}
+              <p class="alert alert-warning py-2 text-xs" role="status">
+                <span aria-hidden="true">&#x26A0;&#xFE0F;</span>
+                <span>
+                  Redaction uncertain — this trace was withheld from agents and is
+                  visible on the operator plane only.
+                </span>
+              </p>
+            {% endif %}
+            <dl class="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-box border border-base-300 bg-base-200/25 p-3 text-xs">
+              <dt class="text-subtle">Spans</dt>
+              <dd class="font-mono">{{ trace.span_count }}</dd>
+              <dt class="text-subtle">Captured</dt>
+              <dd><time datetime="{{ trace.created_at }}">{{ trace.created_at }} UTC</time></dd>
+              <dt class="text-subtle">Expires</dt>
+              <dd><time datetime="{{ trace.expires_at }}">{{ trace.expires_at }} UTC</time></dd>
+              <dt class="text-subtle">Trace ID</dt>
+              <dd class="font-mono break-all">{{ trace.trace_id }}</dd>
+            </dl>
+            {% if trace.spans %}
+              <ol class="space-y-2.5" aria-label="Trace spans">
+                {% for span in trace.spans %}
+                  <li class="rounded-box border border-base-300 bg-base-100 p-3">
+                    <details {% if loop.first %}open{% endif %}>
+                      <summary class="flex cursor-pointer flex-wrap items-center gap-2 text-sm">
+                        <span class="font-mono text-xs text-subtle">#{{ span.seq }}</span>
+                        <span class="badge badge-sm {{ span.kind_badge }}">{{ span.span_kind }}</span>
+                        <span class="font-mono text-xs break-all">{{ span.name }}</span>
+                        {% if span.status %}
+                          <span class="badge badge-sm {{ span.status_tone }}">{{ span.status }}</span>
+                        {% endif %}
+                        {% if span.duration_ms is not none %}
+                          <span class="font-mono text-xs text-subtle">{{ span.duration_ms }} ms</span>
+                        {% endif %}
+                        {% if span.truncated %}
+                          {{ badge("truncated", variant="warning", size="xs", title="Body exceeded the capture cap and was truncated at capture time.") }}
+                        {% endif %}
+                      </summary>
+                      <div class="mt-3 space-y-2.5 border-t border-base-300/70 pt-2.5 text-xs">
+                        <dl class="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-3 gap-y-1">
+                          {% if span.method %}
+                            <dt class="text-subtle">Method</dt>
+                            <dd>{{ badge(span.method, variant="outline", size="xs") }}</dd>
+                          {% endif %}
+                          {% if span.url %}
+                            <dt class="text-subtle">URL</dt>
+                            <dd class="font-mono break-all">{{ span.url }}</dd>
+                          {% endif %}
+                          {% if span.op_id %}
+                            <dt class="text-subtle">Operation</dt>
+                            <dd class="font-mono break-all">{{ span.op_id }}</dd>
+                          {% endif %}
+                          {% if span.connector_id %}
+                            <dt class="text-subtle">Connector</dt>
+                            <dd class="font-mono break-all">{{ span.connector_id }}</dd>
+                          {% endif %}
+                          {% if span.source_kind %}
+                            <dt class="text-subtle">Source kind</dt>
+                            <dd>{{ span.source_kind }}</dd>
+                          {% endif %}
+                          <dt class="text-subtle">Started</dt>
+                          <dd><time datetime="{{ span.started_at }}">{{ span.started_at }}</time></dd>
+                        </dl>
+
+                        {% if span.collapsed %}
+                          <p class="text-subtle">
+                            Collapsed group of {{ span.collapsed_count }} spans (capture cap reached).
+                          </p>
+                        {% endif %}
+
+                        {% if span.input_rows is not none or span.handle %}
+                          <dl class="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-3 gap-y-1">
+                            {% if span.input_rows is not none %}
+                              <dt class="text-subtle">Input rows</dt>
+                              <dd>
+                                {{ span.input_rows }}{% if span.total_rows is not none %} / {{ span.total_rows }} total{% endif %}
+                              </dd>
+                            {% endif %}
+                            {% if span.kept_fields %}
+                              <dt class="text-subtle">Kept fields</dt>
+                              <dd class="font-mono break-all">{{ span.kept_fields | join(", ") }}</dd>
+                            {% endif %}
+                            {% if span.output_bytes is not none %}
+                              <dt class="text-subtle">Output bytes</dt>
+                              <dd>{{ span.output_bytes }}</dd>
+                            {% endif %}
+                            {% if span.handle %}
+                              <dt class="text-subtle">Handle</dt>
+                              <dd class="font-mono break-all">{{ span.handle }}</dd>
+                            {% endif %}
+                          </dl>
+                        {% endif %}
+
+                        {% if span.redaction_reasons %}
+                          <div>
+                            <p class="text-subtle">Redaction notes</p>
+                            <ul class="list-disc pl-4">
+                              {% for reason in span.redaction_reasons %}
+                                <li>{{ reason }}</li>
+                              {% endfor %}
+                            </ul>
+                          </div>
+                        {% endif %}
+
+                        {% if span.request_headers %}
+                          <details>
+                            <summary class="cursor-pointer text-subtle">
+                              Request headers ({{ span.request_headers | length }})
+                            </summary>
+                            <pre class="bg-base-200 mt-1 max-h-48 overflow-auto rounded p-2">{{ span.request_headers | tojson(indent=2) }}</pre>
+                          </details>
+                        {% endif %}
+                        {% if span.request_body_present %}
+                          <details>
+                            <summary class="cursor-pointer text-subtle">Request body (redacted)</summary>
+                            <pre class="bg-base-200 mt-1 max-h-72 overflow-auto rounded p-2">{{ span.request_body | tojson(indent=2) }}</pre>
+                          </details>
+                        {% endif %}
+
+                        {% if span.response_headers %}
+                          <details>
+                            <summary class="cursor-pointer text-subtle">
+                              Response headers ({{ span.response_headers | length }})
+                            </summary>
+                            <pre class="bg-base-200 mt-1 max-h-48 overflow-auto rounded p-2">{{ span.response_headers | tojson(indent=2) }}</pre>
+                          </details>
+                        {% endif %}
+                        {% if span.response_body_present %}
+                          <details open>
+                            <summary class="cursor-pointer text-subtle">Response body (redacted)</summary>
+                            <pre class="bg-base-200 mt-1 max-h-72 overflow-auto rounded p-2">{{ span.response_body | tojson(indent=2) }}</pre>
+                          </details>
+                        {% elif not span.body_recorded %}
+                          <p class="text-subtle">Body not recorded (secret-bearing op family).</p>
+                        {% endif %}
+
+                        {% if span.other_attributes %}
+                          <details>
+                            <summary class="cursor-pointer text-subtle">Other attributes</summary>
+                            <pre class="bg-base-200 mt-1 max-h-48 overflow-auto rounded p-2">{{ span.other_attributes | tojson(indent=2) }}</pre>
+                          </details>
+                        {% endif %}
                       </div>
-                    {% endif %}
+                    </details>
+                  </li>
+                {% endfor %}
+              </ol>
+            {% endif %}
+          {% endif %}
+        </section>
+      </div>
 
-                    {% if span.request_headers %}
-                      <details>
-                        <summary class="cursor-pointer text-subtle">
-                          Request headers ({{ span.request_headers | length }})
-                        </summary>
-                        <pre class="bg-base-200 mt-1 max-h-48 overflow-auto rounded p-2">{{ span.request_headers | tojson(indent=2) }}</pre>
-                      </details>
-                    {% endif %}
-                    {% if span.request_body_present %}
-                      <details>
-                        <summary class="cursor-pointer text-subtle">Request body (redacted)</summary>
-                        <pre class="bg-base-200 mt-1 max-h-72 overflow-auto rounded p-2">{{ span.request_body | tojson(indent=2) }}</pre>
-                      </details>
-                    {% endif %}
-
-                    {% if span.response_headers %}
-                      <details>
-                        <summary class="cursor-pointer text-subtle">
-                          Response headers ({{ span.response_headers | length }})
-                        </summary>
-                        <pre class="bg-base-200 mt-1 max-h-48 overflow-auto rounded p-2">{{ span.response_headers | tojson(indent=2) }}</pre>
-                      </details>
-                    {% endif %}
-                    {% if span.response_body_present %}
-                      <details>
-                        <summary class="cursor-pointer text-subtle">Response body (redacted)</summary>
-                        <pre class="bg-base-200 mt-1 max-h-72 overflow-auto rounded p-2">{{ span.response_body | tojson(indent=2) }}</pre>
-                      </details>
-                    {% elif not span.body_recorded %}
-                      <p class="text-subtle">Body not recorded (secret-bearing op family).</p>
-                    {% endif %}
-
-                    {% if span.other_attributes %}
-                      <details>
-                        <summary class="cursor-pointer text-subtle">Other attributes</summary>
-                        <pre class="bg-base-200 mt-1 max-h-48 overflow-auto rounded p-2">{{ span.other_attributes | tojson(indent=2) }}</pre>
-                      </details>
-                    {% endif %}
-                  </div>
-                </details>
-              </li>
-            {% endfor %}
-          </ol>
-        {% endif %}
-      {% endif %}
-    </section>
-
-    {# ---------- Identifiers (raw ids, always reachable) ---------- #}
-    <section aria-label="Identifiers">
-      <h3 class="text-sm font-semibold uppercase text-subtle">Identifiers</h3>
-      <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-sm">
-        <dt class="text-subtle">Audit ID</dt>
-        <dd class="font-mono break-all">{{ references.audit_id }}</dd>
-        <dt class="text-subtle">Request ID</dt>
-        <dd class="font-mono break-all">
-          {% if references.request_id %}{{ references.request_id }}{% else %}<span class="text-subtle">—</span>{% endif %}
-        </dd>
-        <dt class="text-subtle">Work ref</dt>
-        <dd class="break-all">{{ work_ref_ref(references.work_ref) }}</dd>
-      </dl>
-    </section>
-
-    {# ---------- Payload (decision #3 aggregate-only gate) ---------- #}
-    <section aria-label="Payload">
-      <h3 class="text-sm font-semibold uppercase text-subtle">Payload</h3>
-      {% if aggregate_only %}
-        <p class="flex items-center gap-1 text-sm text-warning">
-          <span aria-hidden="true">&#x1F512;</span>
-          <span>
-            (aggregate-only — request payload not shown for
-            {{ gated_op_classes | join(" / ") }} ops)
-          </span>
-        </p>
-      {% elif request_payload %}
-        <pre class="mt-1 max-h-72 overflow-auto rounded bg-base-200 p-2 text-xs">{{ request_payload | tojson(indent=2) }}</pre>
-      {% else %}
-        <p class="text-sm text-subtle">No request payload recorded.</p>
-      {% endif %}
-    </section>
+      {# ---------- Tab 3: Raw Payload (decision #3 aggregate-only gate) ---------- #}
+      <div x-show="tab === 'raw'" x-cloak>
+        <section aria-label="Payload" class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-xs font-semibold uppercase tracking-wide text-subtle">Payload</h3>
+            {% if not aggregate_only and request_payload %}
+              <button
+                type="button"
+                class="btn btn-ghost btn-xs"
+                x-on:click="navigator.clipboard && navigator.clipboard.writeText($refs.rawPayload.textContent); copied = true; setTimeout(() => copied = false, 1500)"
+              >
+                <span x-text="copied ? 'Copied' : 'Copy JSON'"></span>
+              </button>
+            {% endif %}
+          </div>
+          {% if aggregate_only %}
+            <p class="alert alert-warning text-sm">
+              <span aria-hidden="true">&#x1F512;</span>
+              <span>
+                (aggregate-only — request payload not shown for
+                {{ gated_op_classes | join(" / ") }} ops)
+              </span>
+            </p>
+          {% elif request_payload %}
+            <pre x-ref="rawPayload" class="max-h-[36rem] overflow-auto rounded-box border border-base-300 bg-base-200/70 p-3.5 font-mono text-xs leading-relaxed">{{ request_payload | tojson(indent=2) }}</pre>
+          {% else %}
+            <p class="text-sm text-subtle">No request payload recorded.</p>
+          {% endif %}
+        </section>
+      </div>
+    </div>
   </div>
 </aside>

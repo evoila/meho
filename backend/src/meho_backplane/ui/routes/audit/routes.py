@@ -363,39 +363,109 @@ def _is_agent_session(row: AuditEntry) -> bool:
     return row.agent_session_id is not None and not payload_session_from_client(row.payload)
 
 
+def _format_duration_ms(duration_ms: object) -> str | None:
+    """Format duration_ms concisely for scannable audit list rows."""
+    if duration_ms is None:
+        return None
+    try:
+        ms = float(duration_ms)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if ms < 1000:
+        return f"{round(ms)} ms"
+    return f"{ms / 1000:.1f} s"
+
+
+def _format_ts_human(ts: datetime) -> str:
+    """Short relative + UTC timestamp for scannable audit list rows."""
+    utc_ts = ts.astimezone(UTC) if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
+    delta = int((datetime.now(UTC) - utc_ts).total_seconds())
+    if 0 <= delta < 60:
+        return "just now"
+    if 60 <= delta < 3600:
+        return f"{delta // 60}m ago"
+    if 3600 <= delta < 86400:
+        return f"{delta // 3600}h ago"
+    return utc_ts.strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _status_badge_class(result_status: str) -> str:
+    """Color-coded DaisyUI badge variant for an audit row's result_status."""
+    low = (result_status or "").lower()
+    if low in ("ok", "approved", "success"):
+        return "badge-success"
+    if low in ("error", "denied", "rejected", "failed"):
+        return "badge-error"
+    if low in ("pending", "awaiting_approval", "timeout"):
+        return "badge-warning"
+    return "badge-ghost"
+
+
+def _row_summary_line(row: AuditEntry) -> tuple[str | None, bool]:
+    """Return ``(summary_text, is_error)`` for an audit list row, obeying Decision #3.
+
+    Never surfaces payload fields for aggregate-only sensitive op classes or
+    rows with ``broadcast_detail_effective == "aggregate"``.
+    """
+    payload = row.payload if isinstance(row.payload, dict) else {}
+    effective = payload.get("broadcast_detail_effective")
+    if effective == "aggregate" or (
+        effective != "full" and row.op_class in AGGREGATE_ONLY_OP_CLASSES
+    ):
+        return None, False
+    for key in ("error_message", "denial_reason", "reason", "error_code"):
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip():
+            text = val.strip()
+            return (text[:160] + "…") if len(text) > 160 else text, True
+    summary = payload.get("result_summary")
+    if isinstance(summary, str) and summary.strip():
+        text = summary.strip()
+        return (text[:160] + "…") if len(text) > 160 else text, False
+    return None, False
+
+
 def _project_rows(result: AuditQueryResult, *, is_admin: bool) -> list[dict[str, object]]:
     """Project substrate :class:`AuditEntry` rows to the row template shape.
 
-    Each projected row carries the colour-coded badge class, the three
+    Each projected row carries the colour-coded badge class, human time +
+    duration, a Decision-#3-safe inline error/summary preview, the three
     pivot affordances (who-touched on ``target_name``, by-work-ref on
     ``work_ref``, replay on ``agent_session_id``), and the admin verdict
-    that gates the replay pivot's enabled state. ``params`` / raw payload are
-    not projected -- this surface is the aggregate row list (the row detail
-    drawer is T2).
+    that gates the replay pivot's enabled state. Full ``params`` / raw
+    payload stay in the row detail drawer.
     """
-    return [
-        {
-            "id": str(row.id),
-            "ts": row.ts.isoformat(),
-            "tenant_label": _tenant_label(row.tenant_name, row.tenant_id),
-            "principal_sub": row.principal_sub,
-            "principal_name": row.principal_name,
-            "target_name": row.target_name,
-            "op_id": row.op_id,
-            "op_class": row.op_class,
-            "badge_class": _badge_class(row.op_class),
-            "result_status": row.result_status,
-            "event_class": row.event_class,
-            "event_class_label": _EVENT_CLASS_LABELS.get(row.event_class, row.event_class),
-            "work_ref": row.work_ref,
-            "agent_session_id": (
-                str(row.agent_session_id) if row.agent_session_id is not None else None
-            ),
-            "replay_enabled": is_admin and row.agent_session_id is not None,
-            "agent_session": _is_agent_session(row),
-        }
-        for row in result.rows
-    ]
+    projected: list[dict[str, object]] = []
+    for row in result.rows:
+        summary_line, summary_is_error = _row_summary_line(row)
+        projected.append(
+            {
+                "id": str(row.id),
+                "ts": row.ts.isoformat(),
+                "ts_human": _format_ts_human(row.ts),
+                "duration_label": _format_duration_ms(row.duration_ms),
+                "tenant_label": _tenant_label(row.tenant_name, row.tenant_id),
+                "principal_sub": row.principal_sub,
+                "principal_name": row.principal_name,
+                "target_name": row.target_name,
+                "op_id": row.op_id,
+                "op_class": row.op_class,
+                "badge_class": _badge_class(row.op_class),
+                "result_status": row.result_status,
+                "status_badge_class": _status_badge_class(row.result_status),
+                "summary_line": summary_line,
+                "summary_is_error": summary_is_error,
+                "event_class": row.event_class,
+                "event_class_label": _EVENT_CLASS_LABELS.get(row.event_class, row.event_class),
+                "work_ref": row.work_ref,
+                "agent_session_id": (
+                    str(row.agent_session_id) if row.agent_session_id is not None else None
+                ),
+                "replay_enabled": is_admin and row.agent_session_id is not None,
+                "agent_session": _is_agent_session(row),
+            }
+        )
+    return projected
 
 
 def _project_replay_node(node: ReplayNode, *, is_admin: bool) -> dict[str, object]:

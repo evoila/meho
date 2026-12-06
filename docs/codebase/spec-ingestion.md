@@ -1710,6 +1710,14 @@ the operation.
   from one place, `ingest/imported_groups.py`, and from one SQL statement,
   so the group counts and the counts of operations in no group show the
   same moment. No MCP tool reads them.
+- **Take the setup to another MEHO.** `GET /api/v1/connectors/{connector_id}/setup-file`,
+  the CLI verb `meho connector export <connector_id> [-o file]`, or the
+  button "Export setup file" in the console review drawer, writes the
+  setup file of the connector: the groups and their texts, and per
+  imported operation its texts, category, labels, a stricter level or
+  approval, its on/off state and its nine attributes, with the checksum
+  of the API file. Role Operator, like the review read. The format and
+  what is never in the file: `docs/codebase/connector-setup-file.md`.
 
 **A pack's declared attributes (`attributes_overlay`).** A catalog row can
 declare `attributes_overlay`: a list of entries, each with the exact

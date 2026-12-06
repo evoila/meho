@@ -887,6 +887,42 @@ class ReviewService:
                 connector_id, scope, session, reading_tenant_id=tenant_id
             )
 
+    async def get_setup_file(
+        self,
+        connector_id: str,
+        tenant_id: UUID | None,
+        *,
+        prefer: Literal["tenant", "builtin", "legacy"] | None = None,
+    ) -> bytes:
+        """Return the setup file of the imported operations of *connector_id*.
+
+        The connector is found as in :meth:`get_review_payload`, with the
+        same errors. Raises
+        :class:`~meho_backplane.operations.ingest.setup_file.NoImportedOperationsError`
+        when it has no imported operation. See
+        ``docs/codebase/connector-setup-file.md``.
+        """
+        from meho_backplane.operations.ingest.setup_file import (
+            build_setup_file,
+            render_setup_file,
+        )
+
+        async with self._sessionmaker()() as session:
+            scope = await self._resolve_existing_scope(
+                connector_id,
+                tenant_id,
+                session,
+                prefer=prefer,
+                allow_legacy_tenant_copy=True,
+            )
+            content = await build_setup_file(
+                session,
+                connector_id=connector_id,
+                scope=scope,
+                reading_tenant_id=self._operator.tenant_id,
+            )
+        return render_setup_file(content)
+
     async def _render_payload(
         self,
         connector_id: str,

@@ -1153,6 +1153,7 @@ def test_drawer_badges_profiled_but_staged_distinctly() -> None:
             "dispatchable": False,
             "is_tenant_admin": False,
             "csrf_token": "t",
+            "can_export": False,
         },
     )
     body = response.body.decode()
@@ -1807,3 +1808,75 @@ def test_platform_admin_with_the_reader_role_gets_the_refusal_not_the_not_found_
 
     assert response.status_code == 403
     assert "data-registry-error" not in response.text
+
+
+def test_drawer_has_the_export_button_and_it_sends_the_setup_file() -> None:
+    """An Operator sees "Export setup file"; the link sends the file as a download."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+    )
+    try:
+        drawer = client.get(f"/ui/connectors/registry/{_CONNECTOR_ID}/review")
+        download = client.get(f"/ui/connectors/registry/{_CONNECTOR_ID}/setup-file")
+    finally:
+        mock.stop()
+
+    assert drawer.status_code == 200, drawer.text
+    assert "data-export-setup-file" in drawer.text
+    assert f'href="/ui/connectors/registry/{_CONNECTOR_ID}/setup-file"' in drawer.text
+    assert download.status_code == 200, download.text
+    assert "attachment" in download.headers["content-disposition"]
+    body = download.json()
+    assert body["format"] == "meho-connector-setup"
+    assert [g["key"] for g in body["groups"]] == ["clusters", "resources"]
+    assert str(_TENANT_A) not in download.text
+
+
+def test_export_button_is_hidden_without_an_imported_operation() -> None:
+    """A connector with only typed operations has no setup file, so no button."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    async def _make_typed() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            for row in (await session.execute(select(EndpointDescriptor))).scalars():
+                row.source_kind = "typed"
+
+    asyncio.run(_make_typed())
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+    )
+    try:
+        drawer = client.get(f"/ui/connectors/registry/{_CONNECTOR_ID}/review")
+        download = client.get(f"/ui/connectors/registry/{_CONNECTOR_ID}/setup-file")
+    finally:
+        mock.stop()
+
+    assert drawer.status_code == 200, drawer.text
+    assert "data-export-setup-file" not in drawer.text
+    assert download.status_code == 404
+
+
+def test_export_needs_the_operator_role() -> None:
+    """A person with read access only cannot download the setup file."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub="op-reader",
+        role=TenantRole.READ_ONLY,
+    )
+    try:
+        download = client.get(f"/ui/connectors/registry/{_CONNECTOR_ID}/setup-file")
+    finally:
+        mock.stop()
+
+    assert download.status_code == 403

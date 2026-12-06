@@ -359,6 +359,7 @@ async def render_review_drawer(
         "dispatchable": payload.dispatchable,
         "is_tenant_admin": is_tenant_admin,
         "csrf_token": csrf_token,
+        "can_export": await _can_export(operator, payload),
     }
     response = get_templates().TemplateResponse(
         request,
@@ -367,6 +368,20 @@ async def render_review_drawer(
     )
     _set_csrf_cookie(response, csrf_token)
     return response
+
+
+async def _can_export(operator: Operator, payload: ConnectorReviewPayload) -> bool:
+    """Show "Export setup file" to an Operator or Admin, for a connector with an import."""
+    from meho_backplane.ui.routes.connectors.setup_file_export import has_imported_operations
+
+    if operator.tenant_role not in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN):
+        return False
+    return await has_imported_operations(
+        product=payload.product,
+        version=payload.version,
+        impl_id=payload.impl_id,
+        tenant_id=payload.tenant_id,
+    )
 
 
 async def render_group_body(

@@ -45,6 +45,8 @@
     * ``dispatchable``   -- bool: roll-up of ``kind`` (#1971).
     * ``is_tenant_admin``-- bool: forwarded to each lazy group body.
     * ``csrf_token``     -- str: minted double-submit token.
+    * ``can_export``     -- bool: show "Export setup file" (an Operator or
+                            Admin, and the connector has an imported op).
 -#}
 {% from "_icons.html" import icon %}
 <dialog
@@ -163,6 +165,18 @@
     {% endif %}
 
     <div class="modal-action">
+      {% if can_export %}
+        {#- The setup file: what people added after the import, to take to
+            another MEHO (docs/codebase/connector-setup-file.md). -#}
+        <a
+          class="btn btn-outline btn-sm"
+          href="/ui/connectors/registry/{{ connector_id }}/setup-file"
+          download
+          data-export-setup-file
+        >
+          Export setup file
+        </a>
+      {% endif %}
       <button
         type="button"
         class="btn btn-ghost btn-sm"

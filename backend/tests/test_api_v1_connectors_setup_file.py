@@ -1,0 +1,538 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""Route tests: ``GET /api/v1/connectors/{connector_id}/setup-file``.
+
+The setup file holds what people added to an imported connector after the
+import, and the checksum of the API file. It holds nothing that belongs to
+one install. The builder is :mod:`meho_backplane.operations.ingest.setup_file`;
+the format is in ``docs/codebase/connector-setup-file.md``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+import respx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from meho_backplane.api.v1.connectors_ingest import router as connectors_router
+from meho_backplane.auth.jwt import clear_jwks_cache
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import (
+    EndpointDescriptor,
+    IngestedAuthProfile,
+    OperationGroup,
+    OperationPolicyOverride,
+    SpecProvenance,
+    TenantPolicy,
+)
+from meho_backplane.middleware import RequestContextMiddleware
+from meho_backplane.operations.ingest.imported_groups import imported_counts
+from meho_backplane.operations.ingest.setup_file import setup_file_name
+from meho_backplane.settings import get_settings
+
+from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
+from ._oidc_jwt_helpers import ISSUER as _ISSUER
+from ._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
+from ._oidc_jwt_helpers import mint_token as _mint_token
+from ._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
+from ._oidc_jwt_helpers import public_jwks as _public_jwks
+
+_PRODUCT = "example"
+_VERSION = "1.0"
+_IMPL_ID = "example-rest"
+_CONNECTOR_ID = f"{_IMPL_ID}-{_VERSION}"
+_CONFIRMED_AT = datetime(2026, 11, 29, 10, 0, tzinfo=UTC)
+_PERSON = "person-login-7f3a"
+_IMPORTER = "importer-login-91bc"
+_OVERRIDE_SETTER = "override-setter-22de"
+_SPEC_URI = "https://specs.example.test/private/example-api.yaml"
+_SPEC_SHA = "a" * 64
+_SECRET_FIELD = "example_api_token_field"
+_REASON = "the reason text of turning approval off"
+#: One key for the module: the JWKS cache keeps the first key of a kid.
+_KEY = _make_rsa_keypair("kid-setup-file")
+_FACTS: dict[str, Any] = {
+    "effect": "read",
+    "changes_rights": False,
+    "cannot_be_undone": False,
+    "runs_caller_code": False,
+    "turns_off_safeguard": False,
+    "interrupts_service": False,
+    "deletes": False,
+}
+
+
+@pytest.fixture(autouse=True)
+def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Pin every env var :class:`Settings` reads."""
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
+    monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
+    monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
+    monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
+    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_jwks_cache() -> Iterator[None]:
+    clear_jwks_cache()
+    yield
+    clear_jwks_cache()
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
+    app.include_router(connectors_router)
+    yield TestClient(app)
+
+
+def _get(
+    client: TestClient,
+    *,
+    tenant_id: uuid.UUID,
+    role: str = "operator",
+    connector_id: str = _CONNECTOR_ID,
+) -> Any:
+    key = _KEY
+    token = _mint_token(key, sub=f"op-{role}", tenant_id=str(tenant_id), tenant_role=role)
+    with respx.mock as mock_router:
+        _mock_discovery_and_jwks(mock_router, _public_jwks(key))
+        return client.get(
+            f"/api/v1/connectors/{connector_id}/setup-file",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+
+def _op(
+    group_id: uuid.UUID | None,
+    name: str,
+    *,
+    tenant_id: uuid.UUID | None,
+    method: str = "GET",
+    source_kind: str = "ingested",
+    safety_level: str = "safe",
+    requires_approval: bool = False,
+    enabled: bool = False,
+    facts: bool = True,
+    **extra: Any,
+) -> EndpointDescriptor:
+    path = f"/{name}"
+    return EndpointDescriptor(
+        tenant_id=tenant_id,
+        product=_PRODUCT,
+        version=_VERSION,
+        impl_id=_IMPL_ID,
+        op_id=f"{method}:{path}" if source_kind == "ingested" else f"example.{name}",
+        source_kind=source_kind,
+        method=method if source_kind == "ingested" else None,
+        path=path if source_kind == "ingested" else None,
+        handler_ref=None if source_kind == "ingested" else "example.handler",
+        summary=name,
+        group_id=group_id,
+        tags=[f"spec:{_SPEC_URI}"],
+        parameter_schema={"type": "object", "properties": {"name": {"type": "string"}}},
+        safety_level=safety_level,
+        requires_approval=requires_approval,
+        is_enabled=enabled,
+        **(_FACTS if facts else {}),
+        **extra,
+    )
+
+
+def _group(
+    key: str, *, tenant_id: uuid.UUID | None, confirmed_by: str | None = None
+) -> OperationGroup:
+    return OperationGroup(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        product=_PRODUCT,
+        version=_VERSION,
+        impl_id=_IMPL_ID,
+        group_key=key,
+        name=key.title(),
+        when_to_use=f"Use for {key}.",
+        review_status="enabled",
+        attributes_confirmed_by=confirmed_by,
+        attributes_confirmed_at=_CONFIRMED_AT if confirmed_by else None,
+    )
+
+
+def _override(tenant_id: uuid.UUID | None, op_id: str, **values: Any) -> OperationPolicyOverride:
+    return OperationPolicyOverride(
+        tenant_id=tenant_id,
+        product=_PRODUCT,
+        version=_VERSION,
+        impl_id=_IMPL_ID,
+        op_id=op_id,
+        set_by_sub=_OVERRIDE_SETTER,
+        **values,
+    )
+
+
+async def _seed(tenant: uuid.UUID) -> None:
+    """A tenant import with two groups, three kinds of override and a typed operation."""
+    reads = _group("reads", tenant_id=tenant, confirmed_by=_PERSON)
+    writes = _group("writes", tenant_id=tenant)
+    typed_only = _group("typed_only", tenant_id=tenant)
+    async with get_sessionmaker()() as session:
+        session.add_all([reads, writes, typed_only])
+        await session.flush()
+        session.add_all(
+            [
+                _op(
+                    reads.id,
+                    "items",
+                    tenant_id=tenant,
+                    enabled=True,
+                    custom_description="Lists the items.",
+                    llm_instructions={"when_to_call": "To find an item.", "a_hint": "page"},
+                    deletes_at_import=False,
+                ),
+                _op(reads.id, "typed-read", tenant_id=tenant, source_kind="typed", facts=False),
+                _op(
+                    writes.id,
+                    "items/create",
+                    tenant_id=tenant,
+                    method="POST",
+                    safety_level="caution",
+                    facts=False,
+                    deletes_at_import=False,
+                ),
+                _op(
+                    writes.id,
+                    "items/purge",
+                    tenant_id=tenant,
+                    method="DELETE",
+                    safety_level="dangerous",
+                    requires_approval=True,
+                    facts=False,
+                    deletes_at_import=True,
+                ),
+                _op(None, "loose", tenant_id=tenant, facts=False),
+                _op(typed_only.id, "typed-only", tenant_id=tenant, source_kind="typed"),
+                _override(
+                    tenant,
+                    "POST:/items/create",
+                    safety_level="dangerous",
+                    requires_approval=True,
+                    category="changes",
+                    labels={"team": "storage"},
+                ),
+                _override(tenant, "GET:/items", safety_level="safe"),
+                _override(
+                    None,
+                    "DELETE:/items/purge",
+                    requires_approval=False,
+                    reason=_REASON,
+                ),
+                SpecProvenance(
+                    tenant_id=tenant,
+                    product=_PRODUCT,
+                    version=_VERSION,
+                    impl_id=_IMPL_ID,
+                    uri=_SPEC_URI,
+                    sha256=_SPEC_SHA,
+                    origin="fetched",
+                    operator_sub=_IMPORTER,
+                ),
+                IngestedAuthProfile(
+                    tenant_id=tenant,
+                    product=_PRODUCT,
+                    version=_VERSION,
+                    impl_id=_IMPL_ID,
+                    auth_scheme="bearer_token",
+                    secret_fields=[_SECRET_FIELD],
+                    operator_sub=_IMPORTER,
+                ),
+                TenantPolicy(
+                    tenant_id=tenant,
+                    set_by_sub=_OVERRIDE_SETTER,
+                    set_at=_CONFIRMED_AT,
+                    document={
+                        "classifications": [
+                            {
+                                "match": {"connector": _CONNECTOR_ID, "group": "reads"},
+                                "category": "inventory",
+                                "labels": {"team": "platform"},
+                            },
+                            {
+                                "match": {"connector": _CONNECTOR_ID, "op": "GET:/items"},
+                                "labels": {"area": "catalog"},
+                            },
+                            {"match": {"connector": "example-*"}, "category": "wide"},
+                            {
+                                "match": {"connector": _CONNECTOR_ID, "group": "w*"},
+                                "category": "wide",
+                            },
+                        ]
+                    },
+                ),
+            ]
+        )
+        await session.commit()
+
+
+def _by_path(body: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
+    return {(op["method"], op["path"]): op for op in body["operations"]}
+
+
+@pytest.mark.asyncio
+async def test_the_file_holds_groups_operations_and_the_api_file_checksum(
+    client: TestClient,
+) -> None:
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+
+    response = _get(client, tenant_id=tenant)
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/json"
+    assert setup_file_name(_CONNECTOR_ID) in response.headers["content-disposition"]
+    body = response.json()
+    assert body["format"] == "meho-connector-setup"
+    assert body["format_version"] == 1
+    assert body["connector"] == {
+        "connector_id": _CONNECTOR_ID,
+        "product": _PRODUCT,
+        "version": _VERSION,
+        "auth_scheme": "bearer_token",
+    }
+    assert body["api_files"] == [{"sha256": _SPEC_SHA}]
+    assert body["groups"] == [
+        {
+            "key": "reads",
+            "name": "Reads",
+            "when_to_use": "Use for reads.",
+            "category": "inventory",
+            "labels": {"team": "platform"},
+            "confirmed": {"at": "2026-11-29T10:00:00+00:00", "by": "person"},
+        },
+        {
+            "key": "writes",
+            "name": "Writes",
+            "when_to_use": "Use for writes.",
+            "category": None,
+            "labels": {},
+            "confirmed": None,
+        },
+    ]
+    ops = _by_path(body)
+    assert set(ops) == {
+        ("GET", "/items"),
+        ("POST", "/items/create"),
+        ("DELETE", "/items/purge"),
+        ("GET", "/loose"),
+    }
+    items = ops[("GET", "/items")]
+    assert items["group"] == "reads"
+    assert items["is_enabled"] is True
+    assert items["custom_description"] == "Lists the items."
+    assert items["llm_instructions"] == {"a_hint": "page", "when_to_call": "To find an item."}
+    assert items["labels"] == {"area": "catalog"}
+    assert items["category"] is None
+    assert items["attributes"] == {**_FACTS, "credential": None, "caller_address": False}
+    assert items["deletes_at_import"] is False
+    schema_text = json.dumps(
+        {"type": "object", "properties": {"name": {"type": "string"}}},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    assert items["parameter_schema_sha256"] == hashlib.sha256(schema_text.encode()).hexdigest()
+    assert ops[("GET", "/loose")]["group"] is None
+
+
+@pytest.mark.asyncio
+async def test_an_override_that_raises_the_level_or_turns_approval_on_is_kept(
+    client: TestClient,
+) -> None:
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+
+    ops = _by_path(_get(client, tenant_id=tenant).json())
+
+    create = ops[("POST", "/items/create")]
+    assert create["risk_level"] == "dangerous"
+    assert create["always_needs_approval"] is True
+    assert create["category"] == "changes"
+    assert create["labels"] == {"team": "storage"}
+    # The same level as the code's is no change: nothing to carry.
+    assert ops[("GET", "/items")]["risk_level"] is None
+    assert ops[("GET", "/items")]["always_needs_approval"] is False
+
+
+@pytest.mark.asyncio
+async def test_an_override_that_turns_approval_off_is_only_a_note(client: TestClient) -> None:
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+
+    response = _get(client, tenant_id=tenant)
+
+    body = response.json()
+    purge = _by_path(body)[("DELETE", "/items/purge")]
+    assert purge["risk_level"] is None
+    assert purge["always_needs_approval"] is False
+    assert purge["deletes_at_import"] is True
+    assert body["notes"] == [
+        {"method": "DELETE", "path": "/items/purge", "note": "approval_turned_off_at_source"}
+    ]
+    assert _REASON not in response.text
+
+
+@pytest.mark.asyncio
+async def test_typed_operations_of_a_mixed_connector_are_left_out(client: TestClient) -> None:
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+
+    response = _get(client, tenant_id=tenant)
+
+    assert "typed" not in response.text
+    assert [g["key"] for g in response.json()["groups"]] == ["reads", "writes"]
+
+
+@pytest.mark.asyncio
+async def test_nothing_that_belongs_to_one_install_is_in_the_file(client: TestClient) -> None:
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+
+    text = _get(client, tenant_id=tenant).text
+
+    for value in (
+        str(tenant),
+        _PERSON,
+        _IMPORTER,
+        _OVERRIDE_SETTER,
+        "op-operator",
+        _SPEC_URI,
+        "specs.example.test",
+        _SECRET_FIELD,
+        _REASON,
+        "fetched",
+    ):
+        assert value not in text, value
+    body = json.loads(text)
+    for key in ("tenant_id", "operator_sub", "set_by_sub", "uri", "secret_fields", "audit"):
+        assert key not in text, key
+    assert "tenant_id" not in body["connector"]
+
+
+@pytest.mark.asyncio
+async def test_the_same_state_gives_the_same_bytes(client: TestClient) -> None:
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+
+    first = _get(client, tenant_id=tenant).content
+    second = _get(client, tenant_id=tenant).content
+
+    assert first == second
+    assert hashlib.sha256(first).hexdigest() == hashlib.sha256(second).hexdigest()
+    assert first.endswith(b"\n")
+    assert json.dumps(json.loads(first), sort_keys=True, indent=2).encode() + b"\n" == first
+
+
+@pytest.mark.asyncio
+async def test_a_group_a_connector_package_confirmed_says_so(client: TestClient) -> None:
+    tenant = uuid.uuid4()
+    group = _group("pack_group", tenant_id=tenant, confirmed_by=f"pack:{_PRODUCT}/{_VERSION}")
+    async with get_sessionmaker()() as session:
+        session.add(group)
+        await session.flush()
+        session.add(_op(group.id, "pack-read", tenant_id=tenant))
+        await session.commit()
+
+    body = _get(client, tenant_id=tenant).json()
+
+    assert body["groups"][0]["confirmed"] == {
+        "at": "2026-11-29T10:00:00+00:00",
+        "by": "connector_package",
+    }
+    assert body["connector"]["auth_scheme"] is None
+    assert body["api_files"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_connector_with_only_typed_operations_has_no_setup_file(
+    client: TestClient,
+) -> None:
+    tenant = uuid.uuid4()
+    async with get_sessionmaker()() as session:
+        session.add(_op(None, "only-typed", tenant_id=tenant, source_kind="typed"))
+        await session.commit()
+
+    response = _get(client, tenant_id=tenant)
+
+    assert response.status_code == 404
+    assert "no imported operations" in response.text
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_connector_is_not_found(client: TestClient) -> None:
+    response = _get(client, tenant_id=uuid.uuid4(), connector_id="nothing-here-1.0")
+
+    assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_reader_may_not_export(client: TestClient) -> None:
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+
+    response = _get(client, tenant_id=tenant, role="read_only")
+
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_the_counts_match_the_imported_groups_read(client: TestClient) -> None:
+    """The operations per group match ``meho connector groups`` (the same count query)."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+
+    body = _get(client, tenant_id=tenant).json()
+    async with get_sessionmaker()() as session:
+        counts = await imported_counts(session, tenant_id=tenant, connector_id=_CONNECTOR_ID)
+
+    per_group: dict[str | None, int] = {}
+    enabled: dict[str | None, int] = {}
+    for op in body["operations"]:
+        per_group[op["group"]] = per_group.get(op["group"], 0) + 1
+        enabled[op["group"]] = enabled.get(op["group"], 0) + int(op["is_enabled"])
+    assert {g.group_key: g.imported_op_count for g in counts.groups} == {
+        k: v for k, v in per_group.items() if k is not None
+    }
+    assert {g.group_key: g.enabled_op_count for g in counts.groups} == {
+        k: v for k, v in enabled.items() if k is not None
+    }
+    assert [c.ungrouped_imported_op_count for c in counts.connectors] == [per_group[None]]
+
+
+@pytest.mark.asyncio
+async def test_another_tenant_sees_neither_the_connector_nor_its_settings(
+    client: TestClient,
+) -> None:
+    """Tenant B cannot export tenant A's import, and B's override is not in A's file."""
+    tenant_a = uuid.uuid4()
+    tenant_b = uuid.uuid4()
+    await _seed(tenant_a)
+    async with get_sessionmaker()() as session:
+        session.add(_override(tenant_b, "GET:/items", safety_level="destructive", category="other"))
+        await session.commit()
+
+    refused = _get(client, tenant_id=tenant_b)
+    items = _by_path(_get(client, tenant_id=tenant_a).json())[("GET", "/items")]
+
+    assert refused.status_code == 404
+    assert items["risk_level"] is None
+    assert items["category"] is None

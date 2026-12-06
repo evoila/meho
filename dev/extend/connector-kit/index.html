@@ -3555,7 +3555,7 @@ tests and its <code>pyproject.toml</code>.</p>
 <p>Your package imports MEHO only through one module:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">meho_connector_kit</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">kit</span>
 </code></pre></div>
-<p>The kit version this page describes: <strong>1.16</strong>.</p>
+<p>The kit version this page describes: <strong>1.17</strong>.</p>
 <p>The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
 part that starts with an underscore is private by its name too.</p>
@@ -4144,6 +4144,24 @@ stops the operation from registering. This needs kit 1.5 or higher:
 <p><strong>A preview for a change.</strong> Register a preview with
 <code>kit.register_preview_builder</code>. It shows the person who approves what the
 change will do. Every <code>destructive</code> operation needs one.</p>
+<p>When your preview gives the "what else is affected" block (the
+<code>blast_radius</code> key with <code>object</code>, <code>children</code> and <code>irreversibility</code>), say so
+when you register it: <code>kit.register_preview_builder(op_id, builder,
+blast_radius=True)</code> (kit 1.17 or higher). The default is <code>False</code>. Set it
+only when the preview gives the block for every call. MEHO reads this mark,
+never the answer of one call. In this version no call decision reads the
+mark. MEHO's level code reads it:</p>
+<ul>
+<li>An operation registered below <code>destructive</code> that cannot be undone
+  (<code>cannot_be_undone=True</code>) has the level <code>destructive</code> with a marked
+  preview. Without the mark it has the level <code>dangerous</code>, and every call of
+  it waits for a person.</li>
+<li>An operation registered as <code>destructive</code> stays <code>destructive</code>, with or
+  without the mark.</li>
+<li>Another rule can still raise the level, for example a change of rights
+  inside MEHO.</li>
+</ul>
+<p>A package built for an older kit keeps working: it gets the default.</p>
 <p><strong>A multi-step operation.</strong> The kit has no names for multi-step
 operations yet. A package that registers one with MEHO's own modules must
 declare the steps of each multi-step operation that changes something:

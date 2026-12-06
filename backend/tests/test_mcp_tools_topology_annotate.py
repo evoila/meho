@@ -263,6 +263,9 @@ def test_query_topology_input_schema_includes_edges_facet() -> None:
         "timeline",
         "diff",
         "history",
+        "search",
+        "inspect",
+        "impact",
     ]
     # `diff` requires `ts1` + `ts2`; `history` requires `target`;
     # `edges` and `timeline` have no required field. The other three

@@ -22,7 +22,7 @@ from urllib.parse import quote
 
 import structlog
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
 from meho_backplane.topology.explore import analyze_impact
 from meho_backplane.topology.resolvers import AmbiguousNodeError, NodeNotFoundError
 
@@ -117,13 +117,7 @@ async def build_operation_topology_advisory(
     if not candidates:
         return None
     try:
-        advisory_op = Operator(
-            sub="system:topology-advisory",
-            raw_jwt="",
-            tenant_id=tenant_id,
-            tenant_role=TenantRole.OPERATOR,
-            in_code_kind="system",
-        )
+        advisory_op = synthesise_system_operator().model_copy(update={"tenant_id": tenant_id})
         for query, kind in candidates:
             try:
                 result = await analyze_impact(

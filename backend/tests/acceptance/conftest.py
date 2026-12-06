@@ -219,6 +219,7 @@ _TRUNCATE_TABLES: tuple[str, ...] = (
     "graph_edge_history",
     "graph_node",
     "graph_node_history",
+    "graph_node_identity",
     # ``identity_budget.tenant_id`` is a real ``REFERENCES tenant(id)`` FK
     # from migration ``0031`` (G11.5-T5 #1079). Same rule: PG rejects
     # truncating ``tenant`` unless every referencing table is listed in

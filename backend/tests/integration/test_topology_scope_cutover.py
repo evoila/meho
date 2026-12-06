@@ -205,7 +205,10 @@ async def scope_db(pg_engine: None) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        await _run_sql("TRUNCATE graph_edge, graph_edge_history, graph_node, graph_node_history")
+        await _run_sql(
+            "TRUNCATE graph_edge, graph_edge_history, graph_node_identity, "
+            "graph_node, graph_node_history CASCADE"
+        )
         await _run_sql(*_RESET_SQL)
 
 
@@ -378,7 +381,10 @@ async def test_reversed_discovery_order_gives_the_same_scoped_graph(scope_db: No
         }
 
     first = await _scoped_shape(low, high)
-    await _run_sql("TRUNCATE graph_edge, graph_edge_history, graph_node, graph_node_history")
+    await _run_sql(
+        "TRUNCATE graph_edge, graph_edge_history, graph_node_identity, "
+        "graph_node, graph_node_history CASCADE"
+    )
     await _run_sql(*_RESET_SQL)
     second = await _scoped_shape(high, low)
 

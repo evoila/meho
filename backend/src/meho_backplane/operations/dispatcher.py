@@ -1272,17 +1272,18 @@ async def _execute_and_audit_inner(
         and target is not None
         and descriptor.safety_level == "safe"
         and descriptor.effect != "change"
-        and descriptor.op_class not in ("credential_read", "credential_write", "credential_mint")
     ):
+        from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
         from meho_backplane.topology.observe import harvest_read_operation
 
-        await harvest_read_operation(
-            operator=operator,
-            target=target,
-            op_id=op_id,
-            payload=redaction.redacted,
-            audit_id=audit_id,
-        )
+        if descriptor.op_class not in CREDENTIAL_OP_CLASSES:
+            await harvest_read_operation(
+                operator=operator,
+                target=target,
+                op_id=op_id,
+                payload=redaction.redacted,
+                audit_id=audit_id,
+            )
     return op_result
 
 

@@ -270,7 +270,7 @@ def test_node_hint_properties_is_deeply_immutable() -> None:
 
 def test_node_hint_rejects_unknown_kind() -> None:
     with pytest.raises(ValidationError):
-        NodeHint(kind="not-a-real-kind", name="x")  # type: ignore[arg-type]
+        NodeHint(kind="NOT A VALID KIND!", name="x")  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------
@@ -335,7 +335,7 @@ def test_edge_hint_rejects_unknown_edge_kind() -> None:
             from_name="vm-01",
             to_kind="host",
             to_name="esxi-01",
-            kind="authenticates-via",  # G9.2 territory — not yet allowed
+            kind="NOT A VALID EDGE!",
         )  # type: ignore[arg-type]
 
 

@@ -3935,7 +3935,9 @@ under <code>EXTERNAL-IP</code>). A cluster with no load balancer (for example ki
 gives it no address. There, also pass
 <code>--set controller.hostPort.enabled=true --set controller.service.type=ClusterIP</code>,
 so the controller listens on the ports 80 and 443 of the node, as in
-<a href="../try-on-laptop/">Try MEHO on your laptop</a>.</p>
+<a href="../try-on-laptop/">Try MEHO on your laptop</a>. On kind, this works only if
+the cluster was made with the ports 80 and 443 passed to the node, as in
+<a href="../try-on-laptop/#step-1-make-the-cluster">Step 1 of that page</a>.</p>
 <p>On VKS (vSphere Kubernetes Service), read the
 <a href="#vks-vsphere-kubernetes-service">VKS notes</a> first.</p>
 <h2 id="step-2-decide-the-hostname-and-the-certificate">Step 2: Decide the hostname and the certificate<a class="headerlink" href="#step-2-decide-the-hostname-and-the-certificate" title="Permanent link">&para;</a></h2>

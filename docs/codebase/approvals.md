@@ -7006,6 +7006,19 @@ It also holds ten facts that the operation declares in its code (see
 - `cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard` and
   `interrupts_service`: each `true`, `false` or `null` (not declared).
 
+Two columns show the levels of the new policy model. No decision reads them
+yet:
+
+- `level_by_table`: the level the rule table gives for the declared facts
+  (`lowest_level`, see "The rule table" in
+  [policy-classification.md](policy-classification.md)).
+- `level_in_force`: the level in force (`level_in_force` in
+  `policy/level.py`), with the operation's preview mark
+  (`has_blast_radius_preview`) and the declared steps of a multi-step
+  operation. `normal` is the level for a normal target, `high_risk` the
+  level for a high-risk target, and `every_call_waits` is `true` when every
+  call waits for a person.
+
 A change of one of these shows in the diff of this file. The file is
 `backend/tests/snapshots/approval_table.json`. A row is one typed operation
 of one connector, with its operation id and connector id, sorted by
@@ -7038,6 +7051,12 @@ repository, no operation made from an API file at run time.
   can cover it"; moves from `credential_read`, `credential_write`,
   `credential_mint` or `credential_use` to another class; or is removed. A new row passes, and
   so does a change to more approval or a higher level.
+- **The levels of the model.** A lower `level_by_table`
+  (`lowered_level_by_table`), a lower `level_in_force` for a normal or a
+  high-risk target (`lowered_level_in_force`), and an `every_call_waits`
+  that goes from `true` to `false` (`lost_every_call_waits`) fail. A head row
+  without the column counts as lower. A column that the base row does not
+  have is not compared.
 - **A caller that runs more (`runs_more`).** A row may hold `answer`: each
   caller column (`person`, `personal_agent`, `service_agent`) with `run`,
   `wait` or `refuse`, and `rule`: each caller column with the id of the rule
@@ -7053,7 +7072,9 @@ repository, no operation made from an API file at run time.
 - **List a wanted change.** Add one entry for each change, with a one-line
   reason, to `backend/tests/snapshots/approval_table_approved.yaml`:
   `op_id`, `connector_id`, `change` (`lowered_level`, `lost_approval`,
-  `lost_never`, `left_credential`, `removed` or `lost_answer`) and `reason`. A `runs_more`
+  `lost_never`, `left_credential`, `lowered_level_by_table`,
+  `lowered_level_in_force`, `lost_every_call_waits`, `removed` or
+  `lost_answer`) and `reason`. A `runs_more`
   entry has `change: runs_more`, `rule` (the rule id) and `reason`, and no
   `op_id`: one entry approves every `runs_more` change whose head row names
   that rule for that caller column. One `lost_answer` entry covers every

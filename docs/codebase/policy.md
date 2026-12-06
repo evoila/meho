@@ -321,21 +321,29 @@ passes a real mark yet.
    `destructive`. An empty `changes_rights` of such a row counts as not
    declared, so the row is `destructive`. A stored level that is not one of the four counts as
    `destructive` (`unknown_is_destructive`), for every row.
-   The stored level is a floor. An imported operation whose stored level is
-   below `destructive`, whose facts raise it to `destructive`, and that has
-   no preview (`has_preview=False`), is `dangerous` (`imported_no_preview`),
-   and every call of it waits for a person (`always_waits`); with a preview
-   it stays `destructive`. A row stored as `destructive` stays
-   `destructive`, with or without a preview. `has_preview` defaults to true, so a caller that
-   does not say it gets the stricter `destructive`. A step keeps its own
-   level.
+   A typed or multi-step row that is stored below `destructive` and
+   declares `cannot_be_undone=True` is `destructive` (`cannot_be_undone`).
+   The stored level is a floor. Such a row, or an imported operation whose
+   stored level is below `destructive` and whose facts raise it to
+   `destructive`, is `dangerous` when it has no preview that gives the
+   "what else is affected" block (`has_preview=False`), and every call of it
+   waits for a person (`always_waits`). The reason is `imported_no_preview`
+   for an imported row and `no_blast_radius_preview` for the others. With
+   the block it stays `destructive`. A row stored as `destructive` stays
+   `destructive`, with or without the block. `has_preview` defaults to true,
+   so a caller that does not say it gets the stricter `destructive`. The
+   fact comes from the code that registers the preview
+   (`has_blast_radius_preview`, [policy-classification.md](policy-classification.md),
+   "The blast-radius mark of a preview"), never from the input of a call.
 2. Each raise of the install (`raised_by_install`) and of the tenant
    (`raised_by_tenant`). A raise never lowers. An override that turns
    approval off changes nothing: there is no lowering.
 3. For a multi-step operation, the level in force of each declared step
-   (`highest_step:<op_id>`), worked out with the same function and the
-   same `high_risk`. A declared step with no row in the tenant counts as
-   `destructive`.
+   (`highest_step:<op_id>`), worked out with the same function, the same
+   `high_risk` and the step's own preview fact (`Step.has_preview`). A
+   declared step with no row in the tenant counts as `destructive`. When
+   every call of a step waits for a person, every call of the operation
+   waits too (`step_always_waits:<op_id>`).
 4. The highest level wins. A level that is not one of the four counts as
    `destructive` (`unknown_is_destructive`).
 5. The high-risk raise. When `high_risk` is true (`high_risk_target`), or

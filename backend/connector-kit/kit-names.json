@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.16",
+  "kit_version": "1.17",
   "names": {
     "AUTH_REASON_MISSING_RIGHT": {
       "kind": "value",
@@ -371,7 +371,9 @@
     "register_preview_builder": {
       "inputs": [
         "op_id: str",
-        "builder: PreviewBuilder"
+        "builder: PreviewBuilder",
+        "*",
+        "blast_radius: bool = False"
       ],
       "kind": "function",
       "returns": "None"

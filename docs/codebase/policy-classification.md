@@ -732,6 +732,57 @@ of `register_typed_operation` (one line of text, in the connector kit from
 kit 1.15) says why; the warning carries it. It is not stored and not
 required.
 
+## The blast-radius mark of a preview
+
+MEHO refuses a `destructive` call whose preview has no "what else is
+affected" block (`blast_radius_missing_reason` in `operations/_preview.py`).
+The level code must know, for each operation, whether its preview gives that
+block. A registered builder alone does not say it: `k8s.apply` has a
+builder, and it gives no block.
+
+So the code that registers a preview says it:
+`register_preview_builder(op_id, builder, *, blast_radius=False)`. The level
+code asks `has_blast_radius_preview(op_id)`. Registering again overwrites the
+builder and the mark. The input of a call never sets the mark, and a builder
+that fails for one call does not change it.
+
+Who sets it:
+
+- **Built-in operations.** The 18 built-in builders that give the block set
+  `blast_radius=True`. They are the builders of the 18 built-in
+  `destructive` operations. `tests/cross/test_blast_radius_preview_marks.py`
+  runs each marked builder with the examples of its operation and checks
+  the preview with `blast_radius_missing_reason`. It also runs every other
+  built-in builder and checks that none gives the block.
+- **Connector packages.** The kit takes the same keyword from kit 1.17
+  (`docs-site/extend/connector-kit.md`). A package built for an older kit
+  gets the default `False`.
+
+What the mark does in the level code (`level_in_force`, see
+[policy.md](policy.md), "The level in force"), for a row whose stored level
+is below `destructive`:
+
+- the row cannot be undone: an imported row whose facts give `destructive`,
+  or a typed or multi-step row that declares `cannot_be_undone=True`;
+- with a marked preview its level in force is `destructive`;
+- without one it is `dangerous`, and every call waits for a person
+  (`always_waits`); no agent rule, standing grant or run approval lets it
+  run;
+- it is never below the registered level. A row stored as `destructive`
+  stays `destructive`.
+
+A step of a multi-step operation counts the same way: `Step` carries the
+fact (`has_preview`). When every call of a step waits, every call of the
+operation waits too.
+
+On the built-in operations this gives exactly the members of
+`NO_BLAST_RADIUS_PREVIEW_YET`: each is `dangerous` (or `destructive` inside
+MEHO) and every call waits. No other built-in row gets "every call waits".
+
+No decision of MEHO reads the mark or the level in force in this version, so
+no answer changes. The approval table snapshot shows both: see "The approval
+table" in [approvals.md](approvals.md).
+
 ## Known limits
 
 - The policy file import (`policy.apply`, see [policy.md](policy.md))

@@ -66,7 +66,7 @@ Your package imports MEHO only through one module:
 import meho_connector_kit as kit
 ```
 
-The kit version this page describes: **1.16**.
+The kit version this page describes: **1.17**.
 
 The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
@@ -478,6 +478,18 @@ stops the operation from registering. This needs kit 1.5 or higher:
 **A preview for a change.** Register a preview with
 `kit.register_preview_builder`. It shows the person who approves what the
 change will do. Every `destructive` operation needs one.
+
+When your preview gives the "what else is affected" block (the
+`blast_radius` key with `object`, `children` and `irreversibility`), say so
+when you register it: `kit.register_preview_builder(op_id, builder,
+blast_radius=True)` (kit 1.17 or higher). The default is `False`. Set it
+only when the preview gives the block for every call. MEHO reads this mark,
+never the answer of one call. Today it changes no answer of MEHO. With the
+coming policy model, an operation that cannot be undone
+(`cannot_be_undone=True`) and that has a marked preview counts as
+`destructive`. Without the mark it counts as `dangerous`, and every call of
+it waits for a person. A package built for an older kit keeps working: it
+gets the default.
 
 **A multi-step operation.** The kit has no names for multi-step
 operations yet. A package that registers one with MEHO's own modules must

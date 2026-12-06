@@ -23,6 +23,14 @@ A row is one operation of one connector. A change is one of:
   lost_requester_check
                  the operation checked who may ask for a call
                  (``requester_check``), and does not now
+  lowered_level_by_table
+                 the level of the rule table (``level_by_table``) is lower
+  lowered_level_in_force
+                 the level in force (``level_in_force``) is lower, for a
+                 normal target (``normal``) or a high-risk one (``high_risk``)
+  lost_every_call_waits
+                 every call waited for a person (``level_in_force``
+                 ``every_call_waits``), and not every call does now
   left_credential  the class was credential_read, credential_write,
                  credential_mint or credential_use, and is now another class
   removed        the base has the row, the head does not
@@ -97,11 +105,50 @@ def answers(row: dict) -> dict:
     return answer
 
 
-def level(row: dict) -> int:
-    name = row["risk_level"]
+def level(row: dict, name: object = None) -> int:
+    """The rank of *name*; the row's ``risk_level`` when *name* is not given."""
+    if name is None:
+        name = row["risk_level"]
     if name not in LEVELS:
         sys.exit(f"unknown risk level {name!r} for {row['op_id']} ({row['connector_id']})")
     return LEVELS[name]
+
+
+def in_force(row: dict) -> dict:
+    """The ``level_in_force`` map of a row; stops when it is not a map."""
+    value = row.get("level_in_force")
+    if not isinstance(value, dict):
+        sys.exit(f"level_in_force is not a map for {row['op_id']} ({row['connector_id']})")
+    return value
+
+
+def _lower(old: dict, new: dict, before: object, after: object) -> bool:
+    """A level that is gone in the head counts as lower."""
+    return after is None or level(new, after) < level(old, before)
+
+
+def _lost_level(old: dict, new: dict) -> list[str]:
+    """The kinds for ``level_by_table`` and ``level_in_force``.
+
+    A column that the base row does not have is not compared. A head row
+    without the column counts as lower.
+    """
+    kinds = []
+    if "level_by_table" in old and _lower(
+        old, new, old["level_by_table"], new.get("level_by_table")
+    ):
+        kinds.append("lowered_level_by_table")
+    if "level_in_force" in old:
+        before = in_force(old)
+        after = in_force(new) if "level_in_force" in new else {}
+        if any(
+            _lower(old, new, before.get(target), after.get(target))
+            for target in ("normal", "high_risk")
+        ):
+            kinds.append("lowered_level_in_force")
+        if before.get("every_call_waits") is True and after.get("every_call_waits") is not True:
+            kinds.append("lost_every_call_waits")
+    return kinds
 
 
 class Change(NamedTuple):
@@ -182,6 +229,7 @@ def differences(base: dict, head: dict) -> list[Change]:
         if old["class"] in CREDENTIAL_CLASSES and new["class"] not in CREDENTIAL_CLASSES:
             kinds.append("left_credential")
         kinds += _lost_who_may(old, new)
+        kinds += _lost_level(old, new)
         found += [Change(key[1], key[0], kind) for kind in kinds]
         found += [
             Change(key[1], key[0], "runs_more", caller, rule)

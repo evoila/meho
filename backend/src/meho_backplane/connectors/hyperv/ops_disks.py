@@ -159,11 +159,13 @@ async def hyperv_disks_vhd_chain(
     payload = await pwsh_run(connector, target, script, operator=operator)
     raw_rows = payload.get("rows") if isinstance(payload, dict) else payload
     rows = normalise_json_rows(raw_rows)
-    parent = rows[-1].get("ParentPath") if rows else None
-    if parent and not has_drive_letter(parent):
-        raise ValueError(
-            f"parent disk path must start with a drive letter, a colon and a slash; got {parent!r}"
-        )
+    for row in rows:
+        parent = row.get("ParentPath")
+        if parent and not has_drive_letter(parent):
+            raise ValueError(
+                "parent disk path must start with a drive letter, a colon and a slash; "
+                f"got {parent!r}"
+            )
     return {"path": params["path"], "rows": rows, "total": len(rows)}
 
 
@@ -317,7 +319,8 @@ DISK_OPS: tuple[HypervOp, ...] = (
             "FileSize, ParentPath), ordered leaf → base. A single-file "
             "(non-differencing) disk yields a one-row chain. Read-only; a "
             "differencing chain must be merged before a clean single-file VMDK "
-            "conversion."
+            "conversion. The call is refused when a parent disk's path does not "
+            "start with a drive letter."
         ),
         parameter_schema={
             "type": "object",

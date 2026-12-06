@@ -231,6 +231,69 @@ async def test_the_chain_is_refused_at_a_parent_without_a_drive_letter() -> None
     assert "fileserver" in str(refused.value)
 
 
+#: A stand-in host answer of three rows: the parent of the middle row has no
+#: drive letter, and the last row has no parent.
+_MIDDLE_PARENT_PAYLOAD = (
+    '{"rows":['
+    '{"Path":"C:\\\\vm\\\\leaf.avhdx","VhdType":"Differencing",'
+    '"ParentPath":"C:\\\\vm\\\\mid.avhdx"},'
+    '{"Path":"C:\\\\vm\\\\mid.avhdx","VhdType":"Differencing",'
+    '"ParentPath":"\\\\\\\\fileserver\\\\vms\\\\base.vhdx"},'
+    '{"Path":"C:\\\\vm\\\\base.vhdx","VhdType":"Dynamic","ParentPath":null}'
+    '],"total":3}'
+)
+
+
+async def test_the_chain_is_refused_at_a_middle_row_parent_without_a_drive_letter() -> None:
+    connector = HypervConnector()
+    with (
+        patch.object(connector, "_run_command", _run(_MIDDLE_PARENT_PAYLOAD)),
+        pytest.raises(ValueError, match="drive letter, a colon and a slash") as refused,
+    ):
+        await hyperv_disks_vhd_chain(connector, object(), {"path": "C:\\vm\\leaf.avhdx"})
+    assert "fileserver" in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_a_chain_call_is_refused_at_a_parent_without_a_drive_letter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A whole ``call_operation`` of ``hyperv.disks.vhd.chain`` with a stand-in host.
+
+    The host is asked once, for the chain read, and the answer is the refusal.
+    """
+    turn_sandbox_mode_off(monkeypatch)
+    reset_dispatcher_caches()
+    reset_handler_cache()
+    clear_registry()
+    register_connector_v2(
+        product="hyperv", version="2022.x", impl_id="hyperv-ssh", cls=HypervConnector
+    )
+    run_mock = _run(_MIDDLE_PARENT_PAYLOAD)
+    try:
+        await _row(_HYPERV, "hyperv.disks.vhd.chain")
+        target, _ = await _seed_target("hyperv", "hyperv-ssh")
+        with patch.object(HypervConnector, "_run_command", run_mock):
+            answer = await call_operation(
+                _caller(PrincipalKind.USER),
+                {
+                    "connector_id": _HYPERV,
+                    "op_id": "hyperv.disks.vhd.chain",
+                    "target": target,
+                    "params": {"path": "C:\\vm\\leaf.avhdx"},
+                },
+            )
+    finally:
+        reset_dispatcher_caches()
+        reset_handler_cache()
+        clear_registry()
+    assert answer["status"] == "error", answer
+    assert answer["result"] is None
+    assert answer["error"] == "connector_error: ValueError"
+    assert "drive letter, a colon and a slash" in answer["extras"]["exception_message"]
+    assert run_mock.await_count == 1
+
+
 #: Each call of the stand-in move handler.
 _MOVES: list[str] = []
 

@@ -324,8 +324,8 @@ async def test_disks_vhd_get_escapes_path_and_reads_facts() -> None:
 async def test_disks_vhd_chain_walks_parent_and_normalises() -> None:
     connector = HypervConnector()
     payload = (
-        '{"rows":[{"Path":"leaf.avhdx","ParentPath":"base.vhdx"},'
-        '{"Path":"base.vhdx","ParentPath":null}],"total":2}'
+        '{"rows":[{"Path":"C:\\\\vm\\\\leaf.avhdx","ParentPath":"C:\\\\vm\\\\base.vhdx"},'
+        '{"Path":"C:\\\\vm\\\\base.vhdx","ParentPath":null}],"total":2}'
     )
     run_mock = _run(payload)
     with patch.object(connector, "_run_command", run_mock):

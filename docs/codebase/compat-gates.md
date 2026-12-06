@@ -22,10 +22,11 @@ lists every breaking change.
 ## Control flow
 
 1. A pull request to `main` opens, gets a new commit, gets or loses a label,
-   or gets new text. Each of these runs the job again. The runs of one pull
-   request wait in one queue: when two events come at the same time, the
-   later run waits for the earlier one, so no run is cancelled and the last
-   run sees the last labels and text.
+   or gets new text. Each of these runs the job again. The workflow has no
+   concurrency block, so every run finishes and none is cancelled. Several
+   runs can work side by side: the job is short and has a 10-minute time
+   limit. A new commit does not cancel the run of an older commit; both
+   finish.
 2. The job checks out the merge commit. `HEAD^1` is the base branch.
 3. It installs `oasdiff` (pinned version, checked against its sha256).
 4. `scripts/ci/check_contract_compat.py --base HEAD^1` runs all checks:
@@ -38,7 +39,13 @@ lists every breaking change.
      compared with the rules for an MCP input schema (below).
 5. No breaking change: the job passes. A breaking change: the job lists it.
    It passes only when the pull request has the `breaking-change` label and
-   a `## Breaking changes` section with text under the heading.
+   a `## Breaking changes` section with text under the heading. The job
+   reads the labels and the text from GitHub at this step, not from the
+   event that started the run. So each run judges the pull request as it is
+   at that time, and the last change always decides. This needs read access
+   to pull requests (`pull-requests: read`). When the read fails, the job
+   fails with a clear message; it never treats the pull request as having
+   no breaking change. A manual run has no pull request and reads nothing.
 
 ### What counts as breaking for an MCP tool
 

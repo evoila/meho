@@ -13,7 +13,9 @@
 #     a narrower schema), with the same script.
 # A breaking change passes only when the pull request has the
 # `breaking-change` label and a "## Breaking changes" section in its text.
-# The job runs again when a label or the text changes.
+# The job runs again when a label or the text changes. It reads the labels
+# and the text from GitHub when it checks them, so it judges the pull
+# request as it is at that time.
 #
 # Other checks keep the snapshots equal to the code: the ci.yml job
 # `cli-api-snapshot-freshness` and backend/tests/test_mcp_tools_snapshot_drift.py.
@@ -41,16 +43,15 @@ on:
         required: false
         default: ''
 
+# pull-requests: read lets the check step read the current labels and text.
+# The workflow has no concurrency block on purpose: every run finishes, and
+# each run reads the current labels and text of the pull request when it
+# checks them, so the last change always decides. Runs side by side are fine:
+# the job is short and has a 10-minute time limit. A new commit does not
+# cancel the run of an older commit; both finish.
 permissions:
   contents: read
-
-# One queue per pull request: when two events come at the same time (two
-# labels, or a label and a text edit), the later run waits for the earlier
-# one and then runs, so no run is cancelled and the last run sees the last
-# labels and text.
-concurrency:
-  group: compat-gates-${{ github.event.pull_request.number || github.ref }}
-  queue: max
+  pull-requests: read
 
 env:
   OASDIFF_VERSION: '1.36.0'
@@ -98,15 +99,26 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE_INPUT: ${{ inputs.base }}
-          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
-          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ "$EVENT" = "workflow_dispatch" ]; then
             python scripts/ci/check_contract_compat.py \
               --base "$BASE_INPUT" --oasdiff /tmp/oasdiff/oasdiff
           else
-            printf '%s' "$PR_BODY" > /tmp/pr-body.md
+            # Read the labels and the text as they are now, not as they were
+            # when the event started this run.
+            if ! curl -fsSL --retry 3 --retry-all-errors --max-time 30 \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                -H "Accept: application/vnd.github+json" \
+                -o /tmp/pr.json \
+                "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}"; then
+              echo "::error::Could not read the current labels and text of the pull request. Run the job again."
+              exit 2
+            fi
+            PR_LABELS="$(python -c 'import json, sys; print(",".join(label["name"] for label in json.load(open(sys.argv[1]))["labels"]))' /tmp/pr.json)"
+            python -c 'import json, sys; sys.stdout.write(json.load(open(sys.argv[1]))["body"] or "")' /tmp/pr.json > /tmp/pr-body.md
             python scripts/ci/check_contract_compat.py \
               --base HEAD^1 --oasdiff /tmp/oasdiff/oasdiff \
               --labels "$PR_LABELS" --pr-body-file /tmp/pr-body.md

@@ -619,9 +619,32 @@ def _reads_the_ca_from_a_secret(text: str) -> bool:
     return any("get secret" in line and "ca\\.crt" in line for line in text.splitlines())
 
 
-@pytest.mark.parametrize("page", _CA_PAGES)
+# Pages that show the ConfigMap first and keep the Secret read only for a
+# release before 0.50.0: the sentence that names the release of the ConfigMap.
+_OLDER_RELEASE_PAGES = {
+    "docs-site/install/try-on-laptop.md": "The ConfigMap `meho-core-ca` comes with MEHO 0.50.0.",
+}
+
+
+@pytest.mark.parametrize("page", [p for p in _CA_PAGES if p not in _OLDER_RELEASE_PAGES])
 def test_no_page_reads_the_ca_from_a_secret(page: str) -> None:
     assert not _reads_the_ca_from_a_secret((_REPO_ROOT / page).read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(("page", "sentence"), list(_OLDER_RELEASE_PAGES.items()))
+def test_a_page_that_reads_the_secret_for_an_older_release_shows_the_config_map_first(
+    page: str, sentence: str
+) -> None:
+    text = (_REPO_ROOT / page).read_text(encoding="utf-8")
+    flat = " ".join(text.split())
+
+    assert sentence in flat
+    assert flat.index("get configmap meho-core-ca") < flat.index(sentence)
+    secret_reads = [
+        line for line in text.splitlines() if "get secret" in line and "ca\\.crt" in line
+    ]
+    assert len(secret_reads) == 1
+    assert flat.index(sentence) < flat.index(secret_reads[0].strip())
 
 
 @pytest.mark.parametrize(("page", "pin"), list(_PINNED_PAGES.items()))

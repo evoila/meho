@@ -1,24 +1,32 @@
 # Upgrades
 
 MEHO upgrades are a standard `helm upgrade` with two things worth
-understanding before your first one: migrations run *before* the new
-version rolls, and Helm 4's server-side apply can surface
-field-ownership conflicts on clusters where someone once hand-patched
-the Deployment.
+understanding before your first one: when the database migrations run
+(this depends on where your database is), and Helm 4's server-side apply
+can surface field-ownership conflicts on clusters where someone once
+hand-patched the Deployment.
 
 ## What `helm upgrade` does
 
 ```bash
 helm upgrade meho oci://ghcr.io/evoila/meho-chart \
-  --version <chart-version> -n meho -f values.yaml
+  --version <chart-version> -n meho -f values.yaml \
+  --wait --timeout 20m
 ```
 
-1. The **pre-upgrade migration Job** runs every pending database
-   migration first. If a migration fails, the release fails and the
-   old Pods keep serving — an unmigrated schema never meets a new
-   application version. Failed Jobs are retained for ten minutes for
-   `kubectl logs`.
-2. Only after migrations succeed does the new Deployment roll.
+`--wait` makes Helm wait until the new MEHO Pod is ready. Without it,
+Helm can say that the upgrade worked while the new Pod does not start
+and MEHO is down. With it, the command fails when the new Pod is not
+ready at the end of the time limit.
+
+Helm does these steps in this order:
+
+1. Helm replaces the ConfigMap `meho-config` (the settings of MEHO) and
+   runs the pre-upgrade setup Jobs of the chart. The old Pod keeps
+   serving, with the settings it read when it started.
+2. **Only with your own PostgreSQL:** the Job `meho-migrate` runs the
+   database migrations. The old Pod keeps serving while it runs. When
+   it fails, Helm stops here.
 3. The old Pod stops before the new Pod starts (update strategy
    `Recreate`). Old and new code never share the database. The old Pod
    keeps serving for 5 seconds, so no request runs into a closed Pod.
@@ -26,6 +34,69 @@ helm upgrade meho oci://ghcr.io/evoila/meho-chart \
    to 60 seconds. An operation that still runs then is written to the
    audit log as `unfinished`: check its target before you run it again.
    Then the new Pod starts.
+4. **Only with the built-in PostgreSQL:** the first container of the
+   new Pod, `migrate`, runs the database migrations. Only then does
+   MEHO start.
+5. When the new Pod is ready, Helm runs the setup Jobs that come after
+   an upgrade, for example the one of the built-in sign-in service
+   (Keycloak). `helm upgrade --wait` ends when they are done.
+
+### When a migration fails
+
+**With the built-in PostgreSQL** (the default, `corePostgres.enabled:
+true`), the old Pod has already stopped. The `migrate` container fails,
+and Kubernetes starts it again and again. The new Pod does not get
+ready, `helm upgrade --wait` fails at the end of the time limit, and
+**MEHO is down until you roll back** ([Rollback](#rollback)). Read the
+log of the migration while the new Pod is there:
+
+```bash
+kubectl -n meho logs deploy/meho -c migrate
+```
+
+The line that starts with `migration_failed:` names the error.
+
+**With your own PostgreSQL** (`corePostgres.enabled: false`), Helm
+stops before it changes the Deployment, and the old Pod keeps serving: a
+database that is not migrated never meets a new MEHO version. When the
+Job gives up, `helm upgrade` fails at once, not at the end of the time
+limit:
+
+```text
+Error: UPGRADE FAILED: pre-upgrade hooks failed: resource Job/meho/meho-migrate not ready. status: Failed, message: Job Failed. failed: 1/1
+```
+
+The Job starts the migration again a few times
+(`migrationJob.backoffLimit`, 3 by default). When it gives up,
+Kubernetes deletes the Pod of the Job, and the log with it. After that,
+`kubectl logs` finds no Pod. So keep the log while the upgrade runs.
+In a second terminal, run this before you start `helm upgrade`:
+
+```bash
+kubectl -n meho delete job meho-migrate --ignore-not-found
+kubectl -n meho wait --for=create job/meho-migrate --timeout=20m \
+  && kubectl -n meho logs -f job/meho-migrate > meho-migrate.log
+```
+
+The first command deletes the failed Job of an earlier try. Without it,
+`kubectl wait` finds the old Job, and the log of the new Job is lost.
+The second command waits for the new Job and writes the log of its
+first try to `meho-migrate.log`. The line that starts with
+`migration_failed:` names the error.
+
+To see why the Job stopped:
+
+```bash
+kubectl -n meho describe job meho-migrate
+```
+
+`BackoffLimitExceeded` under `Events` means that every try failed.
+Kubernetes deletes the failed Job ten minutes after it stopped
+(`migrationJob.ttlSecondsAfterFinished`). Fix the cause, then run the
+same `helm upgrade` again.
+
+The names above are for a release called `meho` in the namespace
+`meho`. Change them when yours differ.
 
 **What an update costs:** about one to two minutes without MEHO: the
 drain of the old Pod plus the start of the new one. This is the price of
@@ -33,12 +104,15 @@ never running two versions against one database. Plan updates for a quiet
 time, and tell the people who use MEHO. The values `shutdown.drainSeconds`
 and `shutdown.preStopSleepSeconds` set the two limits.
 
-An upgrade ends the approval requests that still wait. A person approves
-one exact release of MEHO, so when the new version starts, every request
-that waits from the older version expires with the reason "MEHO was
-updated; ask again". An approved request that has not run yet is refused
-and does not run. The requester asks again under the new version. Tell
-the people who wait for an approval before you upgrade.
+An upgrade ends the approval requests that still wait, and the approved
+requests that have not run yet. A person approves one exact release of
+MEHO, so when the new version starts, each of these requests from the
+older version expires and does not run. Its field `expired_reason` is
+`release_changed`, and its field `expired_message` tells the requester:
+"MEHO was updated while the request waited, and an approval covers one
+exact release. Ask again." A request whose time had already run out expires with
+`deadline_passed` instead. The requester asks again under the new
+version. Tell the people who wait for an approval before you upgrade.
 
 Keep the image tag pinned and immutable (`v<x.y.z>` or
 `sha-<git-sha>`) — `:latest` is never published, and `:main` is a

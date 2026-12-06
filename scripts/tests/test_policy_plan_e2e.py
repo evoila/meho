@@ -666,10 +666,64 @@ class RunnerTest(unittest.TestCase):
             if case["id"] == "approve:Admin:dangerous:any_agent":
                 case["expect"]["request"] = "runs_at_once"
         self.cases.write_text(json.dumps(data), encoding="utf-8")
-        _, _, _, lines = self.run_runner()
+        code, text, _, lines = self.run_runner()
         result = {x["cell"]: x for x in lines if x["way"] == "approval_read"}
         self.assertNotEqual(result["approve:Admin:safe:any_agent"]["result"], "proven by test")
-        self.assertEqual(result["approve:Admin:dangerous:any_agent"]["result"], "proven by test")
+        # Taken from the case, and checked: the default grid test says agents wait there.
+        dangerous = result["approve:Admin:dangerous:any_agent"]
+        self.assertEqual(dangerous["result"], "differs from the test")
+        self.assertIn(runner_module.DEFAULT_GRID_TEST, dangerous["note"])
+        self.assertIn("expects wait", dangerous["note"])
+        self.assertEqual(code, 1, text)
+
+    def test_a_changed_approve_cell_of_the_plan_is_not_proven(self) -> None:
+        plan = copy.deepcopy(PLAN)
+        row = next(r for r in plan["approve"] if (r["role"], r["level"]) == ("Operator", "safe"))
+        row["own_agent"] = "no"
+        self.cases.write_text(json.dumps(cases_module.generate(plan)), encoding="utf-8")
+        code, text, _, lines = self.run_runner()
+        cell = "approve:Operator:safe:own_agent"
+        line = next(x for x in lines if x["cell"] == cell)
+        self.assertEqual(line["result"], "differs from the test")
+        self.assertIn(runner_module.APPROVE_TABLE_TEST, line["note"])
+        self.assertIn("the plan says may approve False", line["note"])
+        self.assertIn("expects True", line["note"])
+        self.assertEqual(code, 1, text)
+        self.assertIn("differs from the test: 1; proven by test: 32;", text)
+        self.assertIn(f"[DIFFERS] {cell}: differs from the test: ", text)
+        others = [x for x in lines if x["result"] == "differs from the test"]
+        self.assertEqual([x["cell"] for x in others], [cell])
+
+    def test_every_proven_cell_of_the_plan_has_the_answer_the_tests_pin(self) -> None:
+        pinned = sys.modules["policy_plan_pinned"]
+        # The answers come from the files of the tests that the notes name.
+        for path, name in (
+            (pinned.APPROVE_TEST, runner_module.APPROVE_TABLE_TEST),
+            (pinned.GRID_TEST, runner_module.DEFAULT_GRID_TEST),
+        ):
+            self.assertEqual(path, cases_module.ROOT / name.partition("::")[0])
+        for case in cases_module.generate(PLAN)["cases"]:
+            request = case["expect"].get("request")
+            if case["table"] == "approve" and request in runner_module.PROVEN_BY:
+                self.assertEqual(runner_module._pinned_differences(case, request), [], case["id"])
+
+    def test_a_test_file_without_its_table_makes_the_cell_differ(self) -> None:
+        empty = self.folder / "test_empty.py"
+        empty.write_text("APPROVE_TABLE = {}\n", encoding="utf-8")
+        pinned = sys.modules["policy_plan_pinned"]
+        pinned._approve.cache_clear()
+        self.addCleanup(pinned._approve.cache_clear)
+        with (
+            unittest.mock.patch.object(pinned, "APPROVE_TEST", empty),
+            unittest.mock.patch.object(pinned, "ROOT", self.folder),
+        ):
+            code, text, _, lines = self.run_runner()
+        differs = [x for x in lines if x["result"] == "differs from the test"]
+        self.assertEqual(len(differs), 33)
+        self.assertFalse([x for x in lines if x["result"] == "proven by test"])
+        self.assertIn("cannot read the test's table: test_empty.py has no", differs[0]["note"])
+        self.assertIn("_LEVELS, _expected", differs[0]["note"])
+        self.assertEqual(code, 1, text)
 
     def test_a_cell_that_lacks_a_login_stays_not_covered(self) -> None:
         def no_requesters(data: dict[str, Any]) -> None:
@@ -683,7 +737,7 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("names no login for requesters.any_agent", waits["note"])
         self.assertEqual(result["approve:Admin:safe:any_agent"]["result"], "proven by test")
 
-    def test_the_summary_counts_four_groups_that_sum_to_the_cells(self) -> None:
+    def test_the_summary_counts_five_groups_that_sum_to_the_cells(self) -> None:
         def no_requesters(data: dict[str, Any]) -> None:
             del data["requesters"]
 
@@ -691,15 +745,16 @@ class RunnerTest(unittest.TestCase):
         _, text, _, lines = self.run_runner(edit=no_requesters)
         found = re.search(
             r"cells: (\d+); ran and equal: (\d+); ran and different: (\d+); "
-            r"proven by test: (\d+); not covered: (\d+)",
+            r"differs from the test: (\d+); proven by test: (\d+); not covered: (\d+)",
             text,
         )
         self.assertIsNotNone(found, text)
         assert found is not None
-        cells, equal, different, proven, not_covered = (int(n) for n in found.groups())
+        cells, equal, different, differs, proven, not_covered = (int(n) for n in found.groups())
         self.assertEqual(cells, len(_cells(PLAN)))
-        self.assertEqual(equal + different + proven + not_covered, cells)
+        self.assertEqual(equal + different + differs + proven + not_covered, cells)
         self.assertEqual(different, 1)
+        self.assertEqual(differs, 0)
         self.assertEqual(proven, 33)
         self.assertGreater(not_covered, 0)
         self.assertEqual(proven, len({x["cell"] for x in lines if x["result"] == "proven by test"}))

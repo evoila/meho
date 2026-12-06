@@ -95,7 +95,7 @@ _OTHER_RELATION: dict[str, str] = {
 #: and ``other_person`` are a person's requests in the web console;
 #: ``own_agent`` is the approver's own token; ``any_agent`` and
 #: ``unknown_requester`` are an agent or service login.
-_REQUESTER_KINDS: dict[str, tuple[str, ...]] = {
+REQUESTER_KINDS: dict[str, tuple[str, ...]] = {
     "own": ("person",),
     "own_agent": ("personal_agent",),
     "any_agent": ("personal_agent", "service_agent"),
@@ -209,7 +209,7 @@ def _request(plan: dict[str, Any], role: str, level: str, relation: str) -> str:
     if relation in _OWN_RELATIONS and role in ROLES_WITHOUT_REQUESTS:
         return "reader_never_waits"
     row = next(r for r in plan["default_policy"] if r["level"] == level)
-    kinds = _REQUESTER_KINDS[relation]
+    kinds = REQUESTER_KINDS[relation]
     if all(_answer_of(row, kind) == "run" for kind in kinds):
         return "runs_at_once"
     return "waits"

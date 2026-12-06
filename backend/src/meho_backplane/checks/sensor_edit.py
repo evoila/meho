@@ -128,20 +128,28 @@ class SensorUpdate(BaseModel):
     severity: SensorSeverity | None = None
     graph_node_id: uuid.UUID | None = None
     graph_node: Annotated[str, Field(min_length=1, max_length=256)] | None = None
+    clear_graph_node: bool | None = None
     status: Literal["active", "paused"] | None = None
 
     @model_validator(mode="after")
     def _require_a_change(self) -> SensorUpdate:
         changes = self.model_dump(exclude_none=True)
-        # Allow explicit unbinding via {"graph_node_id": null}.
-        if "graph_node_id" in self.model_fields_set and self.graph_node_id is None:
-            changes["graph_node_id"] = None
+        # ``clear_graph_node=False`` is a no-op (not a change), matching how
+        # Go/JSON clients serialize unset optional fields as ``null`` or false.
+        if changes.get("clear_graph_node") is False:
+            changes.pop("clear_graph_node", None)
         if not changes:
             raise FixedMessageError("set at least one field to change")
         if "status" in changes and len(changes) > 1:
             raise ValueError("status cannot be changed together with other fields")
         if self.graph_node_id is not None and self.graph_node is not None:
             raise ValueError("pass either graph_node_id or graph_node, not both")
+        if self.clear_graph_node is True and (
+            self.graph_node_id is not None or self.graph_node is not None
+        ):
+            raise ValueError(
+                "cannot set clear_graph_node together with graph_node_id or graph_node"
+            )
         return self
 
 
@@ -358,19 +366,18 @@ async def edit_sensor(
         merged = _merge(row, patch)
         before, after = _changed_fields(row, merged)
         resolved_node_id = row.graph_node_id
-        node_field_provided = (
-            "graph_node_id" in patch.model_fields_set or "graph_node" in patch.model_fields_set
-        )
-        if node_field_provided:
-            if patch.graph_node_id is None and patch.graph_node is None:
-                resolved_node_id = None
-            else:
-                resolved_node_id = await resolve_sensor_graph_node_id(
-                    session,
-                    tenant_id,
-                    graph_node_id=patch.graph_node_id,
-                    graph_node=patch.graph_node,
-                )
+        if patch.clear_graph_node is True:
+            resolved_node_id = None
+            if resolved_node_id != row.graph_node_id:
+                before["graph_node_id"] = str(row.graph_node_id) if row.graph_node_id else None
+                after["graph_node_id"] = None
+        elif patch.graph_node_id is not None or patch.graph_node is not None:
+            resolved_node_id = await resolve_sensor_graph_node_id(
+                session,
+                tenant_id,
+                graph_node_id=patch.graph_node_id,
+                graph_node=patch.graph_node,
+            )
             if resolved_node_id != row.graph_node_id:
                 before["graph_node_id"] = str(row.graph_node_id) if row.graph_node_id else None
                 after["graph_node_id"] = str(resolved_node_id) if resolved_node_id else None

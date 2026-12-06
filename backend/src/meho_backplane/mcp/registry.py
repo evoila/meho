@@ -104,6 +104,7 @@ __all__ = [
     "registered_resource_templates",
     "registered_tool_names",
     "role_at_least",
+    "setting_enabled",
     "surface_visible",
     "tool_for_settings",
     "tool_role_gate_met",
@@ -271,6 +272,13 @@ def surface_visible(operator: Operator, surface: ToolSurface) -> bool:
 #: The one working-surface tool an operator can move off the default list,
 #: with ``MCP_TOPOLOGY_OFF_DEFAULT_LIST`` (:attr:`Settings.mcp_topology_off_default_list`).
 _TOPOLOGY_TOOL: Final[str] = "query_topology"
+
+
+def setting_enabled(required_setting: str | None) -> bool:
+    """Return True when *required_setting* is unset or enabled on current settings."""
+    if required_setting is None:
+        return True
+    return bool(getattr(get_settings(), required_setting, False))
 
 
 def tool_surface(defn: ToolDefinition) -> ToolSurface:
@@ -838,6 +846,7 @@ class ToolDefinition(BaseModel):
     op_class: str = "read"
     required_capability: str | None = None
     required_addon_family: str | None = None
+    required_setting: str | None = None
     broadcast_omit_args: frozenset[str] = frozenset()
     approver_may_call: bool = False
     caller_check: Callable[[Operator], None] | None = None
@@ -1203,7 +1212,8 @@ def all_tools_for(
     return [
         tool_for_settings(defn, operator)
         for defn, _ in _TOOLS.values()
-        if tool_role_gate_met(operator, defn)
+        if setting_enabled(defn.required_setting)
+        and tool_role_gate_met(operator, defn)
         and capability_satisfied(operator, defn.required_capability)
         and surface_visible(operator, tool_surface(defn))
         and addon_family_active(active_addon_families, defn.required_addon_family)

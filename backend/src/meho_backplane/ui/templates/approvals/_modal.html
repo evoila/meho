@@ -219,7 +219,10 @@
               Topology blast radius &middot;
               <span class="font-mono text-xs">{{ topology_impact.anchor.name }}</span>
             </h4>
-            <a href="{{ topology_impact.topology_url }}" class="link link-hover text-xs font-medium">
+            <a
+              href="/ui/topology?view=graph&from={{ topology_impact.anchor.name | urlencode }}{% if topology_impact.anchor.kind %}&from_kind={{ topology_impact.anchor.kind | urlencode }}{% endif %}"
+              class="link link-hover text-xs font-medium"
+            >
               Open in Topology &rarr;
             </a>
           </div>

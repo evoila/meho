@@ -11938,6 +11938,7 @@ type SensorUpdate struct {
 	// enum, the :data:`_SENSOR_CADENCE_KINDS` literal, and migration
 	// ``0064``'s frozen tuple cannot drift.
 	CadenceKind     *SensorCadenceKind      `json:"cadence_kind,omitempty"`
+	ClearGraphNode  *bool                   `json:"clear_graph_node"`
 	ConnectorId     *string                 `json:"connector_id"`
 	CronExpr        *string                 `json:"cron_expr"`
 	GraphNode       *string                 `json:"graph_node"`

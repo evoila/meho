@@ -193,9 +193,6 @@ def test_query_topology_input_schema_is_conditional_on_kind(
         "timeline",
         "diff",
         "history",
-        "search",
-        "inspect",
-        "impact",
     ]
     # The wire shape carries NO top-level combinator — Anthropic 400s on
     # it (#905); the conditional logic moved to the stored schema below.

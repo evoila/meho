@@ -188,34 +188,91 @@ async def test_resolve_sensor_graph_node_and_advisory_end_to_end() -> None:
             )
         )
 
-    # 3. Operation blast-radius advisory picks datastore anchor from params
+    # 3. Operation blast-radius advisory picks datastore anchor from params when allowed
     advisory = await build_operation_topology_advisory(
         tenant_id,
         target_name="vc-lab-01",
         params={"datastore": "ds-nvme-01"},
+        allow_param_anchor=True,
     )
     assert advisory is not None
     assert advisory["anchor"]["name"] == "ds-nvme-01"
+    assert advisory["anchor"]["target_name"] == "vc-lab-01"
     assert advisory["dependent_count"] == 1
     assert advisory["dependents_by_kind"] == {"vm": 1}
     assert "Affects 1 downstream asset(s)" in advisory["summary"]
     assert advisory["topology_url"] == "/ui/topology?view=graph&from=ds-nvme-01&from_kind=datastore"
+
+    # Approval-modal mode (default allow_param_anchor=False) ignores agent-supplied params
+    # so an agent cannot steer the approver's blast-radius banner.
+    modal_adv = await build_operation_topology_advisory(
+        tenant_id,
+        target_name="vc-lab-01",
+        params={"datastore": "ds-nvme-01"},
+    )
+    assert modal_adv is not None
+    assert modal_adv["anchor"]["name"] == "vc-lab-01"
+    assert modal_adv["anchor"]["kind"] == "target"
+
+    # Cross-target isolation: a same-named resource on another target must never be resolved
+    vc2_target_id = uuid.uuid4()
+    async with maker() as session, session.begin():
+        session.add(
+            Target(
+                id=vc2_target_id,
+                tenant_id=tenant_id,
+                name="vc-lab-02",
+                product="vmware",
+                host="vc-lab-02.local",
+                port=443,
+                secret_ref="vault:secret/data/vc-lab-02",
+                auth_model="shared_service_account",
+            )
+        )
+        await session.flush()
+        await upsert_observed_topology(
+            session,
+            tenant_id=tenant_id,
+            target_id=vc2_target_id,
+            discovered_by="vmware",
+            target_host="vc-lab-02.local",
+            audit_id=uuid.uuid4(),
+            hints=TopologyHints(
+                nodes=(NodeHint(kind="target", name="vc-lab-02"),),
+                edges=(),
+                discovered_at=now,
+            ),
+        )
+    cross_adv = await build_operation_topology_advisory(
+        tenant_id,
+        target_name="vc-lab-02",
+        params={"datastore": "ds-nvme-01"},
+        allow_param_anchor=True,
+    )
+    assert cross_adv is not None
+    # ds-nvme-01 only exists on vc-lab-01, so vc-lab-02 must fall back to vc-lab-02 root
+    assert cross_adv["anchor"]["name"] == "vc-lab-02"
+    assert cross_adv["dependent_count"] == 0
 
     # And falls back to target root when params carry no specific asset
     fallback_adv = await build_operation_topology_advisory(
         tenant_id,
         target_name="vc-lab-01",
         params={},
+        allow_param_anchor=True,
     )
     assert fallback_adv is not None
     assert fallback_adv["anchor"]["name"] == "vc-lab-01"
 
 
 @pytest.mark.asyncio
-async def test_meho_topology_refresh_mcp_tool() -> None:
+async def test_meho_topology_refresh_mcp_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE, all_tools_for, eager_import_mcp_modules
+
+    eager_import_mcp_modules()
     tenant_id = uuid.uuid4()
     target_id = uuid.uuid4()
-    op = _op(tenant_id)
+    op = _op(tenant_id).model_copy(update={"scopes": frozenset({MCP_ADMIN_SCOPE})})
 
     maker = get_sessionmaker()
     async with maker() as session, session.begin():
@@ -232,6 +289,16 @@ async def test_meho_topology_refresh_mcp_tool() -> None:
                 auth_model="shared_service_account",
             )
         )
+
+    # Off by default: hidden from tools/list and refused on direct call
+    assert "meho_topology_refresh" not in {t.name for t in all_tools_for(op)}
+    with pytest.raises(McpPermissionDeniedError):
+        await _refresh_handler(op, {"target": "vc-refresh-01"})
+
+    # Turn switch on: visible and callable
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    assert "meho_topology_refresh" in {t.name for t in all_tools_for(op)}
 
     fake_res = RefreshResult(
         target_id=target_id,
@@ -306,7 +373,259 @@ def test_review_regressions_identity_and_sensor_unbind() -> None:
     assert normalize_identity("serial", "Default string") is None
     assert normalize_identity("serial", "ABC123XYZ") == ("serial", "abc123xyz")
 
-    # Explicit null unbinding on SensorUpdate is accepted
-    unbind = SensorUpdate.model_validate({"graph_node_id": None})
-    assert "graph_node_id" in unbind.model_fields_set
-    assert unbind.graph_node_id is None
+    # Go CLI sends explicit nulls for unset nullable fields on pause/resume/edit.
+    # Those nulls must NEVER count as field changes or silently clear graph_node_id.
+    pause_patch = SensorUpdate.model_validate(
+        {
+            "status": "paused",
+            "graph_node": None,
+            "graph_node_id": None,
+            "clear_graph_node": None,
+        }
+    )
+    assert pause_patch.status == "paused"
+    assert pause_patch.clear_graph_node is None
+
+    rename_patch = SensorUpdate.model_validate(
+        {
+            "name": "renamed-sensor",
+            "graph_node": None,
+            "graph_node_id": None,
+            "clear_graph_node": False,
+        }
+    )
+    assert rename_patch.name == "renamed-sensor"
+
+    # Explicit clear_graph_node=True unbinds and cannot be combined with status or node pin
+    unbind = SensorUpdate.model_validate({"clear_graph_node": True})
+    assert unbind.clear_graph_node is True
+    with pytest.raises(ValueError, match="status cannot be changed together"):
+        SensorUpdate.model_validate({"status": "paused", "clear_graph_node": True})
+    with pytest.raises(ValueError, match="clear_graph_node"):
+        SensorUpdate.model_validate({"clear_graph_node": True, "graph_node": "ds-nvme-01"})
+
+
+@pytest.mark.asyncio
+async def test_private_ip_alone_never_stitches_across_targets() -> None:
+    """Two unrelated machines sharing only a private RFC1918 IP must not be auto-stitched."""
+    now = datetime.now(UTC)
+    tenant_id = uuid.uuid4()
+    t1_id = uuid.uuid4()
+    t2_id = uuid.uuid4()
+
+    maker = get_sessionmaker()
+    async with maker() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug="priv-ip-t", name="Priv IP"))
+        session.add_all(
+            [
+                Target(
+                    id=t1_id,
+                    tenant_id=tenant_id,
+                    name="vc-site-a",
+                    product="vmware",
+                    host="vc-a.local",
+                    port=443,
+                    secret_ref="vault:secret/data/vc-a",
+                    auth_model="shared_service_account",
+                ),
+                Target(
+                    id=t2_id,
+                    tenant_id=tenant_id,
+                    name="vc-site-b",
+                    product="vmware",
+                    host="vc-b.local",
+                    port=443,
+                    secret_ref="vault:secret/data/vc-b",
+                    auth_model="shared_service_account",
+                ),
+            ]
+        )
+        await session.flush()
+
+        await upsert_observed_topology(
+            session,
+            tenant_id=tenant_id,
+            target_id=t1_id,
+            discovered_by="vmware",
+            target_host="vc-a.local",
+            audit_id=uuid.uuid4(),
+            hints=TopologyHints(
+                nodes=(NodeHint(kind="vm", name="vm-a", properties={"guest_ips": ["10.10.10.5"]}),),
+                edges=(),
+                discovered_at=now,
+            ),
+        )
+        res = await upsert_observed_topology(
+            session,
+            tenant_id=tenant_id,
+            target_id=t2_id,
+            discovered_by="vmware",
+            target_host="vc-b.local",
+            audit_id=uuid.uuid4(),
+            hints=TopologyHints(
+                nodes=(
+                    NodeHint(
+                        kind="host",
+                        name="host-b",
+                        properties={"management_ip": "10.10.10.5"},
+                    ),
+                ),
+                edges=(),
+                discovered_at=now,
+            ),
+        )
+        assert res.stitched_edges == 0
+
+
+@pytest.mark.asyncio
+async def test_observe_scrubs_secret_properties_before_persisting() -> None:
+    """Defense in depth: secret-shaped properties must be hidden before hitting graph_node."""
+    from sqlalchemy import select
+
+    from meho_backplane.db.models import GraphNode
+
+    now = datetime.now(UTC)
+    tenant_id = uuid.uuid4()
+    target_id = uuid.uuid4()
+    secret_val = "ghp_1234567890abcdef1234567890abcdef1234"
+
+    maker = get_sessionmaker()
+    async with maker() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug="secret-scrub-t", name="Secret Scrub"))
+        session.add(
+            Target(
+                id=target_id,
+                tenant_id=tenant_id,
+                name="vc-scrub-01",
+                product="vmware",
+                host="vc-scrub.local",
+                port=443,
+                secret_ref="vault:secret/data/vc-scrub",
+                auth_model="shared_service_account",
+            )
+        )
+        await session.flush()
+
+        await upsert_observed_topology(
+            session,
+            tenant_id=tenant_id,
+            target_id=target_id,
+            discovered_by="vmware",
+            target_host="vc-scrub.local",
+            audit_id=uuid.uuid4(),
+            hints=TopologyHints(
+                nodes=(
+                    NodeHint(
+                        kind="vm",
+                        name="app-01",
+                        properties={
+                            "api_token": secret_val,
+                            "power_state": "POWERED_ON",
+                        },
+                    ),
+                ),
+                edges=(),
+                discovered_at=now,
+            ),
+        )
+
+    async with maker() as session:
+        node = (
+            await session.execute(
+                select(GraphNode).where(
+                    GraphNode.tenant_id == tenant_id,
+                    GraphNode.name == "app-01",
+                )
+            )
+        ).scalar_one()
+        assert secret_val not in str(node.properties)
+        assert node.properties["power_state"] == "POWERED_ON"
+
+
+@pytest.mark.asyncio
+async def test_query_topology_estate_graph_switch_and_bounded_handle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Estate-graph facets stay hidden when switch is off and spill to a handle when large."""
+    from meho_backplane.mcp.registry import eager_import_mcp_modules, get_tool, tool_for_settings
+    from meho_backplane.mcp.tools.topology import _query_topology_handler
+
+    eager_import_mcp_modules()
+    tenant_id = uuid.uuid4()
+    target_id = uuid.uuid4()
+    op = _op(tenant_id)
+
+    qt_entry = get_tool("query_topology")
+    sc_entry = get_tool("meho_sensor_create")
+    assert qt_entry is not None and sc_entry is not None
+
+    # Switch OFF by default: no estate-graph facets or sensor graph_node inputs
+    qt_off = tool_for_settings(qt_entry[0], op)
+    assert "search" not in qt_off.inputSchema["properties"]["kind"]["enum"]
+    assert "q" not in qt_off.inputSchema["properties"]
+    sc_off = tool_for_settings(sc_entry[0], op)
+    assert "graph_node" not in sc_off.inputSchema["properties"]
+    assert "graph_node_id" not in sc_off.inputSchema["properties"]
+    with pytest.raises(McpInvalidParamsError):
+        await _query_topology_handler(op, {"kind": "search"})
+
+    # Switch ON: facets exposed and large search spills behind a stored result handle
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    qt_on = tool_for_settings(qt_entry[0], op)
+    assert {"search", "inspect", "impact"} <= set(qt_on.inputSchema["properties"]["kind"]["enum"])
+    sc_on = tool_for_settings(sc_entry[0], op)
+    assert "graph_node" in sc_on.inputSchema["properties"]
+    assert "graph_node_id" in sc_on.inputSchema["properties"]
+
+    now = datetime.now(UTC)
+    maker = get_sessionmaker()
+    async with maker() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug="bounded-topo-t", name="Bounded Topo"))
+        session.add(
+            Target(
+                id=target_id,
+                tenant_id=tenant_id,
+                name="vc-big-01",
+                product="vmware",
+                host="vc-big.local",
+                port=443,
+                secret_ref="vault:secret/data/vc-big",
+                auth_model="shared_service_account",
+            )
+        )
+        await session.flush()
+        big_nodes = tuple(
+            NodeHint(
+                kind="vm",
+                name=f"worker-vm-{idx:03d}",
+                properties={"cluster": "prod-cluster", "notes": "x" * 120},
+            )
+            for idx in range(75)
+        )
+        await upsert_observed_topology(
+            session,
+            tenant_id=tenant_id,
+            target_id=target_id,
+            discovered_by="vmware",
+            target_host="vc-big.local",
+            audit_id=uuid.uuid4(),
+            hints=TopologyHints(nodes=big_nodes, edges=(), discovered_at=now),
+        )
+
+    search_out = await _query_topology_handler(op, {"kind": "search", "limit": 100})
+    assert search_out["kind"] == "search"
+    assert "handle" in search_out
+    assert "nodes" not in search_out
+    assert "completeness" in search_out
+    assert "data_notice" in search_out
+
+    inspect_out = await _query_topology_handler(op, {"kind": "inspect", "target": "worker-vm-001"})
+    assert inspect_out["kind"] == "inspect"
+    assert inspect_out["node"]["name"] == "worker-vm-001"
+    assert "completeness" in inspect_out
+
+    impact_out = await _query_topology_handler(op, {"kind": "impact", "target": "worker-vm-001"})
+    assert impact_out["kind"] == "impact"
+    assert impact_out["root"]["name"] == "worker-vm-001"
+    assert "completeness" in impact_out

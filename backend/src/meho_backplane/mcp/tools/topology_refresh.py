@@ -21,6 +21,7 @@ from meho_backplane.connectors.resolver import AmbiguousConnectorResolution, NoM
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.mcp.registry import ToolDefinition, ToolSurface, register_mcp_tool
 from meho_backplane.mcp.server import McpInvalidParamsError, McpPermissionDeniedError
+from meho_backplane.settings import get_settings
 from meho_backplane.targets.resolver import resolve_target
 from meho_backplane.topology.refresh import refresh_target_topology
 from meho_backplane.topology.refresh_read_scope import RefreshReadScopeDeniedError
@@ -36,6 +37,10 @@ async def _refresh_handler(
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
     """Run ``refresh_target_topology`` for the named target under *operator*."""
+    if not get_settings().topology_estate_graph:
+        raise McpPermissionDeniedError(
+            "meho_topology_refresh is disabled (requires TOPOLOGY_ESTATE_GRAPH=true)"
+        )
     raw_target = arguments.get("target")
     if not isinstance(raw_target, str) or not raw_target.strip():
         raise McpInvalidParamsError("target is required and must be a non-empty target name")
@@ -102,6 +107,7 @@ register_mcp_tool(
             "additionalProperties": False,
         },
         required_role=TenantRole.OPERATOR,
+        required_setting="topology_estate_graph",
         op_class="read",
     ),
     handler=_refresh_handler,

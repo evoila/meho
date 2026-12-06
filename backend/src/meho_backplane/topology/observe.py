@@ -159,14 +159,17 @@ _MAX_OBSERVED_NODES: int = 500
 
 
 def _strip_reserved(properties: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in properties.items() if k not in _RESERVED_MARKER_KEYS}
+    """Strip reserved reconcile markers and hide any secret-named fields."""
+    from meho_backplane.operations._secret_values import hide_secret_values
+
+    cleaned = {k: v for k, v in properties.items() if k not in _RESERVED_MARKER_KEYS}
+    sanitized = hide_secret_values("", cleaned)
+    return sanitized if isinstance(sanitized, dict) else cleaned
 
 
 def _merge_properties(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
     merged = dict(existing)
-    for key, value in incoming.items():
-        if key in _RESERVED_MARKER_KEYS:
-            continue
+    for key, value in _strip_reserved(incoming).items():
         if value is not None:
             merged[key] = value
     return merged

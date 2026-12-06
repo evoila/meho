@@ -1269,9 +1269,11 @@ async def _execute_and_audit_inner(
     )
     if (
         op_result.status == "ok"
+        and secret_view == "hidden"
         and target is not None
         and descriptor.safety_level == "safe"
         and descriptor.effect != "change"
+        and get_settings().topology_estate_graph
     ):
         from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
         from meho_backplane.topology.observe import harvest_read_operation

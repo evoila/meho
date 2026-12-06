@@ -251,36 +251,14 @@ async def _resolve_node_or_identity(
     name_or_ident: str,
     *,
     kind: str | None = None,
+    target_id: uuid.UUID | None = None,
 ) -> GraphNode:
-    try:
-        return await resolve_node(session, tenant_id, name_or_ident, kind=kind)
-    except NodeNotFoundError:
-        # Fallback: look up by exact canonical identity (e.g. IP, FQDN, MAC, BIOS UUID)
-        raw = name_or_ident.strip()
-        candidate_vals = {raw.lower()}
-        for kt in ("ip", "fqdn", "mac", "bios-uuid"):
-            norm = normalize_identity(kt, raw)
-            if norm is not None:
-                candidate_vals.add(norm[1])
-        ident_node_ids = list(
-            (
-                await session.execute(
-                    select(GraphNodeIdentity.node_id)
-                    .where(
-                        GraphNodeIdentity.tenant_id == tenant_id,
-                        GraphNodeIdentity.key_value.in_(candidate_vals),
-                    )
-                    .distinct()
-                )
-            )
-            .scalars()
-            .all()
-        )
-        if not ident_node_ids:
-            raise
-        q = select(GraphNode).where(
+    if target_id is not None:
+        # Target-scoped resolution: never fall back to a same-named node on another target.
+        stmt = select(GraphNode).where(
             GraphNode.tenant_id == tenant_id,
-            GraphNode.id.in_(ident_node_ids),
+            GraphNode.target_id == target_id,
+            GraphNode.name == name_or_ident.strip(),
             GraphNode.last_seen.is_not(None),
             or_(
                 GraphNode.source_scope.is_(None),
@@ -288,16 +266,66 @@ async def _resolve_node_or_identity(
             ),
         )
         if kind:
-            q = q.where(GraphNode.kind == kind)
-        candidates = list((await session.execute(q)).scalars().all())
-        if len(candidates) == 1:
-            return candidates[0]
-        if len(candidates) > 1:
+            stmt = stmt.where(GraphNode.kind == kind)
+        direct = list((await session.execute(stmt)).scalars().all())
+        if len(direct) == 1:
+            return direct[0]
+        if len(direct) > 1:
             raise AmbiguousNodeError(
                 name_or_ident,
-                kinds=sorted({c.kind for c in candidates}),
-            ) from None
-        raise
+                kinds=sorted({c.kind for c in direct}),
+            )
+    else:
+        try:
+            return await resolve_node(session, tenant_id, name_or_ident, kind=kind)
+        except NodeNotFoundError:
+            pass
+
+    # Fallback: look up by exact canonical identity (e.g. IP, FQDN, MAC, BIOS UUID)
+    raw = name_or_ident.strip()
+    candidate_vals = {raw.lower()}
+    for kt in ("ip", "fqdn", "mac", "bios-uuid"):
+        norm = normalize_identity(kt, raw)
+        if norm is not None:
+            candidate_vals.add(norm[1])
+    ident_node_ids = list(
+        (
+            await session.execute(
+                select(GraphNodeIdentity.node_id)
+                .where(
+                    GraphNodeIdentity.tenant_id == tenant_id,
+                    GraphNodeIdentity.key_value.in_(candidate_vals),
+                )
+                .distinct()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not ident_node_ids:
+        raise NodeNotFoundError(name_or_ident, kind=kind)
+    q = select(GraphNode).where(
+        GraphNode.tenant_id == tenant_id,
+        GraphNode.id.in_(ident_node_ids),
+        GraphNode.last_seen.is_not(None),
+        or_(
+            GraphNode.source_scope.is_(None),
+            GraphNode.source_scope.not_like("legacy:%"),
+        ),
+    )
+    if target_id is not None:
+        q = q.where(GraphNode.target_id == target_id)
+    if kind:
+        q = q.where(GraphNode.kind == kind)
+    candidates = list((await session.execute(q)).scalars().all())
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        raise AmbiguousNodeError(
+            name_or_ident,
+            kinds=sorted({c.kind for c in candidates}),
+        ) from None
+    raise NodeNotFoundError(name_or_ident, kind=kind)
 
 
 async def inspect_node(
@@ -474,6 +502,7 @@ async def analyze_impact(
     name: str,
     *,
     kind: str | None = None,
+    target_id: uuid.UUID | None = None,
     depth: int = 8,
     include_stale: bool = False,
 ) -> dict[str, Any]:
@@ -482,7 +511,9 @@ async def analyze_impact(
 
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
-        root = await _resolve_node_or_identity(session, tenant_id, name, kind=kind)
+        root = await _resolve_node_or_identity(
+            session, tenant_id, name, kind=kind, target_id=target_id
+        )
 
         live_node_stmt = select(GraphNode.id).where(
             GraphNode.tenant_id == tenant_id,
@@ -597,9 +628,9 @@ async def analyze_impact(
         },
         "blast_radius_count": len(impacted_rows),
         "by_kind": dict(sorted(by_kind.items())),
-        "high_risk_impacted": sorted(high_risk_impacted),
-        "unhealthy_upstream_causes": upstream_causes,
-        "unhealthy_dependents": unhealthy_dependents,
-        "dependents": impacted_rows[:100],
-        "dependents_truncated": len(impacted_rows) > 100,
+        "high_risk_impacted": sorted(high_risk_impacted)[:50],
+        "unhealthy_upstream_causes": upstream_causes[:25],
+        "unhealthy_dependents": unhealthy_dependents[:25],
+        "dependents": impacted_rows[:1000],
+        "dependents_truncated": len(impacted_rows) > 1000,
     }

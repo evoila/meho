@@ -1129,10 +1129,12 @@ async def _render_detail_modal(
             approval_target_name = raw_t
         elif isinstance(raw_t, dict) and isinstance(raw_t.get("name"), str):
             approval_target_name = raw_t["name"]
+    # Strictly anchor on the approval's bound target (never agent-chosen params)
+    # so an agent cannot steer what the approver sees in the blast-radius banner.
     topology_impact = await build_operation_topology_advisory(
         session.tenant_id,
         target_name=approval_target_name,
-        params=approval.params if isinstance(approval.params, dict) else None,
+        allow_param_anchor=False,
     )
     context: dict[str, object] = {
         "request": project_request_to_view(

@@ -2879,20 +2879,6 @@
           "force": {
             "type": "boolean"
           },
-          "graph_node": {
-            "maxLength": 256,
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "graph_node_id": {
-            "format": "uuid",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "identity_sub": {
             "maxLength": 256,
             "type": "string"
@@ -4549,21 +4535,6 @@
               "null"
             ]
           },
-          "health": {
-            "enum": [
-              "unhealthy",
-              "critical",
-              "warning",
-              "degraded",
-              "ok",
-              "unknown",
-              "none"
-            ],
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "include_edges": {
             "default": false,
             "type": "boolean"
@@ -4580,10 +4551,7 @@
               "edges",
               "timeline",
               "diff",
-              "history",
-              "search",
-              "inspect",
-              "impact"
+              "history"
             ],
             "type": "string"
           },
@@ -4626,27 +4594,6 @@
             ],
             "type": "string"
           },
-          "property_key": {
-            "maxLength": 128,
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "property_value": {
-            "maxLength": 256,
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "q": {
-            "maxLength": 256,
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "relation_class": {
             "enum": [
               "containment",
@@ -4677,13 +4624,6 @@
             ]
           },
           "target": {
-            "maxLength": 256,
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "target_name": {
             "maxLength": 256,
             "type": [
               "string",

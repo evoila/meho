@@ -46775,6 +46775,11 @@
             "nullable": true,
             "title": "Graph Node"
           },
+          "clear_graph_node": {
+            "type": "boolean",
+            "nullable": true,
+            "title": "Clear Graph Node"
+          },
           "status": {
             "type": "string",
             "enum": [

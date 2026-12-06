@@ -21,8 +21,11 @@ from typing import Any
 from urllib.parse import quote
 
 import structlog
+from sqlalchemy import select
 
 from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import Target
 from meho_backplane.topology.explore import analyze_impact
 from meho_backplane.topology.resolvers import AmbiguousNodeError, NodeNotFoundError
 
@@ -111,12 +114,42 @@ async def build_operation_topology_advisory(
     *,
     target_name: str | None = None,
     params: Mapping[str, Any] | None = None,
+    allow_param_anchor: bool = False,
 ) -> dict[str, Any] | None:
-    """Compute a compact topology blast-radius advisory, or ``None`` if untracked."""
-    candidates = _candidate_anchors(target_name, params)
-    if not candidates:
+    """Compute a compact, target-scoped topology blast-radius advisory, or ``None``.
+
+    Every lookup is strictly scoped to the resolved :class:`Target` row for
+    *target_name* so a same-named asset on another target can never be shown.
+    When *allow_param_anchor* is ``False`` (the default, used by the Approval
+    Review modal), operation *params* are never inspected so an agent cannot
+    steer the approver's blast-radius banner by choosing parameter values.
+    """
+    if not isinstance(target_name, str) or not target_name.strip():
         return None
+    clean_target_name = target_name.strip()
     try:
+        async with get_sessionmaker()() as session:
+            target_row = (
+                await session.execute(
+                    select(Target.id, Target.name).where(
+                        Target.tenant_id == tenant_id,
+                        Target.name == clean_target_name,
+                        Target.deleted_at.is_(None),
+                    )
+                )
+            ).one_or_none()
+        if target_row is None:
+            return None
+        target_id, resolved_target_name = target_row
+
+        candidates = (
+            _candidate_anchors(resolved_target_name, params)
+            if allow_param_anchor
+            else [(resolved_target_name, "target")]
+        )
+        if not candidates:
+            return None
+
         advisory_op = synthesise_system_operator().model_copy(update={"tenant_id": tenant_id})
         for query, kind in candidates:
             try:
@@ -124,6 +157,7 @@ async def build_operation_topology_advisory(
                     advisory_op,
                     query,
                     kind=kind,
+                    target_id=target_id,
                 )
             except (NodeNotFoundError, AmbiguousNodeError):
                 continue
@@ -141,6 +175,7 @@ async def build_operation_topology_advisory(
                 "anchor": {
                     "name": anchor_name,
                     "kind": anchor_kind,
+                    "target_name": resolved_target_name,
                     "health": (root.get("health") or {}).get("effective_state", "none"),
                 },
                 "dependent_count": dep_count,

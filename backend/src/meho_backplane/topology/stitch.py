@@ -32,6 +32,7 @@ Safety guardrails:
 
 from __future__ import annotations
 
+import ipaddress
 import uuid
 from collections import defaultdict
 from datetime import datetime
@@ -243,6 +244,16 @@ async def stitch_tenant_identities(
 
             # 4. Determine best stitched edge per (from_id, to_id, kind).
             for (key_type, key_value), nids in nodes_by_key.items():
+                # Never auto-stitch two assets across targets solely on a private
+                # RFC1918/ULA IP address — distinct lab/VPC/site networks frequently
+                # reuse the same private IPs for completely unrelated machines.
+                if key_type == "ip":
+                    try:
+                        if ipaddress.ip_address(key_value).is_private:
+                            continue
+                    except ValueError:
+                        continue
+
                 group_nodes = [node_map[nid] for nid in nids if nid in node_map]
                 if len(group_nodes) < 2:
                     continue

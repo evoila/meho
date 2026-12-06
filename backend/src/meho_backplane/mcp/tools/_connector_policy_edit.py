@@ -28,12 +28,14 @@ from meho_backplane.mcp.tools._connector_shared import (
     raise_invalid_params_for_connector_not_found,
     raise_invalid_params_for_edit_value_error,
     raise_invalid_params_for_legacy_tenant_copy,
+    raise_invalid_params_for_switch_on,
 )
 from meho_backplane.operations.ingest import (
     BuiltinConnectorWriteForbiddenError,
     ConnectorNotFoundError,
     LegacyTenantConnectorCopyError,
 )
+from meho_backplane.operations.switch_on_rule import SwitchOnNeedsPersonError
 from meho_backplane.policy.switches import custom_policy_on
 from meho_backplane.settings import get_settings
 
@@ -74,6 +76,8 @@ async def request_policy_edit_from_tool(
             f"meho_connector_edit_op: policy_edit_needs_person: {exc}",
             data={"error_code": "policy_edit_needs_person"},
         ) from exc
+    except SwitchOnNeedsPersonError as exc:
+        raise_invalid_params_for_switch_on(exc, "meho_connector_edit_op")
     except BuiltinConnectorWriteForbiddenError as exc:
         raise_invalid_params_for_builtin_write_forbidden(exc)
     except LegacyTenantConnectorCopyError as exc:

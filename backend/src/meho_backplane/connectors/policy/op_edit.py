@@ -13,7 +13,9 @@ such an edit (an override), is a change of the policy. The REST routes,
   run are refused before anything waits (:func:`op_edit_requester_refusal`);
 * every check of the edit runs before the request waits, as for a person
   with a fresh sign-in (:func:`check_op_edit`); a refused edit makes no
-  request;
+  request. An edit with ``is_enabled=true`` on an operation that is off is
+  refused for a caller who is not a person in the web console
+  (:class:`~meho_backplane.operations.switch_on_rule.SwitchOnNeedsPersonError`);
 * the request waits until an admin approves it with a click in the web
   console. Only a platform admin approves an edit that ends approval
   (``ends_approval`` on the card) or that changes the whole install
@@ -50,6 +52,7 @@ from meho_backplane.operations.secondary_target_policy import (
     approved_requester_sub,
     approved_requester_subject,
 )
+from meho_backplane.operations.switch_on_rule import SwitchOnNeedsPersonError, may_switch_on
 from meho_backplane.operations.typed_register import (
     register_typed_operation,
     remove_built_in_operation_rows,
@@ -364,6 +367,8 @@ async def check_op_edit(operator: Operator, params: dict[str, Any]) -> dict[str,
         reason=params.get("reason"),
         row_edit=any(params.get(name) is not None for name in _ROW_FIELDS),
         tighten_only=bool(params.get("tighten_only")),
+        is_enabled=params.get("is_enabled"),
+        may_switch_on=may_switch_on(operator),
     )
     return _edit_card(params, result, scope_tenant_id, row_tenant_id)
 
@@ -415,6 +420,7 @@ async def _refusal_of(check: Any, ctx: PreviewContext) -> str | None:
         await check(ctx.operator, ctx.params)
     except (
         PolicyEditAskRefused,
+        SwitchOnNeedsPersonError,
         ValueError,
         OverrideNotFoundError,
         ConnectorNotFoundError,

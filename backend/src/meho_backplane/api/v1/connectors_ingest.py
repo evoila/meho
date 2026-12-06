@@ -305,6 +305,7 @@ from meho_backplane.operations.ingest.list_connectors import (
 )
 from meho_backplane.operations.meta_tools import ConnectorNotIngestedError
 from meho_backplane.operations.op_policy import OpPolicyEditError, OverrideNotFoundError
+from meho_backplane.operations.switch_on_rule import SwitchOnNeedsPersonError, may_switch_on
 from meho_backplane.policy.switches import custom_policy_on
 from meho_backplane.settings import get_settings
 
@@ -1591,6 +1592,11 @@ async def edit_op_endpoint(
     and ``is_enabled``: ``202`` with the approval request id, after the same
     checks as above (the fresh sign-in is the approve click). A caller who
     is not a person gets ``403``.
+
+    Only a person in the web console switches an operation on. For any
+    other caller, ``is_enabled=true`` on an operation that is off answers
+    ``403`` ``switch_on_needs_person``, and nothing of the call is stored:
+    no other field, no approval request.
     """
     classification = classification_patch(
         {"connector": connector_id, "op": op_id},
@@ -1627,6 +1633,8 @@ async def _ask_policy_edit(operator: Operator, op_id: str, params: dict[str, Any
         result, card = await request_policy_edit(operator, op_id, params)
     except PolicyEditAskRefused as exc:
         raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except SwitchOnNeedsPersonError as exc:
+        raise _switch_on_refused(exc) from exc
     except BuiltinConnectorWriteForbiddenError as exc:
         raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=exc.detail) from exc
     except LegacyTenantConnectorCopyError as exc:
@@ -1666,6 +1674,7 @@ async def apply_op_edit(
         "is_enabled": body.is_enabled,
         "reason": body.reason,
         "person_present": person_present,
+        "may_switch_on": may_switch_on(operator),
     }
     if body.custom_description is not None:
         edit_op_overrides["custom_description"] = body.custom_description
@@ -1676,6 +1685,8 @@ async def apply_op_edit(
             tenant_id=operator.tenant_id,
             **edit_op_overrides,
         )
+    except SwitchOnNeedsPersonError as exc:
+        raise _switch_on_refused(exc) from exc
     except BuiltinConnectorWriteForbiddenError as exc:
         # A built-in (global) connector row is shared by every tenant, so
         # mutating it requires platform_admin, not tenant_admin alone
@@ -1700,6 +1711,11 @@ async def apply_op_edit(
             detail=str(exc),
         ) from exc
     return EditOpResponse(warnings=warnings)
+
+
+def _switch_on_refused(exc: SwitchOnNeedsPersonError) -> HTTPException:
+    """A switch-on by a caller who is not a person in the web console: ``403``."""
+    return HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=str(exc))
 
 
 def _policy_edit_http_error(exc: OpPolicyEditError) -> HTTPException:
@@ -1801,13 +1817,20 @@ async def enable_endpoint(
     no audit row and returns 204. State-machine guards apply (see
     :meth:`ReviewService.enable_connector`); a forbidden source
     state yields 409.
+
+    Only a person in the web console switches a connector on. Any other
+    caller gets ``403`` ``switch_on_needs_person`` when a group would go to
+    ``enabled``, and nothing is changed.
     """
     service = ReviewService(operator)
     try:
         await service.enable_connector(
             connector_id,
             tenant_id=operator.tenant_id,
+            may_switch_on=may_switch_on(operator),
         )
+    except SwitchOnNeedsPersonError as exc:
+        raise _switch_on_refused(exc) from exc
     except BuiltinConnectorWriteForbiddenError as exc:
         # A built-in (global) connector row is shared by every tenant, so
         # mutating it requires platform_admin, not tenant_admin alone

@@ -97,6 +97,7 @@ from tests._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
 from tests._oidc_jwt_helpers import mint_token as _mint_token
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
 from tests._oidc_jwt_helpers import public_jwks as _public_jwks
+from tests._rest_write_helpers import switch_on_at_once
 from tests._time_limits import coverage_time_limit
 from tests.fixtures.catalog import (
     FIXTURE_PROFILE_RESOURCE,
@@ -341,6 +342,12 @@ def _build_app() -> FastAPI:
 def client() -> Iterator[TestClient]:
     """``TestClient`` driving a fresh app per test."""
     yield TestClient(_build_app())
+
+
+@pytest.fixture
+def console_client() -> Iterator[TestClient]:
+    """``TestClient`` whose Admin caller is a person in the web console (switch-on at once)."""
+    yield TestClient(switch_on_at_once(_build_app()))
 
 
 # ---------------------------------------------------------------------------
@@ -2081,7 +2088,7 @@ async def test_edit_op_omitted_custom_description_preserves_existing_value(
 
 @pytest.mark.asyncio
 async def test_edit_op_enable_on_auto_shim_connector_returns_structured_warning(
-    client: TestClient,
+    console_client: TestClient,
 ) -> None:
     """``is_enabled=true`` on a shim-backed op → 200 + ``unreplaced_auto_shim`` warning.
 
@@ -2109,7 +2116,7 @@ async def test_edit_op_enable_on_auto_shim_connector_returns_structured_warning(
     key, token = _admin_token(tenant_id=tenant_a)
     with respx.mock as mock_router:
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
-        response = client.patch(
+        response = console_client.patch(
             "/api/v1/connectors/acme-rest-1.2/operations/GET:/api/v1/group-0/0",
             json={"is_enabled": True},
             headers=_authed(token),
@@ -2126,7 +2133,7 @@ async def test_edit_op_enable_on_auto_shim_connector_returns_structured_warning(
 
 @pytest.mark.asyncio
 async def test_edit_op_enable_on_hand_rolled_connector_no_warning(
-    client: TestClient,
+    console_client: TestClient,
 ) -> None:
     """``is_enabled=true`` on a hand-rolled connector's op → 200 + empty warnings.
 
@@ -2139,7 +2146,7 @@ async def test_edit_op_enable_on_hand_rolled_connector_no_warning(
     key, token = _admin_token(tenant_id=tenant_a)
     with respx.mock as mock_router:
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
-        response = client.patch(
+        response = console_client.patch(
             "/api/v1/connectors/vmware-rest-9.0/operations/GET:/api/v1/group-0/0",
             json={"is_enabled": True},
             headers=_authed(token),
@@ -2173,7 +2180,7 @@ async def test_edit_op_invalid_safety_level_returns_422(
 
 @pytest.mark.asyncio
 async def test_enable_transitions_all_groups_and_cascades(
-    client: TestClient,
+    console_client: TestClient,
 ) -> None:
     """POST /enable transitions every group to ``enabled`` + cascades ops."""
     tenant_a = uuid.uuid4()
@@ -2181,7 +2188,7 @@ async def test_enable_transitions_all_groups_and_cascades(
     key, token = _admin_token(tenant_id=tenant_a)
     with respx.mock as mock_router:
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
-        response = client.post(
+        response = console_client.post(
             "/api/v1/connectors/vmware-rest-9.0/enable",
             headers=_authed(token),
         )
@@ -2316,7 +2323,7 @@ async def test_enable_builtin_only_forbidden_for_tenant_admin(client: TestClient
 
 
 @pytest.mark.asyncio
-async def test_enable_builtin_only_succeeds_for_platform_admin(client: TestClient) -> None:
+async def test_enable_builtin_only_succeeds_for_platform_admin(console_client: TestClient) -> None:
     """The fix: a ``platform_admin`` enables a built-in-only connector (204, not 404).
 
     The route calls ``enable_connector(..., tenant_id=operator.tenant_id)``,
@@ -2328,7 +2335,7 @@ async def test_enable_builtin_only_succeeds_for_platform_admin(client: TestClien
     key, token = _admin_token(tenant_id=operator_tenant, platform_admin=True)
     with respx.mock as mock_router:
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
-        response = client.post(
+        response = console_client.post(
             "/api/v1/connectors/vmware-rest-9.0/enable",
             headers=_authed(token),
         )
@@ -2373,14 +2380,14 @@ async def test_edit_group_builtin_only_forbidden_for_tenant_admin(client: TestCl
 
 
 @pytest.mark.asyncio
-async def test_edit_op_builtin_only_succeeds_for_platform_admin(client: TestClient) -> None:
+async def test_edit_op_builtin_only_succeeds_for_platform_admin(console_client: TestClient) -> None:
     """``PATCH /operations/{op_id}`` on a built-in-only row lands for platform_admin."""
     operator_tenant = uuid.uuid4()
     await _seed_connector(tenant_id=None)
     key, token = _admin_token(tenant_id=operator_tenant, platform_admin=True)
     with respx.mock as mock_router:
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
-        response = client.patch(
+        response = console_client.patch(
             "/api/v1/connectors/vmware-rest-9.0/operations/GET:/api/v1/group-0/0",
             json={"is_enabled": True},
             headers=_authed(token),
@@ -2394,7 +2401,7 @@ async def test_edit_op_builtin_only_succeeds_for_platform_admin(client: TestClie
 
 
 def test_ingest_returns_503_when_llm_client_unavailable(
-    client: TestClient,
+    console_client: TestClient,
     tmp_path: Any,
     stub_embedding_service: AsyncMock,
 ) -> None:
@@ -2429,7 +2436,7 @@ paths:
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
         spec_url = _register_spec_at_https(mock_router, spec_path, path="spec-503.yaml")
-        response = client.post(
+        response = console_client.post(
             "/api/v1/connectors/ingest",
             json={
                 "product": "test",
@@ -2445,7 +2452,7 @@ paths:
 
 
 def test_ingest_refuses_an_overlay_that_differs_from_the_floors(
-    client: TestClient,
+    console_client: TestClient,
     tmp_path: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2499,7 +2506,7 @@ paths:
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
         spec_url = _register_spec_at_https(mock_router, spec_path, path="spec-overlay.yaml")
-        response = client.post(
+        response = console_client.post(
             "/api/v1/connectors/ingest",
             json={
                 "product": "overlaytest",
@@ -2519,7 +2526,7 @@ paths:
 
 
 def test_ingest_dry_run_returns_parse_counts_without_writes(
-    client: TestClient, tmp_path: Any
+    console_client: TestClient, tmp_path: Any
 ) -> None:
     """``dry_run=true`` parses the spec but does not write or run the LLM."""
     spec_path = tmp_path / "spec.yaml"
@@ -2553,7 +2560,7 @@ paths:
     with respx.mock as mock_router:
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
         spec_url = _register_spec_at_https(mock_router, spec_path, path="spec-dryrun.yaml")
-        response = client.post(
+        response = console_client.post(
             "/api/v1/connectors/ingest",
             json={
                 "product": "test",

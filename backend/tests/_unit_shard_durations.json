@@ -1277,6 +1277,7 @@
   "tests/test_step_override_policy.py": 8.84,
   "tests/test_stored_answer_retention.py": 21.7,
   "tests/test_stored_short_kubernetes_paths_wait.py": 12.73,
+  "tests/test_switch_on_needs_person.py": 38.42,
   "tests/test_target_change_drops_kept_login.py": 1.48,
   "tests/test_target_change_seen_by_every_process.py": 0.48,
   "tests/test_target_connector_mismatch.py": 1.42,

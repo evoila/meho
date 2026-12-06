@@ -59,6 +59,7 @@ func newEnableCmd() *cobra.Command {
 		Short:           "Flip a staged or disabled connector to enabled (operations dispatchable)",
 		Action:          "enabled",
 		ConfirmQuestion: "Enable connector %s — all ops with is_enabled=true become dispatchable. Continue?",
+		Rule:            switchOnRuleHelp,
 	})
 }
 
@@ -83,6 +84,9 @@ type transitionParams struct {
 	// The delete verb needs its own: it calls a DELETE route and a
 	// repeat call answers 404 instead of the current state.
 	Long string
+	// Rule, when set, ends the default help text (enable: who may
+	// switch a connector on).
+	Rule string
 }
 
 func newTransitionCmd(p transitionParams) *cobra.Command {
@@ -101,6 +105,9 @@ func newTransitionCmd(p transitionParams) *cobra.Command {
 			"Role: tenant_admin.",
 			p.Verb, p.Verb, p.Action,
 		)
+		if p.Rule != "" {
+			long += "\n\n" + p.Rule
+		}
 	}
 	cmd := &cobra.Command{
 		Use:           string(p.Verb) + " <connector_id>",

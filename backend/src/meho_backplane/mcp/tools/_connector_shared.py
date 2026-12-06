@@ -58,6 +58,7 @@ from meho_backplane.operations.ingest import (
 )
 from meho_backplane.operations.ingest.error_envelopes import build_attributes_not_confirmable_detail
 from meho_backplane.operations.ingest.group_attributes import AttributesNotConfirmableError
+from meho_backplane.operations.switch_on_rule import SwitchOnNeedsPersonError
 
 # Op-class strings keep parity with the audit table conventions used
 # by :mod:`meho_backplane.broadcast.classify` for the credential /
@@ -402,3 +403,14 @@ def raise_invalid_params_for_builtin_write_forbidden(
     decision row once the wrapper rows are retired (#3757).
     """
     raise McpPermissionDeniedError(str(exc), data=exc.detail) from exc
+
+
+def raise_invalid_params_for_switch_on(exc: SwitchOnNeedsPersonError, tool: str) -> NoReturn:
+    """Map a refused switch-on onto ``-32602`` ``switch_on_needs_person``.
+
+    An MCP call always comes with a token, so it never comes from a person
+    in the web console: a switch-on from ``meho_connector_edit_op`` or
+    ``meho_connector_enable`` is refused, with the same code and text as the
+    REST routes give.
+    """
+    raise McpInvalidParamsError(f"{tool}: {exc}", data={"error_code": exc.code}) from exc

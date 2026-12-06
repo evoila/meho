@@ -11,6 +11,10 @@ write gate (role, then a person) and marks the caller as a web session.
 A settings import that adds or changes targets applies only for a web
 session too; :func:`settings_import_at_once` does the same for the import
 route of the shared app, for the length of a ``with`` block.
+
+Only a person in the web console switches an operation, a connector or a
+tenant setting on; :func:`switch_on_at_once` marks the caller of the
+connector routes of *app* as one.
 """
 
 from __future__ import annotations
@@ -20,6 +24,8 @@ from contextlib import contextmanager
 
 from fastapi import Depends, FastAPI
 
+from meho_backplane.api.v1 import connector_tenant_settings as tenant_settings_api
+from meho_backplane.api.v1 import connectors_ingest as connectors_api
 from meho_backplane.api.v1 import instance_settings as settings_api
 from meho_backplane.api.v1 import targets as targets_api
 from meho_backplane.api.v1 import topology as topology_api
@@ -39,6 +45,25 @@ def run_writes_at_once(app: FastAPI) -> FastAPI:
     """Mark the caller of the REST write routes of *app* as a web session."""
     app.dependency_overrides[targets_api._require_admin_person] = _targets_person
     app.dependency_overrides[topology_api._require_admin_person] = _topology_person
+    return app
+
+
+def _connectors_person(operator: Operator = Depends(verify_jwt_and_bind)) -> Operator:
+    checked = connectors_api._require_admin.dependency(operator)
+    return checked.model_copy(update={"web_session": True})
+
+
+def _tenant_settings_person(operator: Operator = Depends(verify_jwt_and_bind)) -> Operator:
+    checked = tenant_settings_api._require_admin.dependency(operator)
+    return checked.model_copy(update={"web_session": True})
+
+
+def switch_on_at_once(app: FastAPI) -> FastAPI:
+    """Mark the caller of the Admin connector routes of *app* as a person in the web console."""
+    app.dependency_overrides[connectors_api._require_admin.dependency] = _connectors_person
+    app.dependency_overrides[tenant_settings_api._require_admin.dependency] = (
+        _tenant_settings_person
+    )
     return app
 
 

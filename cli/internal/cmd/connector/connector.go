@@ -353,7 +353,8 @@ func withoutURLQuery(err error) error {
 //   - 401 → auth_expired (refresh impossible / token rejected).
 //   - 403 → insufficient_role; the mutating verbs (ingest /
 //     edit-* / enable / disable) all require tenant_admin, so the
-//     hint names the role.
+//     hint names the role. The switch-on refusal
+//     (switch_on_needs_person) prints the backplane's text instead.
 //   - Other non-2xx → unexpected with the raw body.
 func renderHTTPStatus(
 	cmd *cobra.Command,
@@ -373,6 +374,9 @@ func renderHTTPStatus(
 			jsonOut,
 		)
 	case http.StatusForbidden:
+		if detail, ok := switchOnRefusal(body); ok {
+			return output.RenderError(cmd.ErrOrStderr(), output.InsufficientRole(detail), jsonOut)
+		}
 		return output.RenderError(cmd.ErrOrStderr(),
 			output.InsufficientRole(fmt.Sprintf(
 				"call %s: HTTP 403: %s (this verb requires tenant_admin role)",

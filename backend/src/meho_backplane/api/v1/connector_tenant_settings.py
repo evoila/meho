@@ -31,6 +31,11 @@ Errors: 404 when the connector has no built-in operations or the operation /
 group does not exist; 409 ``tenant_owns_connector`` when the tenant has its
 own copy of the connector (its own rows are then the switch). Every change
 writes one audit row (``meho_connector_tenant_setting``).
+
+Only a person in the web console switches an operation on for a tenant.
+Any other caller gets 403 ``switch_on_needs_person`` for a write that turns
+an operation on (also "back to the install default"), and nothing is
+stored. A switch-off is not changed.
 """
 
 from __future__ import annotations
@@ -43,6 +48,7 @@ from pydantic import BaseModel, ConfigDict
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import authorize_tenant_scope, require_role
+from meho_backplane.operations.switch_on_rule import SwitchOnNeedsPersonError, may_switch_on
 from meho_backplane.operations.tenant_operation_settings import (
     TenantOperationSettingItem,
     TenantOperationSettingNotFoundError,
@@ -92,9 +98,11 @@ class TenantGroupSettingResponse(BaseModel):
 
 
 def _http_error(
-    exc: TenantOwnsConnectorError | TenantOperationSettingNotFoundError,
+    exc: TenantOwnsConnectorError | TenantOperationSettingNotFoundError | SwitchOnNeedsPersonError,
 ) -> HTTPException:
-    """Map a service error to 409 (tenant has its own copy) or 404."""
+    """Map a service error to 403 (a refused switch-on), 409 (the tenant has a copy) or 404."""
+    if isinstance(exc, SwitchOnNeedsPersonError):
+        return HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=str(exc))
     if isinstance(exc, TenantOwnsConnectorError):
         return HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
@@ -144,8 +152,13 @@ async def set_tenant_operation_setting_endpoint(
             connector_id=connector_id,
             op_id=op_id,
             enabled=body.enabled,
+            may_switch_on=may_switch_on(operator),
         )
-    except (TenantOwnsConnectorError, TenantOperationSettingNotFoundError) as exc:
+    except (
+        TenantOwnsConnectorError,
+        TenantOperationSettingNotFoundError,
+        SwitchOnNeedsPersonError,
+    ) as exc:
         raise _http_error(exc) from exc
 
 
@@ -169,8 +182,13 @@ async def set_tenant_group_setting_endpoint(
             connector_id=connector_id,
             group_key=group_key,
             enabled=body.enabled,
+            may_switch_on=may_switch_on(operator),
         )
-    except (TenantOwnsConnectorError, TenantOperationSettingNotFoundError) as exc:
+    except (
+        TenantOwnsConnectorError,
+        TenantOperationSettingNotFoundError,
+        SwitchOnNeedsPersonError,
+    ) as exc:
         raise _http_error(exc) from exc
     return TenantGroupSettingResponse(
         connector_id=connector_id,

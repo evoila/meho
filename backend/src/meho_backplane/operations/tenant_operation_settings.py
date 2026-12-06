@@ -31,6 +31,12 @@ default stays the existing ``edit-op`` / ``enable`` paths, which need
 
 Every change writes one audit row in the same transaction. A call that
 changes nothing writes no row, like the other connector review actions.
+
+A write that turns an operation on for the tenant (its value in force goes
+from off to on, also "back to the install default") takes ``may_switch_on``:
+``False`` for a caller who is not a person in the web console. Then it
+raises :class:`~meho_backplane.operations.switch_on_rule.SwitchOnNeedsPersonError`
+in its transaction and stores nothing. A switch-off is not changed.
 """
 
 from __future__ import annotations
@@ -52,6 +58,11 @@ from meho_backplane.db.models import (
     TenantOperationSetting,
 )
 from meho_backplane.operations._lookup import parse_connector_id
+from meho_backplane.operations.switch_on_rule import (
+    SwitchOnNeedsPersonError,
+    switch_on_tenant_group,
+    switch_on_tenant_operation,
+)
 
 __all__ = [
     "OP_TENANT_OPERATION_SETTING",
@@ -111,6 +122,11 @@ class TenantOperationSettingsResponse(BaseModel):
     items: list[TenantOperationSettingItem]
 
 
+def _in_force(default_enabled: bool, tenant_enabled: bool | None) -> bool:
+    """Whether the operation is on for the tenant: its own setting, else the install default."""
+    return default_enabled if tenant_enabled is None else tenant_enabled
+
+
 def _item(
     op_id: str,
     group_key: str | None,
@@ -122,7 +138,7 @@ def _item(
         group_key=group_key,
         default_enabled=default_enabled,
         tenant_enabled=tenant_enabled,
-        enabled=default_enabled if tenant_enabled is None else tenant_enabled,
+        enabled=_in_force(default_enabled, tenant_enabled),
     )
 
 
@@ -213,17 +229,28 @@ async def _apply(
     operator: Operator,
     tenant_id: uuid.UUID,
     triple: tuple[str, str, str],
-    op_ids: list[str],
+    ops: list[tuple[str, str | None, bool]],
     enabled: bool | None,
+    switch_on: SwitchOnNeedsPersonError | None,
 ) -> list[str]:
-    """Write *enabled* for every op in *op_ids*; return the op ids that changed."""
+    """Write *enabled* for every op in *ops*; return the op ids that changed.
+
+    *ops* are ``(op_id, group_key, install default)``. *switch_on*, when
+    given, is raised before anything is written if an operation would go
+    from off to on.
+    """
     product, version, impl_id = triple
     current = await load_tenant_settings(
         session, tenant_id=tenant_id, product=product, version=version, impl_id=impl_id
     )
-    changed = [op_id for op_id in op_ids if current.get(op_id) != enabled]
+    changed = [op_id for op_id, _, _ in ops if current.get(op_id) != enabled]
     if not changed:
         return []
+    if switch_on is not None and any(
+        not _in_force(default, current.get(op_id)) and _in_force(default, enabled)
+        for op_id, _, default in ops
+    ):
+        raise switch_on
     await session.execute(
         delete(TenantOperationSetting).where(
             TenantOperationSetting.tenant_id == tenant_id,
@@ -279,12 +306,15 @@ async def set_operation_setting(
     connector_id: str,
     op_id: str,
     enabled: bool | None,
+    may_switch_on: bool = True,
 ) -> TenantOperationSettingItem:
     """Set *tenant_id*'s own setting for one built-in operation.
 
     ``enabled=None`` removes the setting, so the tenant uses the install
     default again. The caller has already checked that *operator* may act
-    on *tenant_id*. Returns the operation with both values.
+    on *tenant_id*. *may_switch_on* ``False`` refuses a write that turns the
+    operation on (:class:`SwitchOnNeedsPersonError`). Returns the operation
+    with both values.
     """
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
@@ -303,8 +333,13 @@ async def set_operation_setting(
             operator=operator,
             tenant_id=tenant_id,
             triple=triple,
-            op_ids=[op_id],
+            ops=ops,
             enabled=enabled,
+            switch_on=None
+            if may_switch_on
+            else SwitchOnNeedsPersonError(
+                switch_on_tenant_operation(connector_id, op_id, tenant_id)
+            ),
         )
         if changed:
             await _audit(
@@ -329,13 +364,16 @@ async def set_group_setting(
     connector_id: str,
     group_key: str,
     enabled: bool | None,
+    may_switch_on: bool = True,
 ) -> list[TenantOperationSettingItem]:
     """Set *tenant_id*'s own setting for every built-in operation in one group.
 
     A group setting is the same per-operation setting written for each
     operation in the group, the way the install-default group enable
     cascades onto each operation. ``enabled=None`` removes the settings.
-    One audit row covers the whole group. Returns the group's operations.
+    One audit row covers the whole group. *may_switch_on* ``False`` refuses
+    a write that turns any of them on (:class:`SwitchOnNeedsPersonError`).
+    Returns the group's operations.
     """
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
@@ -365,8 +403,13 @@ async def set_group_setting(
             operator=operator,
             tenant_id=tenant_id,
             triple=(product, version, impl_id),
-            op_ids=[op_id for op_id, _, _ in ops],
+            ops=ops,
             enabled=enabled,
+            switch_on=None
+            if may_switch_on
+            else SwitchOnNeedsPersonError(
+                switch_on_tenant_group(connector_id, group_key, tenant_id)
+            ),
         )
         if changed:
             await _audit(

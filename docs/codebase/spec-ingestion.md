@@ -2049,6 +2049,44 @@ itself only. Other tenants keep the install default.
 - **Scope.** Only on and off. Risk levels and approval flags are not
   per tenant.
 
+### Only a person in the web console switches on
+
+Only a person in the web console switches an operation, a group or a
+connector on. The kind of caller decides
+(`auth/caller_kind.py`): `person` switches on at once, and MEHO's own
+code (`system`: steps at start and at import) is not changed. Every other
+kind is refused: a person's token used by a tool (the command line, REST,
+MCP), an agent or service login, a hosted agent run and a runner.
+
+- **One check, in the write.** `operations/switch_on_rule.py` holds the
+  refusal (`SwitchOnNeedsPersonError`, code `switch_on_needs_person`) and
+  `may_switch_on(operator)`. The entry points pass `may_switch_on` to the
+  write. The write reads its rows in its own transaction and raises only
+  when the call turns something from off to on, before anything is
+  stored:
+  - `ReviewService.edit_op` (and `check_op_edit`, which the
+    `CUSTOM_POLICY` ask runs): `is_enabled=True` on an operation that is
+    off;
+  - `ReviewService.enable_connector`: a group that would go to `enabled`;
+  - `set_operation_setting` / `set_group_setting`: an operation whose
+    value in force for the tenant goes from off to on, also "back to the
+    install default".
+- **The entry points.** The REST routes `PATCH .../operations/{op_id}`,
+  `POST .../enable`, `PUT .../tenant-settings/operations/{op_id}` and
+  `PUT .../tenant-settings/groups/{group_key}` answer `403` with the
+  detail `switch_on_needs_person: <text>`. The MCP tools
+  `meho_connector_edit_op` and `meho_connector_enable` answer `-32602`
+  with `data.error_code = "switch_on_needs_person"`. The text names what
+  was asked for and says: switch it on in the web console, or ask an
+  Admin to do it there. The CLI prints this text for a `403` with the code.
+- **The whole call.** A call that sets `is_enabled=true` with other fields
+  is refused as a whole; nothing of it is saved. With `CUSTOM_POLICY` on,
+  such an edit is refused before it waits (no approval request), on the
+  REST route, the MCP tool and a direct `policy.op_edit` call.
+- **Not changed.** Switching off, and a call that turns nothing on (all it
+  names is on), answer as before. The console calls the same route
+  functions with its web session, so a person there switches on at once.
+
 ### Operator-selectable auth scheme on a non-catalog ingest (#2289)
 
 Boot stamping (above) makes a *shipped* profile-backed catalog row

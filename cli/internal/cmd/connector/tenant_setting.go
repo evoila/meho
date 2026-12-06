@@ -122,7 +122,9 @@ func newTenantSettingSetCmd(group bool) *cobra.Command {
 			fmt.Sprintf("--on turns %s on for this tenant, --off turns it off,\n", target) +
 			"--default removes the tenant setting so the install default applies\n" +
 			"again. Other tenants are not affected. Each change writes an audit row.\n\n" +
-			"Role: tenant_admin (platform_admin with --tenant-id for another tenant).",
+			"Role: tenant_admin (platform_admin with --tenant-id for another tenant).\n\n" +
+			switchOnRuleHelp + "\n" +
+			"--on switches on, and so does --default when the install default is on.",
 		Args:          cobra.ExactArgs(2),
 		SilenceUsage:  true,
 		SilenceErrors: true,

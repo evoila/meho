@@ -112,6 +112,7 @@ func newEditOpCmd() *cobra.Command {
 			"--category and --label set the operation's category and labels.\n" +
 			"Use them without the other flags.\n" +
 			classifyNote + "\n" +
+			switchOnRuleHelp + " --enable switches on.\n\n" +
 			"Role: tenant_admin.",
 		Args:          cobra.ExactArgs(2),
 		SilenceUsage:  true,

@@ -150,6 +150,7 @@ from meho_backplane.mcp.tools._connector_shared import (
     raise_invalid_params_for_connector_not_found,
     raise_invalid_params_for_edit_value_error,
     raise_invalid_params_for_legacy_tenant_copy,
+    raise_invalid_params_for_switch_on,
 )
 from meho_backplane.mcp.tools._short_tool_texts import CONNECTOR_LIST_SHORT
 from meho_backplane.operations._catalog_guard import catalog_refuses_target
@@ -166,6 +167,7 @@ from meho_backplane.operations.ingest import (
 )
 from meho_backplane.operations.ingest.exceptions import ReadsByVerbRetiredError
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
+from meho_backplane.operations.switch_on_rule import SwitchOnNeedsPersonError, may_switch_on
 from meho_backplane.targets.resolver import (
     AmbiguousTargetError,
     TargetNotFoundError,
@@ -702,6 +704,10 @@ async def _edit_op_handler(
     ``requires_approval`` waits for an admin's click in the web console
     (:func:`~meho_backplane.mcp.tools._connector_policy_edit.request_policy_edit_from_tool`);
     it still refuses a looser edit before anything waits.
+
+    ``is_enabled=true`` on an operation that is off is refused
+    (``-32602`` ``switch_on_needs_person``): only a person in the web
+    console switches on. The whole call is refused; nothing is stored.
     """
     connector_id: str = arguments["connector_id"]
     op_id: str = arguments["op_id"]
@@ -729,8 +735,11 @@ async def _edit_op_handler(
             op_id,
             tenant_id=tenant_id,
             tighten_only=True,
+            may_switch_on=may_switch_on(operator),
             **patch,
         )
+    except SwitchOnNeedsPersonError as exc:
+        raise_invalid_params_for_switch_on(exc, "meho_connector_edit_op")
     except BuiltinConnectorWriteForbiddenError as exc:
         # Built-in row + tenant_admin without platform_admin → -32602
         # builtin_connector_write_forbidden (#3616 parity), not the
@@ -760,12 +769,20 @@ async def _enable_handler(
     operator: Operator,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
-    """Flip every group of a connector to ``review_status='enabled'``."""
+    """Flip every group of a connector to ``review_status='enabled'``.
+
+    An MCP caller is never a person in the web console, so a call that would
+    switch a group on is refused (``-32602`` ``switch_on_needs_person``).
+    """
     connector_id: str = arguments["connector_id"]
     tenant_id = _coerce_tenant_id(arguments.get("tenant_id"))
     service = ReviewService(operator)
     try:
-        await service.enable_connector(connector_id, tenant_id=tenant_id)
+        await service.enable_connector(
+            connector_id, tenant_id=tenant_id, may_switch_on=may_switch_on(operator)
+        )
+    except SwitchOnNeedsPersonError as exc:
+        raise_invalid_params_for_switch_on(exc, "meho_connector_enable")
     except BuiltinConnectorWriteForbiddenError as exc:
         # Built-in row + tenant_admin without platform_admin → -32602
         # builtin_connector_write_forbidden (#3616 parity), not the
@@ -1081,7 +1098,10 @@ register_mcp_tool(
             "STICKS: a subsequent meho_connector_enable will NOT "
             "clobber the operator's per-op disable. Do not use this "
             "to flip whole-connector state — pair with "
-            "meho_connector_enable / meho_connector_disable for that." + CLASSIFICATION_TEXT
+            "meho_connector_enable / meho_connector_disable for that. "
+            "Only a person in the web console switches an operation on: "
+            "is_enabled=true on an operation that is off is refused "
+            "(switch_on_needs_person) and nothing of the call is stored." + CLASSIFICATION_TEXT
         ),
         inputSchema={
             "type": "object",
@@ -1135,7 +1155,10 @@ register_mcp_tool(
             "Idempotent — already-enabled groups are a no-op (no audit "
             "row written). DO NOT use this on a connector that's still "
             "actively being reviewed; the agent surface starts "
-            "dispatching its operations the moment this returns."
+            "dispatching its operations the moment this returns. "
+            "Only a person in the web console switches a connector on: "
+            "a call that would switch a group on is refused "
+            "(switch_on_needs_person) and nothing is changed."
         ),
         inputSchema={
             "type": "object",

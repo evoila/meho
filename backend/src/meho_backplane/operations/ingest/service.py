@@ -195,6 +195,11 @@ from meho_backplane.operations.op_policy import (
     load_overrides,
     remove_override,
 )
+from meho_backplane.operations.switch_on_rule import (
+    SwitchOnNeedsPersonError,
+    refuse_op_switch_on,
+    switch_on_connector,
+)
 from meho_backplane.operations.tenant_operation_settings import load_tenant_settings
 from meho_backplane.settings import get_settings
 
@@ -1070,6 +1075,7 @@ class ReviewService:
         tighten_only: bool = False,
         policy_scope_tenant_id: UUID | _UnsetType | None = _UNSET,
         card_check: Callable[[PolicyEditResult, UUID | None, UUID | None], None] | None = None,
+        may_switch_on: bool = True,
     ) -> list[EditOpWarning]:
         """Update operator-controlled overrides on one :class:`EndpointDescriptor`.
 
@@ -1147,9 +1153,9 @@ class ReviewService:
             tighten_only=tighten_only,
             policy_scope_tenant_id=policy_scope_tenant_id,
             card_check=card_check,
+            may_switch_on=may_switch_on,
         )
-        # Probe only after the write landed: a 404/400 path above must
-        # never emit an advisory for an edit that didn't happen.
+        # Probe only after the write landed: a refused edit never emits an advisory.
         if is_enabled is True:
             return enable_time_auto_shim_warnings(connector_id, op_id, scope)
         return []
@@ -1170,12 +1176,18 @@ class ReviewService:
         tighten_only: bool,
         policy_scope_tenant_id: UUID | _UnsetType | None,
         card_check: Callable[[PolicyEditResult, UUID | None, UUID | None], None] | None,
+        may_switch_on: bool,
     ) -> ConnectorScope:
         """Apply one :meth:`edit_op` and its audit row in one transaction; return the scope.
 
         *card_check*, when given, gets the effect of the edit (both values,
         the scope of the override, the tenant of the row) in this transaction,
         before the commit; an error it raises writes nothing.
+
+        *may_switch_on* ``False`` (a caller who is not a person in the web
+        console) makes ``is_enabled=True`` on an operation that is off raise
+        :class:`~meho_backplane.operations.switch_on_rule.SwitchOnNeedsPersonError`;
+        the whole edit writes nothing.
         """
         row_edit = custom_description is not _UNSET or is_enabled is not None
         row_edit = row_edit or llm_instructions is not None
@@ -1189,6 +1201,9 @@ class ReviewService:
                 builtin_needs_platform_admin=row_edit,
             )
             op_row = await load_op(session, scope, connector_id, op_id)
+            refuse_op_switch_on(
+                connector_id, op_id, op_row.is_enabled, is_enabled, may_switch_on=may_switch_on
+            )
             if isinstance(policy_scope_tenant_id, _UnsetType):
                 policy_scope_tenant_id = self._policy_scope_tenant_id(scope)
             policy = await self._apply_policy_edit(
@@ -1313,6 +1328,8 @@ class ReviewService:
         row_edit: bool,
         tighten_only: bool,
         policy_scope_tenant_id: UUID | _UnsetType | None = _UNSET,
+        is_enabled: bool | None = None,
+        may_switch_on: bool = True,
     ) -> tuple[PolicyEditResult, UUID | None, UUID | None]:
         """Run the checks of one :meth:`edit_op` and write nothing.
 
@@ -1321,7 +1338,8 @@ class ReviewService:
         sign-in, because the approved run is that click. *row_edit* says
         whether the edit also sets ``custom_description`` or ``is_enabled``.
         *policy_scope_tenant_id* is where the override goes; left out, it is
-        worked out from the operator, as :meth:`edit_op` does.
+        worked out from the operator, as :meth:`edit_op` does. *is_enabled*
+        and *may_switch_on* refuse a switch-on as :meth:`edit_op` does.
 
         Returns what would change (always the old and new risk level and
         approval), where the override would be stored (a tenant UUID, or
@@ -1337,6 +1355,9 @@ class ReviewService:
                 builtin_needs_platform_admin=row_edit,
             )
             op_row = await load_op(session, scope, connector_id, op_id)
+            refuse_op_switch_on(
+                connector_id, op_id, op_row.is_enabled, is_enabled, may_switch_on=may_switch_on
+            )
             if isinstance(policy_scope_tenant_id, _UnsetType):
                 policy_scope_tenant_id = self._policy_scope_tenant_id(scope)
             result = await self._apply_policy_edit(
@@ -1648,6 +1669,7 @@ class ReviewService:
         connector_id: str,
         *,
         tenant_id: UUID | None,
+        may_switch_on: bool = True,
     ) -> None:
         """Transition every group in *connector_id* to ``'enabled'``.
 
@@ -1662,6 +1684,11 @@ class ReviewService:
         ``is_enabled=False`` (operator override). The cascade covers
         the connector's ungrouped (``group_id IS NULL``) descriptors
         too (#3681) — a full enable leaves nothing at default-deny.
+
+        *may_switch_on* ``False`` (a caller who is not a person in the web
+        console) raises
+        :class:`~meho_backplane.operations.switch_on_rule.SwitchOnNeedsPersonError`
+        when a group would go to ``enabled``; nothing is written.
         """
         await self._transition_connector(
             connector_id,
@@ -1669,6 +1696,7 @@ class ReviewService:
             target_status="enabled",
             allowed_source=("staged", "disabled"),
             op_id=OP_ENABLE_CONNECTOR,
+            may_switch_on=may_switch_on,
         )
 
     async def enable_reads(self, connector_id: str) -> NoReturn:
@@ -2072,6 +2100,7 @@ class ReviewService:
         target_status: str,
         allowed_source: tuple[str, ...],
         op_id: str,
+        may_switch_on: bool = True,
     ) -> None:
         """Shared body of :meth:`enable_connector` + :meth:`disable_connector`.
 
@@ -2104,6 +2133,8 @@ class ReviewService:
                 )
             if not transitionable:
                 return
+            if not may_switch_on:
+                raise SwitchOnNeedsPersonError(switch_on_connector(connector_id))
             transitioned_keys: list[str] = []
             for group in transitionable:
                 group.review_status = target_status

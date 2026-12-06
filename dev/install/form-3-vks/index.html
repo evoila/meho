@@ -4381,8 +4381,9 @@ install):</p>
 <p>Then write <code>values.yaml</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="nt">image</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">tag</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">v0.45.0</span>
+<span class="c1"># Only with no internet (Step 2). Otherwise leave out these four lines,</span>
+<span class="c1"># also the line "global:". An empty "global:" stops the install.</span>
 <span class="nt">global</span><span class="p">:</span>
-<span class="w">  </span><span class="c1"># Only with no internet (Step 2). Leave out these lines otherwise.</span>
 <span class="w">  </span><span class="nt">imageRegistry</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">registry.example.com/meho</span>
 <span class="w">  </span><span class="nt">imagePullSecrets</span><span class="p">:</span>
 <span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">registry-pull</span>

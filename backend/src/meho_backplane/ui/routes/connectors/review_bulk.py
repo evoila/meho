@@ -5,10 +5,17 @@
 
 The drawer loads this table after it opens. It lists the groups of the
 connector that still wait
-(:func:`~meho_backplane.operations.ingest.bulk_confirm.waiting_groups`): per
-group the number of imported operations, how many are switched on, and what
-"as suggested" stores, in counts. An Admin ticks groups and confirms them in
-one step.
+(:meth:`~meho_backplane.operations.ingest.service.ReviewService.waiting_groups`):
+per group the number of imported operations, how many are switched on, and
+what "as suggested" stores, in counts. An Admin ticks groups and confirms
+them in one step. A group with an operation whose suggestion has no delete
+answer has no tick box.
+
+Both routes check the read role of the drawer first
+(:func:`~meho_backplane.ui.routes.connectors.review_drawer._require_review_role`).
+A refusal that tells about the connector (not found, a former product name,
+no Admin role) is shown only to a person who may open the drawer; anyone
+else gets the drawer's ``403``.
 
 The click needs a fresh sign-in, the same check as the single "Confirm as
 suggested" button
@@ -19,7 +26,9 @@ one transaction, and a refusal of one group stores nothing. This step has no
 REST route, no CLI command and no MCP tool.
 
 Each tick box sends ``<check value>:<group key>``. The check value is what
-the page showed; the service refuses a group that changed since.
+the page showed; the service refuses the step when one group changed since.
+A stored step fires the ``meho:review-groups-confirmed`` event
+(``HX-Trigger``), so the group details that are open in the drawer load again.
 """
 
 from __future__ import annotations
@@ -29,11 +38,11 @@ from typing import Any
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse
 
-from meho_backplane.api.v1.connectors_ingest import get_review_endpoint
 from meho_backplane.auth.operator import Operator
-from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.operations.ingest._internals import ConnectorScope
-from meho_backplane.operations.ingest.bulk_confirm import waiting_groups
+from meho_backplane.operations.ingest import (
+    AmbiguousConnectorScopeError,
+    build_connector_scope_ambiguous_detail,
+)
 from meho_backplane.operations.ingest.exceptions import (
     BuiltinConnectorWriteForbiddenError,
     ConnectorNotFoundError,
@@ -62,7 +71,18 @@ from meho_backplane.ui.routes.connectors.review_drawer import (
 )
 from meho_backplane.ui.templating import get_templates
 
-__all__ = ["render_waiting_groups", "submit_bulk_confirm"]
+__all__ = [
+    "GROUPS_CONFIRMED_EVENT",
+    "GROUP_CONFIRMED_EVENT",
+    "render_waiting_groups",
+    "submit_bulk_confirm",
+]
+
+#: The event a stored single-group confirmation fires; the table loads again.
+GROUP_CONFIRMED_EVENT = "meho:review-group-confirmed"
+
+#: The event a stored bulk confirmation fires; open group details load again.
+GROUPS_CONFIRMED_EVENT = "meho:review-groups-confirmed"
 
 #: Where a person goes back to after signing in again.
 _RETURN_TO = "/ui/connectors/registry"
@@ -70,10 +90,11 @@ _RETURN_TO = "/ui/connectors/registry"
 #: Where a panel of a bulk confirmation that stored nothing goes.
 _RESULT_SLOT = "find [data-bulk-confirm-result]"
 
-#: What a refusal of the service says; each is shown in the panel as it is.
-_REFUSALS = (
-    AttributesNotConfirmableError,
-    ConfirmNeedsPersonError,
+#: Refusals about the groups; the person may open the drawer, so each is shown as it is.
+_GROUP_REFUSALS = (AttributesNotConfirmableError, ConfirmNeedsPersonError)
+
+#: Refusals that tell about the connector; shown only to a person who may open the drawer.
+_CONNECTOR_REFUSALS = (
     ConfirmNeedsTenantAdminError,
     BuiltinConnectorWriteForbiddenError,
     LegacyTenantConnectorCopyError,
@@ -92,31 +113,38 @@ async def render_waiting_groups(
 ) -> HTMLResponse:
     """Render the table of the groups of *connector_id* that still wait.
 
+    The read role is checked as the drawer checks it. The scope and the
+    groups come from one session
+    (:meth:`~meho_backplane.operations.ingest.service.ReviewService.waiting_groups`).
+
     *confirmed* (group key to operations) is the result of a bulk
     confirmation that just stored; the table then says what it stored.
     """
     _validate_connector_id(connector_id)
     _require_review_role(operator, None)
     try:
-        payload = await get_review_endpoint(
-            connector_id=connector_id, operator=operator, prefer=None
+        scope, waiting = await ReviewService(operator).waiting_groups(
+            connector_id, operator.tenant_id
         )
-    except HTTPException as exc:
+    except AmbiguousConnectorScopeError as exc:
         _require_operator_role(operator)
-        return _panel_from_http_exception(request, exc, connector_id=connector_id)
-    _require_review_role(operator, payload)
-    scope = ConnectorScope(
-        product=payload.product,
-        version=payload.version,
-        impl_id=payload.impl_id,
-        tenant_id=payload.tenant_id,
-    )
-    async with get_sessionmaker()() as session:
-        waiting = await waiting_groups(session, tenant_id=operator.tenant_id, scope=scope)
+        return _panel_from_http_exception(
+            request,
+            HTTPException(status_code=409, detail=build_connector_scope_ambiguous_detail(exc)),
+            connector_id=connector_id,
+        )
+    except (ConnectorNotFoundError, LegacyTenantConnectorCopyError) as exc:
+        _require_operator_role(operator)
+        return _panel_from_http_exception(
+            request, HTTPException(status_code=404, detail=str(exc)), connector_id=connector_id
+        )
+    if scope.tenant_id is not None or not operator.platform_admin:
+        _require_operator_role(operator)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, Any] = {
-        "connector_id": payload.connector_id,
+        "connector_id": connector_id,
         "waiting": waiting,
+        "unconfirmable": sum(1 for group in waiting if not group.confirmable),
         "can_confirm": can_confirm,
         "confirmed_groups": len(confirmed or {}),
         "confirmed_ops": sum((confirmed or {}).values()),
@@ -155,10 +183,13 @@ async def submit_bulk_confirm(
 ) -> HTMLResponse:
     """Confirm the ticked groups as suggested, then render the table again.
 
-    Without a fresh sign-in, or when MEHO refuses the step, a panel says
-    why, and nothing is stored for any group.
+    The read role of the drawer is checked first. Without a fresh sign-in,
+    or when MEHO refuses the step, a panel says why, and nothing is stored
+    for any group. A refusal that tells about the connector is shown only
+    to a person who may open the drawer.
     """
     _validate_connector_id(connector_id)
+    _require_review_role(operator, None)
     if await console_run_auth(operator) is None:
         return confirm_panel(
             request,
@@ -182,9 +213,12 @@ async def submit_bulk_confirm(
         confirmed = await ReviewService(operator).confirm_groups_as_suggested(
             connector_id, checks, tenant_id=operator.tenant_id
         )
-    except _REFUSALS as exc:
+    except _CONNECTOR_REFUSALS as exc:
+        _require_operator_role(operator)
         return confirm_panel(request, title="Not confirmed", message=str(exc), target=_RESULT_SLOT)
-    return await render_waiting_groups(
+    except _GROUP_REFUSALS as exc:
+        return confirm_panel(request, title="Not confirmed", message=str(exc), target=_RESULT_SLOT)
+    response = await render_waiting_groups(
         request,
         connector_id=connector_id,
         session_ctx=session_ctx,
@@ -192,3 +226,5 @@ async def submit_bulk_confirm(
         can_confirm=can_confirm,
         confirmed=confirmed,
     )
+    response.headers["HX-Trigger"] = GROUPS_CONFIRMED_EVENT
+    return response

@@ -122,7 +122,11 @@ from meho_backplane.operations.ingest._internals import (
     write_audit_row,
 )
 from meho_backplane.operations.ingest.api_schemas import EditOpWarning
-from meho_backplane.operations.ingest.bulk_confirm import confirm_groups_as_suggested
+from meho_backplane.operations.ingest.bulk_confirm import (
+    WaitingGroup,
+    confirm_groups_as_suggested,
+    waiting_groups,
+)
 from meho_backplane.operations.ingest.connector_registration import (
     resolve_authoring_kind,
     synthesise_profiled_class,
@@ -1732,6 +1736,22 @@ class ReviewService:
             operations_confirmed=count, confirmed_by=self._operator.sub, confirmed_at=now
         )
 
+    async def waiting_groups(
+        self, connector_id: str, tenant_id: UUID | None
+    ) -> tuple[ConnectorScope, list[WaitingGroup]]:
+        """The scope of *connector_id* and its groups that still wait.
+
+        The scope resolves as in :meth:`get_review_payload`, and the groups
+        are read in the same session
+        (:func:`~meho_backplane.operations.ingest.bulk_confirm.waiting_groups`).
+        """
+        sessionmaker = self._sessionmaker()
+        async with sessionmaker() as session:
+            scope = await self._resolve_existing_scope(
+                connector_id, tenant_id, session, allow_legacy_tenant_copy=True
+            )
+            return scope, await waiting_groups(session, scope)
+
     async def confirm_groups_as_suggested(
         self,
         connector_id: str,
@@ -1763,7 +1783,6 @@ class ReviewService:
             confirmed = await confirm_groups_as_suggested(
                 session,
                 scope,
-                connector_id=connector_id,
                 checks=checks,
                 confirmed_by=self._operator.sub,
                 now=datetime.now(UTC),

@@ -150,3 +150,30 @@ func TestRunConfirmGroupShowsTheRefusal(t *testing.T) {
 		t.Fatalf("stderr: %q", errBuf.String())
 	}
 }
+
+func TestRunConfirmGroupShowsTheRefusalForUnknownDeleteAnswers(t *testing.T) {
+	refusal := "MEHO does not know whether 2 operations delete, because they were imported " +
+		"before MEHO stored the import's delete decision: POST:/vm, PUT:/vm/{id}. Import the " +
+		"API file again, then confirm the group as suggested, or send explicit answers for " +
+		"the group. Nothing was stored."
+	srv := mockBackplane(t, map[string]mockHandler{
+		confirmGroupPath: func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(t, w, 400, map[string]string{"detail": refusal})
+		},
+	})
+	defer srv.Close()
+	primeToken(t, srv.URL)
+	cmd, _, errBuf := newConfirmGroupTestCmd()
+
+	err := runConfirmGroup(cmd, confirmGroupOptions{
+		ConnectorID: "vmware-rest-9.0", GroupKey: "vm", AsSuggested: true, BackplaneOverride: srv.URL,
+	})
+	if err == nil {
+		t.Fatal("expected an error for HTTP 400")
+	}
+	for _, want := range []string{"2 operations", "POST:/vm", "PUT:/vm/{id}", "Import the API file again"} {
+		if !strings.Contains(errBuf.String(), want) {
+			t.Fatalf("stderr has no %q: %q", want, errBuf.String())
+		}
+	}
+}

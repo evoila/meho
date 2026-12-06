@@ -425,12 +425,10 @@ async def test_an_old_copy_under_a_former_product_name_is_told_apart(
 def test_a_database_error_gives_a_clean_error_not_a_broken_list(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import meho_backplane.api.v1.connectors_imported_groups as route_mod
-
     async def _fail(*_args: Any, **_kwargs: Any) -> Any:
         raise OperationalError("SELECT", {}, Exception("the database is gone"))
 
-    monkeypatch.setattr(route_mod, "imported_counts", _fail)
+    monkeypatch.setattr("meho_backplane.api.v1.connectors_imported_groups.imported_counts", _fail)
     app = FastAPI()
     app.add_middleware(RequestContextMiddleware)
     app.include_router(imported_groups_router)

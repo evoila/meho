@@ -9,20 +9,32 @@
 
   One row per group of the connector that still waits, with the number of
   imported operations, how many are switched on, and what "as suggested"
-  stores, in counts. Groups that store a delete, a credential or an address
-  from the caller come first. An Admin ticks groups and confirms them in one
-  step; ``review-bulk-confirm.js`` keeps "select all" and the totals on the
-  button up to date. Each tick box sends ``<check value>:<group key>``.
+  stores, in counts. Counts, suggestions and check values come from one
+  read. Groups that store a delete, a credential or an address from the
+  caller come first. An Admin ticks groups and confirms them in one step;
+  ``review-bulk-confirm.js`` keeps "select all" and the totals on the button
+  up to date. Each tick box sends ``<check value>:<group key>``. A group with
+  an operation whose suggestion has no delete answer has no tick box: its
+  row says it needs a new import of the API file or the person's own
+  answers, and a line above the table counts such groups. The section loads
+  again after a single group is confirmed (``meho:review-group-confirmed``).
 
   Context contract:
     * ``connector_id``      -- str: the ``<impl_id>-<version>`` key.
     * ``waiting``           -- list[WaitingGroup]: the groups that still wait.
+    * ``unconfirmable``     -- int: groups of ``waiting`` with no tick box.
     * ``can_confirm``       -- bool: shows the tick boxes and the button.
     * ``confirmed_groups``  -- int: groups the last step stored (0: none).
     * ``confirmed_ops``     -- int: operations the last step stored.
     * ``csrf_token``        -- str: minted double-submit token.
 -#}
-<section class="mt-4" data-bulk-confirm-section>
+<section
+  class="mt-4"
+  data-bulk-confirm-section
+  hx-get="/ui/connectors/registry/{{ connector_id }}/review/waiting-groups"
+  hx-trigger="meho:review-group-confirmed from:body"
+  hx-swap="outerHTML"
+>
   {% if confirmed_groups %}
     <div role="status" class="alert alert-success text-xs" data-bulk-confirmed>
       <span>
@@ -39,6 +51,15 @@
       A call of an imported operation in these groups waits for a person.
       The counts show what "as suggested" stores.
     </p>
+    {% if unconfirmable %}
+      <p class="text-xs text-warning mt-1" data-bulk-unconfirmable>
+        {{ unconfirmable }} group{{ "" if unconfirmable == 1 else "s" }}
+        {{ "holds" if unconfirmable == 1 else "hold" }} an operation whose delete answer MEHO
+        does not know. Import the API file again, or confirm
+        {{ "it" if unconfirmable == 1 else "them" }} with your own answers
+        (<span class="font-mono">meho connector confirm-group --file</span>).
+      </p>
+    {% endif %}
     <form
       class="mt-2"
       data-bulk-confirm
@@ -74,15 +95,25 @@
                   {% if group.needs_care %}data-needs-care{% endif %}>
                 {% if can_confirm %}
                   <td>
-                    <input type="checkbox" class="checkbox checkbox-xs" name="group"
-                           value="{{ group.check }}:{{ group.group_key }}"
-                           data-ops="{{ group.imported_op_count }}"
-                           aria-label="Confirm {{ group.name }}">
+                    {% if group.confirmable %}
+                      <input type="checkbox" class="checkbox checkbox-xs" name="group"
+                             value="{{ group.check }}:{{ group.group_key }}"
+                             data-ops="{{ group.imported_op_count }}"
+                             aria-label="Confirm {{ group.name }}">
+                    {% endif %}
                   </td>
                 {% endif %}
                 <td>
                   {{ group.name }}
                   <span class="font-mono text-subtle">{{ group.group_key }}</span>
+                  {% if not group.confirmable %}
+                    <span class="block text-xs text-warning" data-needs-new-import>
+                      Needs a new import of the API file, or your own answers:
+                      MEHO does not know whether
+                      {{ group.unknown_deletes | length }}
+                      operation{{ "" if group.unknown_deletes | length == 1 else "s" }} delete.
+                    </span>
+                  {% endif %}
                 </td>
                 <td class="text-right">{{ group.imported_op_count }}</td>
                 <td class="text-right">{{ group.enabled_op_count }}</td>

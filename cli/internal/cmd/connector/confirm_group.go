@@ -46,8 +46,14 @@ func newConfirmGroupCmd() *cobra.Command {
 			"example \"read or change\" and \"deletes\". A person confirms them, one\n" +
 			"group at a time. MEHO stores them on each operation, and who confirmed\n" +
 			"the group and when.\n\n" +
-			"--as-suggested stores MEHO's suggestion: GET and HEAD read; POST, PUT\n" +
-			"and PATCH change; DELETE changes, deletes and cannot be undone.\n\n" +
+			"--as-suggested stores MEHO's suggestion: GET and HEAD read; DELETE\n" +
+			"changes, deletes and cannot be undone; every other method changes,\n" +
+			"with no delete, unless the import says the operation deletes.\n" +
+			"--as-suggested is refused (HTTP 400) when MEHO does not know whether\n" +
+			"an operation of the group deletes: it was imported before MEHO stored\n" +
+			"the import's delete decision. The refusal says how many operations\n" +
+			"and names the first ten. The two ways out: import the API file again,\n" +
+			"or send your own answers with --file.\n\n" +
 			"--file <answers.json> sends your own answer: a JSON list with one\n" +
 			"object per imported operation of the group, each with op_id and all\n" +
 			"nine attributes (effect, credential, changes_rights, caller_address,\n" +

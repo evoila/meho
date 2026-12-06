@@ -9,7 +9,11 @@
 * :meth:`ReviewService.confirm_groups_as_suggested` stores the ticked
   groups in one transaction, with one audit row per group (``bulk: true``).
   A group that changed since the page was built stores nothing for any
-  group. An agent login is refused.
+  group: another copy of the connector, a group that is gone, an operation
+  switched on or off, or an operation that joined the group. An agent login
+  is refused.
+* A group with an operation whose suggestion has no delete answer has no
+  tick box, and a request that names it is refused before any write.
 """
 
 from __future__ import annotations
@@ -24,13 +28,14 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationGroup
 from meho_backplane.operations.ingest._internals import ConnectorScope
+from meho_backplane.operations.ingest.attribute_suggestion import FloorMarks, suggest_attributes
 from meho_backplane.operations.ingest.bulk_confirm import WaitingGroup, waiting_groups
-from meho_backplane.operations.ingest.exceptions import ConnectorNotFoundError
 from meho_backplane.operations.ingest.group_attributes import (
     OP_CONFIRM_GROUP_ATTRIBUTES,
     AttributesNotConfirmableError,
     ConfirmNeedsPersonError,
     ConfirmNeedsTenantAdminError,
+    refuse_unknown_deletes,
 )
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.policy.level import level_in_force
@@ -67,6 +72,7 @@ def _operator(
     *,
     role: TenantRole = TenantRole.TENANT_ADMIN,
     kind: PrincipalKind = PrincipalKind.USER,
+    platform_admin: bool = False,
 ) -> Operator:
     return Operator(
         sub="person-7890",
@@ -76,15 +82,50 @@ def _operator(
         tenant_id=_TENANT,
         tenant_role=role,
         principal_kind=kind,
+        platform_admin=platform_admin,
     )
 
 
-async def _seed(product: str = _PRODUCT) -> None:
+def _descriptor(
+    group: OperationGroup, op_id: str, level: str, *, deletes_at_import: bool | None
+) -> EndpointDescriptor:
+    method, path = op_id.split(":", 1)
+    return EndpointDescriptor(
+        tenant_id=group.tenant_id,
+        product=group.product,
+        version=_VERSION,
+        impl_id=_IMPL_ID,
+        op_id=op_id,
+        source_kind="ingested",
+        method=method,
+        path=path,
+        summary=op_id,
+        group_id=group.id,
+        tags=["test"],
+        parameter_schema={"type": "object"},
+        safety_level=level,
+        requires_approval=False,
+        is_enabled=method == "GET",
+        deletes_at_import=deletes_at_import,
+    )
+
+
+async def _seed(
+    product: str = _PRODUCT,
+    *,
+    tenant_id: uuid.UUID | None = _TENANT,
+    unknown_deletes: frozenset[str] = frozenset(),
+) -> None:
+    """Seed the three groups. Each row holds the import's delete decision.
+
+    The op ids in *unknown_deletes* leave it empty, as an import of an
+    earlier release did.
+    """
     async with get_sessionmaker()() as session, session.begin():
         for group_key, (op_ids, level) in _GROUPS.items():
             group = OperationGroup(
                 id=uuid.uuid4(),
-                tenant_id=_TENANT,
+                tenant_id=tenant_id,
                 product=product,
                 version=_VERSION,
                 impl_id=_IMPL_ID,
@@ -95,35 +136,25 @@ async def _seed(product: str = _PRODUCT) -> None:
             )
             session.add(group)
             for op_id in op_ids:
-                method, path = op_id.split(":", 1)
                 session.add(
-                    EndpointDescriptor(
-                        tenant_id=_TENANT,
-                        product=product,
-                        version=_VERSION,
-                        impl_id=_IMPL_ID,
-                        op_id=op_id,
-                        source_kind="ingested",
-                        method=method,
-                        path=path,
-                        summary=op_id,
-                        group_id=group.id,
-                        tags=["test"],
-                        parameter_schema={"type": "object"},
-                        safety_level=level,
-                        requires_approval=False,
-                        is_enabled=method == "GET",
+                    _descriptor(
+                        group,
+                        op_id,
+                        level,
+                        deletes_at_import=None
+                        if op_id in unknown_deletes
+                        else op_id.startswith("DELETE:"),
                     )
                 )
 
 
-async def _waiting_in_order() -> list[WaitingGroup]:
+async def _waiting_in_order(scope: ConnectorScope = _SCOPE) -> list[WaitingGroup]:
     async with get_sessionmaker()() as session:
-        return await waiting_groups(session, tenant_id=_TENANT, scope=_SCOPE)
+        return await waiting_groups(session, scope)
 
 
-async def _waiting() -> dict[str, WaitingGroup]:
-    return {group.group_key: group for group in await _waiting_in_order()}
+async def _waiting(scope: ConnectorScope = _SCOPE) -> dict[str, WaitingGroup]:
+    return {group.group_key: group for group in await _waiting_in_order(scope)}
 
 
 async def _state() -> dict[str, tuple[str | None, bool | None, str | None, str]]:
@@ -237,7 +268,7 @@ async def test_a_group_that_changed_since_the_page_stores_nothing_for_any_group(
         ).scalar_one()
         row.method = "DELETE"
 
-    with pytest.raises(AttributesNotConfirmableError, match="'charlie' changed"):
+    with pytest.raises(AttributesNotConfirmableError, match="groups changed since this page"):
         await ReviewService(_operator()).confirm_groups_as_suggested(
             _CONNECTOR_ID,
             {key: group.check for key, group in waiting.items()},
@@ -257,7 +288,7 @@ async def test_a_group_confirmed_since_the_page_stores_nothing_for_any_group() -
     )
     before = await _state()
 
-    with pytest.raises(AttributesNotConfirmableError, match="'charlie' changed"):
+    with pytest.raises(AttributesNotConfirmableError, match="groups changed since this page"):
         await ReviewService(_operator()).confirm_groups_as_suggested(
             _CONNECTOR_ID,
             {key: group.check for key, group in waiting.items()},
@@ -268,12 +299,12 @@ async def test_a_group_confirmed_since_the_page_stores_nothing_for_any_group() -
 
 
 @pytest.mark.asyncio
-async def test_an_unknown_group_stores_nothing() -> None:
+async def test_a_group_that_is_gone_is_refused_as_changed_and_stores_nothing() -> None:
     await _seed()
     waiting = await _waiting()
     before = await _state()
 
-    with pytest.raises(ConnectorNotFoundError):
+    with pytest.raises(AttributesNotConfirmableError, match="groups changed since this page"):
         await ReviewService(_operator()).confirm_groups_as_suggested(
             _CONNECTOR_ID,
             {"alpha": waiting["alpha"].check, "zulu": waiting["alpha"].check},
@@ -281,6 +312,146 @@ async def test_an_unknown_group_stores_nothing() -> None:
         )
 
     assert await _state() == before
+    assert await _audit_rows() == []
+
+
+@pytest.mark.asyncio
+async def test_a_page_built_for_another_copy_of_the_connector_stores_nothing() -> None:
+    """The page lists the install copy; a tenant copy with the same API file comes in."""
+    install = ConnectorScope(product=_PRODUCT, version=_VERSION, impl_id=_IMPL_ID, tenant_id=None)
+    await _seed(tenant_id=None)
+    page = await _waiting(install)
+    await _seed(tenant_id=_TENANT)
+    assert {key: group.check for key, group in (await _waiting()).items()} != {
+        key: group.check for key, group in page.items()
+    }
+    before = await _state()
+
+    with pytest.raises(AttributesNotConfirmableError, match="groups changed since this page"):
+        await ReviewService(_operator(platform_admin=True)).confirm_groups_as_suggested(
+            _CONNECTOR_ID, {key: group.check for key, group in page.items()}, tenant_id=_TENANT
+        )
+
+    assert await _state() == before
+    assert all(by is None for _effect, _deletes, by, _level in before.values())
+    assert await _audit_rows() == []
+
+
+@pytest.mark.asyncio
+async def test_an_operation_switched_on_since_the_page_stores_nothing() -> None:
+    await _seed()
+    waiting = await _waiting()
+    assert waiting["charlie"].enabled_op_count == 0
+    async with get_sessionmaker()() as session, session.begin():
+        row = (
+            await session.execute(
+                select(EndpointDescriptor).where(EndpointDescriptor.op_id == "POST:/charlie")
+            )
+        ).scalar_one()
+        row.is_enabled = True
+    before = await _state()
+
+    with pytest.raises(AttributesNotConfirmableError, match="groups changed since this page"):
+        await ReviewService(_operator()).confirm_groups_as_suggested(
+            _CONNECTOR_ID,
+            {key: group.check for key, group in waiting.items()},
+            tenant_id=_TENANT,
+        )
+
+    assert await _state() == before
+    assert await _audit_rows() == []
+
+
+@pytest.mark.asyncio
+async def test_an_operation_that_joined_the_group_since_the_page_stores_nothing() -> None:
+    await _seed()
+    waiting = await _waiting()
+    assert waiting["charlie"].imported_op_count == 1
+    async with get_sessionmaker()() as session, session.begin():
+        group = (
+            await session.execute(
+                select(OperationGroup).where(OperationGroup.group_key == "charlie")
+            )
+        ).scalar_one()
+        session.add(_descriptor(group, "PUT:/charlie/{id}", "caution", deletes_at_import=False))
+    before = await _state()
+
+    with pytest.raises(AttributesNotConfirmableError, match="groups changed since this page"):
+        await ReviewService(_operator()).confirm_groups_as_suggested(
+            _CONNECTOR_ID, {"charlie": waiting["charlie"].check}, tenant_id=_TENANT
+        )
+
+    assert await _state() == before
+    assert await _audit_rows() == []
+
+
+@pytest.mark.asyncio
+async def test_the_counts_and_the_check_come_from_the_same_rows() -> None:
+    """Each count of a row is what the check value covers: the stored rows of the group."""
+    await _seed()
+    waiting = await _waiting()
+    async with get_sessionmaker()() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(EndpointDescriptor).where(EndpointDescriptor.product == _PRODUCT)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    for group_key, group in waiting.items():
+        mine = [row for row in rows if row.op_id.split("/")[1] == group_key]
+        assert group.imported_op_count == len(mine)
+        assert group.enabled_op_count == sum(1 for row in mine if row.is_enabled)
+
+
+@pytest.mark.asyncio
+async def test_a_group_with_no_delete_answer_has_no_tick_and_is_refused_by_name() -> None:
+    await _seed(unknown_deletes=frozenset({"POST:/charlie"}))
+    waiting = await _waiting()
+    assert waiting["charlie"].unknown_deletes == ("POST:/charlie",)
+    assert waiting["charlie"].confirmable is False
+    assert waiting["alpha"].confirmable is True
+    before = await _state()
+
+    with pytest.raises(AttributesNotConfirmableError) as refused:
+        await ReviewService(_operator()).confirm_groups_as_suggested(
+            _CONNECTOR_ID,
+            {key: group.check for key, group in waiting.items()},
+            tenant_id=_TENANT,
+        )
+
+    message = str(refused.value)
+    assert "1 operation of group 'charlie'" in message
+    assert "POST:/charlie" in message
+    assert "Import the API file again" in message
+    assert "send explicit answers for the group" in message
+    assert await _state() == before
+    assert await _audit_rows() == []
+
+    confirmed = await ReviewService(_operator()).confirm_groups_as_suggested(
+        _CONNECTOR_ID,
+        {key: waiting[key].check for key in ("alpha", "bravo")},
+        tenant_id=_TENANT,
+    )
+    assert confirmed == {"alpha": 2, "bravo": 1}
+
+
+def test_the_refusal_for_unknown_delete_answers_counts_and_names_the_first_ten() -> None:
+    facts = suggest_attributes(
+        "POST", FloorMarks(credential=None, caller_address=False), deletes=None
+    )
+    suggested = [(f"POST:/op{index:02d}", facts) for index in range(12)]
+
+    with pytest.raises(AttributesNotConfirmableError) as refused:
+        refuse_unknown_deletes(suggested)
+
+    message = str(refused.value)
+    assert "whether 12 operations delete" in message
+    assert "POST:/op09" in message
+    assert "POST:/op10" not in message
+    assert "and 2 more" in message
 
 
 @pytest.mark.asyncio

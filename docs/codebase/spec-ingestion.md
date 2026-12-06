@@ -1615,7 +1615,8 @@ the operation.
   undone, whatever the verb. So a `GET` with a delete name is suggested as
   a change that deletes: that is the stricter answer, on purpose.
   Otherwise `GET` and `HEAD`: `read`, every yes-or-no attribute no;
-  `POST`, `PUT`, `PATCH`: `change`. A removal that only a connector's own
+  every other method (`POST`, `PUT`, `PATCH`, `OPTIONS`, `TRACE`):
+  `change` with no delete. A removal that only a connector's own
   safety floor knows is not part of the import's decision. The
   credential class and the caller-address mark come from the floors (the
   op class and `x-meho-caller-address` on the row). MEHO uses the
@@ -1630,10 +1631,15 @@ the operation.
   has no answer for "deletes" and "cannot be undone": its stored risk
   level and approval flag do not prove whether a delete name raised them.
   A confirm "as suggested" of a group that holds such a row
-  is refused (400) on every way in: the REST route, the CLI and the
-  console button. The refusal names the operations and the two ways out:
-  import the API file again, or send explicit answers for the group.
-  Nothing is stored. A new import writes the decision; a new import that
+  is refused: the REST route answers 400, the CLI reports it, and the
+  console shows the refusal beside the button. The refusal says how many
+  operations have no answer, names the first ten, and gives the two ways
+  out: import the API file again, or send explicit answers for the group.
+  Nothing is stored. In the console's bulk step such a group has no tick
+  box: the bulk route refuses a request that names it before any write,
+  and the console shows the refusal below the table; the text names the
+  group too. One helper builds this check and its text for both steps
+  (`refuse_unknown_deletes` in `ingest/group_attributes.py`). A new import writes the decision; a new import that
   only writes it keeps a confirmed group confirmed. A person's explicit
   answer is not changed by a new import: with an empty decision, a "does
   not delete" for such a row can only come from a person's explicit
@@ -1660,7 +1666,13 @@ the operation.
   platform admin on an install import. When MEHO cannot read the
   connector (the "ambiguous" or "not found" panel), it shows the panel
   only to an Operator or an Admin of the tenant; any other person, also a
-  platform admin with the Reader role, gets `403 operator_required`.
+  platform admin with the Reader role, gets `403 operator_required`. The
+  two console confirm routes (the single "Confirm as suggested" and the
+  bulk step) check this read role first. A refusal that tells about the
+  connector (not found, a former product name, no Admin role) is shown
+  only to a person who may open the drawer; anyone else gets
+  `403 operator_required`, for an existing connector and a missing one
+  alike.
 - **What is stored.** `ReviewService.confirm_group_attributes` writes, in
   one transaction: the attributes on each imported row of the group
   (`effect`, `changes_rights`, `deletes`, `cannot_be_undone`,
@@ -1716,28 +1728,45 @@ the operation.
 - **Confirm many groups in one step (console only).** The console review
   drawer loads a table of the connector's groups that still wait
   (`GET /ui/connectors/registry/{connector_id}/review/waiting-groups`,
-  `ui/routes/connectors/review_bulk.py`). The list comes from the count
-  query above (`waiting_groups` in `ingest/bulk_confirm.py`), only for the
-  product the drawer shows, so an old copy is not mixed in. Per group: the
-  imported operations, how many are switched on, and what "as suggested"
-  stores, in counts: read, change, delete, credential, address from the
-  caller. Groups with a delete, a credential or an address from the caller
-  come first. An Admin ticks groups (or "select all"); the button names the
-  totals (`static/src/app/review-bulk-confirm.js`). The click
+  `ui/routes/connectors/review_bulk.py`). `ReviewService.waiting_groups`
+  resolves the connector's scope like the review read, then
+  `waiting_groups` in `ingest/bulk_confirm.py` reads the groups of that
+  scope with their imported operations in one SQL statement. Only the
+  product the drawer shows counts, so an old copy is not mixed in. The
+  counts, the suggestions and the check value of a group all come from
+  these rows. Per group: the imported operations, how many are switched
+  on, and what "as suggested" stores, in counts: read, change, delete,
+  credential, address from the caller. Groups with a delete, a credential
+  or an address from the caller come first. A group with an operation
+  whose suggestion has no delete answer has no tick box: its row says it
+  needs a new import of the API file or the person's own answers, and a
+  line above the table says how many such groups there are. An Admin
+  ticks the other groups (or "select all"); the button names the totals
+  (`static/src/app/review-bulk-confirm.js`). The click
   (`POST .../review/confirm-groups`) needs a web session, the CSRF token
   and a fresh sign-in. `ReviewService.confirm_groups_as_suggested` refuses
   an agent, service or runner login and checks the role like a single
   confirmation. It locks every group of the connector in the order of the
-  group id, then checks each ticked group against the check value the page
-  showed: a hash of the group's mark and of what "as suggested" stores for
-  each operation. A group that changed since the page was built (an
-  operation added, removed or changed, or a new mark) refuses the whole
-  step. Then it runs `confirm_group` once per group, in one transaction,
-  and writes one `meho_connector_confirm_group_attributes` audit row per
-  group with `"bulk": true`. It stores exactly what the single "as
-  suggested" button stores: the seven facts and the group's mark. The
-  stored risk level of an operation is not touched. There is no REST
-  route, no CLI command and no MCP tool for this step.
+  group id. Then, for each ticked group, it refuses a group with an
+  operation that has no delete answer, and checks the group against the
+  check value the page showed: a hash of the group's id, the scope of its
+  copy of the connector, its mark, and of each imported operation: its op
+  id, whether it is switched on, and what "as suggested" stores. A group
+  that changed since the page was built refuses the whole step with "the
+  groups changed since this page was built; load it again": the click
+  resolves to another copy of the connector, the group is gone, an
+  operation joined or left the group, an operation was switched on or off
+  or its suggestion changed, or the group has a new mark. Then it runs
+  `confirm_group` once per group, in one transaction, and writes one
+  `meho_connector_confirm_group_attributes` audit row per group with
+  `"bulk": true`. It stores exactly what the single "as suggested" button
+  stores: the seven facts and the group's mark, for exactly the operations
+  the row counted. The stored risk level of an operation is not touched.
+  After a single group is confirmed, the table loads again (the event
+  `meho:review-group-confirmed`); after a bulk confirmation, the group
+  details that are open load again (`meho:review-groups-confirmed`), and a
+  group loads again each time it opens. There is no REST route, no CLI
+  command and no MCP tool for this step.
 
 **A pack's declared attributes (`attributes_overlay`).** A catalog row can
 declare `attributes_overlay`: a list of entries, each with the exact

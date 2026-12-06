@@ -69,8 +69,10 @@ __all__ = [
     "pack_confirmer",
     "person_marks",
     "refresh_group_marks",
+    "refuse_unknown_deletes",
     "stored_answers",
     "unconfirm_group",
+    "unknown_delete_op_ids",
 ]
 
 
@@ -270,6 +272,45 @@ def apply_overlay(
     return True
 
 
+#: How many op ids a refusal for unknown delete answers names.
+_SHOWN_OP_IDS = 10
+
+
+def unknown_delete_op_ids(suggested: Iterable[tuple[str, OperationFacts]]) -> list[str]:
+    """The op ids of *suggested* whose suggestion has no answer for "deletes".
+
+    *suggested* pairs an op id with its suggestion
+    (:func:`~meho_backplane.operations.ingest.attribute_suggestion.suggestion_for`).
+    """
+    return [op_id for op_id, facts in suggested if facts.deletes is None]
+
+
+def refuse_unknown_deletes(
+    suggested: Iterable[tuple[str, OperationFacts]], *, group_key: str | None = None
+) -> None:
+    """Refuse a confirmation "as suggested" when a suggestion has no delete answer.
+
+    The text says how many operations have no answer, names the first ten,
+    and gives the two ways out. *group_key* names the group, for a step that
+    confirms many groups.
+    """
+    unknown = unknown_delete_op_ids(suggested)
+    if not unknown:
+        return
+    count = len(unknown)
+    shown = ", ".join(unknown[:_SHOWN_OP_IDS])
+    if count > _SHOWN_OP_IDS:
+        shown += f" and {count - _SHOWN_OP_IDS} more"
+    where = "" if group_key is None else f" of group {group_key!r}"
+    raise AttributesNotConfirmableError(
+        f"MEHO does not know whether {count} operation{'' if count == 1 else 's'}{where} "
+        "delete, because they were imported before MEHO stored the import's delete "
+        f"decision: {shown}. Import the API file again, then confirm the group as "
+        "suggested, or send explicit answers for the group. Nothing was stored.",
+        op_id=unknown[0],
+    )
+
+
 def _resolve_answers(
     rows: Sequence[EndpointDescriptor],
     answers: Mapping[str, DeclaredAttributes] | None,
@@ -279,15 +320,7 @@ def _resolve_answers(
 
     if answers is None:
         paired = [(row, suggestion_for(row)) for row in rows]
-        unknown_deletes = [row.op_id for row, facts in paired if facts.deletes is None]
-        if unknown_deletes:
-            raise AttributesNotConfirmableError(
-                "MEHO does not know whether these operations delete, because they were "
-                "imported before MEHO stored the import's delete decision: "
-                f"{', '.join(unknown_deletes)}. Import the API file again, then confirm the "
-                "group as suggested, or send explicit answers for the group. Nothing was stored.",
-                op_id=unknown_deletes[0],
-            )
+        refuse_unknown_deletes([(row.op_id, facts) for row, facts in paired])
         return paired
     by_op_id = {row.op_id: row for row in rows}
     unknown = sorted(set(answers) - set(by_op_id))

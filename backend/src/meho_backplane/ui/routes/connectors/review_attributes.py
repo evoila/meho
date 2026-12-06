@@ -19,6 +19,7 @@ called in-process, so the console and the API share one check and one audit row.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -148,11 +149,15 @@ async def submit_confirm(
     connector_id: str,
     group_key: str,
     operator: Operator,
+    require_read_role: Callable[[], None],
 ) -> HTMLResponse | None:
     """Confirm *group_key* as suggested. ``None`` when it is stored; else a panel.
 
     Without a fresh sign-in the panel asks the person to sign in again, and
     nothing is written. A refusal of the REST handler is a panel with its text.
+    A refusal other than ``400`` tells about the connector, so
+    *require_read_role* runs first: it raises for a person who may not open
+    the drawer.
     """
     if await console_run_auth(operator) is None:
         return confirm_panel(
@@ -172,6 +177,8 @@ async def submit_confirm(
             operator=operator,
         )
     except HTTPException as exc:
+        if exc.status_code != 400:
+            require_read_role()
         detail = exc.detail
         message = str(detail.get("message", detail)) if isinstance(detail, dict) else str(detail)
         return confirm_panel(request, title="Not confirmed", message=message)

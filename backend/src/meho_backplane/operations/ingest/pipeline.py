@@ -69,12 +69,12 @@ across all specs in the request.
 Dry run
 -------
 
-``dry_run=True`` short-circuits both the DB writes and the LLM call:
-the pipeline parses every spec and counts how many operations would
-land but does not touch ``endpoint_descriptor`` or
-``operation_group``. The response carries ``grouping=None`` and
-``ingestion.connector_registered=False`` because neither stage was
-exercised. Useful for operators validating a spec before committing.
+``dry_run=True`` runs the register phase of the real import in one
+database session and rolls it back (``_run_dry_run``). So it gives the
+answer the real import would give: the same refusal, or the same
+counts. It writes nothing, registers no connector class, computes no
+embedding and runs no LLM grouping, so the response carries
+``grouping=None`` and ``ingestion.connector_registered=False``.
 """
 
 from __future__ import annotations
@@ -125,7 +125,6 @@ from meho_backplane.operations.ingest.catalog import (
 )
 from meho_backplane.operations.ingest.connector_registration import (
     check_product_round_trips,
-    check_version_covered_by_registered_class,
 )
 from meho_backplane.operations.ingest.exceptions import (
     ImplIdEndsInDigitsError,
@@ -140,10 +139,8 @@ from meho_backplane.operations.ingest.llm_groups import (
     run_llm_grouping,
 )
 from meho_backplane.operations.ingest.login_setup import LOGIN_SETUP_APPLIED, LoginSetupOutcome
-from meho_backplane.operations.ingest.op_allowlist import DroppedOp, apply_op_allowlist
 from meho_backplane.operations.ingest.openapi import (
     ParsedSpecProvenance,
-    parse_openapi,
     parse_openapi_with_provenance,
     read_spec_info_version,
 )
@@ -152,12 +149,10 @@ from meho_backplane.operations.ingest.register_ingested import (
     SafetyChange,
     register_ingested_specs,
 )
-from meho_backplane.operations.ingest.safety_floors import apply_safety_floor
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
 from meho_backplane.operations.ingest.service import ReviewService
-from meho_backplane.operations.ingest.spec_corrections import apply_spec_corrections
 from meho_backplane.operations.ingest.spec_provenance import upsert_spec_provenance
-from meho_backplane.retrieval.embedding import EmbeddingService
+from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION, EmbeddingService
 
 __all__ = [
     "IngestionPipelineResult",
@@ -168,6 +163,22 @@ __all__ = [
 ]
 
 _log = structlog.get_logger(__name__)
+
+
+class _DryRunEmbedding(EmbeddingService):
+    """Gives a zero vector for every text and loads no model.
+
+    A dry run rolls back every row it builds, so the slow embedding
+    step would be wasted work. The counts do not depend on it: an
+    existing row is skipped or updated by the hash of its text, not by
+    its vector.
+    """
+
+    def __init__(self) -> None:
+        """Load nothing: :meth:`encode_one` needs no model."""
+
+    async def encode_one(self, text: str) -> list[float]:
+        return [0.0] * EMBEDDING_DIMENSION
 
 
 class LlmClientUnavailable(RuntimeError):  # noqa: N818 -- "Unavailable" reads better than "Error" in the 503 detail message
@@ -823,11 +834,13 @@ class IngestionPipelineService:
         if dry_run:
             # A dry run changes nothing, so the request needs no audit row (#3757).
             note_preview()
-            return await self._dispatch_dry_run(
+            return await self._run_dry_run(
                 product=product,
                 version=version,
                 impl_id=impl_id,
                 specs=specs,
+                base_url=base_url,
+                tenant_id=tenant_id,
                 connector_id=connector_id,
                 log=log,
             )
@@ -919,42 +932,6 @@ class IngestionPipelineService:
         deferral the predicate itself uses.
         """
         check_product_round_trips(product=product, version=version, impl_id=impl_id)
-
-    async def _dispatch_dry_run(
-        self,
-        *,
-        product: str,
-        version: str,
-        impl_id: str,
-        specs: Sequence[SpecSource],
-        connector_id: str,
-        log: structlog.stdlib.BoundLogger,
-    ) -> IngestionPipelineResult:
-        """Pre-flight + parse-only dry-run wrapper.
-
-        Extracted from :meth:`ingest` to keep the orchestrator slim:
-        the dry-run path needs the v2-registry coverage check
-        (G0.9-T9 #741 — the operator validating a spec sees the same
-        422 they would see on the real path, and the check is cheap)
-        plus the parse-only execution.
-        :func:`register_ingested_operations` (the real-path caller)
-        re-invokes :func:`check_version_covered_by_registered_class`
-        before the auto-shim is synthesised; the duplicate call is
-        idempotent.
-        """
-        log.info("ingestion_pipeline_dry_run_start")
-        check_version_covered_by_registered_class(
-            product=product,
-            version=version,
-            impl_id=impl_id,
-        )
-        return await self._run_dry_run(
-            product=product,
-            version=version,
-            impl_id=impl_id,
-            specs=specs,
-            connector_id=connector_id,
-        )
 
     async def _dispatch_real_run(
         self,
@@ -1066,59 +1043,47 @@ class IngestionPipelineService:
         version: str,
         impl_id: str,
         specs: Sequence[SpecSource],
+        base_url: str | None,
+        tenant_id: UUID | None,
         connector_id: str,
+        log: structlog.stdlib.BoundLogger,
     ) -> IngestionPipelineResult:
-        """Parse every spec and project the parse counts into a result.
+        """Run the register phase of the real import, then roll it back.
 
-        No DB writes, no LLM call. ``inserted_count`` reports how many
-        operations would be inserted on a real run; the other counts
-        stay at zero because the body-hash skip / update branches only
-        apply once we read existing rows. Operators use the dry-run
-        path to verify a spec parses before they commit.
+        The dry run parses the specs and calls
+        :func:`register_ingested_specs` like :meth:`_run_register_phase`
+        does, in one session that is always rolled back. So it runs the
+        same checks in the same order, stops with the same refusal (for
+        example :exc:`OpIdCollision`), and gives the same counts of
+        inserted, updated, skipped and refused operations. It writes
+        nothing: no row, no group, no stored spec record, no audit row,
+        and it registers no connector class. It computes no embedding
+        (a zero vector stands in) and does not run the grouping.
         """
-        total_ops = 0
-        dropped: list[DroppedOp] = []
-        for spec in specs:
-            # G0.16-T1 (#1303): wrap the synchronous parser in
-            # ``asyncio.to_thread`` so a 7+ MB OpenAPI spec walk does
-            # not block the event loop. ``parse_openapi`` is pure
-            # CPU + I/O on a private file -- it never touches asyncio
-            # state -- so the thread-pool offload is safe without
-            # extra synchronisation. Yielding the loop between specs
-            # lets the request handler return its 202 + handle inside
-            # the kubelet liveness-probe budget.
-            parsed = await asyncio.to_thread(
-                parse_openapi, spec.uri, spec_source=spec.uri, content=spec.content
-            )
-            # Mirror the register path (T3-F01): the dry-run count must reflect
-            # only what would persist, so an operator previewing a wide spec
-            # against an allowlisted product sees the bounded count, not the
-            # raw route total. Absence of an allowlist keeps every op.
-            allowlist_result = apply_op_allowlist(
-                product=product, version=version, operations=parsed
-            )
-            corrected = apply_spec_corrections(
-                product=product, version=version, impl_id=impl_id, protos=allowlist_result.kept
-            )
-            floored = tuple(
-                apply_safety_floor(product=product, version=version, impl_id=impl_id, proto=proto)
-                for proto in corrected
-            )
-            total_ops += len(floored)
-            dropped.extend(allowlist_result.dropped)
-        ingestion = IngestionResult(
-            inserted_count=total_ops,
-            updated_count=0,
-            skipped_count=0,
-            dropped_count=len(dropped),
-            dropped_ops=tuple(dropped),
-            connector_registered=False,
-            operations_grouped=False,
-        )
-        _log.info(
+        log.info("ingestion_pipeline_dry_run_start")
+        parsed = [await self._parse_spec(spec) for spec in specs]
+        async with self._sessionmaker()() as session:
+            try:
+                ingestion = await register_ingested_specs(
+                    [(spec.uri, protos) for spec, (protos, _) in zip(specs, parsed, strict=True)],
+                    product=product,
+                    version=version,
+                    impl_id=impl_id,
+                    base_url=base_url,
+                    tenant_id=tenant_id,
+                    session=session,
+                    embedding_service=_DryRunEmbedding(),
+                    register_shim=False,
+                    operator=self._operator,
+                )
+            finally:
+                await session.rollback()
+        log.info(
             "ingestion_pipeline_dry_run_complete",
-            connector_id=connector_id,
-            operation_count=total_ops,
+            inserted_count=ingestion.inserted_count,
+            updated_count=ingestion.updated_count,
+            skipped_count=ingestion.skipped_count,
+            refused_count=len(ingestion.refused_ops),
         )
         return IngestionPipelineResult(
             connector_id=connector_id,

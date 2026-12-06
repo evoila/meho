@@ -65,6 +65,7 @@ from meho_backplane.connectors.base import Connector
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     AuditLog,
+    Base,
     EndpointDescriptor,
     OperationGroup,
     OperationPolicyOverride,
@@ -2569,6 +2570,197 @@ paths:
     assert body["ingestion"]["inserted_count"] == 2
     assert body["ingestion"]["connector_registered"] is False
     assert body["grouping"] is None
+
+
+_DRY_RUN_SPEC = """openapi: 3.0.3
+info:
+  title: t
+  version: '1'
+paths:
+  /items:
+    get:
+      summary: list items
+      responses:
+        '200':
+          description: ok
+  /items/{id}:
+    get:
+      summary: get item
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: ok
+"""
+
+#: The same API, one summary changed and one operation added: an update.
+_DRY_RUN_SPEC_UPDATED = (
+    _DRY_RUN_SPEC.replace("summary: get item", "summary: get one item")
+    + """  /things:
+    get:
+      summary: list things
+      responses:
+        '200':
+          description: ok
+"""
+)
+
+_COUNT_KEYS = (
+    "inserted_count",
+    "updated_count",
+    "skipped_count",
+    "refused_ops",
+    "dropped_count",
+    "safety_changes",
+)
+
+
+def _ingest_counts(response: Any) -> dict[str, Any]:
+    """The counts of an ingest answer that the dry run must equal."""
+    assert response.status_code == 200, response.text
+    ingestion = response.json()["ingestion"]
+    return {key: ingestion[key] for key in _COUNT_KEYS}
+
+
+async def _all_rows() -> dict[str, list[str]]:
+    """Every row of every table, so a test can see that nothing changed.
+
+    The audit middleware logs each HTTP request (class ``legacy_request``),
+    a dry run too. That row is the request log, not a record of an import,
+    so it is left out.
+    """
+    snapshot: dict[str, list[str]] = {}
+    async with get_sessionmaker()() as session:
+        for table in Base.metadata.sorted_tables:
+            stmt = select(table)
+            if table.name == AuditLog.__tablename__:
+                stmt = stmt.where(table.c.event_class != "legacy_request")
+            rows = (await session.execute(stmt)).all()
+            snapshot[table.name] = sorted(repr(tuple(row)) for row in rows)
+    return snapshot
+
+
+class _DryRunHarness:
+    """Posts ingests of one connector through the real route (#7909)."""
+
+    def __init__(self, client: TestClient, router: respx.MockRouter, token: str, tmp_path: Path):
+        self._client = client
+        self._router = router
+        self._token = token
+        self._tmp_path = tmp_path
+
+    def spec_url(self, name: str, text: str) -> str:
+        spec_path = self._tmp_path / name
+        spec_path.write_text(text)
+        return _register_spec_at_https(self._router, spec_path, path=name)
+
+    def ingest(self, spec_url: str, *, dry_run: bool) -> Any:
+        body: dict[str, Any] = {
+            "product": "dryrun",
+            "version": "1.0",
+            "impl_id": "dryrun-impl",
+            "specs": [{"uri": spec_url}],
+        }
+        body["dry_run" if dry_run else "async"] = dry_run
+        return self._client.post(
+            "/api/v1/connectors/ingest", json=body, headers=_authed(self._token)
+        )
+
+
+@pytest.fixture
+def dry_run_harness(client: TestClient, tmp_path: Path) -> Iterator[_DryRunHarness]:
+    """A harness with a stub LLM and embedding, and a logged-in admin."""
+    set_llm_client_factory(
+        lambda: _StubLlmClient(
+            propose_response=(
+                '[{"group_key": "items", "name": "Items", '
+                '"when_to_use": "Use these operations to manage items."}]'
+            ),
+            assign_response=(
+                '{"GET:/items": "items", "GET:/items/{id}": "items", "GET:/things": "items"}'
+            ),
+        ),
+    )
+    key, token = _admin_token()
+    with (
+        respx.mock as mock_router,
+        patch(
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
+            AsyncMock(return_value=[0.25] * 384),
+        ),
+    ):
+        _mock_discovery_and_jwks(mock_router, _public_jwks(key))
+        yield _DryRunHarness(client, mock_router, token, tmp_path)
+
+
+def test_dry_run_gives_the_refusal_of_the_real_import(dry_run_harness: _DryRunHarness) -> None:
+    """The same API file from another address: both runs refuse the same way (#7909)."""
+    first = dry_run_harness.spec_url("first.yaml", _DRY_RUN_SPEC)
+    assert dry_run_harness.ingest(first, dry_run=False).status_code == 200
+    other = dry_run_harness.spec_url("other.yaml", _DRY_RUN_SPEC)
+
+    dry = dry_run_harness.ingest(other, dry_run=True)
+    real = dry_run_harness.ingest(other, dry_run=False)
+
+    assert real.status_code == 400, real.text
+    assert real.json()["detail"]["detail"] == "op_id_collision"
+    assert (dry.status_code, dry.json()) == (real.status_code, real.json())
+
+
+def test_dry_run_counts_equal_the_real_first_import(dry_run_harness: _DryRunHarness) -> None:
+    """A first import: the dry run counts what the real import then does (#7909)."""
+    url = dry_run_harness.spec_url("spec.yaml", _DRY_RUN_SPEC)
+
+    dry = _ingest_counts(dry_run_harness.ingest(url, dry_run=True))
+    real = _ingest_counts(dry_run_harness.ingest(url, dry_run=False))
+
+    assert real["inserted_count"] == 2
+    assert dry == real
+
+
+def test_dry_run_counts_equal_the_real_update(dry_run_harness: _DryRunHarness) -> None:
+    """An update from the same address: one new, one changed, one same (#7909)."""
+    url = dry_run_harness.spec_url("spec.yaml", _DRY_RUN_SPEC)
+    assert dry_run_harness.ingest(url, dry_run=False).status_code == 200
+    dry_run_harness.spec_url("spec.yaml", _DRY_RUN_SPEC_UPDATED)
+
+    dry = _ingest_counts(dry_run_harness.ingest(url, dry_run=True))
+    real = _ingest_counts(dry_run_harness.ingest(url, dry_run=False))
+
+    assert (real["inserted_count"], real["updated_count"], real["skipped_count"]) == (1, 1, 1)
+    assert dry == real
+
+
+def test_dry_run_counts_equal_the_real_import_of_the_same_file(
+    dry_run_harness: _DryRunHarness,
+) -> None:
+    """The same file again: both runs skip every operation (#7909)."""
+    url = dry_run_harness.spec_url("spec.yaml", _DRY_RUN_SPEC)
+    assert dry_run_harness.ingest(url, dry_run=False).status_code == 200
+
+    dry = _ingest_counts(dry_run_harness.ingest(url, dry_run=True))
+    real = _ingest_counts(dry_run_harness.ingest(url, dry_run=False))
+
+    assert (real["inserted_count"], real["skipped_count"]) == (0, 2)
+    assert dry == real
+
+
+def test_dry_run_leaves_every_table_as_it_was(dry_run_harness: _DryRunHarness) -> None:
+    """A dry run of an update and of a refused import writes no row (#7909)."""
+    url = dry_run_harness.spec_url("spec.yaml", _DRY_RUN_SPEC)
+    assert dry_run_harness.ingest(url, dry_run=False).status_code == 200
+    dry_run_harness.spec_url("spec.yaml", _DRY_RUN_SPEC_UPDATED)
+    other = dry_run_harness.spec_url("other.yaml", _DRY_RUN_SPEC)
+    before = asyncio.run(_all_rows())
+
+    assert dry_run_harness.ingest(url, dry_run=True).status_code == 200
+    assert dry_run_harness.ingest(other, dry_run=True).status_code == 400
+
+    assert asyncio.run(_all_rows()) == before
 
 
 @pytest.mark.parametrize("dry_run", [False, True])

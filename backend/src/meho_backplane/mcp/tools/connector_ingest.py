@@ -46,8 +46,8 @@ for agent runs (#811).
 ``dry_run=true`` and ``async=false`` keep the existing **inline** shape
 — the pipeline runs on the request and the full
 :class:`~meho_backplane.operations.ingest.IngestResponse` returns
-synchronously. ``dry_run`` is the parse-only fast path (no DB / LLM
-hops); small-spec callers and CI fixtures stay synchronous by leaving
+synchronously. ``dry_run`` is the fast path (no embedding, no LLM
+grouping, every write rolled back); small-spec callers and CI fixtures stay synchronous by leaving
 ``async`` unset. ``async`` is ignored on the dry-run path, mirroring
 the REST route.
 

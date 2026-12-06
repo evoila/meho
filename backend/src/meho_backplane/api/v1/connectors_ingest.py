@@ -496,13 +496,12 @@ async def ingest_endpoint(
     ``docs/codebase/spec-ingestion.md`` and
     ``docs/codebase/api-shape-conventions.md`` §1.
 
-    ``dry_run=true`` parses every spec but writes nothing and is
-    always synchronous (the parse-only path is the fast leg per
-    RDC #771 Finding 21 -- 30 s for the same spec, but with no DB
-    or LLM hops and steady event-loop yields, well clear of the
-    probe deadline in practice). ``async`` is ignored on the dry-run
-    path; the response carries the parser's ``inserted_count``
-    projection and ``grouping=None``.
+    ``dry_run=true`` runs the register phase in a rolled-back session,
+    writes nothing and is always synchronous (it computes no embedding
+    and runs no LLM grouping, so it stays well clear of the probe
+    deadline in practice). ``async`` is ignored on the dry-run
+    path; the response carries the refusal or the counts the real
+    import would give, and ``grouping=None``.
 
     The body accepts two mutually-exclusive request shapes (see
     :class:`IngestRequest`):
@@ -617,13 +616,13 @@ async def _run_sync_ingest(
 ) -> JSONResponse:
     """Run the pipeline inline and return the legacy 200 + IngestResponse.
 
-    Used for ``dry_run=true`` (parse-only fast path) and for explicit
+    Used for ``dry_run=true`` (the rolled-back fast path) and for explicit
     ``async=false`` requests (small-spec callers that want the
     blocking shape). The dry-run + sync paths share the inline
     response: the route maps domain errors onto HTTPException at
     the request boundary so the v0.8.x error contract carries
     forward to clients that haven't migrated to the async polling
-    shape. ``dry_run`` ignores ``async`` because the parse-only leg
+    shape. ``dry_run`` ignores ``async`` because the dry-run leg
     is the fast path that never trips the liveness deadline;
     honouring async there would force a polling round-trip on
     operators who just want a quick spec validation.

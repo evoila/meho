@@ -6,7 +6,7 @@
 For one group the drawer shows who confirmed the attributes of its imported
 operations and when, or that nobody did. For each imported operation it shows
 MEHO's suggestion
-(:func:`~meho_backplane.operations.ingest.attribute_suggestion.suggest_attributes`).
+(:func:`~meho_backplane.operations.ingest.attribute_suggestion.suggestion_for`).
 An Admin confirms the group "as suggested" with one button.
 
 The click needs a fresh sign-in: the console check of a direct change
@@ -34,10 +34,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.operations.attribute_rules import OperationFacts
-from meho_backplane.operations.ingest.attribute_suggestion import (
-    floor_marks_of,
-    suggest_attributes,
-)
+from meho_backplane.operations.ingest.attribute_suggestion import suggestion_for
 from meho_backplane.operations.ingest.payload import ConnectorReviewPayload
 from meho_backplane.ui.routes.approvals.sign_in import (
     console_run_auth,
@@ -76,6 +73,8 @@ def describe_facts(facts: OperationFacts) -> str:
         (facts.cannot_be_undone, "cannot be undone"),
     )
     parts.extend(text for value, text in flags if value)
+    if facts.deletes is None:
+        parts.append("deletes and cannot be undone not known: import the API file again")
     return ", ".join(parts)
 
 
@@ -104,10 +103,7 @@ async def load_group_attributes(payload: ConnectorReviewPayload, group_key: str)
                 )
             )
         ).scalars()
-        suggestions = {
-            row.op_id: describe_facts(suggest_attributes(row.method or "", floor_marks_of(row)))
-            for row in rows
-        }
+        suggestions = {row.op_id: describe_facts(suggestion_for(row)) for row in rows}
         return GroupAttributes(
             confirmed_by=group.attributes_confirmed_by,
             confirmed_at=group.attributes_confirmed_at,

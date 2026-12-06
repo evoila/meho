@@ -1604,14 +1604,40 @@ person confirms them, one group of operations at a time. Until then the
 stored attributes are empty, and the rule table gives `destructive` for
 the operation.
 
-- **The suggestion.** `suggest_attributes(method, floors)` in
-  `ingest/attribute_suggestion.py` reads only the HTTP verb and the marks
-  of the floors. `GET` and `HEAD`: `read`, every yes-or-no attribute no.
-  `POST`, `PUT`, `PATCH`: `change`. `DELETE`: `change`, deletes, cannot be
-  undone. The credential class and the caller-address mark come from the
-  floors (the op class and `x-meho-caller-address` on the row). MEHO uses
-  the suggestion only to show it, and when a person confirms "as
-  suggested". It is never stored on its own and decides nothing.
+- **The suggestion.** `suggestion_for(row)` in
+  `ingest/attribute_suggestion.py` reads the HTTP verb, the import's own
+  delete decision and the marks of the floors. The delete decision comes
+  from the import, which stores it on the row as `deletes_at_import`: true
+  for a `DELETE`, or when a delete name is in the `operationId` or the
+  path (the same rule that turns approval on). The import sets it for
+  every operation it parses; the parsed operation has no value until
+  then. When it is true, the suggestion is `change`, deletes, cannot be
+  undone, whatever the verb. So a `GET` with a delete name is suggested as
+  a change that deletes: that is the stricter answer, on purpose.
+  Otherwise `GET` and `HEAD`: `read`, every yes-or-no attribute no;
+  `POST`, `PUT`, `PATCH`: `change`. A removal that only a connector's own
+  safety floor knows is not part of the import's decision. The
+  credential class and the caller-address mark come from the floors (the
+  op class and `x-meho-caller-address` on the row). MEHO uses the
+  suggestion only to show it, and when a person confirms "as suggested".
+  It is never stored on its own and decides nothing. No answer that an
+  agent reads holds `deletes_at_import`.
+- **A row imported with an earlier release.** Its `deletes_at_import` is
+  empty. MEHO stores only the address and the checksum of an API file,
+  not its text, so it cannot read the `operationId` again.
+  `import_delete_decision(row)` says what it knows: a `DELETE` or a delete
+  name in the path gives "deletes". For any other such row the suggestion
+  has no answer for "deletes" and "cannot be undone": its stored risk
+  level and approval flag do not prove whether a delete name raised them.
+  A confirm "as suggested" of a group that holds such a row
+  is refused (400) on every way in: the REST route, the CLI and the
+  console button. The refusal names the operations and the two ways out:
+  import the API file again, or send explicit answers for the group.
+  Nothing is stored. A new import writes the decision; a new import that
+  only writes it keeps a confirmed group confirmed. A person's explicit
+  answer is not changed by a new import: with an empty decision, a "does
+  not delete" for such a row can only come from a person's explicit
+  answer.
 - **The confirmation.** `POST /api/v1/connectors/{connector_id}/groups/{group_key}/confirm-attributes`
   (`api/v1/connectors_group_attributes.py`), the CLI verb
   `meho connector confirm-group <connector_id> <group_key> (--as-suggested | --file <answers.json>)`,

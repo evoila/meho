@@ -59,7 +59,11 @@ _LIST = "GET:/items"
 _ACTION = "POST:/items/{id}/action"
 
 
-def _spec(operation_id: str, summary: str = "Run an action on an item") -> str:
+def _spec(
+    operation_id: str, summary: str = "Run an action on an item", *, note: bool = False
+) -> str:
+    """The API file. *note* adds an optional query parameter to the action."""
+    extra = "        - {name: note, in: query, required: false, schema: {type: string}}\n"
     return f"""
 openapi: 3.0.3
 info: {{title: Items, version: "1.0"}}
@@ -75,7 +79,7 @@ paths:
       summary: {summary}
       parameters:
         - {{name: id, in: path, required: true, schema: {{type: string}}}}
-      responses: {{"204": {{description: Done.}}}}
+{extra if note else ""}      responses: {{"204": {{description: Done.}}}}
 """
 
 
@@ -204,7 +208,7 @@ def _first_import_confirmed(monkeypatch: pytest.MonkeyPatch, operation_id: str =
 def test_a_row_in_no_group_gives_a_change_with_no_group() -> None:
     row = EndpointDescriptor(op_id=_ACTION, group_id=None, deletes_at_import=True, deletes=False)
 
-    assert new_delete_decision(row, False) == [
+    assert new_delete_decision(row, False, False) == [
         AnswerChange(
             group_id=None,
             op_id=_ACTION,
@@ -236,17 +240,28 @@ def test_the_import_empties_the_facts_of_a_row_in_no_group() -> None:
     row = _stored_no_row()
     ctx = cast(UpsertContext, SimpleNamespace(overlay={}))
 
-    changes = _new_delete_changes(row, ctx, False)
+    changes = _new_delete_changes(row, ctx, False, {"deletes": False})
 
     assert [change.op_id for change in changes] == [_ACTION]
     assert set(_facts(row).values()) == {None}
+
+
+def test_a_row_whose_facts_the_import_emptied_still_gives_the_change() -> None:
+    row = _stored_no_row()
+    for name in STORED_ANSWERS:
+        setattr(row, name, None)
+    ctx = cast(UpsertContext, SimpleNamespace(overlay={}))
+
+    changes = _new_delete_changes(row, ctx, False, {"deletes": False})
+
+    assert [change.op_id for change in changes] == [_ACTION]
 
 
 def test_a_row_in_no_group_the_pack_declares_keeps_its_facts() -> None:
     row = _stored_no_row()
     ctx = cast(UpsertContext, SimpleNamespace(overlay={("POST", "/items/{id}/action"): object()}))
 
-    assert _new_delete_changes(row, ctx, False) == []
+    assert _new_delete_changes(row, ctx, False, {"deletes": False}) == []
     assert row.effect == "change"
     assert row.deletes is False
 
@@ -302,6 +317,52 @@ def test_new_operation_id_with_a_delete_name_empties_the_facts_and_asks_again(
         assert order.index(row.safety_level) >= order.index(level)
         assert row.requires_approval or not approval
         assert (row.is_enabled, row.op_class) == (enabled, op_class)
+
+
+def test_a_new_delete_that_also_gains_a_parameter_asks_again_with_an_audit_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _first_import_confirmed(monkeypatch)
+    list_facts = _facts(_rows()[_LIST])
+
+    _import(_spec("DeleteItem", note=True), operator=_operator())
+
+    rows = _rows()
+    assert rows[_ACTION].deletes_at_import is True
+    assert "note" in str(rows[_ACTION].parameter_schema)
+    assert set(_facts(rows[_ACTION]).values()) == {None}
+    assert _facts(rows[_LIST]) == list_facts
+    line = _waiting_line()
+    assert line is not None
+    assert 'data-ops="1"' in line
+    (audit,) = _audit_rows()
+    assert audit.operator_sub == _PERSON
+    assert audit.payload["facts_emptied"] is True
+    assert audit.payload["changes"] == [
+        {
+            "op_id": _ACTION,
+            "fact": DELETE_DECISION_FACT,
+            "value_before": False,
+            "value_after": True,
+        }
+    ]
+
+
+def test_a_new_delete_that_also_gains_a_parameter_needs_an_operator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _first_import_confirmed(monkeypatch)
+    before = _rows()
+
+    with pytest.raises(ImportNeedsOperatorError, match="operations in no group"):
+        _import(_spec("DeleteItem", note=True))
+
+    after = _rows()
+    assert after[_ACTION].deletes_at_import is False
+    assert after[_ACTION].parameter_schema == before[_ACTION].parameter_schema
+    assert _facts(after[_ACTION]) == _facts(before[_ACTION])
+    assert _waiting_line() is None
+    assert _audit_rows() == []
 
 
 def test_after_a_new_confirm_an_import_of_the_unchanged_file_keeps_the_answer(

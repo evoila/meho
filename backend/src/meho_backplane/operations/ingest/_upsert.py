@@ -516,9 +516,16 @@ async def _apply_attributes(
 
 
 def _new_delete_changes(
-    row: EndpointDescriptor, ctx: UpsertContext, decision_before: bool | None
+    row: EndpointDescriptor,
+    ctx: UpsertContext,
+    decision_before: bool | None,
+    before: dict[str, object],
 ) -> list[AnswerChange]:
     """The change of *row* when the import turned it into a delete against a stored "no".
+
+    *before* holds the answers of the row before the import changed them
+    (:func:`stored_answers`), so a row whose facts the import emptied for a
+    changed parameter still gives the change.
 
     A row in a group gets the change, and its group loses a person's mark
     (:func:`new_delete_decision`). A row in no group has no mark: the import
@@ -528,7 +535,7 @@ def _new_delete_changes(
     A row in no group that the pack's overlay names keeps the facts the pack
     declares and gives no change.
     """
-    changes = new_delete_decision(row, decision_before)
+    changes = new_delete_decision(row, decision_before, before["deletes"])
     if not changes or row.group_id is not None:
         return changes
     if overlay_names(row, ctx.overlay):
@@ -598,7 +605,7 @@ async def upsert_one_operation(
         answer_changes, cleared_by = await _apply_attributes(
             session, existing, ctx, same_shape=same_shape, before=before
         )
-        answer_changes.extend(_new_delete_changes(existing, ctx, decision_before))
+        answer_changes.extend(_new_delete_changes(existing, ctx, decision_before, before))
         await session.flush()
         cleared_mark = None
         if group_id is not None and cleared_by is not None:

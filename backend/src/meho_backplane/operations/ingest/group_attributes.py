@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import AuditEventClass, EndpointDescriptor, OperationGroup
 from meho_backplane.operations.ingest._internals import write_audit_row
+from meho_backplane.operations.ingest.connector_op_classes import lock_connector_op_classes
 from meho_backplane.operations.ingest.declared_attributes import (
     AttributesOverlayEntry,
     DeclaredAttributes,
@@ -273,15 +274,18 @@ def answer_changes(row: EndpointDescriptor, before: Mapping[str, object]) -> lis
 
 
 def new_delete_decision(
-    row: EndpointDescriptor, decision_before: bool | None
+    row: EndpointDescriptor, decision_before: bool | None, deletes_before: object
 ) -> list[AnswerChange]:
     """The change of *row* when the import turned it into a delete against a stored "no".
 
     *decision_before* is the import's delete decision stored on *row* before
-    this import wrote it. There is a change only when that decision was "no",
-    the new one is "yes", and the stored answer of the row still says it does
-    not delete. A decision that was "yes" already, or that was not stored (a
-    row imported with an earlier release), gives no change: a person who
+    this import wrote it, and *deletes_before* is the stored answer "deletes"
+    of *row* before this import changed it (:func:`stored_answers`). There is
+    a change only when that decision was "no", the new one is "yes", and the
+    stored answer said the row does not delete. The import may have emptied
+    the answer already (a changed parameter): the change is there all the
+    same. A decision that was "yes" already, or that was not stored (a row
+    imported with an earlier release), gives no change: a person who
     answered after that import keeps their answer. Like
     :func:`answer_changes`, the change clears the mark of a group a person
     confirmed (:func:`clear_marks_of_changed_answers`). For a row in no group
@@ -290,7 +294,7 @@ def new_delete_decision(
     """
     if decision_before is not False:
         return []
-    if row.deletes_at_import is not True or row.deletes is not False:
+    if row.deletes_at_import is not True or deletes_before is not False:
         return []
     return [
         AnswerChange(
@@ -443,13 +447,20 @@ async def lock_connector_groups(
     impl_id: str,
     tenant_id: UUID | None,
 ) -> None:
-    """Lock every group of the connector, in the order of the group id.
+    """Lock the connector, then every group of the connector, in the order of the group id.
 
-    An import takes these locks before it writes its first row. Every later
-    group lock of the import is then a lock it already holds, so two imports,
-    an import and a confirmation, and an import and a grouping step never
-    wait for each other in a circle. On SQLite the call does nothing.
+    The connector's lock is the one an import takes first
+    (:func:`~meho_backplane.operations.ingest.connector_op_classes.lock_connector_op_classes`).
+    It holds also when the connector has no group, so a console step that
+    confirms the operations in no group reads their stored facts only after
+    an import that runs has committed, and an import reads them only after
+    such a step has committed. An import takes these locks before it writes
+    its first row. Every later group lock of the import is then a lock it
+    already holds, so two imports, an import and a confirmation, and an
+    import and a grouping step never wait for each other in a circle. On
+    SQLite the call does nothing.
     """
+    await lock_connector_op_classes(session, product=product, impl_id=impl_id)
     await session.execute(
         select(OperationGroup.id)
         .where(

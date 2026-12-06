@@ -1919,7 +1919,10 @@ false`, `facts_emptied: true`, and the same changes. An operation in no
 group that the pack's overlay names keeps the facts the pack declares.
 An import with no operator that would empty such facts stops with
 `ImportNeedsOperatorError` and is rolled back. The stored risk level and
-the approval flag are not changed by this step.
+the approval flag are not changed by this step. The import compares the
+new delete decision with the stored answer from before it changed the
+row, so an operation that also gets a new parameter in the same import
+gets the audit row too.
 
 Each import that clears a person's mark on a group, or replaces it with
 the pack's mark, writes one audit row
@@ -1957,6 +1960,12 @@ one order, never in a circle. In detail:
   connector in the order of the group id (`lock_connector_groups`). Every
   later group lock of the import is a lock it already holds, so two
   imports of one connector, for example one per spec file, also finish.
+- `lock_connector_groups` first takes the lock of the connector that the
+  import takes first (`lock_connector_op_classes`). It holds also when the
+  connector has no group. So the console step that confirms the
+  operations in no group (`confirm_ungrouped_as_suggested`) and an import
+  of the same connector run one after the other, and the import reads
+  the facts that step stored.
 - A confirmation locks the group, then writes the answers of its rows.
 - The grouping step (`run_llm_grouping` in `ingest/llm_groups.py`) locks
   every group of the connector in the same order once, after its last

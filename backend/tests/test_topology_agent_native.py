@@ -487,7 +487,7 @@ async def test_observe_scrubs_secret_properties_before_persisting() -> None:
     now = datetime.now(UTC)
     tenant_id = uuid.uuid4()
     target_id = uuid.uuid4()
-    secret_val = "ghp_1234567890abcdef1234567890abcdef1234"
+    secret_val = "test-api-secret-value-0001"
 
     maker = get_sessionmaker()
     async with maker() as session, session.begin():

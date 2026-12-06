@@ -204,7 +204,7 @@ async def test_expanded_stitch_rules_baremetal_lb_edr_backup_and_k8s() -> None:
                     NodeHint(
                         kind="baremetal",
                         name="ax102-01",
-                        properties={"server_ip": "10.10.0.11"},
+                        properties={"server_ip": "10.10.0.11", "fqdn": "esxi-01.lab.local"},
                     ),
                 ),
                 edges=(
@@ -234,7 +234,7 @@ async def test_expanded_stitch_rules_baremetal_lb_edr_backup_and_k8s() -> None:
                     NodeHint(
                         kind="host",
                         name="esxi-01.lab.local",
-                        properties={"management_ip": "10.10.0.11"},
+                        properties={"management_ip": "10.10.0.11", "fqdn": "esxi-01.lab.local"},
                     ),
                     NodeHint(
                         kind="vm",
@@ -312,7 +312,7 @@ async def test_expanded_stitch_rules_baremetal_lb_edr_backup_and_k8s() -> None:
                     NodeHint(
                         kind="pool-member",
                         name="pool-k8s:10.42.30.21:443",
-                        properties={"ip": "10.42.30.21"},
+                        properties={"fqdn": "k8s-worker-01.lab.local", "ip": "10.42.30.21"},
                     ),
                 ),
                 edges=(),

@@ -1083,8 +1083,9 @@ register_mcp_tool(
             "typed/composite op that writes, makes, reads or uses a credential "
             "and is not destructive (for example `vault.kv.put`) is NOT "
             'previewable and stays `status="unavailable"`, so its secret '
-            "params never surface. `targets.register` stays "
-            '`status="unavailable"` too. Every preview whose op resolves (ok, '
+            "params never surface. `targets.register` at its built-in risk "
+            'level stays `status="unavailable"` too. Every preview whose op '
+            "resolves (ok, "
             "unavailable, and the error statuses after the op lookup) also "
             "says the risk level and whether this call will wait for "
             "approval: `safety_level`, `requires_approval`, and "

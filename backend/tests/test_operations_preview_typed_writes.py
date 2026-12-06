@@ -456,8 +456,8 @@ def test_short_text_says_how_each_kind_of_credential_write_previews(
         if switch_on
         else "A typed one that writes, makes, reads or uses a credential stays "
         '`status="unavailable"`, unless it is destructive: then it shows '
-        'the redacted params and a `preview_hash`. `targets.register` stays `status="unavailable"` '
-        "too."
+        "the redacted params and a `preview_hash`. `targets.register` at its built-in risk "
+        'level stays `status="unavailable"` too.'
     )
     assert description.endswith(_INGESTED_CREDENTIAL_WRITE_TEXT + typed_rule)
 

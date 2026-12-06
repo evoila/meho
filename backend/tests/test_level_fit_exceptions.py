@@ -417,16 +417,37 @@ _PREVIEW_FIELDS = frozenset(
 )
 
 
-async def _full_preview_answers(rows: list[EndpointDescriptor]) -> dict[str, dict[str, Any]]:
+#: The one operation of ``_PREVIEW_OPENED`` that takes no params. Called with
+#: no params, it previews; every other one is refused for its missing params.
+_OPENS_WITH_NO_PARAMS = "bind9-ssh-9.x bind9.config.reload"
+
+
+def _check_opened_answer(key: str, answer: dict[str, Any], *, has_hash: bool) -> None:
+    """The answer of an operation of ``_PREVIEW_OPENED``, called with no params."""
+    if key == _OPENS_WITH_NO_PARAMS:
+        assert answer["status"] == "ok", (key, answer.get("error"))
+        assert answer["method"] == "COMPOSITE", key
+        assert has_hash, key
+        return
+    assert not has_hash, key
+    assert answer["status"] == "error", (key, answer["status"])
+    assert answer["extras"]["error_code"] == "invalid_params", key
+
+
+async def _full_preview_answers(
+    rows: list[EndpointDescriptor],
+) -> tuple[dict[str, dict[str, Any]], set[str]]:
     """The whole agent preview answer of each row, without the keyed fields.
 
     An agent of the tenant, a target that matches the row's product and
     version, no params. The same steps made the stored answers of main.
+    The set holds the rows whose answer has a ``preview_hash``.
     """
     agent = _make_operator(
         sub="agent:preview", principal_kind=PrincipalKind.AGENT, client_id="agent:preview"
     ).model_copy(update={"tenant_id": _TENANT})
     answers: dict[str, dict[str, Any]] = {}
+    with_hash: set[str] = set()
     for row in sorted(rows, key=lambda r: (connector_id_of(r), r.op_id)):
         connector_id = connector_id_of(row)
         target = _FakeTarget(product=row.product, version=row.version, name="t1", host="t1.test")
@@ -435,10 +456,11 @@ async def _full_preview_answers(rows: list[EndpointDescriptor]) -> dict[str, dic
                 operator=agent, connector_id=connector_id, op_id=row.op_id, target=target, params={}
             )
         plain = json.loads(json.dumps(answer, default=str, sort_keys=True))
-        answers[f"{connector_id} {row.op_id}"] = {
-            k: v for k, v in plain.items() if k not in _KEYED_FIELDS
-        }
-    return answers
+        key = f"{connector_id} {row.op_id}"
+        answers[key] = {k: v for k, v in plain.items() if k not in _KEYED_FIELDS}
+        if plain.get("preview_hash"):
+            with_hash.add(key)
+    return answers, with_hash
 
 
 def _sha256(answer: dict[str, Any]) -> str:
@@ -495,7 +517,7 @@ async def test_the_whole_preview_answer_is_main_s_but_the_level_in_force(
     moved = stored["full_answers_moved"]
     rows = [d for d in await register_all_descriptors() if d.tenant_id is None]
     reset_dispatcher_caches()
-    answers = await _full_preview_answers(rows)
+    answers, with_hash = await _full_preview_answers(rows)
     assert len(moved) == 99
     assert set(moved) <= set(answers), sorted(set(moved) - set(answers))
     # One digest for the answers of every operation that did not move, as one
@@ -515,7 +537,7 @@ async def test_the_whole_preview_answer_is_main_s_but_the_level_in_force(
         allowed = _LEVEL_FIELDS | _SHADOW_FIELDS if on else _LEVEL_FIELDS
         if key in _PREVIEW_OPENED:
             assert on_main["status"] == "unavailable", key
-            assert answer["status"] != "unavailable", key
+            _check_opened_answer(key, answer, has_hash=key in with_hash)
             allowed |= _PREVIEW_FIELDS
         assert differ <= allowed, (key, sorted(differ - allowed))
         connector_id, op_id = key.split(" ")

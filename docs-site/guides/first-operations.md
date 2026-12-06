@@ -156,12 +156,15 @@ Two honest limits:
   typed or composite operation that writes, makes, reads or uses a
   credential and is not destructive (for example `vault.kv.put`) is not
   previewable. It stays `status: "unavailable"`, so its secret params
-  never surface. `targets.register` stays `status: "unavailable"` too.
+  never surface. `targets.register` at its built-in risk level stays
+  `status: "unavailable"` too.
   With the backplane switch `PREVIEW_TYPED_WRITES` on (off by default),
   every typed or composite write previews, also one that waits for
-  approval only for some callers, and `targets.register`. The exception
-  is a typed or composite operation that writes, makes, reads or uses a
-  credential, is not destructive and has no safe preview of its own: it
+  approval only for some callers, and `targets.register`. There are two
+  exceptions. A write that is marked `safe` and needs no approval (for
+  example `gh.composite.issue_create`) stays `status: "unavailable"`. A
+  typed or composite operation that writes, makes, reads or uses a
+  credential, is not destructive and has no safe preview of its own
   stays `status: "unavailable"` and gives no `preview_hash`. One with its
   own safe preview (for example `keycloak.user.reset_password`) gives a
   `preview_hash` and never copies the params. It shows the plan only when that preview builds one;

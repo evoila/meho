@@ -216,14 +216,12 @@ def test_help_says_the_limits_need_the_switch_on(
         texts = _help_texts(client.get(path).text)
     finally:
         mock.stop()
-    mode_phrase = "in observe mode" if mode == "observe" else "off"
     assert "runs nothing until" not in texts["none"]
-    assert "AGENT_GRANT_REQUIRED" not in texts["none"]
-    assert f"strict grant enforcement is {mode_phrase}" in texts["none"]
+    assert f"AGENT_GRANT_REQUIRED is {mode}" in texts["none"]
     assert "can still run safe operations" in texts["none"]
+    assert "only when AGENT_GRANT_REQUIRED is on" in texts["none"]
     assert "only on the targets" not in texts["read-targets"]
-    assert "AGENT_GRANT_REQUIRED" not in texts["read-targets"]
-    assert f"is {mode_phrase}" in texts["read-targets"]
+    assert f"AGENT_GRANT_REQUIRED is {mode}" in texts["read-targets"]
     assert "also run on other targets" in texts["read-targets"]
     assert texts["read-everything"].startswith("Safe operations run at once on every target.")
 

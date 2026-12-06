@@ -41,10 +41,15 @@
     class="rounded-box border border-base-300 bg-base-100 p-3.5 shadow-sm space-y-3"
     x-data="{
       moreOpen: {{ 'true' if _has_advanced_filters else 'false' }},
+      since: '',
+      init() {
+        this.since = this.$refs.sinceInput ? this.$refs.sinceInput.value : '';
+      },
       setWindow(val) {
         const el = this.$refs.sinceInput;
         if (!el) return;
         el.value = (el.value === val) ? '' : val;
+        this.since = el.value;
         el.dispatchEvent(new Event('change', { bubbles: true }));
       }
     }"
@@ -109,7 +114,10 @@
           {% for preset in ("1h", "24h", "7d", "30d") %}
             <button
               type="button"
-              class="btn btn-sm join-item {% if since_filter == preset %}btn-primary{% else %}btn-outline border-base-300{% endif %}"
+              class="btn btn-sm join-item"
+              :class="since === '{{ preset }}' ? 'btn-primary' : 'btn-outline border-base-300'"
+              :aria-pressed="(since === '{{ preset }}').toString()"
+              data-since-preset="{{ preset }}"
               x-on:click="setWindow('{{ preset }}')"
             >
               {{ preset }}
@@ -171,6 +179,7 @@
         <span class="text-xs font-medium text-muted">Since</span>
         <input
           x-ref="sinceInput"
+          x-on:input="since = $event.target.value"
           type="text" name="since" value="{{ since_filter }}"
           placeholder="e.g. 24h, 7d, 2026-01-01"
           class="input input-bordered input-sm w-full"
@@ -215,6 +224,7 @@
     {% with row=drawer.row, op_id=drawer.op_id, op_class=drawer.op_class,
             badge_class=drawer.badge_class, aggregate_only=drawer.aggregate_only,
             request_payload=drawer.request_payload,
+            error_callout=drawer.error_callout,
             gated_op_classes=drawer.gated_op_classes,
             references=drawer.references, trace=drawer.trace,
             is_execution=drawer.is_execution,

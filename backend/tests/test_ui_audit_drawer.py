@@ -1110,3 +1110,72 @@ def test_drawer_hides_the_stored_session_from_an_agent_login(
     assert response.status_code == 200, response.text
     assert "data-stored-session" not in response.text
     assert "claude-session-2" not in response.text
+
+
+# ===========================================================================
+# Error box, dialog markup and Copy button
+# ===========================================================================
+
+
+def _drawer_body(row_id: uuid.UUID) -> str:
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        response = _authenticated_client(session_id).get(f"/ui/audit/show/{row_id}")
+    assert response.status_code == 200, response.text
+    return response.text
+
+
+def test_drawer_error_box_shows_the_stored_error_of_a_failed_row() -> None:
+    """A failed row shows the error code the dispatcher stores under ``error``."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    row_id = _seed_audit_row(
+        tenant_id=_TENANT_A,
+        op_id="vsphere.vm.poweron",
+        op_class="write",
+        status_code=502,
+        payload_extra={"error": {"error_code": "upstream_unreachable"}},
+    )
+    body = _drawer_body(row_id)
+
+    opening = body.split("data-audit-error-callout", 1)[0].rsplit("<div", 1)[1]
+    assert "alert-error" in opening
+    box = body.split("data-audit-error-callout", 1)[1].split("</div>", 1)[0]
+    assert "upstream_unreachable" in box
+
+
+def test_drawer_shows_no_error_box_for_an_approved_row_with_a_reason() -> None:
+    """A ``reason`` on a successful decision row is not an error."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    row_id = _seed_audit_row(
+        tenant_id=_TENANT_A,
+        op_id="vsphere.vm.poweron",
+        op_class="write",
+        status_code=200,
+        payload_extra={"reason": "covered by a standing grant"},
+    )
+    body = _drawer_body(row_id)
+
+    assert "data-audit-error-callout" not in body
+    assert "alert-error" not in body
+
+
+def test_drawer_is_a_dialog_without_aria_modal() -> None:
+    """The drawer does not move the focus into itself, so it is not marked modal."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    body = _drawer_body(_seed_audit_row(tenant_id=_TENANT_A))
+
+    aside = body.split('id="audit-drawer"', 1)[1].split(">", 1)[0]
+    assert 'role="dialog"' in aside
+    assert "aria-modal" not in body
+
+
+def test_drawer_copy_button_says_copied_only_after_the_write() -> None:
+    """The Copy JSON label follows the result of the clipboard write."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    body = _drawer_body(_seed_audit_row(tenant_id=_TENANT_A, payload_extra={"datacenter": "dc-1"}))
+
+    click = body.split("Copy JSON", 1)[0].rsplit("x-on:click=", 1)[1]
+    assert "writeText($refs.rawPayload.textContent).then(() => 'copied', () => 'failed')" in click
+    assert ".then((state) => { copyState = state;" in click
+    assert "copied = true" not in click
+    assert "Copy failed" in body

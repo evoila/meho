@@ -2,22 +2,25 @@
   SPDX-License-Identifier: Apache-2.0
   Copyright (c) 2026 evoila Group
 
-  Broadcast live feed fragment. Seeds recent announcements from a JSON
-  data island so the Live tab opens populated immediately, then prepends
-  real-time SSE events from ``stream_endpoint``.
+  Broadcast live feed fragment. The recent announcements come as JSON in
+  the ``data-events`` attribute, so the Live tab opens with rows at once;
+  real-time SSE events from ``stream_endpoint`` go to their place, newest
+  first. The search text and the phase pill live in the
+  ``broadcastFilters`` store, outside this element, so a filter change that
+  replaces this element keeps them.
 -#}
 {% set wall = wall | default(false) %}
 {% set _seed_events = initial_events | default([]) %}
 <div
   id="broadcast-feed"
   class="rounded-box border border-base-300 bg-base-100 {% if wall %}flex h-full flex-col overflow-hidden{% else %}overflow-hidden{% endif %}"
+  data-events='{{ _seed_events | tojson }}'
   x-data='broadcastFeed({
     cap: {{ in_dom_row_cap }},
     autoScroll: {{ wall | tojson }},
-    seedFrom: "broadcast-live-data"
+    useFilters: {{ (not wall) | tojson }}
   })'
 >
-  <script type="application/json" id="broadcast-live-data">{{ _seed_events | tojson }}</script>
 
   {# ---------- SSE sink ---------- #}
   <div

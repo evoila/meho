@@ -75,16 +75,17 @@ def _choices(mode: str) -> tuple[dict[str, str], ...]:
         none_help = "The agent runs nothing until an admin adds a grant."
         targets_help = "The same, but only on the targets you pick below."
     else:
-        mode_phrase = "in observe mode" if mode == "observe" else "off"
         none_help = (
-            "Writes no starting grant. Because strict grant enforcement is "
-            f"{mode_phrase} in this environment, the agent can still run safe operations at once; "
-            "everything else waits for a person's approval."
+            "MEHO writes no grant. AGENT_GRANT_REQUIRED is "
+            f"{mode}, so the agent can still run safe operations at once. "
+            "Everything else waits for a person's approval. "
+            "The agent runs nothing only when AGENT_GRANT_REQUIRED is on."
         )
         targets_help = (
-            "Grants safe operations on the targets you pick below. Because strict grant "
-            f"enforcement is {mode_phrase} in this environment, safe operations also run on "
-            "other targets until enforcement is turned on."
+            "Safe operations run at once on the targets you pick below. "
+            f"AGENT_GRANT_REQUIRED is {mode}, so safe operations also run on "
+            "other targets. The agent is limited to these targets only when "
+            "AGENT_GRANT_REQUIRED is on."
         )
     return (
         {"value": StartingGrantSet.NONE.value, "label": "None", "help": none_help},

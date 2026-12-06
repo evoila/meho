@@ -59,7 +59,9 @@
   {%- set fields_url = "/ui/connectors/target-form/create/fields" -%}
 {%- endif -%}
 {%- set _initial_product = (field_value('product') | trim) -%}
-<div class="space-y-3" x-data='{ "selectedProduct": {{ _initial_product | tojson }} }'>
+{#- The Managed realm field shows while the product is Keycloak, and when the
+    form shows an error for it. No x-cloak: without JavaScript it stays visible. -#}
+<div class="space-y-3" x-data='{ "selectedProduct": {{ _initial_product | tojson }}, "realmError": {{ 'true' if errors and 'managed_realm' in errors else 'false' }} }'>
 <label class="flex flex-col gap-1">
   <span class="text-sm font-medium">Name</span>
   <input
@@ -194,8 +196,8 @@
 
 <label
   class="flex flex-col gap-1"
-  x-show="selectedProduct === 'keycloak' || {{ 'true' if (errors and 'managed_realm' in errors) or field_value('managed_realm') else 'false' }}"
-  x-cloak
+  x-show="selectedProduct === 'keycloak' || realmError"
+  data-managed-realm-field
 >
   <span class="text-sm font-medium">Managed realm <span class="text-subtle">(Keycloak)</span></span>
   <input

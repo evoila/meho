@@ -34,6 +34,7 @@ Three test surfaces:
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -46,12 +47,16 @@ from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
+from sqlalchemy import text
+from structlog.testing import capture_logs
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.broadcast import (
     get_broadcast_client,
     reset_broadcast_client_for_testing,
 )
+from meho_backplane.broadcast.archive_sequence import next_announcement_seq
+from meho_backplane.broadcast.publisher import _announcement_row
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import (
@@ -73,7 +78,7 @@ from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.routes.broadcast.feed import IN_DOM_ROW_CAP
 from meho_backplane.ui.templating import reset_templating_for_testing
-from tests.broadcast_admission_helpers import seed_announcement
+from tests.broadcast_admission_helpers import seed_announcement, trusted_event
 from tests.conftest import DEFAULT_AUDIENCE, DEFAULT_ISSUER
 
 from ._ui_role_helpers import allow_ui_operator_role
@@ -412,11 +417,12 @@ class TestHistoryReplay:
     def test_history_event_fields_cannot_break_out_of_markup(self) -> None:
         """A quote-/markup-bearing announcement field renders harmlessly (B1).
 
-        Regression for PR #1044 B1: the pane emits events as inert
-        ``<script type="application/json">`` text rendered through Jinja
-        ``| tojson``. An announcement whose free-text fields contain
-        ``"`` ``'`` ``<`` ``>`` ``&`` and a literal ``</script>`` must not
-        break out of the data island, and must still round-trip into it.
+        The pane emits events as JSON in the single-quoted ``data-events``
+        attribute, rendered through Jinja ``| tojson`` (which writes ``'``
+        ``<`` ``>`` ``&`` as ``\\u`` escapes). An announcement whose
+        free-text fields contain ``"`` ``'`` ``<`` ``>`` ``&`` and a literal
+        ``</script>`` must not break out of the attribute, and must still
+        round-trip into it.
         """
         session_id = _seed_session_sync(tenant_id=_TENANT_A)
         injection = (
@@ -430,12 +436,12 @@ class TestHistoryReplay:
         body = response.text
         assert "<img src=x onerror=" not in body
         assert "</script><img" not in body
-        # The only raw "</script>" allowed is the data island's own closer.
-        assert body.count("</script>") == 1
-        assert 'id="broadcast-history-data"' in body
+        assert "</script>" not in body
+        assert "<script" not in body
+        assert "data-events='[" in body
         assert "\\u003c/script\\u003e" in body
         assert "\\u003cimg" in body
-        assert "seedFrom: 'broadcast-history-data'" in body
+        assert "\\u0027 \\u003c \\u003e \\u0026 done" in body
 
     def test_history_unauthenticated_redirects_to_login(self) -> None:
         """The history fragment is gated by the session middleware."""
@@ -463,3 +469,121 @@ class TestHistoryReplay:
         assert response.status_code == 200, response.text
         assert "stored while valkey is down" in response.text
         assert mock.await_count == 0
+
+
+def _live_events(body: str) -> list[dict[str, Any]]:
+    """The preloaded Live rows: the JSON in the feed's ``data-events`` attribute."""
+    feed = body.split('id="broadcast-feed"', 1)[1]
+    raw = feed.split("data-events='", 1)[1].split("'", 1)[0]
+    events: list[dict[str, Any]] = json.loads(raw)
+    return events
+
+
+def _seed_unreadable(tenant_id: uuid.UUID, activity: str) -> None:
+    """Store an announcement row whose phase no event model accepts."""
+
+    async def _do() -> None:
+        event = trusted_event(tenant_id=tenant_id, activity=activity)
+        async with get_sessionmaker()() as session:
+            seq = await next_announcement_seq(session, tenant_id)
+            row = _announcement_row(event, None, seq)
+            row.phase = "not-a-phase"
+            session.add(row)
+            await session.commit()
+
+    asyncio.run(_do())
+
+
+class TestLivePreload:
+    """``GET /ui/broadcast`` opens the Live tab with recent announcements."""
+
+    def _get(self, path: str, *, tenant: uuid.UUID = _TENANT_A) -> Any:
+        session_id = _seed_session_sync(tenant_id=tenant)
+        with respx.mock(assert_all_called=False):
+            return _authenticated_client(session_id).get(path)
+
+    def test_target_filter_runs_before_the_row_limit(self) -> None:
+        """One matching row behind 50 rows of another target still shows."""
+        _seed(
+            _TENANT_A,
+            activity="rare target row",
+            target="rare-target",
+            ts=datetime.now(UTC) - timedelta(hours=2),
+        )
+        for index in range(50):
+            _seed(_TENANT_A, activity=f"busy-{index:02d}", target="busy-target")
+        response = self._get("/ui/broadcast?target=rare-target")
+
+        assert response.status_code == 200, response.text
+        events = _live_events(response.text)
+        assert [ev["activity"] for ev in events] == ["rare target row"]
+
+    def test_principal_filter_runs_in_the_query(self) -> None:
+        _seed(_TENANT_A, activity="from the other agent", principal_sub="agent-b")
+        for index in range(50):
+            _seed(_TENANT_A, activity=f"a-{index:02d}", principal_sub="agent-a")
+        _seed(_TENANT_A, activity="newest from agent b", principal_sub="agent-b")
+        response = self._get("/ui/broadcast?principal=agent-b")
+
+        events = _live_events(response.text)
+        assert [ev["activity"] for ev in events] == [
+            "newest from agent b",
+            "from the other agent",
+        ]
+
+    def test_preload_is_newest_first_by_the_stream_timestamp(self) -> None:
+        now = datetime.now(UTC)
+        _seed(_TENANT_A, activity="two hours ago", ts=now - timedelta(hours=2))
+        _seed(_TENANT_A, activity="just now", ts=now)
+        _seed(_TENANT_A, activity="one hour ago", ts=now - timedelta(hours=1))
+        response = self._get("/ui/broadcast")
+
+        events = _live_events(response.text)
+        assert [ev["activity"] for ev in events] == ["just now", "one hour ago", "two hours ago"]
+        stamps = [datetime.fromisoformat(ev["ts"]) for ev in events]
+        assert stamps == sorted(stamps, reverse=True)
+
+    def test_preload_holds_only_the_session_tenants_rows(self) -> None:
+        _seed(_TENANT_A, activity="tenant a row")
+        _seed(_TENANT_B, activity="tenant b row")
+        response = self._get("/ui/broadcast", tenant=_TENANT_B)
+
+        assert [ev["activity"] for ev in _live_events(response.text)] == ["tenant b row"]
+        assert "tenant a row" not in response.text
+
+    def test_an_unreadable_row_is_logged_and_left_out(self) -> None:
+        _seed(_TENANT_A, activity="a readable row")
+        _seed_unreadable(_TENANT_A, "an unreadable row")
+        with capture_logs() as logs:
+            response = self._get("/ui/broadcast")
+
+        assert response.status_code == 200, response.text
+        assert [ev["activity"] for ev in _live_events(response.text)] == ["a readable row"]
+        assert any(log["event"] == "ui_broadcast_live_seed_row_unreadable" for log in logs)
+
+    def test_a_database_error_gives_an_empty_list_and_the_page_opens(self) -> None:
+        _seed(_TENANT_A, activity="stored row")
+
+        async def _drop() -> None:
+            async with get_sessionmaker()() as session:
+                await session.execute(text("DROP TABLE agent_announcement"))
+                await session.commit()
+
+        asyncio.run(_drop())
+        with capture_logs() as logs:
+            response = self._get("/ui/broadcast")
+
+        assert response.status_code == 200, response.text
+        assert _live_events(response.text) == []
+        assert any(log["event"] == "ui_broadcast_live_seed_unavailable" for log in logs)
+
+    def test_the_rows_carry_no_script_element(self) -> None:
+        """The Live rows go to the page in a data attribute, never in a script element."""
+        _seed(_TENANT_A, activity="</script><b>bold</b> it's done")
+        response = self._get("/ui/broadcast/feed")
+
+        assert response.status_code == 200, response.text
+        assert "<script" not in response.text
+        assert "\\u003c/script\\u003e\\u003cb\\u003ebold\\u003c/b\\u003e it\\u0027s done" in (
+            response.text
+        )

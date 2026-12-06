@@ -59,7 +59,8 @@ from urllib.parse import urlencode
 
 import structlog
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -79,6 +80,9 @@ _log = structlog.get_logger(__name__)
 #: Number of recent announcements preloaded into the Live feed on open so
 #: operators immediately see recent activity instead of an empty screen.
 _LIVE_SEED_LIMIT: Final[int] = 50
+
+#: Rows read per query while the preload looks for matching announcements.
+_LIVE_SEED_BATCH: Final[int] = 200
 
 __all__ = [
     "IN_DOM_ROW_CAP",
@@ -170,10 +174,15 @@ async def _fetch_live_seed(
     principal: str,
     target: str,
 ) -> list[dict[str, Any]]:
-    """Preload the newest announcements (within retention) for the Live tab.
+    """Preload the newest matching announcements (within retention) for the Live tab.
 
-    Uses the request's existing read-only ``db_session`` (no nested session
-    or write lock) and fails soft to ``[]`` so the SSE feed always mounts.
+    Reads the session tenant's rows newest first, ordered by ``created_at``
+    then ``id`` (the ``ts`` the stream sends, so the client keeps one order).
+    The Principal filter is part of the query; the Target filter runs on each
+    row (a row names its targets in two fields). Both run before the
+    :data:`_LIVE_SEED_LIMIT` cut, so a rare target still gets its rows. A row
+    that cannot be read is logged and left out. A database error gives an
+    empty list, so the page still opens.
     """
     since = datetime.now(UTC) - timedelta(hours=get_settings().broadcast_retention_hours)
     stmt = (
@@ -182,11 +191,23 @@ async def _fetch_live_seed(
             AgentAnnouncement.tenant_id == session_ctx.tenant_id,
             AgentAnnouncement.created_at >= since,
         )
-        .order_by(AgentAnnouncement.created_at.desc())
-        .limit(_LIVE_SEED_LIMIT)
+        .order_by(AgentAnnouncement.created_at.desc(), AgentAnnouncement.id.desc())
     )
+    if principal:
+        stmt = stmt.where(AgentAnnouncement.principal_sub == principal)
+    events: list[dict[str, Any]] = []
+    offset = 0
     try:
-        rows = list((await db_session.execute(stmt)).scalars().all())
+        while len(events) < _LIVE_SEED_LIMIT:
+            batch = list(
+                (await db_session.execute(stmt.offset(offset).limit(_LIVE_SEED_BATCH)))
+                .scalars()
+                .all()
+            )
+            offset += len(batch)
+            events.extend(_matching_events(batch, target=target))
+            if len(batch) < _LIVE_SEED_BATCH:
+                break
     except (SQLAlchemyError, OSError) as exc:
         _log.warning(
             "ui_broadcast_live_seed_unavailable",
@@ -194,18 +215,19 @@ async def _fetch_live_seed(
             error_class=type(exc).__name__,
         )
         return []
+    return events[:_LIVE_SEED_LIMIT]
+
+
+def _matching_events(rows: list[AgentAnnouncement], *, target: str) -> list[dict[str, Any]]:
+    """Turn stored rows into wire dicts, keeping only the rows that match *target*."""
     events: list[dict[str, Any]] = []
     for row in rows:
         try:
             ev = row_to_announcement(row)
-        except Exception:
+        except ValidationError:
+            _log.warning("ui_broadcast_live_seed_row_unreadable", announcement_id=str(row.id))
             continue
-        if event_matches(
-            ev,
-            op_class=None,
-            principal=principal or None,
-            target=target or None,
-        ):
+        if event_matches(ev, op_class=None, principal=None, target=target or None):
             events.append(ev.model_dump(mode="json"))
     return events
 
@@ -337,7 +359,17 @@ async def _render_fragment(
         page_tenant=str(session_ctx.tenant_id),
         initial_events=initial_events,
     )
-    return get_templates().TemplateResponse(request, "broadcast/_feed.html", context)
+    response = get_templates().TemplateResponse(request, "broadcast/_feed.html", context)
+    # The address bar gets the full page address with the chosen filters,
+    # so a reload or the tenant probe hits ``/ui/broadcast``, not this fragment.
+    response.headers["HX-Push-Url"] = _page_url(principal=principal, target=target)
+    return response
+
+
+def _page_url(*, principal: str, target: str) -> str:
+    """The ``/ui/broadcast`` address that shows the feed with these filters."""
+    query = urlencode({k: v for k, v in (("target", target), ("principal", principal)) if v})
+    return f"/ui/broadcast?{query}" if query else "/ui/broadcast"
 
 
 #: Module-level :class:`fastapi.Depends` closures -- ruff B008 guard
@@ -352,7 +384,8 @@ _get_raw_session_dep = Depends(get_raw_session)
 def build_feed_router() -> APIRouter:
     """Construct the broadcast feed :class:`APIRouter`.
 
-    Registers ``GET /ui/broadcast`` (full page) and
+    Registers ``GET /ui/broadcast`` (full page), ``HEAD /ui/broadcast``
+    (the tenant probe, kept out of the API schema) and
     ``GET /ui/broadcast/feed`` (filtered fragment). Factory function
     (not a module-level constant) so a test app can construct parallel
     routers without sharing route state -- mirrors the chassis
@@ -391,6 +424,19 @@ def build_feed_router() -> APIRouter:
             db_session=db_session,
         )
 
+    async def _page_head_handler(
+        session_ctx: UISessionContext = _require_ui_operator_dep,
+    ) -> Response:
+        """``HEAD /ui/broadcast[?...]`` -- the tenant probe of ``page-tenant.js``.
+
+        The tenant check runs before the route and answers a changed tenant
+        with ``409``; this route answers ``200`` with no body for the
+        current tenant. It stays out of the API schema, so ``GET`` keeps its
+        own operation id.
+        """
+        del session_ctx
+        return Response(status_code=200, media_type="text/html")
+
     async def _fragment_handler(
         request: Request,
         principal: str = Query(default="", max_length=256),
@@ -414,9 +460,16 @@ def build_feed_router() -> APIRouter:
     router.add_api_route(
         "/ui/broadcast",
         _page_handler,
-        methods=["GET", "HEAD"],
+        methods=["GET"],
         name="ui_broadcast_feed",
         response_class=HTMLResponse,
+    )
+    router.add_api_route(
+        "/ui/broadcast",
+        _page_head_handler,
+        methods=["HEAD"],
+        name="ui_broadcast_feed_head",
+        include_in_schema=False,
     )
     router.add_api_route(
         "/ui/broadcast/feed",

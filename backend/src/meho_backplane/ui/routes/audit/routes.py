@@ -88,7 +88,8 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Final
+from decimal import Decimal
+from typing import Any, Final
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -363,14 +364,11 @@ def _is_agent_session(row: AuditEntry) -> bool:
     return row.agent_session_id is not None and not payload_session_from_client(row.payload)
 
 
-def _format_duration_ms(duration_ms: object) -> str | None:
+def _format_duration_ms(duration_ms: Decimal | None) -> str | None:
     """Format duration_ms concisely for scannable audit list rows."""
     if duration_ms is None:
         return None
-    try:
-        ms = float(duration_ms)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
+    ms = float(duration_ms)
     if ms < 1000:
         return f"{round(ms)} ms"
     return f"{ms / 1000:.1f} s"
@@ -401,27 +399,58 @@ def _status_badge_class(result_status: str) -> str:
     return "badge-ghost"
 
 
+#: The ``result_status`` values of a row whose call failed or was refused.
+_FAILED_RESULTS: Final[frozenset[str]] = frozenset({"error", "denied"})
+
+
+def _short(text: str) -> str:
+    text = text.strip()
+    return (text[:160] + "…") if len(text) > 160 else text
+
+
+def _stored_error_text(payload: dict[str, Any]) -> str | None:
+    """The error text of a failed row, read where the writers store it.
+
+    The dispatcher stores its error envelope under ``payload["error"]``
+    (``error_code`` and a message); other writers store flat keys.
+    """
+    envelope = payload.get("error")
+    if isinstance(envelope, dict):
+        code = envelope.get("error_code")
+        message = envelope.get("message") or envelope.get("upstream_message")
+        parts = [v.strip() for v in (code, message) if isinstance(v, str) and v.strip()]
+        if parts:
+            return ": ".join(parts)
+    elif isinstance(envelope, str) and envelope.strip():
+        return envelope.strip()
+    for key in ("error_message", "denial_reason", "error_code", "reason"):
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
+
+
 def _row_summary_line(row: AuditEntry) -> tuple[str | None, bool]:
     """Return ``(summary_text, is_error)`` for an audit list row, obeying Decision #3.
 
-    Never surfaces payload fields for aggregate-only sensitive op classes or
-    rows with ``broadcast_detail_effective == "aggregate"``.
+    Uses the drawer's own check (:func:`resolve_row_op_class` and
+    :func:`is_aggregate_only`), so a row whose payload the drawer withholds
+    shows no summary here either. ``is_error`` is true only when the row's
+    result is an error or a denial; a ``reason`` on any other row is plain
+    text.
     """
     payload = row.payload if isinstance(row.payload, dict) else {}
-    effective = payload.get("broadcast_detail_effective")
-    if effective == "aggregate" or (
-        effective != "full" and row.op_class in AGGREGATE_ONLY_OP_CLASSES
-    ):
+    as_stored = AuditLog(method=row.method, path=row.path, payload=payload)
+    if is_aggregate_only(as_stored, resolve_row_op_class(as_stored, resolve_op_id(as_stored))):
         return None, False
-    for key in ("error_message", "denial_reason", "reason", "error_code"):
+    if row.result_status in _FAILED_RESULTS:
+        error_text = _stored_error_text(payload)
+        if error_text:
+            return _short(error_text), True
+    for key in ("result_summary", "reason"):
         val = payload.get(key)
         if isinstance(val, str) and val.strip():
-            text = val.strip()
-            return (text[:160] + "…") if len(text) > 160 else text, True
-    summary = payload.get("result_summary")
-    if isinstance(summary, str) and summary.strip():
-        text = summary.strip()
-        return (text[:160] + "…") if len(text) > 160 else text, False
+            return _short(val), False
     return None, False
 
 
@@ -587,6 +616,13 @@ async def _build_drawer_context(
         "badge_class": _badge_class(op_class),
         "aggregate_only": aggregate_only,
         "request_payload": request_payload,
+        # The red error box: only for a failed or refused row whose payload
+        # the drawer shows, with the error where the writers store it.
+        "error_callout": (
+            _stored_error_text(row.payload if isinstance(row.payload, dict) else {})
+            if not aggregate_only and references.status.tone == "error"
+            else None
+        ),
         "trace": project_trace(trace_view),
         "is_execution": is_execution,
         "event_class_label": _EVENT_CLASS_LABELS.get(row.event_class, row.event_class),

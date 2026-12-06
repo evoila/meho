@@ -23,9 +23,8 @@
   id="audit-drawer"
   aria-label="Audit row detail drawer"
   role="dialog"
-  aria-modal="true"
   class="fixed inset-0 z-50 flex justify-end"
-  x-data="{ open: true, tab: 'overview', copied: false }"
+  x-data="{ open: true, tab: 'overview', copyState: '' }"
   x-show="open"
   x-on:keydown.escape.window="open = false"
 >
@@ -108,16 +107,12 @@
         {# Plain-language summary #}
         {{ what_happened(references) }}
 
-        {# Inline error callout when present and not aggregate-gated #}
-        {% if not aggregate_only and request_payload and (request_payload.get('error_message') or request_payload.get('denial_reason')) %}
-          <div class="alert alert-error items-start text-sm" role="alert">
+        {# Error callout: a failed or refused row only, never for an aggregate-gated row #}
+        {% if error_callout %}
+          <div class="alert alert-error items-start text-sm" role="alert" data-audit-error-callout>
             <div>
-              <p class="font-semibold">
-                {{ request_payload.get('error_code') or 'Operation error' }}
-              </p>
-              <p class="mt-0.5 text-xs [overflow-wrap:anywhere]">
-                {{ request_payload.get('error_message') or request_payload.get('denial_reason') }}
-              </p>
+              <p class="font-semibold">Operation error</p>
+              <p class="mt-0.5 text-xs [overflow-wrap:anywhere]">{{ error_callout }}</p>
             </div>
           </div>
         {% endif %}
@@ -197,7 +192,7 @@
             {% if stored_session.href %}
               <a
                 class="btn btn-outline btn-xs gap-1"
-                href="{{ stored_session.href }}"
+                href="/ui/agents/runs/{{ stored_session.session_id }}"
                 title="{{ stored_session.session_id }}"
                 aria-label="Open the agent run this call came from"
               >agent run: {{ stored_session.session_id }}</a>
@@ -403,9 +398,9 @@
               <button
                 type="button"
                 class="btn btn-ghost btn-xs"
-                x-on:click="navigator.clipboard && navigator.clipboard.writeText($refs.rawPayload.textContent); copied = true; setTimeout(() => copied = false, 1500)"
+                x-on:click="(navigator.clipboard ? navigator.clipboard.writeText($refs.rawPayload.textContent).then(() => 'copied', () => 'failed') : Promise.resolve('failed')).then((state) => { copyState = state; setTimeout(() => copyState = '', 1500); })"
               >
-                <span x-text="copied ? 'Copied' : 'Copy JSON'"></span>
+                <span x-text="copyState === 'copied' ? 'Copied' : (copyState === 'failed' ? 'Copy failed' : 'Copy JSON')"></span>
               </button>
             {% endif %}
           </div>

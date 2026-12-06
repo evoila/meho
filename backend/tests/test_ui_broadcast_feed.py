@@ -38,6 +38,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import timedelta
+from typing import Any
 
 import pytest
 import respx
@@ -443,3 +444,120 @@ def test_stream_invalid_since_returns_400() -> None:
         response = client.get("/ui/broadcast/stream", params={"since": "not-a-time"})
     assert response.status_code == 400
     assert response.json()["detail"].startswith("invalid_cursor")
+
+
+# ---------------------------------------------------------------------------
+# Toolbar state, address bar, tenant probe, rows
+# ---------------------------------------------------------------------------
+
+_FEED_JS = static_root_dir() / "src" / "app" / "broadcast-feed.js"
+
+
+def _get(path: str) -> Any:
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        return _authenticated_client(session_id).get(path)
+
+
+def test_search_and_phase_live_outside_the_replaced_feed() -> None:
+    """A Target or Principal change replaces ``#broadcast-feed``; the toolbar state stays."""
+    body = _get("/ui/broadcast").text
+
+    before_feed, feed = body.split('id="broadcast-feed"', 1)
+    # The controls and their state sit in the filter bar, before the feed.
+    assert 'x-model.debounce.150ms="$store.broadcastFilters.q"' in before_feed
+    assert "$store.broadcastFilters.phase = 'completed'" in before_feed
+    assert 'hx-target="#broadcast-feed"' in before_feed
+    # The replaced element keeps no copy of them and reads the store on the Live tab.
+    assert "broadcastFilters" not in feed.split("</ul>", 1)[0].split("x-data=", 1)[0]
+    assert "useFilters: true" in feed
+    js = _FEED_JS.read_text()
+    assert 'Alpine.store("broadcastFilters", { q: "", phase: "all" });' in js
+    assert 'return this.useFilters ? Alpine.store("broadcastFilters").q : "";' in js
+    # A replace adds no window listener.
+    assert "addEventListener" not in js.split('Alpine.data("broadcastFeed"', 1)[1]
+
+
+def test_the_wall_and_history_ignore_the_live_toolbar() -> None:
+    wall = _get("/ui/broadcast?wall=1").text
+    assert "useFilters: false" in wall
+
+
+def test_feed_fragment_puts_the_full_page_address_in_the_address_bar() -> None:
+    """After a filter change the address bar holds ``/ui/broadcast?...``, not the fragment."""
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        fragment = client.get("/ui/broadcast/feed?target=prod-k8s&principal=agent-a")
+        assert fragment.status_code == 200, fragment.text
+        pushed = fragment.headers["HX-Push-Url"]
+        assert pushed == "/ui/broadcast?target=prod-k8s&principal=agent-a"
+        page = client.get(pushed)
+        head = client.head(pushed, headers={"Meho-Tenant": str(_TENANT_A)})
+        bare = client.get("/ui/broadcast/feed")
+
+    assert page.status_code == 200
+    assert "<title>Broadcast" in page.text
+    assert 'value="agent-a"' in page.text
+    assert head.status_code == 200
+    assert head.content == b""
+    assert bare.headers["HX-Push-Url"] == "/ui/broadcast"
+    filter_bar = _get("/ui/broadcast").text.split('aria-label="Filter agent announcements"', 1)[0]
+    assert "hx-push-url" not in filter_bar.rsplit("<form", 1)[1]
+
+
+def test_head_probe_answers_200_for_the_current_tenant() -> None:
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        response = _authenticated_client(session_id).head(
+            "/ui/broadcast", headers={"Meho-Tenant": str(_TENANT_A)}
+        )
+    assert response.status_code == 200
+
+
+def test_head_probe_is_not_in_the_api_schema() -> None:
+    """``GET /ui/broadcast`` keeps its own operation id; HEAD has no schema entry."""
+    schema = _build_app().openapi()
+    entry = schema["paths"]["/ui/broadcast"]
+    assert set(entry) == {"get"}
+    operation_ids = [op["operationId"] for path in schema["paths"].values() for op in path.values()]
+    assert len(operation_ids) == len(set(operation_ids))
+
+
+def test_a_row_shows_its_exact_time() -> None:
+    body = _get("/ui/broadcast").text
+    row = body.split('<template x-for="ev in visibleEvents"', 1)[1].split("</li>", 1)[0]
+
+    time_tag = row.split("<time", 1)[1].split("</time>", 1)[0]
+    assert 'x-text="formatUtcTs(ev.ts)"' in time_tag
+    assert "formatRelativeTs" not in body
+    assert "formatRelativeTs" not in _FEED_JS.read_text()
+
+
+def test_copy_button_says_copied_only_after_the_write() -> None:
+    body = _get("/ui/broadcast").text
+    row = body.split('<template x-for="ev in visibleEvents"', 1)[1].split("</li>", 1)[0]
+
+    click = row.split("Copy text", 1)[0].rsplit("x-on:click=", 1)[1]
+    assert "copyText(ev.activity).then((ok) => { copyState = ok ? 'copied' : 'failed';" in click
+    assert "Copy failed" in row
+    js = _FEED_JS.read_text()
+    copy = js.split("copyText(text) {", 1)[1].split("\n    },", 1)[0]
+    assert 'return navigator.clipboard.writeText(text || "").then(' in copy
+
+
+def test_stream_rows_go_to_their_place_newest_first() -> None:
+    """A stream row is inserted by time, and a duplicate keeps the newer copy."""
+    js = _FEED_JS.read_text()
+    on_message = js.split("onSseMessage(evt) {", 1)[1].split("\n    },", 1)[0]
+    assert "this.insertEvent(parsed)" in on_message
+    assert "unshift" not in js
+    insert = js.split("insertEvent(ev) {", 1)[1].split("\n    },", 1)[0]
+    assert "this.events.splice(existing, 1);" in insert
+    assert "this.compareNewestFirst(ev, other) < 0" in insert
+
+
+def test_sidebar_links_render_their_full_console_path() -> None:
+    body = _get("/ui/broadcast").text
+    for href in ("/ui/broadcast", "/ui/approvals", "/ui/connectors/registry", "/ui/kb"):
+        assert f'href="{href}"' in body

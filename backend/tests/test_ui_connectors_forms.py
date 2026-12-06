@@ -659,6 +659,47 @@ def test_edit_modal_shows_the_managed_realm_of_the_target() -> None:
     assert 'value="example"' in response.text
 
 
+def _realm_label(body: str) -> str:
+    """The opening tag of the label around the Managed realm field."""
+    return body.split("data-managed-realm-field", 1)[0].rsplit("<label", 1)[1]
+
+
+def test_edit_modal_binds_the_realm_field_to_the_selected_product_only() -> None:
+    """A saved realm does not keep the field on screen after another product is picked."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_target(
+        tenant_id=_TENANT_A,
+        name="kc-bound",
+        product="keycloak",
+        extras={"managed_realm": "example"},
+    )
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+    )
+    try:
+        response = client.get("/ui/connectors/kc-bound/edit")
+    finally:
+        mock.stop()
+    assert response.status_code == 200, response.text
+    body = response.text
+    label = _realm_label(body)
+    assert "x-show=\"selectedProduct === 'keycloak' || realmError\"" in label
+    # Without JavaScript the field stays reachable: no x-cloak, no hidden class.
+    assert "x-cloak" not in label
+    assert "hidden" not in label
+    assert '"realmError": false' in body
+    assert 'x-model="selectedProduct"' in body
+
+
+def test_a_realm_error_keeps_the_realm_field_on_screen() -> None:
+    response = _post_keycloak_create("kc-error", "a/b")
+    assert response.status_code == 422, response.text
+    assert '"realmError": true' in response.text
+    assert "x-show=\"selectedProduct === 'keycloak' || realmError\"" in _realm_label(response.text)
+
+
 def test_edit_submit_fixes_an_old_keycloak_target_without_a_realm() -> None:
     """An old target without a realm gets one in the console; other extras stay."""
     _seed_tenant(_TENANT_A, "tenant-a")

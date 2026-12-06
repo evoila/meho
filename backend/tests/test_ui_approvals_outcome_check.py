@@ -330,3 +330,77 @@ def test_mark_as_checked_without_csrf_is_refused() -> None:
         )
     assert response.status_code == 403
     assert _load(rid).outcome_checked_at is None
+
+
+def _pending_with_target(name: str) -> tuple[uuid.UUID, uuid.UUID]:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    target_id = uuid.uuid4()
+    _seed_target_sync(
+        tenant_id=_TENANT_A, target_id=target_id, name=name, product="vmware", version="8.0"
+    )
+    rid = _seed_request(tenant_id=_TENANT_A, op_id="vsphere.vm.create")
+    _set_columns(rid, target_id=target_id)
+    return rid, target_id
+
+
+def test_pending_rows_name_their_target_also_after_a_row_refresh() -> None:
+    """The Pending list and the single-row refresh both name the target."""
+    rid, target_id = _pending_with_target("vcenter-green")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    operator = _operator(tenant_id=_TENANT_A)
+
+    with (
+        respx.mock(assert_all_called=False),
+        patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator),
+    ):
+        client = _authenticated_client(session_id)
+        rows = client.get("/ui/approvals/list?tab=pending")
+        row = client.get(f"/ui/approvals/{rid}/row")
+
+    assert rows.status_code == 200, rows.text
+    op_line = rows.text.split("data-approval-op-id>", 1)[1].split("</p>", 1)[0]
+    assert "vcenter-green" in op_line
+    assert row.status_code == 200, row.text
+    refreshed = row.text.split("data-approval-op-id>", 1)[1].split("</p>", 1)[0]
+    assert "vcenter-green" in refreshed
+    assert str(target_id) not in rows.text
+
+
+def test_a_pending_row_shows_no_name_of_a_target_of_another_tenant() -> None:
+    _seed_tenant(_TENANT_B, "tenant-b")
+    other = uuid.uuid4()
+    _seed_target_sync(
+        tenant_id=_TENANT_B, target_id=other, name="foreign-vc", product="vmware", version="8.0"
+    )
+    rid = _seed_request(tenant_id=_TENANT_A, op_id="vsphere.vm.create")
+    _set_columns(rid, target_id=other)
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    operator = _operator(tenant_id=_TENANT_A)
+
+    with (
+        respx.mock(assert_all_called=False),
+        patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator),
+    ):
+        rows = _authenticated_client(session_id).get("/ui/approvals/list?tab=pending")
+
+    assert rows.status_code == 200, rows.text
+    assert "foreign-vc" not in rows.text
+
+
+def test_the_approval_window_shows_no_raw_params() -> None:
+    """With no ``params_echo`` or preview, the window shows none of the stored params."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    rid = _seed_request(tenant_id=_TENANT_A, op_id="vsphere.vm.create")
+    stored = _load(rid)
+    assert stored.params == {"flavor": "small"}
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    operator = _operator(tenant_id=_TENANT_A)
+
+    with (
+        respx.mock(assert_all_called=False),
+        patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator),
+    ):
+        modal = _authenticated_client(session_id).get(f"/ui/approvals/{rid}")
+
+    assert modal.status_code == 200, modal.text
+    assert "flavor" not in modal.text

@@ -124,7 +124,7 @@
     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
       {% for tile in surface_tiles %}
         <a
-          href="{{ tile.href }}"
+          href="/ui/{{ tile.href[4:] }}"
           class="meho-card group flex flex-col gap-2 p-4 transition-colors hover:border-primary/40"
         >
           <div class="flex items-center justify-between">

@@ -13,7 +13,7 @@
     * Full-width scannable row with color-coded left phase border.
     * Top meta bar: phase badge, agent identity, clickable target pills
       (pivot to Audit), clickable change-ticket badge (pivot to Audit),
-      claim metadata, relative time (with exact UTC tooltip), and an
+      claim metadata, the exact UTC time, and an
       expand/collapse toggle that works on BOTH desktop and phone.
     * Body: full-width wrapped prose (up to 3 lines collapsed; complete
       ``whitespace-pre-wrap`` when expanded) — never crushed into a
@@ -23,7 +23,7 @@
 -#}
 {% set wall = wall | default(false) %}
 <li
-  x-data="{ detailsOpen: false, copied: false }"
+  x-data="{ detailsOpen: false, copyState: '' }"
   class="group border-l-4 transition-colors hover:bg-base-200/35 {% if wall %}px-5 py-4{% else %}px-4 py-3{% endif %}"
   :class="phaseBorderClass(ev.phase)"
   role="listitem"
@@ -86,13 +86,12 @@
         </template>
       </div>
 
-      {# Right side: relative time + desktop & mobile expand button #}
+      {# Right side: exact time + desktop & mobile expand button #}
       <div class="flex shrink-0 items-center gap-2">
         <time
           class="font-mono text-xs text-subtle tabular-nums"
           :datetime="ev.ts"
-          :title="formatUtcTs(ev.ts)"
-          x-text="formatRelativeTs(ev.ts)"
+          x-text="formatUtcTs(ev.ts)"
         ></time>
         <button
           type="button"
@@ -165,9 +164,9 @@
         <button
           type="button"
           class="btn btn-ghost btn-xs"
-          x-on:click="copyText(ev.activity); copied = true; setTimeout(() => copied = false, 1500)"
+          x-on:click="copyText(ev.activity).then((ok) => { copyState = ok ? 'copied' : 'failed'; setTimeout(() => copyState = '', 1500); })"
         >
-          <span x-text="copied ? 'Copied' : 'Copy text'"></span>
+          <span x-text="copyState === 'copied' ? 'Copied' : (copyState === 'failed' ? 'Copy failed' : 'Copy text')"></span>
         </button>
       </div>
     </div>

@@ -4,14 +4,14 @@
 
   Broadcast Last-24h replay fragment. Uses the same ``broadcastFeed``
   Alpine controller and full-width ``broadcast/_event_row.html`` row as
-  the Live tab, seeded from ``#broadcast-history-data``.
+  the Live tab, seeded from the ``data-events`` attribute. The Live tab's
+  search and phase filter do not apply here.
 -#}
-<script type="application/json" id="broadcast-history-data">{{ history_events | tojson }}</script>
 <div
   id="broadcast-history-pane"
+  data-events='{{ history_events | tojson }}'
   x-data="broadcastFeed({
-    cap: {{ in_dom_row_cap }},
-    seedFrom: 'broadcast-history-data'
+    cap: {{ in_dom_row_cap }}
   })"
 >
   {# ---------- Status bar -- window + count ---------- #}

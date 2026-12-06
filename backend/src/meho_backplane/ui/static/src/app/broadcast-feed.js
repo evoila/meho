@@ -10,12 +10,17 @@
 // before ``vendor/alpine.min.js`` (#1692). External src (zero inline JS).
 
 document.addEventListener("alpine:init", () => {
+  // The Live tab's search text and phase pill. A store lives outside the
+  // feed element, so a Target or Principal change (which replaces the feed)
+  // and a tab switch keep the toolbar and the rows in step.
+  Alpine.store("broadcastFilters", { q: "", phase: "all" });
+
   Alpine.data("broadcastFeed", (opts) => ({
     events: [],
     connected: false,
-    searchQuery: "",
-    phaseFilter: "all",
     autoScroll: opts.autoScroll === true,
+    // Only the Live tab reads the toolbar; the history and the wall show all rows.
+    useFilters: opts.useFilters === true,
     cap: opts.cap,
 
     onSseError() {
@@ -27,31 +32,35 @@ document.addEventListener("alpine:init", () => {
     },
 
     init() {
-      this.seedFromIsland();
-      window.addEventListener("broadcast-search", (e) => {
-        this.searchQuery = (e.detail && typeof e.detail.query === "string") ? e.detail.query : "";
-      });
-      window.addEventListener("broadcast-phase", (e) => {
-        this.phaseFilter = (e.detail && typeof e.detail.phase === "string") ? e.detail.phase : "all";
-      });
+      this.seedFromAttribute();
     },
 
-    seedFromIsland() {
-      if (!opts.seedFrom) {
-        return;
-      }
-      const el = document.getElementById(opts.seedFrom);
-      if (!el) {
+    // The server puts the preloaded rows in the ``data-events`` attribute of
+    // the component element as JSON, newest first.
+    seedFromAttribute() {
+      const raw = this.$el && this.$el.dataset ? this.$el.dataset.events : "";
+      if (!raw) {
         return;
       }
       try {
-        const parsed = JSON.parse(el.textContent || "[]");
+        const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-          this.events = parsed;
+          this.events = [];
+          for (const ev of parsed) {
+            this.insertEvent(ev);
+          }
         }
       } catch (e) {
-        // Malformed island leaves events empty rather than throwing on init.
+        // A malformed attribute leaves events empty rather than throwing on init.
       }
+    },
+
+    get searchQuery() {
+      return this.useFilters ? Alpine.store("broadcastFilters").q : "";
+    },
+
+    get phaseFilter() {
+      return this.useFilters ? Alpine.store("broadcastFilters").phase : "all";
     },
 
     get totalAnnouncements() {
@@ -122,19 +131,55 @@ document.addEventListener("alpine:init", () => {
       } catch (e) {
         return;
       }
-      const key = this.rowKey(parsed);
-      if (key && this.events.some((existing) => this.rowKey(existing) === key)) {
-        return;
-      }
-      this.events.unshift(parsed);
-      if (this.events.length > this.cap) {
-        this.events.length = this.cap;
-      }
-      if (this.autoScroll && this.$refs.list) {
+      const atTop = this.insertEvent(parsed) === 0;
+      if (atTop && this.autoScroll && this.$refs.list) {
         this.$nextTick(() => {
           this.$refs.list.scrollTop = 0;
         });
       }
+    },
+
+    // Newest first: by ``ts``, then by row key, the same order the server
+    // uses for the preload. A row that is already in the list is replaced by
+    // the newer copy. Returns the index of the row, or -1 when it is cut off.
+    insertEvent(ev) {
+      if (!ev) {
+        return -1;
+      }
+      const key = this.rowKey(ev);
+      const existing = key ? this.events.findIndex((other) => this.rowKey(other) === key) : -1;
+      if (existing !== -1) {
+        this.events.splice(existing, 1);
+      }
+      let index = this.events.findIndex((other) => this.compareNewestFirst(ev, other) < 0);
+      if (index === -1) {
+        index = this.events.length;
+      }
+      this.events.splice(index, 0, ev);
+      if (this.events.length > this.cap) {
+        this.events.length = this.cap;
+      }
+      return index < this.events.length ? index : -1;
+    },
+
+    // Negative when ``a`` goes above ``b``.
+    compareNewestFirst(a, b) {
+      const ta = this.tsValue(a);
+      const tb = this.tsValue(b);
+      if (ta !== tb) {
+        return tb - ta;
+      }
+      const ka = String(this.rowKey(a));
+      const kb = String(this.rowKey(b));
+      if (ka === kb) {
+        return 0;
+      }
+      return ka > kb ? -1 : 1;
+    },
+
+    tsValue(ev) {
+      const t = new Date(ev && ev.ts).getTime();
+      return isNaN(t) ? 0 : t;
     },
 
     formatTs(ts) {
@@ -148,27 +193,6 @@ document.addEventListener("alpine:init", () => {
         return ts || "";
       }
       return d.toISOString().replace("T", " ").slice(0, 19) + " UTC";
-    },
-
-    formatRelativeTs(ts) {
-      const d = new Date(ts);
-      if (isNaN(d.getTime())) {
-        return ts || "";
-      }
-      const diffSec = Math.floor((Date.now() - d.getTime()) / 1000);
-      if (diffSec < 0) {
-        return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      }
-      if (diffSec < 60) {
-        return "just now";
-      }
-      if (diffSec < 3600) {
-        return Math.floor(diffSec / 60) + "m ago";
-      }
-      if (diffSec < 86400) {
-        return Math.floor(diffSec / 3600) + "h ago";
-      }
-      return Math.floor(diffSec / 86400) + "d ago";
     },
 
     isAnnouncement(ev) {
@@ -276,10 +300,15 @@ document.addEventListener("alpine:init", () => {
       return "/ui/audit?principal=" + encodeURIComponent(sub || "");
     },
 
+    // Resolves true only after the clipboard write succeeds.
     copyText(text) {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        navigator.clipboard.writeText(text || "").catch(() => {});
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+        return Promise.resolve(false);
       }
+      return navigator.clipboard.writeText(text || "").then(
+        () => true,
+        () => false,
+      );
     },
   }));
 });

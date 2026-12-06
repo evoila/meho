@@ -81,11 +81,20 @@ def test_filters_fold_behind_a_button_on_a_phone() -> None:
     assert "md:hidden" in toggle
     fields = body.split('id="broadcast-filter-fields"', 1)[1].split(">", 1)[0]
     assert ":class=\"filtersOpen ? '' : 'max-md:hidden'\"" in fields
+    # Without JavaScript the fields stay visible: no static hidden class.
+    static_class = re.search(r'(?<![:\w-])class="([^"]*)"', fields)
+    assert static_class is not None
+    assert "hidden" not in static_class.group(1)
 
 
 def test_sidebar_starts_closed_on_a_narrow_screen() -> None:
     body = _feed_page()
 
     init = body.split("init() {", 1)[1].split("},", 1)[0]
-    assert "window.matchMedia('(min-width: 64rem)').matches" in init
-    assert "this.sidebarOpen = false;" in init
+    narrow_check = (
+        "if (!window.matchMedia('(min-width: 64rem)').matches) "
+        "{ this.sidebarOpen = false; return; }"
+    )
+    assert narrow_check in init
+    # The saved choice is read only after the narrow-screen check.
+    assert init.index(narrow_check) < init.index("localStorage.getItem('meho.sidebar')")

@@ -948,9 +948,10 @@
       {% endif %}
 
       {#- The operation-specific fields: a bespoke ``preview`` when a builder
-          computed one, else ``params_echo``, else the request's own ``params``
-          dict so operators always see what will change without opening raw JSON. -#}
-      {% set fields = effect.get("params_echo") or effect.get("preview") or request.get("params") %}
+          computed one, else the generic redaction-safe ``params_echo``. Render
+          the fields WITHIN that sub-dict as a table -- scalars inline, nested
+          values pretty-printed per row. -#}
+      {% set fields = effect.get("params_echo") or effect.get("preview") %}
       {% if fields is mapping and fields %}
         {% set script_request_id = request.id if request.status == "pending" else none %}
         {% include "approvals/_script.html" %}

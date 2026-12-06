@@ -368,7 +368,7 @@
               {% for key, href, icon_name, label, section in nav_surfaces if section == "core-ops" %}
                 <li>
                   <a
-                    href="{{ href }}"
+                    href="/ui/{{ href[4:] }}"
                     class="flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[0.86rem]{% if active_surface == key %} menu-active font-medium{% endif %}"
                     {% if active_surface == key %}aria-current="page"{% endif %}
                   >
@@ -386,7 +386,7 @@
               {% for key, href, icon_name, label, section in nav_surfaces if section == "core-infra" %}
                 <li>
                   <a
-                    href="{{ href }}"
+                    href="/ui/{{ href[4:] }}"
                     class="flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[0.86rem]{% if active_surface == key %} menu-active font-medium{% endif %}"
                     {% if active_surface == key %}aria-current="page"{% endif %}
                   >
@@ -420,7 +420,7 @@
                       {% for key, href, icon_name, label, section in nav_surfaces if section == sec_key and (key != "blocked-people" or session_is_tenant_admin) %}
                         <li>
                           <a
-                            href="{{ href }}"
+                            href="/ui/{{ href[4:] }}"
                             class="flex items-center gap-2.5 rounded-lg px-2 py-1 text-[0.82rem] text-muted{% if active_surface == key %} menu-active font-medium text-base-content{% endif %}"
                             {% if active_surface == key %}aria-current="page"{% endif %}
                           >

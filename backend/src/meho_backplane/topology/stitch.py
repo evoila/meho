@@ -49,7 +49,7 @@ from __future__ import annotations
 import uuid
 from collections import defaultdict
 from datetime import datetime
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -91,7 +91,6 @@ _GUEST_ON_VM_KINDS: Final[frozenset[str]] = frozenset(
 
 #: Kinds representing physical bare-metal servers (e.g. Hetzner Robot, iDRAC, iLO).
 _PHYSICAL_SERVER_KINDS: Final[frozenset[str]] = frozenset({"baremetal", "server"})
-_BAREMETAL_KINDS: Final[frozenset[str]] = _PHYSICAL_SERVER_KINDS
 
 #: Connector slugs that model physical bare-metal servers using ``kind='host'``.
 _PHYSICAL_HOST_DISCOVERED_BY: Final[frozenset[str]] = frozenset(
@@ -191,6 +190,259 @@ def _decide_stitched_edge(
     return None
 
 
+_EdgeKey = tuple[uuid.UUID, uuid.UUID, str]
+_Match = tuple[int, str, str]
+
+
+async def _matching_identity_groups(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    updated_node_ids: set[uuid.UUID],
+) -> dict[tuple[str, str], set[uuid.UUID]]:
+    """Node IDs of the tenant by each stitchable identity the updated nodes carry."""
+    updated_identities = (
+        await session.execute(
+            select(GraphNodeIdentity).where(
+                GraphNodeIdentity.tenant_id == tenant_id,
+                GraphNodeIdentity.node_id.in_(updated_node_ids),
+                GraphNodeIdentity.key_type.in_(_STITCH_KEY_TYPES),
+            )
+        )
+    ).scalars()
+    key_values_by_type: dict[str, set[str]] = defaultdict(set)
+    for ident_row in updated_identities:
+        key_values_by_type[ident_row.key_type].add(ident_row.key_value)
+    if not key_values_by_type:
+        return {}
+    conditions = [
+        (GraphNodeIdentity.key_type == kt) & (GraphNodeIdentity.key_value.in_(vals))
+        for kt, vals in key_values_by_type.items()
+    ]
+    matching = (
+        await session.execute(
+            select(GraphNodeIdentity).where(
+                GraphNodeIdentity.tenant_id == tenant_id,
+                or_(*conditions),
+            )
+        )
+    ).scalars()
+    nodes_by_key: dict[tuple[str, str], set[uuid.UUID]] = defaultdict(set)
+    for ident in matching:
+        nodes_by_key[(ident.key_type, ident.key_value)].add(ident.node_id)
+    return nodes_by_key
+
+
+async def _live_candidate_nodes(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    node_ids: set[uuid.UUID],
+) -> dict[uuid.UUID, GraphNode]:
+    """Live, non-``legacy:`` nodes of *node_ids*."""
+    rows = (
+        await session.execute(
+            select(GraphNode).where(
+                GraphNode.tenant_id == tenant_id,
+                GraphNode.id.in_(node_ids),
+                GraphNode.last_seen.is_not(None),
+                or_(
+                    GraphNode.source_scope.is_(None),
+                    GraphNode.source_scope.not_like("legacy:%"),
+                ),
+            )
+        )
+    ).scalars()
+    return {n.id: n for n in rows}
+
+
+def _may_stitch(a: GraphNode, b: GraphNode, updated_node_ids: set[uuid.UUID]) -> bool:
+    """Only across different targets (or distinct scopes), and touching an updated node."""
+    same_source = a.target_id == b.target_id and (
+        a.target_id is not None or a.source_scope == b.source_scope
+    )
+    return not same_source and (a.id in updated_node_ids or b.id in updated_node_ids)
+
+
+def _desired_edges(
+    nodes_by_key: dict[tuple[str, str], set[uuid.UUID]],
+    node_map: dict[uuid.UUID, GraphNode],
+    updated_node_ids: set[uuid.UUID],
+) -> dict[_EdgeKey, _Match]:
+    """The best stitched edge per ``(from_id, to_id, kind)``, by key priority."""
+    desired: dict[_EdgeKey, _Match] = {}
+    for (key_type, key_value), nids in nodes_by_key.items():
+        group_nodes = [node_map[nid] for nid in nids if nid in node_map]
+        if len(group_nodes) < 2:
+            continue
+        # Ambiguity guard: if more than one node of the same kind within the
+        # same target claims this key (e.g. a shared NAT/VIP IP), skip it.
+        per_target_kind: dict[tuple[uuid.UUID | None, str], int] = defaultdict(int)
+        for node in group_nodes:
+            per_target_kind[(node.target_id, node.kind)] += 1
+        if any(count > 1 for count in per_target_kind.values()):
+            continue
+        prio = _KEY_PRIORITY.get(key_type, 99)
+        for i, node_a in enumerate(group_nodes):
+            for node_b in group_nodes[i + 1 :]:
+                if not _may_stitch(node_a, node_b, updated_node_ids):
+                    continue
+                decided = _decide_stitched_edge(node_a, node_b)
+                if decided is None:
+                    continue
+                prev = desired.get(decided)
+                if prev is None or prio < prev[0]:
+                    desired[decided] = (prio, key_type, key_value)
+    return desired
+
+
+async def _existing_edges(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    updated_node_ids: set[uuid.UUID],
+) -> dict[_EdgeKey, GraphEdge]:
+    """Edges touching *updated_node_ids*, by ``(from_id, to_id, kind)``."""
+    rows = (
+        await session.execute(
+            select(GraphEdge).where(
+                GraphEdge.tenant_id == tenant_id,
+                or_(
+                    GraphEdge.from_node_id.in_(updated_node_ids),
+                    GraphEdge.to_node_id.in_(updated_node_ids),
+                ),
+            )
+        )
+    ).scalars()
+    return {(e.from_node_id, e.to_node_id, e.kind): e for e in rows}
+
+
+def _add_stitched_edge(
+    session: AsyncSession,
+    *,
+    key: _EdgeKey,
+    props: dict[str, Any],
+    tenant_id: uuid.UUID,
+    now: datetime,
+    audit_id: uuid.UUID,
+) -> None:
+    from_id, to_id, edge_kind = key
+    new_edge = GraphEdge(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        from_node_id=from_id,
+        to_node_id=to_id,
+        kind=edge_kind,
+        source="auto",
+        properties=props,
+        discovered_by=STITCH_DISCOVERED_BY,
+        first_seen=now,
+        last_seen=now,
+    )
+    session.add(new_edge)
+    record_edge_change(
+        session,
+        edge_id=new_edge.id,
+        tenant_id=tenant_id,
+        change_kind=GraphHistoryChangeKind.CREATED,
+        before=None,
+        after=edge_snapshot(new_edge),
+        valid_from=now,
+        audit_id=audit_id,
+    )
+
+
+def _refresh_stitched_edge(
+    session: AsyncSession,
+    *,
+    edge_row: GraphEdge,
+    props: dict[str, Any],
+    tenant_id: uuid.UUID,
+    now: datetime,
+    audit_id: uuid.UUID,
+) -> bool:
+    """Apply a stitch to an existing edge; ``True`` when it wrote a change."""
+    if edge_row.source == "curated":
+        edge_row.last_seen = now
+        return False
+    if edge_row.discovered_by != STITCH_DISCOVERED_BY and edge_row.last_seen is not None:
+        # A connector or a link reports this edge: it keeps the edge, its
+        # properties and its history. The stitcher takes over an edge of
+        # this pair only after its owner stopped reporting it.
+        return False
+    existing_props = dict(edge_row.properties or {})
+    if existing_props.get("superseded_by"):
+        # Operator superseded this auto edge via a curated annotation:
+        # keep its operator-superseded properties untouched and never
+        # clear ``superseded_by`` or revive a removed superseded edge.
+        if edge_row.last_seen is not None:
+            edge_row.last_seen = now
+        return False
+    if edge_row.discovered_by == STITCH_DISCOVERED_BY:
+        base_props = existing_props
+    else:
+        # Taking over a removed edge of another owner: only the
+        # operator's conflict mark stays from the old properties.
+        base_props = {
+            key: value for key, value in existing_props.items() if key == "conflicts_with"
+        }
+    merged_props = {**base_props, **props}
+    was_removed = edge_row.last_seen is None
+    changed = was_removed or existing_props != merged_props
+    prior = edge_snapshot(edge_row) if changed else None
+    edge_row.last_seen = now
+    if not changed:
+        return False
+    edge_row.properties = merged_props
+    edge_row.discovered_by = STITCH_DISCOVERED_BY
+    record_edge_change(
+        session,
+        edge_id=edge_row.id,
+        tenant_id=tenant_id,
+        change_kind=(
+            GraphHistoryChangeKind.CREATED if was_removed else GraphHistoryChangeKind.UPDATED
+        ),
+        before=prior,
+        after=edge_snapshot(edge_row),
+        valid_from=now,
+        audit_id=audit_id,
+    )
+    return True
+
+
+def _prune_stitched_edges(
+    session: AsyncSession,
+    *,
+    existing_map: dict[_EdgeKey, GraphEdge],
+    desired: dict[_EdgeKey, _Match],
+    tenant_id: uuid.UUID,
+    now: datetime,
+    audit_id: uuid.UUID,
+) -> int:
+    """Mark gone the live stitched edges no shared identity backs any more."""
+    removed = 0
+    for key, edge_row in existing_map.items():
+        if key in desired:
+            continue
+        if (
+            edge_row.source != "auto"
+            or edge_row.discovered_by != STITCH_DISCOVERED_BY
+            or edge_row.last_seen is None
+        ):
+            continue
+        prior = edge_snapshot(edge_row)
+        edge_row.last_seen = None
+        record_edge_change(
+            session,
+            edge_id=edge_row.id,
+            tenant_id=tenant_id,
+            change_kind=GraphHistoryChangeKind.REMOVED,
+            before=prior,
+            after=None,
+            valid_from=now,
+            audit_id=audit_id,
+        )
+        removed += 1
+    return removed
+
+
 async def stitch_tenant_identities(
     session: AsyncSession,
     *,
@@ -204,225 +456,53 @@ async def stitch_tenant_identities(
 
     When *prune_stale* is ``True`` (used during full target refreshes), any
     live auto-stitched edge touching *updated_node_ids* that is no longer
-    backed by a shared canonical identity is soft-deleted.
+    backed by a shared canonical identity is soft-deleted. The stitcher
+    never changes an edge a connector or a link reports.
 
     Returns ``(added, updated, removed)`` counts for stitched edges.
     """
     if not updated_node_ids:
         return 0, 0, 0
 
-    # 1. Load stitchable identities for updated nodes.
-    updated_identities = (
-        (
-            await session.execute(
-                select(GraphNodeIdentity).where(
-                    GraphNodeIdentity.tenant_id == tenant_id,
-                    GraphNodeIdentity.node_id.in_(updated_node_ids),
-                    GraphNodeIdentity.key_type.in_(_STITCH_KEY_TYPES),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-
-    desired: dict[tuple[uuid.UUID, uuid.UUID, str], tuple[int, str, str]] = {}
-    if updated_identities:
-        key_values_by_type: dict[str, set[str]] = defaultdict(set)
-        for ident_row in updated_identities:
-            key_values_by_type[ident_row.key_type].add(ident_row.key_value)
-
-        # 2. Find all identity rows in the tenant matching any of those keys.
-        conditions = [
-            (GraphNodeIdentity.key_type == kt) & (GraphNodeIdentity.key_value.in_(vals))
-            for kt, vals in key_values_by_type.items()
-        ]
-        matching_identities = (
-            (
-                await session.execute(
-                    select(GraphNodeIdentity).where(
-                        GraphNodeIdentity.tenant_id == tenant_id,
-                        or_(*conditions),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-
-        nodes_by_key: dict[tuple[str, str], set[uuid.UUID]] = defaultdict(set)
-        candidate_node_ids: set[uuid.UUID] = set()
-        for ident in matching_identities:
-            nodes_by_key[(ident.key_type, ident.key_value)].add(ident.node_id)
-            candidate_node_ids.add(ident.node_id)
-
-        if len(candidate_node_ids) >= 2:
-            # 3. Load live candidate GraphNode rows (excluding legacy scopes).
-            live_nodes = (
-                (
-                    await session.execute(
-                        select(GraphNode).where(
-                            GraphNode.tenant_id == tenant_id,
-                            GraphNode.id.in_(candidate_node_ids),
-                            GraphNode.last_seen.is_not(None),
-                            or_(
-                                GraphNode.source_scope.is_(None),
-                                GraphNode.source_scope.not_like("legacy:%"),
-                            ),
-                        )
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            node_map: dict[uuid.UUID, GraphNode] = {n.id: n for n in live_nodes}
-
-            # 4. Determine best stitched edge per (from_id, to_id, kind).
-            for (key_type, key_value), nids in nodes_by_key.items():
-                group_nodes = [node_map[nid] for nid in nids if nid in node_map]
-                if len(group_nodes) < 2:
-                    continue
-
-                # Ambiguity guard: if more than one node of the same kind within the
-                # same target claims this key (e.g. a shared NAT/VIP IP), skip it.
-                per_target_kind: dict[tuple[uuid.UUID | None, str], int] = defaultdict(int)
-                for node in group_nodes:
-                    per_target_kind[(node.target_id, node.kind)] += 1
-                if any(count > 1 for count in per_target_kind.values()):
-                    continue
-
-                prio = _KEY_PRIORITY.get(key_type, 99)
-                for i, node_a in enumerate(group_nodes):
-                    for node_b in group_nodes[i + 1 :]:
-                        # Only stitch across different targets (or distinct scopes)
-                        if node_a.target_id == node_b.target_id and (
-                            node_a.target_id is not None
-                            or node_a.source_scope == node_b.source_scope
-                        ):
-                            continue
-                        if node_a.id not in updated_node_ids and node_b.id not in updated_node_ids:
-                            continue
-                        decided = _decide_stitched_edge(node_a, node_b)
-                        if decided is None:
-                            continue
-                        prev = desired.get(decided)
-                        if prev is None or prio < prev[0]:
-                            desired[decided] = (prio, key_type, key_value)
+    nodes_by_key = await _matching_identity_groups(session, tenant_id, updated_node_ids)
+    candidate_ids = set().union(*nodes_by_key.values()) if nodes_by_key else set()
+    desired: dict[_EdgeKey, _Match] = {}
+    if len(candidate_ids) >= 2:
+        node_map = await _live_candidate_nodes(session, tenant_id, candidate_ids)
+        desired = _desired_edges(nodes_by_key, node_map, updated_node_ids)
 
     if not desired and not prune_stale:
         return 0, 0, 0
 
-    # 5. Load existing edges touching updated_node_ids so we upsert & prune cleanly.
-    existing_edges = (
-        (
-            await session.execute(
-                select(GraphEdge).where(
-                    GraphEdge.tenant_id == tenant_id,
-                    or_(
-                        GraphEdge.from_node_id.in_(updated_node_ids),
-                        GraphEdge.to_node_id.in_(updated_node_ids),
-                    ),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    existing_map: dict[tuple[uuid.UUID, uuid.UUID, str], GraphEdge] = {
-        (e.from_node_id, e.to_node_id, e.kind): e for e in existing_edges
-    }
-
-    added = updated = removed = 0
+    existing_map = await _existing_edges(session, tenant_id, updated_node_ids)
+    added = updated = 0
     for key, (_prio, key_type, key_value) in desired.items():
-        from_id, to_id, edge_kind = key
-        props = {
+        props: dict[str, Any] = {
             "stitched": True,
             "stitched_by": key_type,
             "matched_value": key_value,
         }
         edge_row = existing_map.get(key)
         if edge_row is None:
-            new_edge = GraphEdge(
-                id=uuid.uuid4(),
-                tenant_id=tenant_id,
-                from_node_id=from_id,
-                to_node_id=to_id,
-                kind=edge_kind,
-                source="auto",
-                properties=props,
-                discovered_by=STITCH_DISCOVERED_BY,
-                first_seen=now,
-                last_seen=now,
-            )
-            session.add(new_edge)
-            record_edge_change(
-                session,
-                edge_id=new_edge.id,
-                tenant_id=tenant_id,
-                change_kind=GraphHistoryChangeKind.CREATED,
-                before=None,
-                after=edge_snapshot(new_edge),
-                valid_from=now,
-                audit_id=audit_id,
+            _add_stitched_edge(
+                session, key=key, props=props, tenant_id=tenant_id, now=now, audit_id=audit_id
             )
             added += 1
-        elif edge_row.source == "curated":
-            edge_row.last_seen = now
-        else:
-            existing_props = dict(edge_row.properties or {})
-            if existing_props.get("superseded_by"):
-                # Operator superseded this auto edge via a curated annotation:
-                # keep its operator-superseded properties untouched and never
-                # clear ``superseded_by`` or revive a removed superseded edge.
-                if edge_row.last_seen is not None:
-                    edge_row.last_seen = now
-                continue
-            merged_props = {**existing_props, **props}
-            was_removed = edge_row.last_seen is None
-            changed = was_removed or existing_props != merged_props
-            before = edge_snapshot(edge_row) if changed else None
-            edge_row.last_seen = now
-            if changed:
-                edge_row.properties = merged_props
-                edge_row.discovered_by = STITCH_DISCOVERED_BY
-                record_edge_change(
-                    session,
-                    edge_id=edge_row.id,
-                    tenant_id=tenant_id,
-                    change_kind=(
-                        GraphHistoryChangeKind.CREATED
-                        if was_removed
-                        else GraphHistoryChangeKind.UPDATED
-                    ),
-                    before=before,
-                    after=edge_snapshot(edge_row),
-                    valid_from=now,
-                    audit_id=audit_id,
-                )
-                updated += 1
+        elif _refresh_stitched_edge(
+            session, edge_row=edge_row, props=props, tenant_id=tenant_id, now=now, audit_id=audit_id
+        ):
+            updated += 1
 
-    if prune_stale:
-        for key, edge_row in existing_map.items():
-            if key in desired:
-                continue
-            if (
-                edge_row.source != "auto"
-                or edge_row.discovered_by != STITCH_DISCOVERED_BY
-                or edge_row.last_seen is None
-            ):
-                continue
-            before = edge_snapshot(edge_row)
-            edge_row.last_seen = None
-            record_edge_change(
-                session,
-                edge_id=edge_row.id,
-                tenant_id=tenant_id,
-                change_kind=GraphHistoryChangeKind.REMOVED,
-                before=before,
-                after=None,
-                valid_from=now,
-                audit_id=audit_id,
-            )
-            removed += 1
-
+    removed = (
+        _prune_stitched_edges(
+            session,
+            existing_map=existing_map,
+            desired=desired,
+            tenant_id=tenant_id,
+            now=now,
+            audit_id=audit_id,
+        )
+        if prune_stale
+        else 0
+    )
     return added, updated, removed

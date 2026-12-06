@@ -98,11 +98,11 @@ async def test_resolve_sensor_graph_node_and_advisory_end_to_end() -> None:
             Target(
                 id=vc_target_id,
                 tenant_id=tenant_id,
-                name="vc-lab-01",
+                name="vc-site-01",
                 product="vmware",
-                host="vc-lab.local",
+                host="vc-x.example.com",
                 port=443,
-                secret_ref="vault:secret/data/vc-lab",
+                secret_ref="vault:secret/data/vc-x",
                 auth_model="shared_service_account",
                 high_risk=True,
             )
@@ -114,11 +114,11 @@ async def test_resolve_sensor_graph_node_and_advisory_end_to_end() -> None:
             tenant_id=tenant_id,
             target_id=vc_target_id,
             discovered_by="vmware",
-            target_host="vc-lab.local",
+            target_host="vc-x.example.com",
             audit_id=uuid.uuid4(),
             hints=TopologyHints(
                 nodes=(
-                    NodeHint(kind="target", name="vc-lab-01"),
+                    NodeHint(kind="target", name="vc-site-01"),
                     NodeHint(
                         kind="datastore",
                         name="ds-nvme-01",
@@ -127,7 +127,7 @@ async def test_resolve_sensor_graph_node_and_advisory_end_to_end() -> None:
                     NodeHint(
                         kind="vm",
                         name="payments-01",
-                        properties={"guest_ips": ["10.42.1.50"]},
+                        properties={"guest_ips": ["192.0.2.50"]},
                     ),
                 ),
                 edges=(
@@ -135,7 +135,7 @@ async def test_resolve_sensor_graph_node_and_advisory_end_to_end() -> None:
                         from_kind="datastore",
                         from_name="ds-nvme-01",
                         to_kind="target",
-                        to_name="vc-lab-01",
+                        to_name="vc-site-01",
                         kind="belongs-to",
                     ),
                     EdgeHint(
@@ -153,7 +153,7 @@ async def test_resolve_sensor_graph_node_and_advisory_end_to_end() -> None:
         # 1. Resolve by friendly node name & by canonical IP
         ds_id = await resolve_sensor_graph_node_id(session, tenant_id, graph_node="ds-nvme-01")
         assert ds_id is not None
-        vm_id = await resolve_sensor_graph_node_id(session, tenant_id, graph_node="10.42.1.50")
+        vm_id = await resolve_sensor_graph_node_id(session, tenant_id, graph_node="192.0.2.50")
         assert vm_id is not None
         assert ds_id != vm_id
 
@@ -171,7 +171,7 @@ async def test_resolve_sensor_graph_node_and_advisory_end_to_end() -> None:
                 name="ds-cap",
                 connector_id="vmware-rest-8.0",
                 op_id="vmware.datastore.get",
-                target={"id": str(vc_target_id), "name": "vc-lab-01"},
+                target={"id": str(vc_target_id), "name": "vc-site-01"},
                 graph_node_id=ds_id,
                 params={},
                 assertion={
@@ -191,13 +191,13 @@ async def test_resolve_sensor_graph_node_and_advisory_end_to_end() -> None:
     # 3. Operation blast-radius advisory picks datastore anchor from params when allowed
     advisory = await build_operation_topology_advisory(
         tenant_id,
-        target_name="vc-lab-01",
+        target_name="vc-site-01",
         params={"datastore": "ds-nvme-01"},
         allow_param_anchor=True,
     )
     assert advisory is not None
     assert advisory["anchor"]["name"] == "ds-nvme-01"
-    assert advisory["anchor"]["target_name"] == "vc-lab-01"
+    assert advisory["anchor"]["target_name"] == "vc-site-01"
     assert advisory["dependent_count"] == 1
     assert advisory["dependents_by_kind"] == {"vm": 1}
     assert "Affects 1 downstream asset(s)" in advisory["summary"]
@@ -207,11 +207,11 @@ async def test_resolve_sensor_graph_node_and_advisory_end_to_end() -> None:
     # so an agent cannot steer the approver's blast-radius banner.
     modal_adv = await build_operation_topology_advisory(
         tenant_id,
-        target_name="vc-lab-01",
+        target_name="vc-site-01",
         params={"datastore": "ds-nvme-01"},
     )
     assert modal_adv is not None
-    assert modal_adv["anchor"]["name"] == "vc-lab-01"
+    assert modal_adv["anchor"]["name"] == "vc-site-01"
     assert modal_adv["anchor"]["kind"] == "target"
 
     # Cross-target isolation: a same-named resource on another target must never be resolved
@@ -221,11 +221,11 @@ async def test_resolve_sensor_graph_node_and_advisory_end_to_end() -> None:
             Target(
                 id=vc2_target_id,
                 tenant_id=tenant_id,
-                name="vc-lab-02",
+                name="vc-site-02",
                 product="vmware",
-                host="vc-lab-02.local",
+                host="vc-y.example.com",
                 port=443,
-                secret_ref="vault:secret/data/vc-lab-02",
+                secret_ref="vault:secret/data/vc-site-02",
                 auth_model="shared_service_account",
             )
         )
@@ -235,34 +235,34 @@ async def test_resolve_sensor_graph_node_and_advisory_end_to_end() -> None:
             tenant_id=tenant_id,
             target_id=vc2_target_id,
             discovered_by="vmware",
-            target_host="vc-lab-02.local",
+            target_host="vc-y.example.com",
             audit_id=uuid.uuid4(),
             hints=TopologyHints(
-                nodes=(NodeHint(kind="target", name="vc-lab-02"),),
+                nodes=(NodeHint(kind="target", name="vc-site-02"),),
                 edges=(),
                 discovered_at=now,
             ),
         )
     cross_adv = await build_operation_topology_advisory(
         tenant_id,
-        target_name="vc-lab-02",
+        target_name="vc-site-02",
         params={"datastore": "ds-nvme-01"},
         allow_param_anchor=True,
     )
     assert cross_adv is not None
-    # ds-nvme-01 only exists on vc-lab-01, so vc-lab-02 must fall back to vc-lab-02 root
-    assert cross_adv["anchor"]["name"] == "vc-lab-02"
+    # ds-nvme-01 only exists on vc-site-01, so vc-site-02 must fall back to vc-site-02 root
+    assert cross_adv["anchor"]["name"] == "vc-site-02"
     assert cross_adv["dependent_count"] == 0
 
     # And falls back to target root when params carry no specific asset
     fallback_adv = await build_operation_topology_advisory(
         tenant_id,
-        target_name="vc-lab-01",
+        target_name="vc-site-01",
         params={},
         allow_param_anchor=True,
     )
     assert fallback_adv is not None
-    assert fallback_adv["anchor"]["name"] == "vc-lab-01"
+    assert fallback_adv["anchor"]["name"] == "vc-site-01"
 
 
 @pytest.mark.asyncio
@@ -450,7 +450,7 @@ async def test_private_ip_alone_never_stitches_across_targets() -> None:
             target_host="vc-a.local",
             audit_id=uuid.uuid4(),
             hints=TopologyHints(
-                nodes=(NodeHint(kind="vm", name="vm-a", properties={"guest_ips": ["10.10.10.5"]}),),
+                nodes=(NodeHint(kind="vm", name="vm-a", properties={"guest_ips": ["192.0.2.5"]}),),
                 edges=(),
                 discovered_at=now,
             ),
@@ -467,7 +467,7 @@ async def test_private_ip_alone_never_stitches_across_targets() -> None:
                     NodeHint(
                         kind="host",
                         name="host-b",
-                        properties={"management_ip": "10.10.10.5"},
+                        properties={"management_ip": "192.0.2.5"},
                     ),
                 ),
                 edges=(),
@@ -680,7 +680,7 @@ async def test_public_nat_ip_alone_never_stitches_across_targets() -> None:
                     NodeHint(
                         kind="vm",
                         name="vm-nat-a",
-                        properties={"external_ip": "93.184.216.34"},
+                        properties={"external_ip": "203.0.113.34"},
                     ),
                 ),
                 edges=(),
@@ -699,7 +699,7 @@ async def test_public_nat_ip_alone_never_stitches_across_targets() -> None:
                     NodeHint(
                         kind="security-agent",
                         name="agent-nat-b",
-                        properties={"external_ip": "93.184.216.34"},
+                        properties={"external_ip": "203.0.113.34"},
                     ),
                 ),
                 edges=(),
@@ -1071,7 +1071,11 @@ async def test_mcp_handle_tools_call_rejects_switched_off_topology_refresh() -> 
 def test_rest_sensor_graph_node_422_and_edit_bind_preserve_clear(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """REST POST/PATCH /api/v1/sensors: 422 on unknown node, bind, preserve on null, clear."""
+    """REST POST/PATCH /api/v1/sensors: 422 on unknown node, bind, preserve on null, clear.
+
+    The answers show ``graph_node_id`` with ``TOPOLOGY_ESTATE_GRAPH`` on and
+    leave it out with the switch off.
+    """
     import asyncio
 
     import respx
@@ -1085,6 +1089,7 @@ def test_rest_sensor_graph_node_422_and_edit_bind_preserve_clear(
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("SCHEDULER_ENABLED", "false")
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
     get_settings.cache_clear()
 
     asyncio.run(_setup())
@@ -1247,6 +1252,20 @@ def test_rest_sensor_graph_node_422_and_edit_bind_preserve_clear(
         assert r_clear.status_code == 200
         assert r_clear.json()["graph_node_id"] is None
 
+        # 7. Switch off: the released answer, with no graph_node_id key
+        r_rebind = client.patch(
+            f"/api/v1/sensors/{sensor_id}",
+            json={"graph_node": "ds-rest-a"},
+            headers=hdrs,
+        )
+        assert r_rebind.status_code == 200
+        monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+        get_settings.cache_clear()
+        r_list_off = client.get("/api/v1/sensors", headers=hdrs)
+        assert r_list_off.status_code == 200
+        assert r_list_off.json()["items"]
+        assert all("graph_node_id" not in item for item in r_list_off.json()["items"])
+
 
 @pytest.mark.asyncio
 async def test_mcp_sensor_list_omits_graph_node_id_when_switch_off(
@@ -1314,12 +1333,18 @@ async def test_mcp_sensor_list_omits_graph_node_id_when_switch_off(
 
 
 @pytest.mark.asyncio
-async def test_query_topology_inspect_sensor_scope_and_handle_spill(
+async def test_query_topology_inspect_sensor_rows_inline_for_admin_and_never_stored(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """inspect gates per-sensor rows on mcp:admin and spills 100 sensors to a readable handle."""
+    """Sensor rows: at most 50 inline for mcp:admin, never in a stored result.
+
+    An admin ``inspect`` of a node with 60 sensors and 60 neighbors returns
+    50 sensor rows and the count 60; the neighbors go behind a handle. A
+    working session of the same user reads that handle and gets no sensor
+    row. A working session's ``inspect`` gets counts and states only.
+    """
     from meho_backplane.connectors import result_handle_store as store_mod
-    from meho_backplane.db.models import GraphNode
+    from meho_backplane.db.models import GraphEdge, GraphNode
     from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE
     from meho_backplane.mcp.tools.topology import _query_topology_handler
     from meho_backplane.operations import jsonflux_reducer as reducer_mod
@@ -1340,119 +1365,107 @@ async def test_query_topology_inspect_sensor_scope_and_handle_spill(
     working_op = _op(tenant_id).model_copy(update={"scopes": frozenset()})
     admin_op = _op(tenant_id).model_copy(update={"scopes": frozenset({MCP_ADMIN_SCOPE})})
 
+    def _sensor(name: str, node_id: uuid.UUID, last_state: str) -> Sensor:
+        return Sensor(
+            id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            name=name,
+            connector_id="vmware-rest-8.0",
+            op_id="vmware.vm.get",
+            target=None,
+            graph_node_id=node_id,
+            params={},
+            assertion={
+                "select": {"path": "$.ok"},
+                "compare": {"type": "equals", "value": True},
+            },
+            status="active",
+            cadence_kind="interval",
+            interval_seconds=60,
+            severity="critical",
+            last_state=last_state,
+            created_by_sub="topology-test-operator",
+        )
+
+    def _node(node_id: uuid.UUID, name: str) -> GraphNode:
+        return GraphNode(
+            id=node_id,
+            tenant_id=tenant_id,
+            kind="vm",
+            name=name,
+            source="auto",
+            properties={},
+            discovered_by="vmware",
+            first_seen=now,
+            last_seen=now,
+        )
+
+    neighbor_ids = [uuid.uuid4() for _ in range(60)]
     maker = get_sessionmaker()
     async with maker() as session, session.begin():
         session.add(Tenant(id=tenant_id, slug="inspect-scope-t", name="Inspect Scope"))
         session.add_all(
             [
-                GraphNode(
-                    id=small_node_id,
-                    tenant_id=tenant_id,
-                    kind="vm",
-                    name="small-sensor-vm",
-                    source="auto",
-                    properties={},
-                    discovered_by="vmware",
-                    first_seen=now,
-                    last_seen=now,
-                ),
-                GraphNode(
-                    id=big_node_id,
-                    tenant_id=tenant_id,
-                    kind="vm",
-                    name="isolated-100-sensor-vm",
-                    source="auto",
-                    properties={},
-                    discovered_by="vmware",
-                    first_seen=now,
-                    last_seen=now,
-                ),
+                _node(small_node_id, "small-sensor-vm"),
+                _node(big_node_id, "busy-60-sensor-vm"),
+                *(_node(nid, f"neighbor-vm-{idx:03d}") for idx, nid in enumerate(neighbor_ids)),
             ]
         )
         await session.flush()
-        session.add(
-            Sensor(
+        session.add(_sensor("small-check-00", small_node_id, "critical"))
+        session.add_all(_sensor(f"bulk-check-{idx:03d}", big_node_id, "ok") for idx in range(60))
+        session.add_all(
+            GraphEdge(
                 id=uuid.uuid4(),
                 tenant_id=tenant_id,
-                name="small-check-00",
-                connector_id="vmware-rest-8.0",
-                op_id="vmware.vm.get",
-                target=None,
-                graph_node_id=small_node_id,
-                params={},
-                assertion={
-                    "select": {"path": "$.ok"},
-                    "compare": {"type": "equals", "value": True},
-                },
-                status="active",
-                cadence_kind="interval",
-                interval_seconds=60,
-                severity="critical",
-                last_state="critical",
-                created_by_sub="topology-test-operator",
+                from_node_id=nid,
+                to_node_id=big_node_id,
+                kind="runs-on",
+                source="auto",
+                properties={},
+                discovered_by="vmware",
+                first_seen=now,
+                last_seen=now,
             )
-        )
-        session.add_all(
-            [
-                Sensor(
-                    id=uuid.uuid4(),
-                    tenant_id=tenant_id,
-                    name=f"bulk-check-{idx:03d}",
-                    connector_id="vmware-rest-8.0",
-                    op_id="vmware.vm.get",
-                    target=None,
-                    graph_node_id=big_node_id,
-                    params={},
-                    assertion={
-                        "select": {"path": "$.ok"},
-                        "compare": {"type": "equals", "value": True},
-                    },
-                    status="active",
-                    cadence_kind="interval",
-                    interval_seconds=60,
-                    severity="degraded",
-                    last_state="ok",
-                    created_by_sub="topology-test-operator",
-                )
-                for idx in range(100)
-            ]
+            for nid in neighbor_ids
         )
 
-    # Small node without mcp:admin -> aggregate health counts only, no per-sensor rows
+    # Working session: counts and states only.
     small_working = await _query_topology_handler(
         working_op, {"kind": "inspect", "target": "small-sensor-vm"}
     )
     assert small_working["health"]["sensor_count"] == 1
+    assert small_working["health"]["state"] == "critical"
     assert "sensors" not in small_working["health"]
 
-    # Small node with mcp:admin -> per-sensor details included
+    # Admin session: the sensor rows inline.
     small_admin = await _query_topology_handler(
         admin_op, {"kind": "inspect", "target": "small-sensor-vm"}
     )
-    assert small_admin["health"]["sensor_count"] == 1
-    assert len(small_admin["health"]["sensors"]) == 1
-    assert small_admin["health"]["sensors"][0]["name"] == "small-check-00"
+    assert [row["name"] for row in small_admin["health"]["sensors"]] == ["small-check-00"]
+    assert small_admin["health"]["sensors_truncated"] is False
 
-    # Isolated node with 100 sensors without mcp:admin -> no sensors leaked inline or to handle
     big_working = await _query_topology_handler(
-        working_op, {"kind": "inspect", "target": "isolated-100-sensor-vm"}
+        working_op, {"kind": "inspect", "target": "busy-60-sensor-vm"}
     )
-    assert big_working["health"]["sensor_count"] == 100
+    assert big_working["health"]["sensor_count"] == 60
     assert "sensors" not in big_working["health"]
-    assert "handle" not in big_working
 
-    # Isolated node with 100 sensors with mcp:admin -> spills to handle readable via result_query
     big_admin = await _query_topology_handler(
-        admin_op, {"kind": "inspect", "target": "isolated-100-sensor-vm"}
+        admin_op, {"kind": "inspect", "target": "busy-60-sensor-vm"}
     )
-    assert big_admin["health"]["sensor_count"] == 100
-    assert "sensors" not in big_admin["health"]
+    assert big_admin["health"]["sensor_count"] == 60
+    assert len(big_admin["health"]["sensors"]) == 50
+    assert big_admin["health"]["sensors_truncated"] is True
     assert "handle" in big_admin
-    assert big_admin["completeness"]["found"] == 100
+    assert big_admin["completeness"]["found"] == 60
+
+    # The same user in a working session reads every stored row: no sensor row.
     handle_id = uuid.UUID(big_admin["handle"]["handle_id"])
-    queried = await rq.run_result_query(admin_op, handle_id, rq.ResultQuerySpec(limit=100))
-    assert len(queried["rows"]) == 100
-    assert all(row.get("section") == "sensor" for row in queried["rows"])
+    queried = await rq.run_result_query(working_op, handle_id, rq.ResultQuerySpec(limit=500))
+    assert len(queried["rows"]) == 60
+    assert {row.get("section") for row in queried["rows"]} == {"neighbor"}
+    assert not any("op_id" in row or "last_value" in row for row in queried["rows"])
 
 
 async def _real_dispatch_safe_read_handler(
@@ -1462,7 +1475,7 @@ async def _real_dispatch_safe_read_handler(
 ) -> dict[str, object]:
     """Module-level typed safe-read handler used to exercise dispatch() end-to-end."""
     del operator, target, params
-    return {"vms": [{"name": "dispatched-vm-01", "ip": "10.99.0.10"}]}
+    return {"vms": [{"name": "dispatched-vm-01", "ip": "198.51.100.99"}]}
 
 
 @pytest.mark.asyncio
@@ -1573,7 +1586,7 @@ async def test_dispatch_real_read_triggers_passive_harvest(
             call_kwargs = mock_harvest.await_args.kwargs
             assert call_kwargs["op_id"] == op_id
             assert call_kwargs["payload"] == {
-                "vms": [{"name": "dispatched-vm-01", "ip": "10.99.0.10"}]
+                "vms": [{"name": "dispatched-vm-01", "ip": "198.51.100.99"}]
             }
     finally:
         _CONNECTOR_INSTANCE_CACHE.pop(_HarvestTestConnector, None)
@@ -1588,7 +1601,10 @@ async def test_hosted_agent_query_topology_allows_inspect_when_switch_on(
     from pydantic_ai import ModelRetry
 
     from meho_backplane.agent.toolset import resolve_agent_toolset
-    from meho_backplane.agent.toolset_discovery import build_retrieval_meta_tools
+    from meho_backplane.agent.toolset_discovery import (
+        build_query_topology_meta_tool,
+        build_retrieval_meta_tools,
+    )
     from meho_backplane.db.models import GraphNode
 
     now = datetime.now(UTC)
@@ -1619,9 +1635,14 @@ async def test_hosted_agent_query_topology_allows_inspect_when_switch_on(
     with pytest.raises(ModelRetry, match="invalid arguments"):
         await qt_spec.handler(op, {"kind": "inspect", "target": "hosted-vm-01"})
 
-    # Switch ON: both direct retrieval spec and resolve_agent_toolset expose inspect and run it
+    resolved_off = resolve_agent_toolset({"meta_tools": ["query_topology"]}, op)
+    qt_tool_off = next(t for t in resolved_off.tools if t.name == "query_topology")
+    assert "inspect" not in qt_tool_off.function_schema.json_schema["properties"]["kind"]["enum"]
+
+    # Switch ON: the spec built for the run and resolve_agent_toolset expose inspect and run it
     monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
     get_settings.cache_clear()
+    qt_spec = build_query_topology_meta_tool()
     assert {"search", "inspect", "impact"} <= set(
         qt_spec.parameter_schema["properties"]["kind"]["enum"]
     )
@@ -1638,9 +1659,16 @@ async def test_hosted_agent_query_topology_allows_inspect_when_switch_on(
 def test_mcp_http_route_rejects_switched_off_topology_refresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """POST /mcp tools/call for switched-off meho_topology_refresh returns JSON-RPC -32602."""
-    from fastapi.testclient import TestClient
+    """POST /mcp tools/call for switched-off meho_topology_refresh returns JSON-RPC -32602.
 
+    The audit row of the call records the status ``404``.
+    """
+    import asyncio
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy import select
+
+    from meho_backplane.db.models import AuditLog
     from meho_backplane.main import app
     from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
     from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE
@@ -1676,6 +1704,18 @@ def test_mcp_http_route_rejects_switched_off_topology_refresh(
         body = resp.json()
         assert body["error"]["code"] == -32602
         assert "unknown tool" in body["error"]["message"]
+
+        async def _audit_statuses() -> list[int]:
+            async with get_sessionmaker()() as session:
+                rows = await session.execute(
+                    select(AuditLog.status_code).where(
+                        AuditLog.tenant_id == admin_op.tenant_id,
+                        AuditLog.path == "/mcp/tools/call/meho_topology_refresh",
+                    )
+                )
+                return list(rows.scalars())
+
+        assert asyncio.run(_audit_statuses()) == [404]
     finally:
         app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
         get_settings.cache_clear()

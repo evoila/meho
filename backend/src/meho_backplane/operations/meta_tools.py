@@ -2162,7 +2162,6 @@ async def preview_operation(
         and allowed_connectors_var.get() is None
     ):
         from meho_backplane.mcp.profiles import profile_admits, profile_connectors
-        from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE
         from meho_backplane.topology.advisory import build_operation_topology_advisory
 
         if profile_connectors(operator.mcp_tool_profile) is None and profile_admits(
@@ -2174,7 +2173,6 @@ async def preview_operation(
                 target_name=getattr(resolved_target, "name", None),
                 params=params,
                 allow_param_anchor=True,
-                include_sensor_details=(MCP_ADMIN_SCOPE in operator.scopes),
             )
             if advisory is not None:
                 envelope["topology_impact"] = advisory

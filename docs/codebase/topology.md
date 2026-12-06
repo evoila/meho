@@ -2248,16 +2248,37 @@ behaviour is gated behind `Settings.topology_estate_graph`
   `topology/stitch.py`):** Only run during `refresh_target_topology` while
   `TOPOLOGY_ESTATE_GRAPH` is on. Auto-stitching joins assets across targets
   only on strong identifiers (`bios-uuid`, `cloud-id`, `serial`, `mac`,
-  `fqdn`) — never on private or public IP addresses alone.
+  `fqdn`) — never on private or public IP addresses alone. The stitcher
+  owns only the edges it made: an edge a connector or a link reports keeps
+  its owner, properties and history, and stays live while that source
+  reports it. A link that reports a stitched edge becomes its owner. The
+  stitcher takes over an edge only after its owner stopped reporting it.
+- **Link edges (`topology/refresh_links.py`):** The `source_link_hint`
+  ownership mark is written only while the switch is on. With the switch
+  off, a link edge carries the link's own properties, and a refresh of an
+  unchanged link records no update.
+- **Answers with the switch off (`topology/query.py`):** Stitched edges,
+  the `source_link_hint` mark and the `provider_id` / `external_ip`
+  properties of `node` nodes stay out of `query_topology` answers and
+  history, also when a refresh stored them while the switch was on.
 - **Passive harvesting (`operations/dispatcher.py`, `topology/observe.py`):**
   Runs only when `TOPOLOGY_ESTATE_GRAPH=true`, `secret_view == "hidden"`,
   and `descriptor_op_class(descriptor)` is not a credential class, with
   `hide_secret_values(...)` applied before persisting properties.
 - **MCP surfaces (`mcp/tools/topology.py`, `topology_refresh.py`,
   `sensors.py`, `agent/toolset_discovery.py`):** `query_topology`
-  `search` / `inspect` / `impact` (each routed through `bounded_answer`,
-  with per-sensor details gated on `mcp:admin` scope and large `inspect`
-  neighbors/identities/sensors stored in a result handle),
+  `search` / `inspect` / `impact` (each routed through `bounded_answer`).
+  Sensor rows appear only in `inspect`, only for an `mcp:admin` session, at
+  most 50 inline under `health.sensors` (`health.sensor_count` is the
+  total), and never in a stored result; large `inspect` neighbor and
+  identity lists go behind a result handle. `search`, `impact` and the
+  preview note give counts and states only. `inspect` uses the same
+  live-node and scope filters as `search` and `impact`, and all three take
+  `include_stale`. An exact identity match makes `search` load only the
+  matching nodes. `inspect` and `impact` refuse a missing or blank
+  `target`. When another dependent lies past `depth`, `impact` reports
+  `completeness.state = incomplete` with `hop_limit`, and the preview and
+  approval note say the count is up to that depth.
   `meho_topology_refresh` (requires `TOPOLOGY_ESTATE_GRAPH=true`), and
   `meho_sensor_create`'s `graph_node` / `graph_node_id` inputs plus MCP
   `graph_node_id` output are exposed and accepted only while
@@ -2266,13 +2287,17 @@ behaviour is gated behind `Settings.topology_estate_graph`
   `ui/routes/approvals/routes.py`, `topology/advisory.py`):** Target-scoped
   `topology_impact` runs only while `TOPOLOGY_ESTATE_GRAPH=true`.
   `preview_operation` omits `topology_impact` whenever a hosted agent
-  connector allow-list or a restricted MCP tool profile applies, and omits
-  per-sensor rows without `mcp:admin`. The approval review window always
+  connector allow-list or a restricted MCP tool profile applies, and never
+  carries sensor rows. The approval review window always
   sets `allow_param_anchor=False` so agent params cannot steer what the
   approver sees.
 - **New populators (`keycloak`, `proxmox`):** Marked
   `topology_requires_estate_graph_switch = True` so refreshing them while
-  the switch is off behaves identically to a no-populator product.
+  the switch is off behaves identically to a no-populator product. A
+  discovery that cannot read a complete, correct list fails the refresh
+  and the graph keeps what it has: a redirected read, an entry that is not
+  an object, a Keycloak identity provider with no `alias` and no
+  `internalId`, or a Keycloak page that repeats the page before it.
 
 ## References
 

@@ -91,14 +91,21 @@ def _format_summary(
     by_kind: Mapping[str, int],
     high_risk: list[str],
     unhealthy_upstream: list[dict[str, Any]],
+    depth: int,
+    depth_limit_reached: bool,
 ) -> str:
-    if dependent_count == 0:
+    if dependent_count == 0 and not depth_limit_reached:
         base = f"{anchor_name} has no tracked downstream dependents"
     else:
         breakdown = ", ".join(
             f"{cnt} {kind}" for kind, cnt in sorted(by_kind.items(), key=lambda kv: (-kv[1], kv[0]))
         )
         base = f"Affects {dependent_count} downstream asset(s) ({breakdown})"
+        if depth_limit_reached:
+            base = (
+                f"Affects {dependent_count} downstream asset(s) up to {depth} hops "
+                f"({breakdown}); more lie past {depth} hops"
+            )
     notes: list[str] = []
     if high_risk:
         notes.append(f"{len(high_risk)} high-risk ({', '.join(high_risk[:3])})")
@@ -109,6 +116,48 @@ def _format_summary(
     return f"{base}."
 
 
+def _advisory_from_impact(
+    result: Mapping[str, Any], query: str, target_name: str
+) -> dict[str, Any]:
+    """The compact advisory of one :func:`analyze_impact` *result*."""
+    root = result.get("root") or {}
+    anchor_name = str(root.get("name") or query)
+    anchor_kind = root.get("kind")
+    dep_count = int(result.get("blast_radius_count") or 0)
+    by_kind = dict(result.get("by_kind") or {})
+    high_risk = [str(item) for item in (result.get("high_risk_impacted") or [])]
+    unhealthy_up = list(result.get("unhealthy_upstream_causes") or [])
+    depth = int(result.get("depth") or 0)
+    depth_limit_reached = bool(result.get("depth_limit_reached"))
+    topo_url = f"/ui/topology?view=graph&from={quote(anchor_name, safe='')}"
+    if isinstance(anchor_kind, str) and anchor_kind:
+        topo_url += f"&from_kind={quote(anchor_kind, safe='')}"
+    return {
+        "anchor": {
+            "name": anchor_name,
+            "kind": anchor_kind,
+            "target_name": target_name,
+            "health": (root.get("health") or {}).get("effective_state", "none"),
+        },
+        "dependent_count": dep_count,
+        "dependent_count_complete": not depth_limit_reached,
+        "depth": depth,
+        "dependents_by_kind": by_kind,
+        "high_risk_dependents": high_risk[:10],
+        "upstream_unhealthy_root_causes": unhealthy_up[:5],
+        "summary": _format_summary(
+            anchor_name=anchor_name,
+            dependent_count=dep_count,
+            by_kind=by_kind,
+            high_risk=high_risk,
+            unhealthy_upstream=unhealthy_up,
+            depth=depth,
+            depth_limit_reached=depth_limit_reached,
+        ),
+        "topology_url": topo_url,
+    }
+
+
 async def build_operation_topology_advisory(
     tenant_id: uuid.UUID,
     *,
@@ -116,7 +165,6 @@ async def build_operation_topology_advisory(
     target_name: str | None = None,
     params: Mapping[str, Any] | None = None,
     allow_param_anchor: bool = False,
-    include_sensor_details: bool = False,
 ) -> dict[str, Any] | None:
     """Compute a compact, target-scoped topology blast-radius advisory, or ``None``.
 
@@ -126,8 +174,9 @@ async def build_operation_topology_advisory(
     When *allow_param_anchor* is ``False`` (the default, used by the Approval
     Review modal), operation *params* are never inspected so an agent cannot
     steer the approver's blast-radius banner by choosing parameter values.
-    When *include_sensor_details* is ``False`` (the default), individual sensor
-    rows are omitted from upstream root-cause entries.
+    Health carries counts and states only, never sensor rows. When another
+    dependent lies past the walk's depth, ``dependent_count_complete`` is
+    ``False`` and the summary says the count is up to that depth.
     """
     clean_target_name = (
         target_name.strip() if isinstance(target_name, str) and target_name.strip() else None
@@ -169,45 +218,10 @@ async def build_operation_topology_advisory(
                     query,
                     kind=kind,
                     target_id=resolved_target_id,
-                    include_sensor_details=include_sensor_details,
                 )
             except (NodeNotFoundError, AmbiguousNodeError):
                 continue
-            root = result.get("root") or {}
-            anchor_name = str(root.get("name") or query)
-            anchor_kind = root.get("kind")
-            dep_count = int(result.get("blast_radius_count") or 0)
-            by_kind = dict(result.get("by_kind") or {})
-            high_risk = [str(item) for item in (result.get("high_risk_impacted") or [])]
-            unhealthy_up = list(result.get("unhealthy_upstream_causes") or [])
-            if not include_sensor_details:
-                for entry in unhealthy_up:
-                    health_blob = entry.get("health")
-                    if isinstance(health_blob, dict):
-                        health_blob.pop("sensors", None)
-            topo_url = f"/ui/topology?view=graph&from={quote(anchor_name, safe='')}"
-            if isinstance(anchor_kind, str) and anchor_kind:
-                topo_url += f"&from_kind={quote(anchor_kind, safe='')}"
-            return {
-                "anchor": {
-                    "name": anchor_name,
-                    "kind": anchor_kind,
-                    "target_name": resolved_target_name,
-                    "health": (root.get("health") or {}).get("effective_state", "none"),
-                },
-                "dependent_count": dep_count,
-                "dependents_by_kind": by_kind,
-                "high_risk_dependents": high_risk[:10],
-                "upstream_unhealthy_root_causes": unhealthy_up[:5],
-                "summary": _format_summary(
-                    anchor_name=anchor_name,
-                    dependent_count=dep_count,
-                    by_kind=by_kind,
-                    high_risk=high_risk,
-                    unhealthy_upstream=unhealthy_up,
-                ),
-                "topology_url": topo_url,
-            }
+            return _advisory_from_impact(result, query, resolved_target_name)
     except Exception as exc:  # pragma: no cover - fail-open safety net
         _log.debug(
             "topology_advisory_skipped",

@@ -205,7 +205,11 @@ async def discover_proxmox_topology(
     raw = payload.get("data") if isinstance(payload, Mapping) else payload
     if not isinstance(raw, list):
         raise RuntimeError("Proxmox /api2/json/cluster/resources response did not carry a list")
-    resources = [dict(r) for r in raw if isinstance(r, Mapping)]
+    if not all(isinstance(r, Mapping) for r in raw):
+        raise RuntimeError(
+            "Proxmox /api2/json/cluster/resources listed an entry that is not an object"
+        )
+    resources = [dict(r) for r in raw]
     return build_proxmox_topology_hints(
         target_name,
         resources,

@@ -12,6 +12,8 @@ Links :class:`~meho_backplane.db.models.Sensor` rows onto
 2. **Target fallback** -- when ``sensor.graph_node_id`` is ``NULL``, a sensor
    carrying ``sensor.target`` (``{"id": "<uuid>"}`` or ``{"name": "..."}``)
    automatically binds to that target's root ``kind='target'`` topology node.
+   A name resolves by the target's name or alias, as the sensor service
+   resolves it.
 
 Used by:
 * ``topology/explore.py`` + MCP ``query_topology`` (``search``, ``inspect``,
@@ -32,7 +34,7 @@ from typing import Any, Final
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meho_backplane.db.models import GraphEdge, GraphNode, Sensor
+from meho_backplane.db.models import GraphEdge, GraphNode, Sensor, Target
 
 __all__ = [
     "AttachedSensor",
@@ -172,10 +174,47 @@ def _extract_sensor_target_refs(
     elif isinstance(raw_id, uuid.UUID):
         parsed_id = raw_id
     raw_name = target_blob.get("name") or target_blob.get("target_name")
-    parsed_name = (
-        raw_name.strip().lower() if isinstance(raw_name, str) and raw_name.strip() else None
-    )
+    parsed_name = raw_name if isinstance(raw_name, str) and raw_name else None
     return parsed_id, parsed_name
+
+
+async def _target_ids_by_reference(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+) -> tuple[dict[str, uuid.UUID], dict[str, set[uuid.UUID]]]:
+    """Live targets of *tenant_id* by exact name, and by exact alias.
+
+    The same rules as :func:`~meho_backplane.targets.resolver.resolve_target`,
+    which the sensor service uses: a name wins over an alias, and an alias
+    that two targets share names neither.
+    """
+    rows = (
+        await session.execute(
+            select(Target.id, Target.name, Target.aliases).where(
+                Target.tenant_id == tenant_id,
+                Target.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    by_name: dict[str, uuid.UUID] = {}
+    by_alias: dict[str, set[uuid.UUID]] = defaultdict(set)
+    for target_id, name, aliases in rows:
+        by_name[name] = target_id
+        for alias in aliases or ():
+            by_alias[alias].add(target_id)
+    return by_name, by_alias
+
+
+def _resolve_target_reference(
+    name: str,
+    by_name: dict[str, uuid.UUID],
+    by_alias: dict[str, set[uuid.UUID]],
+) -> uuid.UUID | None:
+    """The target ID *name* stands for, or ``None`` when it names none or several."""
+    if name in by_name:
+        return by_name[name]
+    alias_hits = by_alias.get(name, set())
+    return next(iter(alias_hits)) if len(alias_hits) == 1 else None
 
 
 async def load_tenant_node_health(
@@ -221,12 +260,13 @@ async def load_tenant_node_health(
     else:
         target_nodes = [n for n in nodes if n.kind == "target"]
 
-    target_node_by_target_id: dict[uuid.UUID, uuid.UUID] = {}
-    target_node_by_name: dict[str, uuid.UUID] = {}
-    for tn in target_nodes:
-        if tn.target_id is not None:
-            target_node_by_target_id[tn.target_id] = tn.id
-        target_node_by_name[tn.name.strip().lower()] = tn.id
+    target_node_by_target_id: dict[uuid.UUID, uuid.UUID] = {
+        tn.target_id: tn.id for tn in target_nodes if tn.target_id is not None
+    }
+    by_name: dict[str, uuid.UUID] = {}
+    by_alias: dict[str, set[uuid.UUID]] = {}
+    if any(sensor.graph_node_id is None and sensor.target for sensor in sensors):
+        by_name, by_alias = await _target_ids_by_reference(session, tenant_id)
 
     grouped: dict[uuid.UUID, list[AttachedSensor]] = defaultdict(list)
     for sensor in sensors:
@@ -234,10 +274,10 @@ async def load_tenant_node_health(
         direct = bound_node_id is not None
         if bound_node_id is None:
             tid, tname = _extract_sensor_target_refs(sensor.target)
-            if tid is not None and tid in target_node_by_target_id:
-                bound_node_id = target_node_by_target_id[tid]
-            elif tname is not None and tname in target_node_by_name:
-                bound_node_id = target_node_by_name[tname]
+            if tid is None and tname is not None:
+                tid = _resolve_target_reference(tname, by_name, by_alias)
+            if tid is not None:
+                bound_node_id = target_node_by_target_id.get(tid)
         if bound_node_id is None:
             continue
         norm_state = _normalize_state(sensor.last_state)

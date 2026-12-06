@@ -224,6 +224,37 @@ _DEFAULT_DEPTH = 16
 _DEFAULT_MAX_HOPS = 8
 
 
+#: Edge properties a refresh writes only while ``TOPOLOGY_ESTATE_GRAPH`` is on.
+_ESTATE_GRAPH_EDGE_PROPERTIES: Final[frozenset[str]] = frozenset({"source_link_hint"})
+
+#: Node properties, by node kind, a refresh writes only while the switch is on.
+_ESTATE_GRAPH_NODE_PROPERTIES: Final[dict[str, frozenset[str]]] = {
+    "node": frozenset({"provider_id", "external_ip"}),
+}
+
+
+def _without(properties: Mapping[str, Any] | None, hidden: frozenset[str]) -> dict[str, Any]:
+    """*properties* as a dict, without the *hidden* keys while the switch is off."""
+    props = dict(properties or {})
+    if not hidden & props.keys() or _estate_graph_enabled():
+        return props
+    return {k: v for k, v in props.items() if k not in hidden}
+
+
+def released_edge_properties(properties: Mapping[str, Any] | None) -> dict[str, Any]:
+    """*properties* of an edge as an answer shows them under the current switch.
+
+    With ``TOPOLOGY_ESTATE_GRAPH`` off, the keys only the switch writes stay
+    out, also when a refresh stored them while the switch was on.
+    """
+    return _without(properties, _ESTATE_GRAPH_EDGE_PROPERTIES)
+
+
+def released_node_properties(kind: str, properties: Mapping[str, Any] | None) -> dict[str, Any]:
+    """*properties* of a node of *kind* as an answer shows them under the current switch."""
+    return _without(properties, _ESTATE_GRAPH_NODE_PROPERTIES.get(kind, frozenset()))
+
+
 def _is_stitched_edge_row(
     source: str,
     kind: str,
@@ -261,7 +292,7 @@ def _row_to_node(row: Row[Any]) -> TopologyNode:
         name=mapping["name"],
         source=mapping["source"],
         source_scope=mapping["source_scope"],
-        properties=mapping["properties"] or {},
+        properties=released_node_properties(mapping["kind"], mapping["properties"]),
         last_seen=mapping["last_seen"],
         depth=mapping["depth"],
         via_edge_kind=mapping["via_edge_kind"],
@@ -1893,7 +1924,7 @@ def _build_path_nodes(
                 name=m["name"],
                 source=m["source"],
                 source_scope=m["source_scope"],
-                properties=m["properties"] or {},
+                properties=released_node_properties(m["kind"], m["properties"]),
                 last_seen=m.get("last_seen"),
                 depth=position,
                 via_edge_kind=None if position == 0 else edge_kinds[position - 1],
@@ -2206,9 +2237,16 @@ def _row_to_edge(row: Row[Any]) -> TopologyEdge:
         ),
         kind=m["kind"],
         source=m["source"],
-        properties=m["properties"] or {},
-        last_seen=m["last_seen"],
+        properties=released_edge_properties(m["properties"]),
+        last_seen=_aware(m["last_seen"]),
     )
+
+
+def _aware(value: Any) -> Any:
+    """*value* with UTC as its zone when it is a naive datetime (SQLite)."""
+    if isinstance(value, datetime) and value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value
 
 
 async def _resolve_ref_or_empty(
@@ -2239,6 +2277,34 @@ async def _resolve_ref_or_empty(
     except NodeNotFoundError:
         return None
     return node.id
+
+
+def _edge_list_conditions(
+    *,
+    kind: str | None,
+    class_kinds: list[str] | None,
+    class_excluded_kinds: list[str] | None,
+    source: str | None,
+    from_node_id: UUID | None,
+    to_node_id: UUID | None,
+) -> list[Any]:
+    """The optional ``WHERE`` conditions of :func:`_list_edges_sqlite`."""
+    from meho_backplane.db.models import GraphEdge
+
+    conditions: list[Any] = []
+    if kind is not None:
+        conditions.append(GraphEdge.kind == kind)
+    if class_kinds is not None:
+        conditions.append(GraphEdge.kind.in_(class_kinds))
+    if class_excluded_kinds is not None:
+        conditions.append(GraphEdge.kind.not_in(class_excluded_kinds))
+    if source is not None:
+        conditions.append(GraphEdge.source == source)
+    if from_node_id is not None:
+        conditions.append(GraphEdge.from_node_id == from_node_id)
+    if to_node_id is not None:
+        conditions.append(GraphEdge.to_node_id == to_node_id)
+    return conditions
 
 
 async def _list_edges_sqlite(
@@ -2290,18 +2356,16 @@ async def _list_edges_sqlite(
             or_(to_node.source_scope.is_(None), to_node.source_scope.not_like("legacy:%")),
         )
     )
-    if kind is not None:
-        stmt = stmt.where(GraphEdge.kind == kind)
-    if class_kinds is not None:
-        stmt = stmt.where(GraphEdge.kind.in_(class_kinds))
-    if class_excluded_kinds is not None:
-        stmt = stmt.where(GraphEdge.kind.not_in(class_excluded_kinds))
-    if source is not None:
-        stmt = stmt.where(GraphEdge.source == source)
-    if from_node_id is not None:
-        stmt = stmt.where(GraphEdge.from_node_id == from_node_id)
-    if to_node_id is not None:
-        stmt = stmt.where(GraphEdge.to_node_id == to_node_id)
+    stmt = stmt.where(
+        *_edge_list_conditions(
+            kind=kind,
+            class_kinds=class_kinds,
+            class_excluded_kinds=class_excluded_kinds,
+            source=source,
+            from_node_id=from_node_id,
+            to_node_id=to_node_id,
+        )
+    )
 
     stmt = stmt.order_by(desc(GraphEdge.last_seen).nulls_last(), asc(GraphEdge.id))
     rows = (await session.execute(stmt)).all()
@@ -2317,30 +2381,7 @@ async def _list_edges_sqlite(
             conflicts = props.get("conflicts_with") if isinstance(props, Mapping) else None
             if not isinstance(conflicts, list) or len(conflicts) == 0:
                 continue
-        last_seen = m["last_seen"]
-        if isinstance(last_seen, datetime) and last_seen.tzinfo is None:
-            last_seen = last_seen.replace(tzinfo=UTC)
-        filtered.append(
-            TopologyEdge(
-                id=m["id"],
-                from_endpoint=TopologyEdgeEndpoint(
-                    id=m["from_id"],
-                    kind=m["from_kind"],
-                    name=m["from_name"],
-                    source_scope=m["from_source_scope"],
-                ),
-                to_endpoint=TopologyEdgeEndpoint(
-                    id=m["to_id"],
-                    kind=m["to_kind"],
-                    name=m["to_name"],
-                    source_scope=m["to_source_scope"],
-                ),
-                kind=m["kind"],
-                source=m["source"],
-                properties=props,
-                last_seen=last_seen,
-            )
-        )
+        filtered.append(_row_to_edge(row))
     return filtered[offset : offset + limit]
 
 
@@ -3386,6 +3427,26 @@ _HISTORY_EDGE_SQL = text(
 )
 
 
+def _released_snapshot(source: str, snapshot: dict[str, Any] | None) -> dict[str, Any] | None:
+    """*snapshot* with the switch-only properties left out of ``before`` and ``after``."""
+    if snapshot is None or _estate_graph_enabled():
+        return snapshot
+    out = dict(snapshot)
+    for side in ("before", "after"):
+        state = out.get(side)
+        if not isinstance(state, dict) or not isinstance(state.get("properties"), dict):
+            continue
+        props = state["properties"]
+        released = (
+            released_edge_properties(props)
+            if source == "edge"
+            else released_node_properties(str(state.get("kind") or ""), props)
+        )
+        if released != props:
+            out[side] = {**state, "properties": released}
+    return out
+
+
 def _row_to_history_entry(row: Row[Any], source: str) -> TopologyHistoryEntry:
     """Map one history row to :class:`TopologyHistoryEntry`.
 
@@ -3422,7 +3483,7 @@ def _row_to_history_entry(row: Row[Any], source: str) -> TopologyHistoryEntry:
         source=source,
         change_kind=m["change_kind"],
         resource_id=m["resource_id"],
-        snapshot=snapshot,
+        snapshot=_released_snapshot(source, snapshot),
         audit_id=m["audit_id"],
     )
 

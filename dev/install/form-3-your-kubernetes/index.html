@@ -1028,6 +1028,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Which ingress controller does your cluster have?">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#traefik-that-you-installed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Traefik that you installed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#no-ingress-controller-yet" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        No ingress controller yet
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
       </ul>
@@ -3492,6 +3520,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Which ingress controller does your cluster have?">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#traefik-that-you-installed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Traefik that you installed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#no-ingress-controller-yet" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        No ingress controller yet
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
       </ul>
@@ -3730,6 +3786,9 @@
 
 
 <h1 id="form-3-your-kubernetes">Form 3: your Kubernetes<a class="headerlink" href="#form-3-your-kubernetes" title="Permanent link">&para;</a></h1>
+<p>This page is for MEHO 0.50.0 and newer. Release 0.50.0 is the first one
+with the ConfigMap <code>meho-core-ca</code> (Step 5) and the option <code>--ca-file</code> of
+<code>meho login</code> (Step 6). With v0.49.0 or older, these two steps fail.</p>
 <p>This chapter takes you from a Kubernetes cluster to a running MEHO and
 a successful <code>meho login</code>. Follow it from top to bottom. The Helm chart
 brings its own PostgreSQL (the database, with pgvector), Keycloak (the
@@ -3759,6 +3818,10 @@ needs no cluster and no DNS name.</p>
 <tr>
 <td><strong>Helm</strong></td>
 <td><a href="https://helm.sh/">Helm</a> 3.8 or newer on your workstation, so it can install from an OCI registry. Helm 4 is recommended.</td>
+</tr>
+<tr>
+<td><strong>Tools on your workstation</strong></td>
+<td><code>kubectl</code> for your cluster, <code>curl</code> and <code>jq</code>. Steps 5 and 6 use them.</td>
 </tr>
 <tr>
 <td><strong>A DNS name</strong></td>
@@ -3801,11 +3864,15 @@ kubectl<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> <
 <tbody>
 <tr>
 <td>ingress-nginx in the namespace <code>ingress-nginx</code></td>
-<td>The class and namespace of Step 3 fit. So that MEHO can check its own certificate, also set <code>networkPolicy.ingressControllerEgress.podLabels</code> to the labels of the controller pods (with the ingress-nginx Helm chart: <code>app.kubernetes.io/name: ingress-nginx</code> and <code>app.kubernetes.io/component: controller</code>) and <code>networkPolicy.ingressControllerEgress.port</code> to <code>443</code>.</td>
+<td>The values file of Step 3 fits as it is. It sets the class <code>nginx</code>, and the labels and the port of the controller pods of the ingress-nginx Helm chart (<code>app.kubernetes.io/name: ingress-nginx</code>, <code>app.kubernetes.io/component: controller</code>, port <code>443</code>). MEHO needs them to check its own certificate.</td>
 </tr>
 <tr>
 <td>Traefik on k3s</td>
 <td>Use the example file of <a href="#k3s">k3s</a>.</td>
+</tr>
+<tr>
+<td>Traefik that you installed yourself, for example from its Helm chart</td>
+<td>Use the values of <a href="#traefik-that-you-installed">Traefik that you installed</a> below.</td>
 </tr>
 <tr>
 <td>Traefik on VKS</td>
@@ -3817,12 +3884,58 @@ kubectl<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> <
 </tr>
 <tr>
 <td>Any other controller, or ingress-nginx in another namespace</td>
-<td>Set <code>ingress.className</code> to the class name from <code>kubectl get ingressclass</code>, and <code>networkPolicy.ingressControllerNamespace</code> to the namespace of the controller pods. See <a href="#tell-the-chart-where-your-ingress-controller-runs">Tell the chart where your ingress controller runs</a>.</td>
+<td>Set <code>ingress.className</code> to the class name from <code>kubectl get ingressclass</code>, and <code>networkPolicy.ingressControllerNamespace</code> to the namespace of the controller pods. In the <code>networkPolicy</code> block of Step 3, put the labels and the HTTPS port of your controller pods in place of those of ingress-nginx (for ingress-nginx in another namespace, they stay). If the controller is Traefik under another class name than <code>traefik</code>, or Traefik is the default class of the cluster and <code>ingress.className</code> is empty, also set the annotation <code>traefik.ingress.kubernetes.io/router.entrypoints: websecure</code> as in <a href="#traefik-that-you-installed">Traefik that you installed</a>. See <a href="#tell-the-chart-where-your-ingress-controller-runs">Tell the chart where your ingress controller runs</a>.</td>
 </tr>
 </tbody>
 </table>
-<p>If the cluster has no ingress controller, install one first. MEHO needs
-one.</p>
+<h4 id="traefik-that-you-installed">Traefik that you installed<a class="headerlink" href="#traefik-that-you-installed" title="Permanent link">&para;</a></h4>
+<p>In your <code>values.yaml</code> of Step 3, these two blocks take the place of its
+<code>ingress:</code> block and of its <code>networkPolicy:</code> block. A file has each key
+only once: do not add a second <code>ingress:</code> or <code>networkPolicy:</code> line.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">ingress</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">  </span><span class="nt">className</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">traefik</span>
+<span class="w">  </span><span class="nt">annotations</span><span class="p">:</span>
+<span class="w">    </span><span class="c1"># HTTPS only. Without it, Traefik also serves MEHO and its login page</span>
+<span class="w">    </span><span class="c1"># on plain HTTP, with no redirect.</span>
+<span class="w">    </span><span class="nt">traefik.ingress.kubernetes.io/router.entrypoints</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">websecure</span>
+<span class="w">  </span><span class="nt">host</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">meho.example.com</span>
+<span class="w">  </span><span class="nt">tls</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">    </span><span class="nt">secretName</span><span class="p">:</span><span class="w"> </span><span class="s">""</span>
+
+<span class="nt">networkPolicy</span><span class="p">:</span>
+<span class="w">  </span><span class="c1"># The namespace where the Traefik pods run.</span>
+<span class="w">  </span><span class="nt">ingressControllerNamespace</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">traefik</span>
+<span class="w">  </span><span class="nt">ingressControllerEgress</span><span class="p">:</span>
+<span class="w">    </span><span class="c1"># The label of the Traefik pods, and the pod port of the HTTPS entry</span>
+<span class="w">    </span><span class="c1"># point. Both are the defaults of the Traefik Helm chart.</span>
+<span class="w">    </span><span class="nt">podLabels</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">app.kubernetes.io/name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">traefik</span>
+<span class="w">    </span><span class="nt">port</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8443</span>
+</code></pre></div>
+<p>Keep the other lines of Step 3. Put your own host name and TLS Secret
+in the <code>ingress:</code> block, as in Step 3. If your Traefik runs in another
+namespace, put that namespace in place of <code>traefik</code>. The rules of
+<a href="#let-meho-reach-the-systems-it-manages">Let MEHO reach the systems it manages</a>
+go under this <code>networkPolicy:</code> key too.</p>
+<h4 id="no-ingress-controller-yet">No ingress controller yet<a class="headerlink" href="#no-ingress-controller-yet" title="Permanent link">&para;</a></h4>
+<p>MEHO needs an ingress controller. If the cluster has none, this command
+installs ingress-nginx from its Helm chart, in the namespace
+<code>ingress-nginx</code>. The values file of Step 3 fits it as it is:</p>
+<div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>--install<span class="w"> </span>ingress-nginx<span class="w"> </span>ingress-nginx<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--repo<span class="w"> </span>https://kubernetes.github.io/ingress-nginx<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--version<span class="w"> </span><span class="m">4</span>.15.1<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--namespace<span class="w"> </span>ingress-nginx<span class="w"> </span>--create-namespace<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--wait<span class="w"> </span>--timeout<span class="w"> </span>5m
+</code></pre></div>
+<p>The controller gets a Service of type LoadBalancer. Point your DNS name
+to its address (<code>kubectl -n ingress-nginx get svc ingress-nginx-controller</code>,
+under <code>EXTERNAL-IP</code>). A cluster with no load balancer (for example kind)
+gives it no address. There, also pass
+<code>--set controller.hostPort.enabled=true --set controller.service.type=ClusterIP</code>,
+so the controller listens on the ports 80 and 443 of the node, as in
+<a href="../try-on-laptop/">Try MEHO on your laptop</a>.</p>
 <p>On VKS (vSphere Kubernetes Service), read the
 <a href="#vks-vsphere-kubernetes-service">VKS notes</a> first.</p>
 <h2 id="step-2-decide-the-hostname-and-the-certificate">Step 2: Decide the hostname and the certificate<a class="headerlink" href="#step-2-decide-the-hostname-and-the-certificate" title="Permanent link">&para;</a></h2>
@@ -3864,6 +3977,16 @@ uses an internal certificate authority, read
 <span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 <span class="nt">config</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">uiKeycloakClientId</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">meho-web</span>
+
+<span class="c1"># For ingress-nginx from its Helm chart: MEHO reaches its own address</span>
+<span class="c1"># through the controller pods. With another controller, use the values</span>
+<span class="c1"># of its row in Step 1.</span>
+<span class="nt">networkPolicy</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">ingressControllerEgress</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">podLabels</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">app.kubernetes.io/name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ingress-nginx</span>
+<span class="w">      </span><span class="nt">app.kubernetes.io/component</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">controller</span>
+<span class="w">    </span><span class="nt">port</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">443</span>
 </code></pre></div>
 <p>That is all. Leave <code>postgres.credentialsSecret</code>, <code>vault.address</code>,
 <code>config.vaultAddr</code>, <code>config.keycloakIssuerUrl</code> and <code>keycloak.issuer</code>
@@ -3879,7 +4002,7 @@ checks <code>dns</code> and <code>certificate</code> use it. Name the pods of yo
 controller in <code>networkPolicy.ingressControllerEgress.podLabels</code>, and the
 port of their HTTPS entry point in <code>networkPolicy.ingressControllerEgress.port</code>
 (the default is 8443). With no labels, MEHO has no rule for its own
-address. <a href="#k3s">k3s</a> shows both keys for Traefik.</p>
+address. <a href="#traefik-that-you-installed">Traefik that you installed</a> shows both keys for Traefik.</p>
 <h3 id="give-hosted-agents-a-model-optional">Give hosted agents a model (optional)<a class="headerlink" href="#give-hosted-agents-a-model-optional" title="Permanent link">&para;</a></h3>
 <p>Hosted agents and the sensor investigator need a model and its key. Set
 <code>agent.modelBackend</code>: <code>anthropic</code> (the default), <code>openai</code> for an
@@ -3903,7 +4026,17 @@ because its readiness check only tests its own parts. So list the
 networks MEHO must reach in <code>networkPolicy.extraEgress</code>. Each item is a
 normal Kubernetes egress rule. Open only the networks and ports MEHO
 needs.</p>
+<p>Put <code>extraEgress</code> under the <code>networkPolicy:</code> key that your file has
+from Step 3, next to <code>ingressControllerEgress</code>. Do not add a second
+<code>networkPolicy:</code> line: Helm then keeps only the last one, and the rule
+for your ingress controller is lost. With the values of Step 3, the
+block is:</p>
 <div class="highlight"><pre><span></span><code><span class="nt">networkPolicy</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">ingressControllerEgress</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">podLabels</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">app.kubernetes.io/name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ingress-nginx</span>
+<span class="w">      </span><span class="nt">app.kubernetes.io/component</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">controller</span>
+<span class="w">    </span><span class="nt">port</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">443</span>
 <span class="w">  </span><span class="nt">extraEgress</span><span class="p">:</span>
 <span class="w">    </span><span class="c1"># The systems MEHO manages. Replace the range with yours, and list</span>
 <span class="w">    </span><span class="c1"># only the ports your connectors use.</span>
@@ -4023,7 +4156,14 @@ kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </
 curl<span class="w"> </span>-fsS<span class="w"> </span>--cacert<span class="w"> </span>meho-ca.crt<span class="w"> </span>https://meho.example.com/healthz
 curl<span class="w"> </span>-fsS<span class="w"> </span>--cacert<span class="w"> </span>meho-ca.crt<span class="w"> </span>https://meho.example.com/api/v1/auth-config
 </code></pre></div>
-<p>Keep <code>meho-ca.crt</code>. Step 6 installs it on your workstation.</p>
+<p>If the DNS name does not resolve yet, <code>curl</code> stops with "Could not
+resolve host". To test before DNS is ready, tell <code>curl</code> the address of
+your ingress controller with <code>--resolve</code>, for example
+<code>curl -fsS --cacert meho-ca.crt --resolve meho.example.com:443:192.0.2.10 https://meho.example.com/healthz</code>.
+For the login and for the work with MEHO, the name must resolve through
+real DNS (see Step 1).</p>
+<p>Keep <code>meho-ca.crt</code>. In Step 6 you give it to the CLI (<code>meho login
+--ca-file meho-ca.crt</code>), and to your browser for the web console.</p>
 <p>If <code>/healthz</code> is green but <code>/ready</code> answers 503, MEHO may not trust a
 certificate. See
 <a href="../tls-ingress/#the-backplanes-own-trust-internal-ca-bundle">TLS and ingress</a>.</p>
@@ -4051,14 +4191,19 @@ web console uses no such code, so do them there.</p>
 <p><strong>The admin's login.</strong> The install made one Admin login with a
   temporary password (<code>admin</code>, in <code>MEHO-Admins</code> and
   <code>MEHO-Platform-Admins</code>). It is in the Secret <code>meho-core-first-login</code>.
-  Read it with:</p>
+  Read the user name, and copy the password to the clipboard, so it
+  does not show on your screen:</p>
 <div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>meho-core-first-login<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.admin_username}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="p">;</span><span class="w"> </span><span class="nb">echo</span>
+<span class="c1"># macOS</span>
 kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>meho-core-first-login<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.admin_password}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="p">;</span><span class="w"> </span><span class="nb">echo</span>
+<span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.admin_password}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="w"> </span><span class="p">|</span><span class="w"> </span>pbcopy
+<span class="c1"># Linux with X11: ... | base64 -d | xclip -selection clipboard</span>
+<span class="c1"># Linux with Wayland: ... | base64 -d | wl-copy</span>
 </code></pre></div>
-<p>The output goes to your screen and not to a file, and no password
-goes into your shell history.</p>
+<p>With no clipboard tool, put <code>; echo</code> in place of the last pipe. Then
+the password shows on your screen. In both ways, no password goes
+into a file or into your shell history.</p>
 </li>
 <li>
 <p><strong>An email address, a first name and a last name</strong> for the admin.</p>
@@ -4250,17 +4395,28 @@ file of your release, next to your <code>values.yaml</code>, and take it as it i
   the web console.</li>
 <li><code>coreKeycloak.networkPolicy</code> and <code>coreVault.networkPolicy</code>, on. Only
   MEHO and the setup Jobs reach them. Keycloak also lets in every pod in
-  <code>kube-system</code>, where Traefik runs, for browser and CLI logins.</li>
+  <code>kube-system</code>, where Traefik runs, for browser and CLI logins. If you
+  copy this file for a Traefik in another namespace, put the namespace
+  of your Traefik in <code>coreKeycloak.networkPolicy.extraFrom</code> (and in
+  <code>networkPolicy.ingressControllerNamespace</code>). Otherwise the login page
+  answers 504, while the health page of MEHO stays green.</li>
 <li><code>corePostgres.persistence.storageClass</code> and
   <code>coreVault.persistence.storageClass</code>, empty. The disks use the default
   class of k3s, <code>local-path</code>.</li>
 </ul>
-<p>In your own <code>values.yaml</code> from Step 3, remove only the line
-<code>className: nginx</code>. The example file sets the class. Keep the <code>uiConsole</code>
-and <code>config</code> lines: they set the same values as the example file. If you
-remove them, an empty <code>config:</code> is left, Helm reads it as no value, and
-the install fails. Then pass both files in Step 4, the example file
-first:</p>
+<p>In your own <code>values.yaml</code> from Step 3, remove only these lines:</p>
+<ul>
+<li>the line <code>className: nginx</code>;</li>
+<li>under <code>networkPolicy:</code>, the key <code>ingressControllerEgress</code> with its
+  <code>podLabels</code> and <code>port</code> lines.</li>
+</ul>
+<p>The example file sets the class and the network rule for Traefik. Keep
+<code>networkPolicy.extraEgress</code> with the rules for the systems MEHO
+manages. If no line is left under <code>networkPolicy:</code>, remove that line
+too. Keep the <code>uiConsole</code> and <code>config</code> lines: they set the same values
+as the example file. If you remove them, or leave an empty
+<code>networkPolicy:</code> line, Helm reads the empty key as no value, and the
+install fails. Then pass both files in Step 4, the example file first:</p>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>--install<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--version<span class="w"> </span>&lt;chart-version&gt;<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--namespace<span class="w"> </span>meho<span class="w"> </span>--create-namespace<span class="w"> </span><span class="se">\</span>
@@ -4314,8 +4470,18 @@ steps above stay the same, with these differences:</p>
   console, and turns on the network rules of the built-in OpenBao and
   Keycloak. Without these two rules, every pod in the cluster can reach
   OpenBao and Keycloak. In your own <code>values.yaml</code> from Step 3, remove
-  the line <code>className: nginx</code>. Then pass both files in Step 4, the
-  example file first:</p>
+  the line <code>className: nginx</code>. Under <code>networkPolicy:</code>, put the
+  <code>ingressControllerEgress</code> lines of
+  <a href="#traefik-that-you-installed">Traefik that you installed</a> in place of
+  those of ingress-nginx. Keep <code>extraEgress</code> with the rules for the
+  systems MEHO manages. The <code>networkPolicy:</code> block then starts with:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">networkPolicy</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">ingressControllerEgress</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">podLabels</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">app.kubernetes.io/name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">traefik</span>
+<span class="w">    </span><span class="nt">port</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8443</span>
+</code></pre></div>
+<p>Then pass both files in Step 4, the example file first:</p>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>--install<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--version<span class="w"> </span>&lt;chart-version&gt;<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--namespace<span class="w"> </span>meho<span class="w"> </span><span class="se">\</span>

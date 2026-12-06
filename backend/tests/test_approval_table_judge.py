@@ -122,6 +122,80 @@ def test_who_may_call_is_compared_only_when_the_base_has_the_column(tmp_path: Pa
     assert _judge(tmp_path, [_row(role_floor=None)], [_row(**_WHO_MAY)]) == 0
 
 
+_LEVELS_OF_THE_MODEL = {
+    "level_by_table": "destructive",
+    "level_in_force": {"normal": "dangerous", "high_risk": "destructive", "every_call_waits": True},
+}
+
+
+@pytest.mark.parametrize(
+    ("kind", "change"),
+    [
+        ("lowered_level_by_table", {"level_by_table": "dangerous"}),
+        ("lowered_level_by_table", {"level_by_table": None}),
+        (
+            "lowered_level_in_force",
+            {"normal": "caution", "high_risk": "destructive", "every_call_waits": True},
+        ),
+        (
+            "lowered_level_in_force",
+            {"normal": "dangerous", "high_risk": "dangerous", "every_call_waits": True},
+        ),
+        (
+            "lost_every_call_waits",
+            {"normal": "dangerous", "high_risk": "destructive", "every_call_waits": False},
+        ),
+    ],
+)
+def test_the_levels_of_the_model_never_go_down(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], kind: str, change: dict[str, Any]
+) -> None:
+    head = (
+        {**_LEVELS_OF_THE_MODEL, **change}
+        if "level_by_table" in change
+        else {**_LEVELS_OF_THE_MODEL, "level_in_force": change}
+    )
+    assert _judge(tmp_path, [_row(**_LEVELS_OF_THE_MODEL)], [_row(**head)]) == 1
+    out = capfd.readouterr().out
+    assert f"vault.kv.put (vault-1.x): {kind}" in out
+    assert "1 change(s), 1 not approved" in out
+    assert _judge(tmp_path, [_row(**_LEVELS_OF_THE_MODEL)], [_row(**head)], _entry(kind)) == 0
+
+
+def test_a_head_row_without_the_level_in_force_lost_it(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    head = _row(level_by_table="destructive")
+    assert _judge(tmp_path, [_row(**_LEVELS_OF_THE_MODEL)], [head]) == 1
+    out = capfd.readouterr().out
+    assert "vault.kv.put (vault-1.x): lowered_level_in_force" in out
+    assert "vault.kv.put (vault-1.x): lost_every_call_waits" in out
+
+
+def test_the_levels_of_the_model_are_compared_only_when_the_base_has_them(
+    tmp_path: Path,
+) -> None:
+    lower = {
+        "level_by_table": "safe",
+        "level_in_force": {"normal": "safe", "high_risk": "safe", "every_call_waits": False},
+    }
+    assert _judge(tmp_path, [_row()], [_row(**lower)]) == 0
+    higher = {
+        "level_by_table": "destructive",
+        "level_in_force": {
+            "normal": "destructive",
+            "high_risk": "destructive",
+            "every_call_waits": True,
+        },
+    }
+    assert _judge(tmp_path, [_row(**lower)], [_row(**higher)]) == 0
+
+
+def test_a_level_in_force_that_is_not_a_map_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match="level_in_force is not a map"):
+        _judge(tmp_path, [_row(level_in_force="dangerous")], [_row(level_in_force="dangerous")])
+
+
 def test_an_unknown_role_is_refused(tmp_path: Path) -> None:
     with pytest.raises(SystemExit, match="unknown role"):
         _judge(tmp_path, [_row(**_WHO_MAY)], [_row(**{**_WHO_MAY, "role_floor": "boss"})])

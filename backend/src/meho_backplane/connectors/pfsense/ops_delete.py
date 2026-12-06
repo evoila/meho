@@ -1724,11 +1724,15 @@ def register_pfsense_delete_preview_builders() -> None:
     the connector package finishes importing and any dispatch can park.
     Idempotent -- re-registration overwrites.
     """
-    register_preview_builder("pfsense.nat.delete", _nat_delete_preview)
-    register_preview_builder("pfsense.alias.delete", _alias_delete_preview)
-    register_preview_builder("pfsense.route.static.delete", _route_static_delete_preview)
-    register_preview_builder("pfsense.gateway.delete", _gateway_delete_preview)
-    register_preview_builder("pfsense.alias.member.remove", _alias_member_remove_preview)
+    register_preview_builder("pfsense.nat.delete", _nat_delete_preview, blast_radius=True)
+    register_preview_builder("pfsense.alias.delete", _alias_delete_preview, blast_radius=True)
+    register_preview_builder(
+        "pfsense.route.static.delete", _route_static_delete_preview, blast_radius=True
+    )
+    register_preview_builder("pfsense.gateway.delete", _gateway_delete_preview, blast_radius=True)
+    register_preview_builder(
+        "pfsense.alias.member.remove", _alias_member_remove_preview, blast_radius=True
+    )
 
 
 # ---------------------------------------------------------------------------

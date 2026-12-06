@@ -290,7 +290,7 @@ async def _finalizer_remove_preview(ctx: PreviewContext) -> dict[str, Any] | Non
     }
 
 
-register_preview_builder(_OP_ID, _finalizer_remove_preview)
+register_preview_builder(_OP_ID, _finalizer_remove_preview, blast_radius=True)
 
 _FINALIZER_SCHEMA: dict[str, Any] = {
     "type": "object",

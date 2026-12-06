@@ -100,7 +100,7 @@ def _register_harbor_robot_delete_preview_builder() -> None:
     Idempotent (``register_preview_builder`` overwrites), so a test reload is a
     no-op-equivalent — same contract as the bind9 / ArgoCD wirings.
     """
-    register_preview_builder(_DELETE_OP_ID, _harbor_robot_delete_preview)
+    register_preview_builder(_DELETE_OP_ID, _harbor_robot_delete_preview, blast_radius=True)
 
 
 _register_harbor_robot_delete_preview_builder()

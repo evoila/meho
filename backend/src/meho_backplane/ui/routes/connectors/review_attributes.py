@@ -46,6 +46,10 @@ from meho_backplane.ui.routes.approvals.sign_in import (
     sign_in_url,
     web_sign_in_level,
 )
+from meho_backplane.ui.routes.connectors.review_copy import (
+    names_several_copies,
+    render_pick_copy,
+)
 from meho_backplane.ui.templating import get_templates
 
 __all__ = [
@@ -173,7 +177,10 @@ async def submit_confirm(
     nothing is written. A refusal of the REST handler is a panel with its text.
     A refusal other than ``400`` tells about the connector, so
     *require_read_role* runs first: it raises for a person who may not open
-    the drawer. *prefer* is the copy the person picked in the drawer.
+    the drawer. *prefer* is the copy the person picked in the drawer. A
+    confirm that names no copy of an id stored in more than one copy is
+    refused before anything is stored; the answer is the ``409`` dialog that
+    lists the copies.
     """
     if await console_run_auth(operator) is None:
         return confirm_panel(
@@ -192,10 +199,17 @@ async def submit_confirm(
             ConfirmGroupAttributesBody(as_suggested=True),
             operator,
             prefer=prefer,
+            one_copy_only=True,
         )
     except HTTPException as exc:
         if exc.status_code != 400:
             require_read_role()
+        if names_several_copies(exc):
+            pick = await render_pick_copy(
+                request, connector_id=connector_id, operator=operator, refused=True
+            )
+            if pick is not None:
+                return pick
         detail = exc.detail
         message = str(detail.get("message", detail)) if isinstance(detail, dict) else str(detail)
         return confirm_panel(request, title="Not confirmed", message=message)

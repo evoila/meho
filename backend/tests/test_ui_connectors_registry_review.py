@@ -2210,15 +2210,15 @@ def _seed_old_copy_only() -> None:
     _seed_connector(tenant_id=_TENANT_A, product="oldharbor", groups=_THREE_GROUPS)
 
 
-def test_the_drawer_and_the_table_of_an_old_copy_answer_409() -> None:
+def test_the_table_of_an_old_copy_gives_the_409_of_the_drawer() -> None:
     _seed_old_copy_only()
 
     drawer = _get_review("", role=TenantRole.TENANT_ADMIN, platform_admin=None)
     table = _waiting_table()
 
     assert drawer.status_code == 409, drawer.text
-    assert 'data-pick-copy="legacy"' in drawer.text
     assert table.status_code == 409, table.text
+    assert table.json() == drawer.json()
     assert table.json()["detail"]["detail"] == "connector_legacy_tenant_copy"
 
 

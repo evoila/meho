@@ -69,7 +69,10 @@
                             applied, #4711).
     * ``is_tenant_admin``-- bool: edit controls vs read-only badges.
     * ``copy_query``     -- str: ``?prefer=<copy>`` of the picked copy, or
-                            empty; the edit goes to that copy.
+                            empty; the edit goes to that copy. With a picked
+                            copy, a line says that a risk level or approval
+                            change holds in every copy (it is an override
+                            under the name of the operation).
     * ``csrf_token``     -- str: minted double-submit token.
     * ``warnings``       -- list[dict]: {code, connector_class, message}
                             EditOpResponse advisories (empty on read /
@@ -106,6 +109,12 @@
   </div>
 
   {% if is_tenant_admin %}
+    {% if copy_query | default("") %}
+      <p class="text-xs text-subtle" data-op-policy-every-copy>
+        A change of the risk level or approval holds for this operation in the
+        tenant's import and in the install-wide import alike, not only in this copy.
+      </p>
+    {% endif %}
     {#- ---- Edit controls (tenant_admin) ----
         Each control is its own micro-form so a change to one field does
         not bundle the others; the handler treats an omitted field as "no

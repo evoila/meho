@@ -5,13 +5,25 @@
 
 One connector id can be stored in more than one copy: the tenant's own
 import, an install-wide import, and a tenant copy under a former product
-name (:mod:`~meho_backplane.operations.ingest.connector_copies`). The review
-read of such an id answers ``409`` until the caller names the copy with
-``prefer``. The drawer then answers ``409`` with the dialog
-``_review_pick_copy.html``: one button per copy the person may read. A click
-opens the drawer again with ``?prefer=<copy>``, and every part of the drawer
-(groups, the "not confirmed" table, the line "Operations in no group", the
-confirm steps, the single-operation edit) sends the same ``prefer``.
+name (:mod:`~meho_backplane.operations.ingest.connector_copies`). When the
+drawer request names no copy, the drawer asks the shared copy lookup first.
+With two or more copies it answers ``409`` with the dialog
+``_review_pick_copy.html``: one button per copy the person may read. With one
+copy it opens as before. A click opens the drawer again with
+``?prefer=<copy>``, and every part of the drawer (groups, the "not confirmed"
+table, the line "Operations in no group", the confirm steps, the
+single-operation edit) sends the ``prefer`` value of the copy it loaded
+(:func:`picked_copy`).
+
+A console write that names no copy is refused when the id has more than one
+copy (the drawer was opened on the only copy, and a second copy came after);
+the answer is the same dialog, shown in place of the drawer.
+
+The groups, the line "Operations in no group" and the confirm steps work on
+the picked copy only. A change of the risk level or approval of an operation
+is stored as an override under the name of the operation, and the review
+reads of the tenant's import and the install-wide import both apply it; the
+drawer says so next to those controls.
 
 htmx 2.0.9 does not swap an error answer, so the dialog carries the header
 ``Meho-Review-Pick-Copy``; ``static/src/app/review-pick-copy.js`` turns the
@@ -26,12 +38,17 @@ the confirm step checks Admin of the tenant or platform admin.
 from __future__ import annotations
 
 from typing import Final
+from uuid import UUID
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.operations.ingest.connector_copies import ConnectorCopy, CopyName
+from meho_backplane.operations.ingest.connector_copies import (
+    ConnectorCopy,
+    CopyName,
+    loaded_copy,
+)
 from meho_backplane.operations.ingest.exceptions import ConnectorNotFoundError
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.ui.templating import get_templates
@@ -40,6 +57,8 @@ __all__ = [
     "COPY_LABELS",
     "PICK_COPY_HEADER",
     "copy_query",
+    "names_several_copies",
+    "picked_copy",
     "readable_copies",
     "render_pick_copy",
 ]
@@ -58,6 +77,30 @@ COPY_LABELS: Final[dict[CopyName, str]] = {
 def copy_query(prefer: CopyName | None) -> str:
     """The query string that names the picked copy in a drawer URL; empty for none."""
     return f"?prefer={prefer}" if prefer else ""
+
+
+def names_several_copies(exc: HTTPException) -> bool:
+    """Whether *exc* is the ``409`` of a write that named no copy of an id with several copies."""
+    detail = exc.detail
+    return (
+        exc.status_code == 409
+        and isinstance(detail, dict)
+        and detail.get("detail") == "connector_scope_ambiguous"
+    )
+
+
+def picked_copy(
+    prefer: CopyName | None, connector_id: str, tenant_id: UUID | None, product: str
+) -> CopyName | None:
+    """The copy the drawer loaded when the person picked one; ``None`` without a pick.
+
+    *tenant_id* and *product* are those of the loaded rows: ``prefer=tenant``
+    loads a copy under a former product name when the tenant has no current
+    copy, and that copy is read-only.
+    """
+    if prefer is None:
+        return None
+    return loaded_copy(connector_id, tenant_id, product)
 
 
 def readable_copies(operator: Operator, copies: list[ConnectorCopy]) -> list[ConnectorCopy]:
@@ -79,20 +122,22 @@ async def render_pick_copy(
     *,
     connector_id: str,
     operator: Operator,
-    pick_url: str,
+    refused: bool = False,
 ) -> HTMLResponse | None:
     """The ``409`` dialog that lists the copies of *connector_id* the person may read.
 
-    Each button loads *pick_url* with ``?prefer=<copy>`` into the modal
-    container. ``None`` when the person may read no copy; the caller then
-    answers as before.
+    ``None`` when the id has fewer than two copies, or the person may read
+    none of them; the caller then answers as before. Each button opens the
+    drawer of one copy with ``?prefer=<copy>`` in the modal container.
+    *refused* is for a write that named no copy: the dialog says nothing was
+    stored and replaces the drawer.
     """
     try:
         copies = await ReviewService(operator).connector_copies(connector_id, operator.tenant_id)
     except ConnectorNotFoundError:
         return None
     shown = readable_copies(operator, copies)
-    if not shown:
+    if len(copies) < 2 or not shown:
         return None
     response = get_templates().TemplateResponse(
         request,
@@ -103,9 +148,13 @@ async def render_pick_copy(
                 {"prefer": copy.prefer, "product": copy.product, "label": COPY_LABELS[copy.prefer]}
                 for copy in shown
             ],
-            "pick_url": pick_url,
+            "pick_url": f"/ui/connectors/registry/{connector_id}/review",
+            "refused": refused,
         },
         status_code=409,
     )
     response.headers[PICK_COPY_HEADER] = "1"
+    if refused:
+        response.headers["HX-Retarget"] = "#connectors-modal-container"
+        response.headers["HX-Reswap"] = "innerHTML"
     return response

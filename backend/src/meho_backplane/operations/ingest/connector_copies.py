@@ -5,16 +5,17 @@
 
 One connector id can be stored in more than one copy: the tenant's own
 import, an install-wide import, and a tenant copy under a former product
-name. The review read of such an id answers ``409`` until the caller names
-the copy with ``prefer`` (``tenant``, ``builtin`` or ``legacy``). The
-console lists the copies of :func:`find_copies` and sends the ``prefer``
-value of the one the person picks.
+name. The console lists the copies of :func:`find_copies` when there are
+two or more, and sends the ``prefer`` value (``tenant``, ``builtin`` or
+``legacy``) of the one the person picks. :func:`loaded_copy` names the copy
+a read resolved to, so the drawer labels what it loaded, not what was asked.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from typing import Literal
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,8 +24,9 @@ from meho_backplane.operations.ingest._internals import (
     legacy_tenant_products,
     scope_has_rows,
 )
+from meho_backplane.operations.ingest.parser import parse_connector_id
 
-__all__ = ["ConnectorCopy", "CopyName", "find_copies"]
+__all__ = ["ConnectorCopy", "CopyName", "find_copies", "loaded_copy"]
 
 #: The ``prefer`` value that names one copy.
 CopyName = Literal["tenant", "builtin", "legacy"]
@@ -55,3 +57,15 @@ async def find_copies(session: AsyncSession, scope: ConnectorScope) -> list[Conn
     if await scope_has_rows(session, replace(scope, tenant_id=None)):
         copies.append(ConnectorCopy(prefer="builtin", product=scope.product))
     return copies
+
+
+def loaded_copy(connector_id: str, tenant_id: UUID | None, product: str) -> CopyName:
+    """The ``prefer`` value of the copy a read of *connector_id* loaded.
+
+    *tenant_id* and *product* are those of the loaded rows. ``prefer=tenant``
+    loads a copy under a former product name when the tenant has no current
+    copy, so the name comes from the rows, not from the request.
+    """
+    if tenant_id is None:
+        return "builtin"
+    return "tenant" if product == parse_connector_id(connector_id)[0] else "legacy"

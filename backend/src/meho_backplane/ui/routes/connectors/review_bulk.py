@@ -75,7 +75,11 @@ from meho_backplane.ui.routes.approvals.sign_in import (
     web_sign_in_level,
 )
 from meho_backplane.ui.routes.connectors.review_attributes import confirm_panel
-from meho_backplane.ui.routes.connectors.review_copy import copy_query
+from meho_backplane.ui.routes.connectors.review_copy import (
+    copy_query,
+    picked_copy,
+    render_pick_copy,
+)
 from meho_backplane.ui.routes.connectors.review_drawer import (
     _panel_from_http_exception,
     _require_operator_role,
@@ -172,7 +176,8 @@ async def render_waiting_groups(
 
     *confirmed* is the result of a bulk confirmation that just stored; the
     table then says what it stored. *prefer* is the copy the person picked
-    in the drawer; a copy under a former product name has no tick boxes,
+    in the drawer; the tick boxes and URLs come from the copy the read
+    loaded, and a copy under a former product name has no tick boxes,
     because MEHO never calls it.
     """
     found = await _read_or_panel(
@@ -189,14 +194,15 @@ async def render_waiting_groups(
     if scope.tenant_id is not None or not operator.platform_admin:
         _require_operator_role(operator)
     stored = confirmed or BulkConfirmed(groups={})
+    loaded = picked_copy(prefer, connector_id, scope.tenant_id, scope.product)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, Any] = {
         "connector_id": connector_id,
         "waiting": waiting,
         "ungrouped": ungrouped,
         "unconfirmable": sum(1 for group in waiting if not group.confirmable),
-        "can_confirm": can_confirm and prefer != "legacy",
-        "copy_query": copy_query(prefer),
+        "can_confirm": can_confirm and loaded != "legacy",
+        "copy_query": copy_query(loaded),
         "confirmed_groups": len(stored.groups),
         "confirmed_ops": sum(stored.groups.values()),
         "confirmed_ungrouped": stored.ungrouped,
@@ -288,7 +294,9 @@ async def submit_bulk_confirm(
     or when MEHO refuses the step, a panel says why, and nothing is stored
     for any group. A refusal that tells about the connector is shown only
     to a person who may open the drawer. *prefer* is the copy the person
-    picked in the drawer; the step stores for that copy only.
+    picked in the drawer; the step stores for that copy only. A step that
+    names no copy of an id stored in more than one copy is refused before
+    anything is stored; the answer is the ``409`` dialog that lists the copies.
     """
     _validate_connector_id(connector_id)
     _require_review_role(operator, None)
@@ -315,6 +323,20 @@ async def submit_bulk_confirm(
             tenant_id=operator.tenant_id,
             ungrouped_check=ungrouped[0] if ungrouped else None,
             prefer=prefer,
+            one_copy_only=True,
+        )
+    except AmbiguousConnectorScopeError:
+        _require_operator_role(operator)
+        pick = await render_pick_copy(
+            request, connector_id=connector_id, operator=operator, refused=True
+        )
+        if pick is not None:
+            return pick
+        return confirm_panel(
+            request,
+            title="Not confirmed",
+            message="This connector id is stored in more than one copy. Open the drawer again.",
+            target=_RESULT_SLOT,
         )
     except _CONNECTOR_REFUSALS as exc:
         _require_operator_role(operator)

@@ -1676,24 +1676,46 @@ the operation.
 - **Pick a copy (console).** One connector id can be stored in more than
   one copy: the tenant's own import, an install-wide import, and a tenant
   copy under a former product name (`find_copies` in
-  `ingest/connector_copies.py`). When the drawer request names no copy and
-  the review read answers `409` (two copies, or only a copy under a former
-  name), the drawer answers `409` with the dialog "Pick a copy"
+  `ingest/connector_copies.py`). When the drawer request names no copy,
+  the drawer asks this shared copy lookup first. With two or more copies
+  it answers `409` with the dialog "Pick a copy"
   (`ui/routes/connectors/review_copy.py`, `_review_pick_copy.html`; the
   header `Meho-Review-Pick-Copy` lets `review-pick-copy.js` swap it in).
   It lists the copies the person may read: every copy for an Operator or
   an Admin of the tenant, only the install-wide copy for a platform admin
-  with another role. A click opens the drawer with `?prefer=tenant`,
-  `builtin` or `legacy`, the `prefer` value of the REST review read. Every
-  URL of the drawer then carries it: the groups, the table, the line
-  "Operations in no group", both confirm steps and the single-operation
-  edit. The writes resolve the named copy (`_resolve_writable_scope` with
-  `prefer`) and keep their role checks, so a tenant Admin who picks the
-  install-wide copy is refused at the confirm step. A copy under a former
-  product name opens read-only: MEHO never calls it, so the drawer offers
-  no edit and no confirm, and a hand-made write to it is refused with
-  `409 connector_legacy_tenant_copy`. With one copy, the drawer opens as
-  before, with no `prefer`.
+  with another role. With one copy, also one under a former product name,
+  the drawer opens as before, with no `prefer`. A click opens the drawer
+  with `?prefer=tenant`, `builtin` or `legacy`, the `prefer` value of the
+  REST review read. The label, the controls and every URL of the drawer
+  come from the copy the read loaded (`loaded_copy`), not from the
+  request: `?prefer=tenant` loads a copy under a former product name when
+  the tenant has no current copy, and the drawer then shows that copy
+  read-only with `?prefer=legacy`. Every URL carries the value: the
+  groups, the table, the line "Operations in no group", both confirm steps
+  and the single-operation edit. The writes resolve the named copy
+  (`_resolve_writable_scope` with `prefer`) and keep their role checks, so
+  a tenant Admin who picks the install-wide copy is refused at the confirm
+  step. A copy under a former product name opens read-only: MEHO never
+  calls it, so the drawer offers no edit and no confirm, and a hand-made
+  write to it is refused with `409 connector_legacy_tenant_copy`.
+- **A console write that names no copy.** The console calls the writes
+  with `one_copy_only=True`. When the request names no copy and the id has
+  more than one copy, the write is refused in its own transaction, before
+  anything is stored (`_refuse_several_copies`, `409
+  connector_scope_ambiguous`). This covers a drawer opened on the only
+  copy, with a second copy imported before the click. The console then
+  shows the dialog "Pick a copy" in place of the drawer, with the line
+  that nothing was stored. It holds for the confirm of a group, the
+  confirm of the line "Operations in no group" and the edit of one
+  operation. The REST routes keep their own rules.
+- **Risk level and approval hold in every copy.** An edit of the risk
+  level or of the approval setting is stored as an override keyed on the
+  name of the operation (`OperationPolicyOverride`: product, version,
+  implementation, operation id), in the tenant or for the whole install.
+  The tenant's import and the install-wide import share that name, so the
+  review reads of both copies, and the calls, apply the same override. The
+  dialog "Pick a copy" and each operation row of a picked copy say so
+  before the save.
 - **What is stored.** `ReviewService.confirm_group_attributes` writes, in
   one transaction: the attributes on each imported row of the group
   (`effect`, `changes_rights`, `deletes`, `cannot_be_undone`,

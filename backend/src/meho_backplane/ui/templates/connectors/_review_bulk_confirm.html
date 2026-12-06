@@ -42,10 +42,11 @@
     * ``csrf_token``        -- str: minted double-submit token.
     * ``copy_query``        -- str: ``?prefer=<copy>`` of the picked copy, or empty.
 -#}
+{%- set copy_query = copy_query | default("") %}
 <section
   class="mt-4"
   data-bulk-confirm-section
-  hx-get="/ui/connectors/registry/{{ connector_id }}/review/waiting-groups{{ copy_query | default("") }}"
+  hx-get="/ui/connectors/registry/{{ connector_id }}/review/waiting-groups{{ copy_query }}"
   hx-trigger="meho:review-group-confirmed from:body"
   hx-swap="outerHTML"
 >
@@ -82,7 +83,7 @@
     <form
       class="mt-2"
       data-bulk-confirm
-      hx-post="/ui/connectors/registry/{{ connector_id }}/review/confirm-groups{{ copy_query | default("") }}"
+      hx-post="/ui/connectors/registry/{{ connector_id }}/review/confirm-groups{{ copy_query }}"
       hx-target="closest [data-bulk-confirm-section]"
       hx-swap="outerHTML"
       hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
@@ -157,7 +158,7 @@
                 <td>
                   <details
                     data-ungrouped-details
-                    hx-get="/ui/connectors/registry/{{ connector_id }}/review/ungrouped{{ copy_query | default("") }}"
+                    hx-get="/ui/connectors/registry/{{ connector_id }}/review/ungrouped{{ copy_query }}"
                     hx-trigger="toggle[this.open]"
                     hx-target="find [data-ungrouped-body]"
                     hx-swap="innerHTML"

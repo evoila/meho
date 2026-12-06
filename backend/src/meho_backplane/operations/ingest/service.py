@@ -759,10 +759,13 @@ class ReviewService:
         probe: Callable[[AsyncSession, ConnectorScope], Awaitable[bool]] = scope_has_groups,
         builtin_needs_platform_admin: bool = True,
         prefer: CopyName | None = None,
+        one_copy_only: bool = False,
     ) -> ConnectorScope:
         """Resolve ``(connector_id, tenant_id)`` for a mutating state/edit action.
 
-        *prefer* names the copy (:meth:`_resolve_named_writable_scope`).
+        *prefer* names the copy (:meth:`_resolve_named_writable_scope`);
+        *one_copy_only* (the console) refuses a write with no copy named
+        when the id has several copies (:meth:`_refuse_several_copies`).
 
         *builtin_needs_platform_admin* ``False`` skips the ``platform_admin``
         gate on a built-in row. :meth:`edit_op` passes it for an edit of only
@@ -792,16 +795,15 @@ class ReviewService:
           conflation every sibling method uses).
 
         Unlike :meth:`_resolve_existing_scope` this does **not** raise
-        :class:`AmbiguousConnectorScopeError` when both a tenant row and a
-        built-in row exist: the transition + edit surfaces never wired the
-        #1801 disambiguation (only ``/review`` has it), so
-        they have always silently acted on the tenant row in that case and
-        that behaviour is deliberately preserved. When ``tenant_id is
-        None`` (the MCP admin path's explicit built-in probe) the tenant
-        branch is skipped and the built-in row is resolved (still behind
-        the ``platform_admin`` gate). A cross-tenant ``tenant_id`` never
-        reaches here: :meth:`_resolve_scope` -> :meth:`_authorize_scope`
-        already collapsed it into :class:`ConnectorNotFoundError`.
+        :class:`AmbiguousConnectorScopeError` when both a tenant row and a built-in row
+        exist (except with *one_copy_only*): the transition + edit surfaces never wired
+        the #1801 disambiguation (only ``/review`` has it), so they have always silently
+        acted on the tenant row in that case and that behaviour is deliberately
+        preserved. When ``tenant_id is None`` (the MCP admin path's explicit built-in
+        probe) the tenant branch is skipped and the built-in row is resolved (still
+        behind the ``platform_admin`` gate). A cross-tenant ``tenant_id`` never
+        reaches here: :meth:`_resolve_scope` -> :meth:`_authorize_scope` already
+        collapsed it into :class:`ConnectorNotFoundError`.
 
         *probe* decides what counts as "the scope holds rows". The
         default :func:`scope_has_groups` fits the group transitions and
@@ -827,6 +829,7 @@ class ReviewService:
             return await self._resolve_named_writable_scope(
                 connector_id, scope, session, prefer, builtin_needs_platform_admin
             )
+        await self._refuse_several_copies(connector_id, scope, session, one_copy_only)
         if tenant_id is not None:
             if await probe(session, scope):
                 return scope
@@ -874,6 +877,40 @@ class ReviewService:
         if builtin_needs_platform_admin:
             self._require_platform_admin_for_builtin(connector_id, named)
         return named
+
+    async def _refuse_several_copies(
+        self,
+        connector_id: str,
+        scope: ConnectorScope,
+        session: AsyncSession,
+        one_copy_only: bool,
+    ) -> None:
+        """Refuse a console write that names no copy when the id has more than one copy.
+
+        The drawer a person opened may show the only copy of the id; when a
+        second copy is imported before the click, the write would otherwise
+        go to a copy the person never saw. The check reads the copies in the
+        session of the write, before anything is stored, and raises
+        :class:`AmbiguousConnectorScopeError` (the ``409`` of the drawer).
+        Without *one_copy_only* it checks nothing.
+        """
+        if not one_copy_only:
+            return
+        copies = await find_copies(session, scope)
+        if len(copies) < 2:
+            return
+        raise AmbiguousConnectorScopeError(
+            connector_id=connector_id,
+            candidates=[
+                ConnectorScopeCandidate(
+                    product=copy.product,
+                    version=scope.version,
+                    impl_id=scope.impl_id,
+                    tenant_id=None if copy.prefer == "builtin" else scope.tenant_id,
+                )
+                for copy in copies
+            ],
+        )
 
     # -- public read API ---------------------------------------------------
 
@@ -1110,25 +1147,24 @@ class ReviewService:
         policy_scope_tenant_id: UUID | _UnsetType | None = _UNSET,
         card_check: Callable[[PolicyEditResult, UUID | None, UUID | None], None] | None = None,
         prefer: CopyName | None = None,
+        one_copy_only: bool = False,
     ) -> list[EditOpWarning]:
         """Update operator-controlled overrides on one :class:`EndpointDescriptor`.
 
         ``safety_level`` / ``requires_approval`` go to an override (#4711): see
-        :meth:`_apply_policy_edit`, :meth:`_write_op_edit` for *card_check* and *prefer*.
+        :meth:`_apply_policy_edit`, and :meth:`_write_op_edit` for the rest.
 
         ``custom_description`` also honours a clear (#2488): the :data:`_UNSET`
         default leaves it untouched, an explicit ``None`` writes SQL NULL (the MCP
         tool's ``null`` arg), a string sets it. REST forwards it only when supplied
         (``EditOpBody`` min_length=1). It also rebuilds the op's search vector (#5321).
 
-        Returns :class:`EditOpWarning` advisories — empty on the
-        common path. ``is_enabled=True`` runs the enable-time
-        auto-shim probe (G0.23-T4 #1630): a shim-resolved op is a
-        guaranteed ``connector_unsupported`` /
-        ``cause='unreplaced_auto_shim'`` dispatch dead end (G0.23-T1
-        #1627), so the advisory names the missing per-product
-        subclass up-front. Never blocks the write — flag set, audit
-        row written, warnings or not.
+        Returns :class:`EditOpWarning` advisories — empty on the common path.
+        ``is_enabled=True`` runs the enable-time auto-shim probe (G0.23-T4 #1630):
+        a shim-resolved op is a guaranteed ``connector_unsupported`` /
+        ``cause='unreplaced_auto_shim'`` dispatch dead end (G0.23-T1 #1627), so the
+        advisory names the missing per-product subclass up-front. Never blocks the
+        write — flag set, audit row written, warnings or not.
 
         ``is_enabled`` override is load-bearing for post-enable
         behaviour: once an operator sets ``is_enabled=False`` on a
@@ -1187,6 +1223,7 @@ class ReviewService:
             policy_scope_tenant_id=policy_scope_tenant_id,
             card_check=card_check,
             prefer=prefer,
+            one_copy_only=one_copy_only,
         )
         # Probe only after the write landed: a 404/400 path above must
         # never emit an advisory for an edit that didn't happen.
@@ -1211,13 +1248,14 @@ class ReviewService:
         policy_scope_tenant_id: UUID | _UnsetType | None,
         card_check: Callable[[PolicyEditResult, UUID | None, UUID | None], None] | None,
         prefer: CopyName | None = None,
+        one_copy_only: bool = False,
     ) -> ConnectorScope:
         """Apply one :meth:`edit_op` and its audit row in one transaction; return the scope.
 
         *card_check*, when given, gets the effect of the edit (both values,
         the scope of the override, the tenant of the row) in this transaction,
-        before the commit; an error it raises writes nothing. *prefer* names the
-        copy (:meth:`_resolve_writable_scope`).
+        before the commit; an error it raises writes nothing. *prefer* and
+        *one_copy_only* name the copy (:meth:`_resolve_writable_scope`).
         """
         row_edit = custom_description is not _UNSET or is_enabled is not None
         row_edit = row_edit or llm_instructions is not None
@@ -1230,6 +1268,7 @@ class ReviewService:
                 probe=scope_has_rows,
                 builtin_needs_platform_admin=row_edit,
                 prefer=prefer,
+                one_copy_only=one_copy_only,
             )
             op_row = await load_op(session, scope, connector_id, op_id)
             if isinstance(policy_scope_tenant_id, _UnsetType):
@@ -1747,6 +1786,7 @@ class ReviewService:
         tenant_id: UUID | None,
         answers: Mapping[str, DeclaredAttributes] | None,
         prefer: CopyName | None = None,
+        one_copy_only: bool = False,
     ) -> GroupConfirmation:
         """Store the nine attributes of every imported operation of one group.
 
@@ -1758,12 +1798,13 @@ class ReviewService:
         attributes, the group's "confirmed by, at" and one audit row
         commit together; a refusal
         (:class:`~meho_backplane.operations.ingest.group_attributes.AttributesNotConfirmableError`)
-        writes nothing. *prefer* names the copy (:meth:`_resolve_writable_scope`).
+        writes nothing. *prefer* and *one_copy_only* name the copy
+        (:meth:`_resolve_writable_scope`).
         """
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
             scope = await self._resolve_writable_scope(
-                connector_id, tenant_id, session, prefer=prefer
+                connector_id, tenant_id, session, prefer=prefer, one_copy_only=one_copy_only
             )
             if scope.tenant_id is not None and self._operator.tenant_role is not (
                 TenantRole.TENANT_ADMIN
@@ -1847,6 +1888,7 @@ class ReviewService:
         tenant_id: UUID | None,
         ungrouped_check: str | None = None,
         prefer: CopyName | None = None,
+        one_copy_only: bool = False,
     ) -> BulkConfirmed:
         """Confirm many groups of one connector as suggested, in one transaction.
 
@@ -1865,6 +1907,7 @@ class ReviewService:
         same audit row as a single confirmation, with ``"bulk": true``. The
         line in no group gets one audit row of its own: who, for which
         connector, how many operations. A refusal of one group or of the line stores nothing.
+        *prefer* and *one_copy_only* name the copy (:meth:`_resolve_writable_scope`).
         Returns the operations confirmed per group and in no group.
         """
         only_ungrouped = not checks and ungrouped_check is not None
@@ -1882,6 +1925,7 @@ class ReviewService:
                 session,
                 probe=scope_has_rows if only_ungrouped else scope_has_groups,
                 prefer=prefer,
+                one_copy_only=one_copy_only,
             )
             if scope.tenant_id is not None and self._operator.tenant_role is not (
                 TenantRole.TENANT_ADMIN

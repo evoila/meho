@@ -4,8 +4,9 @@
 """The choice of copy in the connector review drawer.
 
 One connector id can be stored as a tenant's own import and as an
-install-wide import. The drawer then lists the copies, the person picks
-one, and every part of the drawer works on that copy only:
+install-wide import. The drawer asks the shared copy lookup which copies
+the person may read; with two or more it lists them, the person picks one,
+and every part of the drawer works on that copy:
 
 * A tenant Admin picks the tenant's copy and confirms a group and the line
   "Operations in no group". Nothing of that copy waits any more; the
@@ -15,28 +16,42 @@ one, and every part of the drawer works on that copy only:
   step, and nothing is stored.
 * A person sees only the copies they may read, and a hand-made request that
   names another copy is refused and stores nothing.
-* With one copy, the drawer opens as before; with no copy named, it answers
-  ``409``.
-* A copy under a former product name is listed and opens read-only.
+* With one copy, the drawer opens as before, also when that copy is under a
+  former product name.
+* A current copy and a copy under a former product name with no install-wide
+  copy are listed too.
+* A copy under a former product name opens read-only, also when the request
+  says ``prefer=tenant``: the label, the controls and the URLs come from the
+  copy the read loaded.
+
+The copies are made by importing an API file through the importer. Only a
+copy under a former product name is written as rows (:func:`_seed_former_copy`):
+the importer refuses a product name that does not match the connector id,
+so no import can make that copy.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import uuid
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
 
-from meho_backplane.auth.operator import TenantRole
+from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
+from meho_backplane.operations.ingest.api_schemas import SpecSource
+from meho_backplane.operations.ingest.pipeline import IngestionPipelineService
 from tests.test_ui_connectors_registry_review import (
     _CONNECTOR_ID,
     _IMPL_ID,
     _OP_ADMIN,
+    _OP_ID,
     _PRODUCT,
     _TENANT_A,
     _VERSION,
@@ -52,19 +67,102 @@ __all__ = ["_bff_env"]
 
 _REVIEW = f"/ui/connectors/registry/{_CONNECTOR_ID}/review"
 _NO_GROUP_OP = "GET:/api/v1/loose/list"
+_TENANT_B = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+
+#: The API file of every imported copy: one operation for the group
+#: ``resources`` and one the grouping leaves in no group.
+_SPEC = """
+openapi: 3.0.3
+info: {title: Harbor, version: "2.x"}
+paths:
+  /api/v1/resource:
+    get:
+      operationId: listResources
+      summary: List the resources
+      responses: {"200": {description: The resources.}}
+  /api/v1/loose/list:
+    get:
+      operationId: listLoose
+      summary: List the loose items
+      responses: {"200": {description: The loose items.}}
+"""
+_PROPOSE = json.dumps(
+    [
+        {
+            "group_key": "resources",
+            "name": "Resources",
+            "when_to_use": (
+                "Use when the operator lists the resources of the service. "
+                "Covers every read of the resource list."
+            ),
+        }
+    ]
+)
+_ASSIGN = json.dumps({_OP_ID: "resources", _NO_GROUP_OP: "none"})
 
 
-def _seed_copy(tenant_id: uuid.UUID | None, *, product: str = _PRODUCT) -> None:
-    """One copy of the connector: the group ``resources`` and one operation in no group."""
+class _GroupingModel:
+    """The grouping model of the import: the group, then the assignment, then no new group."""
+
+    def __init__(self) -> None:
+        self._answers = [_PROPOSE, _ASSIGN]
+
+    async def generate_json(
+        self, *, system_prompt: str, user_prompt: str, max_output_tokens: int
+    ) -> str:
+        return self._answers.pop(0) if self._answers else "[]"
+
+
+def _import_copy(tenant_id: uuid.UUID | None) -> None:
+    """Import the API file as the tenant's copy, or as the install-wide copy for ``None``."""
+    importer = Operator(
+        sub="importer",
+        name="Importing Admin",
+        email=None,
+        raw_jwt="<test-raw-jwt>",
+        tenant_id=tenant_id or _TENANT_A,
+        tenant_role=TenantRole.TENANT_ADMIN,
+        platform_admin=tenant_id is None,
+    )
+    embedding = AsyncMock()
+    embedding.encode_one.return_value = [0.25] * 384
+    embedding.encode.return_value = [[0.25] * 384, [0.25] * 384]
+    embedding.dimension = 384
+
+    async def _do() -> None:
+        model = _GroupingModel()
+        await IngestionPipelineService(
+            importer,
+            sessionmaker=get_sessionmaker(),
+            embedding_service=embedding,
+            llm_client_factory=lambda: model,
+        ).ingest(
+            product=_PRODUCT,
+            version=_VERSION,
+            impl_id=_IMPL_ID,
+            specs=[SpecSource(uri="harbor.yaml", content=_SPEC)],
+            tenant_id=tenant_id,
+        )
+
+    asyncio.run(_do())
+
+
+def _seed_former_copy() -> None:
+    """The tenant's copy under a former product name, written as rows.
+
+    The importer refuses a product name that does not match the connector
+    id, so no import can make this copy.
+    """
+    product = "harbor-former"
     _seed_connector(
-        tenant_id=tenant_id, product=product, groups=(("resources", "Resources", "staged"),)
+        tenant_id=_TENANT_A, product=product, groups=(("resources", "Resources", "staged"),)
     )
 
     async def _do() -> None:
         async with get_sessionmaker()() as session, session.begin():
             session.add(
                 EndpointDescriptor(
-                    tenant_id=tenant_id,
+                    tenant_id=_TENANT_A,
                     product=product,
                     version=_VERSION,
                     impl_id=_IMPL_ID,
@@ -88,8 +186,8 @@ def _seed_copy(tenant_id: uuid.UUID | None, *, product: str = _PRODUCT) -> None:
 
 def _seed_two_copies() -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
-    _seed_copy(_TENANT_A)
-    _seed_copy(None)
+    _import_copy(_TENANT_A)
+    _import_copy(None)
 
 
 def _state(tenant_id: uuid.UUID | None) -> tuple[str | None, str | None]:
@@ -149,8 +247,11 @@ class _Person:
     def get(self, path: str) -> Any:
         return self.client.get(path, headers={"HX-Request": "true"})
 
+    def headers(self) -> dict[str, str]:
+        return _edit_headers(self.token)
+
     def post(self, path: str, data: dict[str, Any] | None = None) -> Any:
-        return self.client.post(path, data=data or {}, headers=_edit_headers(self.token))
+        return self.client.post(path, data=data or {}, headers=self.headers())
 
     def confirm_group_and_line(self, prefer: str) -> tuple[Any, Any]:
         """Confirm the group with its button, then tick the line "Operations in no group"."""
@@ -276,7 +377,7 @@ def test_a_platform_admin_who_reads_the_tenant_sees_only_the_install_copy(
 
 def test_with_one_copy_the_drawer_opens_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
-    _seed_copy(_TENANT_A)
+    _import_copy(_TENANT_A)
     person = _Person(monkeypatch, TenantRole.TENANT_ADMIN)
     try:
         drawer = person.get(_REVIEW)
@@ -293,8 +394,8 @@ def test_a_copy_under_a_former_product_name_opens_read_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
-    _seed_copy(_TENANT_A, product="harbor-former")
-    _seed_copy(None)
+    _seed_former_copy()
+    _import_copy(None)
     person = _Person(monkeypatch, TenantRole.TENANT_ADMIN)
     try:
         pick = person.get(_REVIEW)
@@ -321,11 +422,10 @@ def test_a_copy_under_a_former_product_name_opens_read_only(
 
 
 def test_a_copy_of_another_tenant_is_never_listed(monkeypatch: pytest.MonkeyPatch) -> None:
-    other = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
     _seed_tenant(_TENANT_A, "tenant-a")
-    _seed_tenant(other, "tenant-b")
-    _seed_copy(other)
-    _seed_copy(None)
+    _seed_tenant(_TENANT_B, "tenant-b")
+    _import_copy(_TENANT_B)
+    _import_copy(None)
     person = _Person(monkeypatch, TenantRole.TENANT_ADMIN)
     try:
         drawer = person.get(_REVIEW)
@@ -353,3 +453,66 @@ def test_an_unknown_copy_name_is_refused_and_stores_nothing(
     assert confirm.status_code == 422
     assert _state(_TENANT_A) == (None, None)
     assert _state(None) == (None, None)
+
+
+def test_a_current_copy_and_a_former_copy_with_no_install_copy_show_the_picker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _import_copy(_TENANT_A)
+    _seed_former_copy()
+    person = _Person(monkeypatch, TenantRole.TENANT_ADMIN)
+    try:
+        pick = person.get(_REVIEW)
+    finally:
+        person.stop()
+
+    assert pick.status_code == 409, pick.text
+    assert _picks(pick.text) == ["tenant", "legacy"]
+    assert "harbor-former" in pick.text
+
+
+def test_one_copy_under_a_former_product_name_opens_as_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_former_copy()
+    person = _Person(monkeypatch, TenantRole.TENANT_ADMIN)
+    try:
+        drawer = person.get(_REVIEW)
+    finally:
+        person.stop()
+
+    assert drawer.status_code == 409, drawer.text
+    assert "data-review-pick-copy" not in drawer.text
+    assert "more than one copy" not in drawer.text
+    assert "harbor-former" in drawer.text
+
+
+def test_prefer_tenant_that_loads_the_former_copy_is_read_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_former_copy()
+    person = _Person(monkeypatch, TenantRole.TENANT_ADMIN)
+    try:
+        drawer = person.get(f"{_REVIEW}?prefer=tenant")
+        table = person.get(f"{_REVIEW}/waiting-groups?prefer=tenant")
+        body = person.get(f"{_REVIEW}/groups/resources?prefer=tenant")
+    finally:
+        person.stop()
+
+    assert drawer.status_code == 200, drawer.text
+    assert 'data-review-copy="legacy"' in drawer.text
+    assert "data-review-copy-legacy" in drawer.text
+    assert "?prefer=tenant" not in drawer.text
+    assert f'hx-get="{_REVIEW}/waiting-groups?prefer=legacy"' in drawer.text
+    assert f'hx-get="{_REVIEW}/groups/resources?prefer=legacy"' in drawer.text
+    assert table.status_code == 200, table.text
+    assert 'name="group"' not in table.text
+    assert 'name="ungrouped"' not in table.text
+    assert "data-bulk-confirm-button" not in table.text
+    assert "?prefer=tenant" not in table.text
+    assert body.status_code == 200, body.text
+    assert "confirm-attributes" not in body.text
+    assert "data-review-op-edit" not in body.text

@@ -5,8 +5,9 @@
   The choice of copy, for a connector id stored in more than one copy (the
   tenant's own import, an install-wide import, a copy under a former
   product name). Returned with ``409`` by the review drawer when the
-  request names no copy; ``review-pick-copy.js`` swaps it into
-  ``#connectors-modal-container`` and ``modal-dialogs.js`` opens it.
+  request names no copy, and by a console write that names no copy;
+  ``review-pick-copy.js`` swaps it into ``#connectors-modal-container`` and
+  ``modal-dialogs.js`` opens it.
 
   One button per copy the person may read. A click loads ``pick_url`` with
   ``?prefer=<copy>`` into the same container: the drawer of that copy.
@@ -15,6 +16,7 @@
     * ``connector_id`` -- str: the ``<impl_id>-<version>`` key.
     * ``copies``       -- list[dict]: {prefer, product, label}, one per copy.
     * ``pick_url``     -- str: the URL a click loads, without the query.
+    * ``refused``      -- bool: a write that named no copy was refused.
 -#}
 {% from "_icons.html" import icon %}
 <dialog
@@ -32,8 +34,18 @@
         </h3>
         <p class="mt-1 text-xs text-muted">
           <code class="font-mono">{{ connector_id }}</code> is stored in more than one copy.
-          Pick the copy to review. Every step in the drawer then works on that copy only.
+          Pick the copy to review. The groups, the line "Operations in no group" and the
+          confirm steps then work on that copy only.
         </p>
+        <p class="mt-1 text-xs text-muted" data-pick-copy-policy-note>
+          A change of the risk level or approval of an operation holds for that
+          operation in the tenant's import and in the install-wide import alike.
+        </p>
+        {% if refused %}
+          <p class="mt-1 text-xs text-warning" data-pick-copy-refused>
+            The step named no copy, so nothing was stored. Pick a copy and do the step again.
+          </p>
+        {% endif %}
       </div>
       <form method="dialog">
         <button type="submit" class="btn btn-ghost btn-square btn-sm" aria-label="Close">

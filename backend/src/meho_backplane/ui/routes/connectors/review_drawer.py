@@ -87,6 +87,8 @@ from meho_backplane.ui.routes.connectors.review_attributes import load_group_att
 from meho_backplane.ui.routes.connectors.review_copy import (
     COPY_LABELS,
     copy_query,
+    names_several_copies,
+    picked_copy,
     render_pick_copy,
 )
 from meho_backplane.ui.templating import get_templates
@@ -161,7 +163,11 @@ def _validate_op_id(op_id: str) -> None:
 
 
 def _copy_context(prefer: CopyName | None) -> dict[str, Any]:
-    """The picked copy for the templates: its ``prefer`` value, the URL query and its name."""
+    """The loaded copy for the templates: its ``prefer`` value, the URL query and its name.
+
+    *prefer* is the copy the drawer loaded (:func:`picked_copy`), not the
+    value of the request.
+    """
     return {
         "prefer": prefer,
         "copy_query": copy_query(prefer),
@@ -351,14 +357,20 @@ async def render_review_drawer(
     connector distinctly (#1980) -- display-only, no governance logic.
 
     *prefer* is the copy the person picked (``tenant``, ``builtin`` or
-    ``legacy``). Without it, an id stored in more than one copy answers
-    ``409`` with the list of copies to pick from
-    (:func:`~meho_backplane.ui.routes.connectors.review_copy.render_pick_copy`).
-    A copy under a former product name is shown read-only: MEHO never calls
-    it, so the drawer offers no edit and no confirm for it.
+    ``legacy``). Without it, the shared copy lookup runs first: an id stored
+    in more than one copy answers ``409`` with the list of copies to pick
+    from (:func:`~meho_backplane.ui.routes.connectors.review_copy.render_pick_copy`);
+    an id with one copy opens as before. The label, the controls and the
+    URLs come from the copy the read loaded. A copy under a former product
+    name is shown read-only: MEHO never calls it, so the drawer offers no
+    edit and no confirm for it.
     """
     _validate_connector_id(connector_id)
     _require_review_role(operator, None)
+    if prefer is None:
+        pick = await render_pick_copy(request, connector_id=connector_id, operator=operator)
+        if pick is not None:
+            return pick
     try:
         payload: ConnectorReviewPayload = await get_review_endpoint(
             connector_id=connector_id,
@@ -366,22 +378,14 @@ async def render_review_drawer(
             prefer=prefer,
         )
     except HTTPException as exc:
-        if exc.status_code == 409 and prefer is None:
-            pick = await render_pick_copy(
-                request,
-                connector_id=connector_id,
-                operator=operator,
-                pick_url=f"/ui/connectors/registry/{connector_id}/review",
-            )
-            if pick is not None:
-                return pick
         _require_operator_role(operator)
         return _panel_from_http_exception(request, exc, connector_id=connector_id)
     _require_review_role(operator, payload)
+    loaded = picked_copy(prefer, connector_id, payload.tenant_id, payload.product)
 
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, Any] = {
-        **_copy_context(prefer),
+        **_copy_context(loaded),
         "connector_id": payload.connector_id,
         "product": payload.product,
         "version": payload.version,
@@ -390,7 +394,7 @@ async def render_review_drawer(
         "groups": [_group_summary_context(group) for group in payload.groups],
         "kind": payload.kind,
         "dispatchable": payload.dispatchable,
-        "is_tenant_admin": is_tenant_admin and prefer != "legacy",
+        "is_tenant_admin": is_tenant_admin and loaded != "legacy",
         "csrf_token": csrf_token,
     }
     response = get_templates().TemplateResponse(
@@ -422,7 +426,8 @@ async def render_group_body(
     ``is_tenant_admin``). The body also shows who confirmed the attributes
     of the group's imported operations, and MEHO's suggestion for each of
     them (:mod:`~meho_backplane.ui.routes.connectors.review_attributes`).
-    *prefer* is the copy the person picked in the drawer.
+    *prefer* is the copy the person picked in the drawer; the controls
+    come from the copy the read loaded.
     """
     _validate_connector_id(connector_id)
     _validate_group_key(group_key)
@@ -452,9 +457,10 @@ async def render_group_body(
 
     attributes = await load_group_attributes(payload, group_key)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
-    writable = prefer != "legacy"
+    loaded = picked_copy(prefer, connector_id, payload.tenant_id, payload.product)
+    writable = loaded != "legacy"
     context: dict[str, Any] = {
-        **_copy_context(prefer),
+        **_copy_context(loaded),
         "connector_id": payload.connector_id,
         "group_key": group.group_key,
         "ops": [
@@ -570,7 +576,9 @@ async def submit_op_edit(
     surfaces share one "at least one field" rule.
 
     *prefer* is the copy the person picked in the drawer; the edit and the
-    re-read of the row use that copy.
+    re-read of the row use that copy. An edit that names no copy of an id
+    stored in more than one copy is refused before anything is stored, and
+    the answer is the ``409`` dialog that lists the copies.
     """
     _validate_connector_id(connector_id)
     _validate_op_id(op_id)
@@ -593,9 +601,21 @@ async def submit_op_edit(
 
     try:
         result = await apply_op_edit(
-            connector_id, op_id, body, operator, person_present=True, prefer=prefer
+            connector_id,
+            op_id,
+            body,
+            operator,
+            person_present=True,
+            prefer=prefer,
+            one_copy_only=True,
         )
     except HTTPException as exc:
+        if names_several_copies(exc):
+            pick = await render_pick_copy(
+                request, connector_id=connector_id, operator=operator, refused=True
+            )
+            if pick is not None:
+                return pick
         return _panel_from_http_exception(request, exc, connector_id=connector_id)
 
     _log.info(
@@ -682,7 +702,7 @@ async def _render_edited_row(
         is_tenant_admin=True,
         csrf_token=csrf_token,
         warnings=warnings,
-        prefer=prefer,
+        prefer=picked_copy(prefer, connector_id, payload.tenant_id, payload.product),
     )
     _set_csrf_cookie(response, csrf_token)
     return response

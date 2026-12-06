@@ -52,6 +52,7 @@
                             writes the picked copy.
     * ``copy_label``     -- str | None: the name of the picked copy.
 -#}
+{%- set copy_query = copy_query | default("") %}
 {% from "_icons.html" import icon %}
 <dialog
   id="connectors-review-drawer"
@@ -144,7 +145,7 @@
         small (``_review_bulk_confirm.html``). The table itself loads
         again after a single group is confirmed. -#}
     <div
-      hx-get="/ui/connectors/registry/{{ connector_id }}/review/waiting-groups{{ copy_query | default("") }}"
+      hx-get="/ui/connectors/registry/{{ connector_id }}/review/waiting-groups{{ copy_query }}"
       hx-trigger="load"
       hx-swap="outerHTML"
       data-bulk-confirm-loader
@@ -165,7 +166,7 @@
           <details
             class="rounded-box border border-base-300 bg-base-50"
             data-group-key="{{ group.group_key }}"
-            hx-get="/ui/connectors/registry/{{ connector_id }}/review/groups/{{ group.group_key }}{{ copy_query | default("") }}"
+            hx-get="/ui/connectors/registry/{{ connector_id }}/review/groups/{{ group.group_key }}{{ copy_query }}"
             hx-trigger="toggle[this.open], meho:review-groups-confirmed[this.open] from:body"
             hx-target="find [data-group-body]"
             hx-swap="innerHTML"

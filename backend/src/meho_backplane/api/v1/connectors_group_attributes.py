@@ -29,8 +29,10 @@ from meho_backplane.operations.ingest.connector_copies import CopyName
 from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
 from meho_backplane.operations.ingest.error_envelopes import (
     build_connector_legacy_tenant_copy_detail,
+    build_connector_scope_ambiguous_detail,
 )
 from meho_backplane.operations.ingest.exceptions import (
+    AmbiguousConnectorScopeError,
     BuiltinConnectorWriteForbiddenError,
     ConnectorNotFoundError,
     LegacyTenantConnectorCopyError,
@@ -187,13 +189,16 @@ async def confirm_group_attributes(
     operator: Operator,
     *,
     prefer: CopyName | None = None,
+    one_copy_only: bool = False,
 ) -> ConfirmGroupAttributesResponse:
     """Run one group confirmation and map the service errors to HTTP errors.
 
     Shared by the REST route and the console review drawer, which names the
     copy the person picked with *prefer* (``tenant``, ``builtin`` or
     ``legacy``, as on the review read). A copy under a former product name
-    is refused with the ``409`` of the route.
+    is refused with the ``409`` of the route. *one_copy_only* (the console)
+    refuses a confirm that names no copy of an id stored in more than one
+    copy with ``409 connector_scope_ambiguous``.
     """
     ensure_human_principal(operator, remediation=PERSON_ONLY_CONFIRM)
     try:
@@ -201,7 +206,12 @@ async def confirm_group_attributes(
         if body.operations is not None:
             answers = {answer.op_id: _declared_answer(answer) for answer in body.operations}
         result = await ReviewService(operator).confirm_group_attributes(
-            connector_id, group_key, tenant_id=operator.tenant_id, answers=answers, prefer=prefer
+            connector_id,
+            group_key,
+            tenant_id=operator.tenant_id,
+            answers=answers,
+            prefer=prefer,
+            one_copy_only=one_copy_only,
         )
     except AttributesNotConfirmableError as exc:
         raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -213,6 +223,11 @@ async def confirm_group_attributes(
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
             detail=build_connector_legacy_tenant_copy_detail(exc),
+        ) from exc
+    except AmbiguousConnectorScopeError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail=build_connector_scope_ambiguous_detail(exc),
         ) from exc
     except ConnectorNotFoundError as exc:
         raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

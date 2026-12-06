@@ -77,6 +77,8 @@ The new model has one source of truth for the level, one grid, one approve rule 
 
 "Deletes" and "cannot be undone" are two attributes, because some deletes can be undone. A stop is not "cannot be undone": a start brings it back.
 
+A change that only adds something is not "cannot be undone", also when MEHO has no operation that removes it again. (Decided by the owner on 4 December 2026.)
+
 **The rule table: attributes to risk level.**
 
 | If the operation | Lowest risk level |

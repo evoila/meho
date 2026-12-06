@@ -27,8 +27,8 @@
 //   - `meho keycloak user reset-password (--id|--username) --password-secret-ref R`
 //   - `meho keycloak role-mapping assign (--id|--username) --role R`
 //
-// #3944 adds the destructive delete verbs (a second person must approve;
-// the verb previews first, then asks for approval with --preview-hash):
+// #3944 adds the destructive delete verbs (they wait for approval; the
+// verb previews first, then asks for approval with --preview-hash):
 //
 //   - `meho keycloak user delete (--id|--username)`
 //   - `meho keycloak group delete (--id|--name) [--delete-subgroups]`
@@ -116,8 +116,7 @@ func NewRootCmd() *cobra.Command {
 			"the write verbs (create / update / reset-password / assign /\n" +
 			"logout) are approval-gated — every write requires human approval\n" +
 			"through the queue before it dispatches. The delete verbs are\n" +
-			"destructive: they preview first, and a second person must\n" +
-			"approve.\n\n" +
+			"destructive: they preview first, and then wait for approval.\n\n" +
 			"Per CLAUDE.md postulate 5, these alias verbs are operator-only\n" +
 			"ergonomics — they are not mirrored on the MCP surface. Agents\n" +
 			"continue to use search_operations / call_operation against the\n" +

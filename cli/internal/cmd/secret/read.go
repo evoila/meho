@@ -92,8 +92,8 @@ func newReadCmd() *cobra.Command {
 			"empty. The read is audited server-side by vault.kv.read's standard\n" +
 			"/api/v1/operations/call audit row (mount + path); the --field name\n" +
 			"is NOT recorded (extraction is client-side).\n\n" +
-			"A read that shows a secret value waits for a second person's\n" +
-			"approval. Then the command writes no value, prints the request id\n" +
+			"A read that shows a secret value waits for approval. Then\n" +
+			"the command writes no value, prints the request id\n" +
 			"on stderr and exits 4. After the approval, run\n" +
 			"`meho secret read --approval <id> --field <name>`: it runs the\n" +
 			"approved read and writes the value to stdout the same way. Only\n" +
@@ -213,8 +213,8 @@ func writeFieldValue(cmd *cobra.Command, r *dispatch.CallResult, field string) e
 // then maps the status to an exit code the same way dispatch.Render does.
 func renderNonOKToStderr(cmd *cobra.Command, r *dispatch.CallResult) error {
 	if r.Status == dispatch.StatusAwaitingApproval {
-		// vault.kv.read with reveal_secret waits for a second person's
-		// approval, so a read lands here until someone approves it. Parked
+		// vault.kv.read with reveal_secret waits for approval, so a
+		// read lands here until someone approves it. Parked
 		// = no value, exit non-zero. After the approval, --approval runs the
 		// read once for the requester.
 		fmt.Fprintf(cmd.ErrOrStderr(),

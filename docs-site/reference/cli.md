@@ -1170,7 +1170,7 @@ meho bind9 record get <fqdn> [flags]
 
 #### `meho bind9 record remove`
 
-Remove the A/AAAA records at an FQDN (a second person must approve)
+Remove the A/AAAA records at an FQDN (waits for approval)
 
 ```
 meho bind9 record remove <fqdn> [flags]
@@ -2424,7 +2424,7 @@ meho harbor robot create [flags]
 
 #### `meho harbor robot delete`
 
-Delete a project-scoped robot account from Harbor (a second person must approve)
+Delete a project-scoped robot account from Harbor (waits for approval)
 
 ```
 meho harbor robot delete [flags]
@@ -3222,7 +3222,7 @@ meho keycloak client create [flags]
 
 #### `meho keycloak client delete`
 
-Delete a Keycloak client (destructive, a second person must approve)
+Delete a Keycloak client (destructive, waits for approval)
 
 ```
 meho keycloak client delete [flags]
@@ -3335,7 +3335,7 @@ meho keycloak group create [flags]
 
 #### `meho keycloak group delete`
 
-Delete a Keycloak group (destructive, a second person must approve)
+Delete a Keycloak group (destructive, waits for approval)
 
 ```
 meho keycloak group delete [flags]
@@ -3585,7 +3585,7 @@ meho keycloak user create [flags]
 
 #### `meho keycloak user delete`
 
-Delete a Keycloak user (destructive, a second person must approve)
+Delete a Keycloak user (destructive, waits for approval)
 
 ```
 meho keycloak user delete [flags]

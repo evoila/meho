@@ -20,15 +20,14 @@ import (
 //
 // The four ops are on the destructive risk level. The backplane accepts
 // such a call only with the preview_hash of a preview of the same op,
-// target and params, and then the request waits until a second person
-// approves it. The API and MCP work the same way (preview_operation, then
+// target and params, and then the request waits for approval. The API and MCP work the same way (preview_operation, then
 // call_operation with the hash). So each verb has two steps:
 //
 //  1. Without --preview-hash: preview only. Nothing is sent to Keycloak and
 //     nothing waits for approval. The verb prints the preview_hash and tells
 //     the operator to run the same command again with it.
-//  2. With --preview-hash: ask for approval. The request waits until a
-//     second person approves; approving it runs the delete.
+//  2. With --preview-hash: ask for approval. The request waits for
+//     approval; approving it runs the delete.
 //
 // Refusals (a name with more than one match, a built-in client, the
 // target's own login client or user, a group with sub-groups) come back in
@@ -90,14 +89,14 @@ func newDeleteCmd(v deleteVerb) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "delete",
-		Short: fmt.Sprintf("Delete a Keycloak %s (destructive, a second person must approve)", v.noun),
+		Short: fmt.Sprintf("Delete a Keycloak %s (destructive, waits for approval)", v.noun),
 		Long: fmt.Sprintf("delete dispatches %s. It removes one %s for good.\n\n", v.opID, v.noun) +
 			"It runs in two steps:\n" +
 			"  1. Without --preview-hash it only previews: nothing is deleted and\n" +
 			"     nothing waits for approval. It prints a preview_hash.\n" +
 			"  2. Run the same command again with --preview-hash <hash>. The request\n" +
-			"     then waits until a second person approves it. Approving it runs\n" +
-			"     the delete; do not run the command again after approval.\n\n" +
+			"     then waits for approval. Approving it runs the delete; do not\n" +
+			"     run the command again after approval.\n\n" +
 			fmt.Sprintf("Pass --id (the internal UUID) or --%s. A name that matches\n", v.nameFlag) +
 			"more than one object is refused. If the object is already gone, the\n" +
 			"result says already_absent=true. deleted=true is reported only after\n" +

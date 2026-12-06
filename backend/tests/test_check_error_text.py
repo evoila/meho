@@ -10,18 +10,31 @@ It keeps no error text.
 
 from __future__ import annotations
 
+import types
+import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
 
 import httpx
 import pytest
 
-from meho_backplane.checks.runner import UNNAMED_ERROR, _check_error_text
+from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.checks import runner as checks_runner
+from meho_backplane.checks.runner import (
+    UNNAMED_ERROR,
+    _check_error_text,
+    error_name,
+    is_error_name,
+    rule_error_text,
+)
 from meho_backplane.connectors._shared.gsm_creds import GcpSecretManagerReadError
 from meho_backplane.connectors.adapters.ssh import ConnectorLoginRequiredError
 from meho_backplane.connectors.base import ConnectorResourceNotFoundError
 from meho_backplane.connectors.keycloak.managed_realm_check import ManagedRealmReadRefusedError
 from meho_backplane.connectors.net.allowlist import ProbeNotAllowedError
 from meho_backplane.connectors.schemas import OperationResult
+from meho_backplane.gateway import runner_checks
 from meho_backplane.operations._errors import (
     result_ambiguous_connector,
     result_connector_error,
@@ -43,6 +56,7 @@ from meho_backplane.operations._errors import (
     result_unqualified_target_version,
 )
 from meho_backplane.own_message import ConnectorOwnMessage
+from meho_backplane.runner.wire import RunnerResult
 
 _OP = "k8s.pod.list"
 
@@ -226,3 +240,128 @@ def test_value_that_is_not_a_word_is_not_kept(extras: dict[str, object], kept: s
 def test_no_error_gives_no_text() -> None:
     """A result with no error text keeps no ``dispatch_error`` text."""
     assert _check_error_text(None, {"error_code": "connector_error"}) is None
+
+
+#: The longest error name a check result keeps: 64 characters.
+_LONGEST_NAME = "E" * 64
+
+
+@pytest.mark.parametrize(
+    ("value", "kept"),
+    [
+        ("connector_error", True),
+        (_LONGEST_NAME, True),
+        (_LONGEST_NAME + "r", False),
+        ("Fehler\u00e4", False),
+        ("1error", False),
+        ("", False),
+        (None, False),
+        (42, False),
+    ],
+    ids=[
+        "a code",
+        "64 characters",
+        "65 characters",
+        "not ASCII",
+        "digit first",
+        "empty",
+        "none",
+        "a number",
+    ],
+)
+def test_an_error_name_has_at_most_64_allowed_characters(value: object, kept: bool) -> None:
+    """An error name is one word of ASCII letters, digits and ``_``, at most 64 long."""
+    assert is_error_name(value) is kept
+
+
+def test_a_long_code_or_class_is_not_kept() -> None:
+    """A code over 64 characters gives ``error``; a class over 64 gives the code alone."""
+    too_long = _LONGEST_NAME + "r"
+
+    assert _check_error_text("x", {"error_code": too_long}) == UNNAMED_ERROR
+    assert _check_error_text("x", {"error_code": _LONGEST_NAME}) == _LONGEST_NAME
+    extras = {"error_code": "connector_error", "exception_class": too_long}
+    assert _check_error_text("x", extras) == "connector_error"
+    assert error_name(too_long) == UNNAMED_ERROR
+
+
+class _ReadError(ValueError):
+    """An error raised while the rule reads the answer."""
+
+
+def _failing_rule(*_args: object, **_kwargs: object) -> object:
+    raise _ReadError(f"value {_TARGET_WORDS} is {_MADE_UP_NUMBER}")
+
+
+def test_a_rule_step_error_keeps_its_class() -> None:
+    """An error of the rule step that is not a refused rule gives its class name."""
+    assert rule_error_text(_ReadError(_TARGET_WORDS)) == "_ReadError"
+
+
+async def test_a_central_rule_step_error_keeps_no_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rule step of a central check stores the error class, and no text."""
+
+    async def _no_floor(_snap: Any) -> None:
+        return None
+
+    async def _operator_for(_snap: Any) -> Operator:
+        return Operator(
+            sub="person:rule",
+            name="Person",
+            email=None,
+            raw_jwt="fixture-jwt-not-real",
+            tenant_id=str(uuid.uuid4()),
+            tenant_role=TenantRole.TENANT_ADMIN,
+            scopes=frozenset({"mcp:admin"}),
+        )
+
+    async def _resolved(*_args: Any, **_kwargs: Any) -> tuple[None, None]:
+        return None, None
+
+    async def _ok(**_kwargs: Any) -> OperationResult:
+        return OperationResult(
+            status="ok", op_id="net.tcp_check", result={"count": 0}, duration_ms=1.0
+        )
+
+    monkeypatch.setattr(checks_runner, "_safe_tier_floor", _no_floor)
+    monkeypatch.setattr(checks_runner, "_sensor_operator", _operator_for)
+    monkeypatch.setattr(checks_runner, "_resolve_target_or_error", _resolved)
+    monkeypatch.setattr(checks_runner, "dispatch", _ok)
+    monkeypatch.setattr(checks_runner, "evaluate_assertion", _failing_rule)
+    snap = checks_runner._SensorSnapshot(
+        id=uuid.uuid4(),
+        tenant_id=uuid.uuid4(),
+        name="s1",
+        connector_id="net-probe-1.x",
+        op_id="net.tcp_check",
+        target=None,
+        params={},
+        assertion=_RULE,
+        identity_sub="__sensor__",
+    )
+
+    outcome = await checks_runner._run_evaluation(snap)
+
+    assert outcome.evidence == {"reason": "assertion_evaluation_error", "error": "_ReadError"}
+
+
+def test_a_remote_rule_step_error_keeps_no_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rule step of a check on a remote runner stores the error class, and no text."""
+    monkeypatch.setattr(runner_checks, "evaluate_assertion", _failing_rule)
+    sensor: Any = types.SimpleNamespace(assertion=_RULE)
+    item = RunnerResult(
+        result_uid="r1", check_ref="c1", op_id="net.tcp_check", status="ok", result={"count": 0}
+    )
+
+    outcome = runner_checks._outcome_for(
+        sensor, item, too_large=False, received_at=datetime.now(UTC)
+    )
+
+    assert outcome.evidence == {"reason": "assertion_evaluation_error", "error": "_ReadError"}
+
+
+#: A rule that is valid, so the step reaches the read of the answer.
+_RULE: dict[str, Any] = {
+    "select": {"path": "$.count"},
+    "compare": {"type": "threshold", "op": "gt", "critical": 10},
+}

@@ -3648,23 +3648,21 @@ wire.</p>
   (<code>proposed_effect</code>) only when the plan does not need the target. When
   the plan needs the target, <code>plan_shown</code> is <code>false</code> and <code>plan_note</code>
   says the plan is shown on the approval request. An approval-gated
-  typed or composite operation that writes a credential and is not
-  destructive (for example <code>vault.kv.put</code>) is not previewable. It stays
-  <code>status: "unavailable"</code>, so its secret params never surface.
-  An operation that got its approval mark in release 0.50 with its level
-  move (for example <code>winsrv.service.stop</code>): while <code>PREVIEW_TYPED_WRITES</code>
-  is off, that new mark alone does not open its preview. A rule that
-  opened its preview before still opens it, for example a stored tenant
-  rule that already asks for approval. Its call waits for approval in any
-  case.
+  typed or composite operation that writes, makes, reads or uses a
+  credential and is not destructive (for example <code>vault.kv.put</code>) is not
+  previewable. It stays <code>status: "unavailable"</code>, so its secret params
+  never surface. <code>targets.register</code> at its built-in risk level stays
+  <code>status: "unavailable"</code> too.
   With the backplane switch <code>PREVIEW_TYPED_WRITES</code> on (off by default),
   every typed or composite write previews, also one that waits for
-  approval only for some callers. The exception is a typed or composite
-  credential write that is not destructive and has no safe preview of its
-  own: it stays <code>status: "unavailable"</code> and gives no <code>preview_hash</code>. A
-  typed or composite credential write with its own safe preview (for
-  example <code>keycloak.user.reset_password</code>) gives a <code>preview_hash</code> and never
-  copies the params. It shows the plan only when that preview builds one;
+  approval only for some callers, and <code>targets.register</code>. There are two
+  exceptions. A write that is marked <code>safe</code> and needs no approval (for
+  example <code>gh.composite.issue_create</code>) stays <code>status: "unavailable"</code>. A
+  typed or composite operation that writes, makes, reads or uses a
+  credential, is not destructive and has no safe preview of its own
+  stays <code>status: "unavailable"</code> and gives no <code>preview_hash</code>. One with its
+  own safe preview (for example <code>keycloak.user.reset_password</code>) gives a
+  <code>preview_hash</code> and never copies the params. It shows the plan only when that preview builds one;
   otherwise <code>plan_shown</code> is <code>false</code>.</li>
 <li>It is available over MCP, REST (<code>POST /api/v1/operations/preview</code>),
   and the CLI (<code>meho operation preview &lt;connector_id&gt; &lt;op_id&gt;</code>).</li>

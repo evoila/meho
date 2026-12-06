@@ -193,19 +193,84 @@ def _key(table_row: dict[str, Any]) -> tuple[str, str]:
     return table_row["connector_id"], table_row["op_id"]
 
 
-def test_only_the_members_of_the_no_block_yet_list_are_dangerous_and_always_wait() -> None:
-    """Every built-in row of the approval table, with its own preview fact."""
-    waits = {
-        _key(table_row) for table_row in _table() if table_row["level_in_force"]["every_call_waits"]
-    }
-    assert waits == NO_BLAST_RADIUS_PREVIEW_YET
-    for table_row in _table():
-        if _key(table_row) in waits:
-            # Inside MEHO a change of rights or a credential write is raised further.
-            normal = table_row["level_in_force"]["normal"]
-            inside_meho = table_row["connector_id"] in MEHO_OWN_CONNECTORS
-            allowed = {"dangerous", "destructive"} if inside_meho else {"dangerous"}
-            assert normal in allowed, table_row["op_id"]
+#: The facts a table row declares, by the name of the column.
+_FACT_COLUMNS: tuple[str, ...] = tuple(_FACTS)
+
+#: The members of the "no block yet" list that end at ``destructive`` on a
+#: normal target, each with the declared facts that let the existing raise
+#: inside MEHO (``inside_meho``: a change of rights, or a credential write)
+#: reach it.
+_RAISED_INSIDE_MEHO: dict[tuple[str, str], tuple[str, ...]] = {
+    ("policy-registry-1.x", "policy.apply"): ("changes_rights",),
+    ("policy-registry-1.x", "policy.classify"): ("changes_rights",),
+    ("secret-broker-1.x", "secret.handoff.import"): ("credential_write",),
+    ("secret-broker-1.x", "secret.move"): ("changes_rights", "credential_write"),
+    ("targets-registry-1.x", "targets.remove"): ("changes_rights",),
+    ("targets-registry-1.x", "targets.update"): ("changes_rights",),
+}
+
+
+def _row_of(table_row: dict[str, Any]) -> EndpointDescriptor:
+    """The row of *table_row*, with its registered level and its declared facts."""
+    impl_id, version = table_row["connector_id"].rsplit("-", 1)
+    return EndpointDescriptor(
+        product=impl_id,
+        version=version,
+        impl_id=impl_id,
+        op_id=table_row["op_id"],
+        source_kind="typed",
+        safety_level=table_row["risk_level"],
+        requires_approval=table_row["needs_approval"],
+        parameter_schema={"type": "object", "properties": {}},
+        tags=[],
+        **{column: table_row[column] for column in _FACT_COLUMNS},
+    )
+
+
+def _declared_raise_facts(table_row: dict[str, Any]) -> tuple[str, ...]:
+    facts = ("changes_rights",) if table_row["changes_rights"] is True else ()
+    if table_row["credential"] in ("write", "mint"):
+        facts += ("credential_write",)
+    return facts
+
+
+def _no_block_yet_rows() -> list[dict[str, Any]]:
+    waits = [table_row for table_row in _table() if table_row["level_in_force"]["every_call_waits"]]
+    assert {_key(table_row) for table_row in waits} == NO_BLAST_RADIUS_PREVIEW_YET
+    return waits
+
+
+def test_every_member_of_the_no_block_yet_list_is_dangerous_and_waits_by_the_new_rule() -> None:
+    """Each of the members gets ``dangerous`` with every call waiting from the no-block rule."""
+    rows = _no_block_yet_rows()
+    assert len(rows) == 109
+    for table_row in rows:
+        answer = level_in_force(_row_of(table_row), high_risk=False, has_preview=False)
+        assert answer.reasons[:2] == ("cannot_be_undone", "no_blast_radius_preview"), (
+            table_row["op_id"],
+            answer,
+        )
+        assert answer.always_waits is True, table_row["op_id"]
+        assert answer.level == table_row["level_in_force"]["normal"], table_row["op_id"]
+
+
+def test_exactly_six_members_end_at_destructive_on_a_normal_target_by_the_raise_inside_meho() -> (
+    None
+):
+    """Only the six named members end at ``destructive``, each by the raise inside MEHO."""
+    ends_destructive: dict[tuple[str, str], tuple[str, ...]] = {}
+    for table_row in _no_block_yet_rows():
+        answer = level_in_force(_row_of(table_row), high_risk=False, has_preview=False)
+        if answer.level == "dangerous":
+            assert answer.reasons == ("cannot_be_undone", "no_blast_radius_preview"), (
+                table_row["op_id"],
+                answer,
+            )
+            continue
+        assert answer.reasons[2:] == ("inside_meho",), (table_row["op_id"], answer)
+        assert table_row["connector_id"] in MEHO_OWN_CONNECTORS, table_row["op_id"]
+        ends_destructive[_key(table_row)] = _declared_raise_facts(table_row)
+    assert ends_destructive == _RAISED_INSIDE_MEHO
 
 
 def test_no_built_in_row_is_below_its_registered_level() -> None:

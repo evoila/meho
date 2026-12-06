@@ -484,12 +484,19 @@ When your preview gives the "what else is affected" block (the
 when you register it: `kit.register_preview_builder(op_id, builder,
 blast_radius=True)` (kit 1.17 or higher). The default is `False`. Set it
 only when the preview gives the block for every call. MEHO reads this mark,
-never the answer of one call. Today it changes no answer of MEHO. With the
-coming policy model, an operation that cannot be undone
-(`cannot_be_undone=True`) and that has a marked preview counts as
-`destructive`. Without the mark it counts as `dangerous`, and every call of
-it waits for a person. A package built for an older kit keeps working: it
-gets the default.
+never the answer of one call. In this version no call decision reads the
+mark. MEHO's level code reads it:
+
+- An operation registered below `destructive` that cannot be undone
+  (`cannot_be_undone=True`) has the level `destructive` with a marked
+  preview. Without the mark it has the level `dangerous`, and every call of
+  it waits for a person.
+- An operation registered as `destructive` stays `destructive`, with or
+  without the mark.
+- Another rule can still raise the level, for example a change of rights
+  inside MEHO.
+
+A package built for an older kit keeps working: it gets the default.
 
 **A multi-step operation.** The kit has no names for multi-step
 operations yet. A package that registers one with MEHO's own modules must

@@ -10,7 +10,9 @@ wait for approval. This file checks:
 * the marked op ids are exactly the built-in ``destructive`` op ids;
 * each marked builder gives a valid block when it runs with the examples of
   its operation, against a faked read of the target;
-* no unmarked built-in builder gives a valid block;
+* no unmarked built-in builder gives a valid block: each one runs with its
+  examples against a faked read of the target, and the few that give no
+  preview in this test are named with the reason;
 * only the code that registers a builder sets or clears the mark, and a
   builder that fails for one call does not change it.
 
@@ -30,21 +32,29 @@ from typing import Any, Final
 from unittest.mock import AsyncMock
 
 import pytest
+import yaml
 from kubernetes_asyncio.client import (
     V1Container,
+    V1CronJob,
+    V1CronJobSpec,
     V1EnvFromSource,
+    V1JobSpec,
+    V1JobTemplateSpec,
     V1ObjectMeta,
     V1Pod,
     V1PodSpec,
+    V1PodTemplateSpec,
     V1Secret,
     V1SecretEnvSource,
 )
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.connectors.argocd.connector import ArgoCdConnector
 from meho_backplane.connectors.azure.connector import AzureConnector
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.bind9.connector import Bind9Connector
+from meho_backplane.connectors.freeipa.connector import FreeipaConnector
 from meho_backplane.connectors.harbor.connector import HarborConnector
 from meho_backplane.connectors.keycloak.connector import KeycloakConnector
 from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
@@ -319,7 +329,7 @@ def _azure(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector
     """The Resource Manager GET of the record set answers with the version the params name."""
     record_set = {
         "id": f"/dnsZones/{params['zone']}/{params['record_type']}/{params['name']}",
-        "etag": params["etag"],
+        "etag": params.get("etag") or "example-etag",
         "name": params["name"],
         "type": f"Microsoft.Network/dnsZones/{params['record_type']}",
         "properties": {
@@ -426,6 +436,10 @@ def _keycloak(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> Conne
         f"{base}/users": [{"username": "old-user", "id": _KC_USER_ID, "enabled": True}],
         f"{base}/users/{_KC_USER_ID}": {"username": "old-user", "id": _KC_USER_ID},
         f"{base}/users/{_KC_USER_ID}/groups": [{"name": "staff", "path": "/staff"}],
+        f"{base}/users/{_KC_USER_ID}/credentials": [
+            {"id": "cred-1", "type": "password"},
+            {"id": "cred-2", "type": "otp"},
+        ],
         f"{base}/groups": [{"name": "old-group", "id": _KC_GROUP_ID, "path": "/old-group"}],
         f"{base}/groups/{_KC_GROUP_ID}": {
             "name": "old-group",
@@ -456,12 +470,98 @@ def _no_connector(_monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> 
     return None
 
 
+def _argocd(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
+    """The GETs of the Application, its resource tree and the project list answer."""
+    project = params.get("project")
+    metadata = project.get("metadata") if isinstance(project, dict) else None
+    project_name = metadata.get("name") if isinstance(metadata, dict) else "example"
+    spec = {"project": "default", "source": {"repoURL": "https://git.example.com/app.git"}}
+
+    async def get_json(_self: Any, _target: Any, path: str, **_kwargs: Any) -> dict[str, Any]:
+        if path.endswith("/resource-tree"):
+            return {"nodes": [{"group": "apps", "kind": "Deployment", "name": "web"}]}
+        if path == "/api/v1/projects":
+            return {"items": [{"metadata": {"name": project_name}, "spec": {"sourceRepos": []}}]}
+        if path.startswith("/api/v1/applications/"):
+            return {"metadata": {"name": params.get("name")}, "spec": spec}
+        raise AssertionError(f"unexpected ArgoCD read {path!r}")
+
+    monkeypatch.setattr(ArgoCdConnector, "_get_json", get_json)
+    return ArgoCdConnector()
+
+
+def _freeipa(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> Connector:
+    """Each IPA read command answers with one entry that has members."""
+    entries: dict[str, Any] = {
+        "host_show": {"memberof_hostgroup": ["webservers"]},
+        "user_show": {"memberof_group": ["staff"], "memberof_role": ["helpdesk"]},
+        "role_show": {"member_user": ["old-user"]},
+        "hbacrule_find": [{"cn": ["allow_all"]}, {"cn": ["admins_ssh"]}],
+    }
+
+    async def call(_self: Any, _target: Any, _operator: Any, command: str, *_a: Any) -> Any:
+        if command not in entries:
+            raise AssertionError(f"unexpected FreeIPA command {command!r}")
+        return SimpleNamespace(result={"result": entries[command]})
+
+    monkeypatch.setattr(FreeipaConnector, "call", call)
+    return FreeipaConnector()
+
+
+def _k8s_cronjob(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> Connector:
+    """The CronJob exists, with one container in its job template."""
+    cronjob = V1CronJob(
+        metadata=V1ObjectMeta(name="nightly"),
+        spec=V1CronJobSpec(
+            schedule="0 2 * * *",
+            job_template=V1JobTemplateSpec(
+                spec=V1JobSpec(
+                    template=V1PodTemplateSpec(
+                        spec=V1PodSpec(containers=[V1Container(name="job", image="busybox")])
+                    )
+                )
+            ),
+        ),
+    )
+    path = "/apis/batch/v1/namespaces/{namespace}/cronjobs/{name}"
+    return _fake_kube_api(monkeypatch, {path: cronjob})
+
+
+def _k8s_apply(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> Connector:
+    """The server-side dry run answers with the identity of each document.
+
+    The same stand-in as ``test_operations_preview_k8s_apply_echo``.
+    """
+
+    async def dry_run(
+        _connector: Any, _target: Any, _operator: Any, params: dict[str, Any]
+    ) -> dict[str, Any]:
+        docs = [doc for doc in yaml.safe_load_all(params["manifest"]) if doc]
+        applied = [
+            {
+                "api_version": doc["apiVersion"],
+                "kind": doc["kind"],
+                "name": (doc.get("metadata") or {}).get("name"),
+                "namespace": (doc.get("metadata") or {}).get("namespace"),
+                "resource_version": None,
+                "uid": "u-1",
+            }
+            for doc in docs
+        ]
+        return {"dry_run": True, "applied": applied, "total": len(applied)}
+
+    monkeypatch.setattr(
+        "meho_backplane.connectors.kubernetes.ops_write_dangerous.k8s_apply", dry_run
+    )
+    return KubernetesConnector()
+
+
 Setup = Callable[[pytest.MonkeyPatch, dict[str, Any]], Connector | None]
 
 
 @dataclass(frozen=True)
-class MarkedCase:
-    """How one marked op runs: the fake, the target, and the params it needs beyond the examples."""
+class BuilderCase:
+    """How one builder runs: the fake, the target, and the params it needs beyond the examples."""
 
     setup: Setup
     target: Target
@@ -478,31 +578,80 @@ _AZURE_TARGET: Final[Target] = _target(
 )
 
 #: op id -> how its builder runs. One row per marked op.
-MARKED_CASES: Final[Mapping[str, MarkedCase]] = {
-    "azure.network.dns.recordset.delete": MarkedCase(_azure, _AZURE_TARGET, {}),
-    "bind9.record.delete": MarkedCase(
+MARKED_CASES: Final[Mapping[str, BuilderCase]] = {
+    "azure.network.dns.recordset.delete": BuilderCase(_azure, _AZURE_TARGET, {}),
+    "bind9.record.delete": BuilderCase(
         _bind9, _target("bind9"), {"fqdn": "web.example.com", "type": "A"}
     ),
-    "bind9.record.remove": MarkedCase(_bind9, _target("bind9"), {"fqdn": "web.example.com"}),
-    "harbor.robot.delete": MarkedCase(_harbor, _target("harbor"), {}),
-    "k8s.finalizer.remove": MarkedCase(_k8s_finalizer, _target("kubernetes"), {}),
-    "k8s.secret.delete": MarkedCase(_k8s_secret, _target("kubernetes"), {}),
-    "keycloak.client.delete": MarkedCase(_keycloak, _KC_TARGET, {"client_id": "old-client"}),
-    "keycloak.group.delete": MarkedCase(_keycloak, _KC_TARGET, {"name": "old-group"}),
-    "keycloak.realm.delete": MarkedCase(_keycloak, _KC_TARGET, {}),
-    "keycloak.user.delete": MarkedCase(_keycloak, _KC_TARGET, {"username": "old-user"}),
-    "pfsense.alias.delete": MarkedCase(_pfsense, _target("pfsense"), {}),
-    "pfsense.alias.member.remove": MarkedCase(_pfsense, _target("pfsense"), {}),
-    "pfsense.filter.rule.delete": MarkedCase(
+    "bind9.record.remove": BuilderCase(_bind9, _target("bind9"), {"fqdn": "web.example.com"}),
+    "harbor.robot.delete": BuilderCase(_harbor, _target("harbor"), {}),
+    "k8s.finalizer.remove": BuilderCase(_k8s_finalizer, _target("kubernetes"), {}),
+    "k8s.secret.delete": BuilderCase(_k8s_secret, _target("kubernetes"), {}),
+    "keycloak.client.delete": BuilderCase(_keycloak, _KC_TARGET, {"client_id": "old-client"}),
+    "keycloak.group.delete": BuilderCase(_keycloak, _KC_TARGET, {"name": "old-group"}),
+    "keycloak.realm.delete": BuilderCase(_keycloak, _KC_TARGET, {}),
+    "keycloak.user.delete": BuilderCase(_keycloak, _KC_TARGET, {"username": "old-user"}),
+    "pfsense.alias.delete": BuilderCase(_pfsense, _target("pfsense"), {}),
+    "pfsense.alias.member.remove": BuilderCase(_pfsense, _target("pfsense"), {}),
+    "pfsense.filter.rule.delete": BuilderCase(
         _pfsense, _target("pfsense"), {"ridentifier": "100000001"}
     ),
-    "pfsense.gateway.delete": MarkedCase(_pfsense, _target("pfsense"), {}),
-    "pfsense.nat.delete": MarkedCase(_pfsense, _target("pfsense"), {"tracker": "1585165239"}),
-    "pfsense.route.static.delete": MarkedCase(
+    "pfsense.gateway.delete": BuilderCase(_pfsense, _target("pfsense"), {}),
+    "pfsense.nat.delete": BuilderCase(_pfsense, _target("pfsense"), {"tracker": "1585165239"}),
+    "pfsense.route.static.delete": BuilderCase(
         _pfsense, _target("pfsense"), {"network": "198.51.100.0/24"}
     ),
-    "vault.kv.metadata.delete": MarkedCase(_no_connector, _target("vault"), {}),
-    "windns.record.remove": MarkedCase(_windns, _target("windns"), {"type": "A"}),
+    "vault.kv.metadata.delete": BuilderCase(_no_connector, _target("vault"), {}),
+    "windns.record.remove": BuilderCase(_windns, _target("windns"), {"type": "A"}),
+}
+
+
+#: op id -> how an unmarked builder that reads its target runs. An unmarked
+#: builder that is not here runs with its examples and no connector.
+UNMARKED_CASES: Final[Mapping[str, BuilderCase]] = {
+    "argocd.app.delete": BuilderCase(_argocd, _target("argocd"), {}),
+    "argocd.app.set": BuilderCase(_argocd, _target("argocd"), {}),
+    "argocd.appproject.update": BuilderCase(
+        _argocd,
+        _target("argocd"),
+        {"project": {"metadata": {"name": "team-a"}, "spec": {"sourceRepos": ["*"]}}},
+    ),
+    "azure.network.dns.recordset.upsert": BuilderCase(_azure, _AZURE_TARGET, {}),
+    "freeipa.hbacrule.disable": BuilderCase(_freeipa, _target("freeipa"), {}),
+    "freeipa.host.delete": BuilderCase(_freeipa, _target("freeipa"), {}),
+    "freeipa.role.delete": BuilderCase(_freeipa, _target("freeipa"), {}),
+    "freeipa.role.member.add": BuilderCase(_freeipa, _target("freeipa"), {}),
+    "freeipa.user.delete": BuilderCase(_freeipa, _target("freeipa"), {}),
+    "k8s.apply": BuilderCase(
+        _k8s_apply,
+        _target("kubernetes"),
+        {"manifest": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\n"},
+    ),
+    "k8s.cronjob.run": BuilderCase(_k8s_cronjob, _target("kubernetes"), {}),
+    "secret.move": BuilderCase(
+        _no_connector,
+        _target("example"),
+        {"from": "vault:secret/db/old#password", "to": "vault:secret/db/new#password"},
+    ),
+    "keycloak.user.credential.delete": BuilderCase(
+        _keycloak, _KC_TARGET, {"username": "old-user", "credential_type": "otp"}
+    ),
+}
+
+#: op id -> why its builder gives no preview in this test. The test checks
+#: this list both ways: a builder named here must give no preview, and every
+#: builder that gives no preview (or raises) must be named here.
+_NO_POLICY_ROW: Final[str] = "the op has no built-in row (the custom policy switch is off)"
+
+NO_PREVIEW_HERE: Final[Mapping[str, str]] = {
+    "policy.apply": _NO_POLICY_ROW,
+    "policy.classify": _NO_POLICY_ROW,
+    "policy.op_edit": _NO_POLICY_ROW,
+    "policy.op_remove_override": _NO_POLICY_ROW,
+    "spaces.import": "the builder needs the spaces switch, which is off in this test",
+    "targets.remove": "the builder reads a stored target by id; this test stores none",
+    "targets.update": "the builder reads a stored target by id; this test stores none",
+    "tools.sign_out": "the builder needs MEHO's Keycloak admin settings, which this test has not",
 }
 
 
@@ -549,28 +698,88 @@ async def test_the_marked_ops_are_the_destructive_ops_and_each_gives_the_block(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_no_unmarked_built_in_builder_gives_the_block() -> None:
-    """Every unmarked builder, run with its examples and no connector, gives no valid block."""
-    descriptors = await _built_in_descriptors()
-    unmarked = sorted(set(_preview._PREVIEW_BUILDERS) - _preview._BLAST_RADIUS_PREVIEWS)
-    assert unmarked, "no unmarked builder is registered; the check would pass without a test"
+_NO_CONNECTOR_CASE: Final[BuilderCase] = BuilderCase(_no_connector, _target("example"), {})
 
-    gives_block: list[str] = []
-    for op_id in unmarked:
+
+@dataclass(frozen=True)
+class UnmarkedRun:
+    """What the unmarked builders gave: a valid block, or no preview with the reason."""
+
+    gives_block: list[str]
+    no_preview: dict[str, str]
+
+
+async def _run_unmarked_builders(
+    monkeypatch: pytest.MonkeyPatch,
+    descriptors: Mapping[str, EndpointDescriptor],
+    marked: set[str],
+) -> UnmarkedRun:
+    """Run every builder that is not in *marked* with its fake and its examples.
+
+    A builder that returns nothing, gives the "preview failed" marker or
+    raises counts as "no preview", with the reason. It never counts as
+    "no block".
+    """
+    run = UnmarkedRun(gives_block=[], no_preview={})
+    for op_id in sorted(set(_preview._PREVIEW_BUILDERS) - marked):
         descriptor = descriptors.get(op_id) or _stand_in_descriptor(op_id)
-        params = example_params(descriptor.parameter_schema or {})
-        try:
-            effect = await _effect(descriptor, None, _target("example"), params)
-        except Exception:
-            # A builder that raises gives no block.
-            continue
-        if blast_radius_missing_reason(_with_block_on_top(effect)) is None:
-            gives_block.append(op_id)
-    assert not gives_block, (
-        f"builders that give the block but have no mark: {gives_block}. Register them with "
+        case = UNMARKED_CASES.get(op_id) or MARKED_CASES.get(op_id) or _NO_CONNECTOR_CASE
+        params = {**example_params(descriptor.parameter_schema or {}), **case.params}
+        with monkeypatch.context() as patch:
+            connector = case.setup(patch, params)
+            try:
+                effect = await _effect(descriptor, connector, case.target, params)
+            except Exception as exc:
+                run.no_preview[op_id] = f"raised {type(exc).__name__}: {exc}"
+                continue
+        if effect is None:
+            run.no_preview[op_id] = "the builder returned no preview"
+        elif effect.get("preview_unavailable") is True:
+            run.no_preview[op_id] = f"the preview failed: {effect.get('preview_error')}"
+        elif blast_radius_missing_reason(_with_block_on_top(effect)) is None:
+            run.gives_block.append(op_id)
+    return run
+
+
+@pytest.mark.asyncio
+async def test_no_unmarked_built_in_builder_gives_the_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each unmarked builder gives a preview with no valid block, or is in NO_PREVIEW_HERE."""
+    descriptors = await _built_in_descriptors()
+    marked = set(_preview._BLAST_RADIUS_PREVIEWS)
+    unmarked = set(_preview._PREVIEW_BUILDERS) - marked
+    assert unmarked, "no unmarked builder is registered; the check would pass without a test"
+    extra = sorted(set(UNMARKED_CASES) - unmarked)
+    assert not extra, f"UNMARKED_CASES names ops without an unmarked builder: {extra}"
+
+    run = await _run_unmarked_builders(monkeypatch, descriptors, marked)
+
+    assert not run.gives_block, (
+        f"builders that give the block but have no mark: {run.gives_block}. Register them with "
         "register_preview_builder(..., blast_radius=True)."
     )
+    unlisted = {op: why for op, why in run.no_preview.items() if op not in NO_PREVIEW_HERE}
+    assert not unlisted, (
+        f"builders that gave no preview: {unlisted}. Give them a fake in UNMARKED_CASES, or name "
+        "them with the reason in NO_PREVIEW_HERE."
+    )
+    gave_preview = sorted(set(NO_PREVIEW_HERE) - set(run.no_preview))
+    assert not gave_preview, f"NO_PREVIEW_HERE names builders that gave a preview: {gave_preview}"
+
+
+@pytest.mark.asyncio
+async def test_the_check_finds_a_builder_whose_mark_is_taken_away(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the mark of ``k8s.secret.delete`` taken away, the check names its builder."""
+    descriptors = await _built_in_descriptors()
+    marked = set(_preview._BLAST_RADIUS_PREVIEWS)
+    assert "k8s.secret.delete" in marked
+
+    run = await _run_unmarked_builders(monkeypatch, descriptors, marked - {"k8s.secret.delete"})
+
+    assert "k8s.secret.delete" in run.gives_block, run.no_preview.get("k8s.secret.delete")
 
 
 async def _valid_block_builder(ctx: PreviewContext) -> dict[str, Any] | None:

@@ -1656,6 +1656,20 @@ the operation.
   operation or a missing attribute refuses the whole request (400 with the
   op id; for a missing attribute also its name, never a value the caller
   sent); nothing is written.
+- **A missing connector package.** A group that holds an imported
+  operation of a connector package that is not installed is refused, as
+  suggested and with explicit answers alike. The list of imported groups
+  and the "not confirmed" table of the review drawer leave that operation
+  out (`listed_imported_row_clauses`). The REST route answers 400, the CLI
+  reports it, and the console shows the refusal beside the button. The
+  text names the group and how many of its operations belong to a
+  connector package that is not installed, and says what to do: install
+  the missing package, or remove the import. Nothing is stored, also not
+  on that operation. `confirm_group` in `ingest/group_attributes.py`
+  checks this for the single step and for the bulk step, with the same
+  text (`refuse_hidden_rows`), as the first check. In the bulk table
+  such a group has no tick box, and its row gives this text first, also
+  when another operation of the group has no delete answer.
 - **Who.** The role is checked against the group's scope after MEHO finds
   the group: an Admin of the tenant for a tenant import, a platform admin
   for an install import (whatever their role in the current tenant, also a

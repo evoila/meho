@@ -191,7 +191,9 @@ async def discover_proxmox_topology(
     """Read ``/api2/json/cluster/resources`` and build :class:`TopologyHints`."""
     payload = await get_json("/api2/json/cluster/resources")
     raw = payload.get("data") if isinstance(payload, Mapping) else payload
-    resources = [dict(r) for r in raw if isinstance(r, Mapping)] if isinstance(raw, list) else []
+    if not isinstance(raw, list):
+        raise RuntimeError("Proxmox /api2/json/cluster/resources response did not carry a list")
+    resources = [dict(r) for r in raw if isinstance(r, Mapping)]
     return build_proxmox_topology_hints(
         target_name,
         resources,

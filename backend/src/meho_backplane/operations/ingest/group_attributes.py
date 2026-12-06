@@ -50,6 +50,7 @@ _log = structlog.get_logger(__name__)
 __all__ = [
     "OP_CONFIRM_GROUP_ATTRIBUTES",
     "OP_IMPORT_CHANGED_CONFIRMED_ANSWERS",
+    "STORED_ANSWERS",
     "AnswerChange",
     "AttributesNotConfirmableError",
     "ConfirmNeedsTenantAdminError",
@@ -189,7 +190,8 @@ def clear_attributes(row: EndpointDescriptor) -> None:
     row.deletes = None
 
 
-_STORED_ANSWERS = (
+#: The seven answers a confirmation stores on an imported row.
+STORED_ANSWERS = (
     "effect",
     "changes_rights",
     "cannot_be_undone",
@@ -209,7 +211,7 @@ def stored_answers(row: EndpointDescriptor) -> dict[str, object]:
     from meho_backplane.operations.ingest.attribute_suggestion import floor_marks_of
 
     floors = floor_marks_of(row)
-    answers: dict[str, object] = {name: getattr(row, name) for name in _STORED_ANSWERS}
+    answers: dict[str, object] = {name: getattr(row, name) for name in STORED_ANSWERS}
     answers["credential"] = floors.credential
     answers["caller_address"] = floors.caller_address
     return answers

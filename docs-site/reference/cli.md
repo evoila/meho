@@ -1464,6 +1464,18 @@ meho connector enable-reads <connector_id> [flags]
 - `--confirm` — accepted and not used
 - `--json` — emit machine-readable JSON to stderr instead of the human text
 
+### `meho connector groups`
+
+List the groups with imported operations and which ones still wait
+
+```
+meho connector groups [connector_id] [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit machine-readable JSON to stdout instead of the human table
+- `--unconfirmed` — show only the groups that still wait for a confirmation
+
 ### `meho connector ingest`
 
 Ingest one or more vendor specs into a new connector (staged state)

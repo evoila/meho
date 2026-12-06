@@ -523,6 +523,18 @@ const (
 	GrantPrincipalKindUserAgent GrantPrincipalKind = "user-agent"
 )
 
+// Defines values for ImportedConnectorRowScope.
+const (
+	ImportedConnectorRowScopeBuiltin ImportedConnectorRowScope = "builtin"
+	ImportedConnectorRowScopeTenant  ImportedConnectorRowScope = "tenant"
+)
+
+// Defines values for ImportedGroupRowScope.
+const (
+	ImportedGroupRowScopeBuiltin ImportedGroupRowScope = "builtin"
+	ImportedGroupRowScopeTenant  ImportedGroupRowScope = "tenant"
+)
+
 // Defines values for ImportedSensorAction.
 const (
 	ImportedSensorActionCreate    ImportedSensorAction = "create"
@@ -7749,6 +7761,39 @@ type HealthResponse struct {
 	YoloMode *string     `json:"yolo_mode,omitempty"`
 }
 
+// ImportedConnectorRow One connector with an imported operation: how many are in no group.
+type ImportedConnectorRow struct {
+	ConnectorId              string                    `json:"connector_id"`
+	Scope                    ImportedConnectorRowScope `json:"scope"`
+	UngroupedImportedOpCount int                       `json:"ungrouped_imported_op_count"`
+}
+
+// ImportedConnectorRowScope defines model for ImportedConnectorRow.Scope.
+type ImportedConnectorRowScope string
+
+// ImportedGroupRow One group that holds an imported operation.
+type ImportedGroupRow struct {
+	AttributesConfirmedAt *time.Time            `json:"attributes_confirmed_at"`
+	AttributesConfirmedBy *string               `json:"attributes_confirmed_by"`
+	ConnectorId           string                `json:"connector_id"`
+	EnabledOpCount        int                   `json:"enabled_op_count"`
+	GroupKey              string                `json:"group_key"`
+	ImportedOpCount       int                   `json:"imported_op_count"`
+	Name                  string                `json:"name"`
+	ReviewStatus          string                `json:"review_status"`
+	Scope                 ImportedGroupRowScope `json:"scope"`
+	UndeclaredOpCount     int                   `json:"undeclared_op_count"`
+}
+
+// ImportedGroupRowScope defines model for ImportedGroupRow.Scope.
+type ImportedGroupRowScope string
+
+// ImportedGroupsResponse The groups (“items“) and, per connector, the imported operations in no group.
+type ImportedGroupsResponse struct {
+	Connectors []ImportedConnectorRow `json:"connectors"`
+	Items      []ImportedGroupRow     `json:"items"`
+}
+
 // ImportedSensor What the import did, or would do, to one Sensor.
 type ImportedSensor struct {
 	Action            ImportedSensorAction `json:"action"`
@@ -14375,6 +14420,16 @@ type CatalogEndpointApiV1ConnectorsCatalogGetParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetParams defines parameters for ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGet.
+type ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetParams struct {
+	// ConnectorId Only the groups of this connector: the id must equal, character for character, the connector_id this read lists.
+	ConnectorId *string `form:"connector_id,omitempty" json:"connector_id,omitempty"`
+
+	// Unconfirmed Only the groups that still wait: no confirmation, or at least one imported operation whose stored facts are empty.
+	Unconfirmed   *bool   `form:"unconfirmed,omitempty" json:"unconfirmed,omitempty"`
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // IngestEndpointApiV1ConnectorsIngestPostParams defines parameters for IngestEndpointApiV1ConnectorsIngestPost.
 type IngestEndpointApiV1ConnectorsIngestPostParams struct {
 	Authorization *string `json:"authorization,omitempty"`
@@ -19064,6 +19119,9 @@ type ClientInterface interface {
 	// CatalogEndpointApiV1ConnectorsCatalogGet request
 	CatalogEndpointApiV1ConnectorsCatalogGet(ctx context.Context, params *CatalogEndpointApiV1ConnectorsCatalogGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGet request
+	ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGet(ctx context.Context, params *ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// IngestEndpointApiV1ConnectorsIngestPostWithBody request with any body
 	IngestEndpointApiV1ConnectorsIngestPostWithBody(ctx context.Context, params *IngestEndpointApiV1ConnectorsIngestPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -21908,6 +21966,18 @@ func (c *Client) ListEndpointApiV1ConnectorsGet(ctx context.Context, params *Lis
 
 func (c *Client) CatalogEndpointApiV1ConnectorsCatalogGet(ctx context.Context, params *CatalogEndpointApiV1ConnectorsCatalogGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCatalogEndpointApiV1ConnectorsCatalogGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGet(ctx context.Context, params *ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -34198,6 +34268,86 @@ func NewCatalogEndpointApiV1ConnectorsCatalogGetRequest(server string, params *C
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetRequest generates requests for ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGet
+func NewListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetRequest(server string, params *ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/connectors/imported-groups")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.ConnectorId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "connector_id", runtime.ParamLocationQuery, *params.ConnectorId); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Unconfirmed != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "unconfirmed", runtime.ParamLocationQuery, *params.Unconfirmed); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -58229,6 +58379,9 @@ type ClientWithResponsesInterface interface {
 	// CatalogEndpointApiV1ConnectorsCatalogGetWithResponse request
 	CatalogEndpointApiV1ConnectorsCatalogGetWithResponse(ctx context.Context, params *CatalogEndpointApiV1ConnectorsCatalogGetParams, reqEditors ...RequestEditorFn) (*CatalogEndpointApiV1ConnectorsCatalogGetResponse, error)
 
+	// ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetWithResponse request
+	ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetWithResponse(ctx context.Context, params *ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetParams, reqEditors ...RequestEditorFn) (*ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetResponse, error)
+
 	// IngestEndpointApiV1ConnectorsIngestPostWithBodyWithResponse request with any body
 	IngestEndpointApiV1ConnectorsIngestPostWithBodyWithResponse(ctx context.Context, params *IngestEndpointApiV1ConnectorsIngestPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*IngestEndpointApiV1ConnectorsIngestPostResponse, error)
 
@@ -61571,6 +61724,29 @@ func (r CatalogEndpointApiV1ConnectorsCatalogGetResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r CatalogEndpointApiV1ConnectorsCatalogGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ImportedGroupsResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -71924,6 +72100,15 @@ func (c *ClientWithResponses) CatalogEndpointApiV1ConnectorsCatalogGetWithRespon
 	return ParseCatalogEndpointApiV1ConnectorsCatalogGetResponse(rsp)
 }
 
+// ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetWithResponse request returning *ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetResponse
+func (c *ClientWithResponses) ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetWithResponse(ctx context.Context, params *ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetParams, reqEditors ...RequestEditorFn) (*ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetResponse, error) {
+	rsp, err := c.ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetResponse(rsp)
+}
+
 // IngestEndpointApiV1ConnectorsIngestPostWithBodyWithResponse request with arbitrary body returning *IngestEndpointApiV1ConnectorsIngestPostResponse
 func (c *ClientWithResponses) IngestEndpointApiV1ConnectorsIngestPostWithBodyWithResponse(ctx context.Context, params *IngestEndpointApiV1ConnectorsIngestPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*IngestEndpointApiV1ConnectorsIngestPostResponse, error) {
 	rsp, err := c.IngestEndpointApiV1ConnectorsIngestPostWithBody(ctx, params, contentType, body, reqEditors...)
@@ -79648,6 +79833,39 @@ func ParseCatalogEndpointApiV1ConnectorsCatalogGetResponse(rsp *http.Response) (
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest CatalogListResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetResponse parses an HTTP response from a ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetWithResponse call
+func ParseListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetResponse(rsp *http.Response) (*ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ImportedGroupsResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

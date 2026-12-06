@@ -1660,6 +1660,30 @@ the operation.
   counts an imported row as no change of rights. The rule table reads the
   stored attributes of an imported row like those of a typed row
   (`facts_of`); no decision reads the rule table yet.
+- **See which groups still wait.** `GET /api/v1/connectors/imported-groups`
+  (`api/v1/connectors_imported_groups.py`), or the CLI verb
+  `meho connector groups [connector_id] [--unconfirmed] [--json]`. One row
+  per group that holds an imported operation, for all connectors the
+  caller may read (the install's and its own tenant's; role Operator, like
+  the review read): `connector_id`, `scope`, `group_key`, `name`,
+  `review_status`, `attributes_confirmed_by`, `attributes_confirmed_at`,
+  `imported_op_count`, `enabled_op_count` and `undeclared_op_count`.
+  `enabled_op_count` counts the imported operations whose install setting
+  is on, the value the review read shows as `is_enabled`; a tenant's own
+  setting for a built-in operation is not part of it.
+  `attributes_confirmed_at` is a UTC time with its offset. The last count
+  counts the imported operations of the group with an empty
+  stored fact: the level code reads the facts of the operation, not the
+  mark of the group, so these are the operations whose calls wait for a
+  person. The list `connectors` holds, per connector, the imported
+  operations in no group (`ungrouped_imported_op_count`). The filter
+  `connector_id` keeps the connector whose listed id (`<impl_id>-<version>`)
+  equals the given string, character for character; the read does not split
+  the id into parts, so an id copied from the list finds its groups. `unconfirmed=true` keeps the groups
+  with no mark or with an operation with an empty fact. The counts come
+  from one place, `ingest/imported_groups.py`, and from one SQL statement,
+  so the group counts and the counts of operations in no group show the
+  same moment. No MCP tool reads them.
 
 **A pack's declared attributes (`attributes_overlay`).** A catalog row can
 declare `attributes_overlay`: a list of entries, each with the exact

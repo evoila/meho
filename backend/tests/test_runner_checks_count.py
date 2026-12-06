@@ -297,6 +297,28 @@ async def test_runner_error_text_is_cut_to_its_class(
     assert _MADE_UP_VALUE not in repr([row.last_evidence, history, logs])
 
 
+@pytest.mark.asyncio
+async def test_refused_runner_result_keeps_its_code_and_no_text(
+    client: TestClient, switch_on: None
+) -> None:
+    await _seed_identities()
+    sensor_id = await _seed_sensor()
+    body = _result(sensor_id, status="refused")
+    body.update(result=None, error=f"duplicate_delivery: command {_MADE_UP_VALUE} recorded")
+
+    resp = _post(client, _RUNNER_A_ID, "runner-a", body)
+
+    assert resp.status_code == 200
+    async with get_sessionmaker()() as session:
+        stored = (await session.execute(select(RunnerCheckResult.error))).scalars().all()
+        history = (await session.execute(select(SensorResult.evidence))).scalars().all()
+    assert stored == ["duplicate_delivery"]
+    row = await _sensor(sensor_id)
+    assert row.last_state == "unknown"
+    assert row.last_evidence == {"reason": "runner_refused", "runner_error": "duplicate_delivery"}
+    assert _MADE_UP_VALUE not in repr([row.last_evidence, history])
+
+
 @pytest.mark.parametrize(
     ("error", "kept"),
     [
@@ -304,6 +326,8 @@ async def test_runner_error_text_is_cut_to_its_class(
         ("handler_unresolved: no module", "handler_unresolved"),
         ("handler returned non-dict list", "error"),
         (f"{_MADE_UP_VALUE} no: no", "error"),
+        (f"{'E' * 64}: no", "E" * 64),
+        (f"{'E' * 65}: no", "error"),
     ],
 )
 def test_runner_error_keeps_the_leading_class_name(error: str, kept: str) -> None:

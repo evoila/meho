@@ -730,15 +730,35 @@ A Dashboard and its Sensors can move to another site as one JSON file
   usable error code gives `error`. The check result holds no error text
   (`_check_error_text` in `checks/runner.py`).
 
-  A step of the run that raises stores `error: <error class>`. The log
-  line `sensor_evaluation_raised` holds the Sensor id and the error class.
-  A check on a remote runner stores `runner_error: <error class>`: when
-  MEHO takes the runner's result in, it keeps only the leading class name
-  of the error text (`error_class_only` in `gateway/runner_checks.py`),
-  and the stored runner result holds the same. A text that does not start
-  with a class name gives `error`. A target that is not found keeps
-  MEHO's text (`reason: no_target`). The console pages, the mail and the
-  investigator's briefing show the stored text.
+  MEHO keeps an error code or an error class name only when it is one word
+  of ASCII letters, digits and `_`, with at most 64 characters, that does
+  not start with a digit (`is_error_name` in `checks/runner.py`). A code
+  that breaks this rule gives `error`. A class name that breaks it is left
+  out of `dispatch_error`, and the code stays. Such a class name reads
+  `error` only for a step of the run that raises and for the rule step.
+
+  When a step of the run raises, the evidence holds `reason: dispatch_error`
+  and the key `error` holds the error class. The log line
+  `sensor_evaluation_raised` holds the Sensor id and the error class.
+
+  When the rule step raises, the evidence holds
+  `reason: assertion_evaluation_error`. For a stored rule that does not
+  fit the rule format, the key `error` holds an error code and the error
+  class, for example `extra_forbidden: ValidationError`. The code is the
+  kind of the first error. The text holds no path, no key and no message.
+  For any other error, it holds the error class (`rule_error_text` in
+  `checks/runner.py`). A check on a remote runner uses the same helper and
+  stores the same text.
+
+  For a check on a remote runner, MEHO keeps only the leading error code
+  or class name of the runner's error text, at the one place where the runner's results come
+  in (`error_class_only` in `gateway/runner_checks.py`). The stored runner
+  result and the key `runner_error` of the evidence hold this name. A text
+  that does not start with an error name and a colon gives `error`.
+
+  A target that is not found keeps MEHO's text (`reason: no_target`). The
+  console pages, the mail and the investigator's briefing show the stored
+  text.
 
   To see the full error, run the operation by hand:
   `meho operation call <connector_id> <op_id> --target <name>`. There is

@@ -131,6 +131,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -138,6 +139,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Final, cast
 
 import structlog
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -168,7 +170,6 @@ from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.advisory import advisory_lock
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Sensor, SensorStatus
-from meho_backplane.input_refusal import error_text
 from meho_backplane.metrics import note_loop_tick
 from meho_backplane.op_classes import call_always_waits, is_safe_write
 from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
@@ -395,22 +396,58 @@ def _unknown_outcome(reason: str, **extra: object) -> AssertionOutcome:
 #: The ``dispatch_error`` of a failed call whose result names no usable error code.
 UNNAMED_ERROR: Final = "error"
 
+#: An error code or an error class name a check result keeps: one word of
+#: ASCII letters, digits and ``_``, at most 64 characters, not starting with a digit.
+_ERROR_NAME: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+
+
+def is_error_name(value: object) -> bool:
+    """Whether *value* is an error code or an error class name a check result keeps."""
+    return isinstance(value, str) and _ERROR_NAME.fullmatch(value) is not None
+
+
+def error_name(value: str) -> str:
+    """*value* when it is an error name (:func:`is_error_name`), else :data:`UNNAMED_ERROR`."""
+    return value if is_error_name(value) else UNNAMED_ERROR
+
+
+def rule_error_text(exc: Exception) -> str:
+    """The ``error`` of a rule step that raised: an error code and the error class.
+
+    A stored rule that does not fit the rule format gives
+    ``<kind>: ValidationError``, where ``<kind>`` is the kind of its first
+    error (for example ``extra_forbidden``). It holds no path, no key and no
+    message. Any other error gives its class name (:func:`error_name`).
+    """
+    name = error_name(type(exc).__name__)
+    if isinstance(exc, ValidationError):
+        kind = exc.errors(include_input=False, include_url=False)[0]["type"]
+        return f"{kind}: {name}" if is_error_name(kind) else name
+    return name
+
+
+def _raised_outcome(snap: _SensorSnapshot, exc: Exception) -> AssertionOutcome:
+    """The ``unknown`` outcome of a run step that raised: the error class, no text."""
+    error_class = error_name(type(exc).__name__)
+    _log().warning("sensor_evaluation_raised", sensor_id=str(snap.id), error_class=error_class)
+    return _unknown_outcome("dispatch_error", error=error_class)
+
 
 def _check_error_text(error: str | None, extras: Mapping[str, object]) -> str | None:
     """The ``dispatch_error`` of a check result: the error code and the error class.
 
-    It is ``<error_code>: <error class>`` when the class is one word, else the
-    error code alone. A result with no usable code gives :data:`UNNAMED_ERROR`.
-    The check result keeps no error text.
+    It is ``<error_code>: <error class>`` when both are error names
+    (:func:`is_error_name`), else the error code alone. A result with no
+    usable code gives :data:`UNNAMED_ERROR`. The check result keeps no error text.
     """
     if error is None:
         return None
     code, name = extras.get("error_code"), extras.get("exception_class")
-    if not (isinstance(code, str) and code.isidentifier()):
+    if not is_error_name(code):
         return UNNAMED_ERROR
-    if isinstance(name, str) and name.isidentifier():
+    if is_error_name(name):
         return f"{code}: {name}"
-    return code
+    return cast(str, code)
 
 
 def _failed_call_evidence(call: FailedCall | None) -> dict[str, object]:
@@ -572,10 +609,7 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
         # connector/transport bug must not strand the sensor's projection --
         # map it to ``unknown``, not a crashed task. (asyncio.CancelledError is
         # a BaseException, so cooperative cancellation still propagates.)
-        _log().warning(
-            "sensor_evaluation_raised", sensor_id=str(snap.id), error_class=type(exc).__name__
-        )
-        return _unknown_outcome("dispatch_error", error=type(exc).__name__)
+        return _raised_outcome(snap, exc)
 
     if result.status != "ok":
         extra: dict[str, object] = {}
@@ -599,7 +633,7 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
     except Exception as exc:
         # Never-raises contract: a corrupt persisted spec or an unexpected
         # evaluator failure is an ``unknown`` outcome, not a crashed task.
-        return _unknown_outcome("assertion_evaluation_error", error=error_text(exc))
+        return _unknown_outcome("assertion_evaluation_error", error=rule_error_text(exc))
 
 
 def _evaluate_result(

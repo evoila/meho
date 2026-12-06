@@ -193,6 +193,33 @@ def build_proxmox_topology_hints(
     )
 
 
+#: Per resource type, the fields of which at least one must name the resource.
+_IDENTITY_FIELDS: dict[str, tuple[str, ...]] = {
+    "node": ("node", "name"),
+    "storage": ("storage", "name"),
+    "qemu": ("name", "vmid"),
+    "lxc": ("name", "vmid"),
+}
+
+
+def _check_identity_fields(resource: Mapping[str, Any]) -> None:
+    """Fail the refresh when a supported resource carries no field that names it.
+
+    A nameless entry would drop out of the snapshot, and the refresh would
+    then mark the hosts and VMs MEHO knows as removed.
+    """
+    rtype = str(resource.get("type") or "").lower()
+    fields = _IDENTITY_FIELDS.get(rtype)
+    if fields is None:
+        return
+    if any(str(resource.get(field) or "").strip() for field in fields):
+        return
+    raise RuntimeError(
+        f"Proxmox /api2/json/cluster/resources listed a {rtype!r} entry without "
+        f"any of {', '.join(fields)}"
+    )
+
+
 async def discover_proxmox_topology(
     target_name: str,
     get_json: ProxmoxGetJson,
@@ -210,6 +237,8 @@ async def discover_proxmox_topology(
             "Proxmox /api2/json/cluster/resources listed an entry that is not an object"
         )
     resources = [dict(r) for r in raw]
+    for resource in resources:
+        _check_identity_fields(resource)
     return build_proxmox_topology_hints(
         target_name,
         resources,

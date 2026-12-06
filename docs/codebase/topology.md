@@ -2257,14 +2257,19 @@ behaviour is gated behind `Settings.topology_estate_graph`
   ownership mark is written only while the switch is on. With the switch
   off, a link edge carries the link's own properties, and a refresh of an
   unchanged link records no update.
-- **Answers with the switch off (`topology/query.py`):** Stitched edges,
-  the `source_link_hint` mark and the `provider_id` / `external_ip`
-  properties of `node` nodes stay out of `query_topology` answers and
-  history, also when a refresh stored them while the switch was on.
+- **Answers with the switch off (`topology/query.py`):** Stitched edges
+  and the `source_link_hint` mark stay out of `query_topology` answers,
+  also when a refresh stored them while the switch was on. The history,
+  timeline and diff queries leave out the history rows of stitched edges
+  in SQL, so a page holds only rows the answer shows. A node row returns
+  its stored properties.
 - **Passive harvesting (`operations/dispatcher.py`, `topology/observe.py`):**
   Runs only when `TOPOLOGY_ESTATE_GRAPH=true`, `secret_view == "hidden"`,
   and `descriptor_op_class(descriptor)` is not a credential class, with
-  `hide_secret_values(...)` applied before persisting properties.
+  `hide_secret_values(...)` applied before persisting properties. The
+  identity of the target root comes from the address stored on the target
+  row; a one-call address override (such as a `target.fqdn` of
+  `call_operation`) leaves no identity and no edge.
 - **MCP surfaces (`mcp/tools/topology.py`, `topology_refresh.py`,
   `sensors.py`, `agent/toolset_discovery.py`):** `query_topology`
   `search` / `inspect` / `impact` (each routed through `bounded_answer`).
@@ -2274,7 +2279,11 @@ behaviour is gated behind `Settings.topology_estate_graph`
   identity lists go behind a result handle. `search`, `impact` and the
   preview note give counts and states only. `inspect` uses the same
   live-node and scope filters as `search` and `impact`, and all three take
-  `include_stale`. An exact identity match makes `search` load only the
+  `include_stale`. The live-node filter holds for a lookup by name, by
+  UUID and by identity (`ip`, `fqdn`, `mac`, `bios-uuid`, `serial`,
+  `cloud-id`, `moid`, `nsx-id`). A sensor without a graph node counts on
+  the target the sensor runner calls: the `name` of its stored target,
+  found by name first and then by alias. An exact identity match makes `search` load only the
   matching nodes. `inspect` and `impact` refuse a missing or blank
   `target`. When another dependent lies past `depth`, `impact` reports
   `completeness.state = incomplete` with `hop_limit`, and the preview and
@@ -2292,12 +2301,15 @@ behaviour is gated behind `Settings.topology_estate_graph`
   sets `allow_param_anchor=False` so agent params cannot steer what the
   approver sees.
 - **New populators (`keycloak`, `proxmox`):** Marked
-  `topology_requires_estate_graph_switch = True` so refreshing them while
-  the switch is off behaves identically to a no-populator product. A
+  `topology_requires_estate_graph_switch = True`. While the switch is off,
+  a refresh or a scope repair of such a target makes no call to it, and the
+  refresh changes nothing in the saved graph and records no removal. A
   discovery that cannot read a complete, correct list fails the refresh
   and the graph keeps what it has: a redirected read, an entry that is not
-  an object, a Keycloak identity provider with no `alias` and no
-  `internalId`, or a Keycloak page that repeats the page before it.
+  an object, a Proxmox resource with no field that names it (a `node`
+  without `node` or `name`, for example), a Keycloak identity provider
+  with no `alias` and no `internalId`, or a Keycloak page that repeats the
+  previous page.
 
 ## References
 

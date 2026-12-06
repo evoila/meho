@@ -84,13 +84,19 @@ def _candidate_anchors(
     return candidates
 
 
+def _count(n: int, noun: str) -> str:
+    """``n`` and *noun*, with the plural ``s`` when *n* is not one."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
 def _format_summary(
     *,
     anchor_name: str,
     dependent_count: int,
     by_kind: Mapping[str, int],
     high_risk: list[str],
-    unhealthy_upstream: list[dict[str, Any]],
+    high_risk_count: int,
+    unhealthy_upstream_count: int,
     depth: int,
     depth_limit_reached: bool,
 ) -> str:
@@ -107,10 +113,11 @@ def _format_summary(
                 f"({breakdown}); more lie past {depth} hops"
             )
     notes: list[str] = []
-    if high_risk:
-        notes.append(f"{len(high_risk)} high-risk ({', '.join(high_risk[:3])})")
-    if unhealthy_upstream:
-        notes.append(f"{len(unhealthy_upstream)} unhealthy upstream sensor(s)")
+    if high_risk_count:
+        examples = ", ".join(high_risk[:3])
+        notes.append(f"{_count(high_risk_count, 'high-risk dependent')} ({examples})")
+    if unhealthy_upstream_count:
+        notes.append(_count(unhealthy_upstream_count, "unhealthy upstream node"))
     if notes:
         return f"{base}; {'; '.join(notes)}."
     return f"{base}."
@@ -127,6 +134,9 @@ def _advisory_from_impact(
     by_kind = dict(result.get("by_kind") or {})
     high_risk = [str(item) for item in (result.get("high_risk_impacted") or [])]
     unhealthy_up = list(result.get("unhealthy_upstream_causes") or [])
+    # The lists are cut to examples; the totals come from the walk itself.
+    high_risk_count = int(result.get("high_risk_impacted_count") or len(high_risk))
+    unhealthy_up_count = int(result.get("unhealthy_upstream_count") or len(unhealthy_up))
     depth = int(result.get("depth") or 0)
     depth_limit_reached = bool(result.get("depth_limit_reached"))
     topo_url = f"/ui/topology?view=graph&from={quote(anchor_name, safe='')}"
@@ -150,7 +160,8 @@ def _advisory_from_impact(
             dependent_count=dep_count,
             by_kind=by_kind,
             high_risk=high_risk,
-            unhealthy_upstream=unhealthy_up,
+            high_risk_count=high_risk_count,
+            unhealthy_upstream_count=unhealthy_up_count,
             depth=depth,
             depth_limit_reached=depth_limit_reached,
         ),

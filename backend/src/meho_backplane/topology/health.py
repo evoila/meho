@@ -159,23 +159,19 @@ class NodeHealth:
         return payload
 
 
-def _extract_sensor_target_refs(
-    target_blob: dict[str, Any] | None,
-) -> tuple[uuid.UUID | None, str | None]:
-    if not isinstance(target_blob, dict):
-        return None, None
-    raw_id = target_blob.get("id") or target_blob.get("target_id")
-    parsed_id: uuid.UUID | None = None
-    if isinstance(raw_id, str):
-        try:
-            parsed_id = uuid.UUID(raw_id)
-        except ValueError:
-            parsed_id = None
-    elif isinstance(raw_id, uuid.UUID):
-        parsed_id = raw_id
-    raw_name = target_blob.get("name") or target_blob.get("target_name")
-    parsed_name = raw_name if isinstance(raw_name, str) and raw_name else None
-    return parsed_id, parsed_name
+def _sensor_target_name(target_blob: Any) -> str | None:
+    """The target name the sensor runner calls with, read from the stored target.
+
+    The runner reads the same value as ``call_operation``: a plain string, or
+    the ``name`` of an object. Other keys of the object (an ``id``) never
+    pick the target.
+    """
+    if isinstance(target_blob, str):
+        return target_blob or None
+    if isinstance(target_blob, dict):
+        name = target_blob.get("name")
+        return name if isinstance(name, str) and name else None
+    return None
 
 
 async def _target_ids_by_reference(
@@ -185,7 +181,7 @@ async def _target_ids_by_reference(
     """Live targets of *tenant_id* by exact name, and by exact alias.
 
     The same rules as :func:`~meho_backplane.targets.resolver.resolve_target`,
-    which the sensor service uses: a name wins over an alias, and an alias
+    which the sensor runner uses: a name wins over an alias, and an alias
     that two targets share names neither.
     """
     rows = (
@@ -273,9 +269,8 @@ async def load_tenant_node_health(
         bound_node_id = sensor.graph_node_id
         direct = bound_node_id is not None
         if bound_node_id is None:
-            tid, tname = _extract_sensor_target_refs(sensor.target)
-            if tid is None and tname is not None:
-                tid = _resolve_target_reference(tname, by_name, by_alias)
+            tname = _sensor_target_name(sensor.target)
+            tid = _resolve_target_reference(tname, by_name, by_alias) if tname else None
             if tid is not None:
                 bound_node_id = target_node_by_target_id.get(tid)
         if bound_node_id is None:

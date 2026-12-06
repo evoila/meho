@@ -52,6 +52,7 @@ _LOOKUP_KEY_TYPES: Final[tuple[str, ...]] = (
     "serial",
     "cloud-id",
     "moid",
+    "nsx-id",
 )
 
 
@@ -475,6 +476,22 @@ def _only_candidate(candidates: list[GraphNode], name_or_ident: str) -> GraphNod
     return candidates[0] if candidates else None
 
 
+async def _resolve_live_name(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    name: str,
+    *,
+    kind: str | None,
+    include_stale: bool,
+) -> GraphNode | None:
+    """The node *name* resolves to, under the same live-node rule as the other lookups."""
+    try:
+        node = await resolve_node(session, tenant_id, name, kind=kind)
+    except NodeNotFoundError:
+        return None
+    return node if include_stale or node.last_seen is not None else None
+
+
 async def _resolve_node_or_identity(
     session: AsyncSession,
     tenant_id: uuid.UUID,
@@ -511,10 +528,11 @@ async def _resolve_node_or_identity(
         if found is not None:
             return found
     else:
-        try:
-            return await resolve_node(session, tenant_id, name_or_ident, kind=kind)
-        except NodeNotFoundError:
-            pass
+        by_name = await _resolve_live_name(
+            session, tenant_id, name_or_ident, kind=kind, include_stale=include_stale
+        )
+        if by_name is not None:
+            return by_name
 
     # Fallback: look up by exact canonical identity (e.g. IP, FQDN, MAC, BIOS UUID)
     ident_node_ids = await _exact_identity_node_ids(session, tenant_id, raw)
@@ -862,7 +880,9 @@ async def analyze_impact(
         "depth_limit_reached": depth_limit_reached,
         "by_kind": dict(sorted(by_kind.items())),
         "high_risk_impacted": sorted(high_risk_impacted)[:50],
+        "high_risk_impacted_count": len(high_risk_impacted),
         "unhealthy_upstream_causes": upstream_causes[:25],
+        "unhealthy_upstream_count": len(upstream_causes),
         "unhealthy_dependents": unhealthy_dependents[:25],
         "dependents": impacted_rows[:1000],
         "dependents_truncated": len(impacted_rows) > 1000,

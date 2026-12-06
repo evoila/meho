@@ -6,10 +6,13 @@
 * A DNS link refresh writes the link's own properties; a second refresh of
   the unchanged link records no update, and ``query_topology`` edges and
   history hold only the released keys and rows.
-* Data a refresh stored while the switch was on (the link owner mark, the
-  ``provider_id`` / ``external_ip`` of a ``node`` node) stays out of the
-  answers after the switch is turned off.
-* A sensor whose target is named by an alias counts in the health totals.
+* The link owner mark a refresh stored while the switch was on stays out
+  of the answers after the switch is turned off. A node row returns its
+  stored properties, as in the released version.
+* History, timeline and diff read with the switch off hold no row of a
+  stitched edge.
+* A sensor whose target is named by an alias counts in the health totals,
+  and a stored target counts on the target the sensor runner calls.
 """
 
 from __future__ import annotations
@@ -36,7 +39,6 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.mcp.tools.topology import _query_topology_handler
 from meho_backplane.settings import get_settings
-from meho_backplane.topology.query import released_node_properties
 from meho_backplane.topology.refresh import refresh_target_topology
 
 _LINK_PROPERTIES = {"record_type": "A", "values": ["192.0.2.80"]}
@@ -209,25 +211,40 @@ async def test_switch_off_hides_data_a_refresh_stored_while_the_switch_was_on(
     op = _op(tenant_id)
     dns_target = await _seed_dns_estate(tenant_id)
 
+    node_props = {
+        "internal_ip": "192.0.2.81",
+        "provider_id": "cloud://node-1",
+        "external_ip": "198.51.100.81",
+    }
+    hints = _dns_hints()
+    hints = TopologyHints(
+        nodes=(
+            *hints.nodes,
+            NodeHint(kind="node", name="worker-01.example.com", properties=node_props),
+        ),
+        edges=hints.edges,
+        links=hints.links,
+        discovered_at=hints.discovered_at,
+    )
+
     monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
     get_settings.cache_clear()
-    with _connector_returning(_dns_hints()):
+    with _connector_returning(hints):
         await refresh_target_topology(dns_target, op)
     edge = await _link_edge(tenant_id)
     assert edge.properties == {**_LINK_PROPERTIES, "source_link_hint": True}
     on_answer = await _query_topology_handler(op, {"kind": "edges"})
     assert on_answer["edges"][0]["properties"]["source_link_hint"] is True
-    node_props = {"internal_ip": "192.0.2.81", "provider_id": "cloud://node-1"}
-    assert released_node_properties("node", node_props) == node_props
 
     monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
     get_settings.cache_clear()
     off_answer = await _query_topology_handler(op, {"kind": "edges"})
     assert off_answer["edges"][0]["properties"] == _LINK_PROPERTIES
-    assert released_node_properties("node", {**node_props, "external_ip": "198.51.100.81"}) == {
-        "internal_ip": "192.0.2.81"
-    }
-    assert released_node_properties("vm", node_props) == node_props
+    node_history = await _query_topology_handler(
+        op, {"kind": "history", "target": "worker-01.example.com", "node_kind": "node"}
+    )
+    (created,) = node_history["rows"]
+    assert created["snapshot"]["after"]["properties"] == node_props
 
 
 @pytest.mark.asyncio
@@ -288,3 +305,50 @@ async def test_sensor_named_by_target_alias_counts_in_inspect_health(
     assert answer["health"]["sensor_count"] == 1
     assert answer["health"]["critical_count"] == 1
     assert answer["health"]["state"] == "critical"
+
+
+@pytest.mark.asyncio
+async def test_switch_off_history_holds_no_row_of_a_stitched_edge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tenant_id = uuid.uuid4()
+    op = _op(tenant_id)
+    outer = _target(tenant_id, "vc-outer", "vmware")
+    inner = _target(tenant_id, "vc-inner", "vmware")
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug=f"stitch-{tenant_id.hex[:8]}", name="Stitch"))
+        session.add_all([outer, inner])
+
+    def _one_node(kind: str, name: str) -> TopologyHints:
+        return TopologyHints(
+            nodes=(NodeHint(kind=kind, name=name, properties={"fqdn": "esxi-01.example.com"}),),
+            edges=(),
+            discovered_at=datetime.now(UTC),
+        )
+
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    with _connector_returning(_one_node("vm", "nested-esxi-vm")):
+        await refresh_target_topology(outer, op)
+    with _connector_returning(_one_node("host", "esxi-01.example.com")):
+        await refresh_target_topology(inner, op)
+    history_args = {
+        "kind": "history",
+        "target": "nested-esxi-vm",
+        "node_kind": "vm",
+        "include_edges": True,
+    }
+    on_rows = (await _query_topology_handler(op, history_args))["rows"]
+    stitched = [
+        row
+        for row in on_rows
+        if row["source"] == "edge" and row["snapshot"]["after"]["properties"].get("stitched_by")
+    ]
+    assert stitched, "the switch-on refresh stitches the two nodes"
+
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
+    off_rows = (await _query_topology_handler(op, history_args))["rows"]
+    assert [row for row in off_rows if row["source"] == "edge"] == []
+    assert "stitched_by" not in str(off_rows)
+    assert "matched_value" not in str(off_rows)

@@ -1209,6 +1209,48 @@ def _has_populator(connector_cls: type[Connector]) -> bool:
     return True
 
 
+def _switch_holds_discovery(connector_cls: type[Any]) -> bool:
+    """``True`` when *connector_cls* needs ``TOPOLOGY_ESTATE_GRAPH`` and the switch is off.
+
+    Then MEHO calls no discovery for the target and keeps its saved graph as it is.
+    """
+    if not getattr(connector_cls, "topology_requires_estate_graph_switch", False):
+        return False
+    from meho_backplane.settings import get_settings
+
+    return not get_settings().topology_estate_graph
+
+
+async def _record_held_refresh(
+    operator: Operator,
+    target_id: uuid.UUID,
+    discovered_by: str,
+    started: float,
+) -> RefreshResult:
+    """Write only the audit row of a refresh the switch holds; the graph stays as it is."""
+    result = RefreshResult(
+        target_id=target_id,
+        added_nodes=0,
+        added_edges=0,
+        updated_nodes=0,
+        updated_edges=0,
+        removed_nodes=0,
+        removed_edges=0,
+        duration_ms=(time.perf_counter() - started) * 1000.0,
+        no_populator_for_product=discovered_by,
+        populated_products=_populated_products(),
+    )
+    async with get_sessionmaker()() as session, session.begin():
+        await _write_audit(
+            session=session,
+            audit_id=uuid.uuid4(),
+            operator=operator,
+            target_id=target_id,
+            result=result,
+        )
+    return result
+
+
 def _populated_products() -> tuple[str, ...]:
     """Sorted product slugs whose registered connector ships a populator.
 
@@ -1255,6 +1297,8 @@ async def _invoke_discover_topology(
     :meth:`~meho_backplane.connectors.kubernetes.connector.KubernetesConnector.execute`
     to detect operator-aware typed handlers.
     """
+    if _switch_holds_discovery(type(connector)):
+        return TopologyHints(nodes=(), edges=(), discovered_at=datetime.now(UTC))
     method = connector.discover_topology
     params = inspect.signature(method).parameters
     if "operator" in params:
@@ -1319,11 +1363,13 @@ async def refresh_target_topology(
     # A kept login must follow a change of the target, here as in a dispatch.
     await forget_target_if_changed(target)
     # #2093 — discriminate the two all-zero-count no-op classes. A
-    # connector inheriting the base discover_topology no-op (or gated behind
-    # an off switch) returns an empty snapshot every time; stamping the gap
+    # connector inheriting the base discover_topology no-op
+    # returns an empty snapshot every time; stamping the gap
     # on the result (rather than skipping the reconcile) keeps the refresh
     # semantics intact — the empty snapshot still soft-deletes stale nodes
     # this target adopted earlier, and the audit/broadcast contract is unchanged.
+    if _switch_holds_discovery(connector_cls):
+        return await _record_held_refresh(operator, target_id, discovered_by, started)
     no_populator_for_product: str | None = None
     populated_products: tuple[str, ...] | None = None
     if _has_populator(connector_cls):

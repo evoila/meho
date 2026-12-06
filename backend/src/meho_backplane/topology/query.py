@@ -227,19 +227,6 @@ _DEFAULT_MAX_HOPS = 8
 #: Edge properties a refresh writes only while ``TOPOLOGY_ESTATE_GRAPH`` is on.
 _ESTATE_GRAPH_EDGE_PROPERTIES: Final[frozenset[str]] = frozenset({"source_link_hint"})
 
-#: Node properties, by node kind, a refresh writes only while the switch is on.
-_ESTATE_GRAPH_NODE_PROPERTIES: Final[dict[str, frozenset[str]]] = {
-    "node": frozenset({"provider_id", "external_ip"}),
-}
-
-
-def _without(properties: Mapping[str, Any] | None, hidden: frozenset[str]) -> dict[str, Any]:
-    """*properties* as a dict, without the *hidden* keys while the switch is off."""
-    props = dict(properties or {})
-    if not hidden & props.keys() or _estate_graph_enabled():
-        return props
-    return {k: v for k, v in props.items() if k not in hidden}
-
 
 def released_edge_properties(properties: Mapping[str, Any] | None) -> dict[str, Any]:
     """*properties* of an edge as an answer shows them under the current switch.
@@ -247,12 +234,10 @@ def released_edge_properties(properties: Mapping[str, Any] | None) -> dict[str, 
     With ``TOPOLOGY_ESTATE_GRAPH`` off, the keys only the switch writes stay
     out, also when a refresh stored them while the switch was on.
     """
-    return _without(properties, _ESTATE_GRAPH_EDGE_PROPERTIES)
-
-
-def released_node_properties(kind: str, properties: Mapping[str, Any] | None) -> dict[str, Any]:
-    """*properties* of a node of *kind* as an answer shows them under the current switch."""
-    return _without(properties, _ESTATE_GRAPH_NODE_PROPERTIES.get(kind, frozenset()))
+    props = dict(properties or {})
+    if not _ESTATE_GRAPH_EDGE_PROPERTIES & props.keys() or _estate_graph_enabled():
+        return props
+    return {k: v for k, v in props.items() if k not in _ESTATE_GRAPH_EDGE_PROPERTIES}
 
 
 def _is_stitched_edge_row(
@@ -274,6 +259,31 @@ def _is_stitched_edge_row(
     )
 
 
+def _stitched_side(side: str) -> str:
+    """SQL that is true when the *side* state of an edge history snapshot is a stitched edge."""
+    state = f"h.snapshot->'{side}'"
+    return (
+        f"(COALESCE({state}->>'source', '') = 'auto' AND ("
+        f"COALESCE({state}->>'kind', '') = 'same-as'"
+        f" OR COALESCE({state}->>'discovered_by', '') = 'stitcher'"
+        f" OR {state}->'properties'->>'stitch_key' IS NOT NULL"
+        f" OR {state}->'properties'->>'stitched_by' IS NOT NULL))"
+    )
+
+
+#: Keeps the history rows of stitched edges out while ``:show_stitched_marker`` is NULL
+#: (``TOPOLOGY_ESTATE_GRAPH`` off), in the ``WHERE`` clause that the ``LIMIT`` counts.
+_HIDE_STITCHED_HISTORY = (
+    "(CAST(:show_stitched_marker AS text) IS NOT NULL"
+    f" OR NOT ({_stitched_side('before')} OR {_stitched_side('after')}))"
+)
+
+
+def _show_stitched_marker() -> str | None:
+    """Bind value of ``:show_stitched_marker``: set only while the switch is on."""
+    return "x" if _estate_graph_enabled() else None
+
+
 def _row_to_node(row: Row[Any]) -> TopologyNode:
     """Map a traversal result row to a :class:`TopologyNode`.
 
@@ -292,7 +302,7 @@ def _row_to_node(row: Row[Any]) -> TopologyNode:
         name=mapping["name"],
         source=mapping["source"],
         source_scope=mapping["source_scope"],
-        properties=released_node_properties(mapping["kind"], mapping["properties"]),
+        properties=mapping["properties"] or {},
         last_seen=mapping["last_seen"],
         depth=mapping["depth"],
         via_edge_kind=mapping["via_edge_kind"],
@@ -1924,7 +1934,7 @@ def _build_path_nodes(
                 name=m["name"],
                 source=m["source"],
                 source_scope=m["source_scope"],
-                properties=released_node_properties(m["kind"], m["properties"]),
+                properties=m["properties"] or {},
                 last_seen=m.get("last_seen"),
                 depth=position,
                 via_edge_kind=None if position == 0 else edge_kinds[position - 1],
@@ -2998,7 +3008,7 @@ _TIMELINE_NODE_SQL = text(
 )
 
 _TIMELINE_EDGE_SQL = text(
-    """
+    f"""
     SELECT
         h.history_id    AS history_id,
         h.edge_id       AS resource_id,
@@ -3010,6 +3020,7 @@ _TIMELINE_EDGE_SQL = text(
     WHERE h.tenant_id = :tenant_id
       AND (CAST(:since_marker AS text) IS NULL OR h.valid_from >= :since)
       AND (CAST(:until_marker AS text) IS NULL OR h.valid_from <= :until)
+      AND {_HIDE_STITCHED_HISTORY}
       AND (
           :target_id IS NULL
           OR h.edge_id IN (
@@ -3175,6 +3186,7 @@ def _build_timeline_bind_params(
         "cursor_src": cursor_pos.source if cursor_pos is not None else "node",
         "cursor_marker": "x" if cursor_pos is not None else None,
         "limit": per_side_fetch,
+        "show_stitched_marker": _show_stitched_marker(),
     }
 
 
@@ -3398,7 +3410,7 @@ _HISTORY_NODE_SQL = text(
 # ``meho topology timeline`` (G9.3-T5 #861) which surfaces every
 # history row including tombstones.
 _HISTORY_EDGE_SQL = text(
-    """
+    f"""
     SELECT
         h.history_id    AS history_id,
         h.edge_id       AS resource_id,
@@ -3408,6 +3420,7 @@ _HISTORY_EDGE_SQL = text(
         h.valid_from    AS valid_from
     FROM graph_edge_history h
     WHERE h.tenant_id = :tenant_id
+      AND {_HIDE_STITCHED_HISTORY}
       AND h.edge_id IN (
           SELECT e.id FROM graph_edge e
           WHERE e.tenant_id = :tenant_id
@@ -3428,8 +3441,8 @@ _HISTORY_EDGE_SQL = text(
 
 
 def _released_snapshot(source: str, snapshot: dict[str, Any] | None) -> dict[str, Any] | None:
-    """*snapshot* with the switch-only properties left out of ``before`` and ``after``."""
-    if snapshot is None or _estate_graph_enabled():
+    """*snapshot* of an edge without the switch-only properties in ``before`` and ``after``."""
+    if snapshot is None or source != "edge" or _estate_graph_enabled():
         return snapshot
     out = dict(snapshot)
     for side in ("before", "after"):
@@ -3437,11 +3450,7 @@ def _released_snapshot(source: str, snapshot: dict[str, Any] | None) -> dict[str
         if not isinstance(state, dict) or not isinstance(state.get("properties"), dict):
             continue
         props = state["properties"]
-        released = (
-            released_edge_properties(props)
-            if source == "edge"
-            else released_node_properties(str(state.get("kind") or ""), props)
-        )
+        released = released_edge_properties(props)
         if released != props:
             out[side] = {**state, "properties": released}
     return out
@@ -3566,11 +3575,9 @@ async def query_history(
             tenant.
         since: Optional lower bound on ``valid_from``. Inclusive.
         until: Optional upper bound on ``valid_from``. Inclusive.
-        include_edges: When ``True``, also walk every history row for
-            edges incident to the anchor (joined via the inner
-            subquery on ``graph_edge.from_node_id`` /
-            ``graph_edge.to_node_id``). The merged result still
-            orders newest-first.
+        include_edges: When ``True``, also walk the history rows of edges
+            incident to the anchor, newest-first with the node rows; with
+            ``TOPOLOGY_ESTATE_GRAPH`` off, without the rows of stitched edges.
         limit: Hard cap on returned rows (1..``_MAX_HISTORY_ROWS``).
             Defaults to the ceiling because per-resource history is
             bounded by retention; tighter caps would silently
@@ -3610,6 +3617,7 @@ async def query_history(
             "until": until,
             "until_marker": "x" if until is not None else None,
             "limit": limit,
+            "show_stitched_marker": _show_stitched_marker(),
         }
         node_result = await session.execute(_HISTORY_NODE_SQL, bind_params)
         node_rows = [_row_to_history_entry(row, "node") for row in node_result.fetchall()]
@@ -3801,7 +3809,7 @@ _DIFF_NODE_SQL = text(
 )
 
 _DIFF_EDGE_SQL = text(
-    """
+    f"""
     WITH windowed AS (
         SELECT
             h.history_id    AS history_id,
@@ -3817,6 +3825,7 @@ _DIFF_EDGE_SQL = text(
         WHERE h.tenant_id = :tenant_id
           AND h.valid_from > :ts1
           AND h.valid_from <= :ts2
+          AND {_HIDE_STITCHED_HISTORY}
     ),
     grouped AS (
         SELECT
@@ -4176,6 +4185,7 @@ async def query_diff(
         "tenant_id": operator.tenant_id,
         "ts1": ts1,
         "ts2": ts2,
+        "show_stitched_marker": _show_stitched_marker(),
         # Bound the fetch at the SQL layer to the first
         # ``_DIFF_HARD_CAP + 1`` distinct resources per side (#987) so a
         # wide window cannot materialise the whole history slice in

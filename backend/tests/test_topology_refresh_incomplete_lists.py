@@ -9,7 +9,11 @@ the error, and the nodes of the good refresh stay live:
 * Keycloak: a redirected identity provider list, a provider with no
   ``alias`` and no ``internalId`` (``[{}]``), and a server that ignores
   ``first`` and ``max`` (the same page twice);
-* Proxmox: ``{"data": [null]}``.
+* Proxmox: ``{"data": [null]}`` and a ``node`` resource with no name.
+
+With ``TOPOLOGY_ESTATE_GRAPH`` off, a refresh or a scope repair of a
+Keycloak or Proxmox target makes no call to it, and the refresh keeps the
+saved graph and records no removal.
 """
 
 from __future__ import annotations
@@ -30,9 +34,10 @@ from meho_backplane.connectors.keycloak.connector import KeycloakConnector
 from meho_backplane.connectors.keycloak.session import KeycloakClientCredentials
 from meho_backplane.connectors.proxmox.connector import ProxmoxConnector
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import GraphNode, Target, Tenant
+from meho_backplane.db.models import GraphNode, GraphNodeHistory, Target, Tenant
 from meho_backplane.settings import get_settings
 from meho_backplane.topology.refresh import refresh_target_topology
+from meho_backplane.topology.scope_repair import stage as scope_repair_stage
 
 _BASE = "https://auth.example.com"
 _IDPS = f"{_BASE}/admin/realms/meho/identity-provider/instances"
@@ -208,3 +213,156 @@ async def test_proxmox_refresh_with_a_null_entry_fails_and_keeps_the_graph(
         await connector.aclose()
 
     assert await _live_nodes(tenant_id) == good
+
+
+@pytest.mark.asyncio
+async def test_proxmox_refresh_with_a_nameless_node_fails_and_keeps_the_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tenant_id = uuid.uuid4()
+    op = _op(tenant_id)
+    target = await _seed_target(
+        tenant_id, name="pve-02", product="proxmox", host="pve-02.example.com"
+    )
+    connector = ProxmoxConnector()
+    answers: list[dict[str, Any]] = [
+        {
+            "data": [
+                {"type": "node", "node": "pve02", "status": "online"},
+                {"type": "qemu", "vmid": 101, "name": "db-vm", "node": "pve02"},
+            ]
+        },
+        {"data": [{"type": "node"}]},
+    ]
+
+    async def fake_get_json(_target: Any, path: str, **_kwargs: Any) -> dict[str, Any]:
+        assert path == "/api2/json/cluster/resources"
+        return answers.pop(0)
+
+    monkeypatch.setattr(connector, "_get_json", fake_get_json)
+    try:
+        with _refresh_with(ProxmoxConnector, connector):
+            await refresh_target_topology(target, op)
+            good = await _live_nodes(tenant_id)
+            assert {("host", "pve02"), ("vm", "db-vm (101)")} <= good
+            with pytest.raises(RuntimeError, match="'node' entry without any of node, name"):
+                await refresh_target_topology(target, op)
+    finally:
+        await connector.aclose()
+
+    assert await _live_nodes(tenant_id) == good
+
+
+@pytest.mark.asyncio
+async def test_keycloak_refresh_with_the_switch_off_makes_no_call_and_keeps_the_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tenant_id = uuid.uuid4()
+    op = _op(tenant_id)
+    target = await _seed_target(
+        tenant_id,
+        name="kc-02",
+        product="keycloak",
+        host="auth.example.com",
+        extras={"admin_realm": "master", "managed_realm": "meho"},
+    )
+    connector = _keycloak_connector()
+    try:
+        with _refresh_with(KeycloakConnector, connector):
+            with respx.mock(assert_all_called=False) as router:
+                router.post(f"{_BASE}/realms/master/protocol/openid-connect/token").mock(
+                    return_value=httpx.Response(
+                        200, json={"access_token": "kc-tok", "expires_in": 300}
+                    )
+                )
+                router.get(f"{_BASE}/admin/realms/meho").mock(
+                    return_value=httpx.Response(200, json={"realm": "meho", "enabled": True})
+                )
+                router.get(_IDPS).mock(
+                    return_value=httpx.Response(200, json=[{"alias": "corp-oidc"}])
+                )
+                await refresh_target_topology(target, op)
+            good = await _live_nodes(tenant_id)
+            assert ("identity-provider", "meho/corp-oidc") in good
+
+            monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+            get_settings.cache_clear()
+            # No route: any request to Keycloak fails the refresh.
+            with respx.mock() as router:
+                result = await refresh_target_topology(target, op)
+                assert router.calls.call_count == 0
+    finally:
+        await connector.aclose()
+
+    assert (result.removed_nodes, result.removed_edges) == (0, 0)
+    assert result.no_populator_for_product == "keycloak"
+    assert await _live_nodes(tenant_id) == good
+    async with get_sessionmaker()() as session:
+        removals = (
+            await session.execute(
+                select(GraphNodeHistory.history_id).where(
+                    GraphNodeHistory.tenant_id == tenant_id,
+                    GraphNodeHistory.change_kind == "removed",
+                )
+            )
+        ).all()
+    assert removals == []
+
+
+@pytest.mark.asyncio
+async def test_scope_repair_with_the_switch_off_calls_neither_proxmox_nor_keycloak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
+    tenant_id = uuid.uuid4()
+    proxmox_target = Target(id=uuid.uuid4(), tenant_id=tenant_id, name="pve-03", product="proxmox")
+    keycloak_target = Target(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        name="kc-03",
+        product="keycloak",
+        host="auth.example.com",
+        extras={"admin_realm": "master", "managed_realm": "meho"},
+    )
+    proxmox = ProxmoxConnector()
+    keycloak = _keycloak_connector()
+    proxmox_reads: list[str] = []
+
+    async def fake_get_json(_target: Any, path: str, **_kwargs: Any) -> dict[str, Any]:
+        proxmox_reads.append(path)
+        return {"data": []}
+
+    monkeypatch.setattr(proxmox, "_get_json", fake_get_json)
+    by_product: dict[str, tuple[type, object]] = {
+        "proxmox": (ProxmoxConnector, proxmox),
+        "keycloak": (KeycloakConnector, keycloak),
+    }
+    try:
+        with (
+            patch.object(
+                scope_repair_stage,
+                "resolve_connector",
+                side_effect=lambda target: by_product[target.product][0],
+            ),
+            patch.object(
+                scope_repair_stage,
+                "get_or_create_connector_instance",
+                side_effect=lambda cls: next(i for c, i in by_product.values() if c is cls),
+            ),
+            patch.object(scope_repair_stage, "forget_target_if_changed", new=AsyncMock()),
+            respx.mock() as router,
+        ):
+            discoveries = [
+                await scope_repair_stage._discover_one(t) for t in (proxmox_target, keycloak_target)
+            ]
+            assert router.calls.call_count == 0
+    finally:
+        await proxmox.aclose()
+        await keycloak.aclose()
+
+    assert proxmox_reads == []
+    for discovery in discoveries:
+        assert discovery.failure is None
+        assert discovery.hints is not None
+        assert (discovery.hints.nodes, discovery.hints.edges) == ((), ())

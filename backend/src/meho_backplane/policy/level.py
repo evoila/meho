@@ -37,8 +37,10 @@ The order:
 2. Each raise of the install and of the tenant. A raise never lowers. An
    override that turns approval off changes nothing.
 3. For a multi-step operation, the level in force of each declared step,
-   worked out with the same *high_risk* and the step's own preview fact
-   (:attr:`Step.has_preview`). When every call of a step waits for a
+   worked out with the high-risk mark of the target the step runs on
+   (:attr:`Step.high_risk`) and the step's own preview fact
+   (:attr:`Step.has_preview`). A step that runs on the parent's target takes
+   the parent's *high_risk*. When every call of a step waits for a
    person, every call of the operation waits too (``step_always_waits``).
 4. The highest level wins. A level that is not one of the four counts as
    ``destructive``, and so does a declared step with no stored row.
@@ -98,13 +100,16 @@ class Step:
 
     Its row, its overrides, and its own declared steps, in the same form as
     the *steps* argument of :func:`level_in_force`. *has_preview* is the
-    *has_preview* argument for the step's own row.
+    *has_preview* argument for the step's own row. *high_risk* is the
+    high-risk mark of the target the step runs on; ``None`` when the step
+    runs on the parent's target, and then it takes the parent's mark.
     """
 
     row: EndpointDescriptor
     overrides: Sequence[Override] = ()
     steps: Mapping[str, Step | None] | None = None
     has_preview: bool = True
+    high_risk: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -198,7 +203,8 @@ def level_in_force(
     no preview that gives the "what else is affected" block; it counts only
     for a row whose stored level is below ``destructive`` and that the code
     level raised to ``destructive``. A step uses its own
-    :attr:`Step.has_preview`.
+    :attr:`Step.has_preview`, and the mark of its own target
+    (:attr:`Step.high_risk`) when it runs on another target.
     """
     return _answer(row, high_risk, overrides, steps, has_preview)
 
@@ -226,7 +232,13 @@ def _answer(
         step_answer = (
             LevelInForce("destructive", ("unknown_is_destructive",))
             if step is None
-            else _answer(step.row, high_risk, step.overrides, step.steps, step.has_preview)
+            else _answer(
+                step.row,
+                high_risk if step.high_risk is None else step.high_risk,
+                step.overrides,
+                step.steps,
+                step.has_preview,
+            )
         )
         if LEVELS.index(step_answer.level) > LEVELS.index(level):
             level = step_answer.level

@@ -373,7 +373,9 @@ SECRET_READ_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
-        credential="read",
+        # The call stores the value in Vault: a credential write. The op
+        # class stays credential_read, so the secret-read rules still apply.
+        credential="write",
         changes_rights=False,
         caller_address=False,
         hard_to_undo="overwrites",

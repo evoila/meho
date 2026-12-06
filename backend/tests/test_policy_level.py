@@ -143,6 +143,54 @@ def test_a_step_of_a_step_counts() -> None:
     assert answer == LevelInForce("destructive", ("code_level", "highest_step:lvl.disk.list"))
 
 
+def _no_facts(level: str, op_id: str, **facts: Any) -> EndpointDescriptor:
+    return _row(level, op_id, **{**_ALL_NO, "effect": "change", "credential": "none", **facts})
+
+
+_KV_PUT = "lvl.kv.put"
+
+
+def _flow_with_kv_put(step_high_risk: bool | None) -> Step:
+    return Step(_no_facts("caution", _KV_PUT, credential="write"), high_risk=step_high_risk)
+
+
+def test_a_step_on_another_high_risk_target_is_destructive() -> None:
+    answer = level_in_force(
+        _no_facts("caution", "lvl.flow.run"),
+        high_risk=False,
+        steps={_KV_PUT: _flow_with_kv_put(True)},
+    )
+    assert answer == LevelInForce("destructive", ("code_level", f"highest_step:{_KV_PUT}"))
+
+
+def test_a_step_on_the_parent_target_takes_the_parent_mark() -> None:
+    parent = _no_facts("caution", "lvl.flow.run")
+    assert level_in_force(
+        parent, high_risk=False, steps={_KV_PUT: _flow_with_kv_put(None)}
+    ) == LevelInForce("caution", ("code_level",))
+    assert level_in_force(
+        parent, high_risk=True, steps={_KV_PUT: _flow_with_kv_put(None)}
+    ) == LevelInForce("destructive", ("code_level", f"highest_step:{_KV_PUT}"))
+
+
+def test_a_step_of_a_step_takes_the_mark_of_its_own_target() -> None:
+    inner = Step(
+        _no_facts("safe", "lvl.flow.inner", effect="read"),
+        steps={_KV_PUT: _flow_with_kv_put(None)},
+        high_risk=True,
+    )
+    answer = level_in_force(
+        _no_facts("safe", "lvl.flow.run", effect="read"),
+        high_risk=False,
+        steps={"lvl.flow.inner": inner},
+    )
+    assert answer.level == "destructive"
+
+
+def test_the_step_mark_defaults_to_the_parent_target() -> None:
+    assert Step(_row()).high_risk is None
+
+
 def test_a_declared_step_with_no_row_is_destructive() -> None:
     answer = level_in_force(
         _row("caution", "lvl.flow.run"), high_risk=False, steps={"lvl.widget.gone": None}
@@ -274,6 +322,7 @@ def _op(op_id: str) -> EndpointDescriptor:
         ("secret.move", "credential", "write"),
         ("argocd.app.set", "credential", "write"),
         ("k8s.label", "changes_rights", True),
+        ("k8s.secret.read_to_ref", "credential", "write"),
     ],
 )
 def test_the_registered_row_declares_the_fact_of_its_handler(
@@ -585,3 +634,12 @@ def test_every_imported_no_preview_row_of_the_plan_is_what_the_code_gives() -> N
                 expected = ModelAnswer(row["answer"], row["rule"])
             assert _answers(answer) == {expected}, (row, stored, by_facts)
             assert not row["grant_runs"]
+
+
+def test_the_kubernetes_secret_to_vault_op_is_destructive_on_a_high_risk_target() -> None:
+    """The stored call writes a credential into Vault; its secret-read class stays."""
+    (table_row,) = [r for r in _table() if r["op_id"] == "k8s.secret.read_to_ref"]
+    assert (table_row["class"], table_row["credential"]) == ("credential_read", "write")
+    assert table_row["level_in_force"]["high_risk"] == "destructive"
+    assert table_row["level_in_force"]["normal"] == "dangerous"
+    assert table_row["level_in_force"]["every_call_waits"] is True

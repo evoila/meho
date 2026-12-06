@@ -339,8 +339,11 @@ passes a real mark yet.
    (`raised_by_tenant`). A raise never lowers. An override that turns
    approval off changes nothing: there is no lowering.
 3. For a multi-step operation, the level in force of each declared step
-   (`highest_step:<op_id>`), worked out with the same function, the same
-   `high_risk` and the step's own preview fact (`Step.has_preview`). A
+   (`highest_step:<op_id>`), worked out with the same function, the
+   high-risk mark of the target the step runs on (`Step.high_risk`) and the
+   step's own preview fact (`Step.has_preview`). A step that runs on the
+   parent's target (`Step.high_risk` is `None`) takes the parent's
+   `high_risk`. A
    declared step with no row in the tenant counts as `destructive`. When
    every call of a step waits for a person, every call of the operation
    waits too (`step_always_waits:<op_id>`).
@@ -361,8 +364,11 @@ passes a real mark yet.
    logins. So only an Admin or a Platform Admin approves them, also for a
    target without the mark "high risk".
    `backend/tests/test_policy_meho_itself.py` fails when a built-in
-   connector whose handlers live in MEHO's own connector packages is
-   missing from the list.
+   connector whose handlers live in one of eight packages under
+   `meho_backplane.connectors` is missing from the list: `audit`,
+   `inventory` (without its inventory sources of vendor systems), `policy`,
+   `secret`, `spaces`, `targets`, `tools` and `topology`. A new package of
+   MEHO itself must be added to the package list of that test too.
 
 Two other parts of the policy read `changes_rights` too: the fixed rules
 (`policy/fixed_rules.py`, with the switch `CUSTOM_POLICY` on) and the rules

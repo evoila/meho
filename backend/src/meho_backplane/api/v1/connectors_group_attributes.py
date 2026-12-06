@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, WithJsonSchema, mod
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
+from meho_backplane.operations.ingest.connector_copies import CopyName
 from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
 from meho_backplane.operations.ingest.error_envelopes import (
     build_connector_legacy_tenant_copy_detail,
@@ -44,6 +45,7 @@ __all__ = [
     "ConfirmGroupAttributesBody",
     "ConfirmGroupAttributesResponse",
     "OperationAttributesAnswer",
+    "confirm_group_attributes",
     "confirm_group_attributes_endpoint",
     "router",
 ]
@@ -175,13 +177,31 @@ async def confirm_group_attributes_endpoint(
     an unknown connector or group. ``409`` when the tenant holds the
     connector only under a former product name.
     """
+    return await confirm_group_attributes(connector_id, group_key, body, operator)
+
+
+async def confirm_group_attributes(
+    connector_id: str,
+    group_key: str,
+    body: ConfirmGroupAttributesBody,
+    operator: Operator,
+    *,
+    prefer: CopyName | None = None,
+) -> ConfirmGroupAttributesResponse:
+    """Run one group confirmation and map the service errors to HTTP errors.
+
+    Shared by the REST route and the console review drawer, which names the
+    copy the person picked with *prefer* (``tenant``, ``builtin`` or
+    ``legacy``, as on the review read). A copy under a former product name
+    is refused with the ``409`` of the route.
+    """
     ensure_human_principal(operator, remediation=PERSON_ONLY_CONFIRM)
     try:
         answers = None
         if body.operations is not None:
             answers = {answer.op_id: _declared_answer(answer) for answer in body.operations}
         result = await ReviewService(operator).confirm_group_attributes(
-            connector_id, group_key, tenant_id=operator.tenant_id, answers=answers
+            connector_id, group_key, tenant_id=operator.tenant_id, answers=answers, prefer=prefer
         )
     except AttributesNotConfirmableError as exc:
         raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

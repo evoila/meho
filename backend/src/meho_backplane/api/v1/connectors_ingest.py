@@ -1647,11 +1647,14 @@ async def apply_op_edit(
     operator: Operator,
     *,
     person_present: bool,
+    prefer: ConnectorScopePreference | None = None,
 ) -> EditOpResponse:
     """Run one per-op edit and map service errors to HTTP errors.
 
     Shared by the REST route and the console (which calls it in-process
     with ``person_present=True``: the web session is the person, #4711).
+    The console names the copy the person picked with *prefer*, as on the
+    review read.
     """
     service = ReviewService(operator)
     # Forward custom_description only when the operator supplied one. The
@@ -1666,6 +1669,7 @@ async def apply_op_edit(
         "is_enabled": body.is_enabled,
         "reason": body.reason,
         "person_present": person_present,
+        "prefer": prefer,
     }
     if body.custom_description is not None:
         edit_op_overrides["custom_description"] = body.custom_description

@@ -13,8 +13,9 @@
   confirms its operations.
 * An operation whose facts are stored keeps them.
 * Opening the line asks for nothing; the save keeps its prompt.
-* With a tenant copy and an install copy of the same id, the line answers as
-  the drawer does: ``409``, with the same text.
+* With a tenant copy and an install copy of the same id, and no copy named,
+  the drawer, the table and the line answer ``409``: the drawer with the
+  list of copies, the table and the line with the same panel.
 """
 
 from __future__ import annotations
@@ -343,6 +344,9 @@ def test_an_operation_with_stored_facts_keeps_them(monkeypatch: pytest.MonkeyPat
     assert "Leaves 1 operation as it is." in row
     opened = _get(f"/ui/connectors/registry/{_CONNECTOR_ID}/review/ungrouped")
     assert opened.text.count("data-ungrouped-op-kept") == 1
+    [kept] = re.findall(rf'data-ungrouped-op="{_NO_GROUP[0]}".*?</li>', opened.text, flags=re.S)
+    assert re.search(r"stored:\s*change", kept)
+    assert "as suggested" not in kept
 
     response = _click(monkeypatch, {"ungrouped": _line_check(table)})
 
@@ -405,11 +409,12 @@ def test_opening_the_line_asks_for_nothing_and_the_save_keeps_its_prompt() -> No
     assert opening[-1]["hx-get"] == f"/ui/connectors/registry/{_CONNECTOR_ID}/review/ungrouped"
     assert _confirm_prompt(opening) is None
     assert _confirm_prompt(saving) == (
-        "Store the suggested facts for every operation of the ticked lines?"
+        "Store the suggested facts? For a ticked group: every operation. "
+        'For the line "Operations in no group": only the operations with empty facts.'
     )
 
 
-def test_two_copies_of_the_id_give_the_answer_of_the_drawer() -> None:
+def test_two_copies_of_the_id_and_no_copy_named_answer_409() -> None:
     _seed_with_no_group_ops(groups=False)
     _seed_with_no_group_ops(groups=False, tenant_id=None)
 
@@ -418,6 +423,6 @@ def test_two_copies_of_the_id_give_the_answer_of_the_drawer() -> None:
     line = _get(f"/ui/connectors/registry/{_CONNECTOR_ID}/review/ungrouped")
 
     assert drawer.status_code == table.status_code == line.status_code == 409
-    assert "Connector scope is ambiguous" in drawer.text
-    assert table.text == drawer.text
-    assert line.text == drawer.text
+    assert "data-review-pick-copy" in drawer.text
+    assert "Connector scope is ambiguous" in table.text
+    assert line.text == table.text

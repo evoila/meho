@@ -12,9 +12,10 @@ An Admin confirms the group "as suggested" with one button.
 The click needs a fresh sign-in: the console check of a direct change
 (:func:`~meho_backplane.ui.routes.approvals.sign_in.console_run_auth`).
 Without one, the drawer asks the person to sign in again and writes nothing.
-The write itself is the REST handler
-(:func:`~meho_backplane.api.v1.connectors_group_attributes.confirm_group_attributes_endpoint`),
-called in-process, so the console and the API share one check and one audit row.
+The write itself is the code of the REST handler
+(:func:`~meho_backplane.api.v1.connectors_group_attributes.confirm_group_attributes`),
+called in-process with the copy the person picked, so the console and the
+API share one check and one audit row.
 """
 
 from __future__ import annotations
@@ -29,13 +30,14 @@ from sqlalchemy import select
 
 from meho_backplane.api.v1.connectors_group_attributes import (
     ConfirmGroupAttributesBody,
-    confirm_group_attributes_endpoint,
+    confirm_group_attributes,
 )
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.operations.attribute_rules import OperationFacts
 from meho_backplane.operations.ingest.attribute_suggestion import suggestion_for
+from meho_backplane.operations.ingest.connector_copies import CopyName
 from meho_backplane.operations.ingest.payload import ConnectorReviewPayload
 from meho_backplane.ui.routes.approvals.sign_in import (
     console_run_auth,
@@ -150,6 +152,7 @@ async def submit_confirm(
     group_key: str,
     operator: Operator,
     require_read_role: Callable[[], None],
+    prefer: CopyName | None = None,
 ) -> HTMLResponse | None:
     """Confirm *group_key* as suggested. ``None`` when it is stored; else a panel.
 
@@ -157,7 +160,7 @@ async def submit_confirm(
     nothing is written. A refusal of the REST handler is a panel with its text.
     A refusal other than ``400`` tells about the connector, so
     *require_read_role* runs first: it raises for a person who may not open
-    the drawer.
+    the drawer. *prefer* is the copy the person picked in the drawer.
     """
     if await console_run_auth(operator) is None:
         return confirm_panel(
@@ -170,11 +173,12 @@ async def submit_confirm(
             link=sign_in_url(_RETURN_TO, await web_sign_in_level()),
         )
     try:
-        await confirm_group_attributes_endpoint(
-            connector_id=connector_id,
-            group_key=group_key,
-            body=ConfirmGroupAttributesBody(as_suggested=True),
-            operator=operator,
+        await confirm_group_attributes(
+            connector_id,
+            group_key,
+            ConfirmGroupAttributesBody(as_suggested=True),
+            operator,
+            prefer=prefer,
         )
     except HTTPException as exc:
         if exc.status_code != 400:

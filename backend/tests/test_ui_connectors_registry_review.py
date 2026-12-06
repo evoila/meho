@@ -998,8 +998,8 @@ def test_loosening_edit_confirm_gated() -> None:
     )
 
 
-def test_review_scope_ambiguous_panel() -> None:
-    """A label mapping to both a tenant + built-in row renders the 409 candidates panel."""
+def test_review_scope_ambiguous_lists_the_copies() -> None:
+    """A label mapping to both a tenant + built-in row answers 409 with the copies to pick."""
     _seed_tenant(_TENANT_A, "tenant-a")
     # Seed BOTH a tenant-A row and a built-in row for the same triple so the
     # label resolves ambiguously (the #1801 scope-ambiguous case) on the
@@ -1018,14 +1018,13 @@ def test_review_scope_ambiguous_panel() -> None:
         mock.stop()
 
     assert response.status_code == 409, response.text
+    assert response.headers["Meho-Review-Pick-Copy"] == "1"
     body = response.text
-    # The inline candidate panel, not a 500 / stack trace.
-    assert "data-registry-error" in body
-    assert "ambiguous" in body.lower()
+    assert "data-review-pick-copy" in body
     assert "Traceback" not in body
-    # The candidates list enumerates the built-in + tenant rows.
-    assert "built-in" in body
-    assert f"tenant_id={_TENANT_A}" in body
+    review = f"/ui/connectors/registry/{_CONNECTOR_ID}/review"
+    assert f'hx-get="{review}?prefer=tenant"' in body
+    assert f'hx-get="{review}?prefer=builtin"' in body
 
 
 def test_review_unknown_connector_panel() -> None:
@@ -1778,7 +1777,7 @@ def test_empty_error_slot_takes_no_room() -> None:
     assert end_tag == "</div>"
 
 
-@pytest.mark.parametrize("path", ["", "/groups/resources", "/groups/unknown"])
+@pytest.mark.parametrize("path", ["/groups/resources", "/groups/unknown"])
 def test_platform_admin_with_the_reader_role_gets_the_refusal_not_the_ambiguous_panel(
     path: str,
 ) -> None:
@@ -2213,15 +2212,15 @@ def _seed_old_copy_only() -> None:
     _seed_connector(tenant_id=_TENANT_A, product="oldharbor", groups=_THREE_GROUPS)
 
 
-def test_the_table_of_an_old_copy_gives_the_409_of_the_drawer() -> None:
+def test_the_drawer_and_the_table_of_an_old_copy_answer_409() -> None:
     _seed_old_copy_only()
 
     drawer = _get_review("", role=TenantRole.TENANT_ADMIN, platform_admin=None)
     table = _waiting_table()
 
     assert drawer.status_code == 409, drawer.text
+    assert 'data-pick-copy="legacy"' in drawer.text
     assert table.status_code == 409, table.text
-    assert table.json() == drawer.json()
     assert table.json()["detail"]["detail"] == "connector_legacy_tenant_copy"
 
 

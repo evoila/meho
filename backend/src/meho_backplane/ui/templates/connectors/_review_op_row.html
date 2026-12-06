@@ -68,6 +68,8 @@
                             the effective values (operator overrides
                             applied, #4711).
     * ``is_tenant_admin``-- bool: edit controls vs read-only badges.
+    * ``copy_query``     -- str: ``?prefer=<copy>`` of the picked copy, or
+                            empty; the edit goes to that copy.
     * ``csrf_token``     -- str: minted double-submit token.
     * ``warnings``       -- list[dict]: {code, connector_class, message}
                             EditOpResponse advisories (empty on read /
@@ -75,7 +77,7 @@
 -#}
 
 {% from "_components.html" import badge %}
-{%- set patch_url = "/ui/connectors/registry/" ~ connector_id ~ "/operations/" ~ op.op_id -%}
+{%- set patch_url = "/ui/connectors/registry/" ~ connector_id ~ "/operations/" ~ op.op_id ~ (copy_query | default("")) -%}
 {%- set row_id = "review-op-row-" ~ op.op_id -%}
 <li
   id="{{ row_id }}"

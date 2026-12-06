@@ -1673,6 +1673,27 @@ the operation.
   only to a person who may open the drawer; anyone else gets
   `403 operator_required`, for an existing connector and a missing one
   alike.
+- **Pick a copy (console).** One connector id can be stored in more than
+  one copy: the tenant's own import, an install-wide import, and a tenant
+  copy under a former product name (`find_copies` in
+  `ingest/connector_copies.py`). When the drawer request names no copy and
+  the review read answers `409` (two copies, or only a copy under a former
+  name), the drawer answers `409` with the dialog "Pick a copy"
+  (`ui/routes/connectors/review_copy.py`, `_review_pick_copy.html`; the
+  header `Meho-Review-Pick-Copy` lets `review-pick-copy.js` swap it in).
+  It lists the copies the person may read: every copy for an Operator or
+  an Admin of the tenant, only the install-wide copy for a platform admin
+  with another role. A click opens the drawer with `?prefer=tenant`,
+  `builtin` or `legacy`, the `prefer` value of the REST review read. Every
+  URL of the drawer then carries it: the groups, the table, the line
+  "Operations in no group", both confirm steps and the single-operation
+  edit. The writes resolve the named copy (`_resolve_writable_scope` with
+  `prefer`) and keep their role checks, so a tenant Admin who picks the
+  install-wide copy is refused at the confirm step. A copy under a former
+  product name opens read-only: MEHO never calls it, so the drawer offers
+  no edit and no confirm, and a hand-made write to it is refused with
+  `409 connector_legacy_tenant_copy`. With one copy, the drawer opens as
+  before, with no `prefer`.
 - **What is stored.** `ReviewService.confirm_group_attributes` writes, in
   one transaction: the attributes on each imported row of the group
   (`effect`, `changes_rights`, `deletes`, `cannot_be_undone`,
@@ -1801,8 +1822,11 @@ the operation.
   box away, as for a group. When only this line is ticked, the save finds
   the connector by its rows, as the table does (`scope_has_rows`), so a
   connector with no group row is confirmed too. When a tenant copy and an
-  install copy have the same id, the table and the opened line answer as
-  the drawer does: `409`, "Connector scope is ambiguous".
+  install copy have the same id and the request names no copy, the table
+  and the opened line answer `409`, "Connector scope is ambiguous"; the
+  drawer sends the picked copy (see "Pick a copy"). The opened line shows
+  what "as suggested" stores for an operation with empty facts, and the
+  stored facts for an operation whose facts are kept.
   `confirm_ungrouped_as_suggested` runs in the same transaction as the
   ticked groups, after the same person and role checks: it locks every
   group of the connector, then these rows in the order of the row id,

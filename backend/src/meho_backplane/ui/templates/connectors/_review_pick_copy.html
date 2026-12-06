@@ -1,0 +1,65 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The choice of copy, for a connector id stored in more than one copy (the
+  tenant's own import, an install-wide import, a copy under a former
+  product name). Returned with ``409`` by the review drawer when the
+  request names no copy; ``review-pick-copy.js`` swaps it into
+  ``#connectors-modal-container`` and ``modal-dialogs.js`` opens it.
+
+  One button per copy the person may read. A click loads ``pick_url`` with
+  ``?prefer=<copy>`` into the same container: the drawer of that copy.
+
+  Context contract:
+    * ``connector_id`` -- str: the ``<impl_id>-<version>`` key.
+    * ``copies``       -- list[dict]: {prefer, product, label}, one per copy.
+    * ``pick_url``     -- str: the URL a click loads, without the query.
+-#}
+{% from "_icons.html" import icon %}
+<dialog
+  id="connectors-review-pick-copy"
+  class="modal"
+  aria-labelledby="connectors-review-pick-copy-title"
+  data-review-pick-copy
+  data-connector-id="{{ connector_id }}"
+>
+  <div class="modal-box max-w-lg">
+    <div class="flex items-start justify-between gap-4">
+      <div>
+        <h3 class="text-lg font-semibold" id="connectors-review-pick-copy-title">
+          Pick a copy
+        </h3>
+        <p class="mt-1 text-xs text-muted">
+          <code class="font-mono">{{ connector_id }}</code> is stored in more than one copy.
+          Pick the copy to review. Every step in the drawer then works on that copy only.
+        </p>
+      </div>
+      <form method="dialog">
+        <button type="submit" class="btn btn-ghost btn-square btn-sm" aria-label="Close">
+          {{ icon("x", class="size-4") }}
+        </button>
+      </form>
+    </div>
+    <ul class="mt-4 space-y-2" role="list">
+      {% for copy in copies %}
+        <li>
+          <button
+            type="button"
+            class="btn btn-sm btn-outline w-full justify-start"
+            hx-get="{{ pick_url }}?prefer={{ copy.prefer }}"
+            hx-target="#connectors-modal-container"
+            hx-swap="innerHTML"
+            data-pick-copy="{{ copy.prefer }}"
+          >
+            {{ copy.label }}
+            <span class="font-mono text-xs text-subtle">{{ copy.product }}</span>
+          </button>
+        </li>
+      {% endfor %}
+    </ul>
+  </div>
+  <form method="dialog" class="modal-backdrop">
+    <button type="submit" aria-label="Close">close</button>
+  </form>
+</dialog>

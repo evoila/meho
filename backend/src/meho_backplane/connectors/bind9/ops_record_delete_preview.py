@@ -234,8 +234,8 @@ def _register_bind9_delete_preview_builder() -> None:
     Idempotent (``register_preview_builder`` overwrites), so a test reload is
     a no-op-equivalent — same contract as the ArgoCD / vmware wirings.
     """
-    register_preview_builder(_DELETE_OP_ID, _bind9_record_delete_preview)
-    register_preview_builder(_REMOVE_OP_ID, _bind9_record_remove_preview)
+    register_preview_builder(_DELETE_OP_ID, _bind9_record_delete_preview, blast_radius=True)
+    register_preview_builder(_REMOVE_OP_ID, _bind9_record_remove_preview, blast_radius=True)
 
 
 _register_bind9_delete_preview_builder()

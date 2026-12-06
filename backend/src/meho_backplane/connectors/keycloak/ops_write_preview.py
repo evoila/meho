@@ -663,12 +663,12 @@ def _register_keycloak_preview_builders() -> None:
         "keycloak.group.member.remove", _group_membership_preview("remove"), id_key="user_id"
     )
     register_park_check("keycloak.user.delete", refuse_other_user_check("keycloak.user.delete"))
-    register_preview_builder("keycloak.user.delete", _user_delete_preview)
-    register_preview_builder("keycloak.group.delete", _group_delete_preview)
+    register_preview_builder("keycloak.user.delete", _user_delete_preview, blast_radius=True)
+    register_preview_builder("keycloak.group.delete", _group_delete_preview, blast_radius=True)
     register_group_meho_access_checks()
     register_meho_own_login_checks()
-    register_preview_builder("keycloak.client.delete", _client_delete_preview)
-    register_preview_builder("keycloak.realm.delete", _realm_delete_preview)
+    register_preview_builder("keycloak.client.delete", _client_delete_preview, blast_radius=True)
+    register_preview_builder("keycloak.realm.delete", _realm_delete_preview, blast_radius=True)
 
 
 _register_keycloak_preview_builders()

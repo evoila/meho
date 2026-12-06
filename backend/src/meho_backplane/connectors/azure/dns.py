@@ -280,7 +280,9 @@ OPS: tuple[AzureTypedOp, ...] = (
     ),
 )
 
-register_preview_builder("azure.network.dns.recordset.delete", dns_writes.delete_card)
+register_preview_builder(
+    "azure.network.dns.recordset.delete", dns_writes.delete_card, blast_radius=True
+)
 register_preview_builder("azure.network.dns.recordset.upsert", dns_writes.upsert_card)
 
 

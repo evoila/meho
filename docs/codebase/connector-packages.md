@@ -874,6 +874,17 @@ rules of a run. `level_in_force` (`policy/level.py`) reads an empty value
 as yes for the high-risk raise, and no decision of MEHO calls it in this
 version.
 
+From kit 1.17 `register_preview_builder` takes the optional
+`blast_radius` (given only by name, default `False`). A package sets it to
+`True` when its preview gives the "what else is affected" block
+(`BLAST_RADIUS_KEY` in `operations/_preview.py`) for every call. The level
+code asks `has_blast_radius_preview(op_id)`; the input of a call never sets
+it. A pack operation that declares `cannot_be_undone=True` and registers
+below `destructive` is `destructive` in force with the mark, and
+`dangerous` with every call waiting for a person without it
+(`policy-classification.md`, "The blast-radius mark of a preview"). No
+decision of MEHO reads it in this version.
+
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,
 `trace_response_body`, `_get_json`, `_post_json`), `PreviewContext`

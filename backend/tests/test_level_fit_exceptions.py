@@ -347,9 +347,9 @@ _PREVIEW_OPENED: dict[str, tuple[tuple[str, str], ...]] = {
 #: ``caution`` to ``dangerous``: ``msad.ou.move`` (the object takes the
 #: inherited rights of its new parent). With ``CUSTOM_POLICY`` on, a change of
 #: rights in a target system waits for a person, and the waiting call gets the
-#: agent preview, also with an override that turns approval off. Main gave
-#: none there. Its approval mark stays off, so with ``CUSTOM_POLICY`` off
-#: nothing opens.
+#: agent preview, also with an override that turns approval off. The compare
+#: file holds ``unavailable`` for these cells. Its approval mark stays off, so
+#: with ``CUSTOM_POLICY`` off the answer is the compare file's.
 _CUSTOM_POLICY_ON = (("none", "true"), ("tenant_false", "true"), ("install_false", "true"))
 _CHANGES_RIGHTS: dict[str, tuple[tuple[str, str], ...]] = {
     "msad-ssh-2022.x msad.ou.move": _CUSTOM_POLICY_ON,

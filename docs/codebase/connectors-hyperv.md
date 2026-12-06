@@ -157,10 +157,10 @@ The `path` input of `hyperv.disks.vhd.get`, `hyperv.disks.vhd.chain` and
 (`drive_letter_path`). Any other path is refused before anything goes to the
 host, and the three operations keep their levels.
 
-`hyperv.disks.vhd.chain` follows a parent only when its path starts with a
-drive letter, a colon and a slash. At any other parent the walk stops: the
-leaf and the links read so far stay in the answer, and the last row is
-`{Path, Read: "not_supported"}` for the parent that was not read.
+`hyperv.disks.vhd.chain` reads a parent only when its path starts with a
+drive letter, a colon and a slash; at any other parent the call is refused
+with an error that names this rule, and a chain of drive letter paths gives
+the fields of release 0.49.
 
 For a VM whose disk path does not start with a drive letter (for example a
 disk on a file share), `hyperv.disks.vhd.get` and `hyperv.disks.vhd.chain`

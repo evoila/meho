@@ -140,9 +140,11 @@ run approval does not cover them.
 takes the rights it inherits from its new parent, so a move changes who has
 access to it. Its approval flag stays off, like `user.create`. A person's
 call in the web interface waits for an approval click, as for every
-`dangerous` op, and a call made with a token waits too. With the switch
-`CUSTOM_POLICY` on, the change of rights in the domain also waits by the
-fixed rule `target_rights_waits`, and no standing grant covers it. A
+`dangerous` op. A call made with a token waits too, with one difference:
+with the switch `CUSTOM_POLICY` off, a service login with a matching
+standing grant runs the move at once. With `CUSTOM_POLICY` on, the change
+of rights in the domain waits by the fixed rule `target_rights_waits`, and
+no standing grant covers it. A
 satellite runner does not run it.
 
 The three `dangerous` ops (`user.delete`, `group.delete`, `computer.delete`) are

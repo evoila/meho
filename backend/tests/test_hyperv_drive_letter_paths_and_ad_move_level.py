@@ -9,9 +9,9 @@
   handler refuses it again before anything goes to the host. Each
   registered row keeps its risk level and its approval mark, and declares
   no address from the caller.
-* ``hyperv.disks.vhd.chain`` follows a parent only when its path starts with
-  a drive letter. It stops at any other parent and marks that link
-  ``not_supported``.
+* ``hyperv.disks.vhd.chain`` reads a parent only when its path starts with
+  a drive letter. At any other parent the call is refused; a chain of drive
+  letter paths gives the fields of release 0.49.
 * ``msad.ou.move``: the moved object takes the inherited rights of its new
   parent. The row declares ``changes_rights=True`` and registers at
   ``dangerous`` with no approval mark, the level the rule table gives. With
@@ -174,33 +174,61 @@ async def test_the_chain_script_checks_each_parent_ahead_of_its_read() -> None:
     with patch.object(connector, "_run_command", run_mock):
         await hyperv_disks_vhd_chain(connector, object(), {"path": "C:\\vm\\base.vhdx"})
     script = _script_from_call(run_mock)
-    check = f"if ($p -notmatch '{DRIVE_LETTER_PATH_PATTERN}') "
+    check = f"if ($p -notmatch '{DRIVE_LETTER_PATH_PATTERN}') {{ break }}; "
     assert check in script
-    assert "{ $chain += @{ Path = $p; Read = 'not_supported' }; break }; " in script
     assert script.index(check) < script.index("$v = Get-VHD -Path $p; ")
 
 
-async def test_the_chain_stops_at_a_parent_without_a_drive_letter() -> None:
+#: The fields of a successful ``hyperv.disks.vhd.chain`` answer and of each of
+#: its rows, as in release 0.49.
+_CHAIN_FIELDS = {"path", "rows", "total"}
+_CHAIN_ROW = (
+    "$chain += @{ Path = $v.Path; "
+    'VhdFormat = "$($v.VhdFormat)"; '
+    'VhdType = "$($v.VhdType)"; '
+    "Size = $v.Size; FileSize = $v.FileSize; ParentPath = $v.ParentPath }; "
+)
+
+
+async def test_a_chain_of_drive_letter_paths_gives_the_released_fields() -> None:
     connector = HypervConnector()
-    share = "\\\\fileserver\\vms\\base.vhdx"
     payload = (
         '{"rows":['
-        '{"Path":"C:\\\\vm\\\\leaf.avhdx","VhdType":"Differencing","ParentPath":"C:\\\\vm\\\\mid.avhdx"},'
-        '{"Path":"C:\\\\vm\\\\mid.avhdx","VhdType":"Differencing",'
-        '"ParentPath":"\\\\\\\\fileserver\\\\vms\\\\base.vhdx"},'
-        '{"Path":"\\\\\\\\fileserver\\\\vms\\\\base.vhdx","Read":"not_supported"}'
-        '],"total":3}'
+        '{"Path":"C:\\\\vm\\\\leaf.avhdx","VhdFormat":"VHDX","VhdType":"Differencing",'
+        '"Size":10,"FileSize":1,"ParentPath":"D:\\\\vm\\\\base.vhdx"},'
+        '{"Path":"D:\\\\vm\\\\base.vhdx","VhdFormat":"VHDX","VhdType":"Dynamic",'
+        '"Size":10,"FileSize":5,"ParentPath":null}'
+        '],"total":2}'
     )
-    with patch.object(connector, "_run_command", _run(payload)):
+    run_mock = _run(payload)
+    with patch.object(connector, "_run_command", run_mock):
         result = await hyperv_disks_vhd_chain(connector, object(), {"path": "C:\\vm\\leaf.avhdx"})
-    assert result["total"] == 3
-    assert [row["Path"] for row in result["rows"]] == [
-        "C:\\vm\\leaf.avhdx",
-        "C:\\vm\\mid.avhdx",
-        share,
-    ]
-    assert result["rows"][1]["ParentPath"] == share
-    assert result["rows"][2] == {"Path": share, "Read": "not_supported"}
+    script = _script_from_call(run_mock)
+    assert _CHAIN_ROW in script
+    assert script.count("$chain += ") == 1
+    assert set(result) == _CHAIN_FIELDS
+    assert result["total"] == 2
+    assert [set(row) for row in result["rows"]] == [
+        {"Path", "VhdFormat", "VhdType", "Size", "FileSize", "ParentPath"}
+    ] * 2
+
+
+async def test_the_chain_is_refused_at_a_parent_without_a_drive_letter() -> None:
+    connector = HypervConnector()
+    payload = (
+        '{"rows":['
+        '{"Path":"C:\\\\vm\\\\leaf.avhdx","VhdType":"Differencing",'
+        '"ParentPath":"C:\\\\vm\\\\mid.avhdx"},'
+        '{"Path":"C:\\\\vm\\\\mid.avhdx","VhdType":"Differencing",'
+        '"ParentPath":"\\\\\\\\fileserver\\\\vms\\\\base.vhdx"}'
+        '],"total":2}'
+    )
+    with (
+        patch.object(connector, "_run_command", _run(payload)),
+        pytest.raises(ValueError, match="drive letter, a colon and a slash") as refused,
+    ):
+        await hyperv_disks_vhd_chain(connector, object(), {"path": "C:\\vm\\leaf.avhdx"})
+    assert "fileserver" in str(refused.value)
 
 
 #: Each call of the stand-in move handler.

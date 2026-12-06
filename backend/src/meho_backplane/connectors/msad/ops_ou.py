@@ -113,8 +113,7 @@ async def msad_ou_move(
 
     Moves the object at ``identity`` (a distinguished name) under the new parent
     ``target_path`` (a distinguished name). Recoverable (move it back).
-    safety_level=dangerous: the object takes the inherited rights of its new
-    parent.
+    safety_level=dangerous.
     """
     identity = params["identity"]
     target_path = params["target_path"]
@@ -271,9 +270,9 @@ OU_OPS: tuple[MsadOp, ...] = (
         description=(
             "Runs ``Move-ADObject -Identity <dn> -TargetPath <parent-dn>`` — "
             "moves the object at ``identity`` under the parent at "
-            "``target_path``. safety_level=dangerous: the object takes the "
-            "inherited rights of its new parent. A "
-            "``ProtectedFromAccidentalDeletion`` object refuses the move."
+            "``target_path``. Recoverable (move it back). safety_level=dangerous. "
+            "Note: a ``ProtectedFromAccidentalDeletion`` object refuses the "
+            "move until the protection is cleared."
         ),
         parameter_schema={
             "type": "object",
@@ -318,8 +317,7 @@ OU_OPS: tuple[MsadOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Move an object or OU to a new parent OU (both given as "
-                "distinguished names). Recoverable; safety_level=dangerous, because the "
-                "object takes the inherited rights of its new parent. " + SSH_TRANSPORT_NOTE
+                "distinguished names). Recoverable; safety_level=dangerous. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "identity": "Required. DN of the object/OU to move.",

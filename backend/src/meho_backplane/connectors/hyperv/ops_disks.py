@@ -47,6 +47,7 @@ from meho_backplane.connectors.hyperv.ops import (
     SSH_TRANSPORT_NOTE,
     HypervOp,
     drive_letter_path,
+    has_drive_letter,
     hyperv_list_read,
     normalise_json_rows,
 )
@@ -135,9 +136,9 @@ async def hyperv_disks_vhd_chain(
     Walks ``ParentPath`` from the given leaf disk to the base, returning one row
     per link (Path, VhdFormat, VhdType, Size, FileSize, ParentPath) ordered
     leaf → base. A single-file (non-differencing) disk yields a one-row chain.
-    The walk follows a parent only when its path starts with a drive letter, a
-    colon and a slash; it stops at any other parent, and that last row is
-    ``{Path, Read: 'not_supported'}``. Read-only.
+    The walk reads a parent only when its path starts with a drive letter, a
+    colon and a slash. At any other parent it stops, and the call is refused
+    with ``ValueError``. Read-only.
     """
     p = ps_single_quote(drive_letter_path(params["path"]))
     script = (
@@ -146,7 +147,7 @@ async def hyperv_disks_vhd_chain(
         "$chain = @(); "
         "while ($p) { "
         f"if ($p -notmatch {ps_single_quote(DRIVE_LETTER_PATH_PATTERN)}) "
-        "{ $chain += @{ Path = $p; Read = 'not_supported' }; break }; "
+        "{ break }; "
         "$v = Get-VHD -Path $p; "
         "$chain += @{ Path = $v.Path; "
         'VhdFormat = "$($v.VhdFormat)"; '
@@ -158,6 +159,11 @@ async def hyperv_disks_vhd_chain(
     payload = await pwsh_run(connector, target, script, operator=operator)
     raw_rows = payload.get("rows") if isinstance(payload, dict) else payload
     rows = normalise_json_rows(raw_rows)
+    parent = rows[-1].get("ParentPath") if rows else None
+    if parent and not has_drive_letter(parent):
+        raise ValueError(
+            f"parent disk path must start with a drive letter, a colon and a slash; got {parent!r}"
+        )
     return {"path": params["path"], "rows": rows, "total": len(rows)}
 
 

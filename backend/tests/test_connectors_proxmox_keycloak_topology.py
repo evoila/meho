@@ -29,7 +29,7 @@ from meho_backplane.topology.testing import assert_valid_topology_hints
 
 def _operator() -> Operator:
     return Operator(
-        sub="damir@evoila.test",
+        sub="topology-test-operator",
         raw_jwt="test-jwt",
         tenant_id=uuid.uuid4(),
         tenant_role=TenantRole.OPERATOR,

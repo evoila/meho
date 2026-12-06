@@ -491,6 +491,7 @@
               group: "nodes",
               data: { id: gid, name: label, kind: "group-container" },
               classes: "group-container",
+              selectable: false,
             });
           }
         });
@@ -507,7 +508,11 @@
       }
     }
 
+    let activeLens = "all";
+    let activeImpactRootId = null;
+
     function clearFocusClasses() {
+      activeImpactRootId = null;
       cy.elements().removeClass("dimmed impact-downstream impact-upstream impact-edge");
       if (resetBtn) resetBtn.classList.add("hidden");
       if (impactStatus) {
@@ -606,6 +611,7 @@
       });
 
       root.select();
+      activeImpactRootId = root.id();
       if (resetBtn) resetBtn.classList.remove("hidden");
       if (impactStatus) {
         impactStatus.textContent =
@@ -614,11 +620,10 @@
       }
     }
 
-    window.__mehoHighlightBlastRadius = highlightBlastRadius;
-
     function applyLens(lens) {
+      activeLens = lens || "all";
       clearFocusClasses();
-      if (lens === "all") {
+      if (activeLens === "all") {
         cy.fit(undefined, 30);
         return;
       }
@@ -698,6 +703,7 @@
     }
     if (resetBtn) {
       resetBtn.addEventListener("click", function () {
+        activeLens = "all";
         clearFocusClasses();
         if (lensBar) {
           lensBar.querySelectorAll("button[data-topo-lens]").forEach(function (other) {
@@ -780,12 +786,34 @@
       cy.one("layoutstop", function () {
         const node = cy.getElementById(selectedId);
         if (node && node.length > 0) {
+          currentSelectedId = selectedId;
+          if (blastBtn) blastBtn.disabled = false;
           node.select();
           cy.center(node);
           openDrawerForNode(selectedId);
         }
       });
     }
+
+    // Delegated handler for the drawer's "Highlight impact" button (graph view only).
+    document.body.addEventListener("click", function (event) {
+      const btn =
+        event.target && event.target.closest
+          ? event.target.closest('[data-action="highlight-impact"]')
+          : null;
+      if (!btn) return;
+      const targetId = btn.getAttribute("data-node-id") || currentSelectedId;
+      if (targetId) highlightBlastRadius(targetId);
+    });
+
+    // Reveal the graph-only "Highlight impact" button whenever a drawer swaps in.
+    document.body.addEventListener("htmx:afterSwap", function (event) {
+      const target = event && event.detail ? event.detail.target : null;
+      if (!target || target.id !== "node-drawer") return;
+      target.querySelectorAll('[data-action="highlight-impact"]').forEach(function (el) {
+        el.classList.remove("hidden");
+      });
+    });
 
     // Run the initial layout now that every init-time listener --
     // including the ``?selected`` cross-link ``layoutstop`` handler
@@ -814,21 +842,27 @@
       if (!Array.isArray(fresh)) {
         return;
       }
+      const prevImpactRoot = activeImpactRootId;
+      const prevLens = activeLens;
       cy.batch(function () {
         cy.elements().remove();
         cy.add(fresh);
       });
-      // Re-run the layout with ``preserveViewport=true`` so it lays
-      // out incoming nodes WITHOUT re-fitting the canvas (cose-bilkent
-      // defaults to ``fit: true`` which would zoom-to-fit
-      // asynchronously and override any synchronous pan/zoom restore
-      // a previous version of this code attempted) AND without
-      // re-randomising positions (the operator's mental map of the
-      // graph must survive each 30s tick). This is the "refresh data,
-      // keep view" contract documented in #882.
+      if (groupToggle && groupToggle.checked) {
+        applyTargetGrouping(true, false);
+      }
+      if (sensorsToggle && !sensorsToggle.checked) {
+        cy.nodes().not(".group-container").addClass("sensors-off");
+      }
       const layoutSelectEl = document.getElementById("topology-graph-layout");
       const layoutName = layoutSelectEl ? layoutSelectEl.value : "cose-bilkent";
       cy.layout(layoutOptions(layoutName, true)).run();
+      // Re-apply active focus (blast-radius or lens) so 30s polls preserve operator view.
+      if (prevImpactRoot && cy.getElementById(prevImpactRoot).length > 0) {
+        highlightBlastRadius(prevImpactRoot);
+      } else if (prevLens && prevLens !== "all") {
+        applyLens(prevLens);
+      }
       // Re-apply the path highlight if the new payload carries one.
       const newPathNodes = readJsonIsland("topology-graph-path-nodes") || [];
       highlightPathNodes(cy, newPathNodes);

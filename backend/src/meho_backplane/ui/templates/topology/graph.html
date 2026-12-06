@@ -204,20 +204,24 @@
       <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Topology lenses" id="topology-lens-bar">
         <span class="text-subtle mr-0.5 font-medium">Lens:</span>
         <button type="button" class="btn btn-xs btn-primary" data-topo-lens="all" aria-pressed="true">All</button>
+        {% if not overlay_mode %}
         <button type="button" class="btn btn-xs btn-ghost" data-topo-lens="unhealthy" aria-pressed="false">
           Unhealthy
           {% if _hs.critical + _hs.warning > 0 %}
             <span class="badge badge-error badge-xs ml-1">{{ _hs.critical + _hs.warning }}</span>
           {% endif %}
         </button>
+        {% endif %}
         <button type="button" class="btn btn-xs btn-ghost" data-topo-lens="compute" aria-pressed="false">Compute &amp; Storage</button>
         <button type="button" class="btn btn-xs btn-ghost" data-topo-lens="network" aria-pressed="false">Network &amp; NSX</button>
+        {% if not overlay_mode %}
         <button type="button" class="btn btn-xs btn-ghost" data-topo-lens="stitched" aria-pressed="false">
           Stitched seams
           {% if _hs.stitched > 0 %}
             <span class="badge badge-primary badge-xs ml-1">{{ _hs.stitched }}</span>
           {% endif %}
         </button>
+        {% endif %}
       </div>
 
       {# Live canvas controls #}
@@ -232,6 +236,7 @@
         <button type="button" id="topology-fit-btn" class="btn btn-ghost btn-xs">
           Fit
         </button>
+        {% if not overlay_mode %}
         <label class="flex items-center gap-1.5 cursor-pointer text-xs text-muted">
           <input type="checkbox" id="topology-sensors-toggle" class="checkbox checkbox-xs" checked />
           <span>Sensors</span>
@@ -240,6 +245,7 @@
           <input type="checkbox" id="topology-group-toggle" class="checkbox checkbox-xs" />
           <span>Group</span>
         </label>
+        {% endif %}
         <label class="flex flex-row items-center gap-1.5">
           <span class="whitespace-nowrap text-subtle">Layout</span>
           <select

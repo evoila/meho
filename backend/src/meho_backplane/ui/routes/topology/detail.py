@@ -367,18 +367,15 @@ async def _fetch_node_health(
     tenant_id: uuid.UUID,
     node: GraphNode,
 ) -> NodeHealth:
-    all_nodes = list(
-        (
-            await db_session.execute(
-                select(GraphNode).where(
-                    GraphNode.tenant_id == tenant_id,
-                    GraphNode.last_seen.is_not(None),
-                )
+    name_rows = (
+        await db_session.execute(
+            select(GraphNode.id, GraphNode.name).where(
+                GraphNode.tenant_id == tenant_id,
+                GraphNode.last_seen.is_not(None),
+                not_legacy_scope(GraphNode.source_scope),
             )
         )
-        .scalars()
-        .all()
-    )
+    ).all()
     all_edges = list(
         (
             await db_session.execute(
@@ -391,8 +388,8 @@ async def _fetch_node_health(
         .scalars()
         .all()
     )
-    hmap = await load_tenant_node_health(db_session, tenant_id, nodes=all_nodes)
-    compute_propagated_health(hmap, all_edges, {n.id: n.name for n in all_nodes})
+    hmap = await load_tenant_node_health(db_session, tenant_id)
+    compute_propagated_health(hmap, all_edges, {row.id: row.name for row in name_rows})
     return hmap.get(node.id) or NodeHealth(node.id)
 
 

@@ -481,7 +481,7 @@ async def test_declarative_rule_harvests_via_read_operation() -> None:
             session.add(target)
 
         op = Operator(
-            sub="damir@evoila.test",
+            sub="topology-test-operator",
             raw_jwt="tok",
             tenant_id=tenant_id,
             tenant_role=TenantRole.OPERATOR,

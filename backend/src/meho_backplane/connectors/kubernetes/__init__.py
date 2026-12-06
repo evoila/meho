@@ -165,3 +165,6 @@ register_connector_v2(
 # connector subpackage has self-registered by the time the runner
 # iterates. Mirrors the Vault pattern from #390 (T-Refactor-Vault).
 register_typed_op_registrar(register_kubernetes_typed_operations)
+
+# Register passive topology read projector(s) once ops are fully initialized.
+from meho_backplane.connectors.kubernetes import _topology as _k8s_topology  # noqa: E402, F401

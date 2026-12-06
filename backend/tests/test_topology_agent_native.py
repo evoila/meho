@@ -52,7 +52,7 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 def _op(tenant_id: uuid.UUID) -> Operator:
     return Operator(
-        sub="damir@evoila.test",
+        sub="topology-test-operator",
         raw_jwt="test-jwt",
         tenant_id=tenant_id,
         tenant_role=TenantRole.TENANT_ADMIN,
@@ -184,7 +184,7 @@ async def test_resolve_sensor_graph_node_and_advisory_end_to_end() -> None:
                 severity="critical",
                 last_state="critical",
                 last_value=94.0,
-                created_by_sub="damir@evoila.test",
+                created_by_sub="topology-test-operator",
             )
         )
 
@@ -199,7 +199,7 @@ async def test_resolve_sensor_graph_node_and_advisory_end_to_end() -> None:
     assert advisory["dependent_count"] == 1
     assert advisory["dependents_by_kind"] == {"vm": 1}
     assert "Affects 1 downstream asset(s)" in advisory["summary"]
-    assert advisory["topology_url"].startswith("/ui/topology?view=graph&name=ds-nvme-01")
+    assert advisory["topology_url"] == "/ui/topology?view=graph&from=ds-nvme-01&from_kind=datastore"
 
     # And falls back to target root when params carry no specific asset
     fallback_adv = await build_operation_topology_advisory(
@@ -291,3 +291,22 @@ def test_build_elements_stamps_group_label_from_target_nodes() -> None:
     )
     els = _build_elements([t_node, vm_node], [])
     assert all(e["data"]["group_label"] == "vc-outer" for e in els)  # type: ignore[index]
+
+
+def test_review_regressions_identity_and_sensor_unbind() -> None:
+    from meho_backplane.checks.sensor_edit import SensorUpdate
+    from meho_backplane.topology.identity import normalize_identity
+
+    # Unroutable IP literals must never fall through into fqdn
+    for bad_ip in ("127.0.0.1", "0.0.0.0", "169.254.169.254", "224.0.0.1", "::1"):
+        assert normalize_identity("fqdn", bad_ip) is None
+        assert normalize_identity("hostname", bad_ip) is None
+    # Generic SMBIOS placeholder serials must be filtered
+    assert normalize_identity("serial", "To Be Filled By O.E.M.") is None
+    assert normalize_identity("serial", "Default string") is None
+    assert normalize_identity("serial", "ABC123XYZ") == ("serial", "abc123xyz")
+
+    # Explicit null unbinding on SensorUpdate is accepted
+    unbind = SensorUpdate.model_validate({"graph_node_id": None})
+    assert "graph_node_id" in unbind.model_fields_set
+    assert unbind.graph_node_id is None

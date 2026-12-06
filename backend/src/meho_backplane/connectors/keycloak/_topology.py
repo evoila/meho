@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import structlog
@@ -120,7 +121,9 @@ async def discover_keycloak_topology(
         if not rname:
             continue
         try:
-            raw_idps = await get_list(f"/admin/realms/{rname}/identity-provider/instances")
+            raw_idps = await get_list(
+                f"/admin/realms/{quote(rname, safe='')}/identity-provider/instances"
+            )
             idps_by_realm[rname] = [dict(i) for i in raw_idps if isinstance(i, Mapping)]
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in (403, 404):

@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import GraphEdge, GraphNode, Sensor
@@ -190,7 +190,7 @@ async def load_tenant_node_health(
             await session.execute(
                 select(Sensor).where(
                     Sensor.tenant_id == tenant_id,
-                    Sensor.status != "deleted",
+                    Sensor.status == "active",
                 )
             )
         )
@@ -208,6 +208,10 @@ async def load_tenant_node_health(
                         GraphNode.tenant_id == tenant_id,
                         GraphNode.kind == "target",
                         GraphNode.last_seen.is_not(None),
+                        or_(
+                            GraphNode.source_scope.is_(None),
+                            GraphNode.source_scope.not_like("legacy:%"),
+                        ),
                     )
                 )
             )
@@ -284,7 +288,11 @@ def compute_propagated_health(
     # Build reverse adjacency: dependency -> list of dependent node ids
     dependents_of: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
     for edge in edges:
-        if edge.last_seen is None or edge.kind not in _PROPAGATION_EDGE_KINDS:
+        if (
+            edge.last_seen is None
+            or edge.kind not in _PROPAGATION_EDGE_KINDS
+            or (edge.properties or {}).get("superseded_by")
+        ):
             continue
         dependents_of[edge.to_node_id].append(edge.from_node_id)
         if edge.kind == "same-as":

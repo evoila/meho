@@ -285,7 +285,7 @@ def project_payload_with_rule(
                     if not isinstance(cand, (str, int)):
                         continue
                     sval = str(cand).strip()
-                    if not sval:
+                    if not sval or len(sval) > 255:
                         continue
                     pair = (ident_spec.key_type, sval)
                     if pair not in seen_idents:
@@ -293,12 +293,27 @@ def project_payload_with_rule(
                         idents.append(IdentityHint(key_type=ident_spec.key_type, key_value=sval))
 
         nkey = (spec.kind, node_name)
-        if nkey not in nodes_by_key:
+        existing = nodes_by_key.get(nkey)
+        if existing is None:
             nodes_by_key[nkey] = NodeHint(
                 kind=spec.kind,
                 name=node_name,
                 properties=props,
                 identities=tuple(idents),
+            )
+        else:
+            merged_props = {**existing.properties, **props}
+            merged_idents = list(existing.identities)
+            existing_pairs = {(i.key_type, i.key_value) for i in existing.identities}
+            for ident in idents:
+                if (ident.key_type, ident.key_value) not in existing_pairs:
+                    existing_pairs.add((ident.key_type, ident.key_value))
+                    merged_idents.append(ident)
+            nodes_by_key[nkey] = NodeHint(
+                kind=spec.kind,
+                name=node_name,
+                properties=merged_props,
+                identities=tuple(merged_idents),
             )
 
         for edge_spec in spec.edges:
@@ -324,6 +339,8 @@ def project_payload_with_rule(
                 peer_kind = edge_spec.to_kind
 
             for peer_name in peer_names:
+                if (spec.kind, node_name) == (peer_kind, peer_name):
+                    continue
                 if edge_spec.emit_stub_peer and (peer_kind, peer_name) not in nodes_by_key:
                     nodes_by_key[(peer_kind, peer_name)] = NodeHint(
                         kind=peer_kind,

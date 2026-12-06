@@ -135,14 +135,18 @@ async def build_operation_topology_advisory(
                 continue
             root = result.get("root") or {}
             anchor_name = str(root.get("name") or query)
+            anchor_kind = root.get("kind")
             dep_count = int(result.get("blast_radius_count") or 0)
             by_kind = dict(result.get("by_kind") or {})
             high_risk = [str(item) for item in (result.get("high_risk_impacted") or [])]
             unhealthy_up = list(result.get("unhealthy_upstream_causes") or [])
+            topo_url = f"/ui/topology?view=graph&from={quote(anchor_name, safe='')}"
+            if isinstance(anchor_kind, str) and anchor_kind:
+                topo_url += f"&from_kind={quote(anchor_kind, safe='')}"
             return {
                 "anchor": {
                     "name": anchor_name,
-                    "kind": root.get("kind"),
+                    "kind": anchor_kind,
                     "health": (root.get("health") or {}).get("effective_state", "none"),
                 },
                 "dependent_count": dep_count,
@@ -156,7 +160,7 @@ async def build_operation_topology_advisory(
                     high_risk=high_risk,
                     unhealthy_upstream=unhealthy_up,
                 ),
-                "topology_url": f"/ui/topology?view=graph&name={quote(anchor_name, safe='')}",
+                "topology_url": topo_url,
             }
     except Exception as exc:  # pragma: no cover - fail-open safety net
         _log.debug(

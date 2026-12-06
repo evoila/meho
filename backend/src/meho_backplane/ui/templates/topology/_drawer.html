@@ -360,8 +360,9 @@
     <footer class="mt-2 flex flex-wrap justify-end gap-2">
       <button
         type="button"
-        class="btn btn-outline btn-xs"
-        onclick="if (window.__mehoHighlightBlastRadius) window.__mehoHighlightBlastRadius()"
+        class="btn btn-outline btn-xs hidden"
+        data-action="highlight-impact"
+        data-node-id="{{ node.id }}"
       >
         Highlight impact
       </button>

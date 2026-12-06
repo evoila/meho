@@ -11678,6 +11678,8 @@ type SensorCreate struct {
 	CronExpr            *string                 `json:"cron_expr"`
 	ForSeconds          *int                    `json:"for_seconds,omitempty"`
 	Force               *bool                   `json:"force,omitempty"`
+	GraphNode           *string                 `json:"graph_node"`
+	GraphNodeId         *openapi_types.UUID     `json:"graph_node_id"`
 	IdentitySub         *string                 `json:"identity_sub,omitempty"`
 	IntervalSeconds     *int                    `json:"interval_seconds"`
 	Name                string                  `json:"name"`
@@ -11760,6 +11762,7 @@ type SensorRead struct {
 	CreatedBySub        string                  `json:"created_by_sub"`
 	CronExpr            *string                 `json:"cron_expr"`
 	ForSeconds          int                     `json:"for_seconds"`
+	GraphNodeId         *openapi_types.UUID     `json:"graph_node_id"`
 	Id                  openapi_types.UUID      `json:"id"`
 	IdentitySub         string                  `json:"identity_sub"`
 	IntervalSeconds     *int                    `json:"interval_seconds"`
@@ -11937,6 +11940,8 @@ type SensorUpdate struct {
 	CadenceKind     *SensorCadenceKind      `json:"cadence_kind,omitempty"`
 	ConnectorId     *string                 `json:"connector_id"`
 	CronExpr        *string                 `json:"cron_expr"`
+	GraphNode       *string                 `json:"graph_node"`
+	GraphNodeId     *openapi_types.UUID     `json:"graph_node_id"`
 	IntervalSeconds *int                    `json:"interval_seconds"`
 	Name            *string                 `json:"name"`
 	OpId            *string                 `json:"op_id"`

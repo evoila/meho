@@ -149,9 +149,24 @@ def _matching_projectors(product: str, op_id: str) -> list[ReadProjector]:
     ]
 
 
+#: Reserved conflict/supersession keys owned by full reconcile, never overwritten
+#: by passive observation payloads.
+_RESERVED_MARKER_KEYS: tuple[str, ...] = ("superseded_by", "conflicts_with")
+
+#: Hard cap on distinct nodes processed in a single passive read harvest so
+#: huge list responses never stall ``call_operation`` or exceed SQLite bind limits.
+_MAX_OBSERVED_NODES: int = 500
+
+
+def _strip_reserved(properties: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in properties.items() if k not in _RESERVED_MARKER_KEYS}
+
+
 def _merge_properties(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
     merged = dict(existing)
     for key, value in incoming.items():
+        if key in _RESERVED_MARKER_KEYS:
+            continue
         if value is not None:
             merged[key] = value
     return merged
@@ -174,10 +189,34 @@ async def upsert_observed_topology(
     scoped = await read_identity_mode(session, lock=True) == "scoped"
     now = hints.discovered_at or datetime.now(UTC)
 
-    # Deduplicate incoming hints by (kind, name)
+    # Deduplicate incoming hints by (kind, name), merging properties & identities
+    # and enforcing a per-harvest bound so large lists stay fast.
     node_hints: dict[tuple[str, str], NodeHint] = {}
     for nh in hints.nodes:
-        node_hints[(nh.kind, nh.name)] = nh
+        key = (nh.kind, nh.name)
+        existing = node_hints.get(key)
+        if existing is None:
+            if len(node_hints) >= _MAX_OBSERVED_NODES:
+                continue
+            node_hints[key] = nh
+        else:
+            merged_props = {**existing.properties, **nh.properties}
+            seen_ids = {(i.key_type, i.key_value) for i in existing.identities}
+            merged_ids = list(existing.identities)
+            for ident in nh.identities:
+                pair = (ident.key_type, ident.key_value)
+                if pair not in seen_ids:
+                    seen_ids.add(pair)
+                    merged_ids.append(ident)
+            node_hints[key] = NodeHint(
+                kind=nh.kind,
+                name=nh.name,
+                properties=merged_props,
+                identities=tuple(merged_ids),
+            )
+
+    if not node_hints:
+        return ObserveResult()
 
     names = sorted({name for _kind, name in node_hints})
     kinds = sorted({kind for kind, _name in node_hints})
@@ -201,7 +240,7 @@ async def upsert_observed_topology(
         expected_scope = (
             scope_for_discovered_node(target_id, existing_node.kind) if scoped else None
         )
-        if scoped and existing_node.source_scope not in (None, expected_scope):
+        if scoped and existing_node.source_scope != expected_scope:
             continue
         existing_by_key[(existing_node.kind, existing_node.name)] = existing_node
 
@@ -210,7 +249,7 @@ async def upsert_observed_topology(
     identities_by_node: dict[uuid.UUID, set[IdentityPair]] = {}
 
     for (kind, name), nh in node_hints.items():
-        props = dict(nh.properties)
+        props = _strip_reserved(dict(nh.properties))
         node_row = existing_by_key.get((kind, name))
         if node_row is None:
             new_node = GraphNode(
@@ -225,6 +264,7 @@ async def upsert_observed_topology(
                 first_seen=now,
                 last_seen=now,
                 source_scope=scope_for_discovered_node(target_id, kind) if scoped else None,
+                source_scope_provenance="refresh" if scoped else None,
             )
             session.add(new_node)
             record_node_change(
@@ -314,13 +354,13 @@ async def upsert_observed_topology(
         for eh in hints.edges:
             from_id = key_to_id.get((eh.from_kind, eh.from_name))
             to_id = key_to_id.get((eh.to_kind, eh.to_name))
-            if from_id is None or to_id is None:
+            if from_id is None or to_id is None or from_id == to_id:
                 continue
             ek = (from_id, to_id, eh.kind)
             if ek in seen_edge_keys:
                 continue
             seen_edge_keys.add(ek)
-            props = dict(eh.properties)
+            props = _strip_reserved(dict(eh.properties))
             edge_row = edge_map.get(ek)
             if edge_row is None:
                 new_edge = GraphEdge(

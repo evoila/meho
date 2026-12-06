@@ -66,7 +66,7 @@ from collections.abc import Sequence
 from datetime import datetime
 
 import structlog
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -548,12 +548,19 @@ async def resolve_sensor_graph_node_id(
     graph_node_id: uuid.UUID | None = None,
     graph_node: str | None = None,
 ) -> uuid.UUID | None:
-    """Resolve and tenant-verify a sensor's pinned topology node UUID."""
+    """Resolve and tenant-verify a sensor's pinned live non-legacy topology node UUID."""
+    not_legacy = or_(
+        GraphNode.source_scope.is_(None),
+        GraphNode.source_scope.not_like("legacy:%"),
+    )
+
     if graph_node_id is not None:
         exists = await session.scalar(
             select(GraphNode.id).where(
                 GraphNode.tenant_id == tenant_id,
                 GraphNode.id == graph_node_id,
+                GraphNode.last_seen.is_not(None),
+                not_legacy,
             )
         )
         if exists is None:
@@ -574,42 +581,68 @@ async def resolve_sensor_graph_node_id(
             select(GraphNode.id).where(
                 GraphNode.tenant_id == tenant_id,
                 GraphNode.id == parsed,
+                GraphNode.last_seen.is_not(None),
+                not_legacy,
             )
         )
         if exists_by_uuid is not None:
             return exists_by_uuid
 
-    # 2. Exact live node name (case-insensitive)
-    live_nodes = (
+    # 2. Exact live node name (case-insensitive) in SQL — fail closed on ambiguity
+    ref_l = ref.lower()
+    name_matches = list(
         (
             await session.execute(
-                select(GraphNode).where(
+                select(GraphNode.id)
+                .where(
                     GraphNode.tenant_id == tenant_id,
                     GraphNode.last_seen.is_not(None),
+                    not_legacy,
+                    func.lower(GraphNode.name) == ref_l,
                 )
+                .limit(2)
             )
         )
         .scalars()
         .all()
     )
-    ref_l = ref.lower()
-    for node in live_nodes:
-        if node.name.lower() == ref_l:
-            return node.id
+    if len(name_matches) == 1:
+        return name_matches[0]
+    if len(name_matches) > 1:
+        raise SensorGraphNodeNotFoundError(f"ambiguous topology node name: {ref}")
 
     # 3. Canonical identity lookup (IP / FQDN / MAC / BIOS UUID)
-    ident_match = await session.scalar(
-        select(GraphNodeIdentity.node_id)
-        .join(GraphNode, GraphNode.id == GraphNodeIdentity.node_id)
-        .where(
-            GraphNodeIdentity.tenant_id == tenant_id,
-            GraphNodeIdentity.key_value == ref_l,
-            GraphNode.last_seen.is_not(None),
+    from meho_backplane.topology.identity import normalize_identity
+
+    candidate_vals = {ref_l}
+    for kt in ("ip", "fqdn", "mac", "bios-uuid"):
+        norm = normalize_identity(kt, ref)
+        if norm is not None:
+            candidate_vals.add(norm[1])
+
+    ident_matches = list(
+        (
+            await session.execute(
+                select(GraphNodeIdentity.node_id)
+                .join(GraphNode, GraphNode.id == GraphNodeIdentity.node_id)
+                .where(
+                    GraphNodeIdentity.tenant_id == tenant_id,
+                    GraphNode.tenant_id == tenant_id,
+                    GraphNodeIdentity.key_value.in_(candidate_vals),
+                    GraphNode.last_seen.is_not(None),
+                    not_legacy,
+                )
+                .distinct()
+                .limit(2)
+            )
         )
-        .limit(1)
+        .scalars()
+        .all()
     )
-    if ident_match is not None:
-        return ident_match
+    if len(ident_matches) == 1:
+        return ident_matches[0]
+    if len(ident_matches) > 1:
+        raise SensorGraphNodeNotFoundError(f"ambiguous topology identity: {ref}")
 
     raise SensorGraphNodeNotFoundError(ref)
 

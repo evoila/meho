@@ -1133,21 +1133,24 @@ async def _apply_reconcile(
                 nh,
                 target_host=target_host if nh.kind == "target" else None,
             )
-        if identities_by_node:
+        touched_node_ids = set(all_key_to_id.values()) | set(identities_by_node.keys())
+        if touched_node_ids:
             await session.flush()
-            await sync_node_identities(
-                session,
-                tenant_id=tenant_id,
-                node_identities=identities_by_node,
-                now=now,
-                prune_missing=True,
-            )
+            if identities_by_node:
+                await sync_node_identities(
+                    session,
+                    tenant_id=tenant_id,
+                    node_identities=identities_by_node,
+                    now=now,
+                    prune_missing=True,
+                )
             stitch_added, stitch_updated, stitch_removed = await stitch_tenant_identities(
                 session,
                 tenant_id=tenant_id,
-                updated_node_ids=set(identities_by_node.keys()),
+                updated_node_ids=touched_node_ids,
                 now=now,
                 audit_id=audit_id,
+                prune_stale=True,
             )
             added_edges += stitch_added
             updated_edges += stitch_updated

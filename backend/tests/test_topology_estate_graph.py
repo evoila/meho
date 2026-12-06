@@ -48,7 +48,7 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
 
 
-def _op(tenant_id: uuid.UUID, sub: str = "damir@evoila.test") -> Operator:
+def _op(tenant_id: uuid.UUID, sub: str = "topology-test-operator") -> Operator:
     return Operator(
         sub=sub,
         raw_jwt="test-jwt",
@@ -294,7 +294,7 @@ async def test_nested_vcf_auto_stitching_sensor_health_and_explore() -> None:
                 last_value=4.4,
                 last_evaluated_at=now,
                 state_since=now,
-                created_by_sub="damir@evoila.test",
+                created_by_sub="topology-test-operator",
             )
         )
 

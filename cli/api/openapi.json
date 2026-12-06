@@ -46231,6 +46231,19 @@
             "nullable": true,
             "title": "Target"
           },
+          "graph_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Graph Node Id"
+          },
+          "graph_node": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "nullable": true,
+            "title": "Graph Node"
+          },
           "params": {
             "additionalProperties": true,
             "type": "object",
@@ -46372,6 +46385,12 @@
             "type": "object",
             "nullable": true,
             "title": "Target"
+          },
+          "graph_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Graph Node Id"
           },
           "params": {
             "additionalProperties": true,
@@ -46742,6 +46761,19 @@
           "severity": {
             "$ref": "#/components/schemas/SensorSeverity",
             "nullable": true
+          },
+          "graph_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Graph Node Id"
+          },
+          "graph_node": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "nullable": true,
+            "title": "Graph Node"
           },
           "status": {
             "type": "string",

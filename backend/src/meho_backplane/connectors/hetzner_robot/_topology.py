@@ -52,13 +52,7 @@ from meho_backplane.connectors.schemas import (
     NodeKind,
     TopologyHints,
 )
-from meho_backplane.topology.declarative import (
-    DeclarativeProjectionRule,
-    EdgeProjectionSpec,
-    IdentityProjectionSpec,
-    NodeProjectionSpec,
-    register_declarative_rule,
-)
+from meho_backplane.topology.observe import register_read_projector
 
 __all__ = [
     "build_topology_hints",
@@ -408,26 +402,30 @@ def build_topology_hints(
     )
 
 
-register_declarative_rule(
-    DeclarativeProjectionRule(
-        product="hetzner",
-        op_id_prefix="hetzner.server.list",
-        node=NodeProjectionSpec(
-            kind="host",
-            name_path="server_name",
-            properties={
-                "server_number": "server_number",
-                "server_ip": "server_ip",
-                "product": "product",
-                "dc": "dc",
-                "status": "status",
-            },
-            identities=(
-                IdentityProjectionSpec(key_type="ip", path="server_ip"),
-                IdentityProjectionSpec(key_type="ip", path="ip"),
-                IdentityProjectionSpec(key_type="fqdn", path="server_name"),
-            ),
-            edges=(EdgeProjectionSpec(kind="belongs-to", to_target_root=True),),
-        ),
-    )
+def _project_hetzner_server_list(
+    target: Any,
+    _op_id: str,
+    payload: Any,
+) -> TopologyHints | None:
+    """Passively project ``GET:/server`` list responses into host topology hints."""
+    raw_items: Any = payload
+    if isinstance(payload, Mapping) and isinstance(payload.get("server"), list):
+        raw_items = payload["server"]
+    if not isinstance(raw_items, list) or not raw_items:
+        return None
+    servers: list[dict[str, Any]] = []
+    for entry in raw_items:
+        inner = entry.get("server", entry) if isinstance(entry, Mapping) else None
+        if isinstance(inner, Mapping):
+            servers.append(dict(inner))
+    if not servers:
+        return None
+    target_name = getattr(target, "name", None) or str(getattr(target, "id", "hetzner"))
+    return build_topology_hints(str(target_name), servers, [], [])
+
+
+register_read_projector(
+    product="hetzner",
+    op_id_prefix="GET:/server",
+    projector=_project_hetzner_server_list,
 )

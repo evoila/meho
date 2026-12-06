@@ -28,7 +28,8 @@ from meho_backplane.topology.health import (
     compute_propagated_health,
     load_tenant_node_health,
 )
-from meho_backplane.topology.resolvers import NodeNotFoundError, resolve_node
+from meho_backplane.topology.identity import normalize_identity
+from meho_backplane.topology.resolvers import AmbiguousNodeError, NodeNotFoundError, resolve_node
 
 __all__ = [
     "analyze_impact",
@@ -139,7 +140,9 @@ async def search_nodes(
             {"key_type": ident.key_type, "key_value": ident.key_value}
         )
 
-    health_map = await load_tenant_node_health(session, tenant_id, nodes=all_nodes)
+    # Load target-fallback health across all live non-legacy targets (not just
+    # filtered search candidates) and full live id->name map for propagation.
+    health_map = await load_tenant_node_health(session, tenant_id)
     live_edges = list(
         (
             await session.execute(
@@ -152,7 +155,19 @@ async def search_nodes(
         .scalars()
         .all()
     )
-    compute_propagated_health(health_map, live_edges, {n.id: n.name for n in all_nodes})
+    name_rows = (
+        await session.execute(
+            select(GraphNode.id, GraphNode.name).where(
+                GraphNode.tenant_id == tenant_id,
+                GraphNode.last_seen.is_not(None),
+                or_(
+                    GraphNode.source_scope.is_(None),
+                    GraphNode.source_scope.not_like("legacy:%"),
+                ),
+            )
+        )
+    ).all()
+    compute_propagated_health(health_map, live_edges, {row.id: row.name for row in name_rows})
 
     matched: list[tuple[int, GraphNode]] = []
     for node in all_nodes:
@@ -240,15 +255,20 @@ async def _resolve_node_or_identity(
     try:
         return await resolve_node(session, tenant_id, name_or_ident, kind=kind)
     except NodeNotFoundError:
-        # Fallback: look up by exact canonical identity (e.g. IP, FQDN, BIOS UUID)
-        ident_val = name_or_ident.strip().lower()
+        # Fallback: look up by exact canonical identity (e.g. IP, FQDN, MAC, BIOS UUID)
+        raw = name_or_ident.strip()
+        candidate_vals = {raw.lower()}
+        for kt in ("ip", "fqdn", "mac", "bios-uuid"):
+            norm = normalize_identity(kt, raw)
+            if norm is not None:
+                candidate_vals.add(norm[1])
         ident_node_ids = list(
             (
                 await session.execute(
                     select(GraphNodeIdentity.node_id)
                     .where(
                         GraphNodeIdentity.tenant_id == tenant_id,
-                        GraphNodeIdentity.key_value == ident_val,
+                        GraphNodeIdentity.key_value.in_(candidate_vals),
                     )
                     .distinct()
                 )
@@ -262,12 +282,21 @@ async def _resolve_node_or_identity(
             GraphNode.tenant_id == tenant_id,
             GraphNode.id.in_(ident_node_ids),
             GraphNode.last_seen.is_not(None),
+            or_(
+                GraphNode.source_scope.is_(None),
+                GraphNode.source_scope.not_like("legacy:%"),
+            ),
         )
         if kind:
             q = q.where(GraphNode.kind == kind)
         candidates = list((await session.execute(q)).scalars().all())
         if len(candidates) == 1:
             return candidates[0]
+        if len(candidates) > 1:
+            raise AmbiguousNodeError(
+                name_or_ident,
+                kinds=sorted({c.kind for c in candidates}),
+            ) from None
         raise
 
 
@@ -455,11 +484,29 @@ async def analyze_impact(
     async with sessionmaker() as session:
         root = await _resolve_node_or_identity(session, tenant_id, name, kind=kind)
 
+        live_node_stmt = select(GraphNode.id).where(
+            GraphNode.tenant_id == tenant_id,
+            or_(
+                GraphNode.source_scope.is_(None),
+                GraphNode.source_scope.not_like("legacy:%"),
+            ),
+        )
+        if not include_stale:
+            live_node_stmt = live_node_stmt.where(GraphNode.last_seen.is_not(None))
+        allowed_node_ids = set((await session.execute(live_node_stmt)).scalars().all())
+        allowed_node_ids.add(root.id)
+
         edge_stmt = select(GraphEdge).where(GraphEdge.tenant_id == tenant_id)
         if not include_stale:
             edge_stmt = edge_stmt.where(GraphEdge.last_seen.is_not(None))
         tenant_edges = list((await session.execute(edge_stmt)).scalars().all())
-        active_edges = [e for e in tenant_edges if not (e.properties or {}).get("superseded_by")]
+        active_edges = [
+            e
+            for e in tenant_edges
+            if not (e.properties or {}).get("superseded_by")
+            and e.from_node_id in allowed_node_ids
+            and e.to_node_id in allowed_node_ids
+        ]
 
         dep_hits = _bfs_closure(root.id, active_edges, direction="dependents", max_depth=depth)
         up_hits = _bfs_closure(root.id, active_edges, direction="dependencies", max_depth=depth)
@@ -476,7 +523,7 @@ async def analyze_impact(
         if not include_stale:
             node_stmt = node_stmt.where(GraphNode.last_seen.is_not(None))
         node_rows = list((await session.execute(node_stmt)).scalars().all())
-        health_map = await load_tenant_node_health(session, tenant_id, nodes=node_rows)
+        health_map = await load_tenant_node_health(session, tenant_id)
 
         high_risk_target_ids = set(
             (

@@ -133,6 +133,9 @@ class SensorUpdate(BaseModel):
     @model_validator(mode="after")
     def _require_a_change(self) -> SensorUpdate:
         changes = self.model_dump(exclude_none=True)
+        # Allow explicit unbinding via {"graph_node_id": null}.
+        if "graph_node_id" in self.model_fields_set and self.graph_node_id is None:
+            changes["graph_node_id"] = None
         if not changes:
             raise FixedMessageError("set at least one field to change")
         if "status" in changes and len(changes) > 1:
@@ -355,13 +358,19 @@ async def edit_sensor(
         merged = _merge(row, patch)
         before, after = _changed_fields(row, merged)
         resolved_node_id = row.graph_node_id
-        if patch.graph_node_id is not None or patch.graph_node is not None:
-            resolved_node_id = await resolve_sensor_graph_node_id(
-                session,
-                tenant_id,
-                graph_node_id=patch.graph_node_id,
-                graph_node=patch.graph_node,
-            )
+        node_field_provided = (
+            "graph_node_id" in patch.model_fields_set or "graph_node" in patch.model_fields_set
+        )
+        if node_field_provided:
+            if patch.graph_node_id is None and patch.graph_node is None:
+                resolved_node_id = None
+            else:
+                resolved_node_id = await resolve_sensor_graph_node_id(
+                    session,
+                    tenant_id,
+                    graph_node_id=patch.graph_node_id,
+                    graph_node=patch.graph_node,
+                )
             if resolved_node_id != row.graph_node_id:
                 before["graph_node_id"] = str(row.graph_node_id) if row.graph_node_id else None
                 after["graph_node_id"] = str(resolved_node_id) if resolved_node_id else None

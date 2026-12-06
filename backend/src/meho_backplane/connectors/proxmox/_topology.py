@@ -10,9 +10,6 @@ Proxmox node, QEMU VM, LXC container, and storage pool in one call:
 * ``type == "qemu"`` / ``"lxc"`` -> ``kind="vm"`` (``runs-on`` node; skips templates)
 * ``type == "storage"`` -> ``kind="datastore"`` (node ``mounts`` datastore,
   datastore ``belongs-to`` target)
-
-Also registers a passive declarative read rule for ``proxmox.api.get`` when
-cluster resources are read.
 """
 
 from __future__ import annotations

@@ -118,13 +118,46 @@ def _normalize_mac(raw: str) -> str | None:
     return text
 
 
+#: Generic SMBIOS / vendor placeholder serial values that would cause
+#: false-positive cross-host stitching if indexed.
+_PLACEHOLDER_SERIALS: frozenset[str] = frozenset(
+    {
+        "0",
+        "00000000",
+        "default string",
+        "n/a",
+        "na",
+        "none",
+        "not specified",
+        "system serial number",
+        "to be filled by o.e.m.",
+        "unknown",
+    }
+)
+
+
+def _looks_like_ip(raw: str) -> bool:
+    candidate = raw.strip().lower()
+    if "/" in candidate:
+        candidate = candidate.split("/", 1)[0].strip()
+    if "%" in candidate:
+        candidate = candidate.split("%", 1)[0].strip()
+    try:
+        ipaddress.ip_address(candidate)
+    except ValueError:
+        return False
+    return True
+
+
 def _normalize_fqdn(raw: str) -> tuple[str, str] | None:
     text = raw.strip().lower().rstrip(".")
     if not text or len(text) > 255 or " " in text:
         return None
-    # Skip bare IPs passed in a hostname field; handle them as IPs instead.
-    if _normalize_ip(text) is not None:
-        return ("ip", _normalize_ip(text) or text)
+    # Handle any IP literal (including loopback/unspecified/link-local/multicast)
+    # strictly as an IP so unroutable IPs never fall through into ``fqdn``.
+    if _looks_like_ip(text):
+        norm_ip = _normalize_ip(text)
+        return ("ip", norm_ip) if norm_ip is not None else None
     if text in ("localhost", "localhost.localdomain"):
         return None
     key_type = "fqdn" if "." in text else "hostname"
@@ -161,6 +194,11 @@ def normalize_identity(key_type: str, key_value: str) -> IdentityPair | None:
     if kt in ("bios-uuid", "hardware-uuid", "instance-uuid"):
         norm = _normalize_uuid(kv)
         return ("bios-uuid", norm) if norm else None
+    if kt == "serial":
+        low = kv.lower()
+        if low in _PLACEHOLDER_SERIALS or set(low) <= {"0", "-", "x"}:
+            return None
+        return ("serial", low)
     return (kt, kv.lower())
 
 

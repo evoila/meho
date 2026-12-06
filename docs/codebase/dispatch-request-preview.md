@@ -65,13 +65,7 @@ widens the synthetic preview to more typed writes. It changes what an agent
 sees, so it stays off until a before-and-after measurement shows it helps.
 
 - **Off:** the same answers, the same `preview_hash` values and the same
-  tool texts as before the switch existed. The rules above hold. An op
-  that got its approval mark from its level move
-  (`preview_needs_switch.LEVEL_MOVE_OPS`, one connector and one operation
-  each) opens its preview as a copy without that mark would; the answer
-  names its new level, reason and verdict, and with
-  `POLICY_ENGINE_SHADOW` on also its rule and who may approve
-  (`policy-classification.md`, "Registration checks the level").
+  tool texts as before the switch existed. The rules above hold.
 - **On:**
   - A typed or composite op that is not a read previews, also when it does
     not carry `requires_approval`. Example: `msad.ou.create` runs at once
@@ -93,9 +87,9 @@ sees, so it stays off until a before-and-after measurement shows it helps.
   - The `preview_operation` tool text says the new rule (full and short
     text). The registered text is the "off" text, so the reference docs
     show it.
-  - **What the call does.** Each op of `LEVEL_MOVE_OPS` registers a short
-    text next to its handler, with
-    `operations/effect_sentence.register_effect_sentence`. Its card has
+  - **What the call does.** Each of the 16 ops that got their approval
+    mark with their level move registers a short text next to its
+    handler, with `operations/effect_sentence.register_effect_sentence`. Its card has
     `what_it_does` and `params_echo` (the params, with each default the
     call will use; `{}` for a call with no params). The text says what the
     call sends, what MEHO checks before it sends, and "MEHO cannot undo
@@ -119,7 +113,14 @@ sees, so it stays off until a before-and-after measurement shows it helps.
 - **Code:** `_is_previewable` and `is_credential_builder_op` in
   `operations/_request_preview.py`; the tool text in
   `mcp/tools/_preview_typed_writes_text.py`. Tests:
-  `tests/test_operations_preview_typed_writes.py`.
+  `tests/test_operations_preview_typed_writes.py`, and
+  `tests/test_preview_tool_text_is_true.py`: it reads the tool text (full
+  and short) with the switch off and on, asks the agent preview of every
+  built-in operation that needs approval, and checks the answer against
+  the text. The kinds that get no preview come from the code: the
+  credential classes (an op that writes, makes, reads or uses a
+  credential) and `operations/preview_needs_switch.py`
+  (`targets.register`, named in the text while the switch is off).
 
 ## Key types
 

@@ -55,19 +55,21 @@ __all__ = [
 TYPED_WRITE_TEXT_SWAPS: Final[tuple[tuple[str, str], ...]] = (
     (
         "except a destructive or approval-gated one: it returns ",
-        "except a write: it returns ",
+        "except a write or an approval-gated one: it returns ",
     ),
     (
-        "An approval-gated typed/composite op that writes a credential and is not "
-        "destructive (for example `vault.kv.put`) is NOT previewable and stays "
-        '`status="unavailable"`, so its secret params never surface. ',
-        "A typed/composite credential write (for example `keycloak.user.reset_password`) with "
+        "An approval-gated typed/composite op that writes, makes, reads or uses a "
+        "credential and is not destructive (for example `vault.kv.put`) is NOT "
+        'previewable and stays `status="unavailable"`, so its secret params never '
+        'surface. `targets.register` stays `status="unavailable"` too. ',
+        "A typed/composite op that writes, makes, reads or uses a credential (for "
+        "example `keycloak.user.reset_password`) with "
         'its own safe preview returns `status="ok"` with a `preview_hash` and '
         "no params copy: a secret value never shows. It shows `proposed_effect` only "
-        "when that preview builds a plan; otherwise `plan_shown` is false. A "
-        "typed/composite credential "
-        'write with no safe preview of its own stays `status="unavailable"`, unless '
-        'it is destructive. A read-only typed op stays `status="unavailable"`. ',
+        "when that preview builds a plan; otherwise `plan_shown` is false. One "
+        'with no safe preview of its own stays `status="unavailable"`, unless '
+        "it is destructive. A read-only typed op that needs no approval stays "
+        '`status="unavailable"`. ',
     ),
 )
 
@@ -144,11 +146,14 @@ def _with_k8s_apply_dry_run_schema(definition: ToolDefinition) -> ToolDefinition
 PREVIEW_OPERATION_TYPED_WRITES_SHORT: Final = ShortText(
     description=PREVIEW_OPERATION_SHORT.description.replace(
         '`status="unavailable"`, except a destructive or approval-gated one: ',
-        '`status="unavailable"`, except a write: ',
+        '`status="unavailable"`, except a write or an approval-gated one: ',
     ).replace(
-        'A typed one stays `status="unavailable"`, unless it is destructive: '
-        "then it shows the redacted params and a `preview_hash`.",
-        "A typed one with its own safe preview shows a `preview_hash`, never "
+        "A typed one that writes, makes, reads or uses a credential stays "
+        '`status="unavailable"`, unless it is destructive: then it shows the '
+        'redacted params and a `preview_hash`. `targets.register` stays `status="unavailable"` '
+        "too.",
+        "A typed one that writes, makes, reads or uses a credential and has its "
+        "own safe preview shows a `preview_hash`, never "
         "the params, and its plan when that preview builds one (if not, "
         "`plan_shown` is false). Without one, a destructive one shows "
         "the redacted params and a `preview_hash`; any other stays "

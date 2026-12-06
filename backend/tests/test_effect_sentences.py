@@ -3,7 +3,7 @@
 
 """The approval request and the agent preview of the 16 newly marked writes say what the call does.
 
-The 16 operations are ``operations/preview_needs_switch.LEVEL_MOVE_OPS``. Each
+The 16 operations got the approval mark in their code with their level move. Each
 registers a sentence next to its handler
 (:mod:`meho_backplane.operations.effect_sentence`). This file checks, for
 each of them:
@@ -46,7 +46,6 @@ from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations.dispatcher import _build_proposed_effect
 from meho_backplane.operations.effect_sentence import SENTENCE_KEY
 from meho_backplane.operations.platform_admin_card import card_for_reader
-from meho_backplane.operations.preview_needs_switch import LEVEL_MOVE_OPS
 from meho_backplane.operations.typed_register import clear_typed_op_snapshot
 from meho_backplane.policy.store import connector_id_of
 from meho_backplane.redaction import middleware, parse_policy
@@ -179,9 +178,9 @@ async def _rows() -> dict[str, EndpointDescriptor]:
     rows = {
         d.op_id: d
         for d in await register_all_descriptors()
-        if d.tenant_id is None and (connector_id_of(d), d.op_id) in LEVEL_MOVE_OPS
+        if d.tenant_id is None and effect_sentence.has_effect_sentence(d.op_id)
     }
-    assert set(rows) == set(_CASES) == {op_id for _, op_id in LEVEL_MOVE_OPS}
+    assert set(rows) == set(_CASES)
     return rows
 
 

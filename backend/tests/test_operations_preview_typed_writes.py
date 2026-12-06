@@ -448,13 +448,16 @@ def test_short_text_says_how_each_kind_of_credential_write_previews(
     assert "cannot be previewed" not in description
     assert "each secret input" not in description
     typed_rule = (
-        "A typed one with its own safe preview shows a `preview_hash`, never the params, and "
+        "A typed one that writes, makes, reads or uses a credential and has its own safe "
+        "preview shows a `preview_hash`, never the params, and "
         "its plan when that preview builds one (if not, `plan_shown` is false). Without one, "
         "a destructive one shows the redacted params and a "
         '`preview_hash`; any other stays `status="unavailable"`.'
         if switch_on
-        else 'A typed one stays `status="unavailable"`, unless it is destructive: then it shows '
-        "the redacted params and a `preview_hash`."
+        else "A typed one that writes, makes, reads or uses a credential stays "
+        '`status="unavailable"`, unless it is destructive: then it shows '
+        'the redacted params and a `preview_hash`. `targets.register` stays `status="unavailable"` '
+        "too."
     )
     assert description.endswith(_INGESTED_CREDENTIAL_WRITE_TEXT + typed_rule)
 
@@ -469,11 +472,11 @@ def test_full_text_names_the_destructive_credential_write(
     description = _shown_preview_tool()["description"]
 
     rule = (
-        "A typed/composite credential write with no safe preview of its own stays "
-        '`status="unavailable"`, unless it is destructive.'
+        'One with no safe preview of its own stays `status="unavailable"`, unless it is '
+        "destructive."
         if switch_on
-        else "An approval-gated typed/composite op that writes a credential and is not destructive "
-        "(for example `vault.kv.put`) is NOT previewable"
+        else "An approval-gated typed/composite op that writes, makes, reads or uses a "
+        "credential and is not destructive (for example `vault.kv.put`) is NOT previewable"
     )
     assert rule in description
     plan_rule = (

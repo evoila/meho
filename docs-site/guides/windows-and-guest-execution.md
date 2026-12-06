@@ -227,15 +227,6 @@ target 5.1 explicitly — the cmdlet surface is stable across Windows Server
     `windns.record.remove` is previewable too; the exact record set it
     would remove is enumerated when it parks for approval.
 
-    One limit: an operation got its approval mark in release 0.50 with its
-    level move, for example `winsrv.service.stop`. While the backplane
-    switch `PREVIEW_TYPED_WRITES` is off (the default), that new mark alone
-    does not open its preview. A rule that opened its preview before still
-    opens it, for example a stored tenant rule that already asks for
-    approval. Its call waits for approval in any case. The preview answer
-    names its new level, the reason, who may approve (while the switch
-    `POLICY_ENGINE_SHADOW` is on), and that the call needs approval.
-
     A credential operation such as `msad.user.set-password` stays
     `unavailable`. So does `guest.program.run`.
     Because its `arguments` and `env` can carry a secret, it is treated as

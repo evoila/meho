@@ -1080,10 +1080,11 @@ register_mcp_tool(
             "when the plan can be built without contacting the target; "
             "otherwise `plan_shown` is false and `plan_note` says the plan "
             "is shown on the approval request instead. An approval-gated "
-            "typed/composite op that writes a credential and is not "
-            "destructive (for example `vault.kv.put`) is NOT previewable and "
-            'stays `status="unavailable"`, so its secret params never '
-            "surface. Every preview whose op resolves (ok, "
+            "typed/composite op that writes, makes, reads or uses a credential "
+            "and is not destructive (for example `vault.kv.put`) is NOT "
+            'previewable and stays `status="unavailable"`, so its secret '
+            "params never surface. `targets.register` stays "
+            '`status="unavailable"` too. Every preview whose op resolves (ok, '
             "unavailable, and the error statuses after the op lookup) also "
             "says the risk level and whether this call will wait for "
             "approval: `safety_level`, `requires_approval`, and "

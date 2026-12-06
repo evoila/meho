@@ -19311,7 +19311,7 @@
 <li><code>--type</code> — record type (A / AAAA / CNAME / MX / TXT). Omitted → handler default (A).</li>
 </ul>
 <h4 id="meho-bind9-record-remove"><code>meho bind9 record remove</code><a class="headerlink" href="#meho-bind9-record-remove" title="Permanent link">&para;</a></h4>
-<p>Remove the A/AAAA records at an FQDN (a second person must approve)</p>
+<p>Remove the A/AAAA records at an FQDN (waits for approval)</p>
 <div class="highlight"><pre><span></span><code>meho bind9 record remove &lt;fqdn&gt; [flags]
 </code></pre></div>
 <ul>
@@ -20229,7 +20229,7 @@
 <li><code>--vault-target</code> — Vault place for the new secret, as vault:<path>#<field></li>
 </ul>
 <h4 id="meho-harbor-robot-delete"><code>meho harbor robot delete</code><a class="headerlink" href="#meho-harbor-robot-delete" title="Permanent link">&para;</a></h4>
-<p>Delete a project-scoped robot account from Harbor (a second person must approve)</p>
+<p>Delete a project-scoped robot account from Harbor (waits for approval)</p>
 <div class="highlight"><pre><span></span><code>meho harbor robot delete [flags]
 </code></pre></div>
 <ul>
@@ -20779,7 +20779,7 @@
 <li><code>--target</code> — target slug to dispatch against (required)</li>
 </ul>
 <h4 id="meho-keycloak-client-delete"><code>meho keycloak client delete</code><a class="headerlink" href="#meho-keycloak-client-delete" title="Permanent link">&para;</a></h4>
-<p>Delete a Keycloak client (destructive, a second person must approve)</p>
+<p>Delete a Keycloak client (destructive, waits for approval)</p>
 <div class="highlight"><pre><span></span><code>meho keycloak client delete [flags]
 </code></pre></div>
 <ul>
@@ -20863,7 +20863,7 @@
 <li><code>--target</code> — target slug to dispatch against (required)</li>
 </ul>
 <h4 id="meho-keycloak-group-delete"><code>meho keycloak group delete</code><a class="headerlink" href="#meho-keycloak-group-delete" title="Permanent link">&para;</a></h4>
-<p>Delete a Keycloak group (destructive, a second person must approve)</p>
+<p>Delete a Keycloak group (destructive, waits for approval)</p>
 <div class="highlight"><pre><span></span><code>meho keycloak group delete [flags]
 </code></pre></div>
 <ul>
@@ -21051,7 +21051,7 @@
 <li><code>--temporary</code> — force a password change on first login</li>
 </ul>
 <h4 id="meho-keycloak-user-delete"><code>meho keycloak user delete</code><a class="headerlink" href="#meho-keycloak-user-delete" title="Permanent link">&para;</a></h4>
-<p>Delete a Keycloak user (destructive, a second person must approve)</p>
+<p>Delete a Keycloak user (destructive, waits for approval)</p>
 <div class="highlight"><pre><span></span><code>meho keycloak user delete [flags]
 </code></pre></div>
 <ul>

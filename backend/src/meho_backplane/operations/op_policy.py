@@ -98,7 +98,6 @@ from typing import Any, Final, Literal
 from uuid import UUID
 
 from sqlalchemy import and_, or_, select, text
-from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
@@ -117,7 +116,6 @@ from meho_backplane.operations.caller_address import (
 from meho_backplane.operations.change_reason import reason_refusal
 from meho_backplane.operations.credential_read import raise_for_credential_read
 from meho_backplane.operations.grant_approval import is_rights_change_op
-from meho_backplane.operations.preview_needs_switch import LEVEL_MOVE_OPS
 from meho_backplane.operations.switch_params import (
     checked_parameter_schema,
     visible_llm_instructions,
@@ -138,7 +136,6 @@ from meho_backplane.policy.store import (
     classification_enabled,
     classify_rows,
     classify_step,
-    connector_id_of,
 )
 from meho_backplane.policy.switches import custom_policy_on
 from meho_backplane.settings import get_settings
@@ -625,11 +622,6 @@ async def apply_effective_policy(
     checked against, and ``row.llm_instructions`` loses the examples and
     hints that name a hidden parameter (``operations/switch_params.py``).
     """
-    before = None
-    if (connector_id_of(row), row.op_id) in LEVEL_MOVE_OPS:
-        before = await _copy_with_mark_before_move(
-            session, tenant_id=tenant_id, row=row, group_keys=group_keys
-        )
     policies = await effective_policy_map(
         session, tenant_id=tenant_id, rows=[row], group_keys=group_keys
     )
@@ -642,37 +634,7 @@ async def apply_effective_policy(
     row.llm_instructions = visible_llm_instructions(row.llm_instructions, row.parameter_schema)
     row.parameter_schema = visible_parameter_schema(row.parameter_schema)
     _set_classification(row, policy)
-    row.preview_row_before_move = before
     return row
-
-
-async def _copy_with_mark_before_move(
-    session: AsyncSession,
-    *,
-    tenant_id: UUID | None,
-    row: EndpointDescriptor,
-    group_keys: Mapping[UUID, str | None] | None,
-) -> EndpointDescriptor:
-    """A copy of *row* with the code's approval mark from before the level move, and its policy.
-
-    The copy is never added to *session*. Its code has no approval mark (the
-    ops of :data:`~meho_backplane.operations.preview_needs_switch.LEVEL_MOVE_OPS`
-    had none), and every other input is the row's: the overrides, the
-    classification and the floors give its effective values, as for the row.
-    """
-    copy = EndpointDescriptor(
-        **{attr.key: getattr(row, attr.key) for attr in sa_inspect(EndpointDescriptor).column_attrs}
-    )
-    copy.requires_approval = False
-    policies = await effective_policy_map(
-        session, tenant_id=tenant_id, rows=[copy], group_keys=group_keys
-    )
-    policy = policies[OpKey.of(copy)]
-    _keep_code_values(copy)
-    copy.safety_level = policy.safety_level
-    copy.requires_approval = policy.requires_approval
-    _set_classification(copy, policy)
-    return copy
 
 
 async def apply_step_policy(

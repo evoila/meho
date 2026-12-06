@@ -812,12 +812,17 @@ On, a Sensor with `runner_name = <runner>` is a check of that runner:
   `hide_secret_values`; the error text through `_sanitize_free_text`,
   redacted, then cut to 256 characters). The runner cleans the result of a
   Sensor item before it posts it or writes it to its retry file; MEHO cleans
-  it again before it stores the row. MEHO keeps only the leading class
-  name of the runner's error text, in the stored row and in the check
-  result (`gateway/runner_checks.py::error_class_only`). MEHO reads the
-  Sensor's assertion on the stored, cleaned answer. A runner status other than `ok` reads
-  `unknown` (`runner_refused`, `runner_error`). A hand-written item still
-  sends only an object, since an older central MEHO accepts no list.
+  it again before it stores the row. MEHO reads the Sensor's assertion on
+  the stored, cleaned answer. For a stored assertion that does not fit the
+  rule format, the check result holds only an error code and the error
+  class, for example `extra_forbidden: ValidationError`, as for a central
+  check (`rule_error_text` in `checks/runner.py`). A runner status other than `ok` reads
+  `unknown` (`runner_refused`, `runner_error`). Of the runner's error text,
+  MEHO keeps only the leading error code or class name, in the stored row
+  and in the check result (`gateway/runner_checks.py::error_class_only`).
+  A name with more than 64 characters, or a text that does not start with a
+  name and a colon, gives `error`. A hand-written item still sends only an
+  object, since an older central MEHO accepts no list.
 - **Refused logins.** The runner sets `RunnerResult.error_code =
   "connector_auth_failed"` by the dispatcher's rule: a handler raises
   `ConnectorAuthError`, or an `httpx.HTTPStatusError` with a status that

@@ -670,25 +670,6 @@
     "wsfc-ssh-2022.x wsfc.witness.get": "0000 1111 0000 1111 0000",
     "wsfc-ssh-2022.x wsfc.witness.set": "1111 1111 1111 1111 1111"
   },
-  "always_wait": "The 16 operations whose code got its approval mark from the level move, with a stored install classification that makes each of them always wait, no override. One group of four, the columns as above.",
-  "answers_always_wait": {
-    "bind9-ssh-9.x bind9.config.reload": "1111",
-    "gh-rest-3 gh.composite.sub_issue_move": "1111",
-    "hyperv-ssh-2022.x hyperv.power.stop": "1111",
-    "linux-ssh-1.x linux.service.control": "1111",
-    "msad-ssh-2022.x msad.computer.unjoin": "1111",
-    "msad-ssh-2022.x msad.user.disable": "1111",
-    "mssql-tds-2022.x mssql.backup.database": "1111",
-    "pfsense-ssh-2.7 pfsense.route.static.add": "1111",
-    "topology-graph-1.x topology.annotate": "1111",
-    "topology-graph-1.x topology.bulk_import": "1111",
-    "topology-graph-1.x topology.create_node": "1111",
-    "topology-graph-1.x topology.delete_node": "1111",
-    "topology-graph-1.x topology.unannotate": "1111",
-    "winsrv-ssh-2022.x winsrv.localuser.set": "1111",
-    "winsrv-ssh-2022.x winsrv.service.stop": "1111",
-    "winsrv-ssh-2022.x winsrv.storage.disk.format": "1111"
-  },
   "full_answers_how": "Every built-in operation, the whole answer of preview_dispatch for an agent of the tenant, a target of the row's product and version, and no params; CUSTOM_POLICY and PREVIEW_TYPED_WRITES off, POLICY_CLASSIFICATION on. The keyed fields preview_hash and params_digest are left out: their key is new in every process. unmoved_answers_sha256: one sha256 of the answers of every operation that does not move its level, together, as one JSON object sorted by connector and operation. full_answers_moved: the whole answer of each operation that moves its level.",
   "unmoved_answers_sha256": "13b77749c5a447c218a476f1c83caeb358f4e0f8aef258a8d22084b1cf86d1dc",
   "full_answers_moved": {

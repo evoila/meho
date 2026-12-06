@@ -203,14 +203,14 @@ func newRobotDeleteCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "delete",
-		Short: "Delete a project-scoped robot account from Harbor (a second person must approve)",
+		Short: "Delete a project-scoped robot account from Harbor (waits for approval)",
 		Long: "delete dispatches harbor.robot.delete against connector_id=\"harbor-rest-2.x\".\n" +
 			"Requires the numeric --id returned by harbor robot create.\n" +
 			"This operation is irreversible.\n\n" +
 			"harbor.robot.delete is on the destructive risk level. So the command\n" +
 			"first previews the delete, then sends it with the preview_hash. The\n" +
-			"request then waits until a second person approves it (status=\n" +
-			"awaiting_approval). Approving it runs the delete. If the preview fails,\n" +
+			"request then waits for approval (status=awaiting_approval).\n" +
+			"Approving it runs the delete. If the preview fails,\n" +
 			"the command stops and shows why; nothing is sent.\n\n" +
 			"--json emits the full OperationResult envelope.",
 		Example: "  meho harbor robot delete --project myproject --id 42 --target prod-harbor\n" +

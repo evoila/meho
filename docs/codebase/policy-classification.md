@@ -690,18 +690,11 @@ One moved operation has the `hard_to_undo` mark its facts give:
 `spaces.member.disable` is `deletes` (it declares `deletes=True` and
 `cannot_be_undone=True`). The mark changes no level in force.
 
-An operation that got `requires_approval=True` in its code from its level
-move is in `operations/preview_needs_switch.py` (`LEVEL_MOVE_OPS`). Each
-entry is one operation of one connector: the connector id and the operation
-id, the same key as the level lists. Another connector, or another version
-of the same connector, that registers the same operation id is not matched
-and keeps its own mark and its own preview. Before the move, the code of a
-listed operation had no approval mark. While the switch
-`PREVIEW_TYPED_WRITES` is off (the default), whether its agent preview opens
-is judged on a copy of the operation without that mark. Every other input
-is the operation's own: a stored override of the install or the tenant, the
-classification and the floors (`EndpointDescriptor.preview_row_before_move`,
-set by `apply_effective_policy`). The call waits for approval in any case.
+16 operations got `requires_approval=True` in their code with their level
+move; before the move their code had no approval mark. Their agent preview
+opens like the preview of every other operation that needs approval, also
+while the switch `PREVIEW_TYPED_WRITES` is off (the default). The preview
+sends nothing to the target and shows the params through the secret rule.
 
 The preview answer itself names the row in force.
 `tests/test_level_fit_exceptions.py` compares the whole agent preview answer
@@ -710,7 +703,11 @@ before the move (`tests/data/agent_preview_answers_on_main.json`). An
 operation that did not move gives main's answer. A moved operation differs
 in exactly four fields: `safety_level` and `requires_approval` are those of
 the row in force, `policy_verdict` is the verdict that row gives, and
-`policy_reason` is main's text with the new level and verdict. Only one
+`policy_reason` is main's text with the new level and verdict. The 16
+operations that got the approval mark differ in the fields of the preview
+too (`status`, `error`, `extras`, `method`, `resolved_path`,
+`redacted_body`, `plan_shown`, `plan_note`): main answered `unavailable`,
+and they preview. Only one
 verdict changes: `gh.composite.sub_issue_move` was `safe` and ran at once
 for an agent, and it is `dangerous` and waits. The test runs once more
 with `POLICY_ENGINE_SHADOW` on. That switch adds two fields, and for a
@@ -722,10 +719,12 @@ call made with a token at `dangerous`. The keyed fields
 every process. The same test file compares whether the preview opens for
 every operation: for no stored override, for an approval override set to
 true or false for the tenant or for the install, and for all four pairs of
-`CUSTOM_POLICY` and `PREVIEW_TYPED_WRITES`. One operation differs, with the
-switch on only, and only where main gave no preview:
-`gh.composite.sub_issue_move`. It previews like every waiting operation;
-its preview sends nothing to the target.
+`CUSTOM_POLICY` and `PREVIEW_TYPED_WRITES`. Each difference opens a preview
+where main gave none. With the switch on, one operation differs:
+`gh.composite.sub_issue_move`. With the switch off, only the 16 operations
+that got the approval mark differ; the test names each operation and each
+case. They preview like every waiting operation; the preview sends nothing
+to the target.
 
 A level **above** the table registers as it is, with one
 `operation_level_above_table` warning. The optional keyword `level_reason`

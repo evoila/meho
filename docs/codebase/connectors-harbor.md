@@ -493,7 +493,7 @@ already set. These verbs are for operators only; they are not MCP tools.
 All verbs take `--target`, `--json`, and `--backplane`.
 `robot create` defaults `--duration` to `-1` (never expires).
 `robot delete` asks for a preview first and sends its hash, so the request
-waits until a second person approves. `operation call` takes `--params`
+waits for approval. `operation call` takes `--params`
 (inline JSON or `@<file>`) and `--preview-hash`. The three standalone reads
 (the artifact CVE read, `harbor.project.summary` and
 `harbor.quota.list`) have no own verb; use `meho harbor operation call`.

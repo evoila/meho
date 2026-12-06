@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 import structlog
-from sqlalchemy import select, update
+from sqlalchemy import and_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import AuditEventClass, EndpointDescriptor, OperationGroup
@@ -63,12 +63,15 @@ __all__ = [
     "clear_marks_of_changed_answers",
     "confirm_group",
     "facts_from_declared",
+    "hidden_row_count",
+    "hidden_rows_reason",
     "imported_rows",
     "lock_connector_groups",
     "lock_group",
     "pack_confirmer",
     "person_marks",
     "refresh_group_marks",
+    "refuse_hidden_rows",
     "refuse_unknown_deletes",
     "stored_answers",
     "unconfirm_group",
@@ -311,6 +314,44 @@ def refuse_unknown_deletes(
     )
 
 
+def hidden_rows_reason(count: int) -> str:
+    """Why a group with *count* imported operations nobody can see cannot be confirmed."""
+    one = count == 1
+    return (
+        f"{count} operation{'' if one else 's'} of this group "
+        f"{'belongs' if one else 'belong'} to a connector package that is not installed, "
+        f"so nobody can see {'it' if one else 'them'} and the group cannot be confirmed. "
+        "Install the package again, or remove the import."
+    )
+
+
+def refuse_hidden_rows(group_key: str, hidden: int) -> None:
+    """Refuse, by name, a group with *hidden* imported operations nobody can see."""
+    if hidden:
+        raise AttributesNotConfirmableError(
+            f"group {group_key!r}: {hidden_rows_reason(hidden)} Nothing was stored."
+        )
+
+
+async def hidden_row_count(session: AsyncSession, group: OperationGroup) -> int:
+    """How many imported rows of *group* no list and no table shows.
+
+    A row is shown when it passes the clauses of the list read
+    (:func:`~meho_backplane.operations.ingest.imported_groups.listed_imported_row_clauses`);
+    the other rows belong to a connector package that is not installed.
+    """
+    from meho_backplane.operations.ingest.imported_groups import listed_imported_row_clauses
+
+    stmt = select(and_(*listed_imported_row_clauses())).where(
+        EndpointDescriptor.group_id == group.id,
+        EndpointDescriptor.source_kind == "ingested",
+        EndpointDescriptor.tenant_id.is_(None)
+        if group.tenant_id is None
+        else EndpointDescriptor.tenant_id == group.tenant_id,
+    )
+    return sum(1 for shown in (await session.execute(stmt)).scalars() if not shown)
+
+
 def _resolve_answers(
     rows: Sequence[EndpointDescriptor],
     answers: Mapping[str, DeclaredAttributes] | None,
@@ -416,6 +457,10 @@ async def confirm_group(
 ) -> int:
     """Store the nine attributes of every imported operation of *group*.
 
+    A group with an imported operation that no list and no table shows (of a
+    connector package that is not installed) is refused by name
+    (:func:`refuse_hidden_rows`), for suggested and for explicit answers:
+    a person confirms only operations they can see.
     *answers* ``None`` stores the suggestion of each operation; it is refused
     when the suggestion of one of them has no answer for "deletes"
     (:func:`~meho_backplane.operations.ingest.attribute_suggestion.import_delete_decision`).
@@ -432,6 +477,7 @@ async def confirm_group(
     rows = await imported_rows(session, group, fresh=True)
     if not rows:
         raise AttributesNotConfirmableError("the group has no imported operation to confirm.")
+    refuse_hidden_rows(group.group_key, await hidden_row_count(session, group))
     for row, facts in _resolve_answers(rows, answers):
         await session.execute(
             update(EndpointDescriptor)

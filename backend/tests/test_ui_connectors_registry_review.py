@@ -2280,3 +2280,38 @@ def test_select_all_skips_a_group_with_a_row_of_a_package_that_is_not_installed(
             return sorted(row.payload["group_key"] for row in rows)
 
     assert asyncio.run(_audited_groups()) == ["clusters", "nodes"]
+
+
+def _effects() -> dict[str, str | None]:
+    """Return ``{op_id: effect}`` of every stored row."""
+
+    async def _do() -> dict[str, str | None]:
+        async with get_sessionmaker()() as session:
+            rows = (await session.execute(select(EndpointDescriptor))).scalars()
+            return {row.op_id: row.effect for row in rows}
+
+    return asyncio.run(_do())
+
+
+def test_single_confirm_of_a_group_with_a_row_nobody_can_see_shows_the_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(
+        tenant_id=_TENANT_A,
+        groups=_THREE_GROUPS,
+        op_ids=(_OP_ID, "GET:/api/v1/resource/hidden"),
+    )
+    _set_owner_package("GET:/api/v1/resource/hidden", "meho-connector-not-installed")
+
+    response = _confirm_click(monkeypatch, fresh=True)
+
+    assert response.status_code == 200, response.text
+    assert response.headers["HX-Retarget"] == "next [data-confirm-result]"
+    assert "group &#39;resources&#39;: 1 operation of this group" in response.text
+    assert "Install the package again, or remove the import" in response.text
+    assert "GET:/api/v1/resource/hidden" not in response.text
+    assert _confirmed_by_group()["resources"] is None
+    effects = _effects()
+    assert effects[_OP_ID] is None
+    assert effects["GET:/api/v1/resource/hidden"] is None

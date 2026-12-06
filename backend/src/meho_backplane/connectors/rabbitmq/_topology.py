@@ -8,9 +8,9 @@ exchanges from standard Management API read operations:
 
 * ``rabbitmq.nodes`` -> ``node`` nodes (``belongs-to`` target).
 * ``rabbitmq.vhosts`` -> ``vhost`` nodes (``belongs-to`` target).
-* ``rabbitmq.queues`` -> ``queue`` nodes named ``{vhost}/{name}`` linked
+* ``rabbitmq.queues`` -> ``queue`` nodes named ``{vhost}:{name}`` linked
   via ``belongs-to`` (``vhost`` + target) and ``runs-on`` (``node``).
-* ``rabbitmq.exchanges`` -> ``exchange`` nodes named ``{vhost}/{name}``
+* ``rabbitmq.exchanges`` -> ``exchange`` nodes named ``{vhost}:{name}``
   linked via ``belongs-to`` (``vhost`` + target).
 """
 
@@ -64,7 +64,7 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         items_path="",
         node=NodeProjectionSpec(
             kind="queue",
-            name_template="{vhost}/{name}",
+            name_template="{vhost}:{name}",
             properties={
                 "queue_name": "name",
                 "vhost": "vhost",
@@ -98,7 +98,7 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         items_path="",
         node=NodeProjectionSpec(
             kind="exchange",
-            name_template="{vhost}/{name}",
+            name_template="{vhost}:{name}",
             properties={
                 "exchange_name": "name",
                 "vhost": "vhost",

@@ -11,10 +11,13 @@ and HA / Raft cluster peer nodes from read-only ``vault.sys.*`` operations:
 * ``vault.sys.auth.list`` -> ``auth-method`` nodes keyed by auth path
   (``belongs-to`` target).
 * ``vault.sys.ha_status`` -> ``node`` nodes for HA cluster members with
-  ``fqdn``/``ip`` identities from ``hostname`` and ``api_address``.
+  ``fqdn`` identity from ``hostname`` (``api_address`` is kept as a property
+  only so a shared load-balancer VIP never falsely stitches to the node).
 * ``vault.sys.raft.autopilot_state`` -> ``node`` nodes for integrated
-  storage Raft peers with ``fqdn``/``ip`` identities from ``address`` and
-  ``name``.
+  storage Raft peers keyed by ``name`` (falling back to ``id``) so they
+  align with ``vault.sys.ha_status`` nodes without creating duplicate
+  ``kind="node"`` rows, carrying ``fqdn``/``ip`` identities from ``address``
+  and ``name``.
 """
 
 from __future__ import annotations
@@ -79,10 +82,7 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
                 "active_node": "active_node",
                 "version": "version",
             },
-            identities=(
-                IdentityProjectionSpec(key_type="fqdn", path="hostname"),
-                IdentityProjectionSpec(key_type="fqdn", path="api_address"),
-            ),
+            identities=(IdentityProjectionSpec(key_type="fqdn", path="hostname"),),
             edges=(EdgeProjectionSpec(kind="belongs-to", to_target_root=True),),
         ),
     ),
@@ -92,8 +92,9 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         items_path="servers",
         node=NodeProjectionSpec(
             kind="node",
-            name_path="id",
+            name_paths=("name", "id"),
             properties={
+                "server_id": "id",
                 "server_name": "name",
                 "address": "address",
                 "raft_status": "status",

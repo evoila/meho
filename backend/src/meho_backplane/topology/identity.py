@@ -99,9 +99,11 @@ def _extract_endpoint_host(raw: str) -> str:
     if not text:
         return ""
     if "://" in text:
-        parsed = urlsplit(text)
-        if parsed.hostname:
-            return parsed.hostname
+        try:
+            parsed = urlsplit(text)
+            return parsed.hostname or ""
+        except ValueError:
+            return ""
     if text.startswith("[") and "]" in text:
         bracketed, _, rest = text[1:].partition("]")
         if not rest or (rest.startswith(":") and rest[1:].isdigit()):
@@ -179,7 +181,7 @@ def _normalize_fqdn(raw: str) -> tuple[str, str] | None:
     if _looks_like_ip(text):
         norm_ip = _normalize_ip(text)
         return ("ip", norm_ip) if norm_ip is not None else None
-    if "/" in text or text in ("localhost", "localhost.localdomain"):
+    if any(ch in text for ch in "/@:*[]") or text in ("localhost", "localhost.localdomain"):
         return None
     key_type = "fqdn" if "." in text else "hostname"
     return (key_type, text)

@@ -2270,9 +2270,15 @@ behaviour is gated behind `Settings.topology_estate_graph`
   per-sensor rows without `mcp:admin`. The approval review window always
   sets `allow_param_anchor=False` so agent params cannot steer what the
   approver sees.
-- **New populators (`keycloak`, `proxmox`):** Marked
+- **New populators (`keycloak`, `proxmox`, `phpipam`):** Marked
   `topology_requires_estate_graph_switch = True` so refreshing them while
   the switch is off behaves identically to a no-populator product.
+- **Wave C declarative passive coverage (12 in-tree connectors):**
+  `argocd`, `azure`, `freeipa`, `gcloud`, `harbor`, `mongodb`, `phpipam`,
+  `postgres`, `prometheus`, `rabbitmq`, `rke2`, and `vault` register
+  declarative `TOPOLOGY_RULES` in `<connector>/_topology.py` so standard
+  read operations passively enrich `graph_node`, `graph_edge`, and
+  `graph_node_identity` while `TOPOLOGY_ESTATE_GRAPH=true`.
 
 ## References
 

@@ -121,7 +121,16 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
                 "connection_status": "connectionState.status",
                 "applications_count": "info.applicationsCount",
             },
-            identities=(IdentityProjectionSpec(key_type="fqdn", path="server"),),
+            identities=(
+                IdentityProjectionSpec(
+                    key_type="fqdn",
+                    path="server",
+                    exclude_values=(
+                        "kubernetes.default.svc",
+                        "kubernetes.default.svc.cluster.local",
+                    ),
+                ),
+            ),
             edges=(EdgeProjectionSpec(kind="belongs-to", to_target_root=True),),
         ),
     ),

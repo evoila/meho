@@ -72,8 +72,10 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         items_path="rows",
         node=NodeProjectionSpec(
             kind="subnet",
+            name_template="{region}/{name}",
             name_path="name",
             properties={
+                "subnet_name": "name",
                 "region": "region",
                 "cidr_range": "cidr_range",
                 "network": "network",

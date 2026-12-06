@@ -14422,7 +14422,7 @@ type CatalogEndpointApiV1ConnectorsCatalogGetParams struct {
 
 // ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetParams defines parameters for ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGet.
 type ListImportedGroupsEndpointApiV1ConnectorsImportedGroupsGetParams struct {
-	// ConnectorId Only the groups of this connector.
+	// ConnectorId Only the groups of this connector, as the connector review read reads the id. An id that does not parse finds nothing.
 	ConnectorId *string `form:"connector_id,omitempty" json:"connector_id,omitempty"`
 
 	// Unconfirmed Only the groups that still wait: no confirmation, or at least one imported operation whose stored facts are empty.

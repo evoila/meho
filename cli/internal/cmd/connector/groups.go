@@ -41,6 +41,9 @@ func newGroupsCmd() *cobra.Command {
 			"the imported operations, the ones switched on, and the ones whose\n" +
 			"stored attributes are empty (UNDECLARED). Every call of an\n" +
 			"operation with empty attributes waits for a person.\n\n" +
+			"ENABLED counts the operations whose install setting is on, the same\n" +
+			"value `meho connector review` shows as enabled; your tenant's own\n" +
+			"on/off setting for a built-in operation is not part of it.\n\n" +
 			"Below the table, each connector shows its imported operations that\n" +
 			"are in no group.\n\n" +
 			"[connector_id] shows one connector. --unconfirmed shows only the\n" +
@@ -137,15 +140,17 @@ func getImportedGroups(
 func printGroupsTable(w io.Writer, r *api.ImportedGroupsResponse) {
 	fmt.Fprintf(w, "%d group(s) with imported operations\n", len(r.Items))
 	if len(r.Items) > 0 {
-		fmt.Fprintf(w, "%-28s %-8s %-20s %-9s %-24s %5s %7s %10s\n",
-			"CONNECTOR", "SCOPE", "GROUP", "STATUS", "CONFIRMED", "OPS", "ENABLED", "UNDECLARED")
+		fmt.Fprintf(w, "%-28s %-8s %-20s %-9s %-36s %-10s %5s %7s %10s\n",
+			"CONNECTOR", "SCOPE", "GROUP", "STATUS", "CONFIRMED BY", "CONFIRMED", "OPS", "ENABLED", "UNDECLARED")
 		for _, g := range r.Items {
-			fmt.Fprintf(w, "%-28s %-8s %-20s %-9s %-24s %5d %7d %10d\n",
+			by, at := confirmedCells(g)
+			fmt.Fprintf(w, "%-28s %-8s %-20s %-9s %-36s %-10s %5d %7d %10d\n",
 				truncate(g.ConnectorId, 28),
 				g.Scope,
 				truncate(g.GroupKey, 20),
 				truncate(g.ReviewStatus, 9),
-				truncate(confirmedCell(g), 24),
+				truncate(by, 36),
+				at,
 				g.ImportedOpCount,
 				g.EnabledOpCount,
 				g.UndeclaredOpCount,
@@ -158,14 +163,14 @@ func printGroupsTable(w io.Writer, r *api.ImportedGroupsResponse) {
 	}
 }
 
-// confirmedCell is "no" for a group with no confirmation, else who
-// confirmed it and the day.
-func confirmedCell(g api.ImportedGroupRow) string {
+// confirmedCells gives who confirmed the group and the day, or "no"
+// and "-" for a group with no confirmation.
+func confirmedCells(g api.ImportedGroupRow) (string, string) {
 	if g.AttributesConfirmedBy == nil {
-		return "no"
+		return "no", "-"
 	}
 	if g.AttributesConfirmedAt == nil {
-		return *g.AttributesConfirmedBy
+		return *g.AttributesConfirmedBy, "-"
 	}
-	return *g.AttributesConfirmedBy + " " + g.AttributesConfirmedAt.UTC().Format("2006-01-02")
+	return *g.AttributesConfirmedBy, g.AttributesConfirmedAt.UTC().Format("2006-01-02")
 }

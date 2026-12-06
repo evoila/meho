@@ -25,13 +25,10 @@ from pydantic import BaseModel, ConfigDict
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import require_role
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.operations._lookup import parse_connector_id
 from meho_backplane.operations.ingest._llm_grouping_internals import build_connector_id
 from meho_backplane.operations.ingest.api_schemas import ConnectorScope
-from meho_backplane.operations.ingest.imported_groups import (
-    imported_group_counts,
-    ungrouped_imported_counts,
-)
+from meho_backplane.operations.ingest.imported_groups import imported_counts
+from meho_backplane.operations.ingest.parser import parse_connector_id
 
 __all__ = [
     "ImportedConnectorRow",
@@ -89,7 +86,11 @@ def _scope(tenant_id: UUID | None) -> ConnectorScope:
 @router.get("/imported-groups", response_model=ImportedGroupsResponse)
 async def list_imported_groups_endpoint(
     connector_id: str | None = Query(
-        default=None, description="Only the groups of this connector."
+        default=None,
+        description=(
+            "Only the groups of this connector, as the connector review read "
+            "reads the id. An id that does not parse finds nothing."
+        ),
     ),
     unconfirmed: bool = Query(
         default=False,
@@ -102,22 +103,25 @@ async def list_imported_groups_endpoint(
 ) -> ImportedGroupsResponse:
     """List every group with an imported operation, its confirmation and its counts.
 
-    ``undeclared_op_count`` counts the imported operations of the group with
-    an empty stored fact; every call of such an operation waits for a person.
+    ``enabled_op_count`` counts the imported operations of the group whose
+    ``is_enabled`` is true, the value the connector review read shows as
+    ``is_enabled``; a tenant's own setting for a built-in operation is not
+    part of it. ``undeclared_op_count`` counts the imported operations of the
+    group with an empty stored fact; every call of such an operation waits
+    for a person. ``attributes_confirmed_at`` is a UTC time with its offset.
     ``connectors`` holds, per connector, the imported operations in no group.
     The answer is not paged.
     """
     connector = None
     if connector_id is not None:
-        _product, version, impl_id = parse_connector_id(connector_id)
+        try:
+            _product, version, impl_id = parse_connector_id(connector_id)
+        except ValueError:
+            return ImportedGroupsResponse(items=[], connectors=[])
         connector = (version, impl_id)
     async with get_sessionmaker()() as session:
-        groups = await imported_group_counts(
-            session, tenant_id=operator.tenant_id, connector=connector
-        )
-        ungrouped = await ungrouped_imported_counts(
-            session, tenant_id=operator.tenant_id, connector=connector
-        )
+        counts = await imported_counts(session, tenant_id=operator.tenant_id, connector=connector)
+    groups = counts.groups
     if unconfirmed:
         groups = [
             g for g in groups if g.attributes_confirmed_by is None or g.undeclared_op_count > 0
@@ -144,6 +148,6 @@ async def list_imported_groups_endpoint(
                 scope=_scope(c.tenant_id),
                 ungrouped_imported_op_count=c.ungrouped_imported_op_count,
             )
-            for c in ungrouped
+            for c in counts.connectors
         ],
     )

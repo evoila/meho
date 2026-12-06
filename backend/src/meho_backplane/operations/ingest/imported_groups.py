@@ -7,15 +7,18 @@ One read for every group that holds an imported operation
 (``source_kind == "ingested"``): its confirmation mark and three counts.
 
 * ``imported_op_count`` — the imported operations of the group.
-* ``enabled_op_count`` — the ones of them that are switched on.
+* ``enabled_op_count`` — the ones of them that are switched on: the
+  ``is_enabled`` value of the row, the same value the connector review read
+  shows as ``is_enabled``. A tenant's own setting for a built-in operation
+  is not part of it.
 * ``undeclared_op_count`` — the ones of them with an empty stored fact
   (one of :data:`~meho_backplane.operations.ingest.group_attributes.STORED_ANSWERS`
   is ``NULL``). The level code reads the facts of the operation, not the mark
   of the group, and an empty fact gives ``destructive``: every call of such an
   operation waits for a person.
 
-:func:`ungrouped_imported_counts` counts, per connector, the imported
-operations that are in no group.
+The same statement counts, per connector, the imported operations that are
+in no group.
 
 The caller sees the install's rows (``tenant_id IS NULL``) and the rows of
 its own tenant. Rows of a connector package that is not installed are left
@@ -25,7 +28,7 @@ out (:func:`~meho_backplane.operations._lookup.installed_owner_clause`).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, and_, case, func, or_, select
@@ -37,11 +40,11 @@ from meho_backplane.operations.ingest.group_attributes import STORED_ANSWERS
 
 __all__ = [
     "ConnectorKey",
+    "ImportedCounts",
     "ImportedGroupCounts",
     "UngroupedImportedCount",
-    "imported_group_counts",
+    "imported_counts",
     "undeclared_clause",
-    "ungrouped_imported_counts",
 ]
 
 #: ``(version, impl_id)``: the two parts a connector id names.
@@ -101,19 +104,44 @@ def _sort_key(tenant_id: UUID | None, product: str, version: str, impl_id: str) 
     return (impl_id, version, product, "" if tenant_id is None else str(tenant_id))
 
 
-async def imported_group_counts(
+@dataclass(frozen=True)
+class ImportedCounts:
+    """The groups and the per-connector ungrouped counts of one read."""
+
+    groups: list[ImportedGroupCounts]
+    connectors: list[UngroupedImportedCount]
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    """Give a database time its UTC offset; SQLite returns it without one."""
+    if value is None:
+        return None
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+async def imported_counts(
     session: AsyncSession,
     *,
     tenant_id: UUID,
     connector: ConnectorKey | None = None,
-) -> list[ImportedGroupCounts]:
-    """Every group visible to *tenant_id* that holds an imported operation.
+) -> ImportedCounts:
+    """Every group and connector visible to *tenant_id* with an imported operation.
+
+    One SQL statement reads both, so the group counts and the ungrouped
+    counts describe the same moment: an operation that an import moves
+    into a group is counted once, in the group or in no group.
 
     *connector* narrows the read to one connector. A group counts only the
-    imported rows of its own scope. Sorted by connector, scope and group key.
+    imported rows of its own scope. Every connector with an imported
+    operation is in ``connectors``, also with a count of ``0``. Both lists
+    are sorted by connector and scope; the groups also by group key.
     """
     stmt = (
         select(
+            EndpointDescriptor.tenant_id,
+            EndpointDescriptor.product,
+            EndpointDescriptor.version,
+            EndpointDescriptor.impl_id,
             OperationGroup.id,
             OperationGroup.tenant_id,
             OperationGroup.product,
@@ -127,59 +155,14 @@ async def imported_group_counts(
             func.count(EndpointDescriptor.id),
             func.sum(case((EndpointDescriptor.is_enabled.is_(True), 1), else_=0)),
             func.sum(case((undeclared_clause(), 1), else_=0)),
+            func.sum(case((EndpointDescriptor.group_id.is_(None), 1), else_=0)),
         )
-        .join(
-            EndpointDescriptor,
+        .outerjoin(
+            OperationGroup,
             and_(
                 EndpointDescriptor.group_id == OperationGroup.id,
                 EndpointDescriptor.tenant_id.is_not_distinct_from(OperationGroup.tenant_id),
             ),
-        )
-        .where(*_visible_imported_rows(tenant_id, connector))
-        .group_by(OperationGroup.id)
-    )
-    groups = [
-        ImportedGroupCounts(
-            group_id=row[0],
-            tenant_id=row[1],
-            product=row[2],
-            version=row[3],
-            impl_id=row[4],
-            group_key=row[5],
-            name=row[6],
-            review_status=row[7],
-            attributes_confirmed_by=row[8],
-            attributes_confirmed_at=row[9],
-            imported_op_count=int(row[10]),
-            enabled_op_count=int(row[11] or 0),
-            undeclared_op_count=int(row[12] or 0),
-        )
-        for row in (await session.execute(stmt)).all()
-    ]
-    return sorted(
-        groups,
-        key=lambda g: (*_sort_key(g.tenant_id, g.product, g.version, g.impl_id), g.group_key),
-    )
-
-
-async def ungrouped_imported_counts(
-    session: AsyncSession,
-    *,
-    tenant_id: UUID,
-    connector: ConnectorKey | None = None,
-) -> list[UngroupedImportedCount]:
-    """Per connector visible to *tenant_id*, the imported operations in no group.
-
-    Every connector with an imported operation is in the list, also with a
-    count of ``0``.
-    """
-    stmt = (
-        select(
-            EndpointDescriptor.tenant_id,
-            EndpointDescriptor.product,
-            EndpointDescriptor.version,
-            EndpointDescriptor.impl_id,
-            func.sum(case((EndpointDescriptor.group_id.is_(None), 1), else_=0)),
         )
         .where(*_visible_imported_rows(tenant_id, connector))
         .group_by(
@@ -187,16 +170,49 @@ async def ungrouped_imported_counts(
             EndpointDescriptor.product,
             EndpointDescriptor.version,
             EndpointDescriptor.impl_id,
+            OperationGroup.id,
         )
     )
-    counts = [
-        UngroupedImportedCount(
-            tenant_id=row[0],
-            product=row[1],
-            version=row[2],
-            impl_id=row[3],
-            ungrouped_imported_op_count=int(row[4] or 0),
+    groups: list[ImportedGroupCounts] = []
+    ungrouped: dict[tuple[UUID | None, str, str, str], int] = {}
+    for row in (await session.execute(stmt)).all():
+        key = (row[0], row[1], row[2], row[3])
+        ungrouped[key] = ungrouped.get(key, 0) + int(row[17] or 0)
+        if row[4] is None:
+            continue
+        groups.append(
+            ImportedGroupCounts(
+                group_id=row[4],
+                tenant_id=row[5],
+                product=row[6],
+                version=row[7],
+                impl_id=row[8],
+                group_key=row[9],
+                name=row[10],
+                review_status=row[11],
+                attributes_confirmed_by=row[12],
+                attributes_confirmed_at=_as_utc(row[13]),
+                imported_op_count=int(row[14]),
+                enabled_op_count=int(row[15] or 0),
+                undeclared_op_count=int(row[16] or 0),
+            )
         )
-        for row in (await session.execute(stmt)).all()
+    connectors = [
+        UngroupedImportedCount(
+            tenant_id=key[0],
+            product=key[1],
+            version=key[2],
+            impl_id=key[3],
+            ungrouped_imported_op_count=count,
+        )
+        for key, count in ungrouped.items()
     ]
-    return sorted(counts, key=lambda c: _sort_key(c.tenant_id, c.product, c.version, c.impl_id))
+    return ImportedCounts(
+        groups=sorted(
+            groups,
+            key=lambda g: (*_sort_key(g.tenant_id, g.product, g.version, g.impl_id), g.group_key),
+        ),
+        connectors=sorted(
+            connectors, key=lambda c: _sort_key(c.tenant_id, c.product, c.version, c.impl_id)
+        ),
+    )

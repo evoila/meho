@@ -1667,15 +1667,23 @@ the operation.
   caller may read (the install's and its own tenant's; role Operator, like
   the review read): `connector_id`, `scope`, `group_key`, `name`,
   `review_status`, `attributes_confirmed_by`, `attributes_confirmed_at`,
-  `imported_op_count`, `enabled_op_count` and `undeclared_op_count`. The
-  last one counts the imported operations of the group with an empty
+  `imported_op_count`, `enabled_op_count` and `undeclared_op_count`.
+  `enabled_op_count` counts the imported operations whose install setting
+  is on, the value the review read shows as `is_enabled`; a tenant's own
+  setting for a built-in operation is not part of it.
+  `attributes_confirmed_at` is a UTC time with its offset. The last count
+  counts the imported operations of the group with an empty
   stored fact: the level code reads the facts of the operation, not the
   mark of the group, so these are the operations whose calls wait for a
   person. The list `connectors` holds, per connector, the imported
   operations in no group (`ungrouped_imported_op_count`). The filter
-  `connector_id` keeps one connector; `unconfirmed=true` keeps the groups
+  `connector_id` keeps one connector and reads the id like the review read
+  (`ingest/parser.py`), so an id copied from the list finds its groups; an
+  id that does not parse finds nothing. `unconfirmed=true` keeps the groups
   with no mark or with an operation with an empty fact. The counts come
-  from one place, `ingest/imported_groups.py`. No MCP tool reads them.
+  from one place, `ingest/imported_groups.py`, and from one SQL statement,
+  so the group counts and the counts of operations in no group show the
+  same moment. No MCP tool reads them.
 
 **A pack's declared attributes (`attributes_overlay`).** A catalog row can
 declare `attributes_overlay`: a list of entries, each with the exact

@@ -25,6 +25,7 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.middleware import RequestContextMiddleware
+from meho_backplane.operations.ingest.imported_groups import imported_counts
 from meho_backplane.settings import get_settings
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
@@ -100,6 +101,7 @@ def _op(
     *,
     tenant_id: uuid.UUID | None,
     impl_id: str = _IMPL_ID,
+    version: str = _VERSION,
     facts: bool = True,
     enabled: bool = False,
     source_kind: str = "ingested",
@@ -107,7 +109,7 @@ def _op(
     return EndpointDescriptor(
         tenant_id=tenant_id,
         product=_PRODUCT,
-        version=_VERSION,
+        version=version,
         impl_id=impl_id,
         op_id=op_id,
         source_kind=source_kind,
@@ -129,13 +131,14 @@ def _group(
     *,
     tenant_id: uuid.UUID | None,
     impl_id: str = _IMPL_ID,
+    version: str = _VERSION,
     confirmed: bool,
 ) -> OperationGroup:
     return OperationGroup(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
         product=_PRODUCT,
-        version=_VERSION,
+        version=version,
         impl_id=impl_id,
         group_key=group_key,
         name=group_key.title(),
@@ -146,7 +149,9 @@ def _group(
     )
 
 
-async def _seed_connector(*, tenant_id: uuid.UUID | None, impl_id: str = _IMPL_ID) -> None:
+async def _seed_connector(
+    *, tenant_id: uuid.UUID | None, impl_id: str = _IMPL_ID, version: str = _VERSION
+) -> None:
     """Seed the four cases of one connector.
 
     * ``done``: confirmed, every fact stored, one typed row (not counted).
@@ -154,13 +159,14 @@ async def _seed_connector(*, tenant_id: uuid.UUID | None, impl_id: str = _IMPL_I
     * ``open``: not confirmed.
     * one imported operation in no group.
     """
-    done = _group("done", tenant_id=tenant_id, impl_id=impl_id, confirmed=True)
-    new_op = _group("new_op", tenant_id=tenant_id, impl_id=impl_id, confirmed=True)
-    open_ = _group("open", tenant_id=tenant_id, impl_id=impl_id, confirmed=False)
+    where: dict[str, Any] = {"tenant_id": tenant_id, "impl_id": impl_id, "version": version}
+    done = _group("done", confirmed=True, **where)
+    new_op = _group("new_op", confirmed=True, **where)
+    open_ = _group("open", confirmed=False, **where)
     async with get_sessionmaker()() as session:
         session.add_all([done, new_op, open_])
         await session.flush()
-        kw: dict[str, Any] = {"tenant_id": tenant_id, "impl_id": impl_id}
+        kw = where
         session.add_all(
             [
                 _op(done.id, "done-1", enabled=True, **kw),
@@ -196,12 +202,11 @@ async def test_lists_each_group_with_its_mark_and_counts(client: TestClient) -> 
         "name": "Done",
         "review_status": "enabled",
         "attributes_confirmed_by": "person-1",
-        "attributes_confirmed_at": groups["done"]["attributes_confirmed_at"],
+        "attributes_confirmed_at": "2026-11-29T10:00:00Z",
         "imported_op_count": 2,
         "enabled_op_count": 1,
         "undeclared_op_count": 0,
     }
-    assert groups["done"]["attributes_confirmed_at"].startswith("2026-11-29T10:00:00")
     assert groups["new_op"]["attributes_confirmed_by"] == "person-1"
     assert groups["new_op"]["imported_op_count"] == 2
     assert groups["new_op"]["undeclared_op_count"] == 1
@@ -236,6 +241,61 @@ async def test_connector_id_narrows_the_read(client: TestClient) -> None:
     body = response.json()
     assert {row["connector_id"] for row in body["items"]} == {"other-rest-1.0"}
     assert [row["connector_id"] for row in body["connectors"]] == ["other-rest-1.0"]
+
+
+@pytest.mark.asyncio
+async def test_a_listed_id_with_a_hyphen_in_its_version_finds_its_groups(
+    client: TestClient,
+) -> None:
+    tenant = uuid.uuid4()
+    await _seed_connector(tenant_id=tenant, version="2026-04")
+    await _seed_connector(tenant_id=tenant, impl_id="other-rest")
+
+    listed = _get(client, tenant_id=tenant).json()
+    ids = {row["connector_id"] for row in listed["items"]}
+    assert ids == {"example-rest-2026-04", "other-rest-1.0"}
+    clear_jwks_cache()
+
+    response = _get(client, tenant_id=tenant, params={"connector_id": "example-rest-2026-04"})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(_by_key(body)) == {"done", "new_op", "open"}
+    assert {row["connector_id"] for row in body["items"]} == {"example-rest-2026-04"}
+    assert [row["connector_id"] for row in body["connectors"]] == ["example-rest-2026-04"]
+
+
+@pytest.mark.asyncio
+async def test_an_id_that_does_not_parse_finds_nothing(client: TestClient) -> None:
+    tenant = uuid.uuid4()
+    await _seed_connector(tenant_id=tenant)
+
+    response = _get(client, tenant_id=tenant, params={"connector_id": "example-rest"})
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"items": [], "connectors": []}
+
+
+@pytest.mark.asyncio
+async def test_groups_and_ungrouped_counts_come_from_one_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tenant = uuid.uuid4()
+    await _seed_connector(tenant_id=tenant)
+    async with get_sessionmaker()() as session:
+        statements: list[Any] = []
+        execute = session.execute
+
+        async def _counting_execute(stmt: Any, *args: Any, **kwargs: Any) -> Any:
+            statements.append(stmt)
+            return await execute(stmt, *args, **kwargs)
+
+        monkeypatch.setattr(session, "execute", _counting_execute)
+        counts = await imported_counts(session, tenant_id=tenant)
+
+    assert len(statements) == 1
+    assert {g.group_key for g in counts.groups} == {"done", "new_op", "open"}
+    assert [c.ungrouped_imported_op_count for c in counts.connectors] == [1]
 
 
 @pytest.mark.asyncio

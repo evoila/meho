@@ -5482,7 +5482,7 @@
           "connectors"
         ],
         "summary": "List Imported Groups Endpoint",
-        "description": "List every group with an imported operation, its confirmation and its counts.\n\n``undeclared_op_count`` counts the imported operations of the group with\nan empty stored fact; every call of such an operation waits for a person.\n``connectors`` holds, per connector, the imported operations in no group.\nThe answer is not paged.",
+        "description": "List every group with an imported operation, its confirmation and its counts.\n\n``enabled_op_count`` counts the imported operations of the group whose\n``is_enabled`` is true, the value the connector review read shows as\n``is_enabled``; a tenant's own setting for a built-in operation is not\npart of it. ``undeclared_op_count`` counts the imported operations of the\ngroup with an empty stored fact; every call of such an operation waits\nfor a person. ``attributes_confirmed_at`` is a UTC time with its offset.\n``connectors`` holds, per connector, the imported operations in no group.\nThe answer is not paged.",
         "operationId": "list_imported_groups_endpoint_api_v1_connectors_imported_groups_get",
         "parameters": [
           {
@@ -5492,10 +5492,10 @@
             "schema": {
               "type": "string",
               "nullable": true,
-              "description": "Only the groups of this connector.",
+              "description": "Only the groups of this connector, as the connector review read reads the id. An id that does not parse finds nothing.",
               "title": "Connector Id"
             },
-            "description": "Only the groups of this connector."
+            "description": "Only the groups of this connector, as the connector review read reads the id. An id that does not parse finds nothing."
           },
           {
             "name": "unconfirmed",

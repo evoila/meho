@@ -366,6 +366,37 @@ off, these answers are as before.
 and a `keycloak` row at the host of the Keycloak addresses in its
 environment.
 
+### Does a Keycloak address serve MEHO's own login keys?
+
+A second name or an IP of MEHO's own Keycloak does not match MEHO's
+login address. So `targets/keycloak_same_login.py` compares login keys:
+the public keys a Keycloak uses to sign its logins. The same login keys
+mean the same login system. `same_login_keys(target)` answers
+`same_login_keys`, `other_login_keys` or `not_checked`.
+`login_address(target)` gives the address it reads (base address and TLS
+server name). No product path calls them yet.
+
+- MEHO reads its own key list fresh from its own login address, with no
+  cache. It reads the list of the same realm from the target, with the
+  target's TLS settings (`verify_tls`, `tls_ca_pin`, `tls_server_name`).
+  Both lists are public, so MEHO sends no credential.
+- **Two paths.** MEHO reads the target at the root and at `/auth`,
+  because MEHO's chart serves Keycloak under `/auth`. Each path has its
+  own time limit of 5 seconds. One match at either path is enough, also
+  when the other path fails or times out.
+- **Three 404 answers.** A real Keycloak answers 404 in three ways: its
+  own answer `{"error": "Realm does not exist"}`, a JSON answer that it
+  has no route for the path, and an HTML page for a path outside its
+  base path. Only the first says the realm is missing. The other two
+  prove nothing.
+- Keys are compared by key id and by the key itself, written out in one
+  fixed form, so the same key in another encoding is the same key.
+- `other_login_keys` needs every path to give other keys or "realm does
+  not exist", and every entry of both lists to be readable. Anything
+  else is `not_checked`.
+- A block refusal (`PrincipalBlockedStepError`) is raised to the caller.
+- It opens no database session, writes nothing and keeps no state.
+
 ## A target that has never answered
 
 `meho_backplane.targets.never_answered` finds a target that has never

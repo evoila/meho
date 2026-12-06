@@ -1,0 +1,325 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""Does a Keycloak address serve the same login keys as MEHO's own login?
+
+``meho_backplane.targets.keycloak_same_login.same_login_keys`` reads the
+public key list of MEHO's own login realm (``meho``, from
+``https://keycloak.test/realms/meho``) and the list of the same realm on the
+target, at the root and at ``/auth``. It answers ``same_login_keys``,
+``other_login_keys`` or ``not_checked``, and stores nothing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import httpx
+import pytest
+import respx
+
+from meho_backplane.auth import jwt
+from meho_backplane.auth.principal_block import PrincipalBlockedStepError
+from meho_backplane.connectors.keycloak.connector import KeycloakConnector
+from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.targets import keycloak_same_login
+
+from ._oidc_jwt_helpers import (
+    DEFAULT_TENANT_ID,
+    JWKS_URL,
+    make_rsa_keypair,
+    mock_discovery_and_jwks,
+    public_jwks,
+)
+from ._targets_helpers import (
+    _isolated_jwks_cache,  # noqa: F401
+    _settings_env,  # noqa: F401
+)
+
+_LOGIN_KEY = make_rsa_keypair("meho-login-kid")
+_OTHER_KEY = make_rsa_keypair("other-kid")
+_LOOK_ALIKE = make_rsa_keypair("meho-login-kid")
+_LOGIN_JWK = public_jwks(_LOGIN_KEY)["keys"][0]
+_OTHER_JWK = public_jwks(_OTHER_KEY)["keys"][0]
+_HOST = "kc-alias.test"
+
+Answer = Callable[[httpx.Request], Any]
+
+
+def _certs_url(path: str) -> str:
+    return f"https://{_HOST}{path}/realms/meho/protocol/openid-connect/certs"
+
+
+def _body(status: int, **kwargs: Any) -> Answer:
+    return lambda _request: httpx.Response(status, **kwargs)
+
+
+def _keys(*jwks: dict[str, Any]) -> Answer:
+    return _body(200, json={"keys": list(jwks)})
+
+
+def _unreachable(_request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("connection refused")
+
+
+async def _never_answers(_request: httpx.Request) -> httpx.Response:
+    await asyncio.sleep(30)
+    raise AssertionError("the time limit did not stop the read")
+
+
+def _blocked(_request: httpx.Request) -> httpx.Response:
+    raise PrincipalBlockedStepError(unavailable=False)
+
+
+def _with_leading_zero(jwk: dict[str, Any]) -> dict[str, Any]:
+    """The same RSA key, its modulus written with one more leading zero byte."""
+    raw = base64.urlsafe_b64decode(jwk["n"] + "=" * (-len(jwk["n"]) % 4))
+    return {**jwk, "n": base64.urlsafe_b64encode(b"\x00" + raw).rstrip(b"=").decode()}
+
+
+def _broken(jwk: dict[str, Any]) -> dict[str, Any]:
+    return {**jwk, "n": "!!not-base64!!"}
+
+
+#: The three 404 answers of a real Keycloak: a realm it does not have (its own
+#: answer), a path it has no route for, and the HTML page of a path outside
+#: ``KC_HTTP_RELATIVE_PATH``. Only the first says the realm is missing.
+_NO_REALM = _body(404, json={"error": "Realm does not exist"})
+_NO_ROUTE = _body(404, json={"error": "Unable to find matching target resource method"})
+_HTML_404 = _body(404, html="<html><body><h1>Resource not found</h1></body></html>")
+
+_SAME = _keys(_OTHER_JWK, _LOGIN_JWK)
+_OTHER = _keys(_OTHER_JWK)
+_OWN = public_jwks(_LOGIN_KEY)
+_OWN_WITH_BROKEN_ENTRY = {"keys": [_LOGIN_JWK, _broken(public_jwks(_OTHER_KEY)["keys"][0])]}
+_TLS = {"verify_tls": False, "tls_server_name": "kc-cert.test"}
+
+#: (root answer, ``/auth`` answer, MEHO's own list, target fields, the result).
+#: The result is an answer, or the error the caller gets.
+_ROWS: dict[str, tuple[Answer, Answer, dict[str, Any], dict[str, Any], Any]] = {
+    "same-keys-at-root": (_SAME, _NO_REALM, _OWN, {}, "same_login_keys"),
+    "same-keys-under-auth": (_HTML_404, _SAME, _OWN, {}, "same_login_keys"),
+    "other-keys-at-root": (_OTHER, _NO_REALM, _OWN, {}, "other_login_keys"),
+    "other-keys-under-auth-html-404-at-root": (_HTML_404, _OTHER, _OWN, {}, "other_login_keys"),
+    "same-key-id-other-key": (
+        _keys(public_jwks(_LOOK_ALIKE)["keys"][0]),
+        _NO_REALM,
+        _OWN,
+        {},
+        "other_login_keys",
+    ),
+    "no-realm-at-both-paths": (_NO_REALM, _NO_REALM, _OWN, {}, "other_login_keys"),
+    "no-realm-and-no-route": (_NO_REALM, _NO_ROUTE, _OWN, {}, "other_login_keys"),
+    "no-route-at-both-paths": (_NO_ROUTE, _NO_ROUTE, _OWN, {}, "not_checked"),
+    "html-404-and-no-route": (_HTML_404, _NO_ROUTE, _OWN, {}, "not_checked"),
+    "same-key-with-a-leading-zero-byte": (
+        _keys(_with_leading_zero(_LOGIN_JWK)),
+        _NO_REALM,
+        _OWN,
+        {},
+        "same_login_keys",
+    ),
+    "unreadable-entry-on-the-target": (
+        _keys(_OTHER_JWK, _broken(_OTHER_JWK)),
+        _NO_REALM,
+        _OWN,
+        {},
+        "not_checked",
+    ),
+    "only-an-unreadable-entry-on-the-target": (
+        _keys(_broken(_OTHER_JWK)),
+        _NO_REALM,
+        _OWN,
+        {},
+        "not_checked",
+    ),
+    "entry-without-key-id-on-the-target": (
+        _keys({**_OTHER_JWK, "kid": ""}),
+        _NO_REALM,
+        _OWN,
+        {},
+        "not_checked",
+    ),
+    "unreadable-entry-on-meho-side": (_OTHER, _NO_REALM, _OWN_WITH_BROKEN_ENTRY, {}, "not_checked"),
+    "unreadable-entry-on-meho-side-but-a-match": (
+        _SAME,
+        _NO_REALM,
+        _OWN_WITH_BROKEN_ENTRY,
+        {},
+        "same_login_keys",
+    ),
+    "match-plus-a-timeout": (_SAME, _never_answers, _OWN, {}, "same_login_keys"),
+    "match-plus-no-connection": (_unreachable, _SAME, _OWN, {}, "same_login_keys"),
+    "other-keys-plus-a-timeout": (_OTHER, _never_answers, _OWN, {}, "not_checked"),
+    "other-keys-plus-a-server-error": (_OTHER, _body(503), _OWN, {}, "not_checked"),
+    "no-connection": (_unreachable, _unreachable, _OWN, {}, "not_checked"),
+    "not-json": (_body(200, text="<html></html>"), _NO_REALM, _OWN, {}, "not_checked"),
+    "empty-key-list": (_keys(), _NO_REALM, _OWN, {}, "not_checked"),
+    "block-refusal-is-raised": (_blocked, _SAME, _OWN, {}, PrincipalBlockedStepError),
+    "target-tls-settings-are-used": (_SAME, _NO_REALM, _OWN, _TLS, "same_login_keys"),
+}
+
+
+def _target(**more: Any) -> TargetORM:
+    values: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "tenant_id": uuid.UUID(DEFAULT_TENANT_ID),
+        "name": "kc",
+        "product": "keycloak",
+        "host": _HOST,
+        "port": None,
+        "fqdn": None,
+        "tls_server_name": None,
+        "verify_tls": True,
+        "tls_ca_pin": None,
+        "extras": {"managed_realm": "apps"},
+    }
+    return TargetORM(**{**values, **more})
+
+
+@pytest.fixture
+def built_for(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Any]]:
+    """The targets the connector built its clients for (they carry the TLS settings)."""
+    built: list[Any] = []
+    build = KeycloakConnector._build_http_client
+
+    def spy(self: KeycloakConnector, target: Any) -> httpx.AsyncClient:
+        built.append(target)
+        return build(self, target)
+
+    monkeypatch.setattr(KeycloakConnector, "_build_http_client", spy)
+    yield built
+
+
+@pytest.fixture(autouse=True)
+def _no_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check opens no database session and asks for no credential."""
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("the login key check must not use this")
+
+    monkeypatch.setattr("meho_backplane.db.engine.get_sessionmaker", refuse)
+    monkeypatch.setattr(KeycloakConnector, "auth_headers", refuse)
+    monkeypatch.setattr(keycloak_same_login, "_PATH_READ_LIMIT_SECONDS", 0.2)
+
+
+def _mock(
+    router: respx.MockRouter, root: Answer, auth: Answer, own: dict[str, Any]
+) -> list[httpx.Request]:
+    """Answer MEHO's own list with *own* and the target's two paths; return what the target got.
+
+    A request is kept when it is sent, so one that never gets an answer counts too.
+    """
+    sent: list[httpx.Request] = []
+
+    def keep(answer: Answer) -> Answer:
+        def side_effect(request: httpx.Request) -> Any:
+            sent.append(request)
+            return answer(request)
+
+        return side_effect
+
+    mock_discovery_and_jwks(router, own)
+    router.get(_certs_url("")).mock(side_effect=keep(root))
+    router.get(_certs_url("/auth")).mock(side_effect=keep(auth))
+    return sent
+
+
+@pytest.mark.parametrize(
+    ("root", "auth", "own", "fields", "result"), list(_ROWS.values()), ids=list(_ROWS)
+)
+async def test_the_answer_for_each_pair_of_path_answers(
+    root: Answer,
+    auth: Answer,
+    own: dict[str, Any],
+    fields: dict[str, Any],
+    result: Any,
+    built_for: list[Any],
+) -> None:
+    target = _target(**fields)
+
+    with respx.mock as router:
+        sent = _mock(router, root, auth, own)
+        if isinstance(result, type):
+            with pytest.raises(result):
+                await keycloak_same_login.same_login_keys(target)
+        else:
+            assert await keycloak_same_login.same_login_keys(target) == result
+
+    assert sorted(request.url.path for request in sent) == [
+        "/auth/realms/meho/protocol/openid-connect/certs",
+        "/realms/meho/protocol/openid-connect/certs",
+    ]
+    assert built_for == [target, target]
+    server_name = fields.get("tls_server_name")
+    assert all(request.extensions.get("sni_hostname") == server_name for request in sent)
+
+
+async def test_meho_own_keys_are_read_again_on_each_call() -> None:
+    # The login cache holds a retired key; MEHO's login address serves the new one.
+    jwt._jwks_cache = public_jwks(_OTHER_KEY)
+    jwt._jwks_fetched_at = time.monotonic()
+    target = _target()
+
+    with respx.mock as router:
+        _mock(router, _SAME, _NO_REALM, _OWN)
+        assert await keycloak_same_login.same_login_keys(target) == "same_login_keys"
+        # MEHO's login now serves another key: the next call sees it.
+        router.get(JWKS_URL).mock(return_value=httpx.Response(200, json=public_jwks(_LOOK_ALIKE)))
+        assert await keycloak_same_login.same_login_keys(target) == "other_login_keys"
+        own_reads = [call for call in router.calls if str(call.request.url) == JWKS_URL]
+
+    assert len(own_reads) == 2
+
+
+async def test_no_credential_is_sent_to_the_target() -> None:
+    target = _target(port=8443)
+
+    with respx.mock as router:
+        mock_discovery_and_jwks(router, _OWN)
+        router.get(f"https://{_HOST}:8443/realms/meho/protocol/openid-connect/certs").mock(
+            side_effect=_SAME
+        )
+        router.get(f"https://{_HOST}:8443/auth/realms/meho/protocol/openid-connect/certs").mock(
+            side_effect=_NO_REALM
+        )
+        assert await keycloak_same_login.same_login_keys(target) == "same_login_keys"
+        sent = [call.request for call in router.calls if call.request.url.host == _HOST]
+
+    assert len(sent) == 2
+    for request in sent:
+        assert "authorization" not in request.headers
+        assert "cookie" not in request.headers
+        assert request.content == b""
+
+
+@pytest.mark.parametrize(
+    ("fields", "address"),
+    [
+        ({}, "https://kc-alias.test"),
+        (
+            {"port": 8443, "tls_server_name": "kc-cert.test"},
+            "https://kc-alias.test:8443 kc-cert.test",
+        ),
+        ({"extras": {"scheme": "http"}}, "http://kc-alias.test"),
+        ({"extras": {"scheme": "ftp"}}, None),
+        ({"product": "linux"}, None),
+    ],
+    ids=["https", "port-and-server-name", "http", "unknown-scheme", "other-product"],
+)
+def test_login_address(fields: dict[str, Any], address: str | None) -> None:
+    assert keycloak_same_login.login_address(_target(**fields)) == address
+
+
+async def test_a_target_of_another_product_is_not_checked() -> None:
+    with respx.mock as router:
+        mock_discovery_and_jwks(router, _OWN)
+        answer = await keycloak_same_login.same_login_keys(_target(product="linux"))
+        assert router.calls.call_count == 0
+
+    assert answer == "not_checked"

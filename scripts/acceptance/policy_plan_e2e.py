@@ -25,10 +25,13 @@ and standing-grant cases are Task #7732: their lines are "not covered".
 
 A "who approves" case whose request can never wait (the cases say so) is
 "proven by test": no run can cover it, and its note names the tests in the
-repo that prove it (:data:`PROVEN_BY`). That holds only when the case's
-answer equals the answer those tests expect, read from the tests' own
-tables (``policy_plan_pinned.py``). When they differ, the line is "differs
-from the test": the summary names it, and the run ends with exit code 1.
+repo that prove it (:data:`PROVEN_BY`). That holds only when a named test
+checks the cell and the case's answer equals the answer that test expects,
+read from the tests' own tables (``policy_plan_pinned.py``). A cell no named
+test checks is "not covered", and so is a "Reader never waits" case of
+another role or another relation. When the answers differ, the line is
+"differs from the test": the cell counts as not covered, the summary names
+it, and the run ends with exit code 1.
 
 A result line holds only fixed fields from an answer of MEHO, each checked
 to have its shape (a word from a known set, a rule name, an ID). Anything
@@ -90,7 +93,13 @@ from policy_plan_install import (
     quote,
     reach,
 )
-from policy_plan_pinned import PinnedTableError, approve_answer, grid_answer
+from policy_plan_pinned import (
+    PinnedTableError,
+    approve_answer,
+    approve_covers,
+    grid_answer,
+    grid_covers,
+)
 from policy_plan_standin import (
     Login,
     Operation,
@@ -123,6 +132,13 @@ PROVEN_BY: dict[str, tuple[str, tuple[str, ...]]] = {
         ),
     ),
 }
+
+#: The only cells where a Reader's own call makes the request.
+_READER_OWN = ("own", "own_agent")
+#: Why a "Reader never waits" case of another role or relation is not covered.
+NOT_READER_OWN = "not covered: those tests prove only a Reader's own call; this cell is not one"
+#: Why a cell that no named test checks is not covered.
+NOT_PINNED = "not covered: the named test does not cover this cell"
 
 #: Why every console line, and every request made in the console, is not covered.
 CONSOLE_WAY = "not covered: the console way is Task #7715"
@@ -917,9 +933,26 @@ def _pinned_differences(case: dict[str, Any], request: str) -> list[str]:
     return found
 
 
+def _pinned_cover(case: dict[str, Any], request: str) -> bool:
+    """Do the tests named for *request* check this cell (role, level, relation, callers)?"""
+    level, relation = case["level"], case["relation"]
+    if not approve_covers(case["role"], level, relation):
+        return False
+    if request != "runs_at_once":
+        return True
+    kinds = REQUESTER_KINDS.get(relation, ())
+    return bool(kinds) and all(grid_covers(level, kind) for kind in kinds)
+
+
 def _proven_or_differs(line: Line, case: dict[str, Any], request: str) -> Line:
-    """Proven by test only when the case's answer equals the answer the named tests expect."""
+    """Proven by test only when a named test checks the cell and expects the case's answer."""
+    if request == "reader_never_waits" and (
+        case["role"] != "Reader" or case["relation"] not in _READER_OWN
+    ):
+        return line.not_covered(NOT_READER_OWN)
     try:
+        if not _pinned_cover(case, request):
+            return line.not_covered(NOT_PINNED)
         found = _pinned_differences(case, request)
     except PinnedTableError as exc:
         return line.differs(f"cannot read the test's table: {exc}")
@@ -961,11 +994,12 @@ def _check_answer(line: Line, reply: Reply, key: str) -> Line:
 
 
 def cell_groups(cells: list[str], lines: list[Line]) -> dict[str, list[str]]:
-    """Each cell in one group: ran and equal, ran and different, differs, proven, not covered.
+    """Each cell in one of four groups: ran and equal, ran and different, proven, not covered.
 
     A cell ran when one of its lines ran; it is different when one of those
-    failed. A cell that did not run differs from the test, or is proven,
-    when one of its lines does or is.
+    failed. A cell that did not run is proven when one of its lines is and
+    none differs from the test; else it is not covered. The extra key
+    :data:`DIFFERS` lists the not covered cells that differ from the test.
     """
     by_cell: dict[str, set[str]] = {}
     for line in lines:
@@ -978,6 +1012,7 @@ def cell_groups(cells: list[str], lines: list[Line]) -> dict[str, list[str]]:
         elif PASS in results:
             groups[PASS].append(cell)
         elif DIFFERS in results:
+            groups[NOT_COVERED].append(cell)
             groups[DIFFERS].append(cell)
         elif PROVEN in results:
             groups[PROVEN].append(cell)
@@ -995,9 +1030,9 @@ def summary(runner: Runner, url: str) -> str:
     text = [
         f"policy plan test, run {runner.install.run_ref}, install {url}",
         f"cells: {len(cells)}; ran and equal: {len(groups[PASS])}; "
-        f"ran and different: {len(groups[FAIL])}; "
-        f"differs from the test: {len(groups[DIFFERS])}; proven by test: {len(groups[PROVEN])}; "
-        f"not covered: {len(groups[NOT_COVERED])}",
+        f"ran and different: {len(groups[FAIL])}; proven by test: {len(groups[PROVEN])}; "
+        f"not covered: {len(groups[NOT_COVERED])} "
+        f"(of these, differs from the test: {len(groups[DIFFERS])})",
         f"lines: pass {count[PASS]}, fail {count[FAIL]}, differs from the test {count[DIFFERS]}, "
         f"proven by test {count[PROVEN]}, not covered {count[NOT_COVERED]}",
         f"requests of this run rejected at the end: {runner.rejected}; "

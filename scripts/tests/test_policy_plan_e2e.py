@@ -299,6 +299,18 @@ class McpSessionTest(unittest.TestCase):
         self.assertEqual(sent, ["initialize", "notifications/initialized"])
 
 
+def _summary_counts(test: unittest.TestCase, text: str) -> tuple[int, ...]:
+    """Cells, ran and equal, ran and different, proven, not covered, differs: from the summary."""
+    found = re.search(
+        r"cells: (\d+); ran and equal: (\d+); ran and different: (\d+); "
+        r"proven by test: (\d+); not covered: (\d+) \(of these, differs from the test: (\d+)\)",
+        text,
+    )
+    test.assertIsNotNone(found, text)
+    assert found is not None
+    return tuple(int(n) for n in found.groups())
+
+
 class RunnerTest(unittest.TestCase):
     def setUp(self) -> None:
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -689,10 +701,52 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("the plan says may approve False", line["note"])
         self.assertIn("expects True", line["note"])
         self.assertEqual(code, 1, text)
-        self.assertIn("differs from the test: 1; proven by test: 32;", text)
+        self.assertIn("proven by test: 32;", text)
         self.assertIn(f"[DIFFERS] {cell}: differs from the test: ", text)
         others = [x for x in lines if x["result"] == "differs from the test"]
         self.assertEqual([x["cell"] for x in others], [cell])
+        # The four groups still add up to every cell: the cell counts as not covered.
+        cells, equal, different, proven, not_covered, differs = _summary_counts(self, text)
+        self.assertEqual(cells, 114)
+        self.assertEqual(equal + different + proven + not_covered, cells)
+        self.assertEqual((proven, differs), (32, 1))
+
+    def test_a_reader_proof_counts_only_for_a_readers_own_call(self) -> None:
+        data = cases_module.generate(PLAN)
+        cell = "approve:Admin:dangerous:any_agent"
+        for case in data["cases"]:
+            if case["id"] == cell:
+                case["expect"]["request"] = "reader_never_waits"
+        self.cases.write_text(json.dumps(data), encoding="utf-8")
+        code, text, _, lines = self.run_runner()
+        self.assertEqual(code, 0, text)
+        line = next(x for x in lines if x["cell"] == cell)
+        self.assertEqual(line["result"], "not covered")
+        self.assertEqual(line["note"], runner_module.NOT_READER_OWN)
+        reader = next(x for x in lines if x["cell"] == "approve:Reader:dangerous:own")
+        self.assertEqual(reader["result"], "proven by test")
+
+    def test_a_level_the_named_test_does_not_check_is_never_proven(self) -> None:
+        plan = copy.deepcopy(PLAN)
+        plan["levels"].append("extreme")
+        plan["default_policy"].append(
+            {"level": "extreme", **{c["id"]: {"answer": "run"} for c in plan["callers"]}}
+        )
+        for role in plan["roles"]:
+            plan["approve"].append(
+                {"role": role, "level": "extreme", **{r["id"]: "no" for r in plan["relations"]}}
+            )
+        self.cases.write_text(json.dumps(cases_module.generate(plan)), encoding="utf-8")
+        _, text, stderr, lines = self.run_runner()
+        self.assertNotIn("KeyError", text + stderr)
+        extreme = [x for x in lines if x["cell"].startswith("approve:") and "extreme" in x["cell"]]
+        self.assertEqual(len(extreme), len(plan["roles"]) * len(plan["relations"]))
+        self.assertFalse([x for x in extreme if x["result"] == "proven by test"])
+        for line in extreme:
+            if line["expected"]["request"] != "waits":
+                self.assertEqual(line["note"], runner_module.NOT_PINNED, line["cell"])
+        # The other cells go on and are still proven.
+        self.assertEqual(len([x for x in lines if x["result"] == "proven by test"]), 33)
 
     def test_every_proven_cell_of_the_plan_has_the_answer_the_tests_pin(self) -> None:
         pinned = sys.modules["policy_plan_pinned"]
@@ -737,22 +791,15 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("names no login for requesters.any_agent", waits["note"])
         self.assertEqual(result["approve:Admin:safe:any_agent"]["result"], "proven by test")
 
-    def test_the_summary_counts_five_groups_that_sum_to_the_cells(self) -> None:
+    def test_the_summary_counts_four_groups_that_sum_to_the_cells(self) -> None:
         def no_requesters(data: dict[str, Any]) -> None:
             del data["requesters"]
 
         self.install.wrong_rest_answer = ("dangerous", "personal_agent")
         _, text, _, lines = self.run_runner(edit=no_requesters)
-        found = re.search(
-            r"cells: (\d+); ran and equal: (\d+); ran and different: (\d+); "
-            r"differs from the test: (\d+); proven by test: (\d+); not covered: (\d+)",
-            text,
-        )
-        self.assertIsNotNone(found, text)
-        assert found is not None
-        cells, equal, different, differs, proven, not_covered = (int(n) for n in found.groups())
+        cells, equal, different, proven, not_covered, differs = _summary_counts(self, text)
         self.assertEqual(cells, len(_cells(PLAN)))
-        self.assertEqual(equal + different + differs + proven + not_covered, cells)
+        self.assertEqual(equal + different + proven + not_covered, cells)
         self.assertEqual(different, 1)
         self.assertEqual(differs, 0)
         self.assertEqual(proven, 33)

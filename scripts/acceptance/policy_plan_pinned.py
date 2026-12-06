@@ -14,7 +14,12 @@ answer from the same table the test reads, so there is no second copy:
 * :func:`grid_answer`: ``DEFAULT_GRID`` of ``backend/tests/test_policy_model.py``
   (``test_every_cell_of_the_default_grid``).
 
-It takes only these names from each test file and runs them without MEHO's
+A test proves a cell only when it checks that cell: :func:`approve_covers` and
+:func:`grid_covers` say so from the values the tests loop over (the roles and
+relations come from the backend files the approve table test imports them
+from).
+
+It takes only these names from each file and runs them without MEHO's
 code: the answer classes of the backend become a plain pair (the answer,
 the rule). It uses no network.
 """
@@ -29,9 +34,11 @@ from typing import Any, NamedTuple
 ROOT = Path(__file__).resolve().parents[2]
 APPROVE_TEST = ROOT / "backend/tests/test_policy_approve_rule.py"
 GRID_TEST = ROOT / "backend/tests/test_policy_model.py"
+ROLES_SOURCE = ROOT / "backend/src/meho_backplane/policy/approvals_part.py"
+RELATIONS_SOURCE = ROOT / "backend/src/meho_backplane/policy/approve_rule.py"
 
 _APPROVE_NAMES = frozenset({"_LEVELS", "APPROVE_TABLE", "_expected"})
-_GRID_NAMES = frozenset({"_RUN_SAFE", "_WAIT", "_DESTRUCTIVE", "DEFAULT_GRID"})
+_GRID_NAMES = frozenset({"_LEVELS", "_RUN_SAFE", "_WAIT", "_DESTRUCTIVE", "DEFAULT_GRID"})
 
 
 class PinnedTableError(Exception):
@@ -83,6 +90,33 @@ def _approve() -> dict[str, Any]:
 @cache
 def _grid() -> dict[str, Any]:
     return _load(GRID_TEST, _GRID_NAMES)
+
+
+@cache
+def _roles() -> tuple[str, ...]:
+    return tuple(_load(ROLES_SOURCE, frozenset({"ROLES"}))["ROLES"])
+
+
+@cache
+def _relations() -> tuple[str, ...]:
+    return tuple(_load(RELATIONS_SOURCE, frozenset({"RELATIONS"}))["RELATIONS"])
+
+
+def approve_covers(role: str, level: str, relation: str) -> bool:
+    """Does the approve table test check the cell *role*, *level*, *relation*?"""
+    table = _approve()
+    return (
+        role in _roles()
+        and role in table["APPROVE_TABLE"]
+        and level in table["_LEVELS"]
+        and relation in _relations()
+    )
+
+
+def grid_covers(level: str, caller: str) -> bool:
+    """Does the default grid test check the cell *level*, *caller*?"""
+    grid = _grid()
+    return level in grid["_LEVELS"] and caller in grid["DEFAULT_GRID"].get(level, {})
 
 
 def approve_answer(role: str, level: str, relation: str) -> bool:

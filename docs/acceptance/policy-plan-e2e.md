@@ -122,8 +122,8 @@ that makes the request run at its level), or `reader_never_waits` (the
 approver makes the request and is a Reader). When a cell of the default
 policy changes, its cases change with it.
 
-A cell is "proven by test" only when the plan's answer for it equals
-the answer that the named tests expect. The runner reads that answer
+A cell is "proven by test" only when a named test checks that cell, and
+the plan's answer for it equals the answer that the test expects. The runner reads that answer
 from the tests' own tables (`scripts/acceptance/policy_plan_pinned.py`),
 not from a copy:
 
@@ -135,9 +135,22 @@ not from a copy:
   `backend/tests/test_policy_model.py`, the table of
   `test_every_cell_of_the_default_grid`.
 
-When they differ, the line is "differs from the test", and its note says
-what the plan says and what the test expects. The cell counts as not
-proven, the summary names it on a `[DIFFERS]` line, and the run ends with
+Before it uses an answer, the runner checks that the named test checks
+this cell: the role, the risk level and the relation (and, for a call
+that runs at once, each kind of caller at that level) are among the
+values the test goes through. When they are not, for example a new risk
+level in the plan, the cell is "not covered" with the note "not covered:
+the named test does not cover this cell", and the runner goes on with
+the next case.
+
+The tests for `reader_never_waits` prove only a Reader's own call. So
+the runner takes that proof only when the role is Reader and the
+relation is `own` or `own_agent`. Any other cell with this field is "not
+covered", and its note says why.
+
+When the answers differ, the line is "differs from the test", and its note says
+what the plan says and what the test expects. The cell counts as "not
+covered" in the summary, which names it on a `[DIFFERS]` line, and the run ends with
 exit code 1. With the plan of release 0.50, none of the 33 cells differs.
 
 "Proven by test" is decided first, before the console way and before any
@@ -380,17 +393,18 @@ an example until the first real run on a test install gives the record.
 
 ```text
 policy plan test, run policy-plan-e2e-1a2b3c4d, install https://meho.example.test
-cells: 114; ran and equal: 64; ran and different: 2; differs from the test: 0; proven by test: 33; not covered: 15
+cells: 114; ran and equal: 64; ran and different: 2; proven by test: 33; not covered: 15 (of these, differs from the test: 0)
 lines: pass 107, fail 2, differs from the test 0, proven by test 33, not covered 15
 requests of this run rejected at the end: 34; may still wait: 0
 [FAIL] default_policy:caution:service_agent (rest): expected wait, got run; audit row 3f0c...
 ```
 
-- The five groups of cells sum to the number of cells. A cell ran when
+- The four groups of cells sum to the number of cells. A cell ran when
   at least one of its lines ran. It is "ran and different" when one of
   those lines failed, else "ran and equal". A cell that did not run is
-  "differs from the test" or "proven by test" when its line is, else it
-  is "not covered".
+  "proven by test" when its line is, else it is "not covered". A cell
+  that differs from the test is "not covered", and the number in
+  brackets counts these cells.
 - `[FAIL]` names the cell, the way in, what differs, and the audit row.
 - `[DIFFERS]` names a cell whose answer in the plan is not the one its
   named test expects, with both answers.

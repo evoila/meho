@@ -11,20 +11,29 @@ the same operation from another address was refused as a clash. Now:
 * a person can name the earlier source a file replaces (``replaces``), also
   when MEHO holds no checksum for it or the file changed;
 * an agent or service login cannot name it;
-* two different sources that define the same operation still clash.
+* two different sources that define the same operation still clash;
+* a replacement keeps a risk level and an approval a person raised;
+* a file of one import that clashes with an earlier file of the same
+  import is refused, and two files with one address and different
+  decisions are refused before any write;
+* ``a.yaml`` and ``spec:a.yaml`` are one source for the checksum;
+* the refusal on a background job keeps the retry instruction whole.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from collections.abc import Iterator
+from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 import meho_backplane.api.v1.connectors_ingest as rest_mod
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
@@ -36,7 +45,11 @@ from meho_backplane.operations.ingest.api_schemas import IngestRequest, SpecSour
 from meho_backplane.operations.ingest.exceptions import OpIdCollision
 from meho_backplane.operations.ingest.llm_groups import GroupingResult
 from meho_backplane.operations.ingest.pipeline import IngestionPipelineService
-from meho_backplane.operations.ingest.source_replacement import REPLACE_NEEDS_PERSON
+from meho_backplane.operations.ingest.source_replacement import (
+    REPLACE_NEEDS_PERSON,
+    ConflictingReplacesError,
+)
+from meho_backplane.operations.op_policy import OpKey, apply_policy_edit, effective_policy_map
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.routes.connectors.ingest_modal import _build_ingest_request
 
@@ -232,30 +245,56 @@ async def test_a_second_different_source_with_the_same_operation_is_still_refuse
     assert await _sources() == {"GET:/widgets": _FIRST, "POST:/widgets": _FIRST}
 
 
-async def test_a_replaced_source_keeps_what_people_set_on_its_operations(
-    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
-) -> None:
-    await _import(monkeypatch, embedding, _FIRST, _SPEC)
+async def _row(session: AsyncSession, op_id: str) -> EndpointDescriptor:
+    return (
+        await session.execute(select(EndpointDescriptor).where(EndpointDescriptor.op_id == op_id))
+    ).scalar_one()
+
+
+async def _person_raises_list_widgets() -> None:
+    """A person raises ``GET:/widgets`` to dangerous with approval and edits its text."""
     async with get_sessionmaker()() as session:
-        row = (
-            await session.execute(
-                select(EndpointDescriptor).where(EndpointDescriptor.op_id == "GET:/widgets")
-            )
-        ).scalar_one()
+        row = await _row(session, "GET:/widgets")
+        await apply_policy_edit(
+            session,
+            row=row,
+            scope_tenant_id=None,
+            operator=_person(),
+            safety_level="dangerous",
+            requires_approval=True,
+            reason="The team treats this call as risky.",
+            person_present=True,
+            tighten_only=True,
+            max_age_seconds=300,
+        )
         row.custom_description = "Our own text."
         row.is_enabled = True
-        row.safety_level = "dangerous"
-        row.requires_approval = True
         await session.commit()
 
-    await _import(monkeypatch, embedding, _SECOND, _SPEC)
+
+@pytest.mark.parametrize(
+    ("uri", "content", "replaces"),
+    [(_FIRST, _SPEC, None), (_SECOND, _SPEC, None), (_SECOND, _CHANGED_SPEC, _FIRST)],
+    ids=["same-address", "same-file-new-address", "named-source"],
+)
+async def test_a_replacement_keeps_what_a_person_set_like_a_second_import(
+    monkeypatch: pytest.MonkeyPatch,
+    embedding: AsyncMock,
+    uri: str,
+    content: str,
+    replaces: str | None,
+) -> None:
+    await _import(monkeypatch, embedding, _FIRST, _SPEC)
+    await _person_raises_list_widgets()
+
+    await _import(monkeypatch, embedding, uri, content, replaces=replaces)
 
     async with get_sessionmaker()() as session:
-        row = (
-            await session.execute(
-                select(EndpointDescriptor).where(EndpointDescriptor.op_id == "GET:/widgets")
-            )
-        ).scalar_one()
+        row = await _row(session, "GET:/widgets")
+        policy = (await effective_policy_map(session, tenant_id=None, rows=[row]))[OpKey.of(row)]
+    assert row.tags[-1] == f"spec:{uri}"
+    assert policy.safety_level == "dangerous"
+    assert policy.requires_approval is True
     assert row.custom_description == "Our own text."
     assert row.is_enabled is True
 
@@ -376,3 +415,147 @@ def test_the_console_refuses_replaces_without_exactly_one_spec_url(
 ) -> None:
     with pytest.raises(ValueError, match="earlier source"):
         _console_request(mode, uris, _FIRST)
+
+
+@pytest.mark.parametrize("replaces", [None, _FIRST])
+async def test_one_import_refuses_old_bytes_after_the_updated_file(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock, replaces: str | None
+) -> None:
+    await _import(monkeypatch, embedding, _FIRST, _SPEC)
+    service = _service(monkeypatch, embedding, _person())
+
+    with pytest.raises(OpIdCollision) as refused:
+        await service.ingest(
+            **_CONNECTOR,
+            specs=[
+                SpecSource(uri=_FIRST, content=_CHANGED_SPEC),
+                SpecSource(uri=_SECOND, content=_SPEC, replaces=replaces),
+            ],
+            tenant_id=None,
+        )
+
+    assert refused.value.existing_spec_source == _FIRST
+    assert refused.value.incoming_spec_source == _SECOND
+    assert await _sources() == {"GET:/widgets": _FIRST, "POST:/widgets": _FIRST}
+    async with get_sessionmaker()() as session:
+        assert (await _row(session, "GET:/widgets")).summary == "List widgets"
+
+
+_NEW = "file:///tmp/import-43/widgets.yaml"
+_GET_CHANGED_SPEC = _ONLY_GET_SPEC.replace("List widgets", "List all widgets")
+_POST_CHANGED_SPEC = (
+    _SPEC.split("  /widgets:")[0]
+    + "  /widgets:\n"
+    + ("    post:" + _SPEC.split("    post:")[1]).replace("Add a widget", "Add one widget")
+)
+
+
+def _two_files_under_one_address() -> list[dict[str, str]]:
+    """The review's case: one file without ``replaces``, one with it, both under one address."""
+    return [
+        {"uri": _NEW, "content": _GET_CHANGED_SPEC},
+        {"uri": _NEW, "content": _POST_CHANGED_SPEC, "replaces": _FIRST},
+    ]
+
+
+async def test_the_rest_route_refuses_two_files_with_one_address_and_two_decisions(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    await _import(monkeypatch, embedding, _FIRST, _SPEC)
+    body = IngestRequest.model_validate(
+        {**_CONNECTOR, "specs": _two_files_under_one_address(), "async": False}
+    )
+
+    with pytest.raises(HTTPException) as refused:
+        await rest_mod.ingest_endpoint(body, operator=_person())
+
+    assert refused.value.status_code == 422
+    assert _NEW in str(refused.value.detail)
+    assert await _sources() == {"GET:/widgets": _FIRST, "POST:/widgets": _FIRST}
+
+
+async def test_the_service_refuses_two_files_with_one_address_and_two_decisions(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    await _import(monkeypatch, embedding, _FIRST, _SPEC)
+    service = _service(monkeypatch, embedding, _person())
+
+    with pytest.raises(ConflictingReplacesError):
+        await service.ingest(
+            **_CONNECTOR,
+            specs=[SpecSource.model_validate(spec) for spec in _two_files_under_one_address()],
+            tenant_id=None,
+        )
+
+    assert await _sources() == {"GET:/widgets": _FIRST, "POST:/widgets": _FIRST}
+    assert await _provenance_uris() == [_FIRST]
+
+
+async def test_old_bytes_do_not_count_after_an_update_under_the_other_spelling(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    await _import(monkeypatch, embedding, "a.yaml", _SPEC)
+    await _import(monkeypatch, embedding, "spec:a.yaml", _CHANGED_SPEC)
+
+    with pytest.raises(OpIdCollision):
+        await _import(monkeypatch, embedding, "b.yaml", _SPEC)
+
+    assert await _sources() == {"GET:/widgets": "spec:a.yaml", "POST:/widgets": "spec:a.yaml"}
+    assert await _provenance_uris() == ["spec:a.yaml"]
+
+
+async def test_checksum_rows_stored_under_both_spellings_count_as_one_source(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    await _import(monkeypatch, embedding, "a.yaml", _SPEC)
+    await _import(monkeypatch, embedding, "spec:a.yaml", _CHANGED_SPEC)
+    # A checksum row of the old spelling, as an import stored it before the
+    # rows of one source were kept together: older than the update.
+    async with get_sessionmaker()() as session:
+        newer = (await session.execute(select(SpecProvenance))).scalar_one()
+        session.add(
+            SpecProvenance(
+                tenant_id=None,
+                **_CONNECTOR,
+                uri="a.yaml",
+                sha256=hashlib.sha256(_SPEC.encode()).hexdigest(),
+                origin=newer.origin,
+                operator_sub=newer.operator_sub,
+                ingested_at=newer.ingested_at - timedelta(hours=1),
+            )
+        )
+        await session.commit()
+
+    with pytest.raises(OpIdCollision):
+        await _import(monkeypatch, embedding, "b.yaml", _SPEC)
+
+    assert await _sources() == {"GET:/widgets": "spec:a.yaml", "POST:/widgets": "spec:a.yaml"}
+
+
+_LONG_FIRST = "file:///home/alice/" + "earlier-folder/" * 40 + "widgets.yaml"
+_LONG_SECOND = "file:///tmp/" + "new-folder/" * 55 + "widgets.yaml"
+
+
+async def test_a_background_job_keeps_the_retry_instruction_with_long_addresses(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    await _import(monkeypatch, embedding, _LONG_FIRST, _SPEC)
+    person = _person()
+    body = IngestRequest.model_validate(
+        {**_CONNECTOR, "specs": [{"uri": _LONG_SECOND, "content": _CHANGED_SPEC}], "async": True}
+    )
+
+    started = await rest_mod.ingest_endpoint(body, operator=person)
+    job_id = uuid.UUID(json.loads(bytes(started.body))["job_id"])
+    await rest_mod._background_tasks[job_id]
+    status = await rest_mod.get_ingest_job_endpoint(job_id, operator=person)
+
+    assert len(_LONG_FIRST) > 600 and len(_LONG_SECOND) > 600
+    assert status.status == "failed"
+    assert status.error_class == "OpIdCollision"
+    assert status.error is not None
+    assert status.error.startswith(
+        "A person can import this file in place of the earlier source with: "
+        f"meho connector ingest --replaces {_LONG_FIRST!r} "
+    )
+    assert await _sources() == {"GET:/widgets": _LONG_FIRST, "POST:/widgets": _LONG_FIRST}

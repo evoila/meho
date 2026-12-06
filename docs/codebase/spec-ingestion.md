@@ -3212,10 +3212,11 @@ address goes stale easily (a path on the machine that ran the CLI, a
 temp folder), so `ingest/source_replacement.py` lets a spec take over
 the operations of an earlier source in two cases:
 
-1. **The same file.** `replaced_sources` reads the stored
-   `spec_provenance` rows of the connector. A row with the same `sha256`
-   as the new spec, under another address, is an earlier source of the
-   same file. This works for every caller, agents too.
+1. **The same file.** `sources_replaced_by` reads the stored
+   `spec_provenance` rows of the connector. The newest row of an earlier
+   source with the same `sha256` as the new spec, under another address,
+   marks an earlier source of the same file. This works for every
+   caller, agents too.
 2. **A person names it.** `SpecSource.replaces` holds the earlier
    address: `meho connector ingest --replaces <address>` (manual mode,
    one `--spec`), or the field "Replaces an earlier source" in the
@@ -3226,19 +3227,43 @@ the operations of an earlier source in two cases:
    the async job starts). The MCP tool `meho_connector_ingest` has no
    such argument.
 
-The register phase passes the result to `register_ingested_specs`
-(`replaced_sources`), and `_check_cross_source_collision` lets the rows
-of a replaced source through. The update then runs the usual second-import
-rules: the group, the texts, a stricter level, the on/off state and the
-confirmed answers stay as for any second import, and the row stores the
-new address. A third source that defines the same operation still clashes.
-After the provenance write, `forget_replaced_provenance` deletes the
-`spec_provenance` row of each replaced source that no operation still
-uses (an operation that the new file no longer has keeps the old
-address, and its row stays).
+The decision belongs to one file. The register phase passes one
+`SourceClaim` per spec (address, `sha256`, origin, `replaces`) to
+`register_ingested_specs` (`claims`). Two specs of one import with the
+same address and a different `replaces` are refused before any write
+(`ensure_one_decision_per_source`, `ConflictingReplacesError`, HTTP 422
+at the REST route).
 
-The refusal of a cross-source clash names the earlier address and says
-how to name it with `--replaces` or the console field.
+The check and the write see the same state. `_register_in_session` takes
+the connector lock first. Then, file by file, it reads the checksums
+(`sources_replaced_by`), writes the file's operations, and stores the
+file's checksum (`record_source`), all in the one transaction of the
+import. So the next file of the same import, and an import that waits
+for the lock, see the new checksum. A file that brings an operation an
+earlier file of the same import wrote under another address is refused
+as a clash (`_refuse_clash_within_import`), also when it names that
+address in `replaces`.
+
+One source has one name: `a.yaml` and `spec:a.yaml` are the same source
+(`source_identity`). `record_source` keeps one checksum row per source and
+removes the rows of the other spelling. For rows stored earlier under
+both spellings, `sources_replaced_by` reads the newest one.
+
+`_check_cross_source_collision` lets the rows of a replaced source
+through. The update then runs the code of every second import, from the
+same address too: the group, the texts, the on/off state and the
+confirmed answers stay, and the row stores the new address. A risk level
+or an approval that a person raised is an `operation_policy_override`
+row; it is keyed on the operation's name, so every import keeps it. A
+third source that defines the same operation still clashes. Before the
+commit, `forget_unused_sources` deletes the `spec_provenance` row of each
+replaced source that no operation still uses (an operation that the new
+file no longer has keeps the old address, and its row stays).
+
+The refusal of a cross-source clash starts with the way out: the
+command with `--replaces` and the earlier address, and the console
+field. A background job keeps only the start of a long message, so the
+instruction comes before the rest.
 
 ## Security: fetch address and local-file guard
 

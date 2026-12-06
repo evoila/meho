@@ -303,7 +303,11 @@ from meho_backplane.operations.ingest.group_attributes import AttributesNotConfi
 from meho_backplane.operations.ingest.list_connectors import (
     next_step_for_registered_connector,
 )
-from meho_backplane.operations.ingest.source_replacement import ensure_person_may_replace
+from meho_backplane.operations.ingest.source_replacement import (
+    ConflictingReplacesError,
+    ensure_one_decision_per_source,
+    ensure_person_may_replace,
+)
 from meho_backplane.operations.meta_tools import ConnectorNotIngestedError
 from meho_backplane.operations.op_policy import OpPolicyEditError, OverrideNotFoundError
 from meho_backplane.policy.switches import custom_policy_on
@@ -611,15 +615,19 @@ def _authorize_write_scope_or_403(
 
 
 def _authorize_source_replacement_or_403(operator: Operator, specs: list[SpecSource]) -> None:
-    """Refuse a spec with ``replaces`` from a login that is not a person, before either branch.
+    """Check ``replaces`` before either branch: 403 for a login that is not a person.
 
+    Two specs with the same address and different ``replaces`` get 422.
     Like :func:`_authorize_write_scope_or_403`: the async branch would
-    otherwise answer 202 and fail the job. The service re-checks it.
+    otherwise answer 202 and fail the job. The service re-checks both.
     """
     try:
         ensure_person_may_replace(operator, specs)
+        ensure_one_decision_per_source(specs)
     except PermissionError as exc:
         raise HTTPException(http_status.HTTP_403_FORBIDDEN, str(exc)) from exc
+    except ConflictingReplacesError as exc:
+        raise HTTPException(http_status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
 async def _run_sync_ingest(

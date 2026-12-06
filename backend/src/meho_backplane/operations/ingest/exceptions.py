@@ -345,11 +345,16 @@ class OpIdCollision(ValueError):  # noqa: N818 -- Task #403 API contract pins th
                 f"and spec_source={incoming_spec_source!r} (incoming)"
             )
         self.remediation = self._build_remediation(is_cross_call, existing_spec_source)
-        super().__init__(
+        fault = (
             f"op_id collision while ingesting into "
-            f"({product!r}, {version!r}, {impl_id!r}): {self.op_ids!r}"
-            f"{spec_suffix}. {self.remediation} "
-            f"See docs/codebase/error-message-shape.md."
+            f"({product!r}, {version!r}, {impl_id!r}): {self.op_ids!r}{spec_suffix}."
+        )
+        # The way out comes first: a background job keeps only the start of
+        # a long message, and the earlier address can be long.
+        super().__init__(
+            f"{self.remediation} {fault} See docs/codebase/error-message-shape.md."
+            if is_cross_call
+            else f"{fault} {self.remediation} See docs/codebase/error-message-shape.md."
         )
 
     @staticmethod
@@ -372,19 +377,23 @@ class OpIdCollision(ValueError):  # noqa: N818 -- Task #403 API contract pins th
           earlier source (its address changed), a person names that source:
           ``--replaces`` on the command line or the console's field
           (:mod:`~meho_backplane.operations.ingest.source_replacement`).
+          This instruction comes first and holds the earlier address, so a
+          cut of a long message keeps it.
         * **Within-batch** -- two ops in one spec share an ``op_id``;
           the spec itself has to change (rename one op or split it) since
           no single row can hold both.
         """
         if is_cross_call:
+            earlier = (
+                "<earlier address>" if existing_spec_source is None else repr(existing_spec_source)
+            )
             return (
-                "Re-run the ingest with the original spec URI -- a same-URI "
+                "A person can import this file in place of the earlier source with: "
+                f"meho connector ingest --replaces {earlier} "
+                "(in the web console: the field 'Replaces an earlier source'). "
+                "Or re-run the ingest with the original spec URI -- a same-URI "
                 "re-ingest updates the persisted rows in place instead of "
-                "colliding. If this file replaces the earlier source "
-                f"{existing_spec_source!r}, a person imports it again and names that source: "
-                "'meho connector ingest --replaces <earlier address>', or the "
-                "'Replaces an earlier source' field in the web console. "
-                "If the rows are debris from a crashed ingest, "
+                "colliding. If the rows are debris from a crashed ingest, "
                 "clear them first with the meho_connector_delete MCP tool "
                 "(omit tenant_id for the built-in/global scope), then retry."
             )

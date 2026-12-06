@@ -61,7 +61,7 @@ __all__ = [
     "SafetyLevelChange",
     "UpsertContext",
     "build_upsert_context",
-    "same_source",
+    "source_identity",
     "source_of_tags",
     "upsert_one_operation",
     "with_source_marker",
@@ -218,9 +218,9 @@ def source_of_tags(tags: Sequence[str]) -> str | None:
     return None
 
 
-def same_source(first: str, second: str) -> bool:
-    """Whether two source labels name the same source (:func:`_normalize_spec_source`)."""
-    return _normalize_spec_source(first) == _normalize_spec_source(second)
+def source_identity(spec_source: str) -> str:
+    """The one name of a source: ``a.yaml`` and ``spec:a.yaml`` are one source."""
+    return _normalize_spec_source(spec_source)
 
 
 def _check_cross_source_collision(existing: EndpointDescriptor, ctx: UpsertContext) -> None:

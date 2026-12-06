@@ -7763,7 +7763,10 @@ type HealthResponse struct {
 
 // ImportedConnectorRow One connector with an imported operation: how many are in no group.
 type ImportedConnectorRow struct {
-	ConnectorId              string                    `json:"connector_id"`
+	ConnectorId string `json:"connector_id"`
+
+	// Product The product the rows are stored under. A tenant's old copy of a connector under a former product name has the same connector_id and scope as the current copy; this field tells the two apart.
+	Product                  string                    `json:"product"`
 	Scope                    ImportedConnectorRowScope `json:"scope"`
 	UngroupedImportedOpCount int                       `json:"ungrouped_imported_op_count"`
 }
@@ -7773,16 +7776,19 @@ type ImportedConnectorRowScope string
 
 // ImportedGroupRow One group that holds an imported operation.
 type ImportedGroupRow struct {
-	AttributesConfirmedAt *time.Time            `json:"attributes_confirmed_at"`
-	AttributesConfirmedBy *string               `json:"attributes_confirmed_by"`
-	ConnectorId           string                `json:"connector_id"`
-	EnabledOpCount        int                   `json:"enabled_op_count"`
-	GroupKey              string                `json:"group_key"`
-	ImportedOpCount       int                   `json:"imported_op_count"`
-	Name                  string                `json:"name"`
-	ReviewStatus          string                `json:"review_status"`
-	Scope                 ImportedGroupRowScope `json:"scope"`
-	UndeclaredOpCount     int                   `json:"undeclared_op_count"`
+	AttributesConfirmedAt *time.Time `json:"attributes_confirmed_at"`
+	AttributesConfirmedBy *string    `json:"attributes_confirmed_by"`
+	ConnectorId           string     `json:"connector_id"`
+	EnabledOpCount        int        `json:"enabled_op_count"`
+	GroupKey              string     `json:"group_key"`
+	ImportedOpCount       int        `json:"imported_op_count"`
+	Name                  string     `json:"name"`
+
+	// Product The product the rows are stored under. A tenant's old copy of a connector under a former product name has the same connector_id and scope as the current copy; this field tells the two apart.
+	Product           string                `json:"product"`
+	ReviewStatus      string                `json:"review_status"`
+	Scope             ImportedGroupRowScope `json:"scope"`
+	UndeclaredOpCount int                   `json:"undeclared_op_count"`
 }
 
 // ImportedGroupRowScope defines model for ImportedGroupRow.Scope.
@@ -20140,6 +20146,9 @@ type ClientInterface interface {
 
 	UiConnectorsRegistryReviewUiConnectorsRegistryConnectorIdReviewGet(ctx context.Context, connectorId string, body UiConnectorsRegistryReviewUiConnectorsRegistryConnectorIdReviewGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPost request
+	UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPost(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetWithBody request with any body
 	UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetWithBody(ctx context.Context, connectorId string, groupKey string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -20149,6 +20158,9 @@ type ClientInterface interface {
 	UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostWithBody(ctx context.Context, connectorId string, groupKey string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPost(ctx context.Context, connectorId string, groupKey string, body UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGet request
+	UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGet(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBody request with any body
 	UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBody(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -26524,6 +26536,18 @@ func (c *Client) UiConnectorsRegistryReviewUiConnectorsRegistryConnectorIdReview
 	return c.Client.Do(req)
 }
 
+func (c *Client) UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPost(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostRequest(c.Server, connectorId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetWithBody(ctx context.Context, connectorId string, groupKey string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetRequestWithBody(c.Server, connectorId, groupKey, contentType, body)
 	if err != nil {
@@ -26562,6 +26586,18 @@ func (c *Client) UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConne
 
 func (c *Client) UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPost(ctx context.Context, connectorId string, groupKey string, body UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostRequest(c.Server, connectorId, groupKey, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGet(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetRequest(c.Server, connectorId)
 	if err != nil {
 		return nil, err
 	}
@@ -50471,6 +50507,40 @@ func NewUiConnectorsRegistryReviewUiConnectorsRegistryConnectorIdReviewGetReques
 	return req, nil
 }
 
+// NewUiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostRequest generates requests for UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPost
+func NewUiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostRequest(server string, connectorId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "connector_id", runtime.ParamLocationPath, connectorId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/connectors/registry/%s/review/confirm-groups", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewUiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetRequest calls the generic UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGet builder with application/json body
 func NewUiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetRequest(server string, connectorId string, groupKey string, body UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -50575,6 +50645,40 @@ func NewUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdRev
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewUiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetRequest generates requests for UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGet
+func NewUiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetRequest(server string, connectorId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "connector_id", runtime.ParamLocationPath, connectorId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/connectors/registry/%s/review/waiting-groups", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -59400,6 +59504,9 @@ type ClientWithResponsesInterface interface {
 
 	UiConnectorsRegistryReviewUiConnectorsRegistryConnectorIdReviewGetWithResponse(ctx context.Context, connectorId string, body UiConnectorsRegistryReviewUiConnectorsRegistryConnectorIdReviewGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewUiConnectorsRegistryConnectorIdReviewGetResponse, error)
 
+	// UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostWithResponse request
+	UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostWithResponse(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostResponse, error)
+
 	// UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetWithBodyWithResponse request with any body
 	UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetWithBodyWithResponse(ctx context.Context, connectorId string, groupKey string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetResponse, error)
 
@@ -59409,6 +59516,9 @@ type ClientWithResponsesInterface interface {
 	UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostWithBodyWithResponse(ctx context.Context, connectorId string, groupKey string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse, error)
 
 	UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostWithResponse(ctx context.Context, connectorId string, groupKey string, body UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse, error)
+
+	// UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetWithResponse request
+	UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetWithResponse(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse, error)
 
 	// UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBodyWithResponse request with any body
 	UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBodyWithResponse(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse, error)
@@ -67792,6 +67902,28 @@ func (r UiConnectorsRegistryReviewUiConnectorsRegistryConnectorIdReviewGetRespon
 	return 0
 }
 
+type UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -67830,6 +67962,28 @@ func (r UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdRev
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -75395,6 +75549,15 @@ func (c *ClientWithResponses) UiConnectorsRegistryReviewUiConnectorsRegistryConn
 	return ParseUiConnectorsRegistryReviewUiConnectorsRegistryConnectorIdReviewGetResponse(rsp)
 }
 
+// UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostWithResponse request returning *UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostResponse
+func (c *ClientWithResponses) UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostWithResponse(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostResponse, error) {
+	rsp, err := c.UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPost(ctx, connectorId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostResponse(rsp)
+}
+
 // UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetWithBodyWithResponse request with arbitrary body returning *UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetResponse
 func (c *ClientWithResponses) UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetWithBodyWithResponse(ctx context.Context, connectorId string, groupKey string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetResponse, error) {
 	rsp, err := c.UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetWithBody(ctx, connectorId, groupKey, contentType, body, reqEditors...)
@@ -75427,6 +75590,15 @@ func (c *ClientWithResponses) UiConnectorsRegistryReviewGroupConfirmUiConnectors
 		return nil, err
 	}
 	return ParseUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse(rsp)
+}
+
+// UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetWithResponse request returning *UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse
+func (c *ClientWithResponses) UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetWithResponse(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse, error) {
+	rsp, err := c.UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGet(ctx, connectorId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse(rsp)
 }
 
 // UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBodyWithResponse request with arbitrary body returning *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse
@@ -87891,6 +88063,32 @@ func ParseUiConnectorsRegistryReviewUiConnectorsRegistryConnectorIdReviewGetResp
 	return response, nil
 }
 
+// ParseUiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostResponse parses an HTTP response from a UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostWithResponse call
+func ParseUiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostResponse(rsp *http.Response) (*UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiConnectorsRegistryReviewConfirmGroupsUiConnectorsRegistryConnectorIdReviewConfirmGroupsPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseUiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetResponse parses an HTTP response from a UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetWithResponse call
 func ParseUiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetResponse(rsp *http.Response) (*UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -87926,6 +88124,32 @@ func ParseUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdR
 	}
 
 	response := &UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse parses an HTTP response from a UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetWithResponse call
+func ParseUiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse(rsp *http.Response) (*UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

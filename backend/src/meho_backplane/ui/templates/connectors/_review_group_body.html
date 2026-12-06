@@ -5,8 +5,8 @@
   Connector review drawer -- ONE group's per-op rows (Initiative #1839
   Task #1887 T3). Returned by
   ``GET /ui/connectors/registry/{connector_id}/review/groups/{group_key}``
-  and swapped into the group's ``<details>`` body on first open (the
-  drawer shell's ``hx-trigger="toggle once"``). This is the lazy half of
+  and swapped into the group's ``<details>`` body each time it opens (the
+  drawer shell's ``toggle`` trigger). This is the lazy half of
   the big-payload guard: the per-op rows for a group materialise ONLY when
   the operator expands that group, never in the initial drawer paint.
 

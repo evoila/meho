@@ -19,6 +19,7 @@ import pytest
 import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
 
 from meho_backplane.api.v1.connectors_imported_groups import router as imported_groups_router
 from meho_backplane.auth.jwt import clear_jwks_cache
@@ -197,6 +198,7 @@ async def test_lists_each_group_with_its_mark_and_counts(client: TestClient) -> 
     assert set(groups) == {"done", "new_op", "open"}
     assert groups["done"] == {
         "connector_id": _CONNECTOR_ID,
+        "product": _PRODUCT,
         "scope": "tenant",
         "group_key": "done",
         "name": "Done",
@@ -214,7 +216,12 @@ async def test_lists_each_group_with_its_mark_and_counts(client: TestClient) -> 
     assert groups["open"]["attributes_confirmed_at"] is None
     assert groups["open"]["undeclared_op_count"] == 1
     assert response.json()["connectors"] == [
-        {"connector_id": _CONNECTOR_ID, "scope": "tenant", "ungrouped_imported_op_count": 1}
+        {
+            "connector_id": _CONNECTOR_ID,
+            "product": _PRODUCT,
+            "scope": "tenant",
+            "ungrouped_imported_op_count": 1,
+        }
     ]
 
 
@@ -383,3 +390,52 @@ async def test_a_group_with_only_typed_operations_is_not_listed(client: TestClie
 
     assert response.status_code == 200, response.text
     assert response.json() == {"items": [], "connectors": []}
+
+
+@pytest.mark.asyncio
+async def test_an_old_copy_under_a_former_product_name_is_told_apart(
+    client: TestClient,
+) -> None:
+    tenant = uuid.uuid4()
+    await _seed_connector(tenant_id=tenant)
+    old = _group("open", confirmed=False, tenant_id=tenant)
+    old.product = "formerexample"
+    async with get_sessionmaker()() as session:
+        session.add(old)
+        await session.flush()
+        row = _op(old.id, "old-1", facts=False, tenant_id=tenant)
+        row.product = "formerexample"
+        session.add(row)
+        await session.commit()
+
+    response = _get(client, tenant_id=tenant, params={"unconfirmed": "true"})
+
+    assert response.status_code == 200, response.text
+    open_rows = [
+        (row["connector_id"], row["scope"], row["product"])
+        for row in response.json()["items"]
+        if row["group_key"] == "open"
+    ]
+    assert sorted(open_rows) == [
+        (_CONNECTOR_ID, "tenant", "example"),
+        (_CONNECTOR_ID, "tenant", "formerexample"),
+    ]
+
+
+def test_a_database_error_gives_a_clean_error_not_a_broken_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _fail(*_args: Any, **_kwargs: Any) -> Any:
+        raise OperationalError("SELECT", {}, Exception("the database is gone"))
+
+    monkeypatch.setattr("meho_backplane.api.v1.connectors_imported_groups.imported_counts", _fail)
+    app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
+    app.include_router(imported_groups_router)
+    failing = TestClient(app, raise_server_exceptions=False)
+
+    response = _get(failing, tenant_id=uuid.uuid4())
+
+    assert response.status_code == 500
+    assert "items" not in response.text
+    assert "the database is gone" not in response.text

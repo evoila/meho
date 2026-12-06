@@ -41,7 +41,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationGroup
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
-from meho_backplane.operations.ingest.group_attributes import _imported_rows, confirm_group
+from meho_backplane.operations.ingest.group_attributes import confirm_group, imported_rows
 from meho_backplane.settings import get_settings
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
@@ -504,7 +504,7 @@ async def test_two_confirmations_of_one_group_never_mix() -> None:
         group_seen = (
             await second.execute(select(OperationGroup).where(OperationGroup.product == _PRODUCT))
         ).scalar_one()
-        rows_seen = await _imported_rows(second, group_seen)
+        rows_seen = await imported_rows(second, group_seen)
         assert not any(row.deletes for row in rows_seen)
         await second.commit()
 

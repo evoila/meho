@@ -529,7 +529,9 @@ this stage it exposes:
   `DELETE /{id}/operation-overrides/{op_id}`, `POST /{id}/enable-reads`
   (always refused with `410`), `POST /{id}/groups/{key}/confirm-attributes`
   (a person confirms the attributes of a group, own module
-  `api/v1/connectors_group_attributes.py`) and `DELETE /{id}`. Tenant scoping
+  `api/v1/connectors_group_attributes.py`), `GET /imported-groups` (every
+  group with imported operations, its confirmation and its counts, own
+  module `api/v1/connectors_imported_groups.py`) and `DELETE /{id}`. Tenant scoping
   derives from the JWT — there is no body / query parameter that can
   override the operator's tenant; cross-tenant probes surface as 404.
   The same service layer (`IngestionPipelineService`,

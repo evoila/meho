@@ -3,9 +3,9 @@
 
 """Topology discovery for Keycloak Admin REST (:class:`KeycloakConnector`).
 
-Reads only GET admin endpoints:
+Reads only GET admin endpoints (fail-closed on HTTP/schema errors):
 * ``GET /admin/realms`` -> ``kind="realm"`` nodes (``belongs-to`` target)
-* Optional ``GET /admin/realms/{realm}/identity-provider/instances`` (tolerates 403/404)
+* ``GET /admin/realms/{realm}/identity-provider/instances``
   -> ``kind="identity-provider"`` nodes with ``realm --authenticates-via--> idp`` edges.
 """
 
@@ -16,9 +16,6 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
 
-import httpx
-import structlog
-
 from meho_backplane.connectors.schemas import EdgeHint, NodeHint, TopologyHints
 
 __all__ = [
@@ -26,8 +23,6 @@ __all__ = [
     "build_keycloak_topology_hints",
     "discover_keycloak_topology",
 ]
-
-_log = structlog.get_logger(__name__)
 
 KeycloakGetList = Callable[[str], Awaitable[list[Any]]]
 
@@ -112,29 +107,22 @@ async def discover_keycloak_topology(
     target_host: str | None = None,
     now: datetime | None = None,
 ) -> TopologyHints:
-    """Query Keycloak realms and optional identity providers."""
+    """Query Keycloak realms and federated identity providers (fail-closed)."""
     raw_realms = await get_list("/admin/realms")
+    if not isinstance(raw_realms, list):
+        raise RuntimeError("Keycloak /admin/realms response was not a list")
     realms = [dict(r) for r in raw_realms if isinstance(r, Mapping)]
     idps_by_realm: dict[str, list[dict[str, Any]]] = {}
     for realm in realms:
         rname = str(realm.get("realm") or "").strip()
         if not rname:
             continue
-        try:
-            raw_idps = await get_list(
-                f"/admin/realms/{quote(rname, safe='')}/identity-provider/instances"
-            )
-            idps_by_realm[rname] = [dict(i) for i in raw_idps if isinstance(i, Mapping)]
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code in (403, 404):
-                _log.info(
-                    "keycloak_topology_idps_skipped",
-                    target=target_name,
-                    realm=rname,
-                    status=exc.response.status_code,
-                )
-                continue
-            raise
+        raw_idps = await get_list(
+            f"/admin/realms/{quote(rname, safe='')}/identity-provider/instances"
+        )
+        if not isinstance(raw_idps, list):
+            raise RuntimeError(f"Keycloak IdP list for realm {rname!r} was not a list")
+        idps_by_realm[rname] = [dict(i) for i in raw_idps if isinstance(i, Mapping)]
     return build_keycloak_topology_hints(
         target_name,
         realms,

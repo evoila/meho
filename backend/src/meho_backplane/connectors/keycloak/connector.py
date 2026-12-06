@@ -1729,7 +1729,7 @@ class KeycloakConnector(HttpConnector):
         eff_operator = operator if operator is not None else synthesise_system_operator()
 
         async def get_list(path: str) -> list[Any]:
-            return await self._get_admin_list(target, path, operator=eff_operator)
+            return await self._get_admin_list(target, path, operator=eff_operator, strict=True)
 
         return await discover_keycloak_topology(
             target.name,

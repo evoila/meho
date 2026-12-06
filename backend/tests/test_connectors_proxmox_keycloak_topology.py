@@ -167,11 +167,14 @@ def test_build_keycloak_topology_hints_realms_and_idps() -> None:
 
 
 @pytest.mark.asyncio
-async def test_keycloak_discover_topology_tolerates_idp_403(
+@pytest.mark.parametrize("status_code", [403, 404, 501])
+async def test_keycloak_discover_topology_fails_closed_on_idp_http_errors(
     monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
 ) -> None:
     connector = KeycloakConnector()
     target = SimpleNamespace(name="kc-prod", host="auth.evoila.test")
+    strict_flags: list[bool] = []
 
     async def fake_admin_list(
         _target: Any,
@@ -181,29 +184,78 @@ async def test_keycloak_discover_topology_tolerates_idp_403(
         params: dict[str, Any] | None = None,
         strict: bool = False,
     ) -> list[Any]:
-        del operator, params, strict
+        del operator, params
+        strict_flags.append(strict)
         if path == "/admin/realms":
             return [{"realm": "meho", "enabled": True}]
         req = httpx.Request("GET", f"https://auth.evoila.test{path}")
         raise httpx.HTTPStatusError(
-            "forbidden", request=req, response=httpx.Response(403, request=req)
+            "error", request=req, response=httpx.Response(status_code, request=req)
         )
 
     monkeypatch.setattr(connector, "_get_admin_list", fake_admin_list)
     try:
-        hints = await connector.discover_topology(target, operator=_operator())
+        with pytest.raises(httpx.HTTPStatusError):
+            await connector.discover_topology(target, operator=_operator())
     finally:
         await connector.aclose()
 
-    assert_valid_topology_hints(hints, require_target_root=True)
-    assert {(n.kind, n.name) for n in hints.nodes} == {
-        ("target", "kc-prod"),
-        ("realm", "meho"),
-    }
+    assert strict_flags and all(strict_flags)
 
-    # Direct helper smoke
-    direct = await discover_keycloak_topology(
-        "kc-prod",
-        lambda p: fake_admin_list(target, p, operator=_operator()),
-    )
-    assert_valid_topology_hints(direct, require_target_root=True)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_endpoint", ["/admin/realms", "/admin/realms/meho/identity-provider/instances"]
+)
+async def test_keycloak_discover_topology_fails_closed_on_non_list_body(
+    bad_endpoint: str,
+) -> None:
+    async def fake_get_list(path: str) -> Any:
+        if path == bad_endpoint:
+            return {"error": "unexpected object"}
+        return [{"realm": "meho", "enabled": True}]
+
+    with pytest.raises(RuntimeError, match="was not a list"):
+        await discover_keycloak_topology("kc-prod", fake_get_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_payload", [{"data": "not-a-list"}, {}, None])
+async def test_proxmox_discover_topology_fails_closed_on_malformed_payload(
+    bad_payload: Any,
+) -> None:
+    async def bad_get_json(_path: str) -> Any:
+        return bad_payload
+
+    with pytest.raises(RuntimeError, match="did not carry a list"):
+        await discover_proxmox_topology("pve-01", bad_get_json)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [403, 404, 501])
+async def test_proxmox_connector_discover_topology_fails_closed_on_http_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+) -> None:
+    connector = ProxmoxConnector()
+    target = SimpleNamespace(name="pve-01", host="pve01.lab.local")
+
+    async def fail_get_json(
+        _target: Any,
+        path: str,
+        *,
+        operator: Operator | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        del operator, params
+        req = httpx.Request("GET", f"https://pve01.lab.local{path}")
+        raise httpx.HTTPStatusError(
+            "error", request=req, response=httpx.Response(status_code, request=req)
+        )
+
+    monkeypatch.setattr(connector, "_get_json", fail_get_json)
+    try:
+        with pytest.raises(httpx.HTTPStatusError):
+            await connector.discover_topology(target, operator=_operator())
+    finally:
+        await connector.aclose()

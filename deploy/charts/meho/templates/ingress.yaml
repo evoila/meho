@@ -1,7 +1,7 @@
 {{- if .Values.ingress.enabled -}}
 {{- $fullName := include "meho.fullname" . -}}
 {{- $svcPort := .Values.service.port -}}
-{{- /* With Traefik and TLS on, serve on the HTTPS entry point only. A value set in ingress.annotations wins. */}}
+{{- /* With Traefik and TLS on, serve on the HTTPS entry point only. A value set in ingress.annotations that is not empty wins; an empty value counts as not set. */}}
 {{- $annotations := deepCopy (.Values.ingress.annotations | default dict) -}}
 {{- if and (eq .Values.ingress.className "traefik") .Values.ingress.tls.enabled -}}
 {{- $annotations = merge $annotations (dict "traefik.ingress.kubernetes.io/router.entrypoints" "websecure") -}}

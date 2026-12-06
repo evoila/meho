@@ -391,7 +391,8 @@ ingress:
   # With `className: traefik` and `tls.enabled: true`, the chart adds
   # `traefik.ingress.kubernetes.io/router.entrypoints: websecure`, so Traefik
   # serves MEHO on its HTTPS entry point only. Set the same key here to use
-  # another entry point name; your value wins.
+  # another entry point name. A value that is not empty wins; an empty value
+  # counts as not set.
   annotations: {}
   tls:
     enabled: true

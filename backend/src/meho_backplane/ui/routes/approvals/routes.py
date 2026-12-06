@@ -1120,22 +1120,27 @@ async def _render_detail_modal(
     operations = await operations_for(
         get_sessionmaker(), tenant_id=session.tenant_id, rows=[approval]
     )
+    from meho_backplane.settings import get_settings
     from meho_backplane.topology.advisory import build_operation_topology_advisory
 
-    approval_target_name = getattr(approval, "target_name", None)
-    if not approval_target_name and isinstance(getattr(approval, "proposed_effect", None), dict):
-        raw_t = approval.proposed_effect.get("target")
-        if isinstance(raw_t, str):
-            approval_target_name = raw_t
-        elif isinstance(raw_t, dict) and isinstance(raw_t.get("name"), str):
-            approval_target_name = raw_t["name"]
-    # Strictly anchor on the approval's bound target (never agent-chosen params)
-    # so an agent cannot steer what the approver sees in the blast-radius banner.
-    topology_impact = await build_operation_topology_advisory(
-        session.tenant_id,
-        target_name=approval_target_name,
-        allow_param_anchor=False,
-    )
+    topology_impact: dict[str, object] | None = None
+    if get_settings().topology_estate_graph:
+        approval_target_name = getattr(approval, "target_name", None)
+        if not approval_target_name and isinstance(
+            getattr(approval, "proposed_effect", None), dict
+        ):
+            raw_t = approval.proposed_effect.get("target")
+            if isinstance(raw_t, str):
+                approval_target_name = raw_t
+            elif isinstance(raw_t, dict) and isinstance(raw_t.get("name"), str):
+                approval_target_name = raw_t["name"]
+        # Strictly anchor on the approval's bound target (never agent-chosen params)
+        # so an agent cannot steer what the approver sees in the blast-radius banner.
+        topology_impact = await build_operation_topology_advisory(
+            session.tenant_id,
+            target_name=approval_target_name,
+            allow_param_anchor=False,
+        )
     context: dict[str, object] = {
         "request": project_request_to_view(
             approval,

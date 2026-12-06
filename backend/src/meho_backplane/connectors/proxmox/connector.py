@@ -156,6 +156,7 @@ class ProxmoxConnector(HttpConnector):
     supported_version_range = ">=7.0,<9.0"
     priority = 1
     default_port = 8006
+    topology_requires_estate_graph_switch = True
     credential_ways = (
         CredentialWay(
             key="token",

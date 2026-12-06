@@ -107,7 +107,7 @@ register_mcp_tool(
             "additionalProperties": False,
         },
         required_role=TenantRole.OPERATOR,
-        required_setting="topology_estate_graph",
+        visible_for_settings=lambda: get_settings().topology_estate_graph,
         op_class="read",
     ),
     handler=_refresh_handler,

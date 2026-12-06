@@ -209,7 +209,11 @@ def _merge(row: Sensor, patch: SensorUpdate) -> SensorCreate:
     """Apply *patch* to *row* and check the result like a create body."""
     # Drop only the fields the patch leaves out; a null inside the assertion
     # (a filter that compares with null) is part of the new value.
-    changes = {k: v for k, v in patch.model_dump(mode="json").items() if v is not None}
+    changes = {
+        k: v
+        for k, v in patch.model_dump(mode="json").items()
+        if v is not None and k not in {"clear_graph_node", "status"}
+    }
     merged: dict[str, Any] = {
         **_current_values(row),
         "target": row.target,

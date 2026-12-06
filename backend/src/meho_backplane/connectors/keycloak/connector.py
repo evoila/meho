@@ -369,6 +369,7 @@ class KeycloakConnector(HttpConnector):
     impl_id = "keycloak-admin"
     supported_version_range = ">=26.0,<27.0"
     priority = 1
+    topology_requires_estate_graph_switch = True
     target_fields = (
         TargetField(
             key="managed_realm",

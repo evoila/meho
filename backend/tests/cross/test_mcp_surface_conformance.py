@@ -129,6 +129,10 @@ _DOCS_CAP_GATED: frozenset[str] = _DOCS_WORKING_TOOLS | {
 #: carried the family.
 _AUTOMATION_GATED_TOOLS: frozenset[str] = frozenset({"meho_automation_list"})
 
+#: Tools gated behind ``TOPOLOGY_ESTATE_GRAPH=true`` (off by default). Absent
+#: from both default surfaces while off, completing the registry partition.
+_ESTATE_GRAPH_GATED_TOOLS: frozenset[str] = frozenset({"meho_topology_refresh"})
+
 # The broadcast working surface has a one-to-one operator CLI counterpart.
 # Keep this explicit manifest beside the MCP listing pin so a broadcast tool
 # cannot be added or renamed without its matching `meho broadcast` verb.
@@ -320,7 +324,6 @@ OPERATOR_SURFACE_SORTED: tuple[str, ...] = (
     "meho_topology_bulk_import",
     "meho_topology_create_node",
     "meho_topology_delete_node",
-    "meho_topology_refresh",
     "meho_topology_unannotate",
     "query_audit",
     "update_doc_collections",
@@ -474,10 +477,14 @@ def test_pinned_surfaces_partition_the_live_registry() -> None:
     working = set(WORKING_SURFACE_SORTED)
     operator = set(OPERATOR_SURFACE_SORTED)
     automation = set(_AUTOMATION_GATED_TOOLS)
+    estate_graph = set(_ESTATE_GRAPH_GATED_TOOLS)
     assert working.isdisjoint(operator)
     assert working.isdisjoint(automation)
     assert operator.isdisjoint(automation)
-    assert working | operator | automation == set(mcp_registry._TOOLS)
+    assert working.isdisjoint(estate_graph)
+    assert operator.isdisjoint(estate_graph)
+    assert automation.isdisjoint(estate_graph)
+    assert working | operator | automation | estate_graph == set(mcp_registry._TOOLS)
 
 
 def test_full_surface_is_working_plus_operator() -> None:

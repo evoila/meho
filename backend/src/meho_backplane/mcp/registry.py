@@ -104,12 +104,12 @@ __all__ = [
     "registered_resource_templates",
     "registered_tool_names",
     "role_at_least",
-    "setting_enabled",
     "surface_visible",
     "tool_for_settings",
     "tool_role_gate_met",
     "tool_role_refusal",
     "tool_surface",
+    "tool_visible_for_settings",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -274,11 +274,11 @@ def surface_visible(operator: Operator, surface: ToolSurface) -> bool:
 _TOPOLOGY_TOOL: Final[str] = "query_topology"
 
 
-def setting_enabled(required_setting: str | None) -> bool:
-    """Return True when *required_setting* is unset or enabled on current settings."""
-    if required_setting is None:
+def tool_visible_for_settings(defn: ToolDefinition) -> bool:
+    """Return True when *defn* has no settings visibility predicate or it returns True."""
+    if defn.visible_for_settings is None:
         return True
-    return bool(getattr(get_settings(), required_setting, False))
+    return bool(defn.visible_for_settings())
 
 
 def tool_surface(defn: ToolDefinition) -> ToolSurface:
@@ -846,7 +846,7 @@ class ToolDefinition(BaseModel):
     op_class: str = "read"
     required_capability: str | None = None
     required_addon_family: str | None = None
-    required_setting: str | None = None
+    visible_for_settings: Callable[[], bool] | None = None
     broadcast_omit_args: frozenset[str] = frozenset()
     approver_may_call: bool = False
     caller_check: Callable[[Operator], None] | None = None
@@ -1212,7 +1212,7 @@ def all_tools_for(
     return [
         tool_for_settings(defn, operator)
         for defn, _ in _TOOLS.values()
-        if setting_enabled(defn.required_setting)
+        if tool_visible_for_settings(defn)
         and tool_role_gate_met(operator, defn)
         and capability_satisfied(operator, defn.required_capability)
         and surface_visible(operator, tool_surface(defn))

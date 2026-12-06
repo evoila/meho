@@ -32,7 +32,6 @@ Safety guardrails:
 
 from __future__ import annotations
 
-import ipaddress
 import uuid
 from collections import defaultdict
 from datetime import datetime
@@ -56,14 +55,17 @@ __all__ = [
 
 STITCH_DISCOVERED_BY: Final[str] = "stitcher"
 
-#: Identity key priority (strongest hardware/UUID matches first).
+#: Identity key priority (strongest hardware/UUID/FQDN matches only).
+#: Raw IP addresses (both RFC1918 private IPs and shared NAT/egress public IPs)
+#: are indexed in ``graph_node_identity`` for search/inspect lookups, but are
+#: intentionally excluded from cross-target auto-stitching so unrelated hosts
+#: behind a shared NAT or overlapping subnet are never falsely joined.
 _KEY_PRIORITY: Final[dict[str, int]] = {
     "bios-uuid": 1,
     "cloud-id": 2,
     "serial": 3,
     "mac": 4,
     "fqdn": 5,
-    "ip": 6,
 }
 
 _STITCH_KEY_TYPES: Final[tuple[str, ...]] = tuple(_KEY_PRIORITY.keys())
@@ -244,16 +246,6 @@ async def stitch_tenant_identities(
 
             # 4. Determine best stitched edge per (from_id, to_id, kind).
             for (key_type, key_value), nids in nodes_by_key.items():
-                # Never auto-stitch two assets across targets solely on a private
-                # RFC1918/ULA IP address — distinct lab/VPC/site networks frequently
-                # reuse the same private IPs for completely unrelated machines.
-                if key_type == "ip":
-                    try:
-                        if ipaddress.ip_address(key_value).is_private:
-                            continue
-                    except ValueError:
-                        continue
-
                 group_nodes = [node_map[nid] for nid in nids if nid in node_map]
                 if len(group_nodes) < 2:
                     continue

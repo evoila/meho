@@ -122,12 +122,12 @@ from meho_backplane.mcp.registry import (
     plain_role_refusal,
     redacted_audit_uri,
     role_at_least,
-    setting_enabled,
     surface_visible,
     tool_for_settings,
     tool_role_gate_met,
     tool_role_refusal,
     tool_surface,
+    tool_visible_for_settings,
 )
 from meho_backplane.mcp.server import (
     McpExecutionFailedError,
@@ -467,7 +467,7 @@ async def handle_tools_call(
             status_code = 404
             raise McpInvalidParamsError(f"unknown tool: {name!r}")
         defn, handler = entry
-        if not setting_enabled(defn.required_setting):
+        if not tool_visible_for_settings(defn):
             status_code = 404
             raise McpInvalidParamsError(f"unknown tool: {name!r}")
         # The tool as tools/list shows it to this session under the current

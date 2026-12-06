@@ -2234,6 +2234,35 @@ shape.
   `test_scheduler_advisory_lock_skips_and_releases_on_real_pg` in
   `backend/tests/integration/test_topology_concurrency.py`.
 
+## Estate-graph switch (`TOPOLOGY_ESTATE_GRAPH`, default `false`)
+
+Migration `0204` adds `graph_node_identity` and nullable
+`sensor.graph_node_id`. All agent-facing and cross-target estate-graph
+behaviour is gated behind `Settings.topology_estate_graph`
+(`TOPOLOGY_ESTATE_GRAPH`, `AGENT_FACING`, default `false`):
+
+- **Identity sync & auto-stitcher (`topology/refresh.py`,
+  `topology/stitch.py`):** Only run during `refresh_target_topology` while
+  `TOPOLOGY_ESTATE_GRAPH` is on. Auto-stitching joins assets across targets
+  only on strong identifiers (`bios-uuid`, `cloud-id`, `serial`, `mac`,
+  `fqdn`) — never on private or public IP addresses alone.
+- **Passive harvesting (`operations/dispatcher.py`, `topology/observe.py`):**
+  Runs only when `TOPOLOGY_ESTATE_GRAPH=true` and `secret_view == "hidden"`,
+  with `hide_secret_values(...)` applied before persisting properties.
+- **MCP surfaces (`mcp/tools/topology.py`, `topology_refresh.py`,
+  `sensors.py`):** `query_topology` `search` / `inspect` / `impact` (each
+  routed through `bounded_answer`), `meho_topology_refresh`, and
+  `meho_sensor_create`'s `graph_node` / `graph_node_id` inputs are exposed
+  and accepted only while `TOPOLOGY_ESTATE_GRAPH=true`.
+- **Blast-radius advisories (`operations/meta_tools.py`,
+  `ui/routes/approvals/routes.py`, `topology/advisory.py`):** Target-scoped
+  `topology_impact` runs only while `TOPOLOGY_ESTATE_GRAPH=true`. The
+  Approval Review modal always sets `allow_param_anchor=False` so agent
+  params cannot steer the banner.
+- **New populators (`keycloak`, `proxmox`):** Marked
+  `topology_requires_estate_graph_switch = True` so refreshing them while
+  the switch is off behaves identically to a no-populator product.
+
 ## References
 
 - Parent Initiative: G9.1 #363; prerequisites #448 / #449.

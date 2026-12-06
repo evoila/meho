@@ -1267,26 +1267,52 @@ async def _execute_and_audit_inner(
         redaction=redaction,
         started=started,
     )
-    if (
-        op_result.status == "ok"
-        and secret_view == "hidden"
-        and target is not None
-        and descriptor.safety_level == "safe"
-        and descriptor.effect != "change"
-        and get_settings().topology_estate_graph
-    ):
-        from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
-        from meho_backplane.topology.observe import harvest_read_operation
-
-        if descriptor.op_class not in CREDENTIAL_OP_CLASSES:
-            await harvest_read_operation(
-                operator=operator,
-                target=target,
-                op_id=op_id,
-                payload=redaction.redacted,
-                audit_id=audit_id,
-            )
+    await _maybe_harvest_topology_read(
+        op_result=op_result,
+        secret_view=secret_view,
+        target=target,
+        descriptor=descriptor,
+        operator=operator,
+        op_id=op_id,
+        payload=redaction.redacted,
+        audit_id=audit_id,
+    )
     return op_result
+
+
+async def _maybe_harvest_topology_read(
+    *,
+    op_result: OperationResult,
+    secret_view: SecretView,
+    target: Any,
+    descriptor: EndpointDescriptor,
+    operator: Operator,
+    op_id: str,
+    payload: Any,
+    audit_id: uuid.UUID,
+) -> None:
+    """Passively harvest a safe, non-credential, non-revealed read into topology."""
+    if (
+        op_result.status != "ok"
+        or secret_view != "hidden"
+        or target is None
+        or descriptor.safety_level != "safe"
+        or descriptor.effect == "change"
+        or not get_settings().topology_estate_graph
+    ):
+        return
+    from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
+    from meho_backplane.topology.observe import harvest_read_operation
+
+    if descriptor.op_class in CREDENTIAL_OP_CLASSES:
+        return
+    await harvest_read_operation(
+        operator=operator,
+        target=target,
+        op_id=op_id,
+        payload=payload,
+        audit_id=audit_id,
+    )
 
 
 #: How an operation answers. ``"hidden"`` is the default view of every

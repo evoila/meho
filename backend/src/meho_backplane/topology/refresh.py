@@ -1120,41 +1120,49 @@ async def _apply_reconcile(
         updated_edges += link_counts[1]
         removed_edges += link_counts[2]
 
-        # Sync canonical node identities + run cross-target auto-stitching.
-        from meho_backplane.topology.identity import extract_node_identities, sync_node_identities
-        from meho_backplane.topology.stitch import stitch_tenant_identities
+        # Sync canonical node identities + run cross-target auto-stitching
+        # only while the TOPOLOGY_ESTATE_GRAPH switch is enabled so turning
+        # it off preserves identical query_topology traversal answers.
+        from meho_backplane.settings import get_settings
 
-        identities_by_node: dict[uuid.UUID, set[tuple[str, str]]] = {}
-        for nh in hints.nodes:
-            nid = live_key_to_id.get((nh.kind, nh.name))
-            if nid is None:
-                continue
-            identities_by_node[nid] = extract_node_identities(
-                nh,
-                target_host=target_host if nh.kind == "target" else None,
+        if get_settings().topology_estate_graph:
+            from meho_backplane.topology.identity import (
+                extract_node_identities,
+                sync_node_identities,
             )
-        touched_node_ids = set(all_key_to_id.values()) | set(identities_by_node.keys())
-        if touched_node_ids:
-            await session.flush()
-            if identities_by_node:
-                await sync_node_identities(
+            from meho_backplane.topology.stitch import stitch_tenant_identities
+
+            identities_by_node: dict[uuid.UUID, set[tuple[str, str]]] = {}
+            for nh in hints.nodes:
+                nid = live_key_to_id.get((nh.kind, nh.name))
+                if nid is None:
+                    continue
+                identities_by_node[nid] = extract_node_identities(
+                    nh,
+                    target_host=target_host if nh.kind == "target" else None,
+                )
+            touched_node_ids = set(all_key_to_id.values()) | set(identities_by_node.keys())
+            if touched_node_ids:
+                await session.flush()
+                if identities_by_node:
+                    await sync_node_identities(
+                        session,
+                        tenant_id=tenant_id,
+                        node_identities=identities_by_node,
+                        now=now,
+                        prune_missing=True,
+                    )
+                stitch_added, stitch_updated, stitch_removed = await stitch_tenant_identities(
                     session,
                     tenant_id=tenant_id,
-                    node_identities=identities_by_node,
+                    updated_node_ids=touched_node_ids,
                     now=now,
-                    prune_missing=True,
+                    audit_id=audit_id,
+                    prune_stale=True,
                 )
-            stitch_added, stitch_updated, stitch_removed = await stitch_tenant_identities(
-                session,
-                tenant_id=tenant_id,
-                updated_node_ids=touched_node_ids,
-                now=now,
-                audit_id=audit_id,
-                prune_stale=True,
-            )
-            added_edges += stitch_added
-            updated_edges += stitch_updated
-            removed_edges += stitch_removed
+                added_edges += stitch_added
+                updated_edges += stitch_updated
+                removed_edges += stitch_removed
 
         result = RefreshResult(
             target_id=target_id,
@@ -1192,7 +1200,13 @@ def _has_populator(connector_cls: type[Connector]) -> bool:
     replaces the class attribute, while auto-shim subclasses that
     inherit the base default compare identical.
     """
-    return connector_cls.discover_topology is not Connector.discover_topology
+    if connector_cls.discover_topology is Connector.discover_topology:
+        return False
+    if connector_cls.topology_requires_estate_graph_switch:
+        from meho_backplane.settings import get_settings
+
+        return get_settings().topology_estate_graph
+    return True
 
 
 def _populated_products() -> tuple[str, ...]:
@@ -1304,17 +1318,18 @@ async def refresh_target_topology(
     connector: Connector = get_or_create_connector_instance(connector_cls)
     # A kept login must follow a change of the target, here as in a dispatch.
     await forget_target_if_changed(target)
-    hints: TopologyHints = await _invoke_discover_topology(connector, target, operator)
-
     # #2093 — discriminate the two all-zero-count no-op classes. A
-    # connector inheriting the base discover_topology no-op returns an
-    # empty snapshot every time; stamping the gap on the result (rather
-    # than skipping the reconcile) keeps the refresh semantics intact —
-    # the empty snapshot still soft-deletes stale nodes this target
-    # adopted earlier, and the audit/broadcast contract is unchanged.
+    # connector inheriting the base discover_topology no-op (or gated behind
+    # an off switch) returns an empty snapshot every time; stamping the gap
+    # on the result (rather than skipping the reconcile) keeps the refresh
+    # semantics intact — the empty snapshot still soft-deletes stale nodes
+    # this target adopted earlier, and the audit/broadcast contract is unchanged.
     no_populator_for_product: str | None = None
     populated_products: tuple[str, ...] | None = None
-    if not _has_populator(connector_cls):
+    if _has_populator(connector_cls):
+        hints = await _invoke_discover_topology(connector, target, operator)
+    else:
+        hints = TopologyHints(nodes=(), edges=(), discovered_at=datetime.now(UTC))
         no_populator_for_product = discovered_by
         populated_products = _populated_products()
 

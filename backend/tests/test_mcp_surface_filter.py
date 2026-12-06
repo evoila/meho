@@ -90,6 +90,11 @@ _AUTOMATION_GATED: frozenset[str] = frozenset({"meho_automation_list"})
 #: ``active_addon_families`` argument.
 _AUTOMATION_FAMILY = "automation"
 
+#: Tools gated behind ``TOPOLOGY_ESTATE_GRAPH=true`` (off by default). Absent
+#: from every session's default listing until the switch is enabled, so they
+#: complete the registry partition separately like ``_AUTOMATION_GATED``.
+_ESTATE_GRAPH_GATED: frozenset[str] = frozenset({"meho_topology_refresh"})
+
 #: The default working surface: the full, exact set every session lists
 #: (do-work + coordinate). Pinned so any drift — a new tool that forgets
 #: to classify, or a reclassification — fails here loudly (Initiative
@@ -184,7 +189,6 @@ _OPERATOR_SURFACE: frozenset[str] = frozenset(
         "meho_topology_bulk_import",
         "meho_topology_create_node",
         "meho_topology_delete_node",
-        "meho_topology_refresh",
         "meho_topology_unannotate",
         "query_audit",
     }
@@ -256,7 +260,13 @@ def test_surface_partition_is_exhaustive_and_disjoint() -> None:
     assert _WORKING_SURFACE.isdisjoint(_OPERATOR_SURFACE)
     assert _WORKING_SURFACE.isdisjoint(_AUTOMATION_GATED)
     assert _OPERATOR_SURFACE.isdisjoint(_AUTOMATION_GATED)
-    assert set(mcp_registry._TOOLS) == _WORKING_SURFACE | _OPERATOR_SURFACE | _AUTOMATION_GATED
+    assert _WORKING_SURFACE.isdisjoint(_ESTATE_GRAPH_GATED)
+    assert _OPERATOR_SURFACE.isdisjoint(_ESTATE_GRAPH_GATED)
+    assert _AUTOMATION_GATED.isdisjoint(_ESTATE_GRAPH_GATED)
+    assert (
+        set(mcp_registry._TOOLS)
+        == _WORKING_SURFACE | _OPERATOR_SURFACE | _AUTOMATION_GATED | _ESTATE_GRAPH_GATED
+    )
 
 
 def test_addon_family_gate_hides_automation_without_active_pairing() -> None:

@@ -121,14 +121,14 @@ class WaitingGroup:
     @property
     def why_not_confirmable(self) -> str | None:
         """Why the group cannot be confirmed in this step, in one sentence; ``None`` when it can."""
+        if self.hidden_op_count:
+            return hidden_rows_reason(self.hidden_op_count)
         if self.unknown_deletes:
             count = len(self.unknown_deletes)
             return (
                 "Needs a new import of the API file, or your own answers: MEHO does not "
                 f"know whether {count} operation{'' if count == 1 else 's'} delete."
             )
-        if self.hidden_op_count:
-            return hidden_rows_reason(self.hidden_op_count)
         return None
 
     @property
@@ -347,10 +347,11 @@ async def confirm_groups_as_suggested(
     :class:`AttributesNotConfirmableError` with nothing written:
 
     * no ticked group;
+    * a group with an imported operation of a connector package that is not
+      installed: the text names the group and says what to do; this check
+      comes first;
     * a group with an operation whose suggestion has no delete answer: the
       text names the group, the operations and the two ways out;
-    * a group with an imported operation that the table does not show (of a
-      connector package that is not installed): the text names the group;
     * a group that is gone, or whose check value differs: the page was built
       for another copy of the connector, or the group's mark, its
       operations, their suggestion or whether they are switched on changed.
@@ -370,8 +371,8 @@ async def confirm_groups_as_suggested(
     rows_by_group, hidden = await _locked_rows(session, scope, groups)
     for group in groups:
         rows = rows_by_group[group.id]
-        refuse_unknown_deletes(suggested_facts(rows), group_key=group.group_key)
         refuse_hidden_rows(group.group_key, hidden[group.id])
+        refuse_unknown_deletes(suggested_facts(rows), group_key=group.group_key)
         if _check_value(group, rows) != checks[group.group_key]:
             raise AttributesNotConfirmableError(_CHANGED)
     return {

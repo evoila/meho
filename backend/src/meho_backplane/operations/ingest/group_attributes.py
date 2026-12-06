@@ -349,18 +349,18 @@ def refuse_unknown_deletes(
 
 
 def hidden_rows_reason(count: int) -> str:
-    """Why a group with *count* imported operations nobody can see cannot be confirmed."""
+    """Why a group with *count* imported operations of a missing package cannot be confirmed."""
     one = count == 1
     return (
         f"{count} operation{'' if one else 's'} of this group "
         f"{'belongs' if one else 'belong'} to a connector package that is not installed, "
-        f"so nobody can see {'it' if one else 'them'} and the group cannot be confirmed. "
-        "Install the package again, or remove the import."
+        "so the group cannot be confirmed. "
+        "Install the missing package, or remove the import."
     )
 
 
 def refuse_hidden_rows(group_key: str, hidden: int) -> None:
-    """Refuse, by name, a group with *hidden* imported operations nobody can see."""
+    """Refuse, by name, a group with *hidden* imported operations of a missing package."""
     if hidden:
         raise AttributesNotConfirmableError(
             f"group {group_key!r}: {hidden_rows_reason(hidden)} Nothing was stored."
@@ -368,11 +368,10 @@ def refuse_hidden_rows(group_key: str, hidden: int) -> None:
 
 
 async def hidden_row_count(session: AsyncSession, group: OperationGroup) -> int:
-    """How many imported rows of *group* no list and no table shows.
+    """How many imported rows of *group* belong to a connector package that is not installed.
 
-    A row is shown when it passes the clauses of the list read
-    (:func:`~meho_backplane.operations.ingest.imported_groups.listed_imported_row_clauses`);
-    the other rows belong to a connector package that is not installed.
+    These are the rows the clauses of the list read leave out
+    (:func:`~meho_backplane.operations.ingest.imported_groups.listed_imported_row_clauses`).
     """
     from meho_backplane.operations.ingest.imported_groups import listed_imported_row_clauses
 
@@ -491,10 +490,9 @@ async def confirm_group(
 ) -> int:
     """Store the nine attributes of every imported operation of *group*.
 
-    A group with an imported operation that no list and no table shows (of a
-    connector package that is not installed) is refused by name
-    (:func:`refuse_hidden_rows`), for suggested and for explicit answers:
-    a person confirms only operations they can see.
+    A group with an imported operation of a connector package that is not
+    installed is refused by name (:func:`refuse_hidden_rows`), for suggested
+    and for explicit answers, as the first check.
     *answers* ``None`` stores the suggestion of each operation; it is refused
     when the suggestion of one of them has no answer for "deletes"
     (:func:`~meho_backplane.operations.ingest.attribute_suggestion.import_delete_decision`).

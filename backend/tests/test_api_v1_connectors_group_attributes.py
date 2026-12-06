@@ -592,7 +592,7 @@ async def _hide_delete_row() -> None:
     ],
     ids=["as-suggested", "answers-for-the-shown-rows", "answers-for-every-row"],
 )
-async def test_confirm_of_a_group_with_a_row_nobody_can_see_is_refused(
+async def test_confirm_of_a_group_with_a_row_of_a_missing_package_is_refused(
     client: TestClient, body: dict[str, Any]
 ) -> None:
     tenant = uuid.uuid4()
@@ -603,10 +603,11 @@ async def test_confirm_of_a_group_with_a_row_nobody_can_see_is_refused(
     response = _post(client, key, token, _CONFIRM, body)
 
     assert response.status_code == 400, response.text
-    detail = response.json()["detail"]
-    assert detail.startswith(f"group {_GROUP!r}: 1 operation of this group belongs to a")
-    assert "Install the package again, or remove the import." in detail
-    assert "DELETE:/items" not in detail
+    assert response.json()["detail"] == (
+        f"group {_GROUP!r}: 1 operation of this group belongs to a connector package "
+        "that is not installed, so the group cannot be confirmed. "
+        "Install the missing package, or remove the import. Nothing was stored."
+    )
     assert all(row.effect is None for row in (await _rows()).values())
     assert (await _group()).attributes_confirmed_by is None
     assert await _audit_rows("meho_connector_confirm_group_attributes") == []

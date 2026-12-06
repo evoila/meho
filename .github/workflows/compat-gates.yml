@@ -44,9 +44,13 @@ on:
 permissions:
   contents: read
 
+# One queue per pull request: when two events come at the same time (two
+# labels, or a label and a text edit), the later run waits for the earlier
+# one and then runs, so no run is cancelled and the last run sees the last
+# labels and text.
 concurrency:
-  group: compat-gates-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  group: compat-gates-${{ github.event.pull_request.number || github.ref }}
+  queue: max
 
 env:
   OASDIFF_VERSION: '1.36.0'

@@ -22,7 +22,10 @@ lists every breaking change.
 ## Control flow
 
 1. A pull request to `main` opens, gets a new commit, gets or loses a label,
-   or gets new text. Each of these runs the job again.
+   or gets new text. Each of these runs the job again. The runs of one pull
+   request wait in one queue: when two events come at the same time, the
+   later run waits for the earlier one, so no run is cancelled and the last
+   run sees the last labels and text.
 2. The job checks out the merge commit. `HEAD^1` is the base branch.
 3. It installs `oasdiff` (pinned version, checked against its sha256).
 4. `scripts/ci/check_contract_compat.py --base HEAD^1` runs all checks:

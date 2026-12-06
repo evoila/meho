@@ -20,6 +20,10 @@ resources that make up a running backplane:
 - Service — ClusterIP front-door for the Deployment, target port `http`.
 - Ingress — TLS-enabled external entry. The chart adds no cert-manager
   annotation itself; put one in `ingress.annotations` when you use it.
+  With `ingress.className: traefik` and TLS on, the chart adds
+  `traefik.ingress.kubernetes.io/router.entrypoints: websecure` (HTTPS
+  entry point only). A value that is not empty, set for the same key in
+  `ingress.annotations`, wins; an empty value counts as not set.
 - ConfigMap — non-secret env (Keycloak URLs, Vault address, pool sizes,
   `FORWARDED_ALLOW_IPS` for the uvicorn proxy-header trust list, and
   `MEHO_TARGET_SSRF_ALLOWLIST` — the operator-scoped opt-out for the

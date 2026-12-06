@@ -689,14 +689,15 @@ def test_edit_modal_binds_the_realm_field_to_the_selected_product_only() -> None
     # Without JavaScript the field stays reachable: no x-cloak, no hidden class.
     assert "x-cloak" not in label
     assert "hidden" not in label
-    assert '"realmError": false' in body
+    assert 'data-realm-error="false"' in body
+    assert 'data-initial-product="keycloak"' in body
     assert 'x-model="selectedProduct"' in body
 
 
 def test_a_realm_error_keeps_the_realm_field_on_screen() -> None:
     response = _post_keycloak_create("kc-error", "a/b")
     assert response.status_code == 422, response.text
-    assert '"realmError": true' in response.text
+    assert 'data-realm-error="true"' in response.text
     assert "x-show=\"selectedProduct === 'keycloak' || realmError\"" in _realm_label(response.text)
 
 

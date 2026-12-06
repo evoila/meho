@@ -278,12 +278,6 @@ _FOR_YOU_TAB: Final[str] = "for_you"
 #: The tab of approved runs whose outcome MEHO does not know (#5026).
 _OUTCOME_UNKNOWN_TAB: Final[str] = "outcome_unknown"
 
-#: The tabs whose rows name their target: the pending lists, and the
-#: "outcome unknown" list.
-_TARGET_NAME_TABS: Final[frozenset[str]] = frozenset(
-    {"pending", _FOR_YOU_TAB, _OUTCOME_UNKNOWN_TAB}
-)
-
 #: Default tab when none is supplied. Pending is the actionable queue, so a
 #: bare ``/ui/approvals`` lands the operator on the work that needs them.
 _DEFAULT_HISTORY_TAB: Final[str] = "pending"
@@ -884,14 +878,12 @@ async def _build_history_context(
             order=resolved_order,
             outcome_unknown=tab == _OUTCOME_UNKNOWN_TAB,
         )
-    # The "outcome unknown" rows name the target to check, and a
-    # pending row names its target; the other tabs show it in the modal only.
-    target_names: dict[uuid.UUID, str] = {}
-    if tab in _TARGET_NAME_TABS:
-        async with sessionmaker() as db_session:
-            target_names = await resolve_target_names(
-                db_session, tenant_id=session.tenant_id, requests=rows
-            )
+    # Every row names its target; an "outcome unknown" row names the
+    # target to check.
+    async with sessionmaker() as db_session:
+        target_names = await resolve_target_names(
+            db_session, tenant_id=session.tenant_id, requests=rows
+        )
     # What each operation does, for the whole page in one statement. An op
     # with no descriptor row is simply absent: the row then says the name is
     # not known rather than showing the id as if it were one.

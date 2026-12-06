@@ -557,6 +557,26 @@ def test_stream_rows_go_to_their_place_newest_first() -> None:
     assert "this.compareNewestFirst(ev, other) < 0" in insert
 
 
+def test_rows_are_ordered_by_the_full_timestamp_text() -> None:
+    """Times that differ only in the last three digits keep their order.
+
+    A ``Date`` keeps milliseconds only, so ``.123900Z`` and ``.123100Z``
+    would tie and the row key would decide. The script compares the stored
+    text, padded to six digits, and uses the row key only for equal times.
+    """
+    js = _FEED_JS.read_text()
+    compare = js.split("compareNewestFirst(a, b) {", 1)[1].split("\n    },", 1)[0]
+    assert "const ta = this.tsKey(a);" in compare
+    assert "return ta > tb ? -1 : 1;" in compare
+    assert compare.index("tsKey") < compare.index("rowKey")
+    assert "new Date" not in compare
+    ts_key = js.split("tsKey(ev) {", 1)[1].split("\n    },", 1)[0]
+    assert "new Date" not in ts_key
+    assert '("000000")' not in ts_key
+    assert '((m[2] || "") + "000000").slice(0, 6)' in ts_key
+    assert "tsValue" not in js
+
+
 def test_sidebar_links_render_their_full_console_path() -> None:
     body = _get("/ui/broadcast").text
     for href in ("/ui/broadcast", "/ui/approvals", "/ui/connectors/registry", "/ui/kb"):

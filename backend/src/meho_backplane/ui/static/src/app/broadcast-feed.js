@@ -162,12 +162,14 @@ document.addEventListener("alpine:init", () => {
       return index < this.events.length ? index : -1;
     },
 
-    // Negative when ``a`` goes above ``b``.
+    // Negative when ``a`` goes above ``b``. Compares the stored timestamp
+    // text, which keeps all six digits of the seconds fraction (a ``Date``
+    // keeps only three); the row key decides only for equal times.
     compareNewestFirst(a, b) {
-      const ta = this.tsValue(a);
-      const tb = this.tsValue(b);
+      const ta = this.tsKey(a);
+      const tb = this.tsKey(b);
       if (ta !== tb) {
-        return tb - ta;
+        return ta > tb ? -1 : 1;
       }
       const ka = String(this.rowKey(a));
       const kb = String(this.rowKey(b));
@@ -177,9 +179,15 @@ document.addEventListener("alpine:init", () => {
       return ka > kb ? -1 : 1;
     },
 
-    tsValue(ev) {
-      const t = new Date(ev && ev.ts).getTime();
-      return isNaN(t) ? 0 : t;
+    // The UTC timestamp text with the seconds fraction padded to six
+    // digits, so two times compare in the right order as plain text.
+    tsKey(ev) {
+      const ts = String((ev && ev.ts) || "");
+      const m = /^(.*T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(.*)$/.exec(ts);
+      if (!m) {
+        return ts;
+      }
+      return m[1] + "." + ((m[2] || "") + "000000").slice(0, 6) + m[3];
     },
 
     formatTs(ts) {
@@ -294,6 +302,19 @@ document.addEventListener("alpine:init", () => {
 
     auditUrlForTarget(target) {
       return "/ui/audit?target=" + encodeURIComponent(target || "");
+    },
+
+    // The agent that published: the owner when the row names one, else
+    // the principal.
+    publisherOf(ev) {
+      return (ev && (ev.owner_sub || ev.principal_sub)) || "";
+    },
+
+    // The person the agent acts for, when that is someone else.
+    actingForOf(ev) {
+      const publisher = this.publisherOf(ev);
+      const principal = (ev && ev.principal_sub) || "";
+      return principal && principal !== publisher ? principal : "";
     },
 
     auditUrlForPrincipal(sub) {

@@ -1143,6 +1143,30 @@ def test_drawer_error_box_shows_the_stored_error_of_a_failed_row() -> None:
     assert "upstream_unreachable" in box
 
 
+def test_drawer_error_box_tells_a_missing_role_from_a_refused_grant() -> None:
+    """Two denied rows with different reason codes show different texts."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    boxes = []
+    for reason_code, reason in (
+        ("role_insufficient", "the role Reader cannot change targets"),
+        ("agent_grant_denied", "no grant covers this target"),
+    ):
+        row_id = _seed_audit_row(
+            tenant_id=_TENANT_A,
+            op_id="vsphere.vm.poweron",
+            op_class="write",
+            status_code=403,
+            payload_extra={
+                "error": {"error_code": "denied", "reason_code": reason_code, "reason": reason}
+            },
+        )
+        body = _drawer_body(row_id)
+        boxes.append(body.split("data-audit-error-callout", 1)[1].split("</div>", 1)[0])
+
+    assert "denied (role_insufficient): the role Reader cannot change targets" in boxes[0]
+    assert "denied (agent_grant_denied): no grant covers this target" in boxes[1]
+
+
 def test_drawer_shows_no_error_box_for_an_approved_row_with_a_reason() -> None:
     """A ``reason`` on a successful decision row is not an error."""
     _seed_tenant(_TENANT_A, "tenant-a")

@@ -90,6 +90,7 @@ import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final
+from urllib.parse import urlencode
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -408,17 +409,28 @@ def _short(text: str) -> str:
     return (text[:160] + "…") if len(text) > 160 else text
 
 
+def _clean(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _stored_error_text(payload: dict[str, Any]) -> str | None:
     """The error text of a failed row, read where the writers store it.
 
     The dispatcher stores its error envelope under ``payload["error"]``
-    (``error_code`` and a message); other writers store flat keys.
+    (``error_code``, a refusal's ``reason_code`` and a message or
+    ``reason``); other writers store flat keys. A refusal shows both codes,
+    so a missing role and a refused grant read differently.
     """
     envelope = payload.get("error")
     if isinstance(envelope, dict):
-        code = envelope.get("error_code")
-        message = envelope.get("message") or envelope.get("upstream_message")
-        parts = [v.strip() for v in (code, message) if isinstance(v, str) and v.strip()]
+        code = _clean(envelope.get("error_code"))
+        reason_code = _clean(envelope.get("reason_code"))
+        if reason_code and reason_code != code:
+            code = f"{code} ({reason_code})" if code else reason_code
+        message = _clean(
+            envelope.get("message") or envelope.get("upstream_message") or envelope.get("reason")
+        )
+        parts = [v for v in (code, message) if v]
         if parts:
             return ": ".join(parts)
     elif isinstance(envelope, str) and envelope.strip():
@@ -440,7 +452,12 @@ def _row_summary_line(row: AuditEntry) -> tuple[str | None, bool]:
     text.
     """
     payload = row.payload if isinstance(row.payload, dict) else {}
-    as_stored = AuditLog(method=row.method, path=row.path, payload=payload)
+    as_stored = AuditLog(
+        method=row.method,
+        path=row.path,
+        payload=payload,
+        event_class=AuditEventClass(row.event_class),
+    )
     if is_aggregate_only(as_stored, resolve_row_op_class(as_stored, resolve_op_id(as_stored))):
         return None, False
     if row.result_status in _FAILED_RESULTS:
@@ -965,7 +982,39 @@ async def _results_handler(
         mark_work_ref_refused(response, retarget="#audit-results", reswap="innerHTML")
     elif work_ref_error is not None:
         mark_work_ref_refused(response)
+    if partial != _RESULTS_PARTIAL_ROWS:
+        response.headers["HX-Push-Url"] = _page_url(request)
     return response
+
+
+#: The filters of ``GET /ui/audit`` that the address bar keeps.
+_PAGE_FILTERS: Final[tuple[str, ...]] = (
+    "target",
+    "principal",
+    "op_id",
+    "op_class",
+    "result_status",
+    "since",
+    "until",
+    "work_ref",
+    "agent_session_id",
+    "event_class",
+)
+
+
+def _page_url(request: Request) -> str:
+    """The ``/ui/audit`` address that shows the page with the request's filters.
+
+    The form fetches the ``/ui/audit/results`` fragment; the address bar
+    gets the full page address, so a reload or a shared link opens the same
+    filtered view with the toolbar.
+    """
+    params = [
+        (key, value)
+        for key in _PAGE_FILTERS
+        if (value := request.query_params.get(key, "").strip())
+    ]
+    return f"/ui/audit?{urlencode(params)}" if params else "/ui/audit"
 
 
 def _check_work_ref(raw: str) -> tuple[str, str | None]:
@@ -998,9 +1047,9 @@ async def _page_handler(
     """``GET /ui/audit`` -- the full page: filter form + first result page.
 
     Filters are accepted on the full-page route too so a copy-pasted
-    filtered URL reproduces the operator's view (the form sets
-    ``hx-push-url`` on the fragment route, mirroring broadcast /
-    operations). Sets + echoes the CSRF cookie so the form's ``hx-get``
+    filtered URL reproduces the operator's view (the fragment route
+    answers with this page's address in ``HX-Push-Url``, as broadcast
+    does). Sets + echoes the CSRF cookie so the form's ``hx-get``
     passes the double-submit check, even though every route here is GET.
 
     ``?audit_id=<id>`` is the drawer deep-link: pasting an audit id into

@@ -60,8 +60,15 @@
 {%- endif -%}
 {%- set _initial_product = (field_value('product') | trim) -%}
 {#- The Managed realm field shows while the product is Keycloak, and when the
-    form shows an error for it. No x-cloak: without JavaScript it stays visible. -#}
-<div class="space-y-3" x-data='{ "selectedProduct": {{ _initial_product | tojson }}, "realmError": {{ 'true' if errors and 'managed_realm' in errors else 'false' }} }'>
+    form shows an error for it. No x-cloak: without JavaScript it stays visible.
+    The starting values come in quoted data attributes, so no template value
+    sits inside the script of x-data. -#}
+<div
+  class="space-y-3"
+  data-initial-product="{{ _initial_product }}"
+  data-realm-error="{{ 'true' if errors and 'managed_realm' in errors else 'false' }}"
+  x-data="{ selectedProduct: $el.dataset.initialProduct, realmError: $el.dataset.realmError === 'true' }"
+>
 <label class="flex flex-col gap-1">
   <span class="text-sm font-medium">Name</span>
   <input

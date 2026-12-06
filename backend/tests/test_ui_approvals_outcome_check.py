@@ -366,6 +366,28 @@ def test_pending_rows_name_their_target_also_after_a_row_refresh() -> None:
     assert str(target_id) not in rows.text
 
 
+def test_rows_name_their_target_on_the_all_and_approved_tabs() -> None:
+    """Every tab that renders the rows names the target, with the same lookup."""
+    rid, target_id = _pending_with_target("vcenter-blue")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    operator = _operator(tenant_id=_TENANT_A)
+
+    with (
+        respx.mock(assert_all_called=False),
+        patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator),
+    ):
+        client = _authenticated_client(session_id)
+        all_rows = client.get("/ui/approvals/list?tab=all")
+        _set_columns(rid, status="approved")
+        approved_rows = client.get("/ui/approvals/list?tab=approved")
+
+    for rows in (all_rows, approved_rows):
+        assert rows.status_code == 200, rows.text
+        op_line = rows.text.split("data-approval-op-id>", 1)[1].split("</p>", 1)[0]
+        assert "vcenter-blue" in op_line
+        assert str(target_id) not in rows.text
+
+
 def test_a_pending_row_shows_no_name_of_a_target_of_another_tenant() -> None:
     _seed_tenant(_TENANT_B, "tenant-b")
     other = uuid.uuid4()

@@ -1079,7 +1079,11 @@ The Audit page (`audit/index.html`) has one filter row (operation,
 target, principal, result) with time buttons 1h / 24h / 7d / 30d and a
 "More" row for the other filters. A time button sets the Since field; the
 highlighted button follows the Since value (Alpine `since`), after a
-click and after a manual edit of the field.
+click and after a manual edit of the field. The form fetches the
+`/ui/audit/results` fragment; that answer sends the full page address
+(`/ui/audit?...` with the chosen filters) in `HX-Push-Url`, so a reload or
+a shared link opens the same view with the toolbar. "Load more"
+(`partial=rows`) leaves the address as it is.
 
 Each list row (`audit/_results_rows.html`) shows the result as a colour
 badge, the time, the duration and a one-line summary. The summary uses
@@ -1087,8 +1091,10 @@ the drawer's own check (`resolve_row_op_class` and `is_aggregate_only`
 in `ui/routes/broadcast/aggregate_gate.py`): a row whose payload the
 drawer withholds shows no summary. A failed or refused row
 (`result_status` `error` or `denied`) shows its stored error in red: the
-dispatcher's `payload["error"]` (`error_code` and the message), else the
-flat error keys. On any other row a `reason` or `result_summary` is plain
+dispatcher's `payload["error"]` (`error_code`, a refusal's
+`reason_code`, and the message or `reason`), else the flat error keys. A
+refusal reads `denied (role_insufficient): <reason>`, so a missing role
+and a refused grant show different texts. On any other row a `reason` or `result_summary` is plain
 text.
 
 The row drawer (`audit/_drawer.html`) is a slide-over panel with the tabs
@@ -1097,6 +1103,10 @@ only a failed or refused row whose payload it shows. The drawer is a
 `role="dialog"` without `aria-modal`, because it does not move the focus
 into itself. "Copy JSON" says "Copied" only after the clipboard write
 succeeds, and "Copy failed" when it fails.
+
+Each approval row (`approvals/_history_row.html`) names its target on
+every tab, also after a single-row refresh. The route reads the names with
+`resolve_target_names`, in the session's tenant only.
 
 ### Tenant on the audit and approvals pages (#5238)
 
@@ -2151,6 +2161,20 @@ rows of a rare target show too. A row that cannot be read is logged
 (`ui_broadcast_live_seed_row_unreadable`) and left out. A database error
 is logged (`ui_broadcast_live_seed_unavailable`) and gives an empty list;
 the page opens and the stream fills it.
+
+The preload also keeps the highest `seq` it read. The `sse-connect`
+address carries its watch checkpoint as `since`, so the stream replays
+every announcement stored after the preload, and none is lost between the
+two reads. On a reconnect the browser's `Last-Event-Id` wins. The wall
+(`?wall=1`) uses the same Target and Principal filters for the preload
+and the stream.
+
+Each row names the agent that published first (`owner_sub`, else
+`principal_sub`) and, when it acts for someone else, "for" that person
+(`principal_sub`). The agent's badge links to the Audit list filtered on
+the agent. Rows are ordered by the timestamp text with the seconds
+fraction padded to six digits (a JavaScript `Date` keeps only three), and
+by the row key only for equal times.
 
 ### Filters (Task #868, work item #3) — server-side three vs client-side op_id
 

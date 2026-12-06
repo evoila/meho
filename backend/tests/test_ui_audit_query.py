@@ -1008,6 +1008,55 @@ def test_audit_list_shows_the_reason_of_an_approved_row_as_plain_text() -> None:
     assert "text-error" not in body
 
 
+def _seed_denied_row(second: int, reason_code: str, reason: str) -> None:
+    _seed_audit_row(
+        tenant_id=_TENANT_A,
+        second=second,
+        op_id="vsphere.vm.poweron",
+        op_class="write",
+        status_code=403,
+        payload_extra={
+            "error": {"error_code": "denied", "reason_code": reason_code, "reason": reason}
+        },
+    )
+
+
+def test_audit_list_tells_a_missing_role_from_a_refused_grant() -> None:
+    """A denied row shows its reason code and reason, not only ``denied``."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_denied_row(0, "role_insufficient", "the role Reader cannot change targets")
+    _seed_denied_row(1, "agent_grant_denied", "no grant covers this target")
+    body = _results_body()
+
+    assert sorted(_summary_lines(body)) == [
+        "text-error|denied (agent_grant_denied): no grant covers this target",
+        "text-error|denied (role_insufficient): the role Reader cannot change targets",
+    ]
+
+
+def test_audit_presets_keep_the_full_page_address() -> None:
+    """The results fragment pushes ``/ui/audit?...``, and that address opens the full page."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        fragment = client.get(
+            "/ui/audit/results",
+            params={"since": "24h", "target": "", "result_status": "error"},
+        )
+        pushed = fragment.headers["HX-Push-Url"]
+        page = client.get(pushed)
+        more = client.get("/ui/audit/results", params={"since": "24h", "partial": "rows"})
+
+    assert fragment.status_code == 200, fragment.text
+    assert pushed == "/ui/audit?result_status=error&since=24h"
+    assert page.status_code == 200, page.text
+    assert 'id="audit-filter-form"' in page.text
+    assert 'value="24h"' in page.text.split('x-ref="sinceInput"', 1)[1].split("/>", 1)[0]
+    # "Load more" appends rows and leaves the address as it is.
+    assert "HX-Push-Url" not in more.headers
+
+
 def test_audit_time_buttons_follow_the_since_value() -> None:
     """The highlighted time button is bound to the Since value, also after a manual edit."""
     _seed_tenant(_TENANT_A, "tenant-a")

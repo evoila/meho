@@ -34,12 +34,15 @@ Three test surfaces:
 from __future__ import annotations
 
 import asyncio
+import html
 import json
+import time
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import respx
@@ -50,11 +53,19 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from structlog.testing import capture_logs
 
+from meho_backplane.api.v1.feed import (
+    AnnouncementFilter,
+    StreamLiveness,
+    announcement_feed_frames,
+    resolve_feed_start,
+)
 from meho_backplane.auth.jwt import clear_jwks_cache
+from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.broadcast import (
     get_broadcast_client,
     reset_broadcast_client_for_testing,
 )
+from meho_backplane.broadcast.archive_cursor import decode_watch_checkpoint
 from meho_backplane.broadcast.archive_sequence import next_announcement_seq
 from meho_backplane.broadcast.publisher import _announcement_row
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
@@ -479,6 +490,16 @@ def _live_events(body: str) -> list[dict[str, Any]]:
     return events
 
 
+_FEED_JS = static_root_dir() / "src" / "app" / "broadcast-feed.js"
+
+
+def _stream_params(body: str) -> dict[str, str]:
+    """The query of the feed's ``sse-connect`` address, one value per key."""
+    raw = body.split('sse-connect="', 1)[1].split('"', 1)[0]
+    query = parse_qs(urlsplit(html.unescape(raw)).query)
+    return {key: values[0] for key, values in query.items()}
+
+
 def _seed_unreadable(tenant_id: uuid.UUID, activity: str) -> None:
     """Store an announcement row whose phase no event model accepts."""
 
@@ -587,3 +608,71 @@ class TestLivePreload:
         assert "\\u003c/script\\u003e\\u003cb\\u003ebold\\u003c/b\\u003e it\\u0027s done" in (
             response.text
         )
+
+    def test_the_stream_starts_at_the_newest_preloaded_row(self) -> None:
+        """The stream address carries the preload position; a row stored after it arrives."""
+        _seed(_TENANT_A, activity="older row", ts=datetime.now(UTC) - timedelta(minutes=5))
+        _, newest_seq = asyncio.run(seed_announcement(_TENANT_A, activity="newest preloaded row"))
+        response = self._get("/ui/broadcast")
+
+        assert response.status_code == 200, response.text
+        assert _live_events(response.text)[0]["activity"] == "newest preloaded row"
+        since = _stream_params(response.text)["since"]
+        assert decode_watch_checkpoint(since, _TENANT_A) == newest_seq
+
+        _seed(_TENANT_A, activity="stored after the preload")
+        reader = Operator(
+            sub="op-test",
+            raw_jwt="<test-raw-jwt>",
+            tenant_id=_TENANT_A,
+            tenant_role=TenantRole.OPERATOR,
+        )
+
+        async def _collect() -> list[str]:
+            frames = announcement_feed_frames(
+                reader,
+                start=resolve_feed_start(reader, None, since),
+                flt=AnnouncementFilter(),
+                surface="ui",
+                liveness=StreamLiveness(ends_at=time.monotonic() + 1.0),
+            )
+            return [frame async for frame in frames]
+
+        sent = "".join(asyncio.run(_collect()))
+        assert "stored after the preload" in sent
+        assert "newest preloaded row" not in sent
+
+    def test_the_wall_preloads_and_streams_with_the_same_filters(self) -> None:
+        _seed(_TENANT_A, activity="row for target a", target="target-a")
+        _seed(_TENANT_A, activity="row for target b", target="target-b")
+        response = self._get("/ui/broadcast?wall=1&target=target-a")
+
+        assert response.status_code == 200, response.text
+        assert [ev["activity"] for ev in _live_events(response.text)] == ["row for target a"]
+        assert _stream_params(response.text)["target"] == "target-a"
+
+    def test_a_row_names_the_agent_first_and_the_person_it_acts_for(self) -> None:
+        """An announcement from agent A for person P reads "A for P"; Audit opens A."""
+        _seed(
+            _TENANT_A,
+            activity="hosted run note",
+            owner_sub="agent:night-shift",
+            principal_sub="person-p",
+        )
+        response = self._get("/ui/broadcast")
+
+        assert response.status_code == 200, response.text
+        [event] = _live_events(response.text)
+        assert (event["owner_sub"], event["principal_sub"]) == ("agent:night-shift", "person-p")
+        row = response.text.split("data-broadcast-publisher", 1)
+        publisher = row[0].rsplit("<a", 1)[1]
+        assert ':href="auditUrlForPrincipal(publisherOf(ev))"' in publisher
+        assert "'Open the audit rows of agent ' + publisherOf(ev)" in publisher
+        assert row[1].index('x-text="publisherOf(ev)"') < row[1].index("data-broadcast-acting-for")
+        acting_for = row[1].split("data-broadcast-acting-for", 1)[1].split("</template>", 1)[0]
+        assert 'for <span class="font-medium text-muted" x-text="actingForOf(ev)">' in acting_for
+        js = _FEED_JS.read_text()
+        publisher_of = js.split("publisherOf(ev) {", 1)[1].split("\n    },", 1)[0]
+        assert "ev.owner_sub || ev.principal_sub" in publisher_of
+        acting = js.split("actingForOf(ev) {", 1)[1].split("\n    },", 1)[0]
+        assert "principal !== publisher ? principal" in acting

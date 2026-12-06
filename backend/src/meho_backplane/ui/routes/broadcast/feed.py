@@ -54,7 +54,7 @@ so a tenant-A operator's page can never surface tenant-B announcements.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 from urllib.parse import urlencode
 
 import structlog
@@ -65,6 +65,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.broadcast.archive_cursor import encode_watch_checkpoint
 from meho_backplane.broadcast.history import event_matches, row_to_announcement
 from meho_backplane.db.engine import get_raw_session
 from meho_backplane.db.models import AgentAnnouncement
@@ -109,7 +110,9 @@ _TARGET_OPTIONS_LIMIT: Final[int] = 500
 _STREAM_ENDPOINT: Final[str] = "/ui/broadcast/stream"
 
 
-def _stream_url(*, principal: str | None, target: str | None, page_tenant: str) -> str:
+def _stream_url(
+    *, principal: str | None, target: str | None, page_tenant: str, since: str | None = None
+) -> str:
     """Build the ``sse-connect`` URL carrying the active server-side filters.
 
     The two filters (``principal`` / ``target``) ride into the query
@@ -125,12 +128,18 @@ def _stream_url(*, principal: str | None, target: str | None, page_tenant: str) 
     stream with ``409`` when the session works in another tenant by then
     (a switch in another browser tab), on the first connect and on every
     reconnect. The stream route itself never reads the parameter.
+
+    *since* is the watch checkpoint of the newest row the preload read. The
+    stream replays every announcement stored after it, so a row stored
+    between the preload and the connect reaches the page. On a reconnect the
+    browser's ``Last-Event-Id`` wins over it.
     """
     params = {
         key: value
         for key, value in (
             ("principal", principal),
             ("target", target),
+            ("since", since),
         )
         if value
     }
@@ -167,13 +176,20 @@ async def _target_names(db_session: AsyncSession, tenant_id: object) -> list[str
     return list(result.scalars().all())
 
 
+class _LiveSeed(NamedTuple):
+    """The preloaded Live rows, and the stream position right after them."""
+
+    events: list[dict[str, Any]]
+    since: str | None
+
+
 async def _fetch_live_seed(
     db_session: AsyncSession,
     session_ctx: UISessionContext,
     *,
     principal: str,
     target: str,
-) -> list[dict[str, Any]]:
+) -> _LiveSeed:
     """Preload the newest matching announcements (within retention) for the Live tab.
 
     Reads the session tenant's rows newest first, ordered by ``created_at``
@@ -183,6 +199,9 @@ async def _fetch_live_seed(
     :data:`_LIVE_SEED_LIMIT` cut, so a rare target still gets its rows. A row
     that cannot be read is logged and left out. A database error gives an
     empty list, so the page still opens.
+
+    The seed also carries the watch checkpoint of the highest sequence
+    number the preload read, so the live stream starts right after it.
     """
     since = datetime.now(UTC) - timedelta(hours=get_settings().broadcast_retention_hours)
     stmt = (
@@ -196,6 +215,7 @@ async def _fetch_live_seed(
     if principal:
         stmt = stmt.where(AgentAnnouncement.principal_sub == principal)
     events: list[dict[str, Any]] = []
+    newest_seq: int | None = None
     offset = 0
     try:
         while len(events) < _LIVE_SEED_LIMIT:
@@ -205,6 +225,10 @@ async def _fetch_live_seed(
                 .all()
             )
             offset += len(batch)
+            seqs = [row.seq for row in batch if row.seq is not None]
+            if newest_seq is not None:
+                seqs.append(newest_seq)
+            newest_seq = max(seqs, default=None)
             events.extend(_matching_events(batch, target=target))
             if len(batch) < _LIVE_SEED_BATCH:
                 break
@@ -214,8 +238,13 @@ async def _fetch_live_seed(
             tenant_id=str(session_ctx.tenant_id),
             error_class=type(exc).__name__,
         )
-        return []
-    return events[:_LIVE_SEED_LIMIT]
+        return _LiveSeed(events=[], since=None)
+    since_checkpoint = (
+        encode_watch_checkpoint(session_ctx.tenant_id, newest_seq)
+        if newest_seq is not None
+        else None
+    )
+    return _LiveSeed(events=events[:_LIVE_SEED_LIMIT], since=since_checkpoint)
 
 
 def _matching_events(rows: list[AgentAnnouncement], *, target: str) -> list[dict[str, Any]]:
@@ -238,7 +267,7 @@ def _feed_context(
     principal: str,
     target: str,
     page_tenant: str,
-    initial_events: list[dict[str, Any]] | None = None,
+    seed: _LiveSeed | None = None,
 ) -> dict[str, object]:
     """Build the context shared by the full page and the feed fragment.
 
@@ -254,10 +283,11 @@ def _feed_context(
             principal=principal or None,
             target=target or None,
             page_tenant=page_tenant,
+            since=seed.since if seed else None,
         ),
         "in_dom_row_cap": IN_DOM_ROW_CAP,
         "target_options": target_names,
-        "initial_events": initial_events or [],
+        "initial_events": seed.events if seed else [],
         # Echoed filter selections -- keep the <select>/<input> values
         # after an HTMX swap.
         "principal_filter": principal,
@@ -289,17 +319,12 @@ async def _render_page(
     the **same** ``broadcast/_feed.html`` fragment -- so the same SSE
     wiring, the same ``EventSource`` reconnect / ``Last-Event-Id``
     replay durability, the same 1000-row cap -- and only swaps the
-    surrounding chrome. The wall view subscribes to the live tail with
-    no server-side filters (a wall monitor shows everything the tenant
-    produces); the filter bar is the in-chrome surface's affordance.
+    surrounding chrome. The preload and the live stream use the same
+    Target and Principal filters from the address, on the wall too; the
+    wall has no filter bar.
     """
     target_names = await _target_names(db_session, session_ctx.tenant_id)
-    initial_events = await _fetch_live_seed(
-        db_session,
-        session_ctx,
-        principal="" if wall else principal,
-        target="" if wall else target,
-    )
+    seed = await _fetch_live_seed(db_session, session_ctx, principal=principal, target=target)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, object] = {
         "page_title": "Broadcast",
@@ -312,7 +337,7 @@ async def _render_page(
             principal=principal,
             target=target,
             page_tenant=str(session_ctx.tenant_id),
-            initial_events=initial_events,
+            seed=seed,
         ),
     }
     template = "broadcast/wall.html" if wall else "broadcast/feed.html"
@@ -346,18 +371,13 @@ async def _render_fragment(
     node) and opens the new filtered one.
     """
     target_names = await _target_names(db_session, session_ctx.tenant_id)
-    initial_events = await _fetch_live_seed(
-        db_session,
-        session_ctx,
-        principal=principal,
-        target=target,
-    )
+    seed = await _fetch_live_seed(db_session, session_ctx, principal=principal, target=target)
     context = _feed_context(
         target_names=target_names,
         principal=principal,
         target=target,
         page_tenant=str(session_ctx.tenant_id),
-        initial_events=initial_events,
+        seed=seed,
     )
     response = get_templates().TemplateResponse(request, "broadcast/_feed.html", context)
     # The address bar gets the full page address with the chosen filters,

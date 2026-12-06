@@ -41,19 +41,20 @@
           x-text="phaseLabel(ev.phase)"
         ></span>
 
-        {# Agent / owner identity #}
+        {# The agent that published, first; its link opens the agent's audit rows #}
         <a
-          :href="auditUrlForPrincipal(ev.principal_sub || ev.owner_sub)"
+          :href="auditUrlForPrincipal(publisherOf(ev))"
           class="badge badge-outline badge-sm gap-1 font-mono text-xs hover:badge-primary"
-          :title="'View audit rows for ' + (ev.principal_sub || ev.owner_sub || '')"
+          :title="'Open the audit rows of agent ' + publisherOf(ev)"
+          data-broadcast-publisher
         >
-          <span x-text="ev.principal_sub || ev.owner_sub"></span>
+          <span x-text="publisherOf(ev)"></span>
         </a>
 
-        {# Owner (when distinct from principal_sub) #}
-        <template x-if="ev.owner_sub && ev.principal_sub && ev.owner_sub !== ev.principal_sub">
-          <span class="text-xs text-subtle" :title="'Owner: ' + ev.owner_sub">
-            for <span class="font-medium text-muted" x-text="ev.owner_sub"></span>
+        {# The person the agent acts for, when that is someone else #}
+        <template x-if="actingForOf(ev)">
+          <span class="text-xs text-subtle" :title="'Acts for ' + actingForOf(ev)" data-broadcast-acting-for>
+            for <span class="font-medium text-muted" x-text="actingForOf(ev)"></span>
           </span>
         </template>
 
@@ -127,12 +128,12 @@
           <dd class="font-mono" x-text="formatUtcTs(ev.ts)"></dd>
         </div>
         <div>
-          <dt class="text-subtle">Agent principal</dt>
-          <dd class="font-mono [overflow-wrap:anywhere]" x-text="ev.principal_sub || '—'"></dd>
+          <dt class="text-subtle">Agent</dt>
+          <dd class="font-mono [overflow-wrap:anywhere]" x-text="publisherOf(ev) || '—'"></dd>
         </div>
         <div>
-          <dt class="text-subtle">Owner</dt>
-          <dd class="font-mono [overflow-wrap:anywhere]" x-text="ev.owner_sub || '—'"></dd>
+          <dt class="text-subtle">Acts for</dt>
+          <dd class="font-mono [overflow-wrap:anywhere]" x-text="actingForOf(ev) || '—'"></dd>
         </div>
         <div>
           <dt class="text-subtle">Targets</dt>

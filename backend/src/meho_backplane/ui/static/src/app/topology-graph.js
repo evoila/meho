@@ -108,22 +108,22 @@
       { selector: "node.kind-cluster", style: { "background-color": graphColour("cluster", "#a855f7"), "shape": "hexagon" } },
       { selector: "node.kind-datastore", style: { "background-color": graphColour("datastore", "#facc15"), "shape": "barrel" } },
       { selector: "node.kind-network", style: { "background-color": graphColour("network", "#14b8a6"), "shape": "diamond" } },
-      { selector: "node.kind-gateway", style: { "background-color": "#0284c7", "shape": "pentagon", "width": 32, "height": 32 } },
-      { selector: "node.kind-baremetal, node.kind-server", style: { "background-color": "#78716c", "shape": "cut-rectangle", "width": 32, "height": 30 } },
-      { selector: "node.kind-workload-domain", style: { "background-color": "#7c3aed", "shape": "round-hexagon", "width": 34, "height": 34 } },
-      { selector: "node.kind-virtual-service, node.kind-load-balancer, node.kind-vip", style: { "background-color": "#06b6d4", "shape": "vee", "width": 30, "height": 30 } },
-      { selector: "node.kind-pool, node.kind-pool-member", style: { "background-color": "#0d9488", "shape": "tag", "width": 26, "height": 26 } },
-      { selector: "node.kind-appliance", style: { "background-color": "#3b82f6", "shape": "round-rectangle" } },
-      { selector: "node.kind-security-agent, node.kind-backup-client", style: { "background-color": "#ec4899", "shape": "octagon", "width": 26, "height": 26 } },
+      { selector: "node.kind-gateway", style: { "background-color": graphColour("gateway", "#0284c7"), "shape": "pentagon", "width": 32, "height": 32 } },
+      { selector: "node.kind-baremetal, node.kind-server", style: { "background-color": graphColour("baremetal", "#78716c"), "shape": "cut-rectangle", "width": 32, "height": 30 } },
+      { selector: "node.kind-workload-domain", style: { "background-color": graphColour("workload-domain", "#7c3aed"), "shape": "round-hexagon", "width": 34, "height": 34 } },
+      { selector: "node.kind-virtual-service, node.kind-load-balancer, node.kind-vip", style: { "background-color": graphColour("vip", "#06b6d4"), "shape": "vee", "width": 30, "height": 30 } },
+      { selector: "node.kind-pool, node.kind-pool-member", style: { "background-color": graphColour("pool", "#0d9488"), "shape": "tag", "width": 26, "height": 26 } },
+      { selector: "node.kind-appliance", style: { "background-color": graphColour("appliance", "#3b82f6"), "shape": "round-rectangle" } },
+      { selector: "node.kind-security-agent, node.kind-backup-client", style: { "background-color": graphColour("agent", "#ec4899"), "shape": "octagon", "width": 26, "height": 26 } },
       // Compound target-group parent containers (client-side Group toggle)
       {
         selector: "node.group-container",
         style: {
-          "background-color": "#64748b",
+          "background-color": graphColour("group-bg", "#64748b"),
           "background-opacity": 0.06,
           "border-width": 1.5,
           "border-style": "dashed",
-          "border-color": "#94a3b8",
+          "border-color": graphColour("group-border", "#94a3b8"),
           "shape": "round-rectangle",
           "padding": "18px",
           "label": "data(name)",
@@ -141,21 +141,21 @@
         selector: "node.health-ok.has-sensors",
         style: {
           "border-width": 3,
-          "border-color": "#16a34a",
+          "border-color": graphColour("health-ok", "#16a34a"),
         },
       },
       {
         selector: "node.health-warning",
         style: {
           "border-width": 4,
-          "border-color": "#d97706",
+          "border-color": graphColour("health-warning", "#d97706"),
         },
       },
       {
         selector: "node.health-critical",
         style: {
           "border-width": 4.5,
-          "border-color": "#dc2626",
+          "border-color": graphColour("health-critical", "#dc2626"),
         },
       },
       {
@@ -183,7 +183,7 @@
         selector: "node.impact-downstream",
         style: {
           "border-width": 4,
-          "border-color": "#ea580c",
+          "border-color": graphColour("impact-downstream", "#ea580c"),
           "border-style": "solid",
         },
       },
@@ -191,7 +191,7 @@
         selector: "node.impact-upstream",
         style: {
           "border-width": 4,
-          "border-color": "#2563eb",
+          "border-color": graphColour("impact-upstream", "#2563eb"),
           "border-style": "solid",
         },
       },
@@ -200,16 +200,16 @@
         style: {
           "line-style": "dashed",
           "width": 2,
-          "line-color": "#4f46e5",
-          "target-arrow-color": "#4f46e5",
+          "line-color": graphColour("stitched", "#4f46e5"),
+          "target-arrow-color": graphColour("stitched", "#4f46e5"),
         },
       },
       {
         selector: "edge.impact-edge",
         style: {
           "width": 2.5,
-          "line-color": "#ea580c",
-          "target-arrow-color": "#ea580c",
+          "line-color": graphColour("impact-downstream", "#ea580c"),
+          "target-arrow-color": graphColour("impact-downstream", "#ea580c"),
         },
       },
       {

@@ -44,6 +44,8 @@ func newGroupsCmd() *cobra.Command {
 			"ENABLED counts the operations whose install setting is on, the same\n" +
 			"value `meho connector review` shows as enabled; your tenant's own\n" +
 			"on/off setting for a built-in operation is not part of it.\n\n" +
+			"PRODUCT tells apart two rows with the same connector and scope: a\n" +
+			"tenant's old copy of a connector under a former product name.\n\n" +
 			"Below the table, each connector shows its imported operations that\n" +
 			"are in no group.\n\n" +
 			"[connector_id] shows one connector. --unconfirmed shows only the\n" +
@@ -140,12 +142,13 @@ func getImportedGroups(
 func printGroupsTable(w io.Writer, r *api.ImportedGroupsResponse) {
 	fmt.Fprintf(w, "%d group(s) with imported operations\n", len(r.Items))
 	if len(r.Items) > 0 {
-		fmt.Fprintf(w, "%-28s %-8s %-20s %-9s %-36s %-10s %5s %7s %10s\n",
-			"CONNECTOR", "SCOPE", "GROUP", "STATUS", "CONFIRMED BY", "CONFIRMED", "OPS", "ENABLED", "UNDECLARED")
+		fmt.Fprintf(w, "%-28s %-14s %-8s %-20s %-9s %-36s %-10s %5s %7s %10s\n",
+			"CONNECTOR", "PRODUCT", "SCOPE", "GROUP", "STATUS", "CONFIRMED BY", "CONFIRMED", "OPS", "ENABLED", "UNDECLARED")
 		for _, g := range r.Items {
 			by, at := confirmedCells(g)
-			fmt.Fprintf(w, "%-28s %-8s %-20s %-9s %-36s %-10s %5d %7d %10d\n",
+			fmt.Fprintf(w, "%-28s %-14s %-8s %-20s %-9s %-36s %-10s %5d %7d %10d\n",
 				truncate(g.ConnectorId, 28),
+				truncate(g.Product, 14),
 				g.Scope,
 				truncate(g.GroupKey, 20),
 				truncate(g.ReviewStatus, 9),
@@ -158,8 +161,8 @@ func printGroupsTable(w io.Writer, r *api.ImportedGroupsResponse) {
 		}
 	}
 	for _, c := range r.Connectors {
-		fmt.Fprintf(w, "%s (%s): %d imported operation(s) in no group\n",
-			c.ConnectorId, c.Scope, c.UngroupedImportedOpCount)
+		fmt.Fprintf(w, "%s (%s, product %s): %d imported operation(s) in no group\n",
+			c.ConnectorId, c.Scope, c.Product, c.UngroupedImportedOpCount)
 	}
 }
 

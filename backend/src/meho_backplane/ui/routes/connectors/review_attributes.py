@@ -46,7 +46,13 @@ from meho_backplane.ui.routes.approvals.sign_in import (
 )
 from meho_backplane.ui.templating import get_templates
 
-__all__ = ["GroupAttributes", "describe_facts", "load_group_attributes", "submit_confirm"]
+__all__ = [
+    "GroupAttributes",
+    "confirm_panel",
+    "describe_facts",
+    "load_group_attributes",
+    "submit_confirm",
+]
 
 #: Where a person goes back to after signing in again.
 _RETURN_TO = "/ui/connectors/registry"
@@ -115,19 +121,27 @@ async def load_group_attributes(payload: ConnectorReviewPayload, group_key: str)
         )
 
 
-def _panel(request: Request, *, title: str, message: str, link: str | None = None) -> HTMLResponse:
+def confirm_panel(
+    request: Request,
+    *,
+    title: str,
+    message: str,
+    link: str | None = None,
+    target: str = "next [data-confirm-result]",
+) -> HTMLResponse:
     """The panel of a confirmation that stored nothing.
 
-    It answers ``200`` and goes into the result slot next to the button
-    (``HX-Retarget``): htmx does not swap a ``4xx`` answer, and a ``401``
-    would start the "session ended" flow of the console.
+    It answers ``200`` and goes into the result slot *target*, a selector
+    from the element that sent the request (``HX-Retarget``): htmx does not
+    swap a ``4xx`` answer, and a ``401`` would start the "session ended"
+    flow of the console.
     """
     response = get_templates().TemplateResponse(
         request,
         "connectors/_review_confirm_panel.html",
         {"title": title, "message": message, "link": link},
     )
-    response.headers["HX-Retarget"] = "next [data-confirm-result]"
+    response.headers["HX-Retarget"] = target
     response.headers["HX-Reswap"] = "innerHTML"
     return response
 
@@ -145,7 +159,7 @@ async def submit_confirm(
     nothing is written. A refusal of the REST handler is a panel with its text.
     """
     if await console_run_auth(operator) is None:
-        return _panel(
+        return confirm_panel(
             request,
             title="Sign in again",
             message=(
@@ -164,5 +178,5 @@ async def submit_confirm(
     except HTTPException as exc:
         detail = exc.detail
         message = str(detail.get("message", detail)) if isinstance(detail, dict) else str(detail)
-        return _panel(request, title="Not confirmed", message=message)
+        return confirm_panel(request, title="Not confirmed", message=message)
     return None

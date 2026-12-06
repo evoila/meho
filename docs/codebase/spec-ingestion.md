@@ -1665,7 +1665,7 @@ the operation.
   `meho connector groups [connector_id] [--unconfirmed] [--json]`. One row
   per group that holds an imported operation, for all connectors the
   caller may read (the install's and its own tenant's; role Operator, like
-  the review read): `connector_id`, `scope`, `group_key`, `name`,
+  the review read): `connector_id`, `product`, `scope`, `group_key`, `name`,
   `review_status`, `attributes_confirmed_by`, `attributes_confirmed_at`,
   `imported_op_count`, `enabled_op_count` and `undeclared_op_count`.
   `enabled_op_count` counts the imported operations whose install setting
@@ -1683,7 +1683,35 @@ the operation.
   with no mark or with an operation with an empty fact. The counts come
   from one place, `ingest/imported_groups.py`, and from one SQL statement,
   so the group counts and the counts of operations in no group show the
-  same moment. No MCP tool reads them.
+  same moment. No MCP tool reads them. A tenant can hold an old copy of a
+  connector under a former product name: its rows have the same
+  `connector_id` and `scope` as the current copy, and `product` tells the
+  two apart (the CLI table shows it as `PRODUCT`).
+- **Confirm many groups in one step (console only).** The console review
+  drawer loads a table of the connector's groups that still wait
+  (`GET /ui/connectors/registry/{connector_id}/review/waiting-groups`,
+  `ui/routes/connectors/review_bulk.py`). The list comes from the count
+  query above (`waiting_groups` in `ingest/bulk_confirm.py`), only for the
+  product the drawer shows, so an old copy is not mixed in. Per group: the
+  imported operations, how many are switched on, and what "as suggested"
+  stores, in counts: read, change, delete, credential, address from the
+  caller. Groups with a delete, a credential or an address from the caller
+  come first. An Admin ticks groups (or "select all"); the button names the
+  totals (`static/src/app/review-bulk-confirm.js`). The click
+  (`POST .../review/confirm-groups`) needs a web session, the CSRF token
+  and a fresh sign-in. `ReviewService.confirm_groups_as_suggested` refuses
+  an agent, service or runner login and checks the role like a single
+  confirmation. It locks every group of the connector in the order of the
+  group id, then checks each ticked group against the check value the page
+  showed: a hash of the group's mark and of what "as suggested" stores for
+  each operation. A group that changed since the page was built (an
+  operation added, removed or changed, or a new mark) refuses the whole
+  step. Then it runs `confirm_group` once per group, in one transaction,
+  and writes one `meho_connector_confirm_group_attributes` audit row per
+  group with `"bulk": true`. It stores exactly what the single "as
+  suggested" button stores: the seven facts and the group's mark. The
+  stored risk level of an operation is not touched. There is no REST
+  route, no CLI command and no MCP tool for this step.
 
 **A pack's declared attributes (`attributes_overlay`).** A catalog row can
 declare `attributes_overlay`: a list of entries, each with the exact

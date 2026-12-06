@@ -19536,6 +19536,92 @@
         }
       }
     },
+    "/ui/connectors/registry/{connector_id}/review/waiting-groups": {
+      "get": {
+        "tags": [
+          "ui-connectors"
+        ],
+        "summary": "Ui Connectors Registry Review Waiting Groups",
+        "description": "``GET .../{connector_id}/review/waiting-groups`` -- the \"not confirmed\" table.",
+        "operationId": "ui_connectors_registry_review_waiting_groups_ui_connectors_registry__connector_id__review_waiting_groups_get",
+        "parameters": [
+          {
+            "name": "connector_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Connector Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/connectors/registry/{connector_id}/review/confirm-groups": {
+      "post": {
+        "tags": [
+          "ui-connectors"
+        ],
+        "summary": "Ui Connectors Registry Review Confirm Groups",
+        "description": "``POST .../{connector_id}/review/confirm-groups`` -- confirm the ticked groups.\n\nThe service checks the person, the role and every ticked group before\nit stores anything. The ticked groups are read from the form, so this\nroute takes no dependency that FastAPI could read as the body.",
+        "operationId": "ui_connectors_registry_review_confirm_groups_ui_connectors_registry__connector_id__review_confirm_groups_post",
+        "parameters": [
+          {
+            "name": "connector_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Connector Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/connectors/registry/{connector_id}/operations/{op_id}": {
       "patch": {
         "tags": [
@@ -39387,6 +39473,11 @@
             "type": "string",
             "title": "Connector Id"
           },
+          "product": {
+            "type": "string",
+            "title": "Product",
+            "description": "The product the rows are stored under. A tenant's old copy of a connector under a former product name has the same connector_id and scope as the current copy; this field tells the two apart."
+          },
           "scope": {
             "type": "string",
             "enum": [
@@ -39403,6 +39494,7 @@
         "type": "object",
         "required": [
           "connector_id",
+          "product",
           "scope",
           "ungrouped_imported_op_count"
         ],
@@ -39414,6 +39506,11 @@
           "connector_id": {
             "type": "string",
             "title": "Connector Id"
+          },
+          "product": {
+            "type": "string",
+            "title": "Product",
+            "description": "The product the rows are stored under. A tenant's old copy of a connector under a former product name has the same connector_id and scope as the current copy; this field tells the two apart."
           },
           "scope": {
             "type": "string",
@@ -39462,6 +39559,7 @@
         "type": "object",
         "required": [
           "connector_id",
+          "product",
           "scope",
           "group_key",
           "name",

@@ -1,0 +1,111 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The "not confirmed" table of the connector review drawer. Returned by
+  ``GET /ui/connectors/registry/{connector_id}/review/waiting-groups`` (the
+  drawer loads it after it opens) and by
+  ``POST .../review/confirm-groups`` after a bulk confirmation stored.
+
+  One row per group of the connector that still waits, with the number of
+  imported operations, how many are switched on, and what "as suggested"
+  stores, in counts. Groups that store a delete, a credential or an address
+  from the caller come first. An Admin ticks groups and confirms them in one
+  step; ``review-bulk-confirm.js`` keeps "select all" and the totals on the
+  button up to date. Each tick box sends ``<check value>:<group key>``.
+
+  Context contract:
+    * ``connector_id``      -- str: the ``<impl_id>-<version>`` key.
+    * ``waiting``           -- list[WaitingGroup]: the groups that still wait.
+    * ``can_confirm``       -- bool: shows the tick boxes and the button.
+    * ``confirmed_groups``  -- int: groups the last step stored (0: none).
+    * ``confirmed_ops``     -- int: operations the last step stored.
+    * ``csrf_token``        -- str: minted double-submit token.
+-#}
+<section class="mt-4" data-bulk-confirm-section>
+  {% if confirmed_groups %}
+    <div role="status" class="alert alert-success text-xs" data-bulk-confirmed>
+      <span>
+        Confirmed {{ confirmed_groups }} group{{ "" if confirmed_groups == 1 else "s" }}
+        with {{ confirmed_ops }} operation{{ "" if confirmed_ops == 1 else "s" }}, as suggested.
+      </span>
+    </div>
+  {% endif %}
+  {% if waiting %}
+    <h4 class="text-sm font-semibold mt-2">
+      Groups not confirmed ({{ waiting | length }})
+    </h4>
+    <p class="text-xs text-muted">
+      A call of an imported operation in these groups waits for a person.
+      The counts show what "as suggested" stores.
+    </p>
+    <form
+      class="mt-2"
+      data-bulk-confirm
+      hx-post="/ui/connectors/registry/{{ connector_id }}/review/confirm-groups"
+      hx-target="closest [data-bulk-confirm-section]"
+      hx-swap="outerHTML"
+      hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+      hx-confirm="Store the suggested facts for every operation of the ticked groups?"
+    >
+      <div class="overflow-x-auto">
+        <table class="table table-xs" data-bulk-confirm-table>
+          <thead>
+            <tr>
+              {% if can_confirm %}
+                <th>
+                  <input type="checkbox" class="checkbox checkbox-xs"
+                         aria-label="Select all groups" data-bulk-select-all>
+                </th>
+              {% endif %}
+              <th>Group</th>
+              <th class="text-right">Operations</th>
+              <th class="text-right">Switched on</th>
+              <th class="text-right">Read</th>
+              <th class="text-right">Change</th>
+              <th class="text-right">Delete</th>
+              <th class="text-right">Credential</th>
+              <th class="text-right">Address from the caller</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for group in waiting %}
+              <tr data-waiting-group="{{ group.group_key }}"
+                  {% if group.needs_care %}data-needs-care{% endif %}>
+                {% if can_confirm %}
+                  <td>
+                    <input type="checkbox" class="checkbox checkbox-xs" name="group"
+                           value="{{ group.check }}:{{ group.group_key }}"
+                           data-ops="{{ group.imported_op_count }}"
+                           aria-label="Confirm {{ group.name }}">
+                  </td>
+                {% endif %}
+                <td>
+                  {{ group.name }}
+                  <span class="font-mono text-subtle">{{ group.group_key }}</span>
+                </td>
+                <td class="text-right">{{ group.imported_op_count }}</td>
+                <td class="text-right">{{ group.enabled_op_count }}</td>
+                <td class="text-right">{{ group.stores.read }}</td>
+                <td class="text-right">{{ group.stores.change }}</td>
+                <td class="text-right{% if group.stores.deletes %} text-warning font-semibold{% endif %}">{{ group.stores.deletes }}</td>
+                <td class="text-right{% if group.stores.credential %} text-warning font-semibold{% endif %}">{{ group.stores.credential }}</td>
+                <td class="text-right{% if group.stores.caller_address %} text-warning font-semibold{% endif %}">{{ group.stores.caller_address }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if can_confirm %}
+        <button type="submit" class="btn btn-xs btn-primary mt-2" disabled
+                data-bulk-confirm-button>
+          Confirm 0 groups (0 operations) as suggested
+        </button>
+        <p class="text-xs text-subtle mt-1">
+          This step asks for a recent sign-in. Open a group below to see its operations.
+        </p>
+      {% endif %}
+      <div data-bulk-confirm-result></div>
+    </form>
+  {% endif %}
+</section>

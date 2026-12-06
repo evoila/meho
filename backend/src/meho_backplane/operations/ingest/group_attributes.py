@@ -53,6 +53,7 @@ __all__ = [
     "STORED_ANSWERS",
     "AnswerChange",
     "AttributesNotConfirmableError",
+    "ConfirmNeedsPersonError",
     "ConfirmNeedsTenantAdminError",
     "GroupConfirmation",
     "ImportNeedsOperatorError",
@@ -62,6 +63,8 @@ __all__ = [
     "clear_marks_of_changed_answers",
     "confirm_group",
     "facts_from_declared",
+    "imported_rows",
+    "lock_connector_groups",
     "lock_group",
     "pack_confirmer",
     "person_marks",
@@ -123,6 +126,15 @@ class ConfirmNeedsTenantAdminError(Exception):
     def __init__(self) -> None:
         super().__init__(
             "confirming a group of a tenant import needs the Admin role in that tenant."
+        )
+
+
+class ConfirmNeedsPersonError(Exception):
+    """An agent, service or runner login tried to confirm groups."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "a person confirms the attributes of a group. Sign in to the console as yourself."
         )
 
 
@@ -290,7 +302,7 @@ def _resolve_answers(
     return paired
 
 
-async def _imported_rows(
+async def imported_rows(
     session: AsyncSession, group: OperationGroup, *, fresh: bool = False
 ) -> list[EndpointDescriptor]:
     """The imported rows of *group*. *fresh* reads their stored values again."""
@@ -374,7 +386,7 @@ async def confirm_group(
     that did not change. So the group holds one person's answers.
     """
     await lock_group(session, group.id)
-    rows = await _imported_rows(session, group, fresh=True)
+    rows = await imported_rows(session, group, fresh=True)
     if not rows:
         raise AttributesNotConfirmableError("the group has no imported operation to confirm.")
     for row, facts in _resolve_answers(rows, answers):
@@ -635,7 +647,7 @@ async def refresh_group_marks(
         .execution_options(populate_existing=True)
     )
     for group in (await session.execute(groups_stmt)).scalars():
-        rows = await _imported_rows(session, group, fresh=True)
+        rows = await imported_rows(session, group, fresh=True)
         if not rows:
             continue
         before = group.attributes_confirmed_by

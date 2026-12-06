@@ -113,6 +113,16 @@
       </div>
     {% endif %}
 
+    {#- The groups that still wait, and the step that confirms many of
+        them at once. Loaded after the drawer opens, so the shell stays
+        small (``_review_bulk_confirm.html``). -#}
+    <div
+      hx-get="/ui/connectors/registry/{{ connector_id }}/review/waiting-groups"
+      hx-trigger="load"
+      hx-swap="outerHTML"
+      data-bulk-confirm-loader
+    ></div>
+
     {% if groups %}
       <div class="mt-4 space-y-2">
         {% for group in groups %}

@@ -1778,3 +1778,171 @@ def test_platform_admin_with_the_reader_role_gets_the_refusal_not_the_not_found_
 
     assert response.status_code == 403
     assert "data-registry-error" not in response.text
+
+
+# ---------------------------------------------------------------------------
+# Many groups confirmed in one step: the "not confirmed" table
+# ---------------------------------------------------------------------------
+
+_THREE_GROUPS = (
+    ("resources", "Resources", "staged"),
+    ("clusters", "Clusters", "enabled"),
+    ("nodes", "Nodes", "staged"),
+)
+
+
+def _confirmed_by_group(tenant_id: uuid.UUID = _TENANT_A) -> dict[str, str | None]:
+    """Return ``{group_key: attributes_confirmed_by}`` of the tenant's groups."""
+
+    async def _do() -> dict[str, str | None]:
+        async with get_sessionmaker()() as session:
+            groups = (
+                await session.execute(
+                    select(OperationGroup).where(OperationGroup.tenant_id == tenant_id)
+                )
+            ).scalars()
+            return {group.group_key: group.attributes_confirmed_by for group in groups}
+
+    return asyncio.run(_do())
+
+
+def _waiting_table(role: TenantRole = TenantRole.TENANT_ADMIN) -> Any:
+    client, mock, _csrf = _client_with_role(tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=role)
+    try:
+        return client.get(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/waiting-groups",
+            headers={"HX-Request": "true"},
+        )
+    finally:
+        mock.stop()
+
+
+def _ticked(table: str, *group_keys: str) -> list[str]:
+    """The tick box values of *group_keys* in the rendered table."""
+    values = {
+        value.partition(":")[2]: value
+        for value in re.findall(r'name="group"\s+value="([^"]+)"', table)
+    }
+    return [values[key] for key in group_keys]
+
+
+def _bulk_click(
+    monkeypatch: pytest.MonkeyPatch,
+    ticked: list[str],
+    *,
+    fresh: bool = True,
+    csrf: bool = True,
+) -> Any:
+    import meho_backplane.ui.routes.connectors.review_bulk as bulk_mod
+
+    async def _sign_in(_operator: Any) -> object | None:
+        return object() if fresh else None
+
+    monkeypatch.setattr(bulk_mod, "console_run_auth", _sign_in)
+    client, mock, token = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        return client.post(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/confirm-groups",
+            data={"group": ticked},
+            headers=_edit_headers(token) if csrf else {"HX-Request": "true"},
+        )
+    finally:
+        mock.stop()
+
+
+def test_drawer_loads_the_not_confirmed_table() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    drawer = _get_review("", role=TenantRole.TENANT_ADMIN, platform_admin=None)
+
+    assert drawer.status_code == 200, drawer.text
+    assert f'hx-get="/ui/connectors/registry/{_CONNECTOR_ID}/review/waiting-groups"' in drawer.text
+
+
+def test_not_confirmed_table_lists_each_waiting_group_with_its_counts() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, groups=_THREE_GROUPS)
+
+    response = _waiting_table()
+
+    assert response.status_code == 200, response.text
+    assert "Groups not confirmed (3)" in response.text
+    for key in ("resources", "clusters", "nodes"):
+        assert f'data-waiting-group="{key}"' in response.text
+    assert "data-bulk-select-all" in response.text
+    assert "Confirm 0 groups (0 operations) as suggested" in response.text
+    assert len(_ticked(response.text, "resources", "clusters", "nodes")) == 3
+
+
+def test_not_confirmed_table_has_no_tick_boxes_for_an_operator() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, groups=_THREE_GROUPS)
+
+    response = _waiting_table(TenantRole.OPERATOR)
+
+    assert response.status_code == 200, response.text
+    assert "Groups not confirmed (3)" in response.text
+    assert 'name="group"' not in response.text
+    assert "data-bulk-confirm-button" not in response.text
+
+
+def test_bulk_confirm_stores_the_two_ticked_groups_and_not_the_third(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, groups=_THREE_GROUPS)
+    ticked = _ticked(_waiting_table().text, "resources", "nodes")
+
+    response = _bulk_click(monkeypatch, ticked)
+
+    assert response.status_code == 200, response.text
+    assert "Confirmed 2 groups" in response.text
+    assert "Groups not confirmed (1)" in response.text
+    assert _confirmed_by_group() == {"resources": _OP_ADMIN, "clusters": None, "nodes": _OP_ADMIN}
+    assert _read_attributes() == ("read", _OP_ADMIN)
+
+
+def test_bulk_confirm_without_a_fresh_sign_in_asks_to_sign_in_and_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, groups=_THREE_GROUPS)
+    ticked = _ticked(_waiting_table().text, "resources", "nodes")
+
+    response = _bulk_click(monkeypatch, ticked, fresh=False)
+
+    assert response.status_code == 200, response.text
+    assert response.headers["HX-Retarget"] == "find [data-bulk-confirm-result]"
+    assert 'data-action="sign-in-to-confirm"' in response.text
+    assert set(_confirmed_by_group().values()) == {None}
+
+
+def test_bulk_confirm_with_a_stale_group_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, groups=_THREE_GROUPS)
+    resources, nodes = _ticked(_waiting_table().text, "resources", "nodes")
+    stale = "0" * 64 + ":nodes"
+    assert stale != nodes
+
+    response = _bulk_click(monkeypatch, [resources, stale])
+
+    assert response.status_code == 200, response.text
+    assert response.headers["HX-Retarget"] == "find [data-bulk-confirm-result]"
+    assert "changed since the page was built" in response.text
+    assert set(_confirmed_by_group().values()) == {None}
+
+
+def test_bulk_confirm_needs_the_csrf_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, groups=_THREE_GROUPS)
+    ticked = _ticked(_waiting_table().text, "resources")
+
+    response = _bulk_click(monkeypatch, ticked, csrf=False)
+
+    assert response.status_code == 403
+    assert set(_confirmed_by_group().values()) == {None}

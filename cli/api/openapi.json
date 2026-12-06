@@ -5492,10 +5492,10 @@
             "schema": {
               "type": "string",
               "nullable": true,
-              "description": "Only the groups of this connector, as the connector review read reads the id. An id that does not parse finds nothing.",
+              "description": "Only the groups of this connector: the id must equal, character for character, the connector_id this read lists.",
               "title": "Connector Id"
             },
-            "description": "Only the groups of this connector, as the connector review read reads the id. An id that does not parse finds nothing."
+            "description": "Only the groups of this connector: the id must equal, character for character, the connector_id this read lists."
           },
           {
             "name": "unconfirmed",

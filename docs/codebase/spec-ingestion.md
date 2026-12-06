@@ -1677,9 +1677,9 @@ the operation.
   mark of the group, so these are the operations whose calls wait for a
   person. The list `connectors` holds, per connector, the imported
   operations in no group (`ungrouped_imported_op_count`). The filter
-  `connector_id` keeps one connector and reads the id like the review read
-  (`ingest/parser.py`), so an id copied from the list finds its groups; an
-  id that does not parse finds nothing. `unconfirmed=true` keeps the groups
+  `connector_id` keeps the connector whose listed id (`<impl_id>-<version>`)
+  equals the given string, character for character; the read does not split
+  the id into parts, so an id copied from the list finds its groups. `unconfirmed=true` keeps the groups
   with no mark or with an operation with an empty fact. The counts come
   from one place, `ingest/imported_groups.py`, and from one SQL statement,
   so the group counts and the counts of operations in no group show the

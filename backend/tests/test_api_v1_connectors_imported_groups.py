@@ -266,7 +266,46 @@ async def test_a_listed_id_with_a_hyphen_in_its_version_finds_its_groups(
 
 
 @pytest.mark.asyncio
-async def test_an_id_that_does_not_parse_finds_nothing(client: TestClient) -> None:
+async def test_a_listed_id_whose_impl_id_has_a_hyphen_finds_its_groups(
+    client: TestClient,
+) -> None:
+    tenant = uuid.uuid4()
+    await _seed_connector(tenant_id=tenant, impl_id="example-2fa")
+    await _seed_connector(tenant_id=tenant, impl_id="other-rest")
+
+    listed = _get(client, tenant_id=tenant).json()
+    ids = {row["connector_id"] for row in listed["items"]}
+    assert ids == {"example-2fa-1.0", "other-rest-1.0"}
+    clear_jwks_cache()
+
+    response = _get(client, tenant_id=tenant, params={"connector_id": "example-2fa-1.0"})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(_by_key(body)) == {"done", "new_op", "open"}
+    assert {row["connector_id"] for row in body["items"]} == {"example-2fa-1.0"}
+    assert [row["connector_id"] for row in body["connectors"]] == ["example-2fa-1.0"]
+
+
+@pytest.mark.asyncio
+async def test_ids_that_share_a_start_do_not_mix(client: TestClient) -> None:
+    tenant = uuid.uuid4()
+    await _seed_connector(tenant_id=tenant, impl_id="example-2fa", version="1.0")
+    await _seed_connector(tenant_id=tenant, impl_id="example-2fa", version="1.0.1")
+
+    for connector_id in ("example-2fa-1.0", "example-2fa-1.0.1"):
+        clear_jwks_cache()
+        response = _get(client, tenant_id=tenant, params={"connector_id": connector_id})
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert len(body["items"]) == 3
+        assert {row["connector_id"] for row in body["items"]} == {connector_id}
+        assert [row["connector_id"] for row in body["connectors"]] == [connector_id]
+
+
+@pytest.mark.asyncio
+async def test_an_id_that_is_not_listed_finds_nothing(client: TestClient) -> None:
     tenant = uuid.uuid4()
     await _seed_connector(tenant_id=tenant)
 

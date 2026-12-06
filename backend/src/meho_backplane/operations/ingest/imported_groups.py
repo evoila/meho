@@ -39,16 +39,12 @@ from meho_backplane.operations._lookup import installed_owner_clause
 from meho_backplane.operations.ingest.group_attributes import STORED_ANSWERS
 
 __all__ = [
-    "ConnectorKey",
     "ImportedCounts",
     "ImportedGroupCounts",
     "UngroupedImportedCount",
     "imported_counts",
     "undeclared_clause",
 ]
-
-#: ``(version, impl_id)``: the two parts a connector id names.
-ConnectorKey = tuple[str, str]
 
 
 @dataclass(frozen=True)
@@ -86,17 +82,19 @@ def undeclared_clause() -> ColumnElement[bool]:
     return or_(*(getattr(EndpointDescriptor, name).is_(None) for name in STORED_ANSWERS))
 
 
-def _visible_imported_rows(
-    tenant_id: UUID, connector: ConnectorKey | None
-) -> list[ColumnElement[bool]]:
+def _shown_connector_id() -> ColumnElement[str]:
+    """The connector id this read shows: ``<impl_id>-<version>``."""
+    return EndpointDescriptor.impl_id + "-" + EndpointDescriptor.version
+
+
+def _visible_imported_rows(tenant_id: UUID, connector_id: str | None) -> list[ColumnElement[bool]]:
     clauses = [
         EndpointDescriptor.source_kind == "ingested",
         EndpointDescriptor.tenant_id.is_(None) | (EndpointDescriptor.tenant_id == tenant_id),
         installed_owner_clause(),
     ]
-    if connector is not None:
-        version, impl_id = connector
-        clauses += [EndpointDescriptor.version == version, EndpointDescriptor.impl_id == impl_id]
+    if connector_id is not None:
+        clauses.append(_shown_connector_id() == connector_id)
     return clauses
 
 
@@ -123,7 +121,7 @@ async def imported_counts(
     session: AsyncSession,
     *,
     tenant_id: UUID,
-    connector: ConnectorKey | None = None,
+    connector_id: str | None = None,
 ) -> ImportedCounts:
     """Every group and connector visible to *tenant_id* with an imported operation.
 
@@ -131,7 +129,8 @@ async def imported_counts(
     counts describe the same moment: an operation that an import moves
     into a group is counted once, in the group or in no group.
 
-    *connector* narrows the read to one connector. A group counts only the
+    *connector_id* keeps the connector whose shown id
+    (``<impl_id>-<version>``) is this string, character for character. A group counts only the
     imported rows of its own scope. Every connector with an imported
     operation is in ``connectors``, also with a count of ``0``. Both lists
     are sorted by connector and scope; the groups also by group key.
@@ -164,7 +163,7 @@ async def imported_counts(
                 EndpointDescriptor.tenant_id.is_not_distinct_from(OperationGroup.tenant_id),
             ),
         )
-        .where(*_visible_imported_rows(tenant_id, connector))
+        .where(*_visible_imported_rows(tenant_id, connector_id))
         .group_by(
             EndpointDescriptor.tenant_id,
             EndpointDescriptor.product,

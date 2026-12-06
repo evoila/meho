@@ -28,7 +28,6 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations.ingest._llm_grouping_internals import build_connector_id
 from meho_backplane.operations.ingest.api_schemas import ConnectorScope
 from meho_backplane.operations.ingest.imported_groups import imported_counts
-from meho_backplane.operations.ingest.parser import parse_connector_id
 
 __all__ = [
     "ImportedConnectorRow",
@@ -88,8 +87,8 @@ async def list_imported_groups_endpoint(
     connector_id: str | None = Query(
         default=None,
         description=(
-            "Only the groups of this connector, as the connector review read "
-            "reads the id. An id that does not parse finds nothing."
+            "Only the groups of this connector: the id must equal, character "
+            "for character, the connector_id this read lists."
         ),
     ),
     unconfirmed: bool = Query(
@@ -112,15 +111,10 @@ async def list_imported_groups_endpoint(
     ``connectors`` holds, per connector, the imported operations in no group.
     The answer is not paged.
     """
-    connector = None
-    if connector_id is not None:
-        try:
-            _product, version, impl_id = parse_connector_id(connector_id)
-        except ValueError:
-            return ImportedGroupsResponse(items=[], connectors=[])
-        connector = (version, impl_id)
     async with get_sessionmaker()() as session:
-        counts = await imported_counts(session, tenant_id=operator.tenant_id, connector=connector)
+        counts = await imported_counts(
+            session, tenant_id=operator.tenant_id, connector_id=connector_id
+        )
     groups = counts.groups
     if unconfirmed:
         groups = [

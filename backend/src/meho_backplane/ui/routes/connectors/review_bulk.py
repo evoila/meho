@@ -229,6 +229,20 @@ async def render_ungrouped_operations(
     )
 
 
+def _sign_in_message(ticked: list[str], ungrouped: list[str]) -> str:
+    """The text of the panel that asks for a new sign-in; it names the ticked lines."""
+    if not ungrouped:
+        return (
+            "Confirming groups needs a recent sign-in. Sign in again, then "
+            "confirm the groups. Nothing was stored."
+        )
+    what = "the groups and " if ticked else ""
+    return (
+        f"Confirming {what}the operations in no group needs a recent sign-in. "
+        f"Sign in again, then confirm {what}the operations in no group. Nothing was stored."
+    )
+
+
 def _parse_ticked(values: list[str]) -> dict[str, str] | None:
     """Turn the ticked ``<check value>:<group key>`` values into ``{group key: check value}``.
 
@@ -268,10 +282,7 @@ async def submit_bulk_confirm(
         return confirm_panel(
             request,
             title="Sign in again",
-            message=(
-                "Confirming groups needs a recent sign-in. Sign in again, then "
-                "confirm the groups. Nothing was stored."
-            ),
+            message=_sign_in_message(ticked, ungrouped),
             link=sign_in_url(_RETURN_TO, await web_sign_in_level()),
             target=_RESULT_SLOT,
         )

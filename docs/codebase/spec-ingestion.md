@@ -1786,19 +1786,33 @@ the operation.
   stored fact (`waiting_ungrouped` in `ingest/ungrouped_confirm.py`). The
   line has the counts of a group line and its own check value: a hash of
   the scope of the copy of the connector and, per operation, its op id,
-  whether it is switched on, whether a stored fact is empty, and what "as
-  suggested" stores. It reads the rows the list read selects. Opening the
-  line loads its operations (`GET .../review/ungrouped`,
-  `ungrouped_operations`). Its tick box sends the check value as
-  `ungrouped` with the same click; an operation whose delete answer MEHO
-  does not know takes the tick box away, as for a group.
+  whether it is switched on, its parameter schema, its seven stored facts,
+  and what "as suggested" stores. So a new import that adds a parameter
+  changes the check value, also when the facts stay empty. "As suggested"
+  stores only for the operations with an empty stored fact; an operation
+  whose facts are stored keeps them. The line says how many operations it
+  stores and how many it leaves as they are, and its counts of what "as
+  suggested" stores cover only the ones it stores. It reads the rows the
+  list read selects. Opening the line loads its operations
+  (`GET .../review/ungrouped`, `ungrouped_operations`) with no prompt: the
+  form keeps its save prompt to itself (`hx-disinherit="hx-confirm"`). Its
+  tick box sends the check value as `ungrouped` with the same click; an
+  operation to store whose delete answer MEHO does not know takes the tick
+  box away, as for a group. When only this line is ticked, the save finds
+  the connector by its rows, as the table does (`scope_has_rows`), so a
+  connector with no group row is confirmed too. When a tenant copy and an
+  install copy have the same id, the table and the opened line answer as
+  the drawer does: `409`, "Connector scope is ambiguous".
   `confirm_ungrouped_as_suggested` runs in the same transaction as the
   ticked groups, after the same person and role checks: it locks every
   group of the connector, then these rows in the order of the row id,
-  refuses by op id an operation with no delete answer, refuses "the
-  operations in no group changed since this page was built" when the
+  refuses by op id an operation to store with no delete answer, refuses
+  "the operations in no group changed since this page was built" when the
   check value differs, and then stores the suggestion of each operation
-  (the seven facts; the stored risk level is not touched). There is no
+  with an empty stored fact (the seven facts; the stored risk level is not
+  touched). The panel that asks for a new sign-in and the refusal of an
+  agent, service or runner login name the operations in no group when
+  only that line is ticked. There is no
   group, so there is no mark: one
   `meho_connector_confirm_ungrouped_attributes` audit row says who
   confirmed, for which connector and scope, and how many operations

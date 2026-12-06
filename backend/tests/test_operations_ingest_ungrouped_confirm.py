@@ -28,8 +28,8 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationGroup
 from meho_backplane.operations.ingest._internals import ConnectorScope
 from meho_backplane.operations.ingest.group_attributes import (
+    STORED_ANSWERS,
     AttributesNotConfirmableError,
-    ConfirmNeedsPersonError,
     ConfirmNeedsTenantAdminError,
 )
 from meho_backplane.operations.ingest.imported_groups import imported_counts
@@ -38,6 +38,7 @@ from meho_backplane.operations.ingest.register_ingested import register_ingested
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.ingest.ungrouped_confirm import (
     OP_CONFIRM_UNGROUPED_ATTRIBUTES,
+    UngroupedConfirmNeedsPersonError,
     WaitingUngrouped,
     ungrouped_operations,
     waiting_ungrouped,
@@ -314,7 +315,7 @@ async def test_an_agent_login_is_refused(embedding: AsyncMock) -> None:
     line = await _line()
     assert line is not None
 
-    with pytest.raises(ConfirmNeedsPersonError):
+    with pytest.raises(UngroupedConfirmNeedsPersonError, match="the operations in no group"):
         await _confirm_line(line.check, operator=_operator(kind=PrincipalKind.AGENT))
 
     assert {row.effect for row in (await _rows()).values()} == {None}
@@ -422,3 +423,65 @@ async def test_operations_of_another_tenant_are_not_counted_or_stored(
             select(EndpointDescriptor.effect).where(EndpointDescriptor.tenant_id == other)
         )
     assert effect is None
+
+
+@pytest.mark.asyncio
+async def test_a_connector_with_no_group_row_is_confirmed(embedding: AsyncMock) -> None:
+    await _import(embedding, _spec())
+    async with get_sessionmaker()() as session:
+        assert list((await session.execute(select(OperationGroup))).scalars()) == []
+    line = await _line()
+    assert line is not None
+
+    groups, ungrouped = await _confirm_line(line.check)
+
+    assert (groups, ungrouped) == ({}, 2)
+    rows = await _rows()
+    assert (rows[_LIST].effect, rows[_ADD].effect) == ("read", "change")
+    async with get_sessionmaker()() as session:
+        counts = await imported_counts(session, tenant_id=_TENANT, connector_id=_CONNECTOR_ID)
+    [connector] = counts.connectors
+    assert connector.ungrouped_undeclared_op_count == 0
+
+
+@pytest.mark.asyncio
+async def test_an_old_page_after_a_parameter_change_stores_nothing(embedding: AsyncMock) -> None:
+    await _seed(embedding)
+    old = await _line()
+    assert old is not None
+
+    await _import(embedding, _spec(add_param=True))
+
+    rows = await _rows()
+    assert {row.effect for row in rows.values()} == {None}
+    with pytest.raises(AttributesNotConfirmableError, match="changed since this page was built"):
+        await _confirm_line(old.check)
+
+    assert {row.effect for row in (await _rows()).values()} == {None}
+    assert await _audit_rows() == []
+    new = await _line()
+    assert new is not None
+    assert new.check != old.check
+
+
+@pytest.mark.asyncio
+async def test_an_operation_with_stored_facts_keeps_them(embedding: AsyncMock) -> None:
+    await _seed(embedding)
+    kept = dict.fromkeys(STORED_ANSWERS, False) | {"effect": "change"}
+    async with get_sessionmaker()() as session, session.begin():
+        await session.execute(
+            update(EndpointDescriptor).where(EndpointDescriptor.op_id == _LIST).values(kept)
+        )
+    line = await _line()
+    assert line is not None
+    assert (line.imported_op_count, line.undeclared_op_count, line.kept_op_count) == (2, 1, 1)
+    assert (line.stores.read, line.stores.change) == (0, 1)
+
+    groups, ungrouped = await _confirm_line(line.check)
+
+    assert (groups, ungrouped) == ({}, 1)
+    rows = await _rows()
+    assert {name: getattr(rows[_LIST], name) for name in STORED_ANSWERS} == kept
+    assert rows[_ADD].effect == "change"
+    [audit] = await _audit_rows()
+    assert audit.payload["operations_confirmed"] == 1

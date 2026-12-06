@@ -176,6 +176,7 @@ from meho_backplane.operations.ingest.spec_provenance import load_spec_provenanc
 from meho_backplane.operations.ingest.ungrouped_confirm import (
     OP_CONFIRM_UNGROUPED_ATTRIBUTES,
     BulkConfirmed,
+    UngroupedConfirmNeedsPersonError,
     UngroupedOperation,
     WaitingUngrouped,
     confirm_ungrouped_as_suggested,
@@ -1797,20 +1798,31 @@ class ReviewService:
         operations in no group, when it is ticked
         (:attr:`~meho_backplane.operations.ingest.ungrouped_confirm.WaitingUngrouped.check`).
         An agent, service or runner login is refused
-        (:class:`ConfirmNeedsPersonError`); the role is checked as in
-        :meth:`confirm_group_attributes`. Each group gets the same audit row
-        as a single confirmation, with ``"bulk": true``. The line in no group
-        gets one audit row of its own: who, for which connector, how many
-        operations. A refusal of one group or of the line stores nothing.
+        (:class:`ConfirmNeedsPersonError`; its text names the operations in
+        no group when only that line is ticked). The role is checked as in
+        :meth:`confirm_group_attributes`. When only the line in no group is
+        ticked, the connector is found by its rows, as the table finds it,
+        so a connector with no group row is found too. Each group gets the
+        same audit row as a single confirmation, with ``"bulk": true``. The
+        line in no group gets one audit row of its own: who, for which
+        connector, how many operations. A refusal of one group or of the line stores nothing.
         Returns the operations confirmed per group and in no group.
         """
+        only_ungrouped = not checks and ungrouped_check is not None
         if not is_human_principal(self._operator):
+            if only_ungrouped:
+                raise UngroupedConfirmNeedsPersonError()
             raise ConfirmNeedsPersonError()
         if not checks and ungrouped_check is None:
             raise AttributesNotConfirmableError("tick at least one line to confirm.")
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
-            scope = await self._resolve_writable_scope(connector_id, tenant_id, session)
+            scope = await self._resolve_writable_scope(
+                connector_id,
+                tenant_id,
+                session,
+                probe=scope_has_rows if only_ungrouped else scope_has_groups,
+            )
             if scope.tenant_id is not None and self._operator.tenant_role is not (
                 TenantRole.TENANT_ADMIN
             ):

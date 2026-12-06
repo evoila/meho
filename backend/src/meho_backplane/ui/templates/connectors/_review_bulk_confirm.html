@@ -24,6 +24,10 @@
   that are in no group, while one of them waits (``WaitingUngrouped``). Its
   tick box sends its check value as ``ungrouped``. Opening the line loads
   its operations (``GET .../review/ungrouped``, ``_review_ungrouped_ops.html``).
+  The line says how many operations it stores (empty facts) and how many it
+  leaves as they are. The form keeps its save prompt (``hx-confirm``) to
+  itself (``hx-disinherit``), so opening the line sends its read with no
+  prompt.
 
   Context contract:
     * ``connector_id``      -- str: the ``<impl_id>-<version>`` key.
@@ -82,6 +86,7 @@
       hx-swap="outerHTML"
       hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
       hx-confirm="Store the suggested facts for every operation of the ticked lines?"
+      hx-disinherit="hx-confirm"
     >
       <div class="overflow-x-auto">
         <table class="table table-xs" data-bulk-confirm-table>
@@ -143,7 +148,7 @@
                     {% if ungrouped.confirmable %}
                       <input type="checkbox" class="checkbox checkbox-xs" name="ungrouped"
                              value="{{ ungrouped.check }}"
-                             data-ops="{{ ungrouped.imported_op_count }}"
+                             data-ops="{{ ungrouped.undeclared_op_count }}"
                              aria-label="Confirm the operations in no group">
                     {% endif %}
                   </td>
@@ -162,7 +167,8 @@
                     </div>
                   </details>
                   <span class="block text-xs text-subtle" data-ungrouped-undeclared>
-                    {{ ungrouped.undeclared_op_count }} of them {{ "has" if ungrouped.undeclared_op_count == 1 else "have" }} empty facts.
+                    Stores the facts of {{ ungrouped.undeclared_op_count }} operation{{ "" if ungrouped.undeclared_op_count == 1 else "s" }} with empty facts.
+                    Leaves {{ ungrouped.kept_op_count }} operation{{ "" if ungrouped.kept_op_count == 1 else "s" }} as {{ "it is" if ungrouped.kept_op_count == 1 else "they are" }}.
                   </span>
                   {% if not ungrouped.confirmable %}
                     <span class="block text-xs text-warning" data-not-confirmable>

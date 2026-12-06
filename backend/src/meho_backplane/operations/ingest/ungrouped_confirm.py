@@ -12,8 +12,9 @@ has the same counts as a group line and its own check value
 (:func:`~meho_backplane.operations.ingest.imported_groups.listed_imported_row_clauses`).
 
 :func:`confirm_ungrouped_as_suggested` stores the suggestion of each of
-these operations, the same seven facts "as suggested" stores for a group,
-in the same transaction as the ticked groups. There is no group, so there
+these operations whose stored facts are empty, the same seven facts "as
+suggested" stores for a group, in the same transaction as the ticked
+groups. An operation that already has its stored facts keeps them. There is no group, so there
 is no mark: the caller writes one audit row
 (:data:`OP_CONFIRM_UNGROUPED_ATTRIBUTES`) that says who confirmed, for
 which connector, and how many operations. The stored risk level is not
@@ -45,6 +46,7 @@ from meho_backplane.operations.ingest.bulk_confirm import (
 from meho_backplane.operations.ingest.group_attributes import (
     STORED_ANSWERS,
     AttributesNotConfirmableError,
+    ConfirmNeedsPersonError,
     lock_connector_groups,
     unknown_delete_op_ids,
 )
@@ -53,6 +55,7 @@ from meho_backplane.operations.ingest.imported_groups import listed_imported_row
 __all__ = [
     "OP_CONFIRM_UNGROUPED_ATTRIBUTES",
     "BulkConfirmed",
+    "UngroupedConfirmNeedsPersonError",
     "UngroupedOperation",
     "WaitingUngrouped",
     "confirm_ungrouped_as_suggested",
@@ -71,6 +74,16 @@ _CHANGED = (
 
 #: How many op ids a refusal names.
 _SHOWN_OP_IDS = 10
+
+
+class UngroupedConfirmNeedsPersonError(ConfirmNeedsPersonError):
+    """An agent, service or runner login tried to confirm the operations in no group."""
+
+    def __init__(self) -> None:
+        Exception.__init__(
+            self,
+            "a person confirms the operations in no group. Sign in to the console as yourself.",
+        )
 
 
 @dataclass(frozen=True)
@@ -92,9 +105,12 @@ def _unknown_ungrouped_reason(count: int) -> str:
 class WaitingUngrouped:
     """The imported operations of the connector in no group, while one of them waits.
 
-    The counts and the check value cover every such operation that the list
-    read shows. ``undeclared_op_count`` counts the ones with an empty stored
-    fact.
+    ``imported_op_count`` and ``enabled_op_count`` count every such
+    operation that the list read shows, and the check value covers each of
+    them. ``undeclared_op_count`` counts the ones with an empty stored fact:
+    "as suggested" stores only for these, so ``stores`` and
+    ``unknown_deletes`` count only these. ``kept_op_count`` counts the ones
+    whose stored facts the step leaves as they are.
     """
 
     imported_op_count: int
@@ -103,6 +119,11 @@ class WaitingUngrouped:
     stores: SuggestedCounts
     unknown_deletes: tuple[str, ...]
     check: str
+
+    @property
+    def kept_op_count(self) -> int:
+        """The operations whose stored facts the step leaves as they are."""
+        return self.imported_op_count - self.undeclared_op_count
 
     @property
     def needs_care(self) -> bool:
@@ -154,14 +175,21 @@ def _ungrouped_stmt(scope: ConnectorScope) -> Select[tuple[EndpointDescriptor]]:
 
 
 def _ungrouped_check(scope: ConnectorScope, rows: Sequence[EndpointDescriptor]) -> str:
-    """A hash of the copy of the connector and of what each operation is, holds and stores."""
+    """A hash of the copy of the connector and of each operation as the page shows it.
+
+    Per operation: its op id, whether it is switched on, its parameters,
+    its stored facts and what "as suggested" stores. A new import that
+    changes the parameters of an operation changes the hash, also when its
+    facts stay empty.
+    """
     by_op_id = {row.op_id: row for row in rows}
     operations = [
         [
             op_id,
             bool(by_op_id[op_id].is_enabled),
-            _undeclared(by_op_id[op_id]),
-            sorted(asdict(facts).items()),
+            by_op_id[op_id].parameter_schema,
+            {name: getattr(by_op_id[op_id], name) for name in STORED_ANSWERS},
+            asdict(facts),
         ]
         for op_id, facts in suggested_facts(rows)
     ]
@@ -170,7 +198,9 @@ def _ungrouped_check(scope: ConnectorScope, rows: Sequence[EndpointDescriptor]) 
             None if scope.tenant_id is None else str(scope.tenant_id),
             [scope.product, scope.version, scope.impl_id],
             operations,
-        ]
+        ],
+        sort_keys=True,
+        default=str,
     )
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -185,14 +215,14 @@ async def waiting_ungrouped(
     :func:`waiting_groups`.
     """
     rows = list((await session.execute(_ungrouped_stmt(scope))).scalars())
-    undeclared = sum(1 for row in rows if _undeclared(row))
-    if not undeclared:
+    to_store = [row for row in rows if _undeclared(row)]
+    if not to_store:
         return None
-    suggested = suggested_facts(rows)
+    suggested = suggested_facts(to_store)
     return WaitingUngrouped(
         imported_op_count=len(rows),
         enabled_op_count=sum(1 for row in rows if row.is_enabled),
-        undeclared_op_count=undeclared,
+        undeclared_op_count=len(to_store),
         stores=suggested_counts(suggested),
         unknown_deletes=tuple(unknown_delete_op_ids(suggested)),
         check=_ungrouped_check(scope, rows),
@@ -236,17 +266,19 @@ def _refuse_unknown_ungrouped(suggested: Sequence[tuple[str, OperationFacts]]) -
 async def confirm_ungrouped_as_suggested(
     session: AsyncSession, scope: ConnectorScope, *, check: str
 ) -> int:
-    """Store the suggestion of each imported operation of *scope* in no group.
+    """Store the suggestion of each imported operation of *scope* in no group with empty facts.
 
     *check* is the check value the page showed (:attr:`WaitingUngrouped.check`).
+    An operation whose stored facts are all set keeps them.
     Every group of the connector is locked first, the order an import takes,
     then these rows, in the order of the row id. The locks hold until the
     caller commits. Every check runs before the first write, and each
     refusal raises :class:`AttributesNotConfirmableError`:
 
-    * MEHO does not know whether one of the operations deletes;
+    * MEHO does not know whether one of the operations it stores deletes;
     * the check value differs: an operation joined or left the line, was
-      switched on or off, or its stored facts or its suggestion changed.
+      switched on or off, or its parameters, its stored facts or its
+      suggestion changed.
 
     Only the seven stored facts are written; the stored risk level is not
     touched. Returns the number of operations stored. The caller writes the
@@ -261,15 +293,15 @@ async def confirm_ungrouped_as_suggested(
     )
     stmt = _ungrouped_stmt(scope).with_for_update().execution_options(populate_existing=True)
     rows = list((await session.execute(stmt)).scalars())
-    suggested = suggested_facts(rows)
-    _refuse_unknown_ungrouped(suggested)
-    if not rows or _ungrouped_check(scope, rows) != check:
+    to_store = [row for row in rows if _undeclared(row)]
+    _refuse_unknown_ungrouped(suggested_facts(to_store))
+    if not to_store or _ungrouped_check(scope, rows) != check:
         raise AttributesNotConfirmableError(_CHANGED)
-    for row in rows:
+    for row in to_store:
         facts = suggestion_for(row)
         await session.execute(
             update(EndpointDescriptor)
             .where(EndpointDescriptor.id == row.id)
             .values({name: getattr(facts, name) for name in STORED_ANSWERS})
         )
-    return len(rows)
+    return len(to_store)

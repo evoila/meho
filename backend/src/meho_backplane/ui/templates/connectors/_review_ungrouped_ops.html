@@ -14,6 +14,9 @@
 
   Context contract:
     * ``operations`` -- list[UngroupedOperation]: by op id.
+    * ``connector_id`` -- str: the ``<impl_id>-<version>`` key.
+    * ``can_switch``   -- bool: each row has a switch (#7931); the person may write.
+    * ``csrf_token``   -- str: the minted double-submit token of the switches.
 -#}
 {% if operations %}
   <ul class="divide-y divide-base-300 text-xs" role="list" data-ungrouped-ops>
@@ -24,7 +27,7 @@
           <span class="text-subtle">{{ op.summary }}</span>
         {% endif %}
         <span class="block text-subtle">
-          {{ "Switched on" if op.is_enabled else "Switched off" }}
+          {% include "connectors/_review_ungrouped_switch.html" %}
           &middot;
           {% if op.undeclared %}
             <span class="text-warning" data-ungrouped-op-waits>facts empty, a call waits</span>

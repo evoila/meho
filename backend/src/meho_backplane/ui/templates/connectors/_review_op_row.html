@@ -251,15 +251,8 @@
     </div>
   {% endif %}
 
-  {#- ---- This tenant's own on/off setting (#5029) ----
-      Shown only when the tenant set one for this built-in op; without it
-      the tenant uses the install default the controls above show. -#}
-  {% if op.tenant_enabled is not none %}
-    <div class="text-xs text-muted" data-op-tenant-setting="{{ 'on' if op.tenant_enabled else 'off' }}">
-      Install default: {{ "on" if op.is_enabled else "off" }}.
-      This tenant: {{ "on" if op.tenant_enabled else "off" }}.
-    </div>
-  {% endif %}
+  {#- ---- This tenant's own on/off setting (#5029), with its switches (#7931) ---- -#}
+  {% include "connectors/_review_op_tenant_setting.html" %}
 
   {#- ---- Refused edit ----
       Empty until an edit is refused; ``review-op-edit-refused.js`` puts

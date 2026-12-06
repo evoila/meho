@@ -1,0 +1,70 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The tenant's own on or off setting of one operation, in its row of the
+  review drawer (``_review_op_row.html``).
+
+  For an Admin of the tenant on an install-wide connector
+  (``tenant_settable``) the row shows the install default, the tenant's
+  setting and three switches (#7931): on for this tenant, off for this
+  tenant, use the install default. Each PUTs
+  ``.../review/tenant-setting/operations/{op_id}`` and the row renders again.
+  "Use the install default" removes the tenant's setting. A switch that can
+  turn the operation on for the tenant asks first, like the "disabled"
+  button of the row; turning it off does not. A refused switch answers with
+  the "Edit rejected" panel, which ``review-op-edit-refused.js`` puts into
+  the row (the forms carry ``data-review-op-edit``).
+
+  Anyone else sees only the text, and only when the tenant has a setting.
+
+  Context contract:
+    * ``connector_id``    -- str: the ``<impl_id>-<version>`` key.
+    * ``op``              -- dict: the row dict; reads ``op_id``,
+                             ``is_enabled`` (the install default) and
+                             ``tenant_enabled`` (``None``: no setting).
+    * ``tenant_settable`` -- bool (default false): show the switches.
+    * ``csrf_token``      -- str: the minted double-submit token.
+-#}
+{%- set tenant_state = "default" if op.tenant_enabled is none else ("on" if op.tenant_enabled else "off") -%}
+{% if tenant_settable | default(false) %}
+  {%- set tenant_url = "/ui/connectors/registry/" ~ connector_id ~ "/review/tenant-setting/operations/" ~ op.op_id -%}
+  {%- set effective = op.is_enabled if op.tenant_enabled is none else op.tenant_enabled -%}
+  <div class="flex flex-wrap items-center gap-1 text-xs" data-op-tenant-setting="{{ tenant_state }}" data-op-tenant-controls>
+    <span class="text-muted mr-1">
+      Install default: {{ "on" if op.is_enabled else "off" }}.
+      This tenant: {{ "uses the install default" if tenant_state == "default" else tenant_state }}.
+    </span>
+    {% for value, label, turns_on in [
+      ("on", "On for this tenant", true),
+      ("off", "Off for this tenant", false),
+      ("default", "Use the install default", op.is_enabled),
+    ] %}
+      <form
+        hx-put="{{ tenant_url }}"
+        hx-target="closest [data-review-op-row]"
+        hx-swap="outerHTML"
+        hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+        {% if turns_on and not effective %}
+          hx-confirm="Enable {{ op.op_id }} for dispatch in this tenant? This makes it callable by agents."
+        {% endif %}
+        data-review-op-edit
+        data-control-form="tenant_setting"
+      >
+        <input type="hidden" name="enabled" value="{{ value }}" />
+        <button
+          type="submit"
+          class="btn btn-xs {{ 'btn-active' if value == tenant_state else 'btn-ghost' }}"
+          data-control="tenant_setting"
+          data-value="{{ value }}"
+          {% if value == tenant_state %}disabled aria-pressed="true"{% endif %}
+        >{{ label }}</button>
+      </form>
+    {% endfor %}
+  </div>
+{% elif op.tenant_enabled is not none %}
+  <div class="text-xs text-muted" data-op-tenant-setting="{{ tenant_state }}">
+    Install default: {{ "on" if op.is_enabled else "off" }}.
+    This tenant: {{ tenant_state }}.
+  </div>
+{% endif %}

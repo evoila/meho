@@ -81,6 +81,10 @@ from meho_backplane.ui.routes.connectors.review_drawer import (
     _set_csrf_cookie,
     _validate_connector_id,
 )
+from meho_backplane.ui.routes.connectors.review_switches import (
+    can_switch_ungrouped,
+    render_ungrouped_list,
+)
 from meho_backplane.ui.templating import get_templates
 
 __all__ = [
@@ -224,8 +228,11 @@ async def render_ungrouped_operations(
     scope, operations = found
     if scope.tenant_id is not None or not operator.platform_admin:
         _require_operator_role(operator)
-    return get_templates().TemplateResponse(
-        request, "connectors/_review_ungrouped_ops.html", {"operations": operations}
+    return render_ungrouped_list(
+        request,
+        connector_id=connector_id,
+        operations=operations,
+        can_switch=can_switch_ungrouped(operator, install_wide=scope.tenant_id is None),
     )
 
 

@@ -1,0 +1,41 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  Whether one imported operation in no group is switched on, and its switch
+  (#7931). Included in each row of ``_review_ungrouped_ops.html``, and
+  returned alone by ``PATCH .../review/ungrouped/{op_id}`` after a click,
+  so the row shows the stored state.
+
+  The switch is a button, not a form: the list sits inside the form of the
+  "not confirmed" table. ``hx-params`` sends only ``is_enabled``. Switching
+  on asks first, with the prompt of the "disabled" button of an operation
+  row; switching off does not. A refused switch answers with a panel in
+  ``data-ungrouped-op-result``.
+
+  Context contract:
+    * ``connector_id`` -- str: the ``<impl_id>-<version>`` key.
+    * ``op``           -- UngroupedOperation: reads ``op_id`` and ``is_enabled``.
+    * ``can_switch``   -- bool: show the switch (the person may write).
+    * ``csrf_token``   -- str: the minted double-submit token.
+-#}
+<span data-ungrouped-op-switch="{{ 'on' if op.is_enabled else 'off' }}">
+  {{ "Switched on" if op.is_enabled else "Switched off" }}
+  {% if can_switch %}
+    <button
+      type="button"
+      class="btn btn-xs {{ 'btn-ghost' if op.is_enabled else 'btn-outline' }}"
+      hx-patch="/ui/connectors/registry/{{ connector_id }}/review/ungrouped/{{ op.op_id }}"
+      hx-vals='{"is_enabled": "{{ "false" if op.is_enabled else "true" }}"}'
+      hx-params="is_enabled"
+      hx-target="closest [data-ungrouped-op-switch]"
+      hx-swap="outerHTML"
+      hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+      {% if not op.is_enabled %}
+        hx-confirm="Enable {{ op.op_id }} for dispatch? This makes it callable by agents."
+      {% endif %}
+      data-control="ungrouped_is_enabled"
+    >{{ "Switch off" if op.is_enabled else "Switch on" }}</button>
+    <span class="empty:hidden" data-ungrouped-op-result aria-live="polite"></span>
+  {% endif %}
+</span>

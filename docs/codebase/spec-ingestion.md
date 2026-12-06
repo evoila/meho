@@ -1817,6 +1817,12 @@ the operation.
   connector with no group row is confirmed too. When a tenant copy and an
   install copy have the same id, the table and the opened line answer as
   the drawer does: `409`, "Connector scope is ambiguous".
+  Each opened operation has a switch (#7931):
+  `PATCH .../review/ungrouped/{op_id}` calls the per-op edit
+  (`apply_op_edit`, `is_enabled` only) and renders the switch again from
+  a new read of the operations in no group. It shows only to a person who
+  may write: an Admin of the tenant, and for an install-wide import also a
+  platform admin. Switching on asks first.
   `confirm_ungrouped_as_suggested` runs in the same transaction as the
   ticked groups, after the same person and role checks: it locks every
   group of the connector, then these rows in the order of the row id,
@@ -2057,6 +2063,16 @@ itself only. Other tenants keep the install default.
   `meho connector review` prints a `ten` column next to `en`. The
   console review drawer shows "Install default: on. This tenant: off."
   on an op the tenant set.
+- **Switches in the console (#7931).** In the review drawer of a
+  built-in connector, an Admin of the tenant sees three switches on each
+  operation row and at the top of each group: on for this tenant, off for
+  this tenant, use the install default. They call `set_operation_setting`
+  and `set_group_setting` for the person's own tenant
+  (`ui/routes/connectors/review_switches.py`), so they write the same
+  audit row. The row or the group body renders again after the click. A
+  switch that can turn an operation on asks first, like the "disabled"
+  button of a row. The routes need the Admin role of the tenant, like the
+  per-op edit; there is no new REST route or MCP tool.
 - **Tenant copies.** A connector the tenant imported for itself keeps
   its own rows (#3870); a tenant setting would have no effect there, so
   the write is refused with 409 `tenant_owns_connector`.

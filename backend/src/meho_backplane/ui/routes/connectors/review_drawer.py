@@ -426,6 +426,7 @@ async def render_group_body(
         ],
         "attributes": attributes,
         "is_tenant_admin": is_tenant_admin,
+        "tenant_settable": is_tenant_admin and payload.tenant_id is None,
         "can_confirm": is_tenant_admin or operator.platform_admin,
         "csrf_token": csrf_token,
     }
@@ -446,6 +447,7 @@ def render_op_row(
     is_tenant_admin: bool,
     csrf_token: str,
     warnings: list[dict[str, Any]] | None = None,
+    tenant_settable: bool = False,
 ) -> HTMLResponse:
     """Render a single op row (the ``hx-swap="outerHTML"`` unit).
 
@@ -454,6 +456,8 @@ def render_op_row(
     ``unreplaced_auto_shim`` enable-time advisory) so the row surfaces the
     dispatch dead end inline -- the edit still landed (warnings never
     block), the operator just learns the consequence here.
+    ``tenant_settable`` shows the switches of the tenant's own setting
+    (#7931): an Admin of the tenant, on an install-wide connector.
     """
     response = get_templates().TemplateResponse(
         request,
@@ -462,6 +466,7 @@ def render_op_row(
             "connector_id": connector_id,
             "op": _op_context(op),
             "is_tenant_admin": is_tenant_admin,
+            "tenant_settable": tenant_settable,
             "csrf_token": csrf_token,
             "warnings": warnings or [],
         },
@@ -635,6 +640,7 @@ async def _render_edited_row(
         is_tenant_admin=True,
         csrf_token=csrf_token,
         warnings=warnings,
+        tenant_settable=payload.tenant_id is None,
     )
     _set_csrf_cookie(response, csrf_token)
     return response

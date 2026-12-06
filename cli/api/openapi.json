@@ -6306,7 +6306,7 @@
           "connectors"
         ],
         "summary": "Confirm Group Attributes Endpoint",
-        "description": "Confirm the nine attributes of every imported operation of one group.\n\n``400`` names the op id when an operation of the group has no answer, an\nanswer lacks an attribute, an answer names an operation that is not in\nthe group, or an answer's credential class or caller-address mark\ndiffers from what the connector sets; nothing is written then. ``403``\nfor a machine login, for a person without ``platform_admin`` on an\ninstall import, and for a person who is not an Admin of the tenant on a\ntenant import. ``404`` for\nan unknown connector or group. ``409`` when the tenant holds the\nconnector only under a former product name.",
+        "description": "Confirm the nine attributes of every imported operation of one group.\n\n``400`` names the op id when an operation of the group has no answer, an\nanswer lacks an attribute, an answer names an operation that is not in\nthe group, or an answer's credential class or caller-address mark\ndiffers from what the connector sets. ``400`` also refuses\n``\"as_suggested\": true`` when MEHO does not know whether an operation of\nthe group deletes (it was imported before MEHO stored the import's delete\ndecision): the text says how many operations, names the first ten, and\ngives the two ways out, a new import of the API file or explicit answers.\nNothing is written on a ``400``. ``403``\nfor a machine login, for a person without ``platform_admin`` on an\ninstall import, and for a person who is not an Admin of the tenant on a\ntenant import. ``404`` for\nan unknown connector or group. ``409`` when the tenant holds the\nconnector only under a former product name.",
         "operationId": "confirm_group_attributes_endpoint_api_v1_connectors__connector_id__groups__group_key__confirm_attributes_post",
         "parameters": [
           {
@@ -19509,7 +19509,7 @@
           "ui-connectors"
         ],
         "summary": "Ui Connectors Registry Review Group Confirm",
-        "description": "``POST .../{connector_id}/review/groups/{group_key}/confirm-attributes``.\n\n\"Confirm as suggested\": on success the group body renders again with\nthe new mark; otherwise a panel says why nothing was stored. The REST\nhandler checks the role against the group's scope.",
+        "description": "``POST .../{connector_id}/review/groups/{group_key}/confirm-attributes``.\n\n\"Confirm as suggested\": on success the group body renders again with\nthe new mark, and the ``meho:review-group-confirmed`` event loads the\n\"not confirmed\" table again; otherwise a panel says why nothing was\nstored. The read role of the drawer is checked first, and a refusal\nthat tells about the connector is shown only to a person who may open\nthe drawer. The REST handler checks the role against the group's scope.",
         "operationId": "ui_connectors_registry_review_group_confirm_ui_connectors_registry__connector_id__review_groups__group_key__confirm_attributes_post",
         "parameters": [
           {
@@ -19542,6 +19542,92 @@
             }
           }
         },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/connectors/registry/{connector_id}/review/waiting-groups": {
+      "get": {
+        "tags": [
+          "ui-connectors"
+        ],
+        "summary": "Ui Connectors Registry Review Waiting Groups",
+        "description": "``GET .../{connector_id}/review/waiting-groups`` -- the \"not confirmed\" table.",
+        "operationId": "ui_connectors_registry_review_waiting_groups_ui_connectors_registry__connector_id__review_waiting_groups_get",
+        "parameters": [
+          {
+            "name": "connector_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Connector Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/connectors/registry/{connector_id}/review/confirm-groups": {
+      "post": {
+        "tags": [
+          "ui-connectors"
+        ],
+        "summary": "Ui Connectors Registry Review Confirm Groups",
+        "description": "``POST .../{connector_id}/review/confirm-groups`` -- confirm the ticked groups.\n\nThe route checks the read role of the drawer first. The service checks\nthe person, the role and every ticked group before it stores anything.\nThe ticked groups are read from the form, so this route takes no\ndependency that FastAPI could read as the body.",
+        "operationId": "ui_connectors_registry_review_confirm_groups_ui_connectors_registry__connector_id__review_confirm_groups_post",
+        "parameters": [
+          {
+            "name": "connector_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Connector Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -39417,6 +39503,11 @@
             "type": "string",
             "title": "Connector Id"
           },
+          "product": {
+            "type": "string",
+            "title": "Product",
+            "description": "The product the rows are stored under. A tenant's old copy of a connector under a former product name has the same connector_id and scope as the current copy; this field tells the two apart."
+          },
           "scope": {
             "type": "string",
             "enum": [
@@ -39433,6 +39524,7 @@
         "type": "object",
         "required": [
           "connector_id",
+          "product",
           "scope",
           "ungrouped_imported_op_count"
         ],
@@ -39444,6 +39536,11 @@
           "connector_id": {
             "type": "string",
             "title": "Connector Id"
+          },
+          "product": {
+            "type": "string",
+            "title": "Product",
+            "description": "The product the rows are stored under. A tenant's old copy of a connector under a former product name has the same connector_id and scope as the current copy; this field tells the two apart."
           },
           "scope": {
             "type": "string",
@@ -39492,6 +39589,7 @@
         "type": "object",
         "required": [
           "connector_id",
+          "product",
           "scope",
           "group_key",
           "name",

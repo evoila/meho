@@ -20,7 +20,7 @@ from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import require_role
@@ -42,12 +42,21 @@ router = APIRouter(prefix="/api/v1/connectors", tags=["connectors"])
 _require_operator = Depends(require_role(TenantRole.OPERATOR))
 
 
+#: The text of the ``product`` field of a row.
+_PRODUCT_TEXT = (
+    "The product the rows are stored under. A tenant's old copy of a connector "
+    "under a former product name has the same connector_id and scope as the "
+    "current copy; this field tells the two apart."
+)
+
+
 class ImportedGroupRow(BaseModel):
     """One group that holds an imported operation."""
 
     model_config = ConfigDict(frozen=True)
 
     connector_id: str
+    product: str = Field(description=_PRODUCT_TEXT)
     scope: ConnectorScope
     group_key: str
     name: str
@@ -65,6 +74,7 @@ class ImportedConnectorRow(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     connector_id: str
+    product: str = Field(description=_PRODUCT_TEXT)
     scope: ConnectorScope
     ungrouped_imported_op_count: int
 
@@ -124,6 +134,7 @@ async def list_imported_groups_endpoint(
         items=[
             ImportedGroupRow(
                 connector_id=build_connector_id(g.product, g.version, g.impl_id),
+                product=g.product,
                 scope=_scope(g.tenant_id),
                 group_key=g.group_key,
                 name=g.name,
@@ -139,6 +150,7 @@ async def list_imported_groups_endpoint(
         connectors=[
             ImportedConnectorRow(
                 connector_id=build_connector_id(c.product, c.version, c.impl_id),
+                product=c.product,
                 scope=_scope(c.tenant_id),
                 ungrouped_imported_op_count=c.ungrouped_imported_op_count,
             )

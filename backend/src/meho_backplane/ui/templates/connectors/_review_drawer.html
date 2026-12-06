@@ -113,20 +113,34 @@
       </div>
     {% endif %}
 
+    {#- The groups that still wait, and the step that confirms many of
+        them at once. Loaded after the drawer opens, so the shell stays
+        small (``_review_bulk_confirm.html``). The table itself loads
+        again after a single group is confirmed. -#}
+    <div
+      hx-get="/ui/connectors/registry/{{ connector_id }}/review/waiting-groups"
+      hx-trigger="load"
+      hx-swap="outerHTML"
+      data-bulk-confirm-loader
+    ></div>
+
     {% if groups %}
       <div class="mt-4 space-y-2">
         {% for group in groups %}
           {#- Each group is a COLLAPSED <details>. The per-op rows are NOT
-              here -- the body lazy-loads on first open. The <details>
-              itself carries the hx-get + ``hx-trigger="toggle once"``: the
-              browser sends the ``toggle`` event to the <details> element
-              only, and the event does not reach its children. The answer
-              goes into the inner body (``hx-target``), exactly once. -#}
+              here -- the body loads each time the group opens. The
+              <details> itself carries the hx-get + the ``toggle`` trigger:
+              the browser sends the ``toggle`` event to the <details>
+              element only, and the event does not reach its children.
+              ``[this.open]`` keeps the close out. An open group also loads
+              again after a bulk confirmation stored
+              (``meho:review-groups-confirmed``). The answer goes into the
+              inner body (``hx-target``). -#}
           <details
             class="rounded-box border border-base-300 bg-base-50"
             data-group-key="{{ group.group_key }}"
             hx-get="/ui/connectors/registry/{{ connector_id }}/review/groups/{{ group.group_key }}"
-            hx-trigger="toggle once"
+            hx-trigger="toggle[this.open], meho:review-groups-confirmed[this.open] from:body"
             hx-target="find [data-group-body]"
             hx-swap="innerHTML"
             hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'

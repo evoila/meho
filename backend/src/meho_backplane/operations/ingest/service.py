@@ -82,7 +82,7 @@ from uuid import UUID
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.db.connector_usage_lock import lock_connector_usage_exclusive
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass
@@ -122,6 +122,11 @@ from meho_backplane.operations.ingest._internals import (
     write_audit_row,
 )
 from meho_backplane.operations.ingest.api_schemas import EditOpWarning
+from meho_backplane.operations.ingest.bulk_confirm import (
+    WaitingGroup,
+    confirm_groups_as_suggested,
+    waiting_groups,
+)
 from meho_backplane.operations.ingest.connector_registration import (
     resolve_authoring_kind,
     synthesise_profiled_class,
@@ -145,6 +150,7 @@ from meho_backplane.operations.ingest.exceptions import (
 )
 from meho_backplane.operations.ingest.group_attributes import (
     OP_CONFIRM_GROUP_ATTRIBUTES,
+    ConfirmNeedsPersonError,
     ConfirmNeedsTenantAdminError,
     GroupConfirmation,
     confirm_group,
@@ -1731,6 +1737,76 @@ class ReviewService:
         return GroupConfirmation(
             operations_confirmed=count, confirmed_by=self._operator.sub, confirmed_at=now
         )
+
+    async def waiting_groups(
+        self, connector_id: str, tenant_id: UUID | None
+    ) -> tuple[ConnectorScope, list[WaitingGroup]]:
+        """The scope of *connector_id* and its groups that still wait.
+
+        The scope resolves as in :meth:`get_review_payload`, and the groups
+        are read in the same session
+        (:func:`~meho_backplane.operations.ingest.bulk_confirm.waiting_groups`).
+        """
+        sessionmaker = self._sessionmaker()
+        async with sessionmaker() as session:
+            scope = await self._resolve_existing_scope(
+                connector_id, tenant_id, session, allow_legacy_tenant_copy=True
+            )
+            return scope, await waiting_groups(session, scope)
+
+    async def confirm_groups_as_suggested(
+        self,
+        connector_id: str,
+        checks: Mapping[str, str],
+        *,
+        tenant_id: UUID | None,
+    ) -> dict[str, int]:
+        """Confirm many groups of one connector as suggested, in one transaction.
+
+        *checks* maps each ticked group key to the check value the console
+        page showed
+        (:attr:`~meho_backplane.operations.ingest.bulk_confirm.WaitingGroup.check`).
+        An agent, service or runner login is refused
+        (:class:`ConfirmNeedsPersonError`); the role is checked as in
+        :meth:`confirm_group_attributes`. Each group gets the same audit row
+        as a single confirmation, with ``"bulk": true``. A refusal of one
+        group stores nothing for any group. Returns the operations confirmed
+        per group.
+        """
+        if not is_human_principal(self._operator):
+            raise ConfirmNeedsPersonError()
+        sessionmaker = self._sessionmaker()
+        async with sessionmaker() as session:
+            scope = await self._resolve_writable_scope(connector_id, tenant_id, session)
+            if scope.tenant_id is not None and self._operator.tenant_role is not (
+                TenantRole.TENANT_ADMIN
+            ):
+                raise ConfirmNeedsTenantAdminError()
+            confirmed = await confirm_groups_as_suggested(
+                session,
+                scope,
+                checks=checks,
+                confirmed_by=self._operator.sub,
+                now=datetime.now(UTC),
+            )
+            for group_key, count in confirmed.items():
+                await write_audit_row(
+                    session,
+                    operator_sub=self._operator.sub,
+                    operator_tenant_id=self._operator.tenant_id,
+                    op_id=OP_CONFIRM_GROUP_ATTRIBUTES,
+                    event_class=AuditEventClass.CONFIG_CHANGE,
+                    payload={
+                        "connector_id": connector_id,
+                        "group_key": group_key,
+                        "scope": _scope_name(scope.tenant_id),
+                        "operations_confirmed": count,
+                        "as_suggested": True,
+                        "bulk": True,
+                    },
+                )
+            await session.commit()
+        return confirmed
 
     async def disable_connector(
         self,

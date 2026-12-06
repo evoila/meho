@@ -163,7 +163,12 @@ async def confirm_group_attributes_endpoint(
     ``400`` names the op id when an operation of the group has no answer, an
     answer lacks an attribute, an answer names an operation that is not in
     the group, or an answer's credential class or caller-address mark
-    differs from what the connector sets; nothing is written then. ``403``
+    differs from what the connector sets. ``400`` also refuses
+    ``"as_suggested": true`` when MEHO does not know whether an operation of
+    the group deletes (it was imported before MEHO stored the import's delete
+    decision): the text says how many operations, names the first ten, and
+    gives the two ways out, a new import of the API file or explicit answers.
+    Nothing is written on a ``400``. ``403``
     for a machine login, for a person without ``platform_admin`` on an
     install import, and for a person who is not an Admin of the tenant on a
     tenant import. ``404`` for

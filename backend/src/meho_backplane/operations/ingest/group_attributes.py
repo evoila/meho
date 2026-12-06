@@ -48,6 +48,7 @@ if TYPE_CHECKING:
 _log = structlog.get_logger(__name__)
 
 __all__ = [
+    "DELETE_DECISION_FACT",
     "OP_CONFIRM_GROUP_ATTRIBUTES",
     "OP_IMPORT_CHANGED_CONFIRMED_ANSWERS",
     "STORED_ANSWERS",
@@ -66,6 +67,7 @@ __all__ = [
     "imported_rows",
     "lock_connector_groups",
     "lock_group",
+    "new_delete_decision",
     "pack_confirmer",
     "person_marks",
     "refresh_group_marks",
@@ -81,6 +83,9 @@ OP_CONFIRM_GROUP_ATTRIBUTES = "meho_connector_confirm_group_attributes"
 
 #: The audit op id of an import that changed a person's confirmed answers.
 OP_IMPORT_CHANGED_CONFIRMED_ANSWERS = "meho_connector_import_changed_confirmed_answers"
+
+#: The fact name, in that audit row, of an operation the import turned into a delete.
+DELETE_DECISION_FACT = "deletes_at_import"
 
 
 @dataclass(frozen=True)
@@ -252,6 +257,35 @@ def answer_changes(row: EndpointDescriptor, before: Mapping[str, object]) -> lis
         )
         for name, value in after.items()
         if value != before[name]
+    ]
+
+
+def new_delete_decision(
+    row: EndpointDescriptor, decision_before: bool | None
+) -> list[AnswerChange]:
+    """The change of *row* when the import turned it into a delete against a stored "no".
+
+    *decision_before* is the import's delete decision stored on *row* before
+    this import wrote it. There is a change only when that decision was "no",
+    the new one is "yes", and the stored answer of the row still says it does
+    not delete. A decision that was "yes" already, or that was not stored (a
+    row imported with an earlier release), gives no change: a person who
+    answered after that import keeps their answer. Like
+    :func:`answer_changes`, the change clears the mark of a group a person
+    confirmed (:func:`clear_marks_of_changed_answers`).
+    """
+    if row.group_id is None or decision_before is not False:
+        return []
+    if row.deletes_at_import is not True or row.deletes is not False:
+        return []
+    return [
+        AnswerChange(
+            group_id=row.group_id,
+            op_id=row.op_id,
+            fact=DELETE_DECISION_FACT,
+            value_before=False,
+            value_after=True,
+        )
     ]
 
 

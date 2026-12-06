@@ -1452,10 +1452,8 @@ def test_group_body_shows_not_confirmed_and_the_suggestion() -> None:
 
     assert response.status_code == 200, response.text
     assert "data-attributes-not-confirmed" in response.text
-    assert (
-        "Not confirmed. With the new risk rules, a call of these operations waits for an Admin."
-        in response.text
-    )
+    assert "This group needs a confirm by an Admin" in response.text
+    assert "waits for an Admin" not in response.text
     assert "Suggested: read" in response.text
     assert 'data-action="confirm-attributes"' in response.text
 

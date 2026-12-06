@@ -7,6 +7,8 @@ For one group the drawer shows who confirmed the attributes of its imported
 operations and when, or that nobody did. For each imported operation it shows
 MEHO's suggestion
 (:func:`~meho_backplane.operations.ingest.attribute_suggestion.suggestion_for`).
+It lists each operation that the import says deletes while its stored
+answer says it does not delete.
 An Admin confirms the group "as suggested" with one button.
 
 The click needs a fresh sign-in: the console check of a direct change
@@ -60,11 +62,16 @@ _RETURN_TO = "/ui/connectors/registry"
 
 @dataclass(frozen=True)
 class GroupAttributes:
-    """The drawer's view of one group: its mark and one suggestion per imported operation."""
+    """The drawer's view of one group: its mark and one suggestion per imported operation.
+
+    *new_deletes* holds the op ids that the import found to delete while the
+    stored answer says they do not delete.
+    """
 
     confirmed_by: str | None = None
     confirmed_at: datetime | None = None
     suggestions: dict[str, str] = field(default_factory=dict)
+    new_deletes: list[str] = field(default_factory=list)
 
 
 def describe_facts(facts: OperationFacts) -> str:
@@ -105,18 +112,24 @@ async def load_group_attributes(payload: ConnectorReviewPayload, group_key: str)
         if group is None:
             return GroupAttributes()
         rows = (
-            await session.execute(
-                select(EndpointDescriptor).where(
-                    EndpointDescriptor.group_id == group.id,
-                    EndpointDescriptor.source_kind == "ingested",
+            (
+                await session.execute(
+                    select(EndpointDescriptor).where(
+                        EndpointDescriptor.group_id == group.id,
+                        EndpointDescriptor.source_kind == "ingested",
+                    )
                 )
             )
-        ).scalars()
-        suggestions = {row.op_id: describe_facts(suggestion_for(row)) for row in rows}
+            .scalars()
+            .all()
+        )
         return GroupAttributes(
             confirmed_by=group.attributes_confirmed_by,
             confirmed_at=group.attributes_confirmed_at,
-            suggestions=suggestions,
+            suggestions={row.op_id: describe_facts(suggestion_for(row)) for row in rows},
+            new_deletes=sorted(
+                row.op_id for row in rows if row.deletes_at_import is True and row.deletes is False
+            ),
         )
 
 

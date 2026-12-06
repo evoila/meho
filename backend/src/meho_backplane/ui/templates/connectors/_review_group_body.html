@@ -21,8 +21,10 @@
     * ``is_tenant_admin``-- bool: drives the edit-control soft-hide in
                             each row.
     * ``csrf_token``     -- str: minted token the per-row edit forms echo.
-    * ``attributes``     -- GroupAttributes: the group's "confirmed by, at"
-                            and the suggestion per imported operation.
+    * ``attributes``     -- GroupAttributes: the group's "confirmed by, at",
+                            the suggestion per imported operation, and the
+                            operations the import says delete while their
+                            stored answer says they do not delete.
     * ``can_confirm``    -- bool: shows "Confirm as suggested" to a tenant
                             admin or a platform admin; the server checks
                             the role against the group's scope.
@@ -39,8 +41,17 @@
       </p>
     {% else %}
       <p class="text-warning" data-attributes-not-confirmed>
-        Not confirmed. With the new risk rules, a call of these operations waits for an Admin.
+        Not confirmed. This group needs a confirm by an Admin: nobody has confirmed the
+        attributes of its imported operations, or a later import changed what MEHO found
+        about them.
       </p>
+      {% if attributes.new_deletes %}
+        <p class="text-warning" data-attributes-new-deletes>
+          The import says these operations delete, but their stored answer says they do not
+          delete: <span class="font-mono">{{ attributes.new_deletes | join(", ") }}</span>.
+          Check these answers, then confirm the group.
+        </p>
+      {% endif %}
     {% endif %}
     {% if can_confirm %}
       <button

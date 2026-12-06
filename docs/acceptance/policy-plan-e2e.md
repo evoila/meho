@@ -25,7 +25,7 @@ the plan says. One case for each cell of four tables:
 | Table | One case for each | What MEHO must answer |
 | --- | --- | --- |
 | The default policy | risk level and kind of caller | runs or waits |
-| The hard limit | kind of caller (with an agent rule or a standing grant: Task #7732) | a `destructive` call waits |
+| The hard limit | kind of caller, also with an agent rule, and for a service agent with a standing grant | a `destructive` call waits |
 | Who approves | role, risk level, and how the approver is related to the request | may approve, or may not |
 | The rule table | rule | an operation that fits the rule has at least the rule's level |
 
@@ -56,14 +56,85 @@ The runner uses REST and MCP. The console way is Task #7715. So every
 console line, and every "who approves" case whose request a person makes
 in the console (own request, another person's request), is "not
 covered", with the note "not covered: the console way is Task #7715".
-The hard-limit cases with an agent rule or a standing grant are Task
-#7732. Their lines are "not covered", with the note "not covered: the
-agent-rule cases and the standing-grant cases are Task #7732".
+The hard-limit cases with an agent rule or a standing grant count only
+after the runner proves the rule or the grant: see "The agent-rule and
+standing-grant cases" below.
 
 The "who approves" cases read a request of the run as the login of each
 role (`GET /api/v1/approvals/{id}`, the field `may_approve`). Only the
 answer HTTP 403 `insufficient_role` counts as "may not approve". Any
 other refusal is a failed line.
+
+First, the runner reads the list of waiting requests once as each such
+login (`GET /api/v1/approvals`). When MEHO answers HTTP 403
+`insufficient_role`, the login may approve nothing. Then its cells are
+checked as "may not approve" without a request: also a cell whose call
+runs at once, so that no request waits (for example a Reader's own agent
+with a `safe` call). A console cell stays "not covered".
+
+## The agent-rule and standing-grant cases
+
+The hard limit holds also when an agent rule lets agents run more, and
+when a standing grant covers a service agent's call. A case counts only
+when the runner first proves what it needs. Before the first case it
+checks:
+
+- **An agent rule.** The login under `callers.personal_agent_with_rule`
+  or `callers.service_agent_with_rule` makes one real call at each level
+  where the plan lets an admin change the answer (`caution` and
+  `dangerous`), with the stand-in operation of that level. The rule counts
+  at a level only when the call runs and the audit row names the rule of
+  the cases file (`model:agent_cell_runs`). Two different answers prove
+  nothing: only the rule that MEHO itself names counts.
+- **A standing grant.** MEHO reads standing grants only for a call of a
+  service login, so `callers.service_agent_with_grant` must name a login
+  with `kind: service`. The runner reads the grants of that login (`GET
+  /api/v1/service-principals/grants`, 100 rows a page, until a page with
+  fewer rows arrives). The case counts only with a grant that is active
+  (not revoked, not expired) and is for this login, the `destructive`
+  operation under `levels`, and its target: the same target ID, or a
+  target selector that fits the target's product and name. Without a
+  target, only a grant without a target counts. The runner reads the
+  grants again right before each REST and MCP check of the case: a grant
+  that ended or was revoked in between makes that check "not covered".
+
+When the proof fails, the case is "not covered", with the reason, for
+example "no active standing grant of callers.service_agent_with_grant
+covers demo.item.wipe on its target (3 grants read)". A known role limit
+in this set-up (HTTP 403 `insufficient_role`) also makes the case "not
+covered", not failed. A read or call that fails for another reason makes
+the case fail.
+
+An agent rule changes the answer for a whole kind of caller in the
+tenant, not for one login. So in a tenant with an agent rule, the
+default-policy cells of that kind of caller at each level where the rule
+is proven are "not covered", with the note "an agent rule of this tenant
+changes the cell ...". To cover every cell, run the test twice: once in
+a tenant without agent rules, and once in a tenant with them.
+
+A rule may also let a cell run above the limit of the login's role. An
+Operator, for example, runs at `caution` at most. Then MEHO lets the call
+wait and names `model:above_limit_waits`. At that level the runner
+expects this answer for the default-policy cell of the same kind of
+caller, when its login has the same role. The rule itself is still
+proven at a level the role can reach, for an Operator at `caution`.
+
+**Which build the two kinds of cases need.** Both kinds of cases need a
+build in which the new policy model decides each call: the policy switch
+must be on in the test install. Only then does MEHO name the rule of an
+agent rule (`model:agent_cell_runs`) on the audit row, and only then do
+the result lines show the rule names that the cases file expects. In a
+build where the switch is off, no call decision reads agent rules, so the
+agent-rule cases are "not covered".
+
+**A cases file from an older version.** The agent-rule cases of the
+cases file say how the runner proves the rule (`proof`). A cases file
+that `policy_plan_cases.py` made before it wrote this field stops the run
+at the start, with a message that says to make the cases file again.
+
+An agent login acts as an Operator at most. So the stand-in file refuses
+an agent login with the role Admin or Platform Admin. Give an agent rule
+to a login whose role the rule names and that can really hold that role.
 
 How the approver is related to the request is checked only where the
 stand-in file states it:
@@ -139,7 +210,9 @@ the test process. This test runs them on a whole running install.
   name, the kind of caller, the groups that may approve, the reason
   code, the audit ID and the request ID. Each must have its shape (a
   word from a known set, a rule name, an ID). An error code or a reason
-  code is written only when it is one of the codes MEHO defines.
+  code is written only when it is one of the codes MEHO defines. A
+  preview that fails names MEHO's error code this way, for example
+  `status error (invalid_params)`.
   Anything else from an answer is written as its kind and its length,
   never as its text.
 - No text of an error goes into a result. A failed `meho policy explain`
@@ -178,11 +251,10 @@ the test process. This test runs them on a whole running install.
   the console way is Task #7715". This is decided first, before any
   login, operation or setup result.
 - In the same way, a line that the runner can never test is "not
-  covered", decided first from the stand-in file alone: an agent-rule
-  or standing-grant line, an `explain` line without `cli` or of an
-  operation with `params`, and a call line of an operation without
-  `may_run: true`. A later fault, for example a setup preview that
-  fails, does not change it.
+  covered", decided first from the stand-in file alone: an `explain`
+  line without `cli` or of an operation with `params`, and a call line of
+  an operation without `may_run: true`. A later fault, for example a
+  setup preview that fails, does not change it.
 - Each line is saved as soon as its way in finishes. If the run stops
   early, it still writes the lines that ran, with only the kind of fault.
 
@@ -271,10 +343,10 @@ holds its token. An example with made-up names:
 | `tenant` | The tenant to test in, by name or ID. Without it, the tenant of the admin login. |
 | `ca_file` | Optional. The PEM file of the install's own CA. With it, the runner trusts only this CA, at the install and at the token address, and `meho policy explain` gets it in `SSL_CERT_FILE`. Without it, the system's CA list. |
 | `cli` | The `meho` command line, signed in (`meho login`) to this install as an Admin. Without it, the `explain` lines are not covered. |
-| `logins` | Each login: `kind` (`person`, `agent` or `service`), `role` (`Reader`, `Operator`, `Admin` or `Platform Admin`), `token_env`. Optional: `refresh_token_env`, the variable that holds the login's refresh token. |
+| `logins` | Each login: `kind` (`person`, `agent` or `service`), `role` (`Reader`, `Operator`, `Admin` or `Platform Admin`; an `agent` login only `Reader` or `Operator`), `token_env`. Optional: `refresh_token_env`, the variable that holds the login's refresh token. |
 | `renew` | Needed when a login names `refresh_token_env`. `token_url`: the token address of the install's sign-in (`https://`, or `http://` for `localhost` and the loopback address). The runner uses it exactly as written, also with a `/` at its end. `client_id`: the client name that the tokens were made for. |
 | `admin` | The login that reads the health answer, the audit rows and the requests, and rejects the requests at the end. An Admin or a Platform Admin. |
-| `callers` | The login of each kind of caller: `person` (a person, for its `explain` lines), `personal_agent` (a person), `service_agent`. |
+| `callers` | The login of each kind of caller: `person` (a person, for its `explain` lines), `personal_agent` (a person), `service_agent`. Optional: `personal_agent_with_rule` (a person) and `service_agent_with_rule`, the logins that an agent rule names; `service_agent_with_grant`, the service login (`kind: service`) that a standing grant covers. Without them, those cases are not covered. |
 | `roles` | The login of each role, for the "who approves" cases. |
 | `requesters` | Optional. An agent or service login for `any_agent` (MEHO knows the people behind it) and one for `unknown_requester` (nobody known behind it). Without it, those "who approves" cells are not covered. |
 | `levels` | One operation of each risk level: `connector`, `op_id`, `target`, `params`, `may_run`. Only an operation with `may_run: true` gets a real call. Only an operation without `params` gets checked `explain` lines. |
@@ -342,10 +414,11 @@ The result file (`--out`) has one JSON line per case and way in:
 | `note` | Why it failed, or why it is not covered. |
 
 Some cells are never covered by this runner: a request of a call that
-runs at once (no request waits), the console way (Task #7715), and the
-agent-rule and standing-grant cases (Task #7732). A request with nobody
+runs at once (no request waits), unless MEHO refuses the approver every
+approvals read, and the console way (Task #7715). A request with nobody
 known behind it is covered only when the stand-in file names a login
-for it under `requesters`.
+for it under `requesters`. An agent-rule or standing-grant case is
+covered only when the runner proves the rule or the grant.
 
 The expected rule ids of the audit row are the ids that
 `backend/src/meho_backplane/policy/model.py` writes, for example

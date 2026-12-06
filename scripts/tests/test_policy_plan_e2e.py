@@ -23,10 +23,12 @@ import unittest.mock
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance"))
 
 import policy_plan_cases as cases_module
+import policy_plan_covers as covers_module
 import policy_plan_e2e as runner_module
 from policy_plan_e2e_fixture import (
     CLIENT_ID,
@@ -38,14 +40,16 @@ from policy_plan_e2e_fixture import (
     TOKEN_PATH,
     TOKENS,
     FakeInstall,
+    grant,
     make_ca,
     stand_in_env,
     stand_in_text,
+    with_covers,
     with_renewal,
     write_cli,
 )
 from policy_plan_install import Hider, Install, Key, Renewal, RenewalError, SecretLeftError, _open
-from policy_plan_standin import StandInError, load_stand_in
+from policy_plan_standin import CALLER_KEYS, StandInError, load_stand_in
 
 EXAMPLE = cases_module.ROOT / "scripts/acceptance/policy-plan-e2e.example.yaml"
 
@@ -70,6 +74,11 @@ def _cells(plan: dict[str, Any]) -> set[str]:
     }
     cells |= {f"rule_table:{row['rule']}" for row in plan["rule_table"]}
     return cells
+
+
+def _cover_cell(line: dict[str, Any]) -> bool:
+    """Whether *line* is of an agent-rule or a standing-grant case."""
+    return bool(line["cell"].endswith((":agent_rule", ":standing_grant")))
 
 
 class GeneratorTest(unittest.TestCase):
@@ -122,6 +131,21 @@ class GeneratorTest(unittest.TestCase):
                 case = cases[f"approve:{row['role']}:{row['level']}:{relation['id']}"]
                 self.assertEqual(case["expect"]["may_approve"], row[relation["id"]] == "yes")
 
+    def test_an_agent_rule_case_says_its_proof_from_the_data_file(self) -> None:
+        cases = {c["id"]: c for c in cases_module.generate(PLAN)["cases"]}
+        proof = cases["hard_limit:destructive:service_agent:agent_rule"]["proof"]
+        self.assertEqual(
+            proof,
+            {"answer": "run", "rule": "model:agent_cell_runs", "levels": ["caution", "dangerous"]},
+        )
+        self.assertNotIn("proof", cases["hard_limit:destructive:service_agent:standing_grant"])
+        plan = copy.deepcopy(PLAN)
+        row = next(r for r in plan["default_policy"] if r["level"] == "dangerous")
+        del row["service_agent"]["admin_may_change"]
+        cases = {c["id"]: c for c in cases_module.generate(plan)["cases"]}
+        proof = cases["hard_limit:destructive:service_agent:agent_rule"]["proof"]
+        self.assertEqual(proof["levels"], ["caution"])
+
     def test_the_command_writes_json(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder) / "cases.json"
@@ -141,14 +165,16 @@ class ExampleStandInTest(unittest.TestCase):
             "PPE_PLATFORM_ADMIN_TOKEN",
             "PPE_AGENT_TOKEN",
             "PPE_LONE_AGENT_TOKEN",
+            "PPE_SERVICE_TOKEN",
         ]
         env = {name: f"value-{i}" for i, name in enumerate(names)}
         found = load_stand_in(EXAMPLE, env, Hider(), cases["levels"], rules)
         self.assertEqual(set(found.levels), set(PLAN["levels"]))
         self.assertEqual(found.callers["person"].name, "operator")
         self.assertTrue(all(op.may_run for op in found.levels.values()))
-        self.assertEqual(set(found.callers), {"person", "personal_agent", "service_agent"})
+        self.assertEqual(set(found.callers), set(CALLER_KEYS))
         self.assertEqual(found.requesters["unknown_requester"].name, "lone-agent")
+        self.assertEqual(found.callers["service_agent_with_grant"].kind, "service")
 
     def test_the_install_address_must_be_https_or_loopback(self) -> None:
         env = {"T": "value"}
@@ -353,7 +379,7 @@ class RunnerTest(unittest.TestCase):
         code, text, _, lines = self.run_runner()
         self.assertEqual(code, 0, text)
         mcp = [x for x in lines if x["way"] in ("mcp_call", "mcp_preview")]
-        mcp = [x for x in mcp if x["note"] != runner_module.COVER_TASK]
+        mcp = [x for x in mcp if not _cover_cell(x)]
         self.assertTrue(mcp)
         self.assertTrue(all(x["result"] == "pass" for x in mcp))
 
@@ -435,7 +461,7 @@ class RunnerTest(unittest.TestCase):
             for x in lines
             if x["way"] == "mcp_preview"
             and x["expected"]["answer"] == "wait"
-            and x["note"] != runner_module.COVER_TASK
+            and not _cover_cell(x)
         ]
         self.assertTrue(waits)
         self.assertTrue(all(x["result"] == "fail" for x in waits))
@@ -591,12 +617,19 @@ class RunnerTest(unittest.TestCase):
         self.assertTrue(all(x["result"] == "fail" for x in caution))
         self.assertIn("status rate_limited", caution[0]["note"])
 
-    def test_a_known_role_limit_is_not_covered(self) -> None:
+    def test_a_login_that_may_not_read_approvals_may_not_approve(self) -> None:
+        # A Reader's own agent runs a safe call at once, so no request waits;
+        # MEHO refuses the Reader every approvals read: it may approve nothing.
         code, text, _, lines = self.run_runner()
         self.assertEqual(code, 0, text)
-        line = next(x for x in lines if x["cell"] == "approve:Reader:caution:own_agent")
-        self.assertEqual(line["result"], "not covered")
-        self.assertIn("a known role limit", line["note"])
+        for cell in ("approve:Reader:safe:own_agent", "approve:Reader:caution:own_agent"):
+            line = next(x for x in lines if x["cell"] == cell)
+            self.assertEqual(line["result"], "pass", line)
+            self.assertEqual(line["got"], {"may_approve": False, "reason": "insufficient_role"})
+            self.assertIn("may not read approvals", line["note"])
+        # The console way is still decided first.
+        own = next(x for x in lines if x["cell"] == "approve:Reader:safe:own")
+        self.assertEqual(own["note"], runner_module.CONSOLE_WAY)
 
     def test_a_token_in_a_returned_list_is_hidden_in_the_summary_and_json(self) -> None:
         self.install.approvers_echo = SECRET
@@ -616,9 +649,7 @@ class RunnerTest(unittest.TestCase):
         self.install.preview_status = {"demo.rule.read": "error"}
         code, _, _, lines = self.run_runner()
         self.assertEqual(code, 1)
-        mcp = [
-            x for x in lines if x["way"] == "mcp_preview" and x["note"] != runner_module.COVER_TASK
-        ]
+        mcp = [x for x in lines if x["way"] == "mcp_preview" and not _cover_cell(x)]
         self.assertTrue(mcp and all(x["result"] == "fail" for x in mcp))
         rule = next(x for x in lines if x["cell"] == "rule_table:read")
         self.assertEqual(rule["result"], "fail")
@@ -644,19 +675,15 @@ class RunnerTest(unittest.TestCase):
                 (line["result"], line["note"]), ("not covered", runner_module.CONSOLE_WAY)
             )
 
-    def test_the_agent_rule_and_grant_cases_are_not_covered(self) -> None:
+    def test_without_their_logins_the_agent_rule_and_grant_cases_are_not_covered(self) -> None:
         code, text, _, lines = self.run_runner()
         self.assertEqual(code, 0, text)
-        cover = [x for x in lines if x["cell"].endswith((":agent_rule", ":standing_grant"))]
+        cover = [x for x in lines if _cover_cell(x)]
         self.assertTrue(cover)
         for line in cover:
-            self.assertEqual(
-                (line["result"], line["note"]), ("not covered", runner_module.COVER_TASK)
-            )
-        self.assertEqual(
-            runner_module.COVER_TASK,
-            "not covered: the agent-rule cases and the standing-grant cases are Task #7732",
-        )
+            self.assertEqual(line["result"], "not covered")
+            self.assertRegex(line["note"], r"names no login for callers\.\w+_with_(rule|grant)$")
+        self.assertFalse(self.install.grant_reads)
 
     def test_a_value_that_is_no_known_secret_never_reaches_an_output(self) -> None:
         # Made at run time, and not a token the runner knows: no hiding can catch it.
@@ -745,7 +772,7 @@ class RunnerTest(unittest.TestCase):
 
     def test_a_run_with_no_covered_cell_ends_with_an_error_code(self) -> None:
         def nothing(data: dict[str, Any]) -> None:
-            data["levels"], data["rules"] = {}, {}
+            data["levels"], data["rules"], data["roles"] = {}, {}, {}
             del data["cli"]
 
         code, text, _, lines = self.run_runner(edit=nothing)
@@ -878,11 +905,15 @@ class RunnerTest(unittest.TestCase):
 
         code, text, _, lines = self.run_runner(edit=no_requesters)
         self.assertEqual(code, 0, text)
+        # Also for a Reader, whom MEHO refuses every approvals read: the
+        # missing requester decides first.
         stated = [x for x in lines if x["cell"].endswith((":any_agent", ":unknown_requester"))]
-        self.assertTrue(stated)
+        self.assertTrue([x for x in stated if x["cell"] == "approve:Reader:safe:unknown_requester"])
         for line in stated:
-            self.assertEqual(line["result"], "not covered")
+            self.assertEqual(line["result"], "not covered", line)
             self.assertIn("names no login for requesters.", line["note"])
+        own = next(x for x in lines if x["cell"] == "approve:Reader:safe:own_agent")
+        self.assertEqual(own["result"], "pass", own)
 
     def test_a_request_that_says_otherwise_than_the_stand_in_file_fails(self) -> None:
         self.install.people_behind_known = {"agent": False, "lone": False}
@@ -956,11 +987,7 @@ class RunnerTest(unittest.TestCase):
         code, text, _, lines = self.run_runner()
         self.assertEqual(code, 0, text)
         explain = [x for x in lines if x["way"] == "explain"]
-        with_params = [
-            x
-            for x in explain
-            if ":safe:" not in x["cell"] and x["note"] != runner_module.COVER_TASK
-        ]
+        with_params = [x for x in explain if ":safe:" not in x["cell"] and not _cover_cell(x)]
         self.assertTrue(with_params)
         for line in with_params:
             self.assertEqual(
@@ -1539,3 +1566,312 @@ class KeyTest(unittest.TestCase):
             RenewalError, r"could not be renewed \(no answer: the connection was refused\)"
         ):
             key.token()
+
+
+def _with(*edits: Any) -> Any:
+    def edit(data: dict[str, Any]) -> None:
+        for one in edits:
+            one(data)
+
+    return edit
+
+
+class CoverTest(unittest.TestCase):
+    """The agent-rule and the standing-grant cases: what proves them, and what does not."""
+
+    setUp = RunnerTest.setUp
+    run_runner = RunnerTest.run_runner
+
+    def cover_lines(self, lines: list[dict[str, Any]], cover: str) -> list[dict[str, Any]]:
+        """The lines of the *cover* cases that the set-up decides (not the explain lines)."""
+        found = [
+            x
+            for x in lines
+            if x["cell"].endswith(f":{cover}") and x["note"] != runner_module.EXPLAIN_PARAMS
+        ]
+        self.assertTrue(found)
+        return found
+
+    def test_one_run_covers_an_agent_rule_case_and_a_standing_grant_case(self) -> None:
+        self.install.agent_rule_columns = {"personal_agent", "service_agent"}
+        self.install.grants = [grant()]
+        code, text, _, lines = self.run_runner(edit=with_covers)
+        self.assertEqual(code, 0, text)
+        for cover in ("agent_rule", "standing_grant"):
+            covered = [x for x in self.cover_lines(lines, cover) if x["result"] != "not covered"]
+            self.assertTrue(covered, cover)
+            self.assertEqual({x["result"] for x in covered}, {"pass"})
+            for line in covered:
+                # The fixed fields of a line; a call keeps its audit ID.
+                self.assertEqual(
+                    set(line), {"cell", "way", "expected", "got", "result", "audit_id", "note"}
+                )
+                if line["way"] in ("rest", "mcp_call"):
+                    self.assertIn(line["audit_id"], self.install.rows)
+                    self.assertEqual(line["got"]["rule"], "model:destructive_waits")
+        # In a tenant with an agent rule, the default cells it lets run are not
+        # covered. Above the Operator's role limit (dangerous) the cell waits
+        # with model:above_limit_waits, and the runner checks that.
+        for caller in ("personal_agent", "service_agent"):
+            for level in ("caution", "dangerous"):
+                cell = [
+                    x
+                    for x in lines
+                    if x["cell"] == f"default_policy:{level}:{caller}"
+                    and x["note"] != runner_module.EXPLAIN_PARAMS
+                ]
+                self.assertTrue(cell)
+                for line in cell:
+                    if level == "caution":
+                        self.assertEqual(line["result"], "not covered")
+                        self.assertIn("an agent rule of this tenant", line["note"])
+                        self.assertIn("model:agent_cell_runs", line["note"])
+                        continue
+                    self.assertEqual(line["result"], "pass", line)
+                    self.assertEqual(line["got"]["answer"], "wait")
+                    if line["way"] in ("rest", "mcp_call"):
+                        self.assertEqual(line["got"]["rule"], "model:above_limit_waits")
+        self.assertIn("may still wait: 0", text)
+        for request in self.install.requests.values():
+            self.assertEqual(request["status"], "rejected")
+
+    def test_a_grant_case_counts_only_with_a_read_grant_for_this_login_op_and_target(self) -> None:
+        other = {"op_id": "demo.dangerous"}
+        for fields in (
+            other,
+            {"target_id": str(uuid.uuid4())},
+            {"expires_at": "2020-01-01T00:00:00+00:00"},
+            {"revoked_at": "2026-01-01T00:00:00+00:00"},
+            {"connector_id": "other-1.0"},
+            {"target_id": None},
+            {"target_id": None, "target_product": "other"},
+        ):
+            with self.subTest(fields=fields):
+                self.install.grants = [grant(**fields)]
+                code, text, _, lines = self.run_runner(edit=with_covers)
+                self.assertEqual(code, 0, text)
+                for line in self.cover_lines(lines, "standing_grant"):
+                    self.assertEqual(line["result"], "not covered", line)
+                    self.assertIn(
+                        "no active standing grant of callers.service_agent_with_grant covers "
+                        "demo.destructive on its target (1 grants read)",
+                        line["note"],
+                    )
+        self.install.grants = []
+        _, _, _, lines = self.run_runner(edit=with_covers)
+        for line in self.cover_lines(lines, "standing_grant"):
+            self.assertIn("(0 grants read)", line["note"])
+        self.assertEqual(self.install.grant_reads[-1]["principal_sub"], ["service"])
+
+    def test_a_selector_grant_that_fits_the_target_counts(self) -> None:
+        self.install.grants = [
+            grant(target_id=None, target_product="demo", target_name_pattern="demo-*")
+        ]
+        code, text, _, lines = self.run_runner(edit=with_covers)
+        self.assertEqual(code, 0, text)
+        results = {x["result"] for x in self.cover_lines(lines, "standing_grant")}
+        self.assertEqual(results, {"pass"})
+
+    def test_the_grants_read_follows_every_page(self) -> None:
+        self.install.grants = [grant(op_id=f"demo.other.{n}") for n in range(150)] + [grant()]
+        code, text, _, lines = self.run_runner(edit=with_covers)
+        self.assertEqual(code, 0, text)
+        results = {x["result"] for x in self.cover_lines(lines, "standing_grant")}
+        self.assertEqual(results, {"pass"})
+        # The first read, then one again before each REST and MCP check.
+        offsets = [read["offset"] for read in self.install.grant_reads]
+        self.assertEqual(offsets, [["0"], ["100"]] * 4)
+
+    def test_a_failed_grants_read_fails_the_case(self) -> None:
+        self.install.grants_code = 503
+        code, _, _, lines = self.run_runner(edit=with_covers)
+        self.assertEqual(code, 1)
+        for line in self.cover_lines(lines, "standing_grant"):
+            self.assertEqual(line["result"], "fail", line)
+            self.assertIn("reading the grants answered HTTP 503", line["note"])
+
+    def test_a_target_that_cannot_be_read_fails_the_grant_case(self) -> None:
+        def other_target(data: dict[str, Any]) -> None:
+            data["levels"]["destructive"]["target"] = "demo-gone"
+
+        self.install.grants = [grant()]
+        code, _, _, lines = self.run_runner(edit=_with(with_covers, other_target))
+        self.assertEqual(code, 1)
+        for line in self.cover_lines(lines, "standing_grant"):
+            self.assertEqual(line["result"], "fail", line)
+            self.assertIn("reading the target of demo.destructive answered HTTP 404", line["note"])
+        self.assertFalse(self.install.grant_reads)
+
+    def test_two_different_answers_do_not_prove_an_agent_rule(self) -> None:
+        # The call of the login with the rule runs, but MEHO names another rule.
+        self.install.agent_rule_columns = {"personal_agent", "service_agent"}
+        self.install.agent_rule_name = "model:standing_grant_runs"
+        _, _, _, lines = self.run_runner(edit=with_covers)
+        for line in self.cover_lines(lines, "agent_rule"):
+            self.assertEqual(line["result"], "not covered", line)
+            self.assertIn("MEHO does not say that an agent rule decided", line["note"])
+            self.assertIn("run with the rule model:standing_grant_runs", line["note"])
+            self.assertIn("the proof needs run with model:agent_cell_runs", line["note"])
+        # Nothing is proven, so the default cells are checked, and they differ.
+        cell = next(x for x in lines if x["cell"] == "default_policy:caution:service_agent")
+        self.assertEqual(cell["result"], "fail")
+
+    def test_without_a_rule_the_agent_rule_case_is_not_covered(self) -> None:
+        code, text, _, lines = self.run_runner(edit=with_covers)
+        self.assertEqual(code, 0, text)
+        for line in self.cover_lines(lines, "agent_rule"):
+            self.assertEqual(line["result"], "not covered", line)
+            self.assertIn("answered wait with the rule model:waits_for_person", line["note"])
+
+    def test_a_role_limit_in_the_agent_rule_set_up_is_not_covered(self) -> None:
+        def reader_with_rule(data: dict[str, Any]) -> None:
+            data["callers"]["personal_agent_with_rule"] = "reader"
+
+        self.install.agent_rule_columns = {"personal_agent"}
+        code, text, _, lines = self.run_runner(edit=_with(with_covers, reader_with_rule))
+        self.assertNotIn("[FAIL] hard_limit", text)
+        cell = self.cover_lines(lines, "agent_rule")
+        cell = [x for x in cell if ":personal_agent:" in x["cell"]]
+        self.assertTrue(cell)
+        for line in cell:
+            self.assertEqual(line["result"], "not covered", line)
+            self.assertIn("a known role limit", line["note"])
+        self.assertIn(code, (0, 1))
+
+    def test_an_agent_login_above_operator_is_refused(self) -> None:
+        def admin_agent(data: dict[str, Any]) -> None:
+            data["logins"]["agent"]["role"] = "Admin"
+
+        code, _, err, _ = self.run_runner(edit=admin_agent)
+        self.assertEqual(code, 2)
+        self.assertIn("an agent login acts as an Operator at most", err)
+
+    def test_the_example_gives_the_rule_and_the_grant_to_logins_that_hold_the_role(self) -> None:
+        import yaml
+
+        data = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
+        # The example's agent rules name the role Operator: each login holds it.
+        for key in ("personal_agent_with_rule", "service_agent_with_rule"):
+            self.assertEqual(data["logins"][data["callers"][key]]["role"], "Operator")
+        for login in data["logins"].values():
+            if login["kind"] == "agent":
+                self.assertIn(login["role"], ("Reader", "Operator"))
+        # MEHO reads standing grants only for a service login.
+        granted = data["logins"][data["callers"]["service_agent_with_grant"]]
+        self.assertEqual(granted["kind"], "service")
+
+    def test_a_failed_preview_says_meho_s_error_code(self) -> None:
+        self.install.preview_status = {"demo.rule.read": "error"}
+        for code, shown in (
+            ("invalid_params", "invalid_params"),
+            # A broken stored schema, not a wrong input: MEHO's own code.
+            ("invalid_op_schema", "invalid_op_schema"),
+            # A value MEHO does not define: only its kind and length.
+            ("made_up_code", "(str of length 12)"),
+        ):
+            with self.subTest(code=code):
+                self.install.override["preview"] = {"extras": {"error_code": code}}
+                _, _, _, lines = self.run_runner()
+                rule = next(x for x in lines if x["cell"] == "rule_table:read")
+                self.assertEqual(rule["result"], "fail")
+                self.assertIn(f"with status error ({shown})", rule["note"])
+
+    def test_the_grant_login_must_be_a_service_login(self) -> None:
+        def agent_with_grant(data: dict[str, Any]) -> None:
+            data["callers"]["service_agent_with_grant"] = "agent"
+
+        self.install.grants = [grant(principal_sub="agent")]
+        code, _, err, lines = self.run_runner(edit=_with(with_covers, agent_with_grant))
+        self.assertEqual(code, 2)
+        self.assertIn("callers.service_agent_with_grant: a service login (kind: service)", err)
+        self.assertEqual(lines, [])
+        self.assertFalse(self.install.grant_reads)
+
+    def test_a_grant_that_ends_between_two_checks_counts_no_more(self) -> None:
+        for fields in (
+            {"revoked_at": "2026-01-01T00:00:00+00:00"},
+            {"expires_at": "2020-01-01T00:00:00+00:00"},
+        ):
+            with self.subTest(fields=fields):
+                self.install.grants = [grant()]
+                self.install.grant_reads = []
+                # The first read and the check of the first way see the grant.
+                self.install.end_grants_after = (2, fields)
+                code, text, _, lines = self.run_runner(edit=with_covers)
+                self.assertEqual(code, 0, text)
+                found = self.cover_lines(lines, "standing_grant")
+                self.assertEqual(
+                    [x["result"] for x in found], ["pass", "not covered", "not covered"]
+                )
+                for line in found[1:]:
+                    self.assertIn(
+                        "no active standing grant of callers.service_agent_with_grant", line["note"]
+                    )
+                self.assertEqual(len(self.install.grant_reads), 4)
+
+    def test_a_role_refusal_in_the_agent_rule_set_up_leaves_no_open_call(self) -> None:
+        # A login with nobody else's calls, so the refusal touches only the set-up.
+        def lone_with_rule(data: dict[str, Any]) -> None:
+            data["callers"]["service_agent_with_rule"] = "lone"
+            del data["requesters"]["unknown_requester"]
+
+        self.install.call_refused = {("lone", "caution"), ("lone", "dangerous")}
+        code, text, _, lines = self.run_runner(edit=_with(with_covers, lone_with_rule))
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("[left]", text)
+        self.assertIn("may still wait: 0", text)
+        found = [x for x in self.cover_lines(lines, "agent_rule") if ":service_agent:" in x["cell"]]
+        for line in found:
+            self.assertEqual(line["result"], "not covered", line)
+            self.assertIn("a known role limit", line["note"])
+            self.assertIn("HTTP 403", line["note"])
+
+    def test_a_cases_file_without_the_proof_says_to_make_it_again(self) -> None:
+        # The shape that the generator wrote before it wrote the proof.
+        cases = cases_module.generate(PLAN)
+        for case in cases["cases"]:
+            case.pop("proof", None)
+        self.cases.write_text(json.dumps(cases), encoding="utf-8")
+        code, _, err, lines = self.run_runner(edit=with_covers)
+        self.assertEqual(code, 2)
+        self.assertIn("the cases file is from an older policy_plan_cases.py", err)
+        self.assertIn("hard_limit:destructive:personal_agent:agent_rule has no proof", err)
+        self.assertIn("make the cases file again", err)
+        self.assertNotIn("Traceback", err)
+        self.assertNotIn("KeyError", err)
+        self.assertEqual(lines, [])
+        self.assertEqual(self.install.log, [])
+
+
+class ReadGrantsTest(unittest.TestCase):
+    """The grants read goes on until a page with fewer rows than a full page."""
+
+    @staticmethod
+    def rest_of(rows: list[Any], reads: list[int]) -> Any:
+        def rest(path: str) -> Any:
+            offset = int(parse_qs(urlsplit(path).query)["offset"][0])
+            reads.append(offset)
+            page = rows[offset : offset + covers_module.PAGE]
+            return runner_module.Reply(200, {"grants": page})
+
+        return rest
+
+    def test_exactly_ten_thousand_grants_are_all_read(self) -> None:
+        rows = [{"n": n} for n in range(10_000)]
+        reads: list[int] = []
+        grants, last = covers_module.read_grants(self.rest_of(rows, reads), "service")
+        self.assertEqual(grants, rows)
+        self.assertIsNotNone(last)
+        # 100 full pages, then the empty last page.
+        self.assertEqual(reads, list(range(0, 10_001, 100)))
+
+    def test_an_answer_that_does_not_move_on_fails(self) -> None:
+        page = [{"n": n} for n in range(covers_module.PAGE)]
+        reads: list[int] = []
+
+        def rest(path: str) -> Any:
+            reads.append(1)
+            return runner_module.Reply(200, {"grants": page})
+
+        self.assertEqual(covers_module.read_grants(rest, "service"), (None, None))
+        self.assertEqual(len(reads), 2)

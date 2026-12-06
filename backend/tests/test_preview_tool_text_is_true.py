@@ -350,6 +350,7 @@ async def test_targets_register_previews_at_a_risk_level_an_admin_raises(
         tenant_id=_TENANT,
         safety_level="destructive",
         reason="raise the risk level",
+        may_switch_on=True,
     )
     reset_dispatcher_caches()
     raised = await lookup_descriptor(

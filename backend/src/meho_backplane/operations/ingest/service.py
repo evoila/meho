@@ -1075,7 +1075,7 @@ class ReviewService:
         tighten_only: bool = False,
         policy_scope_tenant_id: UUID | _UnsetType | None = _UNSET,
         card_check: Callable[[PolicyEditResult, UUID | None, UUID | None], None] | None = None,
-        may_switch_on: bool = True,
+        may_switch_on: bool,
     ) -> list[EditOpWarning]:
         """Update operator-controlled overrides on one :class:`EndpointDescriptor`.
 
@@ -1329,7 +1329,7 @@ class ReviewService:
         tighten_only: bool,
         policy_scope_tenant_id: UUID | _UnsetType | None = _UNSET,
         is_enabled: bool | None = None,
-        may_switch_on: bool = True,
+        may_switch_on: bool,
     ) -> tuple[PolicyEditResult, UUID | None, UUID | None]:
         """Run the checks of one :meth:`edit_op` and write nothing.
 
@@ -1669,7 +1669,7 @@ class ReviewService:
         connector_id: str,
         *,
         tenant_id: UUID | None,
-        may_switch_on: bool = True,
+        may_switch_on: bool,
     ) -> None:
         """Transition every group in *connector_id* to ``'enabled'``.
 
@@ -1939,6 +1939,8 @@ class ReviewService:
             target_status="disabled",
             allowed_source=("staged", "enabled"),
             op_id=OP_DISABLE_CONNECTOR,
+            # A switch-off turns nothing on.
+            may_switch_on=False,
         )
 
     async def enable_group(
@@ -2100,7 +2102,7 @@ class ReviewService:
         target_status: str,
         allowed_source: tuple[str, ...],
         op_id: str,
-        may_switch_on: bool = True,
+        may_switch_on: bool,
     ) -> None:
         """Shared body of :meth:`enable_connector` + :meth:`disable_connector`.
 
@@ -2133,7 +2135,7 @@ class ReviewService:
                 )
             if not transitionable:
                 return
-            if not may_switch_on:
+            if target_status == "enabled" and not may_switch_on:
                 raise SwitchOnNeedsPersonError(switch_on_connector(connector_id))
             transitioned_keys: list[str] = []
             for group in transitionable:

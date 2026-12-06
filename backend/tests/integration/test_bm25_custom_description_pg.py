@@ -161,7 +161,9 @@ async def test_search_reads_custom_description_and_its_clear(
 ) -> None:
     await _seed()
     service = ReviewService(_operator())
-    await service.edit_op(_CONNECTOR_ID, _OP, tenant_id=_TENANT, custom_description=_CUSTOM)
+    await service.edit_op(
+        _CONNECTOR_ID, _OP, tenant_id=_TENANT, custom_description=_CUSTOM, may_switch_on=True
+    )
 
     found = await _search("widget serial")
     assert found["outcome"] == "matched", found
@@ -170,7 +172,9 @@ async def test_search_reads_custom_description_and_its_clear(
     assert found["hits"][0]["description"] == _CUSTOM
     assert (await _search("gadget records"))["outcome"] == "no_match"
 
-    await service.edit_op(_CONNECTOR_ID, _OP, tenant_id=_TENANT, custom_description=None)
+    await service.edit_op(
+        _CONNECTOR_ID, _OP, tenant_id=_TENANT, custom_description=None, may_switch_on=True
+    )
     back = await _search("gadget records")
     assert back["outcome"] == "matched", back
     assert back["hits"][0]["description"] == _ORIGINAL
@@ -185,7 +189,9 @@ async def test_switch_off_search_reads_the_original_text(
     """A saved override changes nothing while the switch is off (the default)."""
     await _seed()
     service = ReviewService(_operator())
-    await service.edit_op(_CONNECTOR_ID, _OP, tenant_id=_TENANT, custom_description=_CUSTOM)
+    await service.edit_op(
+        _CONNECTOR_ID, _OP, tenant_id=_TENANT, custom_description=_CUSTOM, may_switch_on=True
+    )
 
     found = await _search("gadget records")
     assert found["outcome"] == "matched", found

@@ -280,7 +280,9 @@ async def test_dispatch_blocked_for_unreviewed_profiled_op_like_staged_op() -> N
     )
 
     # After the operator clears the gate, the same lookup resolves.
-    await service.edit_op(_CONNECTOR_ID, op_id, tenant_id=tenant_id, is_enabled=True)
+    await service.edit_op(
+        _CONNECTOR_ID, op_id, tenant_id=tenant_id, is_enabled=True, may_switch_on=True
+    )
     assert (
         await lookup_descriptor(
             tenant_id=tenant_id,
@@ -376,7 +378,11 @@ async def test_enable_on_profiled_connector_returns_profiled_advisory() -> None:
     )
 
     warnings = await service.edit_op(
-        _CONNECTOR_ID, "GET:/api/v1/group-0/0", tenant_id=tenant_id, is_enabled=True
+        _CONNECTOR_ID,
+        "GET:/api/v1/group-0/0",
+        tenant_id=tenant_id,
+        is_enabled=True,
+        may_switch_on=True,
     )
 
     assert len(warnings) == 1

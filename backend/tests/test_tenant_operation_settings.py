@@ -153,6 +153,7 @@ async def _set(tenant_id: UUID, op_id: str, enabled: bool | None) -> Any:
         connector_id=_CONNECTOR_ID,
         op_id=op_id,
         enabled=enabled,
+        may_switch_on=True,
     )
 
 
@@ -215,6 +216,7 @@ async def test_group_off_hides_the_group_for_that_tenant_only(
         connector_id=_CONNECTOR_ID,
         group_key=_GROUP,
         enabled=False,
+        may_switch_on=True,
     )
 
     assert {item.op_id: item.enabled for item in items} == {_LIST_OP: False, _COUNT_OP: False}
@@ -323,6 +325,7 @@ async def test_group_switch_is_a_config_change(embedding_service: AsyncMock) -> 
             connector_id=_CONNECTOR_ID,
             group_key=_GROUP,
             enabled=enabled,
+            may_switch_on=True,
         )
 
     rows = await _audit_rows()

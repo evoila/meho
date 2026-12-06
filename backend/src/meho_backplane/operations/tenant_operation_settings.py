@@ -37,6 +37,12 @@ from off to on, also "back to the install default") takes ``may_switch_on``:
 ``False`` for a caller who is not a person in the web console. Then it
 raises :class:`~meho_backplane.operations.switch_on_rule.SwitchOnNeedsPersonError`
 in its transaction and stores nothing. A switch-off is not changed.
+
+The check and the write are one step: the write locks the built-in rows of
+its operations before it reads the tenant's settings, in the transaction
+that writes. Two writes of the same setting run one after the other, a
+change of the install default waits too, and the check sees the state that
+the write then changes.
 """
 
 from __future__ import annotations
@@ -202,8 +208,14 @@ async def _load_builtin_ops(
     impl_id: str,
     op_ids: list[str] | None = None,
     group_id: uuid.UUID | None = None,
+    lock: bool = False,
 ) -> list[tuple[str, str | None, bool]]:
-    """Return ``(op_id, group_key, install default)`` for the matching built-in ops."""
+    """Return ``(op_id, group_key, install default)`` for the matching built-in ops.
+
+    *lock* locks the built-in rows until the transaction ends, so two writes
+    of the same tenant setting run one after the other, and a change of the
+    install default (a write of the same rows) waits for the write.
+    """
     stmt = (
         select(EndpointDescriptor.op_id, OperationGroup.group_key, EndpointDescriptor.is_enabled)
         .outerjoin(OperationGroup, EndpointDescriptor.group_id == OperationGroup.id)
@@ -219,6 +231,8 @@ async def _load_builtin_ops(
         stmt = stmt.where(EndpointDescriptor.op_id.in_(op_ids))
     if group_id is not None:
         stmt = stmt.where(EndpointDescriptor.group_id == group_id)
+    if lock:
+        stmt = stmt.with_for_update(of=EndpointDescriptor)
     rows = await session.execute(stmt)
     return [(op_id, group_key, bool(is_enabled)) for op_id, group_key, is_enabled in rows.all()]
 
@@ -306,7 +320,7 @@ async def set_operation_setting(
     connector_id: str,
     op_id: str,
     enabled: bool | None,
-    may_switch_on: bool = True,
+    may_switch_on: bool,
 ) -> TenantOperationSettingItem:
     """Set *tenant_id*'s own setting for one built-in operation.
 
@@ -322,7 +336,12 @@ async def set_operation_setting(
             session, tenant_id=tenant_id, connector_id=connector_id
         )
         ops = await _load_builtin_ops(
-            session, product=triple[0], version=triple[1], impl_id=triple[2], op_ids=[op_id]
+            session,
+            product=triple[0],
+            version=triple[1],
+            impl_id=triple[2],
+            op_ids=[op_id],
+            lock=True,
         )
         if not ops:
             raise TenantOperationSettingNotFoundError(
@@ -364,7 +383,7 @@ async def set_group_setting(
     connector_id: str,
     group_key: str,
     enabled: bool | None,
-    may_switch_on: bool = True,
+    may_switch_on: bool,
 ) -> list[TenantOperationSettingItem]:
     """Set *tenant_id*'s own setting for every built-in operation in one group.
 
@@ -396,7 +415,12 @@ async def set_group_setting(
                 f"group {group_key!r} not found on connector {connector_id!r}"
             )
         ops = await _load_builtin_ops(
-            session, product=product, version=version, impl_id=impl_id, group_id=group_id
+            session,
+            product=product,
+            version=version,
+            impl_id=impl_id,
+            group_id=group_id,
+            lock=True,
         )
         changed = await _apply(
             session,

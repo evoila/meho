@@ -387,7 +387,12 @@ async def test_case5_operator_settings_stay_through_a_misfit_start(embedding: As
         platform_admin=True,
     )
     await ReviewService(admin).edit_op(
-        _CONNECTOR_ID, _WIPE, tenant_id=None, is_enabled=False, custom_description="Operator text."
+        _CONNECTOR_ID,
+        _WIPE,
+        tenant_id=None,
+        is_enabled=False,
+        custom_description="Operator text.",
+        may_switch_on=True,
     )
     before = await _row(_WIPE)
     assert before is not None

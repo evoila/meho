@@ -159,6 +159,7 @@ async def _raise_now(operator: Operator, op_id: str, level: str) -> None:
         op_id,
         tenant_id=operator.tenant_id,
         safety_level=level,  # type: ignore[arg-type]
+        may_switch_on=True,
     )
 
 
@@ -179,7 +180,7 @@ def _person_in(tenant_id: uuid.UUID, sub: str, *, platform_admin: bool) -> Opera
 async def _install_approval_off(op_id: str) -> None:
     """A platform admin turns approval off for the whole install, at once."""
     await ReviewService(h.person("platform-c")).edit_op(
-        _CONNECTOR, op_id, tenant_id=None, person_present=True, **_OFF
+        _CONNECTOR, op_id, tenant_id=None, person_present=True, **_OFF, may_switch_on=True
     )
 
 
@@ -566,13 +567,62 @@ async def test_the_approved_run_refuses_when_the_policy_changed(
         mock_discovery_and_jwks(r, public_jwks(key))
         request_id = _waits(_patch(client, _token(key), _RESTART, {"safety_level": "dangerous"}))
         await ReviewService(h.person("admin-c", platform_admin=False)).edit_op(
-            _CONNECTOR, _RESTART, tenant_id=h.TENANT, requires_approval=True
+            _CONNECTOR, _RESTART, tenant_id=h.TENANT, requires_approval=True, may_switch_on=True
         )
         await h.console_approve(client, key, request_id, sub="admin-b", platform_admin=False)
     (override,) = await _overrides(_RESTART)
     assert (override.safety_level, override.requires_approval) == (None, True)
     (request,) = await h.requests()
     _refused_as_changed(request)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+async def test_an_approved_switch_on_with_a_level_fails_whole_when_the_operation_went_off(
+    client: TestClient, embedding: AsyncMock
+) -> None:
+    """The run of an approved edit does not switch on: nothing of the edit is stored."""
+    await _setup(embedding)
+    key = make_rsa_keypair("kid-opedit-switch-on")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        bearer = _token(key, sub="platform-a", platform_admin=True)
+        fields = {"is_enabled": True, "safety_level": "dangerous"}
+        request_id = _waits(_patch(client, bearer, _RESTART, fields))
+        assert await _enabled_rows(_RESTART) == [(None, True)]
+        # A person switches the operation off in the web console.
+        await ReviewService(h.person("platform-c")).edit_op(
+            _CONNECTOR,
+            _RESTART,
+            tenant_id=None,
+            is_enabled=False,
+            person_present=True,
+            may_switch_on=True,
+        )
+        await h.console_approve(client, key, request_id, sub="platform-b")
+    assert await _enabled_rows(_RESTART) == [(None, False)]
+    assert await _overrides(_RESTART) == []
+    (request,) = await h.requests()
+    assert "switch_on_needs_person" in json.dumps(request.resume_result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+async def test_an_approved_edit_with_is_enabled_runs_while_the_operation_is_on(
+    client: TestClient, embedding: AsyncMock
+) -> None:
+    await _setup(embedding)
+    key = make_rsa_keypair("kid-opedit-stays-on")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        bearer = _token(key, sub="platform-a", platform_admin=True)
+        fields = {"is_enabled": True, "safety_level": "dangerous"}
+        request_id = _waits(_patch(client, bearer, _RESTART, fields))
+        clicked = await h.console_approve(client, key, request_id, sub="platform-b")
+        assert clicked.status_code == 200, clicked.text
+    assert await _enabled_rows(_RESTART) == [(None, True)]
+    (override,) = await _overrides(_RESTART)
+    assert override.safety_level == "dangerous"
 
 
 @pytest.mark.asyncio
@@ -837,7 +887,7 @@ async def test_a_removal_of_another_tenants_override_is_refused_before_it_waits(
 ) -> None:
     await _setup(embedding)
     await ReviewService(_person_in(_TENANT_B, "admin-b", platform_admin=False)).edit_op(
-        _CONNECTOR, _RESTART, tenant_id=_TENANT_B, safety_level="dangerous"
+        _CONNECTOR, _RESTART, tenant_id=_TENANT_B, safety_level="dangerous", may_switch_on=True
     )
     key = make_rsa_keypair("kid-opedit-other-tenant")
     with respx.mock as r:
@@ -872,7 +922,7 @@ async def test_a_removal_that_ends_approval_held_by_a_fixed_rule_is_refused_at_t
     """The install-wide approval reached a tenant copy that a fixed rule holds: nothing waits."""
     await _setup(embedding)
     await ReviewService(h.person("platform-c")).edit_op(
-        _CONNECTOR, _RESTART, tenant_id=None, requires_approval=True
+        _CONNECTOR, _RESTART, tenant_id=None, requires_approval=True, may_switch_on=True
     )
     await _tenant_copy(_RESTART, tags=["destructive"])
     key = make_rsa_keypair("kid-opedit-fixed-rule-removal")

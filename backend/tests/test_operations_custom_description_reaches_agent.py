@@ -142,7 +142,11 @@ async def _seed() -> None:
 
 async def _edit(custom_description: str | None) -> None:
     await ReviewService(_operator()).edit_op(
-        _CONNECTOR_ID, _OP, tenant_id=_TENANT, custom_description=custom_description
+        _CONNECTOR_ID,
+        _OP,
+        tenant_id=_TENANT,
+        custom_description=custom_description,
+        may_switch_on=True,
     )
 
 

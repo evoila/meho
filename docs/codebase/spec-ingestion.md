@@ -2083,6 +2083,24 @@ MCP), an agent or service login, a hosted agent run and a runner.
   is refused as a whole; nothing of it is saved. With `CUSTOM_POLICY` on,
   such an edit is refused before it waits (no approval request), on the
   REST route, the MCP tool and a direct `policy.op_edit` call.
+- **Each caller says who calls.** `may_switch_on` has no default on
+  `edit_op`, `check_op_edit`, `enable_connector`, `_transition_connector`,
+  `set_operation_setting` and `set_group_setting`. A caller that is not a
+  person in the web console passes `False`: the Hetzner Robot curation at
+  import, and the disable of a connector (a switch-off turns nothing on).
+- **The approved policy edit.** The run of an approved `policy.op_edit`
+  passes `may_switch_on=False`. When the edit holds `is_enabled=true` and
+  the operation is off at run time, the run fails whole with the refusal
+  text and stores nothing of the edit (no risk level, no approval flag,
+  no switch).
+- **Check and write are one step for a tenant setting.** The write locks
+  the built-in rows of its operations (`SELECT ... FOR UPDATE`) before it
+  reads the tenant's settings, in the transaction that writes. Two writes
+  of the same setting run one after the other, and a change of the
+  install default (an update of the same rows) waits for the write. So the
+  check sees the state that the write then changes. SQLite ignores the
+  lock; `tests/integration/test_tenant_setting_switch_on_lock_pg.py`
+  checks it on PostgreSQL.
 - **Not changed.** Switching off, and a call that turns nothing on (all it
   names is on), answer as before. The console calls the same route
   functions with its web session, so a person there switches on at once.

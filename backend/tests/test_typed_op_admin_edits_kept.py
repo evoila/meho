@@ -96,7 +96,9 @@ async def _row() -> EndpointDescriptor:
 
 
 async def _admin_edit(**fields: Any) -> None:
-    await ReviewService(_admin()).edit_op(_CONNECTOR_ID, _OP_ID, tenant_id=None, **fields)
+    await ReviewService(_admin()).edit_op(
+        _CONNECTOR_ID, _OP_ID, tenant_id=None, **fields, may_switch_on=True
+    )
 
 
 @pytest.mark.asyncio

@@ -197,7 +197,11 @@ async def test_an_edit_back_to_the_code_level_keeps_a_category(embedding: AsyncM
         await session.commit()
 
     await ReviewService(_operator(tenant)).edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant, safety_level="caution"
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=tenant,
+        safety_level="caution",
+        may_switch_on=True,
     )
 
     async with get_sessionmaker()() as session:
@@ -231,6 +235,7 @@ async def test_typed_tightening_survives_restart_and_stays_in_tenant(
         safety_level="dangerous",
         requires_approval=True,
         reason="touches billing",
+        may_switch_on=True,
     )
     await _register_typed(embedding)  # the next start writes the code values again
 
@@ -272,13 +277,16 @@ async def test_ingested_tightening_survives_reingest(embedding: AsyncMock) -> No
 
     await ingest("Add a pet")
     service = ReviewService(_operator(tenant_id))
-    await service.edit_op("petstore-rest-1.0", "POST:/pets", tenant_id=tenant_id, is_enabled=True)
+    await service.edit_op(
+        "petstore-rest-1.0", "POST:/pets", tenant_id=tenant_id, is_enabled=True, may_switch_on=True
+    )
     await service.edit_op(
         "petstore-rest-1.0",
         "POST:/pets",
         tenant_id=tenant_id,
         safety_level="dangerous",
         requires_approval=True,
+        may_switch_on=True,
     )
     await ingest("Add a pet")
     await ingest("Add a new pet to the shop")
@@ -300,7 +308,11 @@ async def test_raise_to_destructive_requires_approval(embedding: AsyncMock) -> N
     tenant_id = uuid.uuid4()
     await _register_typed(embedding, safety_level="safe")
     await ReviewService(_operator(tenant_id)).edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, safety_level="destructive"
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=tenant_id,
+        safety_level="destructive",
+        may_switch_on=True,
     )
     assert await _effective(tenant_id) == ("destructive", True)
 
@@ -310,7 +322,11 @@ async def test_platform_admin_change_applies_to_whole_install(embedding: AsyncMo
     """A platform admin's change to a built-in op applies to every tenant."""
     await _register_typed(embedding)
     await ReviewService(_operator(uuid.uuid4(), platform_admin=True)).edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=None, safety_level="dangerous"
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=None,
+        safety_level="dangerous",
+        may_switch_on=True,
     )
     assert (await _effective(uuid.uuid4()))[0] == "dangerous"
     assert (await _last_edit_audit())["scope"] == "install"
@@ -329,7 +345,11 @@ async def test_lowering_below_classification_is_refused(embedding: AsyncMock) ->
     for operator in (_operator(tenant_id), _operator(tenant_id, platform_admin=True)):
         with pytest.raises(OpPolicyEditError) as caught:
             await ReviewService(operator).edit_op(
-                _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, safety_level="safe"
+                _TYPED_CONNECTOR,
+                "typedpets.pet.update",
+                tenant_id=tenant_id,
+                safety_level="safe",
+                may_switch_on=True,
             )
         assert caught.value.code == "risk_level_below_classification"
         assert "pull request" in str(caught.value)
@@ -365,7 +385,11 @@ async def test_ingested_delete_cannot_go_below_its_floor(embedding: AsyncMock) -
     )
     with pytest.raises(OpPolicyEditError) as caught:
         await ReviewService(_operator(tenant_id, platform_admin=True)).edit_op(
-            "petstore-rest-1.0", "DELETE:/pets/{id}", tenant_id=tenant_id, safety_level="caution"
+            "petstore-rest-1.0",
+            "DELETE:/pets/{id}",
+            tenant_id=tenant_id,
+            safety_level="caution",
+            may_switch_on=True,
         )
     assert caught.value.code == "risk_level_below_classification"
 
@@ -377,10 +401,18 @@ async def test_removing_an_override_brings_back_the_code_value(embedding: AsyncM
     await _register_typed(embedding)
     service = ReviewService(_operator(tenant_id))
     await service.edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, safety_level="dangerous"
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=tenant_id,
+        safety_level="dangerous",
+        may_switch_on=True,
     )
     await service.edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, safety_level="caution"
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=tenant_id,
+        safety_level="caution",
+        may_switch_on=True,
     )
 
     assert await _effective(tenant_id) == ("caution", False)
@@ -401,13 +433,25 @@ async def test_tenant_risk_choice_stays_when_install_override_goes_away(
     tenant = ReviewService(_operator(tenant_id))
     admin = ReviewService(_operator(uuid.uuid4(), platform_admin=True))
     await tenant.edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, safety_level="dangerous"
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=tenant_id,
+        safety_level="dangerous",
+        may_switch_on=True,
     )
     await admin.edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=None, safety_level="destructive"
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=None,
+        safety_level="destructive",
+        may_switch_on=True,
     )
     await tenant.edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, safety_level="destructive"
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=tenant_id,
+        safety_level="destructive",
+        may_switch_on=True,
     )
     assert await _effective(tenant_id) == ("destructive", True)
 
@@ -419,6 +463,7 @@ async def test_tenant_risk_choice_stays_when_install_override_goes_away(
         safety_level="caution",
         reason="too strict",
         person_present=True,
+        may_switch_on=True,
     )
     assert await _effective(uuid.uuid4()) == ("caution", False)
     assert await _effective(tenant_id) == ("destructive", True)
@@ -434,10 +479,18 @@ async def test_tenant_approval_choice_stays_when_install_override_goes_away(
     tenant = ReviewService(_operator(tenant_id))
     admin = ReviewService(_operator(uuid.uuid4(), platform_admin=True))
     await admin.edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=None, requires_approval=True
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=None,
+        requires_approval=True,
+        may_switch_on=True,
     )
     await tenant.edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, requires_approval=True
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=tenant_id,
+        requires_approval=True,
+        may_switch_on=True,
     )
     await admin.edit_op(
         _TYPED_CONNECTOR,
@@ -446,6 +499,7 @@ async def test_tenant_approval_choice_stays_when_install_override_goes_away(
         requires_approval=False,
         reason="no longer needed",
         person_present=True,
+        may_switch_on=True,
     )
     assert await _effective(uuid.uuid4()) == ("caution", False)
     assert await _effective(tenant_id) == ("caution", True)
@@ -463,6 +517,7 @@ async def _turn_off(operator: Operator, **kwargs: Any) -> None:
         tenant_id=None if operator.platform_admin else operator.tenant_id,
         requires_approval=False,
         **kwargs,
+        may_switch_on=True,
     )
 
 
@@ -496,7 +551,11 @@ async def test_turning_approval_off_rules(embedding: AsyncMock) -> None:
 
     # A tenant admin may still require approval again for their own tenant.
     await ReviewService(_operator(tenant_id)).edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, requires_approval=True
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=tenant_id,
+        requires_approval=True,
+        may_switch_on=True,
     )
     assert await _effective(tenant_id) == ("caution", True)
     assert await _effective(uuid.uuid4()) == ("caution", False)
@@ -525,6 +584,7 @@ async def test_tighten_only_refuses_every_loosening(embedding: AsyncMock) -> Non
         tenant_id=None,
         safety_level="dangerous",
         tighten_only=True,
+        may_switch_on=True,
     )
     for kwargs in ({"requires_approval": False, "reason": "x"}, {"safety_level": "caution"}):
         with pytest.raises(OpPolicyEditError) as caught:
@@ -535,6 +595,7 @@ async def test_tighten_only_refuses_every_loosening(embedding: AsyncMock) -> Non
                 tighten_only=True,
                 person_present=True,
                 **kwargs,
+                may_switch_on=True,
             )
         assert caught.value.code == "edit_tool_cannot_loosen"
         assert "console or the CLI" in str(caught.value)
@@ -549,7 +610,11 @@ async def test_review_payload_shows_effective_and_classified_values(
     await _register_typed(embedding)
     service = ReviewService(_operator(tenant_id))
     await service.edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, safety_level="dangerous"
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=tenant_id,
+        safety_level="dangerous",
+        may_switch_on=True,
     )
     payload = await service.get_review_payload(_TYPED_CONNECTOR, tenant_id)
     ops = [*payload.ungrouped_ops, *(op for group in payload.groups for op in group.ops)]
@@ -565,7 +630,11 @@ async def test_removing_an_approval_override_needs_the_approval_off_rules(
     tenant_id = uuid.uuid4()
     await _register_typed(embedding)  # the code does not require approval
     await ReviewService(_operator(tenant_id)).edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, requires_approval=True
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=tenant_id,
+        requires_approval=True,
+        may_switch_on=True,
     )
     assert await _effective(tenant_id) == ("caution", True)
 
@@ -577,13 +646,18 @@ async def test_removing_an_approval_override_needs_the_approval_off_rules(
             requires_approval=False,
             reason="x",
             person_present=True,
+            may_switch_on=True,
         )
     assert caught.value.code == "approval_off_needs_platform_admin"
     assert await _effective(tenant_id) == ("caution", True)
 
     admin = _operator(uuid.uuid4(), platform_admin=True)
     await ReviewService(admin).edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=None, requires_approval=True
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=None,
+        requires_approval=True,
+        may_switch_on=True,
     )
     for kwargs, code in (
         ({"reason": "x"}, "approval_off_needs_fresh_sign_in"),
@@ -628,7 +702,11 @@ async def test_platform_admin_removes_a_tenant_approval_override(embedding: Asyn
     tenant_id = uuid.uuid4()
     await _register_typed(embedding)  # the code does not require approval
     await ReviewService(_operator(tenant_id)).edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, requires_approval=True
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=tenant_id,
+        requires_approval=True,
+        may_switch_on=True,
     )
     admin = _operator(uuid.uuid4(), platform_admin=True)
 
@@ -672,7 +750,11 @@ async def test_tenant_admin_removes_own_risk_override(embedding: AsyncMock) -> N
     tenant_id = uuid.uuid4()
     await _register_typed(embedding)
     await ReviewService(_operator(tenant_id)).edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, safety_level="dangerous"
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=tenant_id,
+        safety_level="dangerous",
+        may_switch_on=True,
     )
     await _remove(_operator(tenant_id), tenant_id)
     assert await _effective(tenant_id) == ("caution", False)
@@ -705,7 +787,11 @@ async def _ingest_tenant_copy(
         embedding_service=embedding,
     )
     await ReviewService(_operator(tenant_id)).edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, is_enabled=True
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=tenant_id,
+        is_enabled=True,
+        may_switch_on=True,
     )
 
 
@@ -718,7 +804,11 @@ async def _install_destructive_over_a_tenant_copy(
     assert await _effective(tenant_id) == ("caution", False)
     admin = _operator(uuid.uuid4(), platform_admin=True)
     await ReviewService(admin).edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=None, safety_level="destructive"
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=None,
+        safety_level="destructive",
+        may_switch_on=True,
     )
     assert await _effective(tenant_id) == ("destructive", True)
     assert await _effective(uuid.uuid4()) == ("destructive", True)
@@ -770,6 +860,7 @@ async def test_lowering_an_install_override_checks_every_tenant_it_reaches(
             tenant_id=None,
             safety_level="caution",
             **kwargs,
+            may_switch_on=True,
         )
 
     for kwargs, code in (
@@ -792,7 +883,11 @@ async def test_lowering_an_install_override_checks_every_tenant_it_reaches(
     # Keeping approval while lowering needs no checks. The install-wide
     # "require approval" is stored, because the tenant's copy needs it.
     await service.edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=None, safety_level="destructive"
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=None,
+        safety_level="destructive",
+        may_switch_on=True,
     )
     await lower(requires_approval=True)
     assert await _effective(tenant_id) == ("caution", True)
@@ -818,11 +913,16 @@ async def test_install_approval_is_stored_when_a_tenant_override_turned_it_off(
         requires_approval=False,
         reason="read-only in practice",
         person_present=True,
+        may_switch_on=True,
     )
     assert await _effective(tenant_id) == ("caution", False)
 
     await admin.edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=None, requires_approval=True
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=None,
+        requires_approval=True,
+        may_switch_on=True,
     )
     assert (await _install_override()).requires_approval is True
     assert await _effective(tenant_id) == ("caution", True)
@@ -838,11 +938,19 @@ async def test_lowering_from_destructive_that_ends_approval_needs_the_rules(
     await _register_typed(embedding)
     service = ReviewService(_operator(tenant_id))
     await service.edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, safety_level="destructive"
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=tenant_id,
+        safety_level="destructive",
+        may_switch_on=True,
     )
     with pytest.raises(OpPolicyEditError) as caught:
         await service.edit_op(
-            _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, safety_level="caution"
+            _TYPED_CONNECTOR,
+            "typedpets.pet.update",
+            tenant_id=tenant_id,
+            safety_level="caution",
+            may_switch_on=True,
         )
     assert caught.value.code == "approval_off_needs_platform_admin"
     assert await _effective(tenant_id) == ("destructive", True)
@@ -854,6 +962,7 @@ async def test_lowering_from_destructive_that_ends_approval_needs_the_rules(
         tenant_id=tenant_id,
         safety_level="caution",
         requires_approval=True,
+        may_switch_on=True,
     )
     assert await _effective(tenant_id) == ("caution", True)
 
@@ -864,7 +973,11 @@ async def test_audit_records_approval_turned_on_by_destructive(embedding: AsyncM
     tenant_id = uuid.uuid4()
     await _register_typed(embedding)
     await ReviewService(_operator(tenant_id)).edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, safety_level="destructive"
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=tenant_id,
+        safety_level="destructive",
+        may_switch_on=True,
     )
     changes = (await _last_edit_audit())["changes"]
     assert changes == {
@@ -897,6 +1010,7 @@ async def test_risk_edit_keeps_who_turned_approval_off_and_why(embedding: AsyncM
         tenant_id=None,
         safety_level="dangerous",
         reason="   ",
+        may_switch_on=True,
     )
     after = await _install_override()
     assert (after.safety_level, after.requires_approval) == ("dangerous", False)
@@ -1081,7 +1195,11 @@ async def test_rest_cannot_remove_an_install_approval_override_without_fresh_sig
     """Removing an install-wide approval override over REST needs a fresh sign-in."""
     await _register_typed(embedding)  # the code does not require approval
     await ReviewService(_operator(uuid.uuid4(), platform_admin=True)).edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=None, requires_approval=True
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=None,
+        requires_approval=True,
+        may_switch_on=True,
     )
     response, _ = _patch(token_kwargs, _OFF)
     assert response.status_code == 401, response.text
@@ -1143,7 +1261,11 @@ async def test_rest_platform_admin_removes_a_tenant_override(embedding: AsyncMoc
     tenant_id = uuid.uuid4()
     await _register_typed(embedding)
     await ReviewService(_operator(tenant_id)).edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, requires_approval=True
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=tenant_id,
+        requires_approval=True,
+        may_switch_on=True,
     )
     old = {"platform_admin": True, "extra_claims": {"auth_time": int(time.time()) - 3600}}
     stale = _delete_override(old, override_tenant_id=tenant_id, reason="not needed")
@@ -1280,7 +1402,11 @@ async def test_rest_remove_override_refuses_a_reason_that_looks_like_a_secret(
     tenant_id = uuid.uuid4()
     await _register_typed(embedding)
     await ReviewService(_operator(tenant_id)).edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, requires_approval=True
+        _TYPED_CONNECTOR,
+        "typedpets.pet.update",
+        tenant_id=tenant_id,
+        requires_approval=True,
+        may_switch_on=True,
     )
     fresh = {"platform_admin": True, "extra_claims": {"auth_time": int(time.time()) - 5}}
     with meho_logs.caplog.at_level("DEBUG"):

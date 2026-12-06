@@ -114,8 +114,12 @@ async def test_turning_an_op_on_and_off_writes_config_change_rows() -> None:
     await _seed(tenant_id)
     service = ReviewService(_operator(tenant_id))
 
-    await service.edit_op(_CONNECTOR_ID, _EDITED_OP, tenant_id=tenant_id, is_enabled=True)
-    await service.edit_op(_CONNECTOR_ID, _EDITED_OP, tenant_id=tenant_id, is_enabled=False)
+    await service.edit_op(
+        _CONNECTOR_ID, _EDITED_OP, tenant_id=tenant_id, is_enabled=True, may_switch_on=True
+    )
+    await service.edit_op(
+        _CONNECTOR_ID, _EDITED_OP, tenant_id=tenant_id, is_enabled=False, may_switch_on=True
+    )
 
     rows = await _rows("meho_connector_edit_op")
     assert [row.event_class for row in rows] == [
@@ -132,7 +136,7 @@ async def test_an_execution_filter_does_not_return_the_edit() -> None:
     tenant_id = uuid.uuid4()
     await _seed(tenant_id)
     await ReviewService(_operator(tenant_id)).edit_op(
-        _CONNECTOR_ID, _EDITED_OP, tenant_id=tenant_id, is_enabled=True
+        _CONNECTOR_ID, _EDITED_OP, tenant_id=tenant_id, is_enabled=True, may_switch_on=True
     )
 
     execution = AuditEventClass.OPERATION_EXECUTION
@@ -150,7 +154,9 @@ async def test_removing_a_risk_level_override_writes_a_config_change_row() -> No
     tenant_id = uuid.uuid4()
     await _seed(tenant_id)
     service = ReviewService(_operator(tenant_id))
-    await service.edit_op(_CONNECTOR_ID, _EDITED_OP, tenant_id=tenant_id, safety_level="dangerous")
+    await service.edit_op(
+        _CONNECTOR_ID, _EDITED_OP, tenant_id=tenant_id, safety_level="dangerous", may_switch_on=True
+    )
 
     await service.remove_op_override(
         _CONNECTOR_ID,
@@ -172,7 +178,9 @@ async def test_other_review_rows_keep_operation_execution() -> None:
     tenant_id = uuid.uuid4()
     await _seed(tenant_id)
 
-    await ReviewService(_operator(tenant_id)).enable_connector(_CONNECTOR_ID, tenant_id=tenant_id)
+    await ReviewService(_operator(tenant_id)).enable_connector(
+        _CONNECTOR_ID, tenant_id=tenant_id, may_switch_on=True
+    )
 
     (row,) = await _rows("meho_connector_enable")
     assert row.event_class == AuditEventClass.OPERATION_EXECUTION

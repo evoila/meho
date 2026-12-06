@@ -1234,6 +1234,7 @@ async def test_edit_op_updates_overrides_and_writes_audit() -> None:
         safety_level="dangerous",
         requires_approval=True,
         is_enabled=False,
+        may_switch_on=True,
     )
 
     sessionmaker = get_sessionmaker()
@@ -1282,6 +1283,7 @@ async def test_edit_op_rejects_invalid_safety_level() -> None:
             "GET:/api/v1/group-0/0",
             tenant_id=tenant_id,
             safety_level="nuclear",  # type: ignore[arg-type]
+            may_switch_on=True,
         )
 
 
@@ -1298,10 +1300,7 @@ async def test_edit_op_sets_llm_instructions_and_writes_audit_without_echo() -> 
         "output_shape": "object with id + status fields",
     }
     await service.edit_op(
-        "vmware-rest-9.0",
-        target_op,
-        tenant_id=tenant_id,
-        llm_instructions=blob,
+        "vmware-rest-9.0", target_op, tenant_id=tenant_id, llm_instructions=blob, may_switch_on=True
     )
 
     sessionmaker = get_sessionmaker()
@@ -1330,9 +1329,7 @@ async def test_edit_op_requires_at_least_one_field() -> None:
     service = ReviewService(_make_operator(tenant_id=tenant_id))
     with pytest.raises(ValueError, match="llm_instructions"):
         await service.edit_op(
-            "vmware-rest-9.0",
-            "GET:/api/v1/group-0/0",
-            tenant_id=tenant_id,
+            "vmware-rest-9.0", "GET:/api/v1/group-0/0", tenant_id=tenant_id, may_switch_on=True
         )
 
 
@@ -1357,6 +1354,7 @@ async def test_edit_op_explicit_null_custom_description_clears_column() -> None:
         target_op,
         tenant_id=tenant_id,
         custom_description="An operator override to be cleared.",
+        may_switch_on=True,
     )
     # Now clear it with an explicit null.
     await service.edit_op(
@@ -1364,6 +1362,7 @@ async def test_edit_op_explicit_null_custom_description_clears_column() -> None:
         target_op,
         tenant_id=tenant_id,
         custom_description=None,
+        may_switch_on=True,
     )
 
     sessionmaker = get_sessionmaker()
@@ -1401,6 +1400,7 @@ async def test_edit_op_null_custom_description_with_other_field_clears_and_appli
         target_op,
         tenant_id=tenant_id,
         custom_description="An override that should be cleared below.",
+        may_switch_on=True,
     )
     await service.edit_op(
         "vmware-rest-9.0",
@@ -1408,6 +1408,7 @@ async def test_edit_op_null_custom_description_with_other_field_clears_and_appli
         tenant_id=tenant_id,
         custom_description=None,
         is_enabled=False,
+        may_switch_on=True,
     )
 
     sessionmaker = get_sessionmaker()
@@ -1444,12 +1445,10 @@ async def test_edit_op_omitted_custom_description_left_unchanged() -> None:
         target_op,
         tenant_id=tenant_id,
         custom_description="Keep me across an unrelated edit.",
+        may_switch_on=True,
     )
     await service.edit_op(
-        "vmware-rest-9.0",
-        target_op,
-        tenant_id=tenant_id,
-        is_enabled=True,
+        "vmware-rest-9.0", target_op, tenant_id=tenant_id, is_enabled=True, may_switch_on=True
     )
 
     sessionmaker = get_sessionmaker()
@@ -1482,15 +1481,12 @@ async def test_edit_op_is_enabled_false_override_sticks_after_enable_connector()
     # Operator marks op 0 as is_enabled=False explicitly.
     overridden_op = "GET:/api/v1/group-0/0"
     await service.edit_op(
-        "vmware-rest-9.0",
-        overridden_op,
-        tenant_id=tenant_id,
-        is_enabled=False,
+        "vmware-rest-9.0", overridden_op, tenant_id=tenant_id, is_enabled=False, may_switch_on=True
     )
 
     # Now enable the whole connector. The cascade must respect the
     # operator override.
-    await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_id)
+    await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_id, may_switch_on=True)
 
     enabled_state = await _ops_enabled_state(tenant_id=tenant_id)
     assert enabled_state[overridden_op] is False, (
@@ -1538,6 +1534,7 @@ async def test_edit_op_enable_on_auto_shim_connector_returns_warning() -> None:
         "GET:/api/v1/group-0/0",
         tenant_id=tenant_id,
         is_enabled=True,
+        may_switch_on=True,
     )
 
     assert len(warnings) == 1
@@ -1583,6 +1580,7 @@ async def test_edit_op_enable_on_hand_rolled_connector_returns_no_warning() -> N
         "GET:/api/v1/group-0/0",
         tenant_id=tenant_id,
         is_enabled=True,
+        may_switch_on=True,
     )
 
     assert warnings == []
@@ -1621,6 +1619,7 @@ async def test_edit_op_non_enable_edits_skip_auto_shim_probe() -> None:
             "GET:/api/v1/group-0/0",
             tenant_id=tenant_id,
             is_enabled=False,
+            may_switch_on=True,
         )
         == []
     )
@@ -1630,6 +1629,7 @@ async def test_edit_op_non_enable_edits_skip_auto_shim_probe() -> None:
             "GET:/api/v1/group-0/0",
             tenant_id=tenant_id,
             safety_level="dangerous",
+            may_switch_on=True,
         )
         == []
     )
@@ -1653,7 +1653,7 @@ async def test_enable_connector_transitions_and_cascades() -> None:
     )
     service = ReviewService(_make_operator(tenant_id=tenant_id))
 
-    await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_id)
+    await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_id, may_switch_on=True)
 
     statuses = await _group_statuses(tenant_id=tenant_id)
     assert set(statuses.values()) == {"enabled"}
@@ -1680,11 +1680,11 @@ async def test_enable_connector_idempotent_writes_no_second_audit_row() -> None:
     )
     service = ReviewService(_make_operator(tenant_id=tenant_id))
 
-    await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_id)
+    await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_id, may_switch_on=True)
     assert await _count_audit_rows(op_id="meho_connector_enable") == 1
 
     # Second call — no-op.
-    await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_id)
+    await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_id, may_switch_on=True)
     assert await _count_audit_rows(op_id="meho_connector_enable") == 1
 
 
@@ -1744,7 +1744,7 @@ async def test_disable_then_re_enable_round_trip() -> None:
     await service.disable_connector("vmware-rest-9.0", tenant_id=tenant_id)
     assert await _count_audit_rows(op_id="meho_connector_disable") == 1
 
-    await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_id)
+    await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_id, may_switch_on=True)
     assert await _count_audit_rows(op_id="meho_connector_enable") == 1
     statuses = await _group_statuses(tenant_id=tenant_id)
     assert set(statuses.values()) == {"enabled"}
@@ -1785,7 +1785,7 @@ async def test_enable_connector_cascades_to_ungrouped_descriptors() -> None:
     )
     service = ReviewService(_make_operator(tenant_id=tenant_id))
 
-    await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_id)
+    await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_id, may_switch_on=True)
 
     enabled_state = await _ops_enabled_state(tenant_id=tenant_id)
     # Grouped ops flipped ...
@@ -1830,8 +1830,9 @@ async def test_enable_connector_respects_operator_override_on_ungrouped_op() -> 
         "POST:/api/v1/ungrouped/create",
         tenant_id=tenant_id,
         is_enabled=False,
+        may_switch_on=True,
     )
-    await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_id)
+    await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_id, may_switch_on=True)
 
     enabled_state = await _ops_enabled_state(tenant_id=tenant_id)
     assert enabled_state["POST:/api/v1/ungrouped/create"] is False, (
@@ -1942,7 +1943,7 @@ async def test_cross_tenant_access_yields_connector_not_found() -> None:
     service = ReviewService(_make_operator(tenant_id=tenant_a))
 
     with pytest.raises(ConnectorNotFoundError):
-        await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_b)
+        await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_b, may_switch_on=True)
 
     with pytest.raises(ConnectorNotFoundError):
         await service.get_review_payload("vmware-rest-9.0", tenant_b)
@@ -1970,7 +1971,7 @@ async def test_builtin_connector_requires_tenant_admin_role() -> None:
     with pytest.raises(ConnectorNotFoundError):
         await service.get_review_payload("vmware-rest-9.0", None)
     with pytest.raises(ConnectorNotFoundError):
-        await service.enable_connector("vmware-rest-9.0", tenant_id=None)
+        await service.enable_connector("vmware-rest-9.0", tenant_id=None, may_switch_on=True)
 
     read_only = _make_operator(
         tenant_id=tenant_id,
@@ -1998,7 +1999,7 @@ async def test_builtin_connector_accessible_to_platform_admin() -> None:
     )
     service = ReviewService(admin)
 
-    await service.enable_connector("vmware-rest-9.0", tenant_id=None)
+    await service.enable_connector("vmware-rest-9.0", tenant_id=None, may_switch_on=True)
 
     statuses = await _group_statuses(tenant_id=None)
     assert set(statuses.values()) == {"enabled"}
@@ -2039,13 +2040,15 @@ async def test_builtin_connector_enable_forbidden_without_platform_admin() -> No
     # enable() passes operator.tenant_id, never null) — resolves to the
     # built-in row via the fall-back, then the platform gate refuses it.
     with pytest.raises(BuiltinConnectorWriteForbiddenError) as excinfo:
-        await service.enable_connector("vmware-rest-9.0", tenant_id=operator_tenant)
+        await service.enable_connector(
+            "vmware-rest-9.0", tenant_id=operator_tenant, may_switch_on=True
+        )
     assert excinfo.value.connector_id == "vmware-rest-9.0"
     assert excinfo.value.detail["error"] == "builtin_connector_write_forbidden"
 
     # And the same refusal when the built-in scope is addressed explicitly.
     with pytest.raises(BuiltinConnectorWriteForbiddenError):
-        await service.enable_connector("vmware-rest-9.0", tenant_id=None)
+        await service.enable_connector("vmware-rest-9.0", tenant_id=None, may_switch_on=True)
 
     statuses = await _group_statuses(tenant_id=None)
     assert set(statuses.values()) == {"staged"}
@@ -2075,7 +2078,7 @@ async def test_builtin_connector_enable_platform_admin_via_tenant_fallback() -> 
     )
     service = ReviewService(admin)
 
-    await service.enable_connector("vmware-rest-9.0", tenant_id=operator_tenant)
+    await service.enable_connector("vmware-rest-9.0", tenant_id=operator_tenant, may_switch_on=True)
 
     statuses = await _group_statuses(tenant_id=None)
     assert set(statuses.values()) == {"enabled"}
@@ -2129,6 +2132,7 @@ async def test_builtin_edit_op_and_group_gated_on_platform_admin() -> None:
             "GET:/api/v1/group-0/0",
             tenant_id=operator_tenant,
             is_enabled=True,
+            may_switch_on=True,
         )
 
     # platform_admin lands both edits.
@@ -2149,6 +2153,7 @@ async def test_builtin_edit_op_and_group_gated_on_platform_admin() -> None:
         "GET:/api/v1/group-0/0",
         tenant_id=operator_tenant,
         is_enabled=True,
+        may_switch_on=True,
     )
     assert isinstance(warnings, list)
     builtin_state = await _ops_enabled_state(tenant_id=None)
@@ -2204,7 +2209,7 @@ async def test_audit_rows_carry_service_method_marker() -> None:
         tenant_id=tenant_id,
         name="renamed",
     )
-    await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_id)
+    await service.enable_connector("vmware-rest-9.0", tenant_id=tenant_id, may_switch_on=True)
 
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
@@ -2350,6 +2355,7 @@ async def test_edit_op_disables_read_on_connector_without_groups() -> None:
         "GET:/api/v1/ungrouped/list",
         tenant_id=tenant_id,
         is_enabled=False,
+        may_switch_on=True,
     )
 
     state = await _ops_enabled_state(tenant_id=tenant_id)
@@ -2380,6 +2386,7 @@ async def test_edit_op_disables_tenant_read_when_only_builtin_has_groups() -> No
         "GET:/api/v1/tenant-only",
         tenant_id=tenant_id,
         is_enabled=False,
+        may_switch_on=True,
     )
 
     tenant_state = await _ops_enabled_state(tenant_id=tenant_id)
@@ -2908,14 +2915,17 @@ async def test_override_preserved_on_reingest_of_same_spec(
 
     # Operator review: enable the connector, then curate.
     service = ReviewService(_make_operator(tenant_id=tenant_id))
-    await service.enable_connector("petstore-rest-1.0", tenant_id=tenant_id)
+    await service.enable_connector("petstore-rest-1.0", tenant_id=tenant_id, may_switch_on=True)
     await service.edit_op(
         "petstore-rest-1.0",
         "GET:/pets",
         tenant_id=tenant_id,
         custom_description="Operator text: lists every pet in the shop.",
+        may_switch_on=True,
     )
-    await service.edit_op("petstore-rest-1.0", "POST:/pets", tenant_id=tenant_id, is_enabled=False)
+    await service.edit_op(
+        "petstore-rest-1.0", "POST:/pets", tenant_id=tenant_id, is_enabled=False, may_switch_on=True
+    )
     await service.edit_group(
         "petstore-rest-1.0",
         "pets",
@@ -3042,7 +3052,11 @@ async def test_breaking_change_new_version_identity_coexists(
             embedding_service=_stub_embedding_service,
         )
         await ReviewService(_make_operator(tenant_id=tenant_id)).edit_op(
-            f"petstore-rest-{version}", "GET:/pets", tenant_id=tenant_id, is_enabled=True
+            f"petstore-rest-{version}",
+            "GET:/pets",
+            tenant_id=tenant_id,
+            is_enabled=True,
+            may_switch_on=True,
         )
 
     old = await lookup_descriptor(

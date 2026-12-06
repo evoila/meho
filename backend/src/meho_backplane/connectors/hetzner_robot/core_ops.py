@@ -810,6 +810,7 @@ async def apply_robot_core_curation(
                 review_op.op_id,
                 tenant_id=tenant_id,
                 is_enabled=False,
+                may_switch_on=False,
             )
             _log.info(
                 "robot_non_core_op_disabled",
@@ -843,6 +844,7 @@ async def apply_robot_core_curation(
             op.op_id,
             tenant_id=tenant_id,
             llm_instructions=op.llm_instructions,
+            may_switch_on=False,
         )
         _log.info(
             "robot_core_op_curated",

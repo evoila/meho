@@ -17,7 +17,9 @@ MCP tools ``meho_connector_edit_op`` and ``meho_connector_enable`` through
 * switching off works for a person's token and a service login;
 * a call that also sets other fields is refused as a whole, also with
   ``CUSTOM_POLICY`` on (no approval request);
-* a call that turns nothing on answers as before.
+* a call that turns nothing on is not changed;
+* each write itself, called with ``may_switch_on=False``, leaves the
+  operation off and stores nothing.
 
 The DB is the autouse per-test SQLite + ``alembic upgrade head``.
 """
@@ -36,6 +38,12 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.policy.op_edit import register_policy_op_edit_operations
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
+from meho_backplane.operations.ingest import ReviewService
+from meho_backplane.operations.switch_on_rule import SwitchOnNeedsPersonError
+from meho_backplane.operations.tenant_operation_settings import (
+    set_group_setting,
+    set_operation_setting,
+)
 
 from . import _switch_on_rule_helpers as s
 from ._install_limits_helpers import (
@@ -361,3 +369,53 @@ async def test_back_to_the_install_default_that_turns_on_is_refused(
     _assert_refused(client.put(_TENANT_OP, json={"enabled": None}), exact=True)
     assert await _state() == before
     assert await s.tenant_settings() == {"swbi.vm.list": False}
+
+
+# ---------------------------------------------------------------------------
+# The write itself keeps the rule
+# ---------------------------------------------------------------------------
+
+
+async def _write(name: str, admin: Operator) -> None:
+    """Call the write *name* to switch on, as a caller that is not a person in the web console."""
+    if name == "edit_op":
+        await ReviewService(admin).edit_op(
+            s.IMPORT, "swon.vm.list", tenant_id=s.TENANT, is_enabled=True, may_switch_on=False
+        )
+    elif name == "enable_connector":
+        await ReviewService(admin).enable_connector(
+            s.IMPORT, tenant_id=s.TENANT, may_switch_on=False
+        )
+    elif name == "set_operation_setting":
+        await set_operation_setting(
+            admin,
+            tenant_id=s.TENANT,
+            connector_id=s.BUILTIN,
+            op_id="swbi.vm.list",
+            enabled=True,
+            may_switch_on=False,
+        )
+    else:
+        await set_group_setting(
+            admin,
+            tenant_id=s.TENANT,
+            connector_id=s.BUILTIN,
+            group_key="vm",
+            enabled=True,
+            may_switch_on=False,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name", ["edit_op", "enable_connector", "set_operation_setting", "set_group_setting"]
+)
+async def test_a_write_with_no_person_in_the_web_console_leaves_the_operation_off(
+    embedding: AsyncMock, name: str
+) -> None:
+    await s.setup(embedding)
+    before = await _state()
+    with pytest.raises(SwitchOnNeedsPersonError):
+        await _write(name, s.caller("person"))
+    assert await _state() == before
+    assert set((await s.enabled("swon", tenant=s.TENANT)).values()) == {False}

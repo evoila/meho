@@ -532,6 +532,10 @@ async def policy_op_edit(operator: Operator, target: Any, params: dict[str, Any]
     goes where the card says, and the write compares its effect with the
     card in its own transaction: on a difference, or when the edit checks
     now refuse it, it writes nothing and answers :data:`POLICY_CHANGED_REFUSAL`.
+    The run of an approved edit does not switch on: when the edit holds
+    ``is_enabled=true`` and the operation is off at run time, the run fails
+    with :class:`~meho_backplane.operations.switch_on_rule.SwitchOnNeedsPersonError`
+    and writes nothing of the edit.
     """
     del target
     from meho_backplane.operations.ingest.service import ReviewService
@@ -554,6 +558,8 @@ async def policy_op_edit(operator: Operator, target: Any, params: dict[str, Any]
             reason=params.get("reason"),
             person_present=True,
             tighten_only=bool(params.get("tighten_only")),
+            # The run of an approved edit is not a person in the web console.
+            may_switch_on=not approved and may_switch_on(operator),
             **fields,
             **scope,
         )

@@ -338,7 +338,7 @@ async def test_review_prefer_legacy_without_old_copy_is_not_found() -> None:
 
 
 async def _enable(service: ReviewService, tenant_id: uuid.UUID) -> None:
-    await service.enable_connector(_CONNECTOR_ID, tenant_id=tenant_id)
+    await service.enable_connector(_CONNECTOR_ID, tenant_id=tenant_id, may_switch_on=True)
 
 
 async def _disable(service: ReviewService, tenant_id: uuid.UUID) -> None:
@@ -351,7 +351,11 @@ async def _edit_group(service: ReviewService, tenant_id: uuid.UUID) -> None:
 
 async def _edit_op(service: ReviewService, tenant_id: uuid.UUID) -> None:
     await service.edit_op(
-        _CONNECTOR_ID, "GET:/api/v1/group-0/0", tenant_id=tenant_id, is_enabled=True
+        _CONNECTOR_ID,
+        "GET:/api/v1/group-0/0",
+        tenant_id=tenant_id,
+        is_enabled=True,
+        may_switch_on=True,
     )
 
 

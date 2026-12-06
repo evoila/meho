@@ -114,31 +114,46 @@ type _ByKey = dict[tuple[str, str], EndpointDescriptor]
 
 
 def _steps(
-    descriptor: EndpointDescriptor, by_key: _ByKey, seen: frozenset[str]
-) -> dict[str, Step | None] | None:
-    """The declared steps of a multi-step *descriptor*; a step with no built-in row is ``None``."""
+    descriptor: EndpointDescriptor, by_key: _ByKey, seen: frozenset[str], *, high_risk: bool
+) -> list[tuple[str, Step | None]] | None:
+    """The declared steps of a multi-step *descriptor*; a step with no built-in row is ``None``.
+
+    Each step runs on the target of *descriptor*, so it has its mark *high_risk*.
+    """
     surface = governed_subops_for(descriptor.op_id)
     if surface is None:
         return None
-    steps: dict[str, Step | None] = {}
+    steps: list[tuple[str, Step | None]] = []
     for op_id in surface.sub_op_ids:
         row = by_key.get((surface.connector_id, op_id))
         if row is None or op_id in seen:
-            steps[op_id] = None
+            steps.append((op_id, None))
             continue
-        steps[op_id] = Step(
+        step = Step(
             row,
-            steps=_steps(row, by_key, seen | {op_id}),
+            high_risk=high_risk,
+            steps=_steps(row, by_key, seen | {op_id}, high_risk=high_risk),
             has_preview=has_blast_radius_preview(op_id),
         )
+        steps.append((op_id, step))
     return steps
 
 
 def _level_in_force(descriptor: EndpointDescriptor, by_key: _ByKey) -> dict[str, Any]:
-    steps = _steps(descriptor, by_key, frozenset({descriptor.op_id}))
+    seen = frozenset({descriptor.op_id})
     has_preview = has_blast_radius_preview(descriptor.op_id)
-    normal = level_in_force(descriptor, high_risk=False, steps=steps, has_preview=has_preview)
-    high_risk = level_in_force(descriptor, high_risk=True, steps=steps, has_preview=has_preview)
+    normal = level_in_force(
+        descriptor,
+        high_risk=False,
+        steps=_steps(descriptor, by_key, seen, high_risk=False),
+        has_preview=has_preview,
+    )
+    high_risk = level_in_force(
+        descriptor,
+        high_risk=True,
+        steps=_steps(descriptor, by_key, seen, high_risk=True),
+        has_preview=has_preview,
+    )
     return {
         "normal": normal.level,
         "high_risk": high_risk.level,

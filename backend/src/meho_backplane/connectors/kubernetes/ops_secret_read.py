@@ -53,7 +53,7 @@ Governance posture (same as the other credential reads, #2306)
   ``classify_op`` returns ``credential_read`` and the audit + broadcast
   rows collapse to aggregate-only.
 * the result is value-free **by construction** (only the ref + a
-  SHA-256 + byte length, like the secret broker's ``SecretMaterial``
+  keyed fingerprint + byte length, like the secret broker's ``SecretMaterial``
   provenance), so even the connector-boundary ``credential_read``
   response scrub (#2467) and the defensive Tier-1 engine have no secret
   to strip.
@@ -187,7 +187,7 @@ async def k8s_secret_read_to_ref(
     :func:`~meho_backplane.connectors.vault.tenant_paths.tenant_secret_ref`.
     The write rides the ``vault.kv.put`` handler so the tenant-scope guard
     runs under the operator's own Vault identity. Returns only the
-    ``secret_ref`` + provenance (SHA-256, byte length) — never the value.
+    ``secret_ref`` + provenance (keyed fingerprint, byte length) — never the value.
     """
     name: str = params["name"]
     namespace: str = params["namespace"]
@@ -353,18 +353,20 @@ SECRET_READ_OPS: tuple[KubernetesOp, ...] = (
             "a Vault ``secret_ref`` derived for the caller's tenant "
             "(tenants/<tenant_id>/<register_as>) via the ``vault.kv.put`` "
             "handler (which enforces the tenant-scope guard). Returns ONLY the "
-            "secret_ref + provenance (SHA-256, byte length) — the value never "
+            "secret_ref + provenance (a keyed fingerprint, HMAC-SHA256 under the "
+            "server key, and the byte length) — the value never "
             "enters the result, so a guest-cluster kubeconfig can be registered "
             "as a second k8s target without the kubeconfig ever reaching an "
             "agent transcript. Purpose-built for extracting a VKS guest "
             "cluster's '<cluster>-kubeconfig' Secret from the Supervisor "
             "namespace. Classified credential_read (audit + broadcast collapse "
-            "to aggregate-only) and requires approval."
+            "to aggregate-only). Registered with the risk level dangerous, and "
+            "requires approval."
         ),
         parameter_schema=_PARAMETER_SCHEMA,
         response_schema=_RESPONSE_SCHEMA,
         group_key="config",
-        tags=("read", "secret", "credential", "kubeconfig", "caution"),
+        tags=("read", "secret", "credential", "kubeconfig", "dangerous"),
         safety_level="dangerous",
         requires_approval=True,
         effect="change",

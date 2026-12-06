@@ -39,9 +39,10 @@ The order:
 3. For a multi-step operation, the level in force of each declared step,
    worked out with the high-risk mark of the target the step runs on
    (:attr:`Step.high_risk`) and the step's own preview fact
-   (:attr:`Step.has_preview`). A step that runs on the parent's target takes
-   the parent's *high_risk*. When every call of a step waits for a
-   person, every call of the operation waits too (``step_always_waits``).
+   (:attr:`Step.has_preview`). Each call of a step is a step of its own,
+   also when the operation calls the same operation more than once: each
+   call has the mark of its own target. When every call of a step waits for
+   a person, every call of the operation waits too (``step_always_waits``).
 4. The highest level wins. A level that is not one of the four counts as
    ``destructive``, and so does a declared step with no stored row.
 5. The high-risk raise. On a high-risk target (*high_risk*), and for every
@@ -63,7 +64,7 @@ personal agents (``agent_rules.py``). This function reads it as well, with
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Protocol
 
@@ -98,18 +99,19 @@ class Override(Protocol):
 class Step:
     """One declared step of a multi-step operation.
 
-    Its row, its overrides, and its own declared steps, in the same form as
-    the *steps* argument of :func:`level_in_force`. *has_preview* is the
-    *has_preview* argument for the step's own row. *high_risk* is the
-    high-risk mark of the target the step runs on; ``None`` when the step
-    runs on the parent's target, and then it takes the parent's mark.
+    Its row, the high-risk mark of the target it runs on, its overrides, and
+    its own declared steps, in the same form as the *steps* argument of
+    :func:`level_in_force`. *high_risk* has no default: whoever builds the
+    step passes the mark of its target, and for a step on the parent's target
+    that is the parent's mark. *has_preview* is the *has_preview* argument
+    for the step's own row.
     """
 
     row: EndpointDescriptor
+    high_risk: bool
     overrides: Sequence[Override] = ()
-    steps: Mapping[str, Step | None] | None = None
+    steps: Sequence[tuple[str, Step | None]] | None = None
     has_preview: bool = True
-    high_risk: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -190,7 +192,7 @@ def level_in_force(
     *,
     high_risk: bool,
     overrides: Sequence[Override] = (),
-    steps: Mapping[str, Step | None] | None = None,
+    steps: Sequence[tuple[str, Step | None]] | None = None,
     has_preview: bool = True,
 ) -> LevelInForce:
     """The level in force of *row*, with its overrides and its declared steps.
@@ -198,22 +200,49 @@ def level_in_force(
     *high_risk* is true when the call runs on a high-risk target. It has no
     default: every caller must say it. *overrides* are the stored overrides
     that reach the row (``tenant_id`` ``None`` is the install's). *steps*
-    maps each declared step's op id to its row in the tenant, or to ``None``
-    when the tenant has no row for it. *has_preview* is false when *row* has
+    holds one pair for each declared call of a step: its op id, and its
+    :class:`Step`, or ``None`` when the tenant has no row for it. An op id
+    that is called twice is in it twice. *has_preview* is false when *row* has
     no preview that gives the "what else is affected" block; it counts only
     for a row whose stored level is below ``destructive`` and that the code
     level raised to ``destructive``. A step uses its own
-    :attr:`Step.has_preview`, and the mark of its own target
-    (:attr:`Step.high_risk`) when it runs on another target.
+    :attr:`Step.has_preview` and the mark of its own target
+    (:attr:`Step.high_risk`). The answer is the same in every order of
+    *steps*.
     """
     return _answer(row, high_risk, overrides, steps, has_preview)
+
+
+def _step_answers(
+    steps: Sequence[tuple[str, Step | None]],
+) -> list[tuple[str, Step | None, LevelInForce]]:
+    """The answer of each step, by op id and highest first: the order of *steps* never counts."""
+    answers = [
+        (
+            op_id,
+            step,
+            LevelInForce("destructive", ("unknown_is_destructive",))
+            if step is None
+            else _answer(step.row, step.high_risk, step.overrides, step.steps, step.has_preview),
+        )
+        for op_id, step in steps
+    ]
+    return sorted(
+        answers,
+        key=lambda item: (
+            item[0],
+            -LEVELS.index(item[2].level),
+            not item[2].always_waits,
+            item[1] is not None,
+        ),
+    )
 
 
 def _answer(
     row: EndpointDescriptor,
     high_risk: bool,
     overrides: Sequence[Override],
-    steps: Mapping[str, Step | None] | None,
+    steps: Sequence[tuple[str, Step | None]] | None,
     has_preview: bool,
 ) -> LevelInForce:
     level, reason = _code_level(row)
@@ -228,18 +257,7 @@ def _answer(
             "imported_no_preview" if row.source_kind == "ingested" else "no_blast_radius_preview"
         )
     level = _raised_by_overrides(level, reasons, overrides)
-    for op_id, step in sorted((steps or {}).items()):
-        step_answer = (
-            LevelInForce("destructive", ("unknown_is_destructive",))
-            if step is None
-            else _answer(
-                step.row,
-                high_risk if step.high_risk is None else step.high_risk,
-                step.overrides,
-                step.steps,
-                step.has_preview,
-            )
-        )
+    for op_id, step, step_answer in _step_answers(steps or ()):
         if LEVELS.index(step_answer.level) > LEVELS.index(level):
             level = step_answer.level
             reasons.append(f"highest_step:{op_id}")

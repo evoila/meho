@@ -9,7 +9,7 @@ import inspect
 import itertools
 import json
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import MISSING, dataclass, fields, replace
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -116,18 +116,22 @@ def test_a_multi_step_operation_takes_its_highest_step() -> None:
     answer = level_in_force(
         _row("caution", "lvl.flow.run"),
         high_risk=False,
-        steps={
-            "lvl.widget.delete": Step(_row("dangerous", "lvl.widget.delete")),
-            "lvl.widget.get": Step(_row("safe")),
-        },
+        steps=[
+            ("lvl.widget.delete", Step(_row("dangerous", "lvl.widget.delete"), high_risk=False)),
+            ("lvl.widget.get", Step(_row("safe"), high_risk=False)),
+        ],
     )
     assert answer == LevelInForce("dangerous", ("code_level", "highest_step:lvl.widget.delete"))
 
 
 def test_a_step_is_worked_out_with_its_own_overrides() -> None:
-    step = Step(_row("caution", "lvl.widget.set"), overrides=[_Override(_TENANT, "dangerous")])
+    step = Step(
+        _row("caution", "lvl.widget.set"),
+        high_risk=False,
+        overrides=[_Override(_TENANT, "dangerous")],
+    )
     answer = level_in_force(
-        _row("caution", "lvl.flow.run"), high_risk=False, steps={"lvl.widget.set": step}
+        _row("caution", "lvl.flow.run"), high_risk=False, steps=[("lvl.widget.set", step)]
     )
     assert answer.level == "dangerous"
 
@@ -135,10 +139,11 @@ def test_a_step_is_worked_out_with_its_own_overrides() -> None:
 def test_a_step_of_a_step_counts() -> None:
     disk_list = Step(
         _row("safe", "lvl.disk.list"),
-        steps={"lvl.disk.wipe": Step(_row("destructive", "lvl.disk.wipe"))},
+        high_risk=False,
+        steps=[("lvl.disk.wipe", Step(_row("destructive", "lvl.disk.wipe"), high_risk=False))],
     )
     answer = level_in_force(
-        _row("safe", "lvl.flow.run"), high_risk=False, steps={"lvl.disk.list": disk_list}
+        _row("safe", "lvl.flow.run"), high_risk=False, steps=[("lvl.disk.list", disk_list)]
     )
     assert answer == LevelInForce("destructive", ("code_level", "highest_step:lvl.disk.list"))
 
@@ -150,50 +155,78 @@ def _no_facts(level: str, op_id: str, **facts: Any) -> EndpointDescriptor:
 _KV_PUT = "lvl.kv.put"
 
 
-def _flow_with_kv_put(step_high_risk: bool | None) -> Step:
-    return Step(_no_facts("caution", _KV_PUT, credential="write"), high_risk=step_high_risk)
+def _kv_put(high_risk: bool) -> Step:
+    """A credential write into a store, on a target with the mark *high_risk*."""
+    return Step(_no_facts("caution", _KV_PUT, credential="write"), high_risk=high_risk)
 
 
 def test_a_step_on_another_high_risk_target_is_destructive() -> None:
     answer = level_in_force(
         _no_facts("caution", "lvl.flow.run"),
         high_risk=False,
-        steps={_KV_PUT: _flow_with_kv_put(True)},
+        steps=[(_KV_PUT, _kv_put(True))],
     )
     assert answer == LevelInForce("destructive", ("code_level", f"highest_step:{_KV_PUT}"))
 
 
-def test_a_step_on_the_parent_target_takes_the_parent_mark() -> None:
+def test_a_step_on_the_parent_target_has_the_parent_mark() -> None:
     parent = _no_facts("caution", "lvl.flow.run")
     assert level_in_force(
-        parent, high_risk=False, steps={_KV_PUT: _flow_with_kv_put(None)}
+        parent, high_risk=False, steps=[(_KV_PUT, _kv_put(False))]
     ) == LevelInForce("caution", ("code_level",))
-    assert level_in_force(
-        parent, high_risk=True, steps={_KV_PUT: _flow_with_kv_put(None)}
-    ) == LevelInForce("destructive", ("code_level", f"highest_step:{_KV_PUT}"))
+    assert level_in_force(parent, high_risk=True, steps=[(_KV_PUT, _kv_put(True))]) == LevelInForce(
+        "destructive", ("code_level", f"highest_step:{_KV_PUT}")
+    )
+
+
+def test_the_same_step_on_two_targets_is_destructive_in_both_orders() -> None:
+    """Each call of the same operation counts on its own, with the mark of its own target."""
+    parent = _no_facts("caution", "lvl.flow.run")
+    high_first = [(_KV_PUT, _kv_put(True)), (_KV_PUT, _kv_put(False))]
+    normal_first = [(_KV_PUT, _kv_put(False)), (_KV_PUT, _kv_put(True))]
+    expected = LevelInForce("destructive", ("code_level", f"highest_step:{_KV_PUT}"))
+    assert level_in_force(parent, high_risk=False, steps=high_first) == expected
+    assert level_in_force(parent, high_risk=False, steps=normal_first) == expected
+
+
+def test_a_step_marked_not_high_risk_under_a_high_risk_parent() -> None:
+    """The step keeps the level of its own target; the parent's raise is its own.
+
+    The step runs on a target without the mark, so it stays ``caution``. The
+    parent runs on a high-risk target, but it neither changes rights nor
+    stores a credential, so the high-risk raise does not reach it either.
+    """
+    answer = level_in_force(
+        _no_facts("safe", "lvl.flow.run", effect="read"),
+        high_risk=True,
+        steps=[(_KV_PUT, _kv_put(False))],
+    )
+    assert answer == LevelInForce("caution", ("code_level", f"highest_step:{_KV_PUT}"))
 
 
 def test_a_step_of_a_step_takes_the_mark_of_its_own_target() -> None:
     inner = Step(
         _no_facts("safe", "lvl.flow.inner", effect="read"),
-        steps={_KV_PUT: _flow_with_kv_put(None)},
         high_risk=True,
+        steps=[(_KV_PUT, _kv_put(True))],
     )
     answer = level_in_force(
         _no_facts("safe", "lvl.flow.run", effect="read"),
         high_risk=False,
-        steps={"lvl.flow.inner": inner},
+        steps=[("lvl.flow.inner", inner)],
     )
     assert answer.level == "destructive"
 
 
-def test_the_step_mark_defaults_to_the_parent_target() -> None:
-    assert Step(_row()).high_risk is None
+def test_the_step_mark_has_no_default() -> None:
+    (mark,) = [f for f in fields(Step) if f.name == "high_risk"]
+    assert mark.default is MISSING
+    assert mark.default_factory is MISSING
 
 
 def test_a_declared_step_with_no_row_is_destructive() -> None:
     answer = level_in_force(
-        _row("caution", "lvl.flow.run"), high_risk=False, steps={"lvl.widget.gone": None}
+        _row("caution", "lvl.flow.run"), high_risk=False, steps=[("lvl.widget.gone", None)]
     )
     assert answer == LevelInForce(
         "destructive",
@@ -427,16 +460,18 @@ def test_the_raise_never_lowers_and_names_no_rule_when_it_changes_nothing() -> N
 
 def test_a_step_is_worked_out_with_the_same_high_risk() -> None:
     flow = _row("caution", "lvl.flow.run", changes_rights=False)
-    steps = {"keycloak.user.reset_password": Step(_op("keycloak.user.reset_password"))}
-    assert level_in_force(flow, high_risk=True, steps=steps) == LevelInForce(
+    reset = _op("keycloak.user.reset_password")
+    high = [("keycloak.user.reset_password", Step(reset, high_risk=True))]
+    normal = [("keycloak.user.reset_password", Step(reset, high_risk=False))]
+    assert level_in_force(flow, high_risk=True, steps=high) == LevelInForce(
         "destructive", ("code_level", "highest_step:keycloak.user.reset_password")
     )
-    assert level_in_force(flow, high_risk=False, steps=steps).level == "dangerous"
+    assert level_in_force(flow, high_risk=False, steps=normal).level == "dangerous"
 
 
 def test_a_step_on_a_meho_connector_counts_as_inside_meho() -> None:
     flow = _row("caution", "lvl.flow.run", changes_rights=False)
-    steps = {"secret.move": Step(_op("secret.move"))}
+    steps = [("secret.move", Step(_op("secret.move"), high_risk=False))]
     assert level_in_force(flow, high_risk=False, steps=steps) == LevelInForce(
         "destructive", ("code_level", "highest_step:secret.move")
     )
@@ -601,11 +636,11 @@ def test_a_raise_to_destructive_still_counts_for_an_imported_row_with_no_preview
 
 
 def test_an_imported_step_with_no_preview_keeps_destructive() -> None:
-    step = Step(_imported_row("dangerous", "destructive"))
+    step = Step(_imported_row("dangerous", "destructive"), high_risk=False)
     answer = level_in_force(
         _row("caution", "lvl.flow.run"),
         high_risk=False,
-        steps={"POST:/plan/items": step},
+        steps=[("POST:/plan/items", step)],
         has_preview=False,
     )
     assert answer.level == "destructive"
@@ -634,12 +669,3 @@ def test_every_imported_no_preview_row_of_the_plan_is_what_the_code_gives() -> N
                 expected = ModelAnswer(row["answer"], row["rule"])
             assert _answers(answer) == {expected}, (row, stored, by_facts)
             assert not row["grant_runs"]
-
-
-def test_the_kubernetes_secret_to_vault_op_is_destructive_on_a_high_risk_target() -> None:
-    """The stored call writes a credential into Vault; its secret-read class stays."""
-    (table_row,) = [r for r in _table() if r["op_id"] == "k8s.secret.read_to_ref"]
-    assert (table_row["class"], table_row["credential"]) == ("credential_read", "write")
-    assert table_row["level_in_force"]["high_risk"] == "destructive"
-    assert table_row["level_in_force"]["normal"] == "dangerous"
-    assert table_row["level_in_force"]["every_call_waits"] is True

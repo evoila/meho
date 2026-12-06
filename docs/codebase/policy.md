@@ -341,9 +341,12 @@ passes a real mark yet.
 3. For a multi-step operation, the level in force of each declared step
    (`highest_step:<op_id>`), worked out with the same function, the
    high-risk mark of the target the step runs on (`Step.high_risk`) and the
-   step's own preview fact (`Step.has_preview`). A step that runs on the
-   parent's target (`Step.high_risk` is `None`) takes the parent's
-   `high_risk`. A
+   step's own preview fact (`Step.has_preview`). `Step.high_risk` has no
+   default: whoever builds a step passes the mark of its target, and for a
+   step on the parent's target that is the parent's mark. `steps` is a list
+   of pairs (op id, step), one for each declared call: when the operation
+   calls the same operation twice, each call is its own step with the mark
+   of its own target. The answer is the same in every order of the steps. A
    declared step with no row in the tenant counts as `destructive`. When
    every call of a step waits for a person, every call of the operation
    waits too (`step_always_waits:<op_id>`).

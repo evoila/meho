@@ -388,3 +388,34 @@ async def test_invalid_base64_raises_and_writes_nothing(
                 },
             )
     assert fake.secrets.kv.v2.put_calls == []
+
+
+async def test_the_registered_row_is_destructive_on_a_high_risk_target() -> None:
+    """MEHO's register path stores a credential write; the level reads it on a high-risk target."""
+    from sqlalchemy import select
+
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import EndpointDescriptor
+    from meho_backplane.operations import typed_register as tr_module
+    from meho_backplane.operations._preview import has_blast_radius_preview
+    from meho_backplane.operations.attribute_rules import facts_of
+    from meho_backplane.policy.level import level_in_force
+
+    op_id = "k8s.secret.read_to_ref"
+    with patch.object(tr_module, "encode_endpoint_text", AsyncMock(return_value=[0.1] * 384)):
+        await KubernetesConnector.register_operations()
+    async with get_sessionmaker()() as session:
+        row = (
+            await session.execute(
+                select(EndpointDescriptor).where(
+                    EndpointDescriptor.op_id == op_id, EndpointDescriptor.tenant_id.is_(None)
+                )
+            )
+        ).scalar_one()
+    assert facts_of(row).credential == "write"
+    assert (row.safety_level, row.requires_approval) == ("dangerous", True)
+    has_preview = has_blast_radius_preview(op_id)
+    normal = level_in_force(row, high_risk=False, has_preview=has_preview)
+    high = level_in_force(row, high_risk=True, has_preview=has_preview)
+    assert (normal.level, normal.always_waits) == ("dangerous", True)
+    assert (high.level, high.reasons[-1]) == ("destructive", "high_risk_target")

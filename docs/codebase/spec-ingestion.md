@@ -1885,6 +1885,26 @@ every import: `answer_changes` in `ingest/group_attributes.py` compares
 the nine answers of the row before the import (`stored_answers`) with
 the answers after it.
 
+**An operation that becomes a delete.** A new import can turn an
+operation into a delete without changing its method, path or parameter
+schema, for example when only its `operationId` gets a delete name. When
+the import's delete decision (`deletes_at_import`) goes from "no" to
+"yes", and the stored answer of the operation says it does not delete,
+the group loses the person's mark. `new_delete_decision` in
+`ingest/group_attributes.py` reports this as one more change, so the same
+step clears the mark and writes the audit row; the change names the
+operation with `fact: "deletes_at_import"`, `value_before: false` and
+`value_after: true`. Clearing the confirm keeps the stored answers of the
+operations. The import itself can raise the stored risk level or turn
+approval on, as every import does. Only this change counts: a decision that was "yes"
+already, or that was empty (a row imported with an earlier release), keeps
+the mark. So the answer "does not delete" that a person gives after the
+import keeps the mark on each new import of the same file. For a group that is
+not confirmed, the console review drawer lists each operation whose
+import decision is "deletes" while its stored answer is "does not
+delete". The list does not say which change cleared the confirm; the
+audit row names it.
+
 Each import that clears a person's mark on a group, or replaces it with
 the pack's mark, writes one audit row
 `meho_connector_import_changed_confirmed_answers` for that group, class

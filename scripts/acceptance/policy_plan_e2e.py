@@ -27,12 +27,13 @@ A "who approves" case whose request can never wait (the cases say so) is
 "proven by test": no run can cover it, and its note names the tests in the
 repo that prove it (:data:`PROVEN_BY`). That holds only when a named test
 checks the cell and the case's answer equals the answer that test expects,
-read from the tests' own tables (``policy_plan_pinned.py``). A cell no named
+read from a data file made from the tests' own tables
+(``policy_plan_pinned.json``, read by ``policy_plan_pinned.py``). A cell no named
 test checks is "not covered", and so is a "Reader never waits" case of
 another role or another relation. When the answers differ, the line is
 "differs from the test": the cell counts as not covered, the summary names
-it, and the run ends with exit code 1. A test table that cannot be read
-(a missing file, an error in the file) gives the same "differs from the
+it, and the run ends with exit code 1. A data file that cannot be read
+(missing, not JSON, a table missing) gives the same "differs from the
 test" line for each cell it touches, and the run goes on to the next case.
 
 A result line holds only fixed fields from an answer of MEHO, each checked
@@ -959,8 +960,8 @@ def _proven_or_differs(line: Line, case: dict[str, Any], request: str) -> Line:
     except PinnedTableError as exc:
         return line.differs(f"cannot read the test's table: {exc}")
     except Exception as exc:
-        # Any other fault in a file the tables come from (a missing file, a
-        # name the table needs): the cell is not proven and the run goes on.
+        # Any other fault in the data file (a missing file, a file that is
+        # not JSON): the cell is not proven and the run goes on.
         # Only the kind of error goes into the line, never its text.
         return line.differs(f"cannot read the test's table: {type(exc).__name__}")
     return line.differs("; ".join(found)) if found else line.proven(request)

@@ -124,16 +124,25 @@ policy changes, its cases change with it.
 
 A cell is "proven by test" only when a named test checks that cell, and
 the plan's answer for it equals the answer that the test expects. The runner reads that answer
-from the tests' own tables (`scripts/acceptance/policy_plan_pinned.py`),
-not from a copy:
+from one data file, `scripts/acceptance/policy_plan_pinned.json`
+(`scripts/acceptance/policy_plan_pinned.py` reads it). The file is plain
+JSON, made from the tests' own tables:
 
-- may approve or not: `APPROVE_TABLE` in
+- may approve or not: `APPROVE_TABLE` and `_expected` in
   `backend/tests/test_policy_approve_rule.py`, the table of
   `test_every_cell_of_the_approve_table`;
 - for a request whose call runs at once, that each kind of caller that
   makes it runs at its level: `DEFAULT_GRID` in
   `backend/tests/test_policy_model.py`, the table of
   `test_every_cell_of_the_default_grid`.
+
+The test `backend/tests/test_policy_plan_pinned_file.py` fails when the
+file and these tables differ. Its message holds the command that writes
+the file. Run it from `backend/`:
+
+```bash
+MEHO_WRITE_POLICY_PLAN_PINNED=1 uv run pytest tests/test_policy_plan_pinned_file.py
+```
 
 Before it uses an answer, the runner checks that the named test checks
 this cell: the role, the risk level and the relation (and, for a call
@@ -153,10 +162,10 @@ what the plan says and what the test expects. The cell counts as "not
 covered" in the summary, which names it on a `[DIFFERS]` line, and the run ends with
 exit code 1. With the plan of release 0.50, none of the 33 cells differs.
 
-When the runner cannot read a test's table (a file is missing, or a file
-has an error), each cell that needs the table gets the same "differs
+When the runner cannot read the data file (the file is missing, is not
+JSON, or lacks a table), each cell that needs it gets the same "differs
 from the test" line, and its note names the kind of error. The run goes
-on with the next case.
+on with the next case, and ends with exit code 1.
 
 "Proven by test" is decided first, before the console way and before any
 login. A cell whose request can wait, but that lacks a login or a way in,

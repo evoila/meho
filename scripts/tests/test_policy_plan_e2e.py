@@ -750,51 +750,54 @@ class RunnerTest(unittest.TestCase):
 
     def test_every_proven_cell_of_the_plan_has_the_answer_the_tests_pin(self) -> None:
         pinned = sys.modules["policy_plan_pinned"]
-        # The answers come from the files of the tests that the notes name.
-        for path, name in (
-            (pinned.APPROVE_TEST, runner_module.APPROVE_TABLE_TEST),
-            (pinned.GRID_TEST, runner_module.DEFAULT_GRID_TEST),
-        ):
-            self.assertEqual(path, cases_module.ROOT / name.partition("::")[0])
+        # The answers come from the data file next to the module.
+        self.assertEqual(
+            pinned.DATA_FILE, cases_module.ROOT / "scripts/acceptance/policy_plan_pinned.json"
+        )
         for case in cases_module.generate(PLAN)["cases"]:
             request = case["expect"].get("request")
             if case["table"] == "approve" and request in runner_module.PROVEN_BY:
                 self.assertEqual(runner_module._pinned_differences(case, request), [], case["id"])
 
-    def test_a_test_file_without_its_table_makes_the_cell_differ(self) -> None:
-        empty = self.folder / "test_empty.py"
-        empty.write_text("APPROVE_TABLE = {}\n", encoding="utf-8")
+    def _run_with_data_file(self, path: Path) -> tuple[int, str, list[dict[str, Any]]]:
+        """Run the runner with *path* as the data file of the pinned answers."""
         pinned = sys.modules["policy_plan_pinned"]
-        pinned._approve.cache_clear()
-        self.addCleanup(pinned._approve.cache_clear)
-        with (
-            unittest.mock.patch.object(pinned, "APPROVE_TEST", empty),
-            unittest.mock.patch.object(pinned, "ROOT", self.folder),
-        ):
+        pinned._data.cache_clear()
+        self.addCleanup(pinned._data.cache_clear)
+        with unittest.mock.patch.object(pinned, "DATA_FILE", path):
             code, text, _, lines = self.run_runner()
-        differs = [x for x in lines if x["result"] == "differs from the test"]
-        self.assertEqual(len(differs), 33)
-        self.assertFalse([x for x in lines if x["result"] == "proven by test"])
-        self.assertIn("cannot read the test's table: test_empty.py has no", differs[0]["note"])
-        self.assertIn("_LEVELS, _expected", differs[0]["note"])
-        self.assertEqual(code, 1, text)
+        return code, text, lines
 
-    def test_a_broken_table_file_makes_each_cell_differ_and_the_run_goes_on(self) -> None:
-        broken = self.folder / "test_broken.py"
-        broken.write_text(
-            "_LEVELS = UNKNOWN_LEVELS\nAPPROVE_TABLE = {}\ndef _expected(*args): pass\n",
-            encoding="utf-8",
-        )
+    def test_a_data_file_without_its_table_makes_the_cell_differ(self) -> None:
         pinned = sys.modules["policy_plan_pinned"]
-        for table, kind in ((broken, "NameError"), (self.folder / "gone.py", "FileNotFoundError")):
+        whole = json.loads(pinned.DATA_FILE.read_text(encoding="utf-8"))
+        no_table = {"default_grid": whole["default_grid"]}
+        word = copy.deepcopy(whole)
+        word["approve_table"]["may_approve"]["Admin"]["safe"]["own"] = "yes"
+        for data, fault in (
+            (no_table, "no approve_table or no default_grid"),
+            (word, "approve_table.may_approve is not role -> level -> relation -> true/false"),
+        ):
+            with self.subTest(fault=fault):
+                path = self.folder / "pinned.json"
+                path.write_text(json.dumps(data), encoding="utf-8")
+                code, text, lines = self._run_with_data_file(path)
+                differs = [x for x in lines if x["result"] == "differs from the test"]
+                self.assertEqual(len(differs), 33)
+                self.assertFalse([x for x in lines if x["result"] == "proven by test"])
+                note = f"differs from the test: cannot read the test's table: pinned.json: {fault}"
+                self.assertEqual({x["note"] for x in differs}, {note})
+                self.assertEqual(code, 1, text)
+
+    def test_a_broken_data_file_makes_each_cell_differ_and_the_run_goes_on(self) -> None:
+        broken = self.folder / "broken.json"
+        broken.write_text('{"approve_table": ', encoding="utf-8")
+        for path, kind in (
+            (broken, "JSONDecodeError"),
+            (self.folder / "gone.json", "FileNotFoundError"),
+        ):
             with self.subTest(kind=kind):
-                pinned._approve.cache_clear()
-                self.addCleanup(pinned._approve.cache_clear)
-                with (
-                    unittest.mock.patch.object(pinned, "APPROVE_TEST", table),
-                    unittest.mock.patch.object(pinned, "ROOT", self.folder),
-                ):
-                    code, text, _, lines = self.run_runner()
+                code, text, lines = self._run_with_data_file(path)
                 differs = [x for x in lines if x["result"] == "differs from the test"]
                 self.assertEqual(len(differs), 33, text)
                 note = f"differs from the test: cannot read the test's table: {kind}"

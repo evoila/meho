@@ -1017,6 +1017,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#upgrade-to-a-newer-release" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrade to a newer release
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#remove-everything" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3503,6 +3514,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#upgrade-to-a-newer-release" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrade to a newer release
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#remove-everything" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3551,8 +3573,9 @@
 
 <h1 id="try-meho-on-your-laptop">Try MEHO on your laptop<a class="headerlink" href="#try-meho-on-your-laptop" title="Permanent link">&para;</a></h1>
 <p>This page is for MEHO 0.50.0 and newer. With release v0.49.0, all steps
-work too, except the <code>--ca-file</code> way in Step 6. Releases before v0.49.0
-were not tested with this page.</p>
+work too, with two differences: Step 5 reads the certificate from
+another place (the step says how), and the <code>--ca-file</code> way in Step 6 is
+missing. Releases before v0.49.0 were not tested with this page.</p>
 <p>This page starts MEHO on your laptop in a small Kubernetes cluster made
 with <a href="https://kind.sigs.k8s.io/">kind</a>. At the end you are logged in
 with the <code>meho</code> command line tool, and <code>meho status</code> is green. Run the
@@ -3720,6 +3743,13 @@ the certificate of the authority that signed it (it is in the ConfigMap
 curl<span class="w"> </span>-fsS<span class="w"> </span>--cacert<span class="w"> </span>meho-ca.crt<span class="w"> </span>https://meho.localhost/healthz<span class="p">;</span><span class="w"> </span><span class="nb">echo</span>
 </code></pre></div>
 <p>It prints <code>{"status":"ok"}</code>.</p>
+<p>The ConfigMap <code>meho-core-ca</code> comes with MEHO 0.50.0. With v0.49.0, the
+first command says that the ConfigMap is not found. The certificate is
+then only in the Secret <code>meho-core-tls</code>. Save it from there, and run the
+<code>curl</code> command again:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>meho-core-tls<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.ca\.crt}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="w"> </span>&gt;<span class="w"> </span>meho-ca.crt
+curl<span class="w"> </span>-fsS<span class="w"> </span>--cacert<span class="w"> </span>meho-ca.crt<span class="w"> </span>https://meho.localhost/healthz<span class="p">;</span><span class="w"> </span><span class="nb">echo</span>
+</code></pre></div>
 <h2 id="step-6-trust-the-certificate">Step 6: Trust the certificate<a class="headerlink" href="#step-6-trust-the-certificate" title="Permanent link">&para;</a></h2>
 <p>The <code>meho</code> CLI and your browser trust only the authorities in the trust
 store of your system. Add the file <code>meho-ca.crt</code> to it. It is valid
@@ -3844,6 +3874,25 @@ certificate is self-signed. This does not stop your test.</p>
 <li>Run your first operations: see
   <a href="../../guides/first-operations/">First operations</a>.</li>
 </ul>
+<h2 id="upgrade-to-a-newer-release">Upgrade to a newer release<a class="headerlink" href="#upgrade-to-a-newer-release" title="Permanent link">&para;</a></h2>
+<p>Read <a href="../upgrades/">Upgrades</a> first. It says what an upgrade does, and
+lists what changes in each release.</p>
+<ol>
+<li>Run the lookup block of Step 4 again. It sets <code>TAG</code> to the newest
+   release. It also makes a new tenant id, which you must not use.</li>
+<li>
+<p>Set <code>TENANT</code> back to the id you kept in Step 4. If you lost it,
+   <code>helm get values meho -n meho</code> prints it under <code>coreKeycloak</code>, as
+   <code>firstTenantId</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="nv">TENANT</span><span class="o">=</span>&lt;the<span class="w"> </span>tenant<span class="w"> </span>id<span class="w"> </span>you<span class="w"> </span>kept&gt;
+</code></pre></div>
+</li>
+<li>
+<p>Run the install command of Step 4 again. Because it is
+   <code>helm upgrade --install</code>, it upgrades the install you have.</p>
+</li>
+<li>Run Step 7 again, so the CLI has the same release as MEHO.</li>
+</ol>
 <h2 id="remove-everything">Remove everything<a class="headerlink" href="#remove-everything" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>kind<span class="w"> </span>delete<span class="w"> </span>cluster<span class="w"> </span>--name<span class="w"> </span>meho
 </code></pre></div>

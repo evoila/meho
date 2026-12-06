@@ -1746,6 +1746,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="What helm upgrade does">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#when-a-migration-fails" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When a migration fails
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3396,6 +3413,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="What helm upgrade does">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#when-a-migration-fails" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When a migration fails
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3563,21 +3597,27 @@
 
 <h1 id="upgrades">Upgrades<a class="headerlink" href="#upgrades" title="Permanent link">&para;</a></h1>
 <p>MEHO upgrades are a standard <code>helm upgrade</code> with two things worth
-understanding before your first one: migrations run <em>before</em> the new
-version rolls, and Helm 4's server-side apply can surface
-field-ownership conflicts on clusters where someone once hand-patched
-the Deployment.</p>
+understanding before your first one: when the database migrations run
+(this depends on where your database is), and Helm 4's server-side apply
+can surface field-ownership conflicts on clusters where someone once
+hand-patched the Deployment.</p>
 <h2 id="what-helm-upgrade-does">What <code>helm upgrade</code> does<a class="headerlink" href="#what-helm-upgrade-does" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--version<span class="w"> </span>&lt;chart-version&gt;<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>-f<span class="w"> </span>values.yaml
+<span class="w">  </span>--version<span class="w"> </span>&lt;chart-version&gt;<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>-f<span class="w"> </span>values.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--wait<span class="w"> </span>--timeout<span class="w"> </span>20m
 </code></pre></div>
+<p><code>--wait</code> makes Helm wait until the new MEHO Pod is ready. Without it,
+Helm can say that the upgrade worked while the new Pod does not start
+and MEHO is down. With it, the command fails when the new Pod is not
+ready at the end of the time limit.</p>
+<p>Helm does these steps in this order:</p>
 <ol>
-<li>The <strong>pre-upgrade migration Job</strong> runs every pending database
-   migration first. If a migration fails, the release fails and the
-   old Pods keep serving — an unmigrated schema never meets a new
-   application version. Failed Jobs are retained for ten minutes for
-   <code>kubectl logs</code>.</li>
-<li>Only after migrations succeed does the new Deployment roll.</li>
+<li>Helm replaces the ConfigMap <code>meho-config</code> (the settings of MEHO) and
+   runs the pre-upgrade setup Jobs of the chart. The old Pod keeps
+   serving, with the settings it read when it started.</li>
+<li><strong>Only with your own PostgreSQL:</strong> the Job <code>meho-migrate</code> runs the
+   database migrations. The old Pod keeps serving while it runs. When
+   it fails, Helm stops here.</li>
 <li>The old Pod stops before the new Pod starts (update strategy
    <code>Recreate</code>). Old and new code never share the database. The old Pod
    keeps serving for 5 seconds, so no request runs into a closed Pod.
@@ -3585,18 +3625,67 @@ the Deployment.</p>
    to 60 seconds. An operation that still runs then is written to the
    audit log as <code>unfinished</code>: check its target before you run it again.
    Then the new Pod starts.</li>
+<li><strong>Only with the built-in PostgreSQL:</strong> the first container of the
+   new Pod, <code>migrate</code>, runs the database migrations. Only then does
+   MEHO start.</li>
+<li>When the new Pod is ready, Helm runs the setup Jobs that come after
+   an upgrade, for example the one of the built-in sign-in service
+   (Keycloak). <code>helm upgrade --wait</code> ends when they are done.</li>
 </ol>
+<h3 id="when-a-migration-fails">When a migration fails<a class="headerlink" href="#when-a-migration-fails" title="Permanent link">&para;</a></h3>
+<p><strong>With the built-in PostgreSQL</strong> (the default, <code>corePostgres.enabled:
+true</code>), the old Pod has already stopped. The <code>migrate</code> container fails,
+and Kubernetes starts it again and again. The new Pod does not get
+ready, <code>helm upgrade --wait</code> fails at the end of the time limit, and
+<strong>MEHO is down until you roll back</strong> (<a href="#rollback">Rollback</a>). Read the
+log of the migration while the new Pod is there:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>logs<span class="w"> </span>deploy/meho<span class="w"> </span>-c<span class="w"> </span>migrate
+</code></pre></div>
+<p>The line that starts with <code>migration_failed:</code> names the error.</p>
+<p><strong>With your own PostgreSQL</strong> (<code>corePostgres.enabled: false</code>), Helm
+stops before it changes the Deployment, and the old Pod keeps serving: a
+database that is not migrated never meets a new MEHO version. When the
+Job gives up, <code>helm upgrade</code> fails at once, not at the end of the time
+limit:</p>
+<div class="highlight"><pre><span></span><code>Error: UPGRADE FAILED: pre-upgrade hooks failed: resource Job/meho/meho-migrate not ready. status: Failed, message: Job Failed. failed: 1/1
+</code></pre></div>
+<p>The Job starts the migration again a few times
+(<code>migrationJob.backoffLimit</code>, 3 by default). When it gives up,
+Kubernetes deletes the Pod of the Job, and the log with it. After that,
+<code>kubectl logs</code> finds no Pod. So keep the log while the upgrade runs.
+In a second terminal, run this before you start <code>helm upgrade</code>:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>delete<span class="w"> </span>job<span class="w"> </span>meho-migrate<span class="w"> </span>--ignore-not-found
+kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span><span class="nb">wait</span><span class="w"> </span>--for<span class="o">=</span>create<span class="w"> </span>job/meho-migrate<span class="w"> </span>--timeout<span class="o">=</span>20m<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="o">&amp;&amp;</span><span class="w"> </span>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>logs<span class="w"> </span>-f<span class="w"> </span>job/meho-migrate<span class="w"> </span>&gt;<span class="w"> </span>meho-migrate.log
+</code></pre></div>
+<p>The first command deletes the failed Job of an earlier try. Without it,
+<code>kubectl wait</code> finds the old Job, and the log of the new Job is lost.
+The second command waits for the new Job and writes the log of its
+first try to <code>meho-migrate.log</code>. The line that starts with
+<code>migration_failed:</code> names the error.</p>
+<p>To see why the Job stopped:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>describe<span class="w"> </span>job<span class="w"> </span>meho-migrate
+</code></pre></div>
+<p><code>BackoffLimitExceeded</code> under <code>Events</code> means that every try failed.
+Kubernetes deletes the failed Job ten minutes after it stopped
+(<code>migrationJob.ttlSecondsAfterFinished</code>). Fix the cause, then run the
+same <code>helm upgrade</code> again.</p>
+<p>The names above are for a release called <code>meho</code> in the namespace
+<code>meho</code>. Change them when yours differ.</p>
 <p><strong>What an update costs:</strong> about one to two minutes without MEHO: the
 drain of the old Pod plus the start of the new one. This is the price of
 never running two versions against one database. Plan updates for a quiet
 time, and tell the people who use MEHO. The values <code>shutdown.drainSeconds</code>
 and <code>shutdown.preStopSleepSeconds</code> set the two limits.</p>
-<p>An upgrade ends the approval requests that still wait. A person approves
-one exact release of MEHO, so when the new version starts, every request
-that waits from the older version expires with the reason "MEHO was
-updated; ask again". An approved request that has not run yet is refused
-and does not run. The requester asks again under the new version. Tell
-the people who wait for an approval before you upgrade.</p>
+<p>An upgrade ends the approval requests that still wait, and the approved
+requests that have not run yet. A person approves one exact release of
+MEHO, so when the new version starts, each of these requests from the
+older version expires and does not run. Its field <code>expired_reason</code> is
+<code>release_changed</code>, and its field <code>expired_message</code> tells the requester:
+"MEHO was updated while the request waited, and an approval covers one
+exact release. Ask again." A request whose time had already run out expires with
+<code>deadline_passed</code> instead. The requester asks again under the new
+version. Tell the people who wait for an approval before you upgrade.</p>
 <p>Keep the image tag pinned and immutable (<code>v&lt;x.y.z&gt;</code> or
 <code>sha-&lt;git-sha&gt;</code>) — <code>:latest</code> is never published, and <code>:main</code> is a
 moving dev alias, not a deploy target.</p>
@@ -4557,7 +4646,7 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
-<td>17 built-in operations of the MEHO's own connectors (topology, targets, tools, spaces, vault, gh) move to a higher risk level, the level their declared facts give. No level goes down. 6 of them get the approval mark. For 12 of them the facts give <code>destructive</code>, but the operation has no preview that says what else is affected, so it registers at <code>dangerous</code> with approval needed. A satellite runner never runs a <code>dangerous</code> operation: a one-time satellite run of these operations is refused, and they run only from the central server. Each operation, with its old and new level and its rule: <code>gh.composite.repo_create</code> caution to dangerous, approval yes to yes (rule <code>changes_rights</code>); <code>gh.composite.sub_issue_move</code> safe to dangerous, approval no to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>spaces.import</code> caution to dangerous, approval yes to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>spaces.member.disable</code> caution to dangerous, approval yes to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>spaces.reassign</code> caution to dangerous, approval yes to yes (rule <code>deletes</code>); <code>spaces.unassign</code> caution to dangerous, approval yes to yes (rule <code>deletes</code>); <code>targets.register</code> caution to dangerous, approval yes to yes (rule <code>caller_address</code>); <code>targets.update</code> caution to dangerous, approval yes to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>tools.sign_out</code> caution to dangerous, approval yes to yes (rule <code>changes_rights</code>); <code>topology.annotate</code> caution to dangerous, approval no to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>topology.bulk_import</code> caution to dangerous, approval no to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>topology.create_node</code> caution to dangerous, approval no to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>topology.delete_node</code> caution to dangerous, approval no to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>topology.unannotate</code> caution to dangerous, approval no to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>vault.kv.generate</code> caution to dangerous, approval yes to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>vault.kv.patch</code> caution to dangerous, approval yes to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>vault.kv.put</code> caution to dangerous, approval yes to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>).</td>
+<td>16 built-in operations of the MEHO's own connectors (topology, targets, tools, spaces, vault, gh) move to a higher risk level, the level their declared facts give. No level goes down. 5 of them get the approval mark. For 11 of them the facts give <code>destructive</code>, but the operation has no preview that says what else is affected, so it registers at <code>dangerous</code> with approval needed. The operation <code>gh.composite.sub_issue_move</code> is new in this release and starts at the same kind of level: <code>dangerous</code>, with approval needed (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>, but it has no such preview). A satellite runner never runs a <code>dangerous</code> operation: a one-time satellite run of these operations is refused, and they run only from the central server. Each operation, with its old and new level and its rule: <code>gh.composite.repo_create</code> caution to dangerous, approval yes to yes (rule <code>changes_rights</code>); <code>spaces.import</code> caution to dangerous, approval yes to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>spaces.member.disable</code> caution to dangerous, approval yes to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>spaces.reassign</code> caution to dangerous, approval yes to yes (rule <code>deletes</code>); <code>spaces.unassign</code> caution to dangerous, approval yes to yes (rule <code>deletes</code>); <code>targets.register</code> caution to dangerous, approval yes to yes (rule <code>caller_address</code>); <code>targets.update</code> caution to dangerous, approval yes to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>tools.sign_out</code> caution to dangerous, approval yes to yes (rule <code>changes_rights</code>); <code>topology.annotate</code> caution to dangerous, approval no to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>topology.bulk_import</code> caution to dangerous, approval no to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>topology.create_node</code> caution to dangerous, approval no to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>topology.delete_node</code> caution to dangerous, approval no to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>topology.unannotate</code> caution to dangerous, approval no to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>vault.kv.generate</code> caution to dangerous, approval yes to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>vault.kv.patch</code> caution to dangerous, approval yes to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>); <code>vault.kv.put</code> caution to dangerous, approval yes to yes (rule <code>cannot_be_undone</code>, which gives <code>destructive</code>).</td>
 <td>A person's call of these operations in the web interface waits for approval. Another person's call at <code>dangerous</code> is approved only by a tenant admin: a member of the tenant's Admins group, or a platform admin who has no other role in that tenant. Check the standing grants and run approvals of the automation accounts that call these operations: a call may wait for a person's approval. While <code>PREVIEW_TYPED_WRITES</code> is off, the agent preview of an operation that got the approval mark opens exactly when it opened before; its answer names the new level, the reason, who may approve (while <code>POLICY_ENGINE_SHADOW</code> is on) and that the call needs approval.</td>
 </tr>
 <tr>

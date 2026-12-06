@@ -1324,7 +1324,7 @@ meho broadcast watch [flags]
 
 ## `meho connector`
 
-Ingest vendor specs and review connectors (ingest / ingest-status / list / catalog / review / edit-group / edit-op / confirm-group / enable / enable-reads / disable / delete / overrides / remove-override / tenant-setting)
+Ingest vendor specs and review connectors (ingest / ingest-status / list / catalog / review / groups / edit-group / edit-op / confirm-group / enable / enable-reads / disable / delete / overrides / remove-override / tenant-setting)
 
 ```
 meho connector

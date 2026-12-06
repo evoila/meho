@@ -90,7 +90,7 @@ import (
 func NewRootCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:          "connector",
-		Short:        "Ingest vendor specs and review connectors (ingest / ingest-status / list / catalog / review / edit-group / edit-op / confirm-group / enable / enable-reads / disable / delete / overrides / remove-override / tenant-setting)",
+		Short:        "Ingest vendor specs and review connectors (ingest / ingest-status / list / catalog / review / groups / edit-group / edit-op / confirm-group / enable / enable-reads / disable / delete / overrides / remove-override / tenant-setting)",
 		SilenceUsage: true,
 	}
 	cmd.AddCommand(newIngestCmd())

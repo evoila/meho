@@ -21,12 +21,12 @@ const fullUserID = "5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f"
 
 // groupsRouteText is the answer text the route sends for a confirmed
 // group: the time is UTC with its offset.
-const groupsRouteText = `{"items":[{"connector_id":"example-rest-2026-04","scope":"tenant",` +
+const groupsRouteText = `{"items":[{"connector_id":"example-rest-2026-04","product":"example","scope":"tenant",` +
 	`"group_key":"items","name":"Items","review_status":"enabled",` +
 	`"attributes_confirmed_by":"` + fullUserID + `",` +
 	`"attributes_confirmed_at":"2026-11-29T10:00:00Z",` +
 	`"imported_op_count":3,"enabled_op_count":2,"undeclared_op_count":0}],` +
-	`"connectors":[{"connector_id":"example-rest-2026-04","scope":"tenant","ungrouped_imported_op_count":0}]}`
+	`"connectors":[{"connector_id":"example-rest-2026-04","product":"example","scope":"tenant","ungrouped_imported_op_count":0}]}`
 
 func groupsFixture() api.ImportedGroupsResponse {
 	who := fullUserID
@@ -34,19 +34,19 @@ func groupsFixture() api.ImportedGroupsResponse {
 	return api.ImportedGroupsResponse{
 		Items: []api.ImportedGroupRow{
 			{
-				ConnectorId: "example-rest-1.0", Scope: api.ImportedGroupRowScopeTenant,
+				ConnectorId: "example-rest-1.0", Product: "example-product-current-name", Scope: api.ImportedGroupRowScopeTenant,
 				GroupKey: "items", Name: "Items", ReviewStatus: "enabled",
 				AttributesConfirmedBy: &who, AttributesConfirmedAt: &at,
 				ImportedOpCount: 3, EnabledOpCount: 2, UndeclaredOpCount: 1,
 			},
 			{
-				ConnectorId: "example-rest-1.0", Scope: api.ImportedGroupRowScopeTenant,
+				ConnectorId: "example-rest-1.0", Product: "example-product-former-name", Scope: api.ImportedGroupRowScopeTenant,
 				GroupKey: "users", Name: "Users", ReviewStatus: "staged",
 				ImportedOpCount: 4, UndeclaredOpCount: 4,
 			},
 		},
 		Connectors: []api.ImportedConnectorRow{
-			{ConnectorId: "example-rest-1.0", Scope: api.ImportedConnectorRowScopeTenant, UngroupedImportedOpCount: 2},
+			{ConnectorId: "example-rest-1.0", Product: "example", Scope: api.ImportedConnectorRowScopeTenant, UngroupedImportedOpCount: 2},
 		},
 	}
 }
@@ -83,14 +83,17 @@ func TestRunGroupsPrintsTheTable(t *testing.T) {
 		"CONFIRMED BY",
 		"items",
 		"users",
-		"example-rest-1.0 (tenant): 2 imported operation(s) in no group",
+		"example-rest-1.0 (tenant, product example): 2 imported operation(s) in no group",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("output has no %q:\n%s", want, text)
 		}
 	}
-	itemsLine, usersLine := "", ""
+	headerLine, itemsLine, usersLine := "", "", ""
 	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "CONNECTOR ") {
+			headerLine = line
+		}
 		if strings.Contains(line, " items ") {
 			itemsLine = line
 		}
@@ -101,7 +104,13 @@ func TestRunGroupsPrintsTheTable(t *testing.T) {
 	if !strings.Contains(itemsLine, " "+fullUserID+" 2026-11-29 ") {
 		t.Fatalf("items row has no full confirmer and date: %q", itemsLine)
 	}
-	if !strings.Contains(usersLine, " no ") || !strings.HasSuffix(strings.TrimSpace(usersLine), "4") {
+	if !strings.HasSuffix(strings.TrimSpace(headerLine), " UNDECLARED PRODUCT") {
+		t.Fatalf("header has no PRODUCT as its last column: %q", headerLine)
+	}
+	if !strings.HasSuffix(itemsLine, " 1 example-product-current-name") {
+		t.Fatalf("items row has no full product name last: %q", itemsLine)
+	}
+	if !strings.Contains(usersLine, " no ") || !strings.HasSuffix(usersLine, " 4 example-product-former-name") {
 		t.Fatalf("users row: %q", usersLine)
 	}
 }

@@ -14,6 +14,9 @@ Route inventory::
 
     GET   /ui/connectors/registry/{connector_id}/review
     GET   /ui/connectors/registry/{connector_id}/review/groups/{group_key}
+    GET   /ui/connectors/registry/{connector_id}/review/waiting-groups
+    POST  /ui/connectors/registry/{connector_id}/review/groups/{group_key}/confirm-attributes
+    POST  /ui/connectors/registry/{connector_id}/review/confirm-groups
     PATCH /ui/connectors/registry/{connector_id}/operations/{op_id:path}
 
 The two ``GET`` reads are **operator-level** via
@@ -48,10 +51,12 @@ keeps the whole family ahead of the bare detail route.
 
 from __future__ import annotations
 
+from functools import partial
+
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
-from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
     require_ui_operator,
@@ -64,9 +69,16 @@ from meho_backplane.ui.routes.connectors.operator import (
     resolve_role_probe,
 )
 from meho_backplane.ui.routes.connectors.review_attributes import submit_confirm
+from meho_backplane.ui.routes.connectors.review_bulk import (
+    GROUP_CONFIRMED_EVENT,
+    render_waiting_groups,
+    submit_bulk_confirm,
+)
 from meho_backplane.ui.routes.connectors.review_drawer import (
     CONNECTOR_ID_MAX,
     GROUP_KEY_MAX,
+    _require_operator_role,
+    _require_review_role,
     render_group_body,
     render_review_drawer,
     submit_op_edit,
@@ -181,24 +193,82 @@ async def _confirm_handler(
     """``POST .../{connector_id}/review/groups/{group_key}/confirm-attributes``.
 
     "Confirm as suggested": on success the group body renders again with
-    the new mark; otherwise a panel says why nothing was stored. The REST
-    handler checks the role against the group's scope.
+    the new mark, and the ``meho:review-group-confirmed`` event loads the
+    "not confirmed" table again; otherwise a panel says why nothing was
+    stored. The read role of the drawer is checked first, and a refusal
+    that tells about the connector is shown only to a person who may open
+    the drawer. The REST handler checks the role against the group's scope.
     """
     operator = await _resolve_operator(session_ctx)
     if not 0 < len(connector_id) <= CONNECTOR_ID_MAX or not 0 < len(group_key) <= GROUP_KEY_MAX:
         raise HTTPException(status_code=404, detail="group not found")
+    _require_review_role(operator, None)
     panel = await submit_confirm(
-        request, connector_id=connector_id, group_key=group_key, operator=operator
+        request,
+        connector_id=connector_id,
+        group_key=group_key,
+        operator=operator,
+        require_read_role=partial(_require_operator_role, operator),
     )
     if panel is not None:
         return panel
-    return await render_group_body(
+    response = await render_group_body(
         request,
         connector_id=connector_id,
         group_key=group_key,
         session_ctx=session_ctx,
         operator=operator,
         is_tenant_admin=role_probe.is_tenant_admin,
+    )
+    response.headers["HX-Trigger"] = GROUP_CONFIRMED_EVENT
+    return response
+
+
+def _can_confirm(operator: Operator) -> bool:
+    """Show the tick boxes to an Admin of the tenant or a platform admin.
+
+    The service checks the role against the group's scope on the click.
+    """
+    return operator.tenant_role is TenantRole.TENANT_ADMIN or operator.platform_admin
+
+
+async def _waiting_groups_handler(
+    request: Request,
+    connector_id: str,
+    session_ctx: UISessionContext = _require_session_dep,
+) -> HTMLResponse:
+    """``GET .../{connector_id}/review/waiting-groups`` -- the "not confirmed" table."""
+    operator = await _resolve_operator(session_ctx)
+    return await render_waiting_groups(
+        request,
+        connector_id=connector_id,
+        session_ctx=session_ctx,
+        operator=operator,
+        can_confirm=_can_confirm(operator),
+    )
+
+
+async def _bulk_confirm_handler(
+    request: Request,
+    connector_id: str,
+    session_ctx: UISessionContext = _require_session_dep,
+) -> HTMLResponse:
+    """``POST .../{connector_id}/review/confirm-groups`` -- confirm the ticked groups.
+
+    The route checks the read role of the drawer first. The service checks
+    the person, the role and every ticked group before it stores anything.
+    The ticked groups are read from the form, so this route takes no
+    dependency that FastAPI could read as the body.
+    """
+    operator = await _resolve_operator(session_ctx)
+    form = await request.form()
+    return await submit_bulk_confirm(
+        request,
+        connector_id=connector_id,
+        ticked=[value for value in form.getlist("group") if isinstance(value, str)],
+        session_ctx=session_ctx,
+        operator=operator,
+        can_confirm=_can_confirm(operator),
     )
 
 
@@ -258,6 +328,20 @@ def build_review_router() -> APIRouter:
         _confirm_handler,
         methods=["POST"],
         name="ui_connectors_registry_review_group_confirm",
+        response_class=HTMLResponse,
+    )
+    router.add_api_route(
+        "/ui/connectors/registry/{connector_id}/review/waiting-groups",
+        _waiting_groups_handler,
+        methods=["GET"],
+        name="ui_connectors_registry_review_waiting_groups",
+        response_class=HTMLResponse,
+    )
+    router.add_api_route(
+        "/ui/connectors/registry/{connector_id}/review/confirm-groups",
+        _bulk_confirm_handler,
+        methods=["POST"],
+        name="ui_connectors_registry_review_confirm_groups",
         response_class=HTMLResponse,
     )
     router.add_api_route(

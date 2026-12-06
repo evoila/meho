@@ -16,7 +16,10 @@ database error, and the import must see the confirmation it waited for:
 * the grouping step reads the mark under the same lock before it gives the
   group the pack's mark;
 * the step that puts an operation into a group locks the groups first, so
-  it waits for an import that holds them.
+  it waits for an import that holds them;
+* the console step that confirms many groups locks their operations before
+  it checks them, so an edit of an operation that comes in during the step
+  waits, and then sees the confirmed group.
 """
 
 from __future__ import annotations
@@ -38,12 +41,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationGroup
+from meho_backplane.operations.ingest import bulk_confirm as bulk_confirm_module
 from meho_backplane.operations.ingest import register_ingested as register_ingested_module
+from meho_backplane.operations.ingest._internals import ConnectorScope
 from meho_backplane.operations.ingest._llm_grouping_internals import (
     ASSIGN_OPS_SYSTEM_PROMPT,
     PROPOSE_GROUPS_SYSTEM_PROMPT,
 )
 from meho_backplane.operations.ingest._upsert import build_upsert_context, upsert_one_operation
+from meho_backplane.operations.ingest.bulk_confirm import (
+    confirm_groups_as_suggested,
+    waiting_groups,
+)
 from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
 from meho_backplane.operations.ingest.group_attributes import (
     OP_IMPORT_CHANGED_CONFIRMED_ANSWERS,
@@ -684,3 +693,66 @@ async def test_confirmation_does_not_wait_for_the_grouping_model(
     assert result.operations_assigned == 0
     group = await _group(product)
     assert group.attributes_confirmed_by == "person-b"
+
+
+@pytest.mark.usefixtures("pg_engine")
+async def test_an_edit_during_the_bulk_confirm_waits_and_sees_the_confirmed_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bulk step checks the group, then an edit switches on one of its operations.
+
+    The step is held after its checks, before its first write, until the
+    edit waits for a lock. The edit waits for the step's lock on the
+    operation row, and writes after the step commits: the group holds the
+    step's mark, and the operation holds the stored answer and the edit.
+    """
+    product = f"example-{uuid.uuid4().hex[:8]}"
+    await _seed(product, confirmed_by=None)
+    scope = ConnectorScope(product=product, version=_VERSION, impl_id=_IMPL_ID, tenant_id=None)
+    async with get_sessionmaker()() as session:
+        [waiting] = await waiting_groups(session, scope)
+
+    async def switch_on_the_list(session: AsyncSession) -> None:
+        row = await session.scalar(
+            select(EndpointDescriptor).where(
+                EndpointDescriptor.product == product, EndpointDescriptor.op_id == _LIST
+            )
+        )
+        assert row is not None
+        row.is_enabled = True
+
+    edits: list[asyncio.Task[Any]] = []
+    real_confirm_group = bulk_confirm_module.confirm_group
+
+    async def held_confirm_group(*args: Any, **kwargs: Any) -> int:
+        if not edits:
+            edits.append(asyncio.create_task(_in_session(switch_on_the_list)))
+            await _wait_until_a_request_waits_for_a_lock()
+        return await real_confirm_group(*args, **kwargs)
+
+    monkeypatch.setattr(bulk_confirm_module, "confirm_group", held_confirm_group)
+
+    try:
+        async with get_sessionmaker()() as confirmer:
+            confirmed = await confirm_groups_as_suggested(
+                confirmer,
+                scope,
+                checks={waiting.group_key: waiting.check},
+                confirmed_by="person-b",
+                now=datetime(2026, 1, 2, tzinfo=UTC),
+            )
+            await confirmer.commit()
+    finally:
+        for edit in edits:
+            await edit
+
+    assert confirmed == {"items": 2}
+    assert (await _group(product)).attributes_confirmed_by == "person-b"
+    async with get_sessionmaker()() as session:
+        listed = await session.scalar(
+            select(EndpointDescriptor).where(
+                EndpointDescriptor.product == product, EndpointDescriptor.op_id == _LIST
+            )
+        )
+    assert listed is not None
+    assert (listed.is_enabled, listed.effect) == (True, "read")

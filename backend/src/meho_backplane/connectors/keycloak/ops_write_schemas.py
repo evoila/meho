@@ -393,7 +393,7 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
-        credential="none",
+        credential="write",
         caller_address=False,
     ),
     KeycloakOp(
@@ -458,7 +458,7 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
-        credential="none",
+        credential="write",
         caller_address=False,
     ),
     KeycloakOp(

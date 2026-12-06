@@ -1769,12 +1769,12 @@ async def register_typed_operation(
         target system and nothing in MEHO's stores (MEHO's own record of
         the call does not count); ``"change"`` otherwise. ``None``
         (default) means not declared. Any other word raises
-        :class:`ValueError`. Stored on the row; no rule reads it yet.
+        :class:`ValueError`. Stored on the row; the rule table reads it.
     deletes
         ``True`` when a call removes an object, an entry or a membership,
         in the target system or in a MEHO store; ``False`` when it does
-        not. ``None`` (default) means not declared. Stored on the row; no
-        rule reads it yet. An op with ``deletes=True`` must also answer
+        not. ``None`` (default) means not declared. Stored on the row; the
+        rule table reads it. An op with ``deletes=True`` must also answer
         ``cannot_be_undone``; without the answer it is left out at
         registration (:data:`_MARK_FIT_CHECKS`).
     cannot_be_undone

@@ -313,15 +313,15 @@ def _member_write_op(
     verb: str,
     cmdlet: str,
     *,
-    changes_rights: bool,
+    changes_rights: bool | None = None,
     effect: Literal["read", "change"],
     deletes: bool,
     cannot_be_undone: bool,
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
-    credential: Credential,
-    caller_address: bool,
+    credential: Credential | None = None,
+    caller_address: bool | None = None,
     safety_level: Literal["dangerous", "destructive"],
 ) -> MsadOp:
     """Build one membership write op (add-member / remove-member); both wait for approval."""

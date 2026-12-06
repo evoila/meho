@@ -94,6 +94,10 @@ ops return the settings read from the registry, the peers as a list, a
 `reliable` flag (AnnounceFlags bit `0x4`) and the current source. The source
 can take a minute to change after a set.
 
+`peers` is an address from the caller: the server takes its time from those
+hosts. So a standing grant does not cover `winsrv.time.set`, and a person
+approves each call.
+
 The four `dangerous` ops (`power.reboot`, `power.shutdown`, `localuser.delete`,
 `feature.remove`) are `requires_approval=True` — a dispatch parks at
 `needs-approval` for a human decision (the rke2 write mold; no bespoke

@@ -223,9 +223,9 @@ def _power_op(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
-    credential: Credential,
-    caller_address: bool,
-    changes_rights: bool,
+    credential: Credential | None = None,
+    caller_address: bool | None = None,
+    changes_rights: bool | None = None,
 ) -> WsfcOp:
     """Build one dangerous+approval group power op (offline / online)."""
     return WsfcOp(

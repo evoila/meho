@@ -233,9 +233,9 @@ def _write(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
-    credential: Credential,
-    caller_address: bool,
-    changes_rights: bool,
+    credential: Credential | None = None,
+    caller_address: bool | None = None,
+    changes_rights: bool | None = None,
     safety_level: Literal["caution", "dangerous"] = "caution",
 ) -> AzureTypedOp:
     """One write of the ``migrate`` group. It waits for approval."""

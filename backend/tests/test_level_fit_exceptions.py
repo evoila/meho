@@ -221,17 +221,23 @@ async def test_a_package_operation_with_a_missing_fact_is_not_counted_as_built_i
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000007749")
 
-#: The SQL Server backup and restore: their ``path`` can be a network share, so
-#: it carries the address mark. The address rule keeps every call waiting for
-#: a person, also with an override that turns approval off, and the waiting
-#: call gets the agent preview. Each names the stored overrides and the
-#: ``CUSTOM_POLICY`` values where the mark opens its preview with the switch
-#: off and main gave none: an override that turns approval off, with
-#: ``CUSTOM_POLICY`` off.
+#: The operations with an input that holds an address the target connects to:
+#: the SQL Server backup path (it can be a network share), the DNS forwarders,
+#: the time servers, and the issuer URL of a Google identity provider. The
+#: input carries the address mark. The address rule keeps every call waiting
+#: for a person, also with an override that turns approval off, and the
+#: waiting call gets the agent preview. Each names the stored overrides and
+#: the ``CUSTOM_POLICY`` values where the mark opens its preview with the
+#: switch off and main gave none: an override that turns approval off, with
+#: ``CUSTOM_POLICY`` off. The SQL Server backup and restore are the same kind
+#: of case as the other three.
 _APPROVAL_OFF = (("tenant_false", "false"), ("install_false", "false"))
 _ADDRESS_FROM_CALLER: dict[str, tuple[tuple[str, str], ...]] = {
+    "gcloud-rest-1.0 gcloud.iam.workload_identity_pools.providers.create": _APPROVAL_OFF,
     "mssql-tds-2022.x mssql.backup.database": _APPROVAL_OFF,
     "mssql-tds-2022.x mssql.backup.restore": _APPROVAL_OFF,
+    "windns-ssh-2016.x windns.forwarder.set": _APPROVAL_OFF,
+    "winsrv-ssh-2022.x winsrv.time.set": _APPROVAL_OFF,
 }
 
 

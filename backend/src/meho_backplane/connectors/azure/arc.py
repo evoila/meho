@@ -212,9 +212,9 @@ def _op(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
-    credential: Credential,
-    caller_address: bool,
-    changes_rights: bool,
+    credential: Credential | None = None,
+    caller_address: bool | None = None,
+    changes_rights: bool | None = None,
 ) -> AzureTypedOp:
     """One operation of this family, in group ``arc``. Only ``safe`` needs no approval."""
     return AzureTypedOp(

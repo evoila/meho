@@ -80,8 +80,8 @@ def _create_op(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
-    credential: Credential,
-    caller_address: bool,
+    credential: Credential | None = None,
+    caller_address: bool | None = None,
 ) -> FreeipaTypedOp:
     """A write that creates one object, picked by *name_key*, with an optional description."""
     return write_op(
@@ -129,8 +129,8 @@ def _member_add_op(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
-    credential: Credential,
-    caller_address: bool,
+    credential: Credential | None = None,
+    caller_address: bool | None = None,
 ) -> FreeipaTypedOp:
     """A write that adds members to the rule ``name``.
 

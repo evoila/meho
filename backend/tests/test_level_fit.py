@@ -285,6 +285,51 @@ async def test_a_built_in_spec_list_names_each_op_with_a_missing_fact_and_regist
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fact", _OLDER_FACTS)
+async def test_a_built_in_builder_passes_a_left_out_fact_on_and_registers_the_next(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, fact: str
+) -> None:
+    """The Azure Migrate write builder without one fact, then a full operation."""
+    from meho_backplane.connectors.azure import migrate_write_ops, typed_ops
+
+    facts = {k: v for k, v in _CHANGE.items() if k not in ("effect", fact)}
+    facts["deletes"] = True
+    facts["cannot_be_undone"] = True
+    left_out = migrate_write_ops._write(
+        "azure.migrate.import.start",
+        "migrate_import_start",
+        "Import a CSV file of servers.",
+        "Imports a CSV file of servers into an Azure Migrate project.",
+        migrate_write_ops.IMPORT_START_PARAMS,
+        migrate_write_ops.IMPORT_START_RESPONSE,
+        migrate_write_ops._IMPORT_GUIDANCE,
+        effect="change",
+        safety_level="dangerous",
+        **facts,
+    )
+    assert getattr(left_out, fact) is None
+    full = next(op for op in migrate_write_ops.WRITE_OPS if op.op_id == "azure.migrate.job.list")
+    monkeypatch.setattr(typed_ops, "AZURE_TYPED_OPS", (left_out, full))
+    embedding = AsyncMock()
+    embedding.encode_one.return_value = [0.1] * 384
+
+    with capture_logs() as logs:
+        await typed_ops.register_azure_typed_operations(embedding_service=embedding)
+
+    reasons = {e["op_id"]: e["reason"] for e in _events(logs, "operation_left_out")}
+    assert set(reasons) == {"azure.migrate.import.start"}
+    assert f"it leaves out {fact}" in reasons["azure.migrate.import.start"]
+    stored = (
+        await session.execute(
+            select(EndpointDescriptor.op_id).where(
+                EndpointDescriptor.op_id.in_([left_out.op_id, full.op_id])
+            )
+        )
+    ).scalars()
+    assert set(stored) == {"azure.migrate.job.list"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fact", _OLDER_FACTS)
 async def test_a_package_operation_that_leaves_out_an_older_fact_keeps_its_level_and_mark(
     session: AsyncSession, fact: str
 ) -> None:

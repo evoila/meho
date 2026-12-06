@@ -1592,7 +1592,7 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
-        credential="none",
+        credential="write",
         caller_address=False,
     ),
     Bind9Op(
@@ -1624,7 +1624,7 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
-        credential="none",
+        credential="write",
         caller_address=False,
     ),
     Bind9Op(

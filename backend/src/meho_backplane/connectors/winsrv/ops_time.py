@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.winsrv.ops import SSH_TRANSPORT_NOTE, WinsrvOp
+from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -230,6 +231,7 @@ TIME_OPS: tuple[WinsrvOp, ...] = (
             "type": "object",
             "properties": {
                 "peers": {
+                    CALLER_ADDRESS_MARKER: True,
                     "type": "array",
                     "items": {
                         "type": "string",
@@ -282,7 +284,7 @@ TIME_OPS: tuple[WinsrvOp, ...] = (
         interrupts_service=False,
         credential="none",
         changes_rights=False,
-        caller_address=False,
+        caller_address=True,
         llm_instructions={
             "when_to_call": (
                 "Call while building a server, for example the first domain controller, "

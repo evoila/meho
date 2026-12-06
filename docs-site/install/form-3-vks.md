@@ -529,8 +529,9 @@ Then write `values.yaml`:
 ```yaml
 image:
   tag: v0.45.0
+# Only with no internet (Step 2). Otherwise leave out these four lines,
+# also the line "global:". An empty "global:" stops the install.
 global:
-  # Only with no internet (Step 2). Leave out these lines otherwise.
   imageRegistry: registry.example.com/meho
   imagePullSecrets:
     - name: registry-pull

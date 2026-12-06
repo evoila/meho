@@ -1780,8 +1780,7 @@ the operation.
   group loads again each time it opens. There is no REST route, no CLI
   command and no MCP tool for this step.
 - **Take the setup to another MEHO.** `GET /api/v1/connectors/{connector_id}/setup-file`,
-  the CLI verb `meho connector export <connector_id> [-o file]`, or the
-  button "Export setup file" in the console review drawer, writes the
+  or the CLI verb `meho connector export <connector_id> [-o file]` writes the
   setup file of the connector: the groups and their texts, and per
   imported operation its texts, category, labels, a stricter level or
   approval, its on/off state and its nine attributes, with the checksum

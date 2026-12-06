@@ -60,6 +60,11 @@ func newExportCmd() *cobra.Command {
 			"file is written. With -o the file is written as a private file\n" +
 			"that replaces an earlier one only when it is complete. Without -o\n" +
 			"the file goes to stdout.\n\n" +
+			"MEHO refuses the export when a text of the file holds a value of\n" +
+			"this install (an API file address, the tenant id, a login id, the\n" +
+			"name, id or secret path of a target) or what looks like a\n" +
+			"credential. The error names the operation or group and the field;\n" +
+			"correct that text and export again.\n\n" +
 			"Role: operator.",
 		Args:          cobra.ExactArgs(1),
 		SilenceUsage:  true,
@@ -98,6 +103,10 @@ func runExport(cmd *cobra.Command, opts exportOptions) error {
 	}
 	content, err := getSetupFile(cmd.Context(), backplaneURL, opts.ConnectorID, opts.Prefer)
 	if err != nil {
+		var refused *setupFileRefusedError
+		if errors.As(err, &refused) {
+			return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(refused.Error()), false)
+		}
 		var he *httpResponseError
 		if errors.As(err, &he) {
 			return renderHTTPStatus(cmd, backplaneURL, he.statusCode, he.body, false)
@@ -137,6 +146,18 @@ func checkSetupFile(content []byte) error {
 	return nil
 }
 
+// setupFileRefusedError is the 422 answer of the backplane when a text of the
+// file holds a value of the install or a credential. It names the operation or
+// group and the top-level field, never the value.
+type setupFileRefusedError struct {
+	detail api.SetupFileRefusalDetail
+}
+
+func (e *setupFileRefusedError) Error() string {
+	return fmt.Sprintf("the backplane refused the export: the text %s of %s holds %s. "+
+		"Correct the text and export again", e.detail.Field, e.detail.Where, e.detail.Kind)
+}
+
 // getSetupFile returns the raw bytes of the setup file, so the file on disk
 // is the one the backplane wrote (its checksum stays the same).
 func getSetupFile(ctx context.Context, backplaneURL, connectorID, prefer string) ([]byte, error) {
@@ -161,6 +182,9 @@ func getSetupFile(ctx context.Context, backplaneURL, connectorID, prefer string)
 	)
 	if err != nil {
 		return nil, err
+	}
+	if resp.JSON422 != nil {
+		return nil, &setupFileRefusedError{detail: resp.JSON422.Detail}
 	}
 	if resp.StatusCode() != http.StatusOK {
 		return nil, &httpResponseError{statusCode: resp.StatusCode(), body: resp.Body}

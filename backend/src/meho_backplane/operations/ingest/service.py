@@ -910,7 +910,7 @@ class ReviewService:
         :class:`~meho_backplane.operations.ingest.setup_file.NoImportedOperationsError`
         when it has no imported operation, and
         :class:`~meho_backplane.operations.ingest.setup_file.InstallValueInTextError`
-        when a text holds a value of the install. See
+        when a text holds a value of the install or a credential. See
         ``docs/codebase/connector-setup-file.md``.
         """
         from meho_backplane.operations.ingest.setup_file import (
@@ -933,6 +933,7 @@ class ReviewService:
                 connector_id=connector_id,
                 scope=scope,
                 reading_tenant_id=self._operator.tenant_id,
+                reading_sub=self._operator.sub,
                 with_agent_instructions=with_agent_instructions,
             )
         return render_setup_file(content)

@@ -28,6 +28,7 @@ from meho_backplane.api.v1.connectors_ingest import router as connectors_router
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
+    AuditLog,
     EndpointDescriptor,
     IngestedAuthProfile,
     OperationGroup,
@@ -598,6 +599,21 @@ async def _set_description(tenant: uuid.UUID, op_id: str, **values: Any) -> None
         await session.commit()
 
 
+def _refusal(response: Any) -> dict[str, Any]:
+    """The ``detail`` of a refused export, in the shape of the API description."""
+    assert response.status_code == 422, response.text
+    detail: dict[str, Any] = response.json()["detail"]
+    assert detail["error"] == "setup_file_text_refused"
+    assert set(detail) == {"error", "where", "field", "kind", "message"}
+    return detail
+
+
+async def _add_target(tenant: uuid.UUID, **values: Any) -> None:
+    async with get_sessionmaker()() as session:
+        session.add(Target(tenant_id=tenant, product=_PRODUCT, version=_VERSION, **values))
+        await session.commit()
+
+
 @pytest.mark.asyncio
 async def test_an_api_file_address_in_a_description_stops_the_export(
     client: TestClient,
@@ -608,45 +624,68 @@ async def test_an_api_file_address_in_a_description_stops_the_export(
         tenant, "GET:/items", custom_description=f"Lists the items. Spec: {_SPEC_URI}"
     )
 
-    response = _get(client, tenant_id=tenant)
+    detail = _refusal(_get(client, tenant_id=tenant))
 
-    assert response.status_code == 422, response.text
-    detail = response.json()["detail"]
-    assert "custom_description" in detail
-    assert "operation GET /items" in detail
-    assert "an API file address" in detail
+    assert detail["where"] == "operation GET /items"
+    assert detail["field"] == "custom_description"
+    assert detail["kind"] == "an API file address"
+    assert "custom_description" in detail["message"]
+    assert "operation GET /items" in detail["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_for_a_guidance_key_holds_neither_the_value_nor_the_key(
+    client: TestClient,
+) -> None:
+    """The whole body names the operation and the top-level field, and nothing more."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    await _set_description(
+        tenant, "GET:/items", llm_instructions={"steps": [{_SPEC_URI: "read it first"}]}
+    )
+
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    assert _refusal(response) == {
+        "error": "setup_file_text_refused",
+        "where": "operation GET /items",
+        "field": "llm_instructions",
+        "kind": "an API file address",
+        "message": (
+            "The text llm_instructions of operation GET /items holds an API file address, "
+            "which a setup file must not carry. Correct the text and export again."
+        ),
+    }
     assert _SPEC_URI not in response.text
+    assert "specs.example.test" not in response.text
+    assert "steps" not in response.text
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("instructions", "field", "kind"),
+    ("instructions", "kind"),
     [
-        ({"when_to_call": "Only for lab-vc-01."}, "llm_instructions.when_to_call", "name"),
-        ({"steps": [{"hint": "Use LAB-VC-01 first."}]}, "llm_instructions.steps[0].hint", "name"),
-        ({"hint": "TARGET_ID"}, "llm_instructions.hint", "id of a target"),
-        ({"hint": "TENANT_ID"}, "llm_instructions.hint", "tenant id"),
+        ({"when_to_call": "Only for example-target-01."}, "the name of a target"),
+        ({"steps": [{"hint": "Use EXAMPLE-TARGET-01 first."}]}, "the name of a target"),
+        ({"hint": "TARGET_ID"}, "the id of a target"),
+        ({"hint": "TENANT_ID"}, "the tenant id"),
+        ({"steps": [{"hint": "Read secret/example/creds first."}]}, "the secret path of a target"),
     ],
 )
 async def test_a_target_or_the_tenant_in_the_agent_instructions_stops_the_export(
-    client: TestClient, instructions: dict[str, Any], field: str, kind: str
+    client: TestClient, instructions: dict[str, Any], kind: str
 ) -> None:
     """Guidance at every depth is checked, for an Admin, who gets the guidance."""
     tenant = uuid.uuid4()
     target_id = uuid.uuid4()
     await _seed(tenant)
-    async with get_sessionmaker()() as session:
-        session.add(
-            Target(
-                id=target_id,
-                tenant_id=tenant,
-                name="lab-vc-01",
-                product=_PRODUCT,
-                version=_VERSION,
-                host="vc.example.test",
-            )
-        )
-        await session.commit()
+    await _add_target(
+        tenant,
+        id=target_id,
+        name="example-target-01",
+        host="vc.example.test",
+        secret_ref="secret/example/creds",
+    )
     text = json.dumps(instructions).replace("TARGET_ID", str(target_id))
     await _set_description(
         tenant, "GET:/items", llm_instructions=json.loads(text.replace("TENANT_ID", str(tenant)))
@@ -654,11 +693,79 @@ async def test_a_target_or_the_tenant_in_the_agent_instructions_stops_the_export
 
     response = _get(client, tenant_id=tenant, role="tenant_admin")
 
-    assert response.status_code == 422, response.text
-    detail = response.json()["detail"]
-    assert field in detail
-    assert kind in detail
-    assert "lab-vc-01" not in detail.lower()
+    detail = _refusal(response)
+    assert (detail["where"], detail["field"], detail["kind"]) == (
+        "operation GET /items",
+        "llm_instructions",
+        kind,
+    )
+    for value in ("example-target-01", str(target_id), str(tenant), "secret/example/creds"):
+        assert value not in response.text.lower(), value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("login", [_IMPORTER, _PERSON, _OVERRIDE_SETTER, "op-operator"])
+async def test_a_login_id_of_a_person_in_a_description_stops_the_export(
+    client: TestClient, login: str
+) -> None:
+    """The importer, a confirming person, a policy setter and the reader count."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    await _set_description(tenant, "GET:/items", custom_description=f"Ask {login} first.")
+
+    response = _get(client, tenant_id=tenant)
+
+    detail = _refusal(response)
+    assert (detail["field"], detail["kind"]) == ("custom_description", "the login id of a person")
+    assert login not in response.text
+
+
+@pytest.mark.asyncio
+async def test_a_login_id_from_the_audit_of_the_tenant_stops_the_export(
+    client: TestClient,
+) -> None:
+    tenant = uuid.uuid4()
+    login = "audited-person-5c1e"
+    await _seed(tenant)
+    async with get_sessionmaker()() as session:
+        session.add(
+            AuditLog(
+                tenant_id=tenant,
+                operator_sub=login,
+                method="GET",
+                path="/api/v1/example",
+                status_code=200,
+            )
+        )
+        await session.commit()
+    await _set_description(tenant, "GET:/items", custom_description=f"Ask {login} first.")
+
+    detail = _refusal(_get(client, tenant_id=tenant))
+
+    assert detail["kind"] == "the login id of a person"
+
+
+@pytest.mark.asyncio
+async def test_a_credential_in_nested_guidance_stops_the_export(client: TestClient) -> None:
+    """A made-up bearer credential, built from parts so no scanner reads it as real."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    credential = "Bear" + "er " + "".join(["mK7pQ2", "xZ9vL4", "nR8sT1", "wY3bC6"])
+    await _set_description(
+        tenant,
+        "GET:/items",
+        llm_instructions={"steps": [{"hint": f"Send Authorization: {credential}"}]},
+    )
+
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    detail = _refusal(response)
+    assert (detail["where"], detail["field"], detail["kind"]) == (
+        "operation GET /items",
+        "llm_instructions",
+        "what looks like a credential",
+    )
+    assert credential.split()[1] not in response.text
 
 
 @pytest.mark.asyncio
@@ -667,11 +774,7 @@ async def test_a_word_that_only_contains_a_target_name_does_not_stop_the_export(
 ) -> None:
     tenant = uuid.uuid4()
     await _seed(tenant)
-    async with get_sessionmaker()() as session:
-        session.add(
-            Target(tenant_id=tenant, name="items", product=_PRODUCT, host="items.example.test")
-        )
-        await session.commit()
+    await _add_target(tenant, name="items", host="items.example.test")
     await _set_description(tenant, "GET:/items", custom_description="Lists the itemsets.")
 
     response = _get(client, tenant_id=tenant)
@@ -683,17 +786,11 @@ async def test_a_word_that_only_contains_a_target_name_does_not_stop_the_export(
 async def test_a_target_name_in_a_label_stops_the_export(client: TestClient) -> None:
     tenant = uuid.uuid4()
     await _seed(tenant)
-    async with get_sessionmaker()() as session:
-        session.add(
-            Target(tenant_id=tenant, name="storage", product=_PRODUCT, host="s.example.test")
-        )
-        await session.commit()
+    await _add_target(tenant, name="storage", host="s.example.test")
 
-    response = _get(client, tenant_id=tenant)
+    detail = _refusal(_get(client, tenant_id=tenant))
 
-    assert response.status_code == 422, response.text
-    assert "labels.team" in response.json()["detail"]
-    assert "operation POST /items/create" in response.json()["detail"]
+    assert (detail["where"], detail["field"]) == ("operation POST /items/create", "labels")
 
 
 async def _set_policy(tenant: uuid.UUID, classifications: list[dict[str, Any]]) -> None:

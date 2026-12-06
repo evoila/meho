@@ -1317,12 +1317,6 @@ const (
 	UiConnectorsOverridesUiConnectorsOverridesGetParamsShowReduced UiConnectorsOverridesUiConnectorsOverridesGetParamsShow = "reduced"
 )
 
-// Defines values for UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParamsPrefer.
-const (
-	UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParamsPreferBuiltin UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParamsPrefer = "builtin"
-	UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParamsPreferTenant  UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParamsPrefer = "tenant"
-)
-
 // Defines values for RunbooksIndexUiRunbooksGetParamsStatus.
 const (
 	RunbooksIndexUiRunbooksGetParamsStatusDeprecated RunbooksIndexUiRunbooksGetParamsStatus = "deprecated"
@@ -12250,6 +12244,35 @@ type SettingsRevision struct {
 	Ts           time.Time               `json:"ts"`
 }
 
+// SetupFileRefusal The “422“ body of “GET /api/v1/connectors/{connector_id}/setup-file“.
+type SetupFileRefusal struct {
+	// Detail Why MEHO refused to write a setup file: which text to correct.
+	//
+	// It names the operation or group and the top-level field, never the
+	// value it found and never a key inside the field.
+	Detail SetupFileRefusalDetail `json:"detail"`
+}
+
+// SetupFileRefusalDetail Why MEHO refused to write a setup file: which text to correct.
+//
+// It names the operation or group and the top-level field, never the
+// value it found and never a key inside the field.
+type SetupFileRefusalDetail struct {
+	Error *string `json:"error,omitempty"`
+
+	// Field The top-level field of the text, e.g. `custom_description`.
+	Field string `json:"field"`
+
+	// Kind What the text holds, e.g. `an API file address`.
+	Kind string `json:"kind"`
+
+	// Message The whole sentence for a person.
+	Message string `json:"message"`
+
+	// Where The operation (`operation GET /items`) or group (`group reads`).
+	Where string `json:"where"`
+}
+
 // ShowTemplateResponse Full template surface returned by “meho_runbook_show_template“.
 //
 // The complete template including the ordered :attr:`steps` and the
@@ -15734,15 +15757,6 @@ type UiConnectorsRegistryListUiConnectorsRegistryGetParams struct {
 	Product *string                 `form:"product,omitempty" json:"product,omitempty"`
 	Kind    *UnderscoreKindFilter   `form:"kind,omitempty" json:"kind,omitempty"`
 }
-
-// UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParams defines parameters for UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet.
-type UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParams struct {
-	// Prefer The copy to export when the id names both: tenant or builtin.
-	Prefer *UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParamsPrefer `form:"prefer,omitempty" json:"prefer,omitempty"`
-}
-
-// UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParamsPrefer defines parameters for UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet.
-type UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParamsPrefer string
 
 // UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams defines parameters for UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGet.
 type UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams struct {
@@ -20196,9 +20210,6 @@ type ClientInterface interface {
 
 	// UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGet request
 	UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGet(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet request
-	UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet(ctx context.Context, connectorId string, params *UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBody request with any body
 	UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBody(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -26648,18 +26659,6 @@ func (c *Client) UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConne
 
 func (c *Client) UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGet(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetRequest(c.Server, connectorId)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet(ctx context.Context, connectorId string, params *UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetRequest(c.Server, connectorId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -50816,62 +50815,6 @@ func NewUiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdRe
 	return req, nil
 }
 
-// NewUiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetRequest generates requests for UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet
-func NewUiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetRequest(server string, connectorId string, params *UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "connector_id", runtime.ParamLocationPath, connectorId)
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/ui/connectors/registry/%s/setup-file", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	if params != nil {
-		queryValues := queryURL.Query()
-
-		if params.Prefer != nil {
-
-			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "prefer", runtime.ParamLocationQuery, *params.Prefer); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		queryURL.RawQuery = queryValues.Encode()
-	}
-
-	req, err := http.NewRequest("GET", queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
 // NewUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetRequest calls the generic UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGet builder with application/json body
 func NewUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetRequest(server string, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, body UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -59712,9 +59655,6 @@ type ClientWithResponsesInterface interface {
 	// UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetWithResponse request
 	UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetWithResponse(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse, error)
 
-	// UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetWithResponse request
-	UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetWithResponse(ctx context.Context, connectorId string, params *UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParams, reqEditors ...RequestEditorFn) (*UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetResponse, error)
-
 	// UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBodyWithResponse request with any body
 	UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBodyWithResponse(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse, error)
 
@@ -62385,7 +62325,7 @@ type GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON200      *map[string]interface{}
-	JSON422      *HTTPValidationError
+	JSON422      *SetupFileRefusal
 }
 
 // Status returns HTTPResponse.Status
@@ -68202,28 +68142,6 @@ func (r UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdRe
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-type UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	JSON422      *HTTPValidationError
-}
-
-// Status returns HTTPResponse.Status
-func (r UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -75850,15 +75768,6 @@ func (c *ClientWithResponses) UiConnectorsRegistryReviewWaitingGroupsUiConnector
 	return ParseUiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse(rsp)
 }
 
-// UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetWithResponse request returning *UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetResponse
-func (c *ClientWithResponses) UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetWithResponse(ctx context.Context, connectorId string, params *UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetParams, reqEditors ...RequestEditorFn) (*UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetResponse, error) {
-	rsp, err := c.UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGet(ctx, connectorId, params, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseUiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetResponse(rsp)
-}
-
 // UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBodyWithResponse request with arbitrary body returning *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse
 func (c *ClientWithResponses) UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBodyWithResponse(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse, error) {
 	rsp, err := c.UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBody(ctx, params, contentType, body, reqEditors...)
@@ -80792,7 +80701,7 @@ func ParseGetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse(rsp
 		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
-		var dest HTTPValidationError
+		var dest SetupFileRefusal
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -88441,32 +88350,6 @@ func ParseUiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorId
 	}
 
 	response := &UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
-		var dest HTTPValidationError
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON422 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseUiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetResponse parses an HTTP response from a UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetWithResponse call
-func ParseUiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetResponse(rsp *http.Response) (*UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &UiConnectorsRegistrySetupFileUiConnectorsRegistryConnectorIdSetupFileGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

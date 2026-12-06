@@ -293,6 +293,8 @@ from meho_backplane.operations.ingest.api_schemas import (
     ConnectorStatusFilter,
     GroupingResultModel,
     IngestionResultModel,
+    SetupFileRefusal,
+    SetupFileRefusalDetail,
 )
 from meho_backplane.operations.ingest.error_envelopes import build_attributes_not_confirmable_detail
 from meho_backplane.operations.ingest.exceptions import (
@@ -1498,6 +1500,13 @@ _SETUP_FILE_RESPONSES: dict[int | str, dict[str, Any]] = {
         "description": "The setup file (JSON). See docs/codebase/connector-setup-file.md.",
         "content": {"application/json": {"schema": {"type": "object"}}},
     },
+    422: {
+        "model": SetupFileRefusal,
+        "description": (
+            "A text of the file holds a value of this install or a credential. The "
+            "answer names the operation or group and the top-level field, not the value."
+        ),
+    },
 }
 
 
@@ -1541,8 +1550,10 @@ async def get_setup_file_endpoint(
     The role and the way the connector is found are those of the review
     read, with the same ``409`` and ``404`` answers. A connector without
     imported operations answers ``404``. A text that holds an API file
-    address, the tenant id, or the name or id of one of the tenant's
-    targets answers ``422`` and names the operation or group and the field.
+    address, the tenant id, the login id of one of the tenant's people, the
+    name, id or secret path of one of the tenant's targets, or what looks
+    like a credential answers ``422``. The answer names the operation or
+    group and the top-level field, never the value.
     """
     service = ReviewService(operator)
     try:
@@ -1561,8 +1572,12 @@ async def get_setup_file_endpoint(
     except NoImportedOperationsError as exc:
         raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except InstallValueInTextError as exc:
+        refusal = SetupFileRefusalDetail(
+            where=exc.where, field=exc.field, kind=exc.kind, message=str(exc)
+        )
         raise HTTPException(
-            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=refusal.model_dump(mode="json"),
         ) from exc
     return Response(
         content=content,

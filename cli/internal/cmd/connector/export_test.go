@@ -203,3 +203,44 @@ func TestRunExportPrintsNothingForAnAnswerThatIsNotASetupFile(t *testing.T) {
 		t.Fatalf("stderr = %q", errBuf.String())
 	}
 }
+
+// exportRefusalBody is the 422 answer of the backplane when a guidance key of
+// GET /items is an API file address: the operation and the top-level field.
+const exportRefusalBody = `{"detail":{"error":"setup_file_text_refused",` +
+	`"where":"operation GET /items","field":"llm_instructions","kind":"an API file address",` +
+	`"message":"The text llm_instructions of operation GET /items holds an API file address, ` +
+	`which a setup file must not carry. Correct the text and export again."}}`
+
+func TestConnectorExportShowsWhichTextToCorrect(t *testing.T) {
+	var query url.Values
+	backplane := exportBackplane(t, 422, exportRefusalBody, &query)
+	target := filepath.Join(t.TempDir(), "setup.json")
+	const earlier = "the earlier export"
+	if err := os.WriteFile(target, []byte(earlier), 0o600); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	cmd := newExportCmd()
+	var out, errBuf bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errBuf)
+	cmd.SetArgs([]string{"example-rest-1.0", "-o", target, "--backplane", backplane})
+
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("want an error for a refused export")
+	}
+	for _, want := range []string{"refused the export", "llm_instructions", "operation GET /items", "an API file address"} {
+		if !strings.Contains(errBuf.String(), want) {
+			t.Fatalf("stderr %q does not hold %q", errBuf.String(), want)
+		}
+	}
+	if out.Len() != 0 {
+		t.Fatalf("stdout should be empty, got %q", out.String())
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(got) != earlier {
+		t.Fatalf("the earlier file changed: %q", got)
+	}
+}

@@ -30,13 +30,13 @@ The setup file holds this work, so it can go to another MEHO.
   `llm_instructions` key in its operations, and `left_out` says
   `"llm_instructions: needs the Admin role"`.
 
-Ways in, all with the role Operator (like the review read):
+The export is on REST and on the command line. Both need the role Operator
+(like the review read):
 
 | Way | What |
 |---|---|
 | REST | `GET /api/v1/connectors/{connector_id}/setup-file[?prefer=tenant\|builtin\|legacy]` (`api/v1/connectors_ingest.py`, `get_setup_file_endpoint`) |
-| CLI | `meho connector export <connector_id> [-o file] [--prefer ...]` (`cli/internal/cmd/connector/export.go`). Without `-o` the file goes to stdout. The CLI first checks that the answer is a JSON object with the format name `meho-connector-setup` and version 1. Any other answer (for example a sign-in page with status 200) is an error, and nothing is written. With `-o` it writes through `privatefile.Write`: a private file (mode 600) in the same folder first, which then replaces the earlier file in one step. The CLI writes the bytes as the backplane sent them. |
-| Console | The button "Export setup file" in the review drawer of a connector (`ui/routes/connectors/setup_file_export.py`, route `GET /ui/connectors/registry/{connector_id}/setup-file[?prefer=tenant\|builtin]`). It shows for an Operator or Admin of the tenant, and only when the connector has an imported operation. When the id names both an import of the tenant and a built-in connector, the drawer shows the panel that lists the two copies (`built-in`, `tenant_id=<id>`) and, below it, one "Export setup file" link per copy with an imported operation (`_setup_file_copies.html`). The link carries the choice as `?prefer=`. |
+| CLI | `meho connector export <connector_id> [-o file] [--prefer ...]` (`cli/internal/cmd/connector/export.go`). Without `-o` the file goes to stdout. The CLI first checks that the answer is a JSON object with the format name `meho-connector-setup` and version 1. Any other answer (for example a sign-in page with status 200) is an error, and nothing is written. With `-o` it writes through `privatefile.Write`: a private file (mode 600) in the same folder first, which then replaces the earlier file in one step. The CLI writes the bytes as the backplane sent them. When the backplane refuses the export (`422`), the CLI prints the operation or group and the field to correct, and writes nothing. |
 
 There is no MCP tool, no setting and no migration.
 
@@ -46,7 +46,7 @@ There is no MCP tool, no setting and no migration.
   - `begin_one_snapshot(session)` makes the rest of the transaction read one
     snapshot. It must come before any other statement.
   - `build_setup_file(session, *, connector_id, scope, reading_tenant_id,
-    with_agent_instructions)` reads the stored rows and returns the file as
+    reading_sub, with_agent_instructions)` reads the stored rows and returns the file as
     a sorted dict.
   - `render_setup_file(content)` gives the bytes: JSON with sorted keys, an
     indent of two spaces, UTF-8, one newline at the end.
@@ -54,9 +54,14 @@ There is no MCP tool, no setting and no migration.
     `<connector_id>.meho-setup.json`.
   - `NoImportedOperationsError`: the connector has no imported operation.
     The REST read answers `404`.
-  - `InstallValueInTextError`: a free text holds a value of this install
-    (see "What is never in the file"). The REST read answers `422`; the text
-    names the operation or group and the field, never the value.
+  - `InstallValueInTextError`: a free text holds a value of this install or
+    what looks like a credential (see "What is never in the file"). The REST
+    read answers `422` with the body `SetupFileRefusal`
+    (`operations/ingest/api_schemas.py`, in the API description, so the Go
+    client decodes it): `detail.where` (the operation or group),
+    `detail.field` (the top-level field), `detail.kind` (what was found) and
+    `detail.message`. It never holds the value, nor a key inside the field,
+    because a key can hold the value too.
 - `ReviewService.get_setup_file` (`operations/ingest/service.py`) finds the
   connector the same way as the review read, with the same `409` (the id
   matches a tenant connector and a built-in one) and `404` answers.
@@ -163,13 +168,24 @@ before the export answers, it checks each free text it writes: the group
 
 - the address of each API file of the connector (`spec_provenance.uri`);
 - the tenant id (the connector's and the caller's);
-- the id, name and other names (`aliases`) of each target of the tenant.
+- the id, name, other names (`aliases`) and secret path (`secret_ref`) of
+  each target of the tenant;
+- the login id of each person of the tenant MEHO holds: the caller, and the
+  ids in the audit rows of the tenant, in the API file and sign-in records
+  of its imports, in the group confirmations (not a connector package), in
+  the overrides and in the policy document.
+
+Each text also passes MEHO's check for a credential: `find_secret` in
+`kb/secret_check.py`, the same check an exported knowledge page passes. It
+uses the one list of secret shapes (bearer tokens, signed tokens, labelled
+passwords and keys, key blocks and more).
 
 A value counts as a whole word, not as part of a longer word, in any case.
-When one is found, the export is refused with `422`. The text names the
-operation (or group) and the field, for example
+When one is found, the export is refused with `422`. The answer names the
+operation (or group) and the top-level field, for example
 `The text custom_description of operation GET /items holds an API file
-address`, so the person corrects the text and exports again. MEHO never
+address`, so the person corrects the text and exports again. It names
+`llm_instructions`, not the key inside it. MEHO never
 cuts or changes the text itself.
 
 ## Dependencies
@@ -178,15 +194,15 @@ cuts or changes the text itself.
 - `operations/ingest/spec_provenance.py` (`load_spec_provenance`).
 - `policy/classification.py` (`RISK_LEVELS`, `has_wildcard`,
   `entries_from_document`, `ClassificationEntry`, `OpCoordinates`).
+- `kb/secret_check.py` (`find_secret`, the check for a credential).
 - `auth/rbac.py` (`require_role(TenantRole.TENANT_ADMIN)`, the role check of
   the operation detail read).
 - The tables `endpoint_descriptor`, `operation_group`,
   `operation_policy_override`, `tenant_policy`, `spec_provenance`,
-  `ingested_auth_profile`, `target`.
+  `ingested_auth_profile`, `target`, `audit_log` (only its login ids).
 - Tests: `tests/test_api_v1_connectors_setup_file.py` (the REST read),
   `tests/integration/test_setup_file_one_snapshot_pg.py` (one read moment,
-  on PostgreSQL), `tests/test_ui_connectors_registry_review.py` (the
-  console), `cli/internal/cmd/connector/export_test.go` (the CLI).
+  on PostgreSQL), `cli/internal/cmd/connector/export_test.go` (the CLI).
 
 ## References
 

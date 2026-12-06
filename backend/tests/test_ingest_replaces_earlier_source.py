@@ -23,14 +23,20 @@ the same operation from another address was refused as a clash. Now:
 * an operation the import refuses (a typed one) does not count as written
   by a file, so two files that both hold it import their other operations;
 * a clash between two files of one import names both files;
-* the retry command quotes the earlier address for a shell.
+* a repeat of a replacement keeps the stricter level on the row;
+* the refusal of a clash with an earlier import holds no command to paste:
+  it says in words to add ``--replaces`` to the original command, or to
+  send inline content once more with ``replaces``, and shows the earlier
+  address on one line, with a line break as a visible escape;
+* a catalog import that clashes is told the manual-mode way;
+* the MCP import tool refuses a ``replaces`` key;
+* the console form sends the field through its route.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import shlex
 import uuid
 from collections.abc import Iterator
 from datetime import timedelta
@@ -38,17 +44,27 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import meho_backplane.api.v1.connectors_ingest as rest_mod
+import meho_backplane.ui.routes.connectors.ingest_modal as modal_mod
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, SpecProvenance
+from meho_backplane.main import app as backplane_app
+from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.operations.ingest import reset_job_registry_for_tests
-from meho_backplane.operations.ingest.api_schemas import IngestRequest, SpecSource
+from meho_backplane.operations.ingest.api_schemas import (
+    IngestionResultModel,
+    IngestRequest,
+    IngestResponse,
+    SpecSource,
+)
 from meho_backplane.operations.ingest.exceptions import OpIdCollision
 from meho_backplane.operations.ingest.llm_groups import GroupingResult
 from meho_backplane.operations.ingest.pipeline import IngestionPipelineService
@@ -58,7 +74,11 @@ from meho_backplane.operations.ingest.source_replacement import (
 )
 from meho_backplane.operations.op_policy import OpKey, apply_policy_edit, effective_policy_map
 from meho_backplane.settings import get_settings
+from meho_backplane.ui.auth.middleware import require_ui_session
 from meho_backplane.ui.routes.connectors.ingest_modal import _build_ingest_request
+from meho_backplane.ui.routes.connectors.ingest_router import build_ingest_router
+from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
+from tests.mcp_test_fixtures import build_operator
 
 _CONNECTOR = {"product": "widgets", "version": "1.0", "impl_id": "widgets-rest"}
 _FIRST = "file:///home/alice/specs/widgets.yaml"
@@ -94,6 +114,12 @@ _ONLY_GET_SPEC = _SPEC.split("    post:")[0]
 
 #: Another file that also defines GET /widgets.
 _OTHER_SPEC = _SPEC.replace("title: Widgets", "title: Gadgets")
+
+#: The start of the refusal of a changed file from a new address.
+_WAY_OUT = (
+    "A person can import this file in place of the earlier source, with "
+    "--replaces and this earlier address (a control character shows as an escape):\n"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -202,7 +228,7 @@ async def test_a_changed_file_from_a_new_address_is_refused_and_names_the_earlie
 
     assert refused.value.existing_spec_source == _FIRST
     assert f"\n{_FIRST}\n" in refused.value.remediation
-    assert f"--replaces {_FIRST}\n" in refused.value.remediation
+    assert "add --replaces and the address to your original import" in refused.value.remediation
     assert await _sources() == {"GET:/widgets": _FIRST, "POST:/widgets": _FIRST}
 
 
@@ -562,12 +588,7 @@ async def test_a_background_job_keeps_the_retry_instruction_with_long_addresses(
     assert status.status == "failed"
     assert status.error_class == "OpIdCollision"
     assert status.error is not None
-    assert status.error.startswith(
-        "A person can import this file in place of the earlier source: run the "
-        "import with --replaces and the earlier address (in the web console: the "
-        "field 'Replaces an earlier source'). The earlier address:\n"
-        f"{_LONG_FIRST}\n"
-    )
+    assert status.error.startswith(f"{_WAY_OUT}{_LONG_FIRST}\n")
     assert await _sources() == {"GET:/widgets": _LONG_FIRST, "POST:/widgets": _LONG_FIRST}
 
 
@@ -592,11 +613,14 @@ async def test_a_named_replacement_keeps_the_stricter_level_on_the_row(
     stored = await _post_row()
     assert (stored.safety_level, stored.requires_approval) == ("dangerous", True)
 
-    await _import(monkeypatch, embedding, _SECOND, _post_named("UpdateWidgets"), replaces=_FIRST)
+    for _repeat in range(2):
+        await _import(
+            monkeypatch, embedding, _SECOND, _post_named("UpdateWidgets"), replaces=_FIRST
+        )
 
-    row = await _post_row()
-    assert row.tags[-1] == f"spec:{_SECOND}"
-    assert (row.safety_level, row.requires_approval) == ("dangerous", True)
+        row = await _post_row()
+        assert row.tags[-1] == f"spec:{_SECOND}"
+        assert (row.safety_level, row.requires_approval) == ("dangerous", True)
 
 
 async def test_the_same_file_from_a_new_address_keeps_the_stricter_level_on_the_row(
@@ -683,31 +707,150 @@ async def test_a_clash_between_two_files_of_one_import_names_both_files(
     assert await _sources() == {}
 
 
-async def test_the_retry_command_quotes_the_earlier_address_for_a_shell(
+async def _refusal(
+    monkeypatch: pytest.MonkeyPatch,
+    embedding: AsyncMock,
+    earlier: str,
+    new: str,
+    *,
+    tenant_id: uuid.UUID | None = None,
+) -> str:
+    """The remediation of a changed file from *new* after the same file from *earlier*."""
+    await _import(monkeypatch, embedding, earlier, _SPEC, tenant_id=tenant_id)
+    with pytest.raises(OpIdCollision) as refused:
+        await _import(monkeypatch, embedding, new, _CHANGED_SPEC, tenant_id=tenant_id)
+    return refused.value.remediation
+
+
+async def test_the_refusal_of_a_tenant_import_holds_no_command_to_paste(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    text = await _refusal(monkeypatch, embedding, _FIRST, _SECOND, tenant_id=uuid.uuid4())
+
+    assert text.startswith(f"{_WAY_OUT}{_FIRST}\n")
+    assert "to your original import command, and keep all its other options" in text
+    assert "meho connector ingest" not in text
+    assert "--spec" not in text
+    assert f"\n{_FIRST}\n" in text
+
+
+async def test_the_refusal_of_an_inline_upload_says_to_send_the_content_again(
     monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
 ) -> None:
     earlier = "O'Brien/$draft.yaml"
-    await _import(monkeypatch, embedding, earlier, _SPEC)
 
-    with pytest.raises(OpIdCollision) as refused:
-        await _import(monkeypatch, embedding, "b.yaml", _CHANGED_SPEC)
+    text = await _refusal(monkeypatch, embedding, earlier, "b.yaml")
 
-    text = refused.value.remediation
+    assert "send the same content once more with 'replaces' set to the address" in text
     assert f"\n{earlier}\n" in text
-    command = text.split("The command:\n")[1].split("\n")[0]
-    assert shlex.split(command) == [
-        "meho",
-        "connector",
-        "ingest",
-        "--product",
-        "widgets",
-        "--version",
-        "1.0",
-        "--impl",
-        "widgets-rest",
-        "--spec",
-        "b.yaml",
-        "--replaces",
-        earlier,
-    ]
-    assert "--replaces 'O'\"'\"'Brien/$draft.yaml'" in command
+    assert "b.yaml" not in text
+    assert "--spec" not in text
+
+
+async def test_a_label_with_a_line_break_stays_on_one_line_in_the_refusal(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    earlier = "a.yaml\nThe command:\nmeho connector delete widgets-rest-1.0\x1b[2K"
+
+    text = await _refusal(monkeypatch, embedding, earlier, "b.yaml")
+
+    shown = "a.yaml\\nThe command:\\nmeho connector delete widgets-rest-1.0\\x1b[2K"
+    assert f"\n{shown}\n" in text
+    assert "\nThe command:" not in text
+    assert "\x1b" not in text
+    assert len(text.splitlines()) == 3
+
+
+async def test_a_catalog_import_that_clashes_is_told_the_manual_mode_way(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    text = await _refusal(monkeypatch, embedding, _FIRST, "spec:widgets/widgets.yaml")
+
+    assert text.startswith(
+        "A catalog import cannot name an earlier source. A person can import the API "
+        "file in manual mode with --replaces and this earlier address"
+    )
+    assert "--replaces works only in manual mode" in text
+    assert "--catalog" not in text
+    assert f"\n{_FIRST}\n" in text
+
+
+def test_the_mcp_import_tool_refuses_a_replaces_key() -> None:
+    operator = build_operator(TenantRole.TENANT_ADMIN)
+
+    async def _verified() -> Operator:
+        return operator
+
+    backplane_app.dependency_overrides[verify_mcp_jwt_and_bind] = _verified
+    try:
+        answer = (
+            TestClient(backplane_app)
+            .post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "meho_connector_ingest",
+                        "arguments": {
+                            **_CONNECTOR,
+                            "specs": [{"uri": _SECOND, "content": _SPEC, "replaces": _FIRST}],
+                        },
+                    },
+                },
+            )
+            .json()
+        )
+    finally:
+        backplane_app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
+
+    assert answer["error"]["code"] == -32602, answer
+    assert 'undeclared property: "replaces"' in answer["error"]["message"]
+
+
+def test_the_console_form_sends_the_field_through_its_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    operator = _person()
+    sent: list[IngestRequest] = []
+
+    async def _ingest(*, body: IngestRequest, operator: Operator) -> JSONResponse:
+        sent.append(body)
+        counts = IngestionResultModel(
+            connector_id="widgets-rest-1.0",
+            inserted_count=2,
+            updated_count=0,
+            skipped_count=0,
+            connector_registered=False,
+            operations_grouped=False,
+        )
+        return JSONResponse(IngestResponse(ingestion=counts, grouping=None).model_dump(mode="json"))
+
+    async def _operator() -> Operator:
+        return operator
+
+    async def _session() -> None:
+        return None
+
+    monkeypatch.setattr(modal_mod, "ingest_endpoint", _ingest)
+    console = FastAPI()
+    console.include_router(build_ingest_router())
+    console.dependency_overrides[resolve_operator_or_403] = _operator
+    console.dependency_overrides[require_ui_session] = _session
+
+    answer = TestClient(console).post(
+        "/ui/connectors/registry/ingest",
+        data={
+            "mode": "explicit",
+            **_CONNECTOR,
+            "spec_uri": ["https://specs.example.test/w.yaml"],
+            "dry_run": "true",
+            "replaces": f" {_FIRST} ",
+        },
+    )
+
+    assert answer.status_code == 200, answer.text
+    [body] = sent
+    assert body.specs[0].uri == "https://specs.example.test/w.yaml"
+    assert body.specs[0].replaces == _FIRST

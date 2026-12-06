@@ -427,7 +427,14 @@ def _seed_llm_instructions(existing: EndpointDescriptor, ctx: UpsertContext) -> 
 
 
 def _takes_over(existing: EndpointDescriptor, ctx: UpsertContext) -> bool:
-    """True when the row comes from another source that this file replaces."""
+    """True when the import replaces an earlier source.
+
+    The row comes from another source that this file replaces, or the file
+    replaces an earlier source (``ctx.replaces``): a repeat of a replacement
+    finds the row under the new address already.
+    """
+    if ctx.replaces:
+        return True
     stored = _extract_persisted_spec_source(existing)
     return stored is not None and _normalize_spec_source(stored) != _normalize_spec_source(
         ctx.spec_source
@@ -439,8 +446,9 @@ def _keeps_stored_policy(existing: EndpointDescriptor, ctx: UpsertContext) -> bo
 
     True when a floor governs the operation, when the row has a class
     (the stored class stays when the floor gives none), or when the import
-    takes the row over from an earlier source (:func:`_takes_over`): the
-    stricter stored policy of such a row must not be lowered.
+    replaces an earlier source (:func:`_takes_over`), also on a repeat of
+    the replacement: the stricter stored policy of such a row must not be
+    lowered.
     """
     if existing.op_class is not None or ctx.proto.op_class is not None:
         return True

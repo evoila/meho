@@ -1601,6 +1601,12 @@ class Settings(BaseModel):
         every connector. When off, such an agent gets ``query_topology``
         when its definition asks for it. Env
         ``AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST``.
+    topology_estate_graph:
+        Off by default. When on, enables the agent-facing estate-graph
+        capabilities: ``query_topology`` ``search`` / ``inspect`` / ``impact``
+        facets, ``meho_topology_refresh``, passive read-operation harvesting
+        (for non-revealed safe reads only), and automatic ``topology_impact``
+        advisories on ``preview_operation``. Env ``TOPOLOGY_ESTATE_GRAPH``.
     team_knowledge_recall:
         Off by default. When on, MEHO shows what the team knows without a
         search (:mod:`meho_backplane.recall`): ``preview_operation`` and
@@ -2760,6 +2766,7 @@ class Settings(BaseModel):
     agent_topology_off_with_connector_list: bool = Field(
         default=False, json_schema_extra=AGENT_FACING
     )
+    topology_estate_graph: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     team_knowledge_recall: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     kb_wiki_filtered_search: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     kb_wiki_interleave: bool = Field(default=False, json_schema_extra=AGENT_FACING)
@@ -4060,6 +4067,9 @@ def get_settings() -> Settings:
         ),
         agent_topology_off_with_connector_list=parse_bool_env(
             os.environ.get("AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST"),
+        ),
+        topology_estate_graph=parse_bool_env(
+            os.environ.get("TOPOLOGY_ESTATE_GRAPH"),
         ),
         team_knowledge_recall=parse_bool_env(
             os.environ.get("TEAM_KNOWLEDGE_RECALL"),

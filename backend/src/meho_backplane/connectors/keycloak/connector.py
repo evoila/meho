@@ -369,6 +369,7 @@ class KeycloakConnector(HttpConnector):
     impl_id = "keycloak-admin"
     supported_version_range = ">=26.0,<27.0"
     priority = 1
+    topology_requires_estate_graph_switch = True
     target_fields = (
         TargetField(
             key="managed_realm",
@@ -1714,6 +1715,27 @@ class KeycloakConnector(HttpConnector):
                 del self._admin_tokens[key]
             self._readers.forget(target)
             self._realm_checks.forget(target)
+
+    async def discover_topology(
+        self,
+        target: KeycloakTargetLike,
+        *,
+        operator: Operator | None = None,
+    ) -> Any:
+        """Discover Keycloak realms and federated identity providers."""
+        from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
+        from meho_backplane.connectors.keycloak._topology import discover_keycloak_topology
+
+        eff_operator = operator if operator is not None else synthesise_system_operator()
+
+        async def get_list(path: str) -> list[Any]:
+            return await self._get_admin_list(target, path, operator=eff_operator)
+
+        return await discover_keycloak_topology(
+            target.name,
+            get_list,
+            target_host=getattr(target, "host", None),
+        )
 
     async def aclose(self) -> None:
         """Clear cached admin tokens then tear down the httpx pool.

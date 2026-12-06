@@ -37,12 +37,11 @@ from __future__ import annotations
 import uuid
 from collections import defaultdict
 from datetime import datetime
-from typing import cast
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meho_backplane.connectors.schemas import EdgeHint, LinkHint, NodeKind
+from meho_backplane.connectors.schemas import EdgeHint, LinkHint
 from meho_backplane.db.models import GraphEdge, GraphNode
 from meho_backplane.topology.refresh import (
     _insert_discovered_edge,
@@ -116,7 +115,7 @@ def _discovered_links(
         hint = EdgeHint(
             from_kind=link.from_kind,
             from_name=link.from_name,
-            to_kind=cast(NodeKind, to_kind),
+            to_kind=to_kind,
             to_name=to_name,
             kind=link.kind,
             properties=link.properties,

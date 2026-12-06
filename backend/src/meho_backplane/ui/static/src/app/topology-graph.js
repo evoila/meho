@@ -108,6 +108,110 @@
       { selector: "node.kind-cluster", style: { "background-color": graphColour("cluster", "#a855f7"), "shape": "hexagon" } },
       { selector: "node.kind-datastore", style: { "background-color": graphColour("datastore", "#facc15"), "shape": "barrel" } },
       { selector: "node.kind-network", style: { "background-color": graphColour("network", "#14b8a6"), "shape": "diamond" } },
+      { selector: "node.kind-gateway", style: { "background-color": graphColour("gateway", "#0284c7"), "shape": "pentagon", "width": 32, "height": 32 } },
+      { selector: "node.kind-baremetal, node.kind-server", style: { "background-color": graphColour("baremetal", "#78716c"), "shape": "cut-rectangle", "width": 32, "height": 30 } },
+      { selector: "node.kind-workload-domain", style: { "background-color": graphColour("workload-domain", "#7c3aed"), "shape": "round-hexagon", "width": 34, "height": 34 } },
+      { selector: "node.kind-virtual-service, node.kind-load-balancer, node.kind-vip", style: { "background-color": graphColour("vip", "#06b6d4"), "shape": "vee", "width": 30, "height": 30 } },
+      { selector: "node.kind-pool, node.kind-pool-member", style: { "background-color": graphColour("pool", "#0d9488"), "shape": "tag", "width": 26, "height": 26 } },
+      { selector: "node.kind-appliance", style: { "background-color": graphColour("appliance", "#3b82f6"), "shape": "round-rectangle" } },
+      { selector: "node.kind-security-agent, node.kind-backup-client", style: { "background-color": graphColour("agent", "#ec4899"), "shape": "octagon", "width": 26, "height": 26 } },
+      // Compound target-group parent containers (client-side Group toggle)
+      {
+        selector: "node.group-container",
+        style: {
+          "background-color": graphColour("group-bg", "#64748b"),
+          "background-opacity": 0.06,
+          "border-width": 1.5,
+          "border-style": "dashed",
+          "border-color": graphColour("group-border", "#94a3b8"),
+          "shape": "round-rectangle",
+          "padding": "18px",
+          "label": "data(name)",
+          "font-size": 11,
+          "font-weight": "bold",
+          "text-valign": "top",
+          "text-halign": "center",
+          "text-margin-y": -6,
+          "text-max-width": 220,
+          "color": graphColour("label", "#334155"),
+        },
+      },
+      // Live sensor health rings (enabled unless sensors-hidden class is set)
+      {
+        selector: "node.health-ok.has-sensors",
+        style: {
+          "border-width": 3,
+          "border-color": graphColour("health-ok", "#16a34a"),
+        },
+      },
+      {
+        selector: "node.health-warning",
+        style: {
+          "border-width": 4,
+          "border-color": graphColour("health-warning", "#d97706"),
+        },
+      },
+      {
+        selector: "node.health-critical",
+        style: {
+          "border-width": 4.5,
+          "border-color": graphColour("health-critical", "#dc2626"),
+        },
+      },
+      {
+        selector: "node.propagated",
+        style: {
+          "border-style": "dashed",
+        },
+      },
+      {
+        selector: "node.sensors-off",
+        style: {
+          "border-width": 1,
+          "border-style": "solid",
+          "border-color": graphColour("node-border", "#1f2937"),
+        },
+      },
+      // Blast-radius / lens dimming & emphasis
+      {
+        selector: ".dimmed",
+        style: {
+          "opacity": 0.14,
+        },
+      },
+      {
+        selector: "node.impact-downstream",
+        style: {
+          "border-width": 4,
+          "border-color": graphColour("impact-downstream", "#ea580c"),
+          "border-style": "solid",
+        },
+      },
+      {
+        selector: "node.impact-upstream",
+        style: {
+          "border-width": 4,
+          "border-color": graphColour("impact-upstream", "#2563eb"),
+          "border-style": "solid",
+        },
+      },
+      {
+        selector: "edge.stitched",
+        style: {
+          "line-style": "dashed",
+          "width": 2,
+          "line-color": graphColour("stitched", "#4f46e5"),
+          "target-arrow-color": graphColour("stitched", "#4f46e5"),
+        },
+      },
+      {
+        selector: "edge.impact-edge",
+        style: {
+          "width": 2.5,
+          "line-color": graphColour("impact-downstream", "#ea580c"),
+          "target-arrow-color": graphColour("impact-downstream", "#ea580c"),
+        },
+      },
       {
         selector: "node:selected",
         style: {
@@ -343,15 +447,298 @@
       });
     }
 
-    // Expose for debugging / a future ``/auto-implement-initiative``
-    // E2E harness; non-enumerable so it stays out of the
-    // operator-visible globals listing.
+    // Expose for debugging / E2E harness
     Object.defineProperty(window, "__mehoCy", { value: cy, configurable: true });
+
+    const blastBtn = document.getElementById("topology-blast-btn");
+    const resetBtn = document.getElementById("topology-reset-btn");
+    const fitBtn = document.getElementById("topology-fit-btn");
+    const impactStatus = document.getElementById("topology-impact-status");
+    const sensorsToggle = document.getElementById("topology-sensors-toggle");
+    const groupToggle = document.getElementById("topology-group-toggle");
+    const lensBar = document.getElementById("topology-lens-bar");
+    const layoutSelect = document.getElementById("topology-graph-layout");
+    let currentSelectedId = selectedId;
+
+    function countMultiNodeGroups() {
+      const counts = new Map();
+      cy.nodes().not(".group-container").forEach(function (n) {
+        const g = n.data("group_label");
+        if (g) counts.set(g, (counts.get(g) || 0) + 1);
+      });
+      let multi = 0;
+      counts.forEach(function (cnt) {
+        if (cnt >= 2) multi += 1;
+      });
+      return { counts: counts, multi: multi };
+    }
+
+    function applyTargetGrouping(enabled, runLayout) {
+      cy.batch(function () {
+        if (!enabled) {
+          cy.nodes().not(".group-container").forEach(function (n) {
+            if (n.parent().length > 0) n.move({ parent: null });
+          });
+          cy.nodes(".group-container").remove();
+          return;
+        }
+        const info = countMultiNodeGroups();
+        info.counts.forEach(function (cnt, label) {
+          if (cnt < 2) return;
+          const gid = "grp:" + label;
+          if (cy.getElementById(gid).length === 0) {
+            cy.add({
+              group: "nodes",
+              data: { id: gid, name: label, kind: "group-container" },
+              classes: "group-container",
+              selectable: false,
+            });
+          }
+        });
+        cy.nodes().not(".group-container").forEach(function (n) {
+          const g = n.data("group_label");
+          if (g && (info.counts.get(g) || 0) >= 2) {
+            n.move({ parent: "grp:" + g });
+          }
+        });
+      });
+      if (runLayout) {
+        const mode = layoutSelect ? layoutSelect.value : "cose-bilkent";
+        cy.layout(layoutOptions(mode, false)).run();
+      }
+    }
+
+    let activeLens = "all";
+    let activeImpactRootId = null;
+
+    function clearFocusClasses() {
+      activeImpactRootId = null;
+      cy.elements().removeClass("dimmed impact-downstream impact-upstream impact-edge");
+      if (resetBtn) resetBtn.classList.add("hidden");
+      if (impactStatus) {
+        impactStatus.classList.add("hidden");
+        impactStatus.textContent = "";
+      }
+    }
+
+    // Client-side cross-layer blast radius highlight (walks same-as bidirectionally)
+    function highlightBlastRadius(rootId) {
+      const targetId = rootId || currentSelectedId;
+      if (!targetId) return;
+      const root = cy.getElementById(targetId);
+      if (!root || root.length === 0) return;
+      clearFocusClasses();
+
+      const downstream = new Set();
+      const upstream = new Set();
+      const hitEdges = new Set();
+
+      // Downstream dependents: incoming edges (from -> to == current) + bidirectional same-as
+      const downQueue = [targetId];
+      const downSeen = new Set([targetId]);
+      while (downQueue.length > 0) {
+        const cur = downQueue.shift();
+        const curNode = cy.getElementById(cur);
+        curNode.connectedEdges().forEach(function (edge) {
+          const kind = edge.data("kind");
+          const src = edge.data("source");
+          const tgt = edge.data("target");
+          let next = null;
+          if (tgt === cur) {
+            next = src;
+          } else if (kind === "same-as" && src === cur) {
+            next = tgt;
+          }
+          if (next && !downSeen.has(next)) {
+            downSeen.add(next);
+            downstream.add(next);
+            hitEdges.add(edge.id());
+            downQueue.push(next);
+          }
+        });
+      }
+
+      // Upstream dependencies: outgoing edges (source == current -> target) + bidirectional same-as
+      const upQueue = [targetId];
+      const upSeen = new Set([targetId]);
+      while (upQueue.length > 0) {
+        const cur = upQueue.shift();
+        const curNode = cy.getElementById(cur);
+        curNode.connectedEdges().forEach(function (edge) {
+          const kind = edge.data("kind");
+          const src = edge.data("source");
+          const tgt = edge.data("target");
+          let next = null;
+          if (src === cur) {
+            next = tgt;
+          } else if (kind === "same-as" && tgt === cur) {
+            next = src;
+          }
+          if (next && !upSeen.has(next)) {
+            upSeen.add(next);
+            upstream.add(next);
+            hitEdges.add(edge.id());
+            upQueue.push(next);
+          }
+        });
+      }
+
+      const keepNodes = new Set([targetId, ...downstream, ...upstream]);
+      cy.batch(function () {
+        cy.nodes().not(".group-container").forEach(function (n) {
+          const nid = n.id();
+          if (!keepNodes.has(nid)) {
+            n.addClass("dimmed");
+          } else if (downstream.has(nid)) {
+            n.addClass("impact-downstream");
+          } else if (upstream.has(nid)) {
+            n.addClass("impact-upstream");
+          }
+        });
+        cy.nodes(".group-container").forEach(function (grp) {
+          const hasVisibleChild = grp.children().some(function (ch) {
+            return keepNodes.has(ch.id());
+          });
+          if (!hasVisibleChild) grp.addClass("dimmed");
+        });
+        cy.edges().forEach(function (e) {
+          if (hitEdges.has(e.id())) {
+            e.addClass("impact-edge");
+          } else {
+            e.addClass("dimmed");
+          }
+        });
+      });
+
+      root.select();
+      activeImpactRootId = root.id();
+      if (resetBtn) resetBtn.classList.remove("hidden");
+      if (impactStatus) {
+        impactStatus.textContent =
+          "Impact: " + downstream.size + " downstream · " + upstream.size + " upstream";
+        impactStatus.classList.remove("hidden");
+      }
+    }
+
+    function applyLens(lens) {
+      activeLens = lens || "all";
+      clearFocusClasses();
+      if (activeLens === "all") {
+        cy.fit(undefined, 30);
+        return;
+      }
+      const keepNodes = new Set();
+      const keepEdges = new Set();
+      if (lens === "unhealthy") {
+        cy.nodes().forEach(function (n) {
+          const eff = n.data("effective_health");
+          if (eff === "critical" || eff === "warning") keepNodes.add(n.id());
+        });
+      } else if (lens === "compute") {
+        const okKinds = new Set([
+          "target", "node", "cluster", "datacenter", "workload-domain",
+          "baremetal", "server", "host", "vm", "datastore", "appliance",
+        ]);
+        cy.nodes().forEach(function (n) {
+          if (okKinds.has(n.data("kind"))) keepNodes.add(n.id());
+        });
+      } else if (lens === "network") {
+        const okKinds = new Set([
+          "target", "network", "gateway", "segment", "virtual-service",
+          "pool", "pool-member", "load-balancer", "vip", "host", "vm",
+          "dns-record", "ingress", "service",
+        ]);
+        cy.nodes().forEach(function (n) {
+          if (okKinds.has(n.data("kind"))) keepNodes.add(n.id());
+        });
+      } else if (lens === "stitched") {
+        cy.edges().forEach(function (e) {
+          if (e.data("stitched")) {
+            keepEdges.add(e.id());
+            keepNodes.add(e.data("source"));
+            keepNodes.add(e.data("target"));
+          }
+        });
+      }
+      cy.batch(function () {
+        cy.nodes().not(".group-container").forEach(function (n) {
+          if (!keepNodes.has(n.id())) n.addClass("dimmed");
+        });
+        cy.nodes(".group-container").forEach(function (grp) {
+          const hasVisibleChild = grp.children().some(function (ch) {
+            return keepNodes.has(ch.id());
+          });
+          if (!hasVisibleChild) grp.addClass("dimmed");
+        });
+        cy.edges().forEach(function (e) {
+          const keep =
+            keepEdges.size > 0
+              ? keepEdges.has(e.id())
+              : keepNodes.has(e.data("source")) && keepNodes.has(e.data("target"));
+          if (!keep) e.addClass("dimmed");
+        });
+      });
+      if (resetBtn) resetBtn.classList.remove("hidden");
+    }
+
+    if (lensBar) {
+      lensBar.querySelectorAll("button[data-topo-lens]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          const lens = btn.getAttribute("data-topo-lens") || "all";
+          lensBar.querySelectorAll("button[data-topo-lens]").forEach(function (other) {
+            const active = other === btn;
+            other.classList.toggle("btn-primary", active);
+            other.classList.toggle("btn-ghost", !active);
+            other.setAttribute("aria-pressed", active ? "true" : "false");
+          });
+          applyLens(lens);
+        });
+      });
+    }
+
+    if (blastBtn) {
+      blastBtn.addEventListener("click", function () {
+        if (currentSelectedId) highlightBlastRadius(currentSelectedId);
+      });
+    }
+    if (resetBtn) {
+      resetBtn.addEventListener("click", function () {
+        activeLens = "all";
+        clearFocusClasses();
+        if (lensBar) {
+          lensBar.querySelectorAll("button[data-topo-lens]").forEach(function (other) {
+            const isAll = other.getAttribute("data-topo-lens") === "all";
+            other.classList.toggle("btn-primary", isAll);
+            other.classList.toggle("btn-ghost", !isAll);
+            other.setAttribute("aria-pressed", isAll ? "true" : "false");
+          });
+        }
+      });
+    }
+    if (fitBtn) {
+      fitBtn.addEventListener("click", function () {
+        cy.fit(undefined, 30);
+      });
+    }
+    if (sensorsToggle) {
+      sensorsToggle.addEventListener("change", function () {
+        const show = sensorsToggle.checked;
+        cy.nodes().not(".group-container").toggleClass("sensors-off", !show);
+      });
+    }
+    if (groupToggle) {
+      groupToggle.addEventListener("change", function () {
+        applyTargetGrouping(groupToggle.checked, true);
+      });
+    }
 
     // Node-tap -> drawer swap + URL sync + table-link sync.
     cy.on("tap", "node", function (event) {
       const node = event.target;
+      if (node.hasClass("group-container")) return;
       const nodeId = node.id();
+      currentSelectedId = nodeId;
+      if (blastBtn) blastBtn.disabled = false;
       cy.elements("node:selected").unselect();
       node.select();
       openDrawerForNode(nodeId);
@@ -359,11 +746,11 @@
       updateTableLink(nodeId);
     });
 
-    // Background tap clears the selection (consistent with macOS Finder
-    // / most graph editors). The drawer slot keeps its last content so
-    // the operator can still scroll the previously-opened detail.
+    // Background tap clears the selection.
     cy.on("tap", function (event) {
       if (event.target === cy) {
+        currentSelectedId = null;
+        if (blastBtn) blastBtn.disabled = true;
         cy.elements("node:selected").unselect();
         updateSelectedInUrl(null);
         updateTableLink(null);
@@ -374,11 +761,17 @@
     // re-fit + re-randomize -- the operator explicitly asked for a
     // new arrangement, so the cose-bilkent / dagre / circle default
     // shape is the desired outcome.
-    const layoutSelect = document.getElementById("topology-graph-layout");
     if (layoutSelect) {
       layoutSelect.addEventListener("change", function () {
         cy.layout(layoutOptions(layoutSelect.value, false)).run();
       });
+    }
+
+    // Auto-enable target grouping when multiple targets share the canvas
+    // (e.g. outer lab + inner VCF + NSX) so cross-layer stitched seams stand out.
+    if (groupToggle && countMultiNodeGroups().multi >= 2) {
+      groupToggle.checked = true;
+      applyTargetGrouping(true, false);
     }
 
     // Cross-link from the table: if the page arrived with
@@ -393,12 +786,34 @@
       cy.one("layoutstop", function () {
         const node = cy.getElementById(selectedId);
         if (node && node.length > 0) {
+          currentSelectedId = selectedId;
+          if (blastBtn) blastBtn.disabled = false;
           node.select();
           cy.center(node);
           openDrawerForNode(selectedId);
         }
       });
     }
+
+    // Delegated handler for the drawer's "Highlight impact" button (graph view only).
+    document.body.addEventListener("click", function (event) {
+      const btn =
+        event.target && event.target.closest
+          ? event.target.closest('[data-action="highlight-impact"]')
+          : null;
+      if (!btn) return;
+      const targetId = btn.getAttribute("data-node-id") || currentSelectedId;
+      if (targetId) highlightBlastRadius(targetId);
+    });
+
+    // Reveal the graph-only "Highlight impact" button whenever a drawer swaps in.
+    document.body.addEventListener("htmx:afterSwap", function (event) {
+      const target = event && event.detail ? event.detail.target : null;
+      if (!target || target.id !== "node-drawer") return;
+      target.querySelectorAll('[data-action="highlight-impact"]').forEach(function (el) {
+        el.classList.remove("hidden");
+      });
+    });
 
     // Run the initial layout now that every init-time listener --
     // including the ``?selected`` cross-link ``layoutstop`` handler
@@ -427,21 +842,27 @@
       if (!Array.isArray(fresh)) {
         return;
       }
+      const prevImpactRoot = activeImpactRootId;
+      const prevLens = activeLens;
       cy.batch(function () {
         cy.elements().remove();
         cy.add(fresh);
       });
-      // Re-run the layout with ``preserveViewport=true`` so it lays
-      // out incoming nodes WITHOUT re-fitting the canvas (cose-bilkent
-      // defaults to ``fit: true`` which would zoom-to-fit
-      // asynchronously and override any synchronous pan/zoom restore
-      // a previous version of this code attempted) AND without
-      // re-randomising positions (the operator's mental map of the
-      // graph must survive each 30s tick). This is the "refresh data,
-      // keep view" contract documented in #882.
+      if (groupToggle && groupToggle.checked) {
+        applyTargetGrouping(true, false);
+      }
+      if (sensorsToggle && !sensorsToggle.checked) {
+        cy.nodes().not(".group-container").addClass("sensors-off");
+      }
       const layoutSelectEl = document.getElementById("topology-graph-layout");
       const layoutName = layoutSelectEl ? layoutSelectEl.value : "cose-bilkent";
       cy.layout(layoutOptions(layoutName, true)).run();
+      // Re-apply active focus (blast-radius or lens) so 30s polls preserve operator view.
+      if (prevImpactRoot && cy.getElementById(prevImpactRoot).length > 0) {
+        highlightBlastRadius(prevImpactRoot);
+      } else if (prevLens && prevLens !== "all") {
+        applyLens(prevLens);
+      }
       // Re-apply the path highlight if the new payload carries one.
       const newPathNodes = readJsonIsland("topology-graph-path-nodes") || [];
       highlightPathNodes(cy, newPathNodes);

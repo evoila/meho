@@ -60,6 +60,7 @@ from meho_backplane.checks.service import (
     _is_unique_violation,
     _lock_and_require_operation,
     _require_read,
+    resolve_sensor_graph_node_id,
 )
 from meho_backplane.db.connector_usage_lock import lock_connector_usage_shared
 from meho_backplane.db.engine import get_sessionmaker
@@ -125,15 +126,30 @@ class SensorUpdate(BaseModel):
     cron_expr: Annotated[str, Field(min_length=1, max_length=_CRON_EXPR_MAX_LENGTH)] | None = None
     timezone: Annotated[str, Field(min_length=1, max_length=_TIMEZONE_MAX_LENGTH)] | None = None
     severity: SensorSeverity | None = None
+    graph_node_id: uuid.UUID | None = None
+    graph_node: Annotated[str, Field(min_length=1, max_length=256)] | None = None
+    clear_graph_node: bool | None = None
     status: Literal["active", "paused"] | None = None
 
     @model_validator(mode="after")
     def _require_a_change(self) -> SensorUpdate:
         changes = self.model_dump(exclude_none=True)
+        # ``clear_graph_node=False`` is a no-op (not a change), matching how
+        # Go/JSON clients serialize unset optional fields as ``null`` or false.
+        if changes.get("clear_graph_node") is False:
+            changes.pop("clear_graph_node", None)
         if not changes:
             raise FixedMessageError("set at least one field to change")
         if "status" in changes and len(changes) > 1:
             raise ValueError("status cannot be changed together with other fields")
+        if self.graph_node_id is not None and self.graph_node is not None:
+            raise ValueError("pass either graph_node_id or graph_node, not both")
+        if self.clear_graph_node is True and (
+            self.graph_node_id is not None or self.graph_node is not None
+        ):
+            raise ValueError(
+                "cannot set clear_graph_node together with graph_node_id or graph_node"
+            )
         return self
 
 
@@ -193,7 +209,11 @@ def _merge(row: Sensor, patch: SensorUpdate) -> SensorCreate:
     """Apply *patch* to *row* and check the result like a create body."""
     # Drop only the fields the patch leaves out; a null inside the assertion
     # (a filter that compares with null) is part of the new value.
-    changes = {k: v for k, v in patch.model_dump(mode="json").items() if v is not None}
+    changes = {
+        k: v
+        for k, v in patch.model_dump(mode="json").items()
+        if v is not None and k not in {"clear_graph_node", "status"}
+    }
     merged: dict[str, Any] = {
         **_current_values(row),
         "target": row.target,
@@ -349,6 +369,22 @@ async def edit_sensor(
             return None
         merged = _merge(row, patch)
         before, after = _changed_fields(row, merged)
+        resolved_node_id = row.graph_node_id
+        if patch.clear_graph_node is True:
+            resolved_node_id = None
+            if resolved_node_id != row.graph_node_id:
+                before["graph_node_id"] = str(row.graph_node_id) if row.graph_node_id else None
+                after["graph_node_id"] = None
+        elif patch.graph_node_id is not None or patch.graph_node is not None:
+            resolved_node_id = await resolve_sensor_graph_node_id(
+                session,
+                tenant_id,
+                graph_node_id=patch.graph_node_id,
+                graph_node=patch.graph_node,
+            )
+            if resolved_node_id != row.graph_node_id:
+                before["graph_node_id"] = str(row.graph_node_id) if row.graph_node_id else None
+                after["graph_node_id"] = str(resolved_node_id) if resolved_node_id else None
         if not after:
             return SensorEditResult(SensorRead.model_validate(row, from_attributes=True), {}, {})
         await _require_safe_read(tenant_id, merged, row.runner_name)
@@ -358,6 +394,7 @@ async def edit_sensor(
             before["identity_sub"] = row.identity_sub
             after["identity_sub"] = identity_sub
         _apply(row, merged, now)
+        row.graph_node_id = resolved_node_id
         row.identity_sub = identity_sub
         try:
             await session.commit()

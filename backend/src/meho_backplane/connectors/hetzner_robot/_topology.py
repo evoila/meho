@@ -44,7 +44,15 @@ from typing import Any
 import httpx
 import structlog
 
-from meho_backplane.connectors.schemas import EdgeHint, EdgeKind, NodeHint, NodeKind, TopologyHints
+from meho_backplane.connectors.schemas import (
+    EdgeHint,
+    EdgeKind,
+    IdentityHint,
+    NodeHint,
+    NodeKind,
+    TopologyHints,
+)
+from meho_backplane.topology.observe import register_read_projector
 
 __all__ = [
     "build_topology_hints",
@@ -227,8 +235,17 @@ class _Snapshot:
         self.nodes: dict[tuple[str, str], NodeHint] = {}
         self.edges: dict[tuple[str, str, str, str, str], EdgeHint] = {}
 
-    def node(self, kind: NodeKind, name: str, properties: Mapping[str, Any]) -> None:
-        self.nodes.setdefault((kind, name), NodeHint(kind=kind, name=name, properties=properties))
+    def node(
+        self,
+        kind: NodeKind,
+        name: str,
+        properties: Mapping[str, Any],
+        identities: tuple[IdentityHint, ...] = (),
+    ) -> None:
+        self.nodes.setdefault(
+            (kind, name),
+            NodeHint(kind=kind, name=name, properties=properties, identities=identities),
+        )
 
     def edge(
         self,
@@ -275,7 +292,21 @@ def _add_servers(
         ]
         if own_subnets:
             properties["subnets"] = own_subnets
-        snap.node("host", names[number], properties)
+        idents: list[IdentityHint] = [
+            IdentityHint(key_type="cloud-id", key_value=f"hetzner-server:{number}")
+        ]
+        for ip_key in ("server_ip", "ip"):
+            raw_ip = server.get(ip_key)
+            if isinstance(raw_ip, str) and raw_ip.strip():
+                idents.append(IdentityHint(key_type="ip", key_value=raw_ip.strip()))
+            elif isinstance(raw_ip, list):
+                for item in raw_ip:
+                    if isinstance(item, str) and item.strip():
+                        idents.append(IdentityHint(key_type="ip", key_value=item.strip()))
+        raw_sname = server.get("server_name")
+        if isinstance(raw_sname, str) and "." in raw_sname.strip():
+            idents.append(IdentityHint(key_type="fqdn", key_value=raw_sname.strip()))
+        snap.node("host", names[number], properties, identities=tuple(idents))
         snap.edge("host", names[number], "belongs-to", "target", target_name)
     return names
 
@@ -369,3 +400,32 @@ def build_topology_hints(
         edges=tuple(snap.edges.values()),
         discovered_at=datetime.now(UTC) if now is None else now,
     )
+
+
+def _project_hetzner_server_list(
+    target: Any,
+    _op_id: str,
+    payload: Any,
+) -> TopologyHints | None:
+    """Passively project ``GET:/server`` list responses into host topology hints."""
+    raw_items: Any = payload
+    if isinstance(payload, Mapping) and isinstance(payload.get("server"), list):
+        raw_items = payload["server"]
+    if not isinstance(raw_items, list) or not raw_items:
+        return None
+    servers: list[dict[str, Any]] = []
+    for entry in raw_items:
+        inner = entry.get("server", entry) if isinstance(entry, Mapping) else None
+        if isinstance(inner, Mapping):
+            servers.append(dict(inner))
+    if not servers:
+        return None
+    target_name = getattr(target, "name", None) or str(getattr(target, "id", "hetzner"))
+    return build_topology_hints(str(target_name), servers, [], [])
+
+
+register_read_projector(
+    product="hetzner",
+    op_id_prefix="GET:/server",
+    projector=_project_hetzner_server_list,
+)

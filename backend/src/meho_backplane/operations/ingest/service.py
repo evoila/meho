@@ -184,7 +184,11 @@ from meho_backplane.operations.op_policy import (
     load_overrides,
     remove_override,
 )
-from meho_backplane.operations.switch_record import run_switch_guard, switch_audit_fields
+from meho_backplane.operations.switch_record import (
+    check_written,
+    run_switch_guard,
+    switch_audit_fields,
+)
 from meho_backplane.operations.tenant_operation_settings import load_tenant_settings
 from meho_backplane.settings import get_settings
 
@@ -1179,7 +1183,7 @@ class ReviewService:
                 builtin_needs_platform_admin=row_edit,
             )
             if is_enabled is True:
-                # A switch-on that waited or runs at once checks what it turns on here.
+                # A switch-on checks here, with the row locked, what it turns on.
                 await run_switch_guard(session)
             op_row = await load_op(session, scope, connector_id, op_id)
             if isinstance(policy_scope_tenant_id, _UnsetType):
@@ -2011,9 +2015,10 @@ class ReviewService:
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
             scope = await self._resolve_writable_scope(connector_id, tenant_id, session)
+            allowed = None
             if target_status == "enabled":
-                # A switch-on that waited or runs at once checks what it turns on here.
-                await run_switch_guard(session)
+                # A switch-on checks here, with the rows locked, what it turns on.
+                allowed = await run_switch_guard(session)
             groups = await load_groups(session, scope, connector_id)
             transitionable = []
             rejected = []
@@ -2064,6 +2069,7 @@ class ReviewService:
                     excluded_op_ids=excluded_op_ids,
                     include_ungrouped=True,
                 )
+                check_written(allowed, ops_changed)
             else:
                 ops_changed = await cascade_is_enabled(
                     session,

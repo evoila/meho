@@ -26,7 +26,10 @@ from meho_backplane.connectors.policy.classify import (
     GROUP_WHEN_TO_USE,
     PARAMETER_SCHEMA,
 )
-from meho_backplane.operations.typed_register import register_typed_operation
+from meho_backplane.operations.typed_register import (
+    register_typed_operation,
+    remove_built_in_operation_rows,
+)
 from meho_backplane.policy.bulk import preview_classification_edit
 from meho_backplane.policy.store import ClassificationEdit
 from meho_backplane.policy.switches import classification_on_in_environment
@@ -160,8 +163,14 @@ async def register_policy_classify_preview_operation(
     *,
     embedding_service: EmbeddingService | None = None,
 ) -> None:
-    """Upsert the ``policy.classify_preview`` typed op while the switch is on."""
+    """Upsert the ``policy.classify_preview`` typed op; delete it while the switch is off."""
     if not classification_on_in_environment():
+        await remove_built_in_operation_rows(
+            product="policy",
+            version="1.x",
+            impl_id="policy-registry",
+            op_ids=[POLICY_CLASSIFY_PREVIEW_OP_ID],
+        )
         return
     await register_typed_operation(
         product="policy",

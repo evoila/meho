@@ -6,9 +6,9 @@
 An MCP call always comes with a token, so it is never a person in the web
 console. A switch-on from these tools waits until an Admin approves it
 (:mod:`meho_backplane.connectors.policy.switch_on`); the answer says so and
-names the approval request. A call that turns nothing on runs at once, and
-its write checks inside its transaction that it still turns nothing on
-(:func:`at_once_from_tool`).
+names the approval request. The tool writes a call that turns nothing on
+itself, and its write checks inside its transaction that it still turns
+nothing on (:func:`at_once_from_tool`).
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from meho_backplane.connectors.policy.switch_on import (
     SwitchOnChangedError,
     SwitchOnOtherTenantError,
     ask_switch_on,
+    is_web_console_person,
     nothing_turns_on,
     switch_on_approver_sentence,
     switch_on_card,
@@ -75,24 +76,27 @@ async def switch_on_from_tool(
 ) -> dict[str, Any] | None:
     """Ask for the switch-on in *params*; ``None`` when the tool writes at once.
 
-    ``None`` when the call turns nothing on. *alone* is ``False`` when the
-    call also sets other fields: a switch-on that waits must come in a call
-    of its own.
+    ``None`` when the call turns nothing on, also when a person switched it
+    on while the request was made: the tool then answers that it is on.
+    *alone* is ``False`` when the call also sets other fields: that is
+    refused first (``switch_on_alone``), also when the operation is on.
     """
-    card = await _card(operator, params, tool)
-    if card is None:
-        return None
-    if not alone:
+    if not alone and not is_web_console_person(operator):
         _refuse(
             tool,
             "switch_on_alone",
             "switching on waits for an Admin's approval. Send is_enabled=true in a call "
             "of its own.",
         )
+    card = await _card(operator, params, tool)
+    if card is None:
+        return None
     result = await ask_switch_on(operator, params)
     status = str(result.get("status"))
     request_id = (result.get("extras") or {}).get("approval_request_id")
     if status != "awaiting_approval":
+        if await _card(operator, params, tool) is None:
+            return None
         _refuse(tool, "switch_on_refused", str(result.get("error") or status))
     return {
         "connector_id": params["connector_id"],

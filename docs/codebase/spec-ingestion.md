@@ -1992,10 +1992,11 @@ itself only. Other tenants keep the install default.
 
 Only a person in the web console (caller kind `person`,
 `auth/caller_kind.py`) switches an operation, a group or a connector on at
-once. Every other caller asks, and the switch-on waits for an Admin's
-approval. That covers a person's token used by a tool (the CLI, REST,
-MCP), an agent login, a service login, a hosted agent run and a runner
-login. There is no setting.
+once. Every other caller that may switch on asks, and the switch-on waits
+for an Admin's approval. That covers a person's token used by a tool (the
+CLI, REST, MCP), an agent login, a service login and a hosted agent run. A
+runner login gets `403` on the REST routes (the runner path limits) and on
+MCP (`mcp/auth.py`). There is no setting.
 
 | Path | `what` in `policy.switch_on` |
 |---|---|
@@ -2020,12 +2021,16 @@ login. There is no setting.
   nothing. The risk level of each operation is the level in force for the
   tenant (`op_policy.effective_policy_map`, the level the connector
   review shows).
-- **Nothing to turn on.** A call that turns nothing on (the operation is
-  already on, every group is already enabled, a tenant setting to off)
-  needs no approval on every path: the REST routes and the MCP tools
-  write at once, and a `call_operation` of `policy.switch_on` runs at once
-  (`_park_check.register_runs_at_once`, read by the dispatcher) and saves
-  the choice, for example the tenant's own setting.
+- **Nothing to turn on.** A REST or MCP call that turns nothing on (the
+  operation is already on, every group is already enabled, a tenant
+  setting to off) needs no approval: the route or the tool writes it and
+  saves the choice, for example the tenant's own setting. This holds also
+  when a person switched it on while the request was made: the answer
+  says that it is on. `policy.switch_on` only switches on: its check
+  before the request (`switch_on_park_check`, also run by the preview, so
+  preview and call give one decision) refuses a call that names only
+  things that are on, and a call that would switch something off
+  (`enabled` takes only `true` or `null`). It makes no request.
 - **The request.** `connectors/policy/switch_on.py` asks with the typed
   operation `policy.switch_on` through `call_operation`. It is `dangerous`,
   needs approval on every call (no standing grant, no run approval) and
@@ -2035,17 +2040,18 @@ login. There is no setting.
   platform admin for the whole install) and names the request id. The
   MCP tools answer `status: awaiting_approval` with the request id. The
   CLI prints the request id and exits 0.
-- **Alone.** From a caller who is not a person, `is_enabled=true` that
-  turns something on, with `custom_description`, `safety_level` or
-  `requires_approval`, is refused (`400` / `-32602` `switch_on_alone`) on
-  REST and MCP, also with `CUSTOM_POLICY` on: the check runs before the
-  policy edit. A `reason` may come with it.
+- **Alone.** From a caller who is not a person, `is_enabled=true` with
+  `custom_description`, `safety_level` or `requires_approval` is refused
+  (`400` / `-32602` `switch_on_alone`) on REST and MCP, also when the
+  operation is on and also with `CUSTOM_POLICY` on: this check comes
+  first, and nothing is saved. A `reason` may come with it.
 - **The card.** The approval card names the connector, the group or the
   operation, the scope (`tenant` or `install`), how many operations go
-  from off to on (`ops_switched_on`), their highest risk level, at most
-  the first 50 op ids and groups (`names_shown`), a digest of the whole
-  set (`ops_digest`) and the kind of caller who asked (`requested_by`).
-  No answer an agent reads holds more than these 50 names.
+  from off to on (`ops_switched_on`), their highest risk level, the first
+  op ids and groups (at most 50 names and 4,000 bytes together;
+  `names_shown` counts the op ids shown), a digest of the whole set
+  (`ops_digest`) and the kind of caller who asked (`requested_by`). No
+  answer an agent reads holds more names than these.
 - **Who approves.** An Admin of the tenant for a switch-on of the tenant.
   A platform admin for one of the whole install (an import for the
   install, a built-in connector): the approval queue checks the card with
@@ -2054,20 +2060,30 @@ login. There is no setting.
   one of their own token) only where the rules for an own change allow it.
 - **One step.** The write works out what it turns on again inside its own
   transaction, after it locked the rows it changes (the groups, then the
-  operations; for a tenant setting, the built-in rows), and writes only
-  when the result is the approved card, or, for a call that runs at once,
-  only when it turns nothing on (`switch_record.switch_guard` /
-  `run_switch_guard`). Otherwise it writes nothing: `409` on REST,
-  `-32602` `switch_on_changed` on MCP.
+  operations; for a tenant group, the rows of the group before it reads
+  them), with the risk level in force read again there. It turns on
+  exactly that set (`switch_record.run_switch_guard` gets the set of a
+  tenant setting write; a connector write compares the count it changed,
+  `check_written`), and only when the result is the approved card, with
+  the same highest level. A REST or MCP write with no request writes only
+  when it turns nothing on. Otherwise it writes nothing: `409` on REST,
+  `-32602` `switch_on_changed` on MCP. An operation that joined or left a
+  group, or a policy edit that raised a level, while the request waited
+  makes the approved run refuse.
 - **Audit.** Every audit row of a switch change (`meho_connector_edit_op`
   with `is_enabled`, `meho_connector_enable`, `meho_connector_disable`,
   `meho_connector_enable_group`, `meho_connector_tenant_setting`) has
   `caller_kind` and `approval_request_id` in its payload
   (`operations/switch_record.py`). In a run after an approval,
   `caller_kind` is the kind of the caller who asked, from the card.
-- **Switching off** runs at once for every caller.
+- **Switching off** stays on the routes and tools that have it, with
+  their role checks, and needs no approval.
 - The web console calls the service in process with a web session, so a
   person there switches on at once.
+- **Start-up.** With the classification switch off, each policy registrar
+  removes only its own operation rows (`remove_built_in_operation_rows`),
+  so a start keeps the `policy.switch_on` row and what an Admin stored on
+  it, for example a switch-off for the install.
 
 ### Operator-selectable auth scheme on a non-catalog ingest (#2289)
 

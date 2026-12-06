@@ -17,7 +17,7 @@ that out with the same rules the writes use:
   (:mod:`meho_backplane.operations.tenant_operation_settings`).
 
 Each returns a :class:`SwitchOnPlan`. An empty plan means the call turns
-nothing on, so it does not wait. The risk level of each operation is the
+nothing on, so it needs no request. The risk level of each operation is the
 level in force for the tenant (:func:`~meho_backplane.operations.op_policy.effective_policy_map`),
 the level the connector review shows.
 
@@ -70,12 +70,14 @@ class SwitchOnPlan:
     the install). ``ops`` holds ``(op_id, group_key, risk level)`` for each
     operation that goes from off to on, sorted by op id.
     ``groups_turned_on`` are the groups of a connector switch-on whose
-    review state goes to ``enabled``.
+    review state goes to ``enabled``. ``ops_turned_off`` are the operations
+    a tenant setting write turns off (back to an install default that is off).
     """
 
     scope_tenant_id: uuid.UUID | None
     ops: tuple[tuple[str, str | None, str], ...]
     groups_turned_on: tuple[str, ...] = ()
+    ops_turned_off: tuple[str, ...] = ()
 
     @property
     def turns_something_on(self) -> bool:
@@ -258,11 +260,16 @@ async def plan_tenant_switch_on(
         group_key=group_key,
     )
     turning_on = []
+    turning_off = []
     for row, key in rows:
         now = current.get(row.op_id)
         before = row.is_enabled if now is None else now
         after = row.is_enabled if enabled is None else enabled
         if after and not before:
             turning_on.append((row, key))
+        elif before and not after:
+            turning_off.append(row.op_id)
     ops = await _rows_with_levels(session, turning_on, tenant_id)
-    return SwitchOnPlan(scope_tenant_id=tenant_id, ops=ops)
+    return SwitchOnPlan(
+        scope_tenant_id=tenant_id, ops=ops, ops_turned_off=tuple(sorted(turning_off))
+    )

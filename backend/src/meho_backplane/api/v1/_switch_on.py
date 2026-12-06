@@ -28,6 +28,7 @@ from meho_backplane.connectors.policy.switch_on import (
     SwitchOnChangedError,
     SwitchOnOtherTenantError,
     ask_switch_on,
+    is_web_console_person,
     nothing_turns_on,
     switch_on_approver_sentence,
     switch_on_card,
@@ -113,14 +114,12 @@ async def rest_switch_on(
     """Ask for the switch-on in *params*; ``None`` when the route writes at once.
 
     ``None`` for a person in the web console, and for a call that turns
-    nothing on. *alone* is ``False`` when the call also sets other fields:
-    a switch-on that waits must come in a call of its own (``400``).
+    nothing on, also when a person switched it on while the request was
+    made. *alone* is ``False`` when the call also sets other fields: from a
+    caller who is not a person in the web console that is refused first
+    (``400``), also when the operation is on, and nothing is saved.
     """
-    with switch_on_errors():
-        card = await switch_on_card(operator, params)
-    if card is None:
-        return None
-    if not alone:
+    if not alone and not is_web_console_person(operator):
         raise HTTPException(
             status_code=http_status.HTTP_400_BAD_REQUEST,
             detail=(
@@ -128,8 +127,16 @@ async def rest_switch_on(
                 "is_enabled=true in a call of its own."
             ),
         )
+    with switch_on_errors():
+        card = await switch_on_card(operator, params)
+    if card is None:
+        return None
     result = await ask_switch_on(operator, params)
     status = str(result.get("status"))
+    if status != "awaiting_approval":
+        with switch_on_errors():
+            if await switch_on_card(operator, params) is None:
+                return None
     request_id = (result.get("extras") or {}).get("approval_request_id")
     message = (
         switch_on_approver_sentence(card, request_id)

@@ -54,6 +54,8 @@ from meho_backplane.connectors import (
     OperationResult,
     ProbeResult,
 )
+from meho_backplane.main import app
+from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.operations.ingest import (
     AmbiguousConnectorScopeError,
@@ -83,6 +85,26 @@ from tests.mcp_test_fixtures import (
 # ---------------------------------------------------------------------------
 # Canonical service-layer stubs (T6's #488 surface)
 # ---------------------------------------------------------------------------
+
+
+def _person(operator: Operator) -> Operator:
+    """*operator* as a person in the web console.
+
+    For such a caller a switch-on from these tools needs no request, so the
+    tool's own write runs against the fake service. A token caller waits
+    for an Admin (``test_switch_on_waits_for_admin.py``).
+    """
+    return operator.model_copy(update={"web_session": True})
+
+
+def _as_person(operator: Operator) -> None:
+    """Serve the MCP calls of this test as *operator* in the web console."""
+    person = _person(operator)
+
+    async def _verify() -> Operator:
+        return person
+
+    app.dependency_overrides[verify_mcp_jwt_and_bind] = _verify
 
 
 class _FakeReviewService:
@@ -266,21 +288,6 @@ class _FakeReviewService:
         return self.delete_result
 
 
-def _switch_on_runs_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """These tests check the write with a fake service, not the wait for approval.
-
-    A switch-on from MCP waits for an Admin (``test_switch_on_waits_for_admin.py``);
-    here the check of what it turns on is skipped, so the fake service runs.
-    """
-    import meho_backplane.mcp.tools.connector_admin as ca_mod
-
-    async def _runs_at_once(*_args: Any, **_kwargs: Any) -> None:
-        return None
-
-    monkeypatch.setattr(ca_mod, "switch_on_from_tool", _runs_at_once)
-    monkeypatch.setattr(ca_mod, "op_switch_on_from_tool", _runs_at_once)
-
-
 @pytest.fixture
 def stubbed_services(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     """Patch the canonical service classes the MCP handlers construct.
@@ -324,7 +331,6 @@ def stubbed_services(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]
 
     monkeypatch.setattr(ca_mod, "ReviewService", _review_factory)
     monkeypatch.setattr(ca_mod, "list_ingested_connectors", _fake_list_ingested_connectors)
-    _switch_on_runs_at_once(monkeypatch)
 
     yield {
         "review": captured_review,
@@ -858,6 +864,7 @@ def test_call_meho_connector_edit_op_surfaces_enable_time_warnings(
     write landed, warnings or not (MCP↔REST parity).
     """
     client, _op = client_with_operator
+    _as_person(_op)
     warning = EditOpWarning(
         code="unreplaced_auto_shim",
         connector_class="AutoShim_acme_1_2_acme_rest",
@@ -901,6 +908,7 @@ def test_call_meho_connector_enable_dispatches(
 ) -> None:
     """``enable`` calls ReviewService.enable_connector."""
     client, _op = client_with_operator
+    _as_person(_op)
     response = post_mcp(
         client,
         {
@@ -1404,7 +1412,6 @@ async def test_connector_handler_maps_not_found_to_invalid_params(
         _connector_not_found_error(),
     )
     monkeypatch.setattr(ca_mod, "ReviewService", _FakeReviewService)
-    _switch_on_runs_at_once(monkeypatch)
     handler = getattr(ca_mod, handler_name)
     op = build_operator(role)
 
@@ -1472,9 +1479,8 @@ async def test_mutating_handler_maps_builtin_forbidden_to_invalid_params(
         _builtin_write_forbidden_error(),
     )
     monkeypatch.setattr(ca_mod, "ReviewService", _FakeReviewService)
-    _switch_on_runs_at_once(monkeypatch)
     handler = getattr(ca_mod, handler_name)
-    op = build_operator(TenantRole.TENANT_ADMIN)
+    op = _person(build_operator(TenantRole.TENANT_ADMIN))
 
     with pytest.raises(McpInvalidParamsError) as caught:
         await handler(op, arguments)
@@ -1679,7 +1685,6 @@ async def test_edit_handler_maps_value_error_to_invalid_params(
 
     monkeypatch.setattr(_FakeReviewService, "raise_value_error", ValueError(message))
     monkeypatch.setattr(ca_mod, "ReviewService", _FakeReviewService)
-    _switch_on_runs_at_once(monkeypatch)
     handler = getattr(ca_mod, handler_name)
     op = build_operator(TenantRole.TENANT_ADMIN)
 
@@ -1827,9 +1832,8 @@ async def test_connector_handler_maps_legacy_tenant_copy_to_invalid_params(
 
     monkeypatch.setattr(_FakeReviewService, "raise_legacy_copy", _legacy_copy_error())
     monkeypatch.setattr(ca_mod, "ReviewService", _FakeReviewService)
-    _switch_on_runs_at_once(monkeypatch)
     handler = getattr(ca_mod, handler_name)
-    op = build_operator(role)
+    op = _person(build_operator(role))
 
     with pytest.raises(McpInvalidParamsError) as caught:
         await handler(op, arguments)

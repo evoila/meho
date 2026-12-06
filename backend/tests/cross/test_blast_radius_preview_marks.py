@@ -28,6 +28,7 @@ import re
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, Final
 from unittest.mock import AsyncMock
@@ -63,7 +64,12 @@ from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
 from meho_backplane.connectors.pfsense.connector import PfSenseConnector
 from meho_backplane.connectors.windows_dns.connector import WindowsDnsConnector
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, OperationPolicyOverride, Target
+from meho_backplane.db.models import (
+    EndpointDescriptor,
+    OperationPolicyOverride,
+    Target,
+    TenantOperationSetting,
+)
 from meho_backplane.operations import _preview
 from meho_backplane.operations._preview import (
     BLAST_RADIUS_KEY,
@@ -596,7 +602,7 @@ _ISSUER: Final[str] = "https://keycloak.test/realms/meho"
 
 
 async def _store_records() -> None:
-    """Store the target and the override that some builders read."""
+    """Store the target, the override and the tenant setting that some builders read."""
     async with get_sessionmaker()() as session, session.begin():
         session.add(
             Target(
@@ -616,6 +622,19 @@ async def _store_records() -> None:
                 op_id=_OVERRIDDEN_OP,
                 set_by_sub="blast-radius-mark-test",
                 requires_approval=True,
+            )
+        )
+        # The tenant has policy.switch_on off, so its first example turns it on.
+        session.add(
+            TenantOperationSetting(
+                tenant_id=_TENANT_ID,
+                product="policy",
+                version="1.x",
+                impl_id="policy-registry",
+                op_id="policy.switch_on",
+                enabled=False,
+                set_by_sub="blast-radius-mark-test",
+                set_at=datetime.now(UTC),
             )
         )
 

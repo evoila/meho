@@ -64,20 +64,25 @@ async def _handler(target: Any, params: dict[str, Any]) -> dict[str, Any]:
     return {"ran": True}
 
 
-async def _tenant_import(extra_ops: int, tenant: uuid.UUID) -> None:
-    """Copy the built-in ``swon`` rows into the tenant: staged group, operations off.
+async def _tenant_import(extra_ops: int, tenant: uuid.UUID, product: str) -> None:
+    """Copy the built-in *product* rows into the tenant: staged group, operations off.
 
-    *extra_ops* more copies of ``swon.vm.list`` (``swon.vm.list.<n>``) make a large import.
+    *extra_ops* more copies of ``<product>.vm.list`` (``<product>.vm.list.<n>``)
+    make a large import.
     """
     async with get_sessionmaker()() as session, session.begin():
         group = (
-            await session.execute(select(OperationGroup).where(OperationGroup.product == "swon"))
+            await session.execute(
+                select(OperationGroup).where(
+                    OperationGroup.product == product, OperationGroup.tenant_id.is_(None)
+                )
+            )
         ).scalar_one()
         copy = OperationGroup(
             tenant_id=tenant,
-            product="swon",
+            product=product,
             version="1.x",
-            impl_id="swon",
+            impl_id=product,
             group_key=group.group_key,
             name=group.name,
             when_to_use=group.when_to_use,
@@ -87,7 +92,9 @@ async def _tenant_import(extra_ops: int, tenant: uuid.UUID) -> None:
         await session.flush()
         rows = (
             await session.execute(
-                select(EndpointDescriptor).where(EndpointDescriptor.product == "swon")
+                select(EndpointDescriptor).where(
+                    EndpointDescriptor.product == product, EndpointDescriptor.tenant_id.is_(None)
+                )
             )
         ).scalars()
         for row in list(rows):
@@ -97,8 +104,8 @@ async def _tenant_import(extra_ops: int, tenant: uuid.UUID) -> None:
                 if attr.key not in {"id", "tenant_id", "group_id", "is_enabled", "op_id"}
             }
             names = [row.op_id]
-            if row.op_id == "swon.vm.list":
-                names += [f"swon.vm.list.{n:03d}" for n in range(extra_ops)]
+            if row.op_id == f"{product}.vm.list":
+                names += [f"{product}.vm.list.{n:03d}" for n in range(extra_ops)]
             for name in names:
                 session.add(
                     EndpointDescriptor(
@@ -111,13 +118,21 @@ async def _tenant_import(extra_ops: int, tenant: uuid.UUID) -> None:
                 )
 
 
-async def setup(embedding: AsyncMock, *, extra_ops: int = 0, tenant: uuid.UUID = h.TENANT) -> None:
+async def setup(
+    embedding: AsyncMock,
+    *,
+    extra_ops: int = 0,
+    tenant: uuid.UUID = h.TENANT,
+    products: tuple[str, str] = ("swon", "swbi"),
+) -> None:
     """Register ``policy.switch_on`` and the two connectors, every operation off.
 
-    *tenant* holds the import of ``swon``.
+    *products* names the imported and the built-in connector; *tenant*
+    holds the import of the first one. A test with its own names has its
+    own connector, group and operation rows.
     """
     await register_switch_on_operation(embedding_service=embedding)
-    for product in ("swon", "swbi"):
+    for product in products:
         for name, level in _OPS:
             await register_typed_operation(
                 product=product,
@@ -136,10 +151,10 @@ async def setup(embedding: AsyncMock, *, extra_ops: int = 0, tenant: uuid.UUID =
     async with get_sessionmaker()() as session, session.begin():
         await session.execute(
             update(EndpointDescriptor)
-            .where(EndpointDescriptor.product.in_(("swon", "swbi")))
+            .where(EndpointDescriptor.product.in_(products))
             .values(is_enabled=False)
         )
-    await _tenant_import(extra_ops, tenant)
+    await _tenant_import(extra_ops, tenant, products[0])
 
 
 async def enabled(product: str, *, tenant: uuid.UUID | None) -> dict[str, bool]:

@@ -15,11 +15,14 @@ off carries two payload keys, with no setting:
 * ``approval_request_id`` -- the approval request the change ran for, or
   ``None`` when it ran at once.
 
-A switch-on that waited, or that runs at once because it turns nothing
-on, binds a check with :func:`switch_guard`. Each switch write runs it
-with :func:`run_switch_guard` inside its own transaction, after it locked
-the rows it changes and before it changes them. A check that raises
-writes nothing.
+A switch-on that waited, or a write by a caller who is not a person in
+the web console that turns nothing on, binds a check with
+:func:`switch_guard`. Each switch write runs it with
+:func:`run_switch_guard` inside its own transaction, after it locked the
+rows it changes and before it changes them. The check works out what the
+write turns on from the locked rows and returns those operations; the
+write turns on exactly that set (:func:`check_written`). A check that
+raises writes nothing.
 """
 
 from __future__ import annotations
@@ -40,13 +43,33 @@ from meho_backplane.operations._preview import approved_preview_var
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-__all__ = ["SwitchGuard", "run_switch_guard", "switch_audit_fields", "switch_guard"]
+__all__ = [
+    "SWITCH_ON_CHANGED",
+    "SwitchGuard",
+    "SwitchOnChangedError",
+    "check_written",
+    "run_switch_guard",
+    "switch_audit_fields",
+    "switch_guard",
+]
 
 #: The card key that names the kind of caller who asked for a switch-on.
 REQUESTED_BY_KEY = "requested_by"
 
-#: A check that runs in the write's transaction, with the rows locked.
-SwitchGuard = Callable[["AsyncSession"], Awaitable[None]]
+SWITCH_ON_CHANGED = (
+    "What this switch-on turns on changed since the request was made. Nothing was "
+    "switched on. Send the request again."
+)
+
+
+class SwitchOnChangedError(Exception):
+    """What the write turns on is not what the check allows."""
+
+
+#: A check that runs in the write's transaction, with the rows locked. It
+#: gets the operations the write turns on, when the write knows them before
+#: it changes anything, and returns the operations it allows to turn on.
+SwitchGuard = Callable[["AsyncSession", "frozenset[str] | None"], Awaitable[frozenset[str]]]
 
 _guard: ContextVar[SwitchGuard | None] = ContextVar("switch_on_guard", default=None)
 
@@ -61,11 +84,27 @@ def switch_guard(check: SwitchGuard) -> Iterator[None]:
         _guard.reset(token)
 
 
-async def run_switch_guard(session: AsyncSession) -> None:
-    """Run the bound check in *session*; do nothing when no check is bound."""
+async def run_switch_guard(
+    session: AsyncSession, turning_on: frozenset[str] | None = None
+) -> frozenset[str] | None:
+    """Run the bound check in *session*; return the operations it allows to turn on.
+
+    *turning_on* is what the write turns on, worked out from its locked
+    rows; the check refuses when it differs. ``None`` when no check is bound.
+    """
     check = _guard.get()
-    if check is not None:
-        await check(session)
+    if check is None:
+        return None
+    return await check(session, turning_on)
+
+
+def check_written(allowed: frozenset[str] | None, turned_on: int) -> None:
+    """Refuse a write that turned on another number of operations than its check allowed.
+
+    The write runs this before it commits, so a refusal writes nothing.
+    """
+    if allowed is not None and turned_on != len(allowed):
+        raise SwitchOnChangedError(SWITCH_ON_CHANGED)
 
 
 def _asker_kind() -> str | None:

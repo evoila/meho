@@ -57,7 +57,7 @@ from meho_backplane.operations.secondary_target_policy import (
 )
 from meho_backplane.operations.typed_register import (
     register_typed_operation,
-    remove_built_in_connector_rows,
+    remove_built_in_operation_rows,
 )
 from meho_backplane.policy.bulk import (
     ClassificationPreview,
@@ -221,8 +221,7 @@ GROUP_WHEN_TO_USE = (
     "labels and the always-wait mark of connectors, operation groups and operations. "
     "A category decides who may approve, so every change here is a change of rights: "
     "a call with a token waits until a tenant admin approves it in the web console. "
-    "Run the dry run first. Ask with policy.switch_on to switch on an operation, a group "
-    "or a connector: it waits until an Admin approves it."
+    "Run the dry run first."
 )
 
 _DESCRIPTION = (
@@ -367,8 +366,11 @@ async def register_policy_classify_operation(
     the other settings are not set (registry checks in tests).
     """
     if not classification_on_in_environment():
-        await remove_built_in_connector_rows(
-            product="policy", version="1.x", impl_id="policy-registry"
+        await remove_built_in_operation_rows(
+            product="policy",
+            version="1.x",
+            impl_id="policy-registry",
+            op_ids=[POLICY_CLASSIFY_OP_ID],
         )
         return
     await register_typed_operation(

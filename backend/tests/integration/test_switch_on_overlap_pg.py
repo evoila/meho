@@ -11,9 +11,16 @@ on purpose and then sees the change:
 
 * an approved connector switch-on, while a person switches one of its
   operations on: the result differs from the approved card, nothing is written;
-* a tenant setting that turns nothing on and runs at once, while a person
-  turns the same operation off for the tenant: the write would turn it
-  on, so it is refused and the person's choice stays.
+* a tenant setting with no request, from a caller who is not a person,
+  that turns nothing on, while a person turns the same operation off for
+  the tenant: the write would turn it on, so it is refused and the
+  person's choice stays;
+* an approved tenant group switch-on, while a person moves an operation
+  out of the group: the write reads the group from its locked rows, the
+  result differs from the approved card, nothing is written.
+
+Each test has its own connector, group and operation rows, so the file
+passes as a whole and in any order.
 """
 
 from __future__ import annotations
@@ -110,8 +117,8 @@ async def _refused(work: Awaitable[Any]) -> str:
 
 
 async def test_an_approved_switch_on_refuses_when_a_person_changes_its_rows_meanwhile() -> None:
-    await s.setup(_embedding(), tenant=_TENANT)
-    params = {"what": "connector", "connector_id": s.IMPORT, "tenant_id": str(_TENANT)}
+    await s.setup(_embedding(), tenant=_TENANT, products=("pgon1", "pgbi1"))
+    params = {"what": "connector", "connector_id": "pgon1-1.x", "tenant_id": str(_TENANT)}
     card = await check_switch_on(_login("svc-a", PrincipalKind.SERVICE), params)
     assert card["ops_switched_on"] == 3
 
@@ -121,7 +128,7 @@ async def test_an_approved_switch_on_refuses_when_a_person_changes_its_rows_mean
             update(EndpointDescriptor)
             .where(
                 EndpointDescriptor.tenant_id == _TENANT,
-                EndpointDescriptor.op_id == "swon.vm.list",
+                EndpointDescriptor.op_id == "pgon1.vm.list",
             )
             .values(is_enabled=True)
         )
@@ -135,8 +142,8 @@ async def test_an_approved_switch_on_refuses_when_a_person_changes_its_rows_mean
             reason = await _refused(run)
 
     assert reason == SWITCH_ON_CHANGED
-    enabled = await s.enabled("swon", tenant=_TENANT)
-    assert (enabled["swon.vm.restart"], enabled["swon.vm.stop"]) == (False, False)
+    enabled = await s.enabled("pgon1", tenant=_TENANT)
+    assert (enabled["pgon1.vm.restart"], enabled["pgon1.vm.stop"]) == (False, False)
     async with get_sessionmaker()() as session:
         rows = await session.execute(
             select(AuditLog).where(AuditLog.path == "meho_connector_enable")
@@ -144,16 +151,16 @@ async def test_an_approved_switch_on_refuses_when_a_person_changes_its_rows_mean
         assert list(rows.scalars()) == []
 
 
-async def test_a_switch_on_that_runs_at_once_refuses_when_it_would_turn_something_on() -> None:
-    await s.setup(_embedding(), tenant=_TENANT)
+async def test_a_write_with_no_request_refuses_when_it_would_turn_something_on() -> None:
+    await s.setup(_embedding(), tenant=_TENANT, products=("pgon2", "pgbi2"))
     async with get_sessionmaker()() as session, session.begin():
         await session.execute(
             update(EndpointDescriptor)
-            .where(EndpointDescriptor.op_id == "swbi.vm.list")
+            .where(EndpointDescriptor.op_id == "pgbi2.vm.list")
             .values(is_enabled=True)
         )
     service = _login("svc-a", PrincipalKind.SERVICE)
-    params = {"what": "tenant_operation", "connector_id": s.BUILTIN, "op_id": "swbi.vm.list"}
+    params = {"what": "tenant_operation", "connector_id": "pgbi2-1.x", "op_id": "pgbi2.vm.list"}
     # On for the install and no tenant setting: the write turns nothing on.
     assert await switch_on_card(service, params) is None
 
@@ -162,8 +169,8 @@ async def test_a_switch_on_that_runs_at_once_refuses_when_it_would_turn_somethin
             await set_operation_setting(
                 service,
                 tenant_id=_TENANT,
-                connector_id=s.BUILTIN,
-                op_id="swbi.vm.list",
+                connector_id="pgbi2-1.x",
+                op_id="pgbi2.vm.list",
                 enabled=True,
             )
 
@@ -173,15 +180,15 @@ async def test_a_switch_on_that_runs_at_once_refuses_when_it_would_turn_somethin
             person,
             EndpointDescriptor,
             EndpointDescriptor.tenant_id.is_(None),
-            EndpointDescriptor.op_id == "swbi.vm.list",
+            EndpointDescriptor.op_id == "pgbi2.vm.list",
         )
         person.add(
             TenantOperationSetting(
                 tenant_id=_TENANT,
-                product="swbi",
+                product="pgbi2",
                 version="1.x",
-                impl_id="swbi",
-                op_id="swbi.vm.list",
+                impl_id="pgbi2",
+                op_id="pgbi2.vm.list",
                 enabled=False,
                 set_by_sub="admin-b",
                 set_at=datetime.now(UTC),
@@ -196,4 +203,35 @@ async def test_a_switch_on_that_runs_at_once_refuses_when_it_would_turn_somethin
             reason = await _refused(run)
 
     assert reason == SWITCH_ON_NEEDS_APPROVAL
-    assert await s.tenant_settings() == {"swbi.vm.list": False}
+    settings = await s.tenant_settings()
+    assert {k: v for k, v in settings.items() if k.startswith("pgbi2.")} == {"pgbi2.vm.list": False}
+
+
+async def test_an_approved_group_switch_on_refuses_when_an_operation_leaves_the_group() -> None:
+    await s.setup(_embedding(), tenant=_TENANT, products=("pgon3", "pgbi3"))
+    params = {"what": "tenant_group", "connector_id": "pgbi3-1.x", "group_key": "vm"}
+    card = await check_switch_on(_login("svc-a", PrincipalKind.SERVICE), params)
+    assert card["ops_switched_on"] == 3
+
+    async with get_sessionmaker()() as person:
+        # A person moves one operation out of the group and holds its row.
+        await person.execute(
+            update(EndpointDescriptor)
+            .where(
+                EndpointDescriptor.tenant_id.is_(None),
+                EndpointDescriptor.op_id == "pgbi3.vm.stop",
+            )
+            .values(group_id=None)
+        )
+        run = asyncio.create_task(
+            _approved_run(_login("admin-b", PrincipalKind.USER), params, card)
+        )
+        try:
+            await _wait_until_a_request_waits_for_a_lock()
+            await person.commit()
+        finally:
+            reason = await _refused(run)
+
+    assert reason == SWITCH_ON_CHANGED
+    settings = await s.tenant_settings()
+    assert {k: v for k, v in settings.items() if k.startswith("pgbi3.")} == {}

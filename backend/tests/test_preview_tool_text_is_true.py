@@ -108,7 +108,8 @@ _TEXT_SAYS: dict[tuple[bool, bool], tuple[str, ...]] = {
 
 #: The operations whose first schema example is not a valid input: it fails the
 #: schema check (a placeholder value) or the check that runs ahead of the wait
-#: for approval (it needs a realm that only a real target has).
+#: for approval (it needs a realm that only a real target has, or it asks to
+#: switch on what is on in a new install).
 _EXAMPLE_IS_NOT_A_VALID_INPUT = frozenset(
     {
         "azure.role.assignment.create",
@@ -123,6 +124,7 @@ _EXAMPLE_IS_NOT_A_VALID_INPUT = frozenset(
         "pfsense.openvpn.rule.sync",
         "pfsense.openvpn.user.create",
         "pfsense.openvpn.user.delete",
+        "policy.switch_on",
     }
 )
 

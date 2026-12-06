@@ -72,6 +72,8 @@ from tests.test_operations_request_preview import _FakeTarget, _make_operator
 _MOST_AS_ON_MAIN = 81
 _MOST_NO_PREVIEW = 110
 _MOST_MOVES_WITH_SWITCH = 8
+#: The operations that are not in the saved answers of main; each has its own test.
+_NOT_IN_SAVED_ANSWERS = frozenset({"policy-registry-1.x policy.switch_on"})
 
 _MEMBER_FILE = Path(__file__).parent / "snapshots" / "level_exceptions.json"
 _WRITE_ENV = "MEHO_WRITE_LEVEL_EXCEPTIONS"
@@ -603,10 +605,11 @@ async def test_the_whole_preview_answer_is_main_s_but_the_level_in_force(
     # One digest for the answers of every operation that did not move, as one
     # sorted JSON object; on a difference, the digest of each answer of this
     # run is listed, to compare with a dump of main.
+    assert set(answers) - set(stored["answers"]) == _NOT_IN_SAVED_ANSWERS
     unmoved = {
         key: answer
         for key, answer in sorted(answers.items())
-        if key not in moved and key in stored["answers"]
+        if key not in moved and key not in _NOT_IN_SAVED_ANSWERS
     }
     digest = stored["unmoved_answers_sha256_shadow" if on else "unmoved_answers_sha256"]
     assert _sha256(unmoved) == digest, "\n".join(
@@ -686,7 +689,7 @@ async def test_the_preview_answer_of_the_switch_on_operation_waits_at_its_own_le
     ]
     reset_dispatcher_caches()
     answers, _ = await _full_preview_answers(rows)
-    assert list(answers) == ["policy-registry-1.x policy.switch_on"]
+    assert set(answers) == _NOT_IN_SAVED_ANSWERS
     assert not set(answers) & set(stored["answers"])
     answer = answers["policy-registry-1.x policy.switch_on"]
     assert (answer["safety_level"], answer["requires_approval"]) == ("dangerous", True)

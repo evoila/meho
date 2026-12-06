@@ -32,7 +32,6 @@ from sqlalchemy import update
 from meho_backplane.auth.operator import PrincipalKind, TenantRole
 from meho_backplane.connectors.policy.switch_on import (
     SWITCH_ON_CHANGED,
-    SWITCH_ON_NEEDS_APPROVAL,
     SWITCH_ON_OP_ID,
     SwitchOnChangedError,
     ask_switch_on,
@@ -341,14 +340,13 @@ async def test_the_approved_run_refuses_when_what_it_turns_on_changed(
 
 
 @pytest.mark.asyncio
-async def test_the_handler_without_an_approval_refuses_a_call_that_turns_something_on(
+async def test_the_handler_without_an_approval_writes_nothing(
     embedding: AsyncMock,
 ) -> None:
     await s.setup(embedding)
     params = {"what": "connector", "connector_id": s.IMPORT, "tenant_id": str(h.TENANT)}
-    with pytest.raises(SwitchOnChangedError, match="waits for an Admin's approval"):
+    with pytest.raises(SwitchOnChangedError, match="only after an Admin approved"):
         await policy_switch_on(s.login("svc-a", PrincipalKind.SERVICE), None, params)
-    assert SWITCH_ON_NEEDS_APPROVAL.startswith("This call turns something on")
     assert set((await s.enabled("swon", tenant=h.TENANT)).values()) == {False}
     assert await s.switch_rows("meho_connector_enable") == []
 

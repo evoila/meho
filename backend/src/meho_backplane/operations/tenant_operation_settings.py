@@ -278,6 +278,24 @@ async def builtin_rows_for_setting(
     return rows, current
 
 
+async def _lock_builtin_rows(
+    session: AsyncSession, triple: tuple[str, str, str], *conditions: Any
+) -> None:
+    """Lock the built-in rows of the connector *triple* that match *conditions*."""
+    from meho_backplane.operations.ingest.switch_plan import lock_rows
+
+    product, version, impl_id = triple
+    await lock_rows(
+        session,
+        EndpointDescriptor,
+        EndpointDescriptor.tenant_id.is_(None),
+        EndpointDescriptor.product == product,
+        EndpointDescriptor.version == version,
+        EndpointDescriptor.impl_id == impl_id,
+        *conditions,
+    )
+
+
 async def _apply(
     session: AsyncSession,
     *,
@@ -290,26 +308,28 @@ async def _apply(
     """Write *enabled* for every op in *op_ids*; return the op ids that changed.
 
     Locks the built-in rows of *op_ids* first, so two writes of the same
-    operations run one after the other. A switch-on that waited or runs at
-    once checks what it turns on here, with the rows locked
-    (:func:`~meho_backplane.operations.switch_record.run_switch_guard`).
+    operations run one after the other. A switch-on checks here, with the
+    rows locked, that the operations this write turns on are the ones it
+    may turn on (:func:`~meho_backplane.operations.switch_record.run_switch_guard`).
     """
-    from meho_backplane.operations.ingest.switch_plan import lock_rows
-
     product, version, impl_id = triple
-    await lock_rows(
-        session,
-        EndpointDescriptor,
-        EndpointDescriptor.tenant_id.is_(None),
-        EndpointDescriptor.product == product,
-        EndpointDescriptor.version == version,
-        EndpointDescriptor.impl_id == impl_id,
-        EndpointDescriptor.op_id.in_(op_ids),
-    )
-    await run_switch_guard(session)
+    await _lock_builtin_rows(session, triple, EndpointDescriptor.op_id.in_(op_ids))
     current = await load_tenant_settings(
         session, tenant_id=tenant_id, product=product, version=version, impl_id=impl_id
     )
+    defaults = {
+        op_id: default
+        for op_id, _, default in await _load_builtin_ops(
+            session, product=product, version=version, impl_id=impl_id, op_ids=op_ids
+        )
+    }
+    turning_on = frozenset(
+        op_id
+        for op_id in op_ids
+        if (defaults.get(op_id, False) if enabled is None else enabled)
+        and not current.get(op_id, defaults.get(op_id, False))
+    )
+    await run_switch_guard(session, turning_on)
     changed = [op_id for op_id in op_ids if current.get(op_id) != enabled]
     if not changed:
         return []
@@ -433,6 +453,11 @@ async def set_group_setting(
         )
         group_id = await _builtin_group_id(
             session, (product, version, impl_id), connector_id=connector_id, group_key=group_key
+        )
+        # The operations of the group are read from its locked rows, so the
+        # check and the write in _apply use one set.
+        await _lock_builtin_rows(
+            session, (product, version, impl_id), EndpointDescriptor.group_id == group_id
         )
         ops = await _load_builtin_ops(
             session, product=product, version=version, impl_id=impl_id, group_id=group_id

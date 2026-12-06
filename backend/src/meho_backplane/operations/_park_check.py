@@ -52,14 +52,11 @@ if TYPE_CHECKING:
     from meho_backplane.db.models import EndpointDescriptor
 
 __all__ = [
-    "AtOnceCheck",
     "ParkCheck",
     "park_check_refusal",
     "park_check_registered",
     "register_park_check",
-    "register_runs_at_once",
     "run_park_check",
-    "runs_at_once",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -79,29 +76,6 @@ def register_park_check(op_id: str, check: ParkCheck) -> None:
     Registering again overwrites, so a re-import (test reload) is safe.
     """
     _PARK_CHECKS[op_id] = check
-
-
-#: A check of a call that would wait: ``True`` when this call changes nothing
-#: that needs an approval, so it runs at once. The op's own run checks it
-#: again inside its write.
-AtOnceCheck = Callable[["Operator", dict[str, Any]], Awaitable[bool]]
-
-_AT_ONCE_CHECKS: dict[str, AtOnceCheck] = {}
-
-
-def register_runs_at_once(op_id: str, check: AtOnceCheck) -> None:
-    """Register *check*: a call of *op_id* that it answers ``True`` for needs no approval.
-
-    Only for an operation whose handler checks the same thing again inside
-    its write and refuses there. Registering again overwrites.
-    """
-    _AT_ONCE_CHECKS[op_id] = check
-
-
-async def runs_at_once(op_id: str, operator: Operator, params: dict[str, Any]) -> bool:
-    """Whether the registered check lets this call of *op_id* run with no approval."""
-    check = _AT_ONCE_CHECKS.get(op_id)
-    return check is not None and await check(operator, params)
 
 
 def park_check_registered(op_id: str) -> bool:

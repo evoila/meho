@@ -13,9 +13,9 @@
 #     a narrower schema), with the same script.
 # A breaking change passes only when the pull request has the
 # `breaking-change` label and a "## Breaking changes" section in its text.
-# The job runs again when a label or the text changes. It reads the labels
-# and the text from GitHub when it checks them, so it judges the pull
-# request as it is at that time.
+# The job runs again when a label or the text changes. It runs the checks
+# first and reads the labels and the text from GitHub after them, so it
+# judges the pull request as it is at the end of the run.
 #
 # Other checks keep the snapshots equal to the code: the ci.yml job
 # `cli-api-snapshot-freshness` and backend/tests/test_mcp_tools_snapshot_drift.py.
@@ -44,14 +44,19 @@ on:
         default: ''
 
 # pull-requests: read lets the check step read the current labels and text.
-# The workflow has no concurrency block on purpose: every run finishes, and
-# each run reads the current labels and text of the pull request when it
-# checks them, so the last change always decides. Runs side by side are fine:
-# the job is short and has a 10-minute time limit. A new commit does not
-# cancel the run of an older commit; both finish.
 permissions:
   contents: read
   pull-requests: read
+
+# A run that a new commit starts (synchronize) cancels the run of the commit
+# before it: both are in the group that ends in "-commit". Every other run
+# (opened, reopened, a label, a text edit, a manual run) has a group of its
+# own, made from its run id. So it is never cancelled and never waits behind
+# another run. Each run reads the labels and the text after its checks, so
+# the last change decides.
+concurrency:
+  group: compat-gates-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'synchronize' && 'commit' || github.run_id }}
+  cancel-in-progress: true
 
 env:
   OASDIFF_VERSION: '1.36.0'
@@ -106,20 +111,66 @@ jobs:
           if [ "$EVENT" = "workflow_dispatch" ]; then
             python scripts/ci/check_contract_compat.py \
               --base "$BASE_INPUT" --oasdiff /tmp/oasdiff/oasdiff
-          else
-            # Read the labels and the text as they are now, not as they were
-            # when the event started this run.
-            if ! curl -fsSL --retry 3 --retry-all-errors --max-time 30 \
-                -H "Authorization: Bearer ${GH_TOKEN}" \
-                -H "Accept: application/vnd.github+json" \
-                -o /tmp/pr.json \
-                "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}"; then
-              echo "::error::Could not read the current labels and text of the pull request. Run the job again."
-              exit 2
-            fi
-            PR_LABELS="$(python -c 'import json, sys; print(",".join(label["name"] for label in json.load(open(sys.argv[1]))["labels"]))' /tmp/pr.json)"
-            python -c 'import json, sys; sys.stdout.write(json.load(open(sys.argv[1]))["body"] or "")' /tmp/pr.json > /tmp/pr-body.md
-            python scripts/ci/check_contract_compat.py \
-              --base HEAD^1 --oasdiff /tmp/oasdiff/oasdiff \
-              --labels "$PR_LABELS" --pr-body-file /tmp/pr-body.md
+            exit 0
           fi
+          # 1. Run the checks. Exit 0: no breaking change. Exit 1: a breaking
+          #    change, so the labels and the text decide. Exit 2: the check
+          #    could not run.
+          rc=0
+          python - <<'PY' || rc=$?
+          import json
+          import pathlib
+          import sys
+
+          import yaml
+
+          sys.path.insert(0, "scripts/ci")
+          from check_contract_compat import CheckError, collect
+
+          try:
+              found = collect(pathlib.Path(".").resolve(), "HEAD^1", "/tmp/oasdiff/oasdiff")
+          except (CheckError, json.JSONDecodeError, yaml.YAMLError, OSError) as exc:
+              print(f"::error title=Compatibility check could not run::{exc}")
+              sys.exit(2)
+          if not found:
+              print("No breaking change in the REST API, the MCP tools or the Helm values since HEAD^1.")
+              sys.exit(0)
+          print(f"{len(found)} breaking change(s) since HEAD^1:")
+          for line in found:
+              print(f"  - {line}")
+          sys.exit(1)
+          PY
+          if [ "$rc" -ne 1 ]; then
+            exit "$rc"
+          fi
+          # 2. Read the labels and the text after the checks, so the decision
+          #    uses the pull request as it is at the end of the run.
+          if ! curl -fsSL --retry 3 --retry-all-errors --max-time 120 \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -o /tmp/pr.json \
+              "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}"; then
+            echo "::error::Could not read the current labels and text of the pull request. Run the job again."
+            exit 2
+          fi
+          # 3. Decide with the rule of the script (allowed()).
+          python - /tmp/pr.json <<'PY'
+          import json
+          import sys
+
+          sys.path.insert(0, "scripts/ci")
+          from check_contract_compat import LABEL, allowed
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              pr = json.load(handle)
+          ok, missing = allowed([label["name"] for label in pr["labels"]], pr["body"])
+          if ok:
+              print(f"Allowed: the pull request has the '{LABEL}' label and a 'Breaking changes' section.")
+              sys.exit(0)
+          print(
+              "::error title=Breaking change::This change breaks clients of the REST API, the "
+              f"MCP tools or the Helm values. It needs {missing}. In that section, write what a client must change. "
+              "Or change the code so that it stays compatible."
+          )
+          sys.exit(1)
+          PY

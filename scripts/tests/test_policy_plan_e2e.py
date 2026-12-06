@@ -779,6 +779,37 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("_LEVELS, _expected", differs[0]["note"])
         self.assertEqual(code, 1, text)
 
+    def test_a_broken_table_file_makes_each_cell_differ_and_the_run_goes_on(self) -> None:
+        broken = self.folder / "test_broken.py"
+        broken.write_text(
+            "_LEVELS = UNKNOWN_LEVELS\nAPPROVE_TABLE = {}\ndef _expected(*args): pass\n",
+            encoding="utf-8",
+        )
+        pinned = sys.modules["policy_plan_pinned"]
+        for table, kind in ((broken, "NameError"), (self.folder / "gone.py", "FileNotFoundError")):
+            with self.subTest(kind=kind):
+                pinned._approve.cache_clear()
+                self.addCleanup(pinned._approve.cache_clear)
+                with (
+                    unittest.mock.patch.object(pinned, "APPROVE_TEST", table),
+                    unittest.mock.patch.object(pinned, "ROOT", self.folder),
+                ):
+                    code, text, _, lines = self.run_runner()
+                differs = [x for x in lines if x["result"] == "differs from the test"]
+                self.assertEqual(len(differs), 33, text)
+                note = f"differs from the test: cannot read the test's table: {kind}"
+                self.assertEqual({x["note"] for x in differs}, {note})
+                self.assertFalse([x for x in lines if x["result"] == "proven by test"])
+                # The run goes on: the cases after the first broken cell ran too.
+                self.assertTrue([x for x in lines if x["result"] == "pass"], text)
+                self.assertIn(f"[DIFFERS] {differs[-1]['cell']}: {differs[-1]['note']}", text)
+                cells, equal, different, proven, not_covered, n_differs = _summary_counts(
+                    self, text
+                )
+                self.assertEqual(equal + different + proven + not_covered, cells)
+                self.assertEqual((proven, n_differs), (0, 33))
+                self.assertEqual(code, 1, text)
+
     def test_a_cell_that_lacks_a_login_stays_not_covered(self) -> None:
         def no_requesters(data: dict[str, Any]) -> None:
             del data["requesters"]

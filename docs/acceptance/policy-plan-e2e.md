@@ -153,6 +153,11 @@ what the plan says and what the test expects. The cell counts as "not
 covered" in the summary, which names it on a `[DIFFERS]` line, and the run ends with
 exit code 1. With the plan of release 0.50, none of the 33 cells differs.
 
+When the runner cannot read a test's table (a file is missing, or a file
+has an error), each cell that needs the table gets the same "differs
+from the test" line, and its note names the kind of error. The run goes
+on with the next case.
+
 "Proven by test" is decided first, before the console way and before any
 login. A cell whose request can wait, but that lacks a login or a way in,
 stays "not covered" with its reason.

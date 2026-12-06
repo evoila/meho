@@ -79,6 +79,11 @@ on:
       - 'scripts/tests/test_policy_plan_e2e.py'
       - 'scripts/tests/policy_plan_e2e_fixture.py'
       - 'backend/tests/policy_plan/plan_tables.yaml'
+      - 'backend/tests/test_policy_approve_rule.py'
+      - 'backend/tests/test_policy_model.py'
+      - 'backend/tests/test_reader_change_refused.py'
+      - 'backend/src/meho_backplane/policy/approvals_part.py'
+      - 'backend/src/meho_backplane/policy/approve_rule.py'
       - 'docs/acceptance/policy-plan-e2e.md'
   workflow_dispatch:
 

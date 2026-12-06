@@ -261,13 +261,10 @@ def _resolve_answers(
     answers: Mapping[str, DeclaredAttributes] | None,
 ) -> list[tuple[EndpointDescriptor, OperationFacts]]:
     """Pair each row with its answer. Refuse the whole request on any gap."""
-    from meho_backplane.operations.ingest.attribute_suggestion import (
-        floor_marks_of,
-        suggest_attributes,
-    )
+    from meho_backplane.operations.ingest.attribute_suggestion import suggestion_for
 
     if answers is None:
-        return [(row, suggest_attributes(row.method or "", floor_marks_of(row))) for row in rows]
+        return [(row, suggestion_for(row)) for row in rows]
     by_op_id = {row.op_id: row for row in rows}
     unknown = sorted(set(answers) - set(by_op_id))
     if unknown:

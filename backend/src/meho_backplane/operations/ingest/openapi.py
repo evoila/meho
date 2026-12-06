@@ -1294,10 +1294,9 @@ def _build_proto(
         _assert_json_serializable(op_id=op_id, field="response_schema", schema=response_schema)
     _assert_parameter_schema_standalone(op_id=op_id, parameter_schema=parameter_schema)
 
+    operation_id = _optional_string(operation.get("operationId"))
     safety_level, requires_approval = default_safety_posture(
-        method,
-        path=path,
-        operation_id=_optional_string(operation.get("operationId")),
+        method, path=path, operation_id=operation_id
     )
 
     return EndpointDescriptorProto(
@@ -1311,6 +1310,8 @@ def _build_proto(
         response_schema=response_schema,
         safety_level=safety_level,
         requires_approval=requires_approval,
+        deletes_at_import=method == "DELETE"
+        or _has_destructive_action_hint(operation_id=operation_id, path=path),
     )
 
 

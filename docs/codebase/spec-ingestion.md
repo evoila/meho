@@ -1604,11 +1604,20 @@ person confirms them, one group of operations at a time. Until then the
 stored attributes are empty, and the rule table gives `destructive` for
 the operation.
 
-- **The suggestion.** `suggest_attributes(method, floors)` in
-  `ingest/attribute_suggestion.py` reads only the HTTP verb and the marks
-  of the floors. `GET` and `HEAD`: `read`, every yes-or-no attribute no.
-  `POST`, `PUT`, `PATCH`: `change`. `DELETE`: `change`, deletes, cannot be
-  undone. The credential class and the caller-address mark come from the
+- **The suggestion.** `suggestion_for(row)` in
+  `ingest/attribute_suggestion.py` reads the HTTP verb, the import's own
+  delete decision and the marks of the floors. The delete decision comes
+  from the import, which stores it on the row as `deletes_at_import`: true
+  for a `DELETE`, or when a delete name is in the `operationId` or the
+  path (the same rule that turns approval on). When it is true, the
+  suggestion is `change`, deletes, cannot be undone, whatever the verb.
+  Otherwise `GET` and `HEAD`: `read`, every yes-or-no attribute no;
+  `POST`, `PUT`, `PATCH`: `change`. A row imported before MEHO stored the
+  decision has it empty: then a `DELETE` or a delete name in the path
+  gives "deletes", and a delete name only in the `operationId` shows after
+  the next import of the API file. No answer that an agent reads holds the
+  value, and a new import that only sets it keeps a confirmed group
+  confirmed. The credential class and the caller-address mark come from the
   floors (the op class and `x-meho-caller-address` on the row). MEHO uses
   the suggestion only to show it, and when a person confirms "as
   suggested". It is never stored on its own and decides nothing.

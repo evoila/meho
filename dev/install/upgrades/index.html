@@ -4561,6 +4561,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>The stored result of a failed check run names the error by a short name and holds no error text. A check on the central runner keeps the error code and the error class, for example <code>connector_timeout: ConnectTimeout</code>. A failed call with a valid code and a class name that is too long keeps the code alone. A check on a remote runner keeps one name: the leading error code or class name of the runner's error. An error of the rule step keeps its class. For a stored rule that does not fit its form, the kept text holds an error code and the error class only, for example <code>extra_forbidden: ValidationError</code>: no path, no key and no message. A name is valid when it has at most 64 characters, only ASCII letters, digits and <code>_</code>, and does not start with a digit. A code that is not valid shows as <code>error</code>. A class name that is not valid is left out of <code>dispatch_error</code>, and the code stays; it shows as <code>error</code> only for a step that raises and for the rule step. See https://github.com/evoila/meho/blob/main/docs/codebase/sensor.md.</td>
+<td>None. To see the full error of a failed check, run its operation by hand: <code>meho operation call &lt;connector_id&gt; &lt;op_id&gt; --target &lt;name&gt;</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>A new switch <code>CHECKS_FAILED_CALL_DETAILS</code>, off by default. With it on, the stored result of a check run whose call failed also names the HTTP status of the call (for example HTTP 404), or the phase (for example <code>connect</code> or <code>read timeout</code>) when no HTTP answer came. It never stores the path of the call. A check that runs on a remote runner stores <code>reason: runner_error</code>, and the line does not show for it. The dashboard page and the check list show this as one line under the state. The caller's answer and the audit row do not change. With the switch off, nothing changes. See https://github.com/evoila/meho/blob/main/docs/codebase/sensor.md.</td>
 <td>None. To turn it on, set the switch with Helm: <code>extraEnv: [{name: CHECKS_FAILED_CALL_DETAILS, value: "true"}]</code>.</td>
 </tr>

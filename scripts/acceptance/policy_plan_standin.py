@@ -28,8 +28,20 @@ from policy_plan_install import Hider, Key, Renewal, opener
 LOGIN_KINDS = ("person", "agent", "service")
 ROLES = ("Reader", "Operator", "Admin", "Platform Admin")
 
-#: The keys of ``callers``: a kind of caller.
-CALLER_KEYS = ("person", "personal_agent", "service_agent")
+#: The keys of ``callers``: a kind of caller; and the login of a kind of
+#: caller that an agent rule names (``*_with_rule``) or that a standing grant
+#: covers (``service_agent_with_grant``).
+CALLER_KEYS = (
+    "person",
+    "personal_agent",
+    "service_agent",
+    "personal_agent_with_rule",
+    "service_agent_with_rule",
+    "service_agent_with_grant",
+)
+
+#: The highest role an agent login acts with: MEHO reads a higher one as Operator.
+AGENT_ROLES = ("Reader", "Operator")
 
 #: The keys of ``requesters``: how an approver is related to the request of
 #: an agent or service login. The person who writes the stand-in file knows
@@ -132,6 +144,11 @@ def _login(
     role = data.get("role")
     if role not in ROLES:
         raise StandInError(f"{where}.role: one of {', '.join(ROLES)}")
+    if kind == "agent" and role not in AGENT_ROLES:
+        raise StandInError(
+            f"{where}.role: an agent login acts as an Operator at most; "
+            f"one of {', '.join(AGENT_ROLES)}"
+        )
     token = _secret(env, data.get("token_env"), f"{where}.token_env", hider)
     refresh = None
     if data.get("refresh_token_env") is not None:
@@ -180,13 +197,14 @@ def _pick(
 
 
 def _check_callers(callers: dict[str, Login]) -> None:
-    """Check the kind of each caller's login."""
+    """Check the kind of each caller's login, also of the logins with a rule or a grant."""
     for key, login in callers.items():
-        if key == "person" and login.kind != "person":
+        kind = key.removesuffix("_with_rule").removesuffix("_with_grant")
+        if kind == "person" and login.kind != "person":
             raise StandInError(f"callers.{key}: a person's login")
-        if key == "personal_agent" and login.kind != "person":
+        if kind == "personal_agent" and login.kind != "person":
             raise StandInError(f"callers.{key}: a person's login (its token is the personal agent)")
-        if key == "service_agent" and login.kind == "person":
+        if kind == "service_agent" and login.kind == "person":
             raise StandInError(f"callers.{key}: an agent or service login")
 
 

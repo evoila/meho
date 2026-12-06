@@ -85,6 +85,30 @@ FAKE_RULES = {
     },
 }
 
+#: The one target of the stand-in operations, as MEHO's target read shows it.
+TARGET = {
+    "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, "demo-a.example.test")),
+    "name": "demo-a",
+    "product": "demo",
+}
+
+
+def grant(**fields: Any) -> dict[str, Any]:
+    """An active standing grant of the agent login for the destructive operation on the target."""
+    return {
+        "id": str(uuid.uuid4()),
+        "principal_sub": "agent",
+        "op_id": "demo.destructive",
+        "connector_id": "demo-1.0",
+        "target_id": TARGET["id"],
+        "target_product": None,
+        "target_name_pattern": None,
+        "expires_at": None,
+        "revoked_at": None,
+        **fields,
+    }
+
+
 #: The operation of each level, and of each rule of the rule table.
 LEVEL_OPS = {level: f"demo.{level}" for level in PLAN["levels"]}
 RULE_OPS = {row["rule"]: (f"demo.rule.{row['rule']}", row["level"]) for row in PLAN["rule_table"]}
@@ -125,6 +149,17 @@ def stand_in_text(url: str, cli: str | None) -> str:
     if cli:
         data["cli"] = cli
     return json.dumps(data, indent=2)
+
+
+def with_covers(data: dict[str, Any]) -> None:
+    """An edit of the stand-in file: name the logins of the agent-rule and standing-grant cases."""
+    data["callers"].update(
+        {
+            "personal_agent_with_rule": "operator",
+            "service_agent_with_rule": "agent",
+            "service_agent_with_grant": "agent",
+        }
+    )
 
 
 def stand_in_env() -> dict[str, str]:
@@ -238,6 +273,15 @@ class FakeInstall:
         self.no_may_approve = False
         #: Someone approved every request before the end: a reject answers 409.
         self.approved_first = False
+        #: Kinds of caller that an agent rule of the tenant lets run at
+        #: caution and dangerous, and the rule MEHO names for such a call.
+        self.agent_rule_columns: set[str] = set()
+        self.agent_rule_name = "model:agent_cell_runs"
+        #: The standing grants of the tenant, and the query of each grants read.
+        self.grants: list[dict[str, Any]] = []
+        self.grant_reads: list[dict[str, list[str]]] = []
+        #: The HTTP code of every grants read (default: the grants).
+        self.grants_code: int | None = None
         #: Per agent login: what its requests say in people_behind_known.
         self.people_behind_known: dict[str, bool] = {"agent": True, "lone": False}
         #: The detail of the 403 that a Reader gets when it reads a request.
@@ -356,7 +400,15 @@ class FakeInstall:
         return cases_module._approvers(PLAN, level, _relation_kind(column))
 
     def decide(self, level: str, column: str, login: str, op_id: str) -> tuple[str, str]:
-        """The answer and its rule: the plan's cell, with the fake's own rule names."""
+        """The answer and its rule: the plan's cell, with the fake's own rule names.
+
+        An agent rule of the tenant lets its kind of caller run at caution and
+        dangerous, as the new policy model does: for every login of that
+        kind whose role can reach the level (not a Reader).
+        """
+        ruled = column in self.agent_rule_columns and level in ("caution", "dangerous")
+        if ruled and LOGINS[login]["role"] != "Reader":
+            return "run", self.agent_rule_name
         return _answer(level, column), FAKE_RULES[(level, column)]
 
     def preview(self, body: dict[str, Any], login: str) -> dict[str, Any]:
@@ -626,6 +678,19 @@ class FakeInstall:
         if path.startswith("/api/v1/audit/by-work-ref/"):
             wanted = unquote(path.removeprefix("/api/v1/audit/by-work-ref/"))
             return 200, {"rows": [r for r in self.rows.values() if r["work_ref"] == wanted]}
+        if path == "/api/v1/service-principals/grants":
+            self.grant_reads.append(query)
+            if self.grants_code:
+                return self.grants_code, {"detail": "unavailable"}
+            sub = query.get("principal_sub", [None])[0]
+            offset, limit = int(query["offset"][0]), int(query["limit"][0])
+            found = [g for g in self.grants if sub is None or g["principal_sub"] == sub]
+            return 200, {"grants": found[offset : offset + limit]}
+        if path.startswith("/api/v1/targets/"):
+            name = unquote(path.removeprefix("/api/v1/targets/"))
+            return (200, TARGET) if name == TARGET["name"] else (404, {"detail": "not found"})
+        if path == "/api/v1/approvals" and LOGINS[login]["role"] == "Reader":
+            return 403, {"detail": self.reader_403_detail}
         if path == "/api/v1/approvals":
             wanted = query.get("work_ref", [None])[0]
             status = query.get("status", ["pending"])[0]

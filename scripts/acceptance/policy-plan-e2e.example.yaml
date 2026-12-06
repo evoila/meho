@@ -40,8 +40,8 @@ renew:
 # or Platform Admin. refresh_token_env (optional): the variable that holds
 # the login's refresh token; the runner then renews the token during the run. The runner uses REST and MCP. The console way is
 # Task #7715: the console lines of the person column are "not covered".
-# The agent-rule cases and the standing-grant cases are Task #7732: they
-# are "not covered" too.
+# An agent login acts as an Operator at most: give it the role Reader or
+# Operator.
 logins:
   admin:
     kind: person
@@ -79,6 +79,20 @@ callers:
   person: operator
   personal_agent: operator
   service_agent: demo-agent
+  # Optional: the logins of the agent-rule and standing-grant cases.
+  # An agent rule names roles, so give it to a login whose role the rule
+  # names and can really hold: here the agent rules of the tenant name the
+  # role Operator (an agent login is an Operator at most). The runner
+  # counts these cases only after MEHO names the rule model:agent_cell_runs
+  # for a call of the login at caution or dangerous. In a tenant with such
+  # a rule, the default-policy cells of that kind of caller are "not
+  # covered": run the default policy once more in a tenant without rules.
+  personal_agent_with_rule: operator
+  service_agent_with_rule: demo-agent
+  # The login that a standing grant covers. The runner reads its grants
+  # first: the case counts only with an active grant for this login, the
+  # destructive operation under levels, and its target.
+  service_agent_with_grant: demo-agent
 
 # Who approves: the login of each role. Each reads the requests of the run.
 roles:

@@ -214,7 +214,7 @@ func WriteParkedHint(w io.Writer, extras json.RawMessage) {
 
 // RequesterRunsHint is the one-liner for a parked call whose approval runs
 // nothing: the person who asked runs it once with --approval.
-const RequesterRunsHint = "waits for a second person's approval — the approval runs nothing; " +
+const RequesterRunsHint = "waits for approval — the approval runs nothing; " +
 	"you run it once afterwards"
 
 // requesterRunsOnce reports extras.requester_runs_once: the operation's

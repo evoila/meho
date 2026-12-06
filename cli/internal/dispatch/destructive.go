@@ -15,8 +15,8 @@ import (
 // PreviewAndCall runs an op on the destructive risk level in one step.
 // The backplane accepts such a call only with the preview_hash of a
 // preview of the same op, target and params. So this method previews
-// first, then sends the call with that hash. The call then waits until a
-// second person approves it.
+// first, then sends the call with that hash. The call then waits for
+// approval.
 //
 // If the preview does not come back with status=ok and a hash, no call is
 // sent: the CallResult is nil and the PreviewResult says why. Pass it to

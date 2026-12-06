@@ -2163,7 +2163,7 @@ A vendor verb can run the same two steps itself. The shared
 delete`) use them: without
 `--preview-hash` the verb only previews and prints the hash (nothing is
 deleted, nothing waits for approval); run again with `--preview-hash <hash>`
-and the request waits until a second person approves it.
+and the request waits for approval.
 
 `Connector.PreviewAndCall` does both steps in one run: it previews, then
 sends the call with the hash. If the preview is not `status=ok` with a

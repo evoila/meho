@@ -47,8 +47,10 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         items_path="standbys",
         node=NodeProjectionSpec(
             kind="database-replica",
-            name_path="application_name",
+            name_template="{application_name}@{client_addr}",
+            name_paths=("client_addr", "application_name"),
             properties={
+                "application_name": "application_name",
                 "client_addr": "client_addr",
                 "state": "state",
                 "sync_state": "sync_state",
@@ -58,7 +60,11 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
             },
             identities=(
                 IdentityProjectionSpec(key_type="ip", path="client_addr"),
-                IdentityProjectionSpec(key_type="fqdn", path="application_name"),
+                IdentityProjectionSpec(
+                    key_type="fqdn",
+                    path="application_name",
+                    exclude_values=("walreceiver",),
+                ),
             ),
             edges=(
                 EdgeProjectionSpec(

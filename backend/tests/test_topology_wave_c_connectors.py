@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.argocd._topology import (
@@ -38,11 +39,16 @@ from meho_backplane.connectors.mongodb._topology import (
     TOPOLOGY_RULES as MONGODB_RULES,
 )
 from meho_backplane.connectors.phpipam._common import Subnet
+from meho_backplane.connectors.phpipam._errors import PhpipamApiError
+from meho_backplane.connectors.phpipam._topology import (
+    _MAX_DISCOVERY_SUBNETS,
+    build_phpipam_topology_hints,
+)
 from meho_backplane.connectors.phpipam._topology import (
     TOPOLOGY_RULES as PHPIPAM_RULES,
 )
 from meho_backplane.connectors.phpipam._topology import (
-    build_phpipam_topology_hints,
+    register_topology_rules as register_phpipam_rules,
 )
 from meho_backplane.connectors.phpipam.connector import PhpipamConnector
 from meho_backplane.connectors.postgres._topology import (
@@ -63,15 +69,24 @@ from meho_backplane.connectors.rke2._topology import (
 from meho_backplane.connectors.vault._topology import (
     TOPOLOGY_RULES as VAULT_RULES,
 )
+from meho_backplane.connectors.vault._topology import (
+    register_topology_rules as register_vault_rules,
+)
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import Target, Tenant
+from meho_backplane.db.models import GraphNode, GraphNodeIdentity, Target, Tenant
 from meho_backplane.settings import get_settings
 from meho_backplane.topology.declarative import (
     DeclarativeProjectionRule,
+    NodeProjectionSpec,
     project_payload_with_rule,
 )
-from meho_backplane.topology.identity import extract_node_identities, normalize_identity
+from meho_backplane.topology.identity import (
+    _extract_endpoint_host,
+    extract_node_identities,
+    normalize_identity,
+)
 from meho_backplane.topology.observe import harvest_read_operation
+from meho_backplane.topology.refresh import _has_populator
 from meho_backplane.topology.testing import assert_valid_topology_hints
 
 _NOW = datetime(2026, 12, 6, tzinfo=UTC)
@@ -121,6 +136,16 @@ def test_identity_normalization_handles_host_port_and_urls() -> None:
     assert normalize_identity("ip", "[2001:db8::5]:9100") == ("ip", "2001:db8::5")
     assert normalize_identity("ip", "127.0.0.1:9100") is None
     assert normalize_identity("fqdn", "localhost:8080") is None
+    # Malformed URLs never raise ValueError
+    assert _extract_endpoint_host("https://[::1/bad") == ""
+    assert _extract_endpoint_host("https://foo]bar:8080") == ""
+    assert normalize_identity("fqdn", "https://[::1/bad") is None
+    assert normalize_identity("fqdn", "https://foo]bar:8080") is None
+    # Userinfo, Erlang node names, wildcards, and stray colons are rejected as FQDNs
+    assert normalize_identity("fqdn", "user:pass@host.example.test") is None
+    assert normalize_identity("fqdn", "rabbit@rmq-01.example.test") is None
+    assert normalize_identity("fqdn", "*.example.test") is None
+    assert normalize_identity("fqdn", "host.example.test:notaport") is None
 
 
 def test_argocd_topology_rules() -> None:
@@ -214,7 +239,13 @@ def test_argocd_topology_rules() -> None:
                     "connectionState": {"status": "Successful"},
                     "info": {"applicationsCount": 14},
                     "config": {"bearerToken": "should-never-appear"},
-                }
+                },
+                {
+                    "server": "https://kubernetes.default.svc",
+                    "name": "in-cluster",
+                    "serverVersion": "1.31",
+                    "connectionState": {"status": "Successful"},
+                },
             ]
         },
         discovered_at=_NOW,
@@ -224,6 +255,8 @@ def test_argocd_topology_rules() -> None:
     c_node = _find_node(cluster_hints, "cluster", "https://k8s-prod.example.test:6443")
     assert ("fqdn", "k8s-prod.example.test") in extract_node_identities(c_node)
     assert "should-never-appear" not in str(dict(c_node.properties))
+    in_cluster = _find_node(cluster_hints, "cluster", "https://kubernetes.default.svc")
+    assert ("fqdn", "kubernetes.default.svc") not in extract_node_identities(in_cluster)
 
     repo_hints = project_payload_with_rule(
         _rule(ARGOCD_RULES, "argocd.repo.list"),
@@ -350,7 +383,9 @@ def test_rke2_topology_rules() -> None:
     assert ("ip", "10.30.0.11") in idents
     assert ("ip", "203.0.113.11") in idents
     assert ("fqdn", "rke2-cp-01.example.test") in idents
-    assert ("fqdn", "k8s-api.example.test") in idents
+    # tls-san stays in properties only so shared HA VIP SANs never falsely stitch nodes
+    assert ("fqdn", "k8s-api.example.test") not in idents
+    assert n_node.properties["tls_san"] == ["k8s-api.example.test"]
     assert "redacted" not in str(dict(n_node.properties))
     assert (
         "node",
@@ -371,7 +406,14 @@ def test_rke2_topology_rules() -> None:
                     "active_state": "active",
                     "sub_state": "running",
                     "restart_count": 0,
-                }
+                },
+                {
+                    "unit": "rke2-agent",
+                    "load_state": "not-found",
+                    "active_state": None,
+                    "sub_state": None,
+                    "restart_count": None,
+                },
             ]
         },
         discovered_at=_NOW,
@@ -381,6 +423,7 @@ def test_rke2_topology_rules() -> None:
     assert ("service", "rke2-cp-01/rke2-server", "runs-on", "node", "rke2-cp-01") in _edge_set(
         svc_hints
     )
+    assert ("service", "rke2-cp-01/rke2-agent") not in _node_set(svc_hints)
 
 
 def test_azure_topology_rules() -> None:
@@ -522,7 +565,10 @@ def test_azure_topology_rules() -> None:
     )
     assert vnet_show is not None
     assert_valid_topology_hints(vnet_show, require_target_root=True)
-    assert ("subnet", "snet-aks") in _node_set(vnet_show)
+    assert ("subnet", "vnet-prod/snet-aks") in _node_set(vnet_show)
+    assert ("subnet", "vnet-prod/snet-aks", "belongs-to", "network", "vnet-prod") in _edge_set(
+        vnet_show
+    )
 
     pip_list = project_payload_with_rule(
         _rule(AZURE_RULES, "azure.network.publicip.list"),
@@ -633,7 +679,7 @@ def test_gcloud_topology_rules() -> None:
     )
     assert sub_hints is not None
     assert_valid_topology_hints(sub_hints, require_target_root=True)
-    assert ("subnet", "sub-eu-01") in _node_set(sub_hints)
+    assert ("subnet", "europe-west3/sub-eu-01") in _node_set(sub_hints)
 
     bkt_hints = project_payload_with_rule(
         _rule(GCLOUD_RULES, "gcloud.storage.buckets.read"),
@@ -688,7 +734,25 @@ def test_postgres_mongodb_and_rabbitmq_topology_rules() -> None:
                     "client_addr": "10.70.0.22",
                     "state": "streaming",
                     "sync_state": "sync",
-                }
+                },
+                {
+                    "application_name": "",
+                    "client_addr": "10.70.0.23",
+                    "state": "streaming",
+                    "sync_state": "async",
+                },
+                {
+                    "application_name": "walreceiver",
+                    "client_addr": "10.70.0.24",
+                    "state": "streaming",
+                    "sync_state": "async",
+                },
+                {
+                    "application_name": "walreceiver",
+                    "client_addr": "10.70.0.25",
+                    "state": "streaming",
+                    "sync_state": "async",
+                },
             ],
         },
         discovered_at=_NOW,
@@ -700,13 +764,21 @@ def test_postgres_mongodb_and_rabbitmq_topology_rules() -> None:
         "pg-primary",
         "replicates-to",
         "database-replica",
-        "pg-standby-02.example.test",
+        "pg-standby-02.example.test@10.70.0.22",
     ) in _edge_set(pg_repl)
+    assert ("database-replica", "10.70.0.23") in _node_set(pg_repl)
+    assert ("database-replica", "walreceiver@10.70.0.24") in _node_set(pg_repl)
+    assert ("database-replica", "walreceiver@10.70.0.25") in _node_set(pg_repl)
     pg_idents = extract_node_identities(
-        _find_node(pg_repl, "database-replica", "pg-standby-02.example.test")
+        _find_node(pg_repl, "database-replica", "pg-standby-02.example.test@10.70.0.22")
     )
     assert ("ip", "10.70.0.22") in pg_idents
     assert ("fqdn", "pg-standby-02.example.test") in pg_idents
+    wal_idents = extract_node_identities(
+        _find_node(pg_repl, "database-replica", "walreceiver@10.70.0.24")
+    )
+    assert ("ip", "10.70.0.24") in wal_idents
+    assert ("hostname", "walreceiver") not in wal_idents
 
     # MongoDB
     mg_target = _target("mongo-rs0", "mongodb", "mongo-01.example.test")
@@ -776,14 +848,20 @@ def test_postgres_mongodb_and_rabbitmq_topology_rules() -> None:
                     "vhost": "/prod",
                     "node": "rabbit@rmq-01.example.test",
                     "state": "running",
-                }
+                },
+                {
+                    "name": "default-orders",
+                    "vhost": "/",
+                    "node": "rabbit@rmq-01.example.test",
+                    "state": "running",
+                },
             ],
-            ("queue", "/prod/orders"),
+            ("queue", "/prod:orders"),
         ),
         (
             "rabbitmq.exchanges",
             [{"name": "events", "vhost": "/prod", "type": "topic"}],
-            ("exchange", "/prod/events"),
+            ("exchange", "/prod:events"),
         ),
     ]:
         rmq_hints = project_payload_with_rule(
@@ -793,9 +871,10 @@ def test_postgres_mongodb_and_rabbitmq_topology_rules() -> None:
         assert_valid_topology_hints(rmq_hints, require_target_root=True)
         assert expected in _node_set(rmq_hints)
         if op_id == "rabbitmq.queues":
+            assert ("queue", "/:default-orders") in _node_set(rmq_hints)
             assert (
                 "queue",
-                "/prod/orders",
+                "/prod:orders",
                 "runs-on",
                 "node",
                 "rabbit@rmq-01.example.test",
@@ -847,9 +926,7 @@ async def test_phpipam_freeipa_vault_and_prometheus_rules(
         now=_NOW,
     )
     assert_valid_topology_hints(ipam_disc, require_target_root=True)
-    alloc_idents = extract_node_identities(
-        _find_node(ipam_disc, "ip-allocation", "app01.example.test")
-    )
+    alloc_idents = extract_node_identities(_find_node(ipam_disc, "ip-allocation", "10.80.10.5"))
     assert ("ip", "10.80.10.5") in alloc_idents
     assert ("fqdn", "app01.example.test") in alloc_idents
     assert ("mac", "00:50:56:aa:bb:cc") in alloc_idents
@@ -869,7 +946,7 @@ async def test_phpipam_freeipa_vault_and_prometheus_rules(
     finally:
         await connector.aclose()
     assert_valid_topology_hints(discovered, require_target_root=True)
-    assert ("ip-allocation", "app01.example.test") in _node_set(discovered)
+    assert ("ip-allocation", "10.80.10.5") in _node_set(discovered)
 
     # FreeIPA
     ipa_target = _target("ipa-prod", "freeipa", "ipa.example.test")
@@ -987,7 +1064,7 @@ async def test_phpipam_freeipa_vault_and_prometheus_rules(
             "nodes": [
                 {
                     "hostname": "vault-0.example.test",
-                    "api_address": "https://vault-0.example.test:8200",
+                    "api_address": "https://vault-lb.example.test:8200",
                     "active_node": True,
                     "version": "1.18.2",
                 }
@@ -997,9 +1074,12 @@ async def test_phpipam_freeipa_vault_and_prometheus_rules(
     )
     assert v_ha is not None
     assert_valid_topology_hints(v_ha, require_target_root=True)
-    assert ("fqdn", "vault-0.example.test") in extract_node_identities(
-        _find_node(v_ha, "node", "vault-0.example.test")
-    )
+    ha_node = _find_node(v_ha, "node", "vault-0.example.test")
+    ha_idents = extract_node_identities(ha_node)
+    assert ("fqdn", "vault-0.example.test") in ha_idents
+    # api_address stays in properties only so an LB VIP never falsely stitches to the node
+    assert ("fqdn", "vault-lb.example.test") not in ha_idents
+    assert ha_node.properties["api_address"] == "https://vault-lb.example.test:8200"
 
     v_raft = project_payload_with_rule(
         _rule(VAULT_RULES, "vault.sys.raft.autopilot_state"),
@@ -1020,7 +1100,7 @@ async def test_phpipam_freeipa_vault_and_prometheus_rules(
     )
     assert v_raft is not None
     assert_valid_topology_hints(v_raft, require_target_root=True)
-    raft_idents = extract_node_identities(_find_node(v_raft, "node", "vault-0"))
+    raft_idents = extract_node_identities(_find_node(v_raft, "node", "vault-0.example.test"))
     assert ("ip", "10.90.0.10") in raft_idents
     assert ("fqdn", "vault-0.example.test") in raft_idents
 
@@ -1105,3 +1185,340 @@ async def test_wave_c_end_to_end_passive_harvest() -> None:
     assert res is not None
     assert res.added_nodes == 3  # target root + scrape-target + scrape-job
     assert res.added_edges == 2
+
+
+def test_phpipam_populator_respects_estate_graph_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PhpipamConnector active discovery is gated behind TOPOLOGY_ESTATE_GRAPH."""
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
+    assert _has_populator(PhpipamConnector) is False
+
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    assert _has_populator(PhpipamConnector) is True
+
+
+@pytest.mark.asyncio
+async def test_phpipam_discover_topology_fail_closed_supernets_multihomed_and_scrubbing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """phpIPAM discovery skips supernets, keeps multi-homed IPs, scrubs secrets, fails closed."""
+    ipam_target = _target("phpipam-core", "phpipam", "ipam.example.test")
+
+    # 1. Supernet skipped from /addresses/, multi-homed host preserved, secret descriptions scrubbed
+    queried_subnet_ids: list[int] = []
+    connector = PhpipamConnector()
+
+    async def fake_api_call(
+        _target: Any,
+        _operator: Any,
+        _method: str,
+        path: str,
+        values: dict[str, object] | None = None,
+        **_kwargs: Any,
+    ) -> dict[str, Any]:
+        if path.endswith("/addresses/"):
+            sid = int(str((values or {})["subnet_id"]))
+            queried_subnet_ids.append(sid)
+            if sid == 101:
+                return {
+                    "data": [
+                        {
+                            "ip": "10.80.1.5",
+                            "hostname": "db01.example.test",
+                            "mac": "00:50:56:AA:BB:01",
+                            "description": "password: super-secret-db-pass",
+                        }
+                    ]
+                }
+            if sid == 102:
+                return {
+                    "data": [
+                        {
+                            "ip": "10.80.2.5",
+                            "hostname": "db01.example.test",
+                            "mac": "00:50:56:AA:BB:02",
+                            "description": "api_key=abc123def456ghi789",
+                        }
+                    ]
+                }
+            raise AssertionError(f"Unexpected subnet address lookup for id={sid}")
+        return {
+            "data": [
+                {
+                    "id": 100,
+                    "subnet": "10.80.0.0",
+                    "mask": "16",
+                    "masterSubnetId": "0",
+                    "description": "Supernet token: top-secret-tok",
+                },
+                {
+                    "id": 101,
+                    "subnet": "10.80.1.0",
+                    "mask": "24",
+                    "masterSubnetId": "100",
+                    "description": "Prod A",
+                },
+                {
+                    "id": 102,
+                    "subnet": "10.80.2.0",
+                    "mask": "24",
+                    "masterSubnetId": "100",
+                    "description": "Prod B",
+                },
+            ]
+        }
+
+    monkeypatch.setattr(connector, "api_call", fake_api_call)
+    try:
+        hints = await connector.discover_topology(ipam_target)
+    finally:
+        await connector.aclose()
+
+    assert_valid_topology_hints(hints, require_target_root=True)
+    # Parent supernet (100) was NOT queried for /addresses/
+    assert sorted(queried_subnet_ids) == [101, 102]
+    assert ("network", "10.80.0.0/16") in _node_set(hints)
+    # Multi-homed host preserves BOTH IP allocations keyed by IP
+    assert ("ip-allocation", "10.80.1.5") in _node_set(hints)
+    assert ("ip-allocation", "10.80.2.5") in _node_set(hints)
+    n1 = _find_node(hints, "ip-allocation", "10.80.1.5")
+    n2 = _find_node(hints, "ip-allocation", "10.80.2.5")
+    supernet_node = _find_node(hints, "network", "10.80.0.0/16")
+    assert "super-secret-db-pass" not in str(n1.properties.get("description", ""))
+    assert "abc123def456ghi789" not in str(n2.properties.get("description", ""))
+    assert "top-secret-tok" not in str(supernet_node.properties.get("description", ""))
+
+    # 2. Fail closed on 403 / 500 API errors (both /subnets/ and per-subnet /addresses/)
+    for status in (403, 500):
+        err_conn = PhpipamConnector()
+
+        async def _raise_api_error(*_args: Any, _status: int = status, **_kwargs: Any) -> Any:
+            raise PhpipamApiError(f"HTTP {_status}", http_status=_status, upstream_message=None)
+
+        monkeypatch.setattr(err_conn, "api_call", _raise_api_error)
+        try:
+            with pytest.raises(PhpipamApiError):
+                await err_conn.discover_topology(ipam_target)
+        finally:
+            await err_conn.aclose()
+
+    addr_err_conn = PhpipamConnector()
+
+    async def _raise_on_addresses(
+        _target: Any, _operator: Any, _method: str, path: str, *_args: Any, **_kwargs: Any
+    ) -> dict[str, Any]:
+        if path.endswith("/addresses/"):
+            raise PhpipamApiError("HTTP 500", http_status=500, upstream_message="upstream error")
+        return {"data": [{"id": 10, "subnet": "10.80.10.0", "mask": "24", "masterSubnetId": "0"}]}
+
+    monkeypatch.setattr(addr_err_conn, "api_call", _raise_on_addresses)
+    try:
+        with pytest.raises(PhpipamApiError):
+            await addr_err_conn.discover_topology(ipam_target)
+    finally:
+        await addr_err_conn.aclose()
+
+    # 3. Fail closed when leaf subnet count exceeds ceiling (no silent truncation)
+    big_conn = PhpipamConnector()
+
+    async def _many_subnets(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {
+            "data": [
+                {
+                    "id": idx + 1,
+                    "subnet": f"10.{(idx // 256) % 256}.{idx % 256}.0",
+                    "mask": "24",
+                    "masterSubnetId": "0",
+                }
+                for idx in range(_MAX_DISCOVERY_SUBNETS + 1)
+            ]
+        }
+
+    monkeypatch.setattr(big_conn, "api_call", _many_subnets)
+    try:
+        with pytest.raises(RuntimeError, match="failing closed"):
+            await big_conn.discover_topology(ipam_target)
+    finally:
+        await big_conn.aclose()
+
+
+def test_declarative_map_key_field_preserves_outer_key() -> None:
+    """Outer map key takes precedence over an inner field with the same name."""
+    rule = DeclarativeProjectionRule(
+        product="vault",
+        op_id_prefix="vault.sys.mounts.list",
+        items_path="mounts",
+        map_key_field="path",
+        node=NodeProjectionSpec(kind="vault-mount", name_path="path"),
+    )
+    hints = project_payload_with_rule(
+        rule,
+        _target("vault-prod", "vault"),
+        {"mounts": {"secret/": {"path": "clobbered/", "type": "kv"}}},
+        discovered_at=_NOW,
+    )
+    assert hints is not None
+    assert ("vault-mount", "secret/") in _node_set(hints)
+    assert ("vault-mount", "clobbered/") not in _node_set(hints)
+
+
+@pytest.mark.asyncio
+async def test_vault_ha_and_raft_merge_into_single_node_without_duplicate_fqdn() -> None:
+    """Harvesting vault.sys.ha_status and vault.sys.raft.autopilot_state merges into one node."""
+    register_vault_rules()
+    tenant_id = uuid.uuid4()
+    target_id = uuid.uuid4()
+    target = Target(
+        id=target_id,
+        tenant_id=tenant_id,
+        name="vault-ha-test",
+        product="vault",
+        host="vault-lb.example.test",
+        port=8200,
+        secret_ref="vault:secret/data/vault",
+        auth_model="shared_service_account",
+    )
+    maker = get_sessionmaker()
+    async with maker() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug=f"vault-ha-{tenant_id.hex[:8]}", name="Vault HA"))
+        session.add(target)
+
+    op = Operator(
+        sub="vault-operator",
+        raw_jwt="tok",
+        tenant_id=tenant_id,
+        tenant_role=TenantRole.OPERATOR,
+        in_code_kind="person",
+    )
+    await harvest_read_operation(
+        operator=op,
+        target=target,
+        op_id="vault.sys.ha_status",
+        payload={
+            "nodes": [
+                {
+                    "hostname": "vault-0.example.test",
+                    "api_address": "https://vault-lb.example.test:8200",
+                    "active_node": True,
+                    "version": "1.18.2",
+                }
+            ]
+        },
+        audit_id=uuid.uuid4(),
+    )
+    await harvest_read_operation(
+        operator=op,
+        target=target,
+        op_id="vault.sys.raft.autopilot_state",
+        payload={
+            "healthy": True,
+            "servers": [
+                {
+                    "id": "vault-0",
+                    "name": "vault-0.example.test",
+                    "address": "10.90.0.10:8201",
+                    "status": "leader",
+                    "healthy": True,
+                }
+            ],
+        },
+        audit_id=uuid.uuid4(),
+    )
+
+    async with maker() as session:
+        nodes = (
+            (
+                await session.execute(
+                    select(GraphNode).where(
+                        GraphNode.tenant_id == tenant_id,
+                        GraphNode.kind == "node",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(nodes) == 1
+        assert nodes[0].name == "vault-0.example.test"
+        assert nodes[0].properties["active_node"] is True
+        assert nodes[0].properties["raft_status"] == "leader"
+
+        ident_rows = (
+            (
+                await session.execute(
+                    select(GraphNodeIdentity).where(
+                        GraphNodeIdentity.tenant_id == tenant_id,
+                        GraphNodeIdentity.node_id == nodes[0].id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        ident_pairs = {(r.key_type, r.key_value) for r in ident_rows}
+        assert ("fqdn", "vault-0.example.test") in ident_pairs
+        assert ("ip", "10.90.0.10") in ident_pairs
+        assert ("fqdn", "vault-lb.example.test") not in ident_pairs
+
+
+@pytest.mark.asyncio
+async def test_passive_harvest_scrubs_secrets_in_observe_path() -> None:
+    """harvest_read_operation scrubs secrets from harvested properties before DB write."""
+    register_phpipam_rules()
+    tenant_id = uuid.uuid4()
+    target_id = uuid.uuid4()
+    target = Target(
+        id=target_id,
+        tenant_id=tenant_id,
+        name="phpipam-scrub-test",
+        product="phpipam",
+        host="ipam.example.test",
+        port=443,
+        secret_ref="vault:secret/data/phpipam",
+        auth_model="shared_service_account",
+    )
+    maker = get_sessionmaker()
+    async with maker() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug=f"scrub-{tenant_id.hex[:8]}", name="Scrub"))
+        session.add(target)
+
+    op = Operator(
+        sub="scrub-operator",
+        raw_jwt="tok",
+        tenant_id=tenant_id,
+        tenant_role=TenantRole.OPERATOR,
+        in_code_kind="person",
+    )
+    res = await harvest_read_operation(
+        operator=op,
+        target=target,
+        op_id="phpipam.subnet.list",
+        payload={
+            "subnets": [
+                {
+                    "id": 55,
+                    "cidr": "10.99.0.0/24",
+                    "description": "password: leaked-inline-secret",
+                    "used": 1,
+                    "free": 253,
+                }
+            ]
+        },
+        audit_id=uuid.uuid4(),
+    )
+    assert res is not None
+    assert res.added_nodes == 2  # target root + network
+
+    async with maker() as session:
+        net = (
+            await session.execute(
+                select(GraphNode).where(
+                    GraphNode.tenant_id == tenant_id,
+                    GraphNode.kind == "network",
+                    GraphNode.name == "10.99.0.0/24",
+                )
+            )
+        ).scalar_one()
+        assert "leaked-inline-secret" not in str(net.properties.get("description", ""))
+        assert "[REDACTED:param_name]" in str(net.properties.get("description", ""))

@@ -179,12 +179,22 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         items_path="subnets",
         node=NodeProjectionSpec(
             kind="subnet",
+            name_template="{$root.name}/{name}",
             name_path="name",
             properties={
+                "subnet_name": "name",
                 "address_prefixes": "address_prefixes",
                 "delegations": "delegations",
             },
-            edges=(EdgeProjectionSpec(kind="belongs-to", to_target_root=True),),
+            edges=(
+                EdgeProjectionSpec(kind="belongs-to", to_target_root=True),
+                EdgeProjectionSpec(
+                    kind="belongs-to",
+                    to_kind="network",
+                    to_name_template="{$root.name}",
+                    emit_stub_peer=True,
+                ),
+            ),
         ),
     ),
     DeclarativeProjectionRule(

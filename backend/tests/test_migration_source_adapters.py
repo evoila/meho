@@ -405,6 +405,22 @@ async def test_hyperv_inventory(store: ResultHandleStore) -> None:
     assert "app-win-01" in export.lines[1]
 
 
+async def test_hyperv_inventory_does_not_read_a_disk_on_a_share(store: ResultHandleStore) -> None:
+    children = _hyperv_children()
+    share = "\\\\fileserver\\vms\\app-win-01\\data.vhdx"
+    disks = children.answers[_k("hyperv.disks.vm.list", vm_name="app-win-01")]
+    disks["rows"][1] = {"Path": share, "SupportPersistentReservations": False}
+    _answer, envelope = await _run(hyperv_migration_inventory, children, "hv-node-1", store)
+
+    vhd_reads = [c[2]["path"] for c in children.calls if c[1] == "hyperv.disks.vhd.get"]
+    assert vhd_reads == ["C:\\VMs\\app-win-01\\os.vhdx"]
+    win = next(r for r in envelope.records if r.source_id == f"hyperv:{_WIN_ID}")
+    assert isinstance(win, ServerRecord)
+    assert win.disks is not None and win.disks[1].label == "data.vhdx"
+    assert win.disks[1].size_gb is None
+    assert win.missing["disks.1"] == "not_supported"
+
+
 async def test_hyperv_inventory_without_guest_data(store: ResultHandleStore) -> None:
     children = _hyperv_children()
     children.answers[_k("hyperv.vms.guest.list")] = "denied"

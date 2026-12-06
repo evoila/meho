@@ -43,9 +43,11 @@ from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.hyperv.ops import (
+    LOCAL_PATH_PATTERN,
     SSH_TRANSPORT_NOTE,
     HypervOp,
     hyperv_list_read,
+    local_host_path,
     normalise_json_rows,
 )
 
@@ -99,7 +101,7 @@ async def hyperv_disks_vhd_get(
     virtual size, on-disk file size, minimum size, parent path (for a
     differencing disk), fragmentation percentage, and identifiers. Read-only.
     """
-    p = ps_single_quote(params["path"])
+    p = ps_single_quote(local_host_path(params["path"]))
     script = (
         "$ErrorActionPreference = 'Stop'; "
         f"$v = Get-VHD -Path {p}; "
@@ -135,7 +137,7 @@ async def hyperv_disks_vhd_chain(
     leaf → base. A single-file (non-differencing) disk yields a one-row chain.
     Read-only.
     """
-    p = ps_single_quote(params["path"])
+    p = ps_single_quote(local_host_path(params["path"]))
     script = (
         "$ErrorActionPreference = 'Stop'; "
         f"$p = {p}; "
@@ -165,10 +167,11 @@ _VM_NAME_PROP: dict[str, Any] = {
 _PATH_PROP: dict[str, Any] = {
     "type": "string",
     "minLength": 1,
-    "pattern": "\\S",
+    "pattern": LOCAL_PATH_PATTERN,
     "description": (
-        "The path to the VHD / VHDX file on the Hyper-V host (the ``Get-VHD "
-        "-Path`` operand, e.g. ``C:\\\\VMs\\\\sql-01\\\\disk0.vhdx``)."
+        "The local path to the VHD / VHDX file on the Hyper-V host (the ``Get-VHD "
+        "-Path`` operand, e.g. ``C:\\\\VMs\\\\sql-01\\\\disk0.vhdx``). A share path "
+        "is refused."
     ),
 }
 
@@ -287,7 +290,9 @@ DISK_OPS: tuple[HypervOp, ...] = (
                 "fragmentation — the input to a VHDX→VMDK conversion plan. "
                 "Read-only. " + SSH_TRANSPORT_NOTE
             ),
-            "parameter_hints": {"path": "Required. The VHD/VHDX file path on the Hyper-V host."},
+            "parameter_hints": {
+                "path": "Required. The local VHD/VHDX file path on the Hyper-V host (C:\\...).",
+            },
             "output_shape": (
                 "Flat dict (VhdFormat, VhdType, Size, FileSize, MinimumSize, "
                 "ParentPath, FragmentationPercentage, ...)."
@@ -341,7 +346,9 @@ DISK_OPS: tuple[HypervOp, ...] = (
                 "(the links that must be merged before a single-file VMDK "
                 "conversion). Read-only. " + SSH_TRANSPORT_NOTE
             ),
-            "parameter_hints": {"path": "Required. The leaf VHD/VHDX file path."},
+            "parameter_hints": {
+                "path": "Required. The local leaf VHD/VHDX path on the Hyper-V host (C:\\...).",
+            },
             "output_shape": (
                 "{'path', 'rows': [{Path, VhdType, ParentPath, ...}] leaf→base, 'total': <int>}."
             ),

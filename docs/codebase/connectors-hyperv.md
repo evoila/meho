@@ -148,6 +148,20 @@ host-read scripts take no operator input (constant scripts). The unit suite
 decodes the `-EncodedCommand` base64 back to the script and asserts the escaped
 form (e.g. `Get-VHD -Path 'C:\vm\o''db.vhdx'`).
 
+### Local paths only
+
+The `path` input of `hyperv.disks.vhd.get`, `hyperv.disks.vhd.chain` and
+`hyperv.export.vm` takes a local path on the Hyper-V host: a drive letter, a
+colon and a slash (`C:\VMs\disk0.vhdx`, `D:/Exports`). The input form has
+this as its `pattern` (`LOCAL_PATH_PATTERN` in `ops.py`), and each handler
+checks it again (`local_host_path`). A share path (`\\server\share`,
+`//server/share`), a device path (`\\?\...`) and a relative path are
+refused before anything goes to the host. So the host never connects to an
+address that the caller gives, and the three operations keep their levels.
+The parent paths that `vhd.chain` follows come from the disk file itself.
+The inventory step (`hyperv.migration.inventory`) does not read a disk whose
+file is on a share: its size fields are `not_supported`.
+
 ### No secret on the wire (deliberate)
 
 No op accepts a secret-value parameter — the SSH credential (resolved from the

@@ -52,7 +52,7 @@ also declares its own attributes, and some ``dangerous`` writes declare
 * ``msad.computer.delete``        [dangerous+approval]  Remove-ADComputer.
 * ``msad.ou.list``                [safe]      Get-ADOrganizationalUnit -Filter * (list).
 * ``msad.ou.create``              [caution]   New-ADOrganizationalUnit.
-* ``msad.ou.move``                [caution]   Move-ADObject.
+* ``msad.ou.move``                [dangerous] Move-ADObject (takes the new parent's rights).
 * ``msad.ou.grant-create-child``  [dangerous+approval]  allow a group to create objects in an OU.
 * ``msad.ou.revoke-create-child`` [dangerous+approval]  remove that access rule again.
 
@@ -150,8 +150,9 @@ MSAD_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
     ),
     "ou": (
         "Use to inventory and shape the OU tree: list OUs (read-only, "
-        "``safe``); create a new OU (``create``) and move an object / OU to a "
-        "new parent (``move``) — both ``caution``; let a group create "
+        "``safe``); create a new OU (``create``, ``caution``); move an object / "
+        "OU to a new parent (``move``, ``dangerous``: the object takes the "
+        "inherited rights of its new parent); let a group create "
         "computers, users or groups in an OU (``grant-create-child``) and "
         "take that right away again (``revoke-create-child``) — both "
         "``dangerous``, and both wait for a person to approve them. Deleting an "

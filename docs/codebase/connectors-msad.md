@@ -102,7 +102,7 @@ central-dial / on-site only).
 | `msad.computer.delete` | **dangerous** | **yes** | `Remove-ADComputer -Confirm:$false` |
 | `msad.ou.list` | safe | no | `Get-ADOrganizationalUnit -Filter *` (capped) |
 | `msad.ou.create` | caution | no | `New-ADOrganizationalUnit` |
-| `msad.ou.move` | caution | no | `Move-ADObject` |
+| `msad.ou.move` | dangerous | no | `Move-ADObject` |
 | `msad.group.create` | dangerous | **yes** | `New-ADGroup` (returns an existing group with `created: false`) |
 | `msad.ou.grant-create-child` | dangerous | **yes** | `Get-Acl` / `Set-Acl` on `AD:\<dn>` with an `ActiveDirectoryAccessRule` (like `dsacls /I:T /G group:CC;<class>`) |
 | `msad.ou.revoke-create-child` | dangerous | **yes** | removes that rule again |
@@ -122,6 +122,15 @@ same approval as `group.create`, and as the group membership writes of the
 Keycloak connector. MEHO does not keep a list of admin groups for
 this: a group can be named by name, DN, GUID or SID, and groups can be nested,
 so such a list would miss cases.
+
+`ou.move` is `dangerous` and declares `changes_rights=True`. The object
+takes the rights it inherits from its new parent, so a move changes who has
+access to it. Its approval flag stays off, like `user.create`. A person's
+call in the web interface waits for an approval click, as for every
+`dangerous` op, and a call made with a token waits too. With the switch
+`CUSTOM_POLICY` on, the change of rights in the domain also waits by the
+fixed rule `target_rights_waits`, and no standing grant covers it. A
+satellite runner does not run it.
 
 A person approves each call of these two. The connector marks them with
 `declare_per_call_approval` (`connectors/msad/op_classes.py`), so no standing

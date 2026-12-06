@@ -329,12 +329,12 @@ async def test_disks_vhd_chain_walks_parent_and_normalises() -> None:
     )
     run_mock = _run(payload)
     with patch.object(connector, "_run_command", run_mock):
-        result = await hyperv_disks_vhd_chain(connector, _TARGET, {"path": "leaf.avhdx"})
+        result = await hyperv_disks_vhd_chain(connector, _TARGET, {"path": "C:\\vm\\leaf.avhdx"})
     script = _script_from_call(run_mock)
-    assert "$p = 'leaf.avhdx'" in script
+    assert "$p = 'C:\\vm\\leaf.avhdx'" in script
     assert "while ($p) {" in script
     assert "$p = $v.ParentPath" in script  # follows the parent link
-    assert result["path"] == "leaf.avhdx"
+    assert result["path"] == "C:\\vm\\leaf.avhdx"
     assert result["total"] == 2
 
 
@@ -344,7 +344,7 @@ async def test_disks_vhd_chain_single_disk_collapses_to_one_row() -> None:
     # normalise_json_rows re-wraps it so total stays honest.
     run_mock = _run('{"rows":{"Path":"base.vhdx","ParentPath":null},"total":1}')
     with patch.object(connector, "_run_command", run_mock):
-        result = await hyperv_disks_vhd_chain(connector, _TARGET, {"path": "base.vhdx"})
+        result = await hyperv_disks_vhd_chain(connector, _TARGET, {"path": "C:\\vm\\base.vhdx"})
     assert result["total"] == 1
     assert result["rows"] == [{"Path": "base.vhdx", "ParentPath": None}]
 

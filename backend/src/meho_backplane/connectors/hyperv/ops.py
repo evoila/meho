@@ -53,8 +53,9 @@ and :mod:`~meho_backplane.connectors.msad.ops`; the composition pattern
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from meho_backplane.connectors._shared.pwsh import pwsh_run
 from meho_backplane.operations.attribute_rules import Credential
@@ -66,9 +67,12 @@ if TYPE_CHECKING:
 __all__ = [
     "HYPERV_OPS",
     "HYPERV_WHEN_TO_USE_BY_GROUP",
+    "LOCAL_PATH_PATTERN",
     "SSH_TRANSPORT_NOTE",
     "HypervOp",
     "hyperv_list_read",
+    "is_local_host_path",
+    "local_host_path",
     "normalise_json_rows",
 ]
 
@@ -148,6 +152,30 @@ SSH_TRANSPORT_NOTE: str = (
     "through asyncssh) driving the Windows PowerShell 5.1 Hyper-V module "
     "cmdlets on the Hyper-V host."
 )
+
+
+#: A path on the Hyper-V host's own disks: a drive letter, a colon and a slash
+#: (C:\VMs or C:/VMs). A share path (\\server\share or //server/share), a
+#: device path (\\?\...) and a relative path do not match, so the host never
+#: connects to an address that the caller gives. It is the ``pattern`` of every
+#: caller ``path`` input of this connector, and the handlers check it again.
+LOCAL_PATH_PATTERN: Final[str] = r"^[A-Za-z]:[\\/]"
+
+_LOCAL_PATH: Final[re.Pattern[str]] = re.compile(LOCAL_PATH_PATTERN)
+
+
+def is_local_host_path(path: object) -> bool:
+    """Whether *path* is a path on the host's own disks (:data:`LOCAL_PATH_PATTERN`)."""
+    return isinstance(path, str) and _LOCAL_PATH.match(path) is not None
+
+
+def local_host_path(path: object) -> str:
+    """Return *path* when it is a path on the host's own disks, else raise ``ValueError``."""
+    if not is_local_host_path(path):
+        raise ValueError(
+            f"path must be a local path on the Hyper-V host, such as C:\\VMs; got {path!r}"
+        )
+    return str(path)
 
 
 @dataclass(frozen=True)

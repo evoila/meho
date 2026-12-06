@@ -471,7 +471,7 @@ class MsadConnector(SshConnector):
     async def msad_ou_move(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``msad.ou.move`` (caution)."""
+        """Bound-method shim for ``msad.ou.move`` (dangerous)."""
         from meho_backplane.connectors.msad.ops_ou import msad_ou_move as _h
 
         return await _h(self, target, params, operator)

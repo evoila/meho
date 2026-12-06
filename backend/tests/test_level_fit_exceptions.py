@@ -343,9 +343,20 @@ _PREVIEW_OPENED: dict[str, tuple[tuple[str, str], ...]] = {
     "winsrv-ssh-2022.x winsrv.service.stop": _FOUR,
     "winsrv-ssh-2022.x winsrv.storage.disk.format": _FOUR,
 }
+#: The operation that declares "changes rights" with its level move, from
+#: ``caution`` to ``dangerous``: ``msad.ou.move`` (the object takes the
+#: inherited rights of its new parent). With ``CUSTOM_POLICY`` on, a change of
+#: rights in a target system waits for a person, and the waiting call gets the
+#: agent preview, also with an override that turns approval off. Main gave
+#: none there. Its approval mark stays off, so with ``CUSTOM_POLICY`` off
+#: nothing opens.
+_CUSTOM_POLICY_ON = (("none", "true"), ("tenant_false", "true"), ("install_false", "true"))
+_CHANGES_RIGHTS: dict[str, tuple[tuple[str, str], ...]] = {
+    "msad-ssh-2022.x msad.ou.move": _CUSTOM_POLICY_ON,
+}
 _ALLOWED_DIFFERENCES |= {
     (key, override, custom_policy, "false")
-    for opened in (_PREVIEW_OPENED, _ADDRESS_FROM_CALLER)
+    for opened in (_PREVIEW_OPENED, _ADDRESS_FROM_CALLER, _CHANGES_RIGHTS)
     for key, cells in opened.items()
     for override, custom_policy in cells
 }
@@ -385,7 +396,8 @@ async def test_an_agent_gets_the_preview_answer_it_got_on_main(
     file names but that is gone is passed over, so the file never blocks a
     later change. Only ``_ALLOWED_DIFFERENCES`` may differ, and all of them do.
     Each of them opens a preview where main gave none: an operation of
-    ``_PREVIEW_OPENED`` or of ``_ADDRESS_FROM_CALLER``, in its cells.
+    ``_PREVIEW_OPENED``, ``_ADDRESS_FROM_CALLER`` or ``_CHANGES_RIGHTS``, in
+    its cells.
     """
     on_main = json.loads(_ON_MAIN.read_text(encoding="utf-8"))["answers"]
     rows = [d for d in await register_all_descriptors() if d.tenant_id is None]
@@ -542,7 +554,7 @@ async def test_the_whole_preview_answer_is_main_s_but_the_level_in_force(
     rows = [d for d in await register_all_descriptors() if d.tenant_id is None]
     reset_dispatcher_caches()
     answers, with_hash = await _full_preview_answers(rows)
-    assert len(moved) == 99
+    assert len(moved) == 100
     assert set(moved) <= set(answers), sorted(set(moved) - set(answers))
     # One digest for the answers of every operation that did not move, as one
     # sorted JSON object; on a difference, the digest of each answer of this

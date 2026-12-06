@@ -183,9 +183,10 @@ def test_op_surface_ids_and_safety_tiers() -> None:
         "msad.user.create",
         "msad.user.enable",
         "msad.computer.join-prestage",
+        "msad.ou.move",
     }
     caution = {k for k, v in by_id.items() if v.safety_level == "caution"}
-    assert caution == {"msad.user.set", "msad.ou.create", "msad.ou.move"}
+    assert caution == {"msad.user.set", "msad.ou.create"}
     safe = {k for k, v in by_id.items() if v.safety_level == "safe"}
     assert len(safe) == 16
     assert {"msad.about", "msad.domain.info", "msad.user.list"} <= safe

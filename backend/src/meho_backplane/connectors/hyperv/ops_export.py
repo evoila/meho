@@ -45,7 +45,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
-from meho_backplane.connectors.hyperv.ops import SSH_TRANSPORT_NOTE, HypervOp
+from meho_backplane.connectors.hyperv.ops import (
+    LOCAL_PATH_PATTERN,
+    SSH_TRANSPORT_NOTE,
+    HypervOp,
+    local_host_path,
+)
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -86,7 +91,7 @@ async def hyperv_export_vm(
     docstring on long-running semantics).
     """
     vm_name = params["vm_name"]
-    path = params["path"]
+    path = local_host_path(params["path"])
     timeout = _validate_timeout(params.get("timeout_seconds"))
     script = (
         "$ErrorActionPreference = 'Stop'; "
@@ -130,11 +135,11 @@ EXPORT_OPS: tuple[HypervOp, ...] = (
                 "path": {
                     "type": "string",
                     "minLength": 1,
-                    "pattern": "\\S",
+                    "pattern": LOCAL_PATH_PATTERN,
                     "description": (
-                        "The destination FOLDER on the Hyper-V host "
-                        "(``Export-VM -Path``); Export-VM creates a per-VM "
-                        "subfolder under it."
+                        "The local destination FOLDER on the Hyper-V host "
+                        "(``Export-VM -Path``, e.g. ``D:\\\\Exports``); Export-VM "
+                        "creates a per-VM subfolder under it. A share path is refused."
                     ),
                 },
                 "timeout_seconds": {
@@ -185,7 +190,7 @@ EXPORT_OPS: tuple[HypervOp, ...] = (
             ),
             "parameter_hints": {
                 "vm_name": "Required. The VM name to export.",
-                "path": "Required. The destination folder on the Hyper-V host.",
+                "path": "Required. The local destination folder on the Hyper-V host (D:\\...).",
                 "timeout_seconds": "Optional. Wall-clock budget in seconds (default 3600).",
             },
             "output_shape": (

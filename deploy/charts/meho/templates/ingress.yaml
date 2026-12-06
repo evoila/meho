@@ -1,13 +1,18 @@
 {{- if .Values.ingress.enabled -}}
 {{- $fullName := include "meho.fullname" . -}}
 {{- $svcPort := .Values.service.port -}}
+{{- /* With Traefik and TLS on, serve on the HTTPS entry point only. A value set in ingress.annotations that is not empty wins; an empty value counts as not set. */}}
+{{- $annotations := deepCopy (.Values.ingress.annotations | default dict) -}}
+{{- if and (eq .Values.ingress.className "traefik") .Values.ingress.tls.enabled -}}
+{{- $annotations = merge $annotations (dict "traefik.ingress.kubernetes.io/router.entrypoints" "websecure") -}}
+{{- end -}}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: {{ $fullName }}
   labels:
     {{- include "meho.labels" . | nindent 4 }}
-  {{- with .Values.ingress.annotations }}
+  {{- with $annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}

@@ -4574,6 +4574,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#meho-connector-groups" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho connector groups
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#meho-connector-ingest" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -12260,6 +12271,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#meho-connector-groups" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        meho connector groups
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#meho-connector-ingest" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -19531,6 +19553,15 @@
 <li><code>--backplane</code> — accepted and not used</li>
 <li><code>--confirm</code> — accepted and not used</li>
 <li><code>--json</code> — emit machine-readable JSON to stderr instead of the human text</li>
+</ul>
+<h3 id="meho-connector-groups"><code>meho connector groups</code><a class="headerlink" href="#meho-connector-groups" title="Permanent link">&para;</a></h3>
+<p>List the groups with imported operations and which ones still wait</p>
+<div class="highlight"><pre><span></span><code>meho connector groups [connector_id] [flags]
+</code></pre></div>
+<ul>
+<li><code>--backplane</code> — backplane URL to query (defaults to the URL recorded by the most recent <code>meho login</code>)</li>
+<li><code>--json</code> — emit machine-readable JSON to stdout instead of the human table</li>
+<li><code>--unconfirmed</code> — show only the groups that still wait for a confirmation</li>
 </ul>
 <h3 id="meho-connector-ingest"><code>meho connector ingest</code><a class="headerlink" href="#meho-connector-ingest" title="Permanent link">&para;</a></h3>
 <p>Ingest one or more vendor specs into a new connector (staged state)</p>

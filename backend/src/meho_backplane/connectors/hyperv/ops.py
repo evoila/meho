@@ -65,14 +65,14 @@ if TYPE_CHECKING:
     from meho_backplane.connectors.hyperv.connector import HypervConnector
 
 __all__ = [
+    "DRIVE_LETTER_PATH_PATTERN",
     "HYPERV_OPS",
     "HYPERV_WHEN_TO_USE_BY_GROUP",
-    "LOCAL_PATH_PATTERN",
     "SSH_TRANSPORT_NOTE",
     "HypervOp",
+    "drive_letter_path",
+    "has_drive_letter",
     "hyperv_list_read",
-    "is_local_host_path",
-    "local_host_path",
     "normalise_json_rows",
 ]
 
@@ -154,27 +154,29 @@ SSH_TRANSPORT_NOTE: str = (
 )
 
 
-#: A path on the Hyper-V host's own disks: a drive letter, a colon and a slash
-#: (C:\VMs or C:/VMs). A share path (\\server\share or //server/share), a
-#: device path (\\?\...) and a relative path do not match, so the host never
-#: connects to an address that the caller gives. It is the ``pattern`` of every
-#: caller ``path`` input of this connector, and the handlers check it again.
-LOCAL_PATH_PATTERN: Final[str] = r"^[A-Za-z]:[\\/]"
+#: A path that starts with a drive letter, a colon and a slash (C:\VMs or
+#: C:/VMs). It is the ``pattern`` of every caller ``path`` input of this
+#: connector, and the handlers check it again.
+DRIVE_LETTER_PATH_PATTERN: Final[str] = r"^[A-Za-z]:[\\/]"
 
-_LOCAL_PATH: Final[re.Pattern[str]] = re.compile(LOCAL_PATH_PATTERN)
+_DRIVE_LETTER_PATH: Final[re.Pattern[str]] = re.compile(DRIVE_LETTER_PATH_PATTERN)
 
 
-def is_local_host_path(path: object) -> bool:
-    """Whether *path* is a path on the host's own disks (:data:`LOCAL_PATH_PATTERN`)."""
-    return isinstance(path, str) and _LOCAL_PATH.match(path) is not None
+def has_drive_letter(path: object) -> bool:
+    """Whether *path* starts with a drive letter, a colon and a slash.
+
+    The rule is :data:`DRIVE_LETTER_PATH_PATTERN`.
+    """
+    return isinstance(path, str) and _DRIVE_LETTER_PATH.match(path) is not None
 
 
-def local_host_path(path: object) -> str:
-    """Return *path* when it is a path on the host's own disks, else raise ``ValueError``."""
-    if not is_local_host_path(path):
-        raise ValueError(
-            f"path must be a local path on the Hyper-V host, such as C:\\VMs; got {path!r}"
-        )
+def drive_letter_path(path: object) -> str:
+    """Return *path* when it starts with a drive letter, a colon and a slash.
+
+    Any other *path* raises ``ValueError``.
+    """
+    if not has_drive_letter(path):
+        raise ValueError(f"path must start with a drive letter, a colon and a slash; got {path!r}")
     return str(path)
 
 

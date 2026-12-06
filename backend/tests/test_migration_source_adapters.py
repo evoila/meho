@@ -405,7 +405,9 @@ async def test_hyperv_inventory(store: ResultHandleStore) -> None:
     assert "app-win-01" in export.lines[1]
 
 
-async def test_hyperv_inventory_does_not_read_a_disk_on_a_share(store: ResultHandleStore) -> None:
+async def test_hyperv_inventory_does_not_read_a_disk_path_without_a_drive_letter(
+    store: ResultHandleStore,
+) -> None:
     children = _hyperv_children()
     share = "\\\\fileserver\\vms\\app-win-01\\data.vhdx"
     disks = children.answers[_k("hyperv.disks.vm.list", vm_name="app-win-01")]

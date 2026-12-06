@@ -429,6 +429,50 @@ async def test_an_agent_gets_the_preview_answer_it_got_on_main(
     assert differ == _ALLOWED_DIFFERENCES, sorted(differ ^ _ALLOWED_DIFFERENCES)
 
 
+#: The agent preview of ``msad.ou.move``, called with its params, for each
+#: pair of ``CUSTOM_POLICY`` and ``PREVIEW_TYPED_WRITES`` and no stored
+#: override. With ``PREVIEW_TYPED_WRITES`` on, it opens. With both switches
+#: off, it is ``unavailable``. With ``CUSTOM_POLICY`` on, every call waits for
+#: a person, and the waiting call gets the preview (``_CHANGES_RIGHTS``).
+_AD_MOVE_PREVIEW_OPENS = [
+    ("false", "false", False),
+    ("true", "false", True),
+    ("false", "true", True),
+    ("true", "true", True),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("custom_policy", "switch", "opens"), _AD_MOVE_PREVIEW_OPENS)
+async def test_the_ad_move_preview_opens_with_the_switch_on(
+    monkeypatch: pytest.MonkeyPatch, custom_policy: str, switch: str, opens: bool
+) -> None:
+    await register_all_descriptors()
+    monkeypatch.setenv("CUSTOM_POLICY", custom_policy)
+    monkeypatch.setenv("PREVIEW_TYPED_WRITES", switch)
+    get_settings.cache_clear()
+    reset_dispatcher_caches()
+    agent = _make_operator(
+        sub="agent:preview", principal_kind=PrincipalKind.AGENT, client_id="agent:preview"
+    )
+    params = {"identity": "OU=Web,DC=example,DC=test", "target_path": "OU=Apps,DC=example,DC=test"}
+    with respx.mock(assert_all_called=False) as router:
+        answer = await preview_dispatch(
+            operator=agent,
+            connector_id="msad-ssh-2022.x",
+            op_id="msad.ou.move",
+            target=_FakeTarget(product="msad", version="2022.x"),
+            params=params,
+        )
+    assert router.calls.call_count == 0
+    if opens:
+        assert answer["status"] == "ok", (answer.get("error"), answer.get("extras"))
+        assert answer["preview_hash"]
+        return
+    assert answer["status"] == "unavailable", answer
+    assert answer["extras"]["error_code"] == "preview_unavailable"
+
+
 #: The two fields of a preview answer that are keyed digests: the key is made
 #: new in every process, so they differ between two runs of the same tree.
 _KEYED_FIELDS = frozenset({"preview_hash", "params_digest"})

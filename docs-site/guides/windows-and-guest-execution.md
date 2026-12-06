@@ -97,8 +97,8 @@ firmware generation and secure-boot state a target needs), virtual-disk
 format and differencing chains, and checkpoints — the inputs a migration
 plan is built from. It can also create a checkpoint, start or stop a VM,
 and run `Export-VM` to seed the migration (all `caution`). A disk path or
-an export folder must be a local path on the host, such as `C:\VMs`; a
-share path is refused. Reverting or
+an export folder starts with a drive letter, a colon and a slash; any other
+path is refused. Reverting or
 deleting a checkpoint is `dangerous` and waits for a person to approve
 it.
 It manages the *source* estate so you can plan and stage the move; it does

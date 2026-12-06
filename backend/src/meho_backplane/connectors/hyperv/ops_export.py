@@ -46,10 +46,10 @@ from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.hyperv.ops import (
-    LOCAL_PATH_PATTERN,
+    DRIVE_LETTER_PATH_PATTERN,
     SSH_TRANSPORT_NOTE,
     HypervOp,
-    local_host_path,
+    drive_letter_path,
 )
 
 if TYPE_CHECKING:
@@ -91,7 +91,7 @@ async def hyperv_export_vm(
     docstring on long-running semantics).
     """
     vm_name = params["vm_name"]
-    path = local_host_path(params["path"])
+    path = drive_letter_path(params["path"])
     timeout = _validate_timeout(params.get("timeout_seconds"))
     script = (
         "$ErrorActionPreference = 'Stop'; "
@@ -135,11 +135,12 @@ EXPORT_OPS: tuple[HypervOp, ...] = (
                 "path": {
                     "type": "string",
                     "minLength": 1,
-                    "pattern": LOCAL_PATH_PATTERN,
+                    "pattern": DRIVE_LETTER_PATH_PATTERN,
                     "description": (
-                        "The local destination FOLDER on the Hyper-V host "
-                        "(``Export-VM -Path``, e.g. ``D:\\\\Exports``); Export-VM "
-                        "creates a per-VM subfolder under it. A share path is refused."
+                        "The destination FOLDER on the Hyper-V host "
+                        "(``Export-VM -Path``); Export-VM creates a per-VM "
+                        "subfolder under it. It starts with a drive letter, a "
+                        "colon and a slash."
                     ),
                 },
                 "timeout_seconds": {
@@ -190,7 +191,7 @@ EXPORT_OPS: tuple[HypervOp, ...] = (
             ),
             "parameter_hints": {
                 "vm_name": "Required. The VM name to export.",
-                "path": "Required. The local destination folder on the Hyper-V host (D:\\...).",
+                "path": "Required. The destination folder on the Hyper-V host.",
                 "timeout_seconds": "Optional. Wall-clock budget in seconds (default 3600).",
             },
             "output_shape": (

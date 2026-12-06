@@ -148,19 +148,24 @@ host-read scripts take no operator input (constant scripts). The unit suite
 decodes the `-EncodedCommand` base64 back to the script and asserts the escaped
 form (e.g. `Get-VHD -Path 'C:\vm\o''db.vhdx'`).
 
-### Local paths only
+### Paths that start with a drive letter
 
 The `path` input of `hyperv.disks.vhd.get`, `hyperv.disks.vhd.chain` and
-`hyperv.export.vm` takes a local path on the Hyper-V host: a drive letter, a
-colon and a slash (`C:\VMs\disk0.vhdx`, `D:/Exports`). The input form has
-this as its `pattern` (`LOCAL_PATH_PATTERN` in `ops.py`), and each handler
-checks it again (`local_host_path`). A share path (`\\server\share`,
-`//server/share`), a device path (`\\?\...`) and a relative path are
-refused before anything goes to the host. So the host never connects to an
-address that the caller gives, and the three operations keep their levels.
-The parent paths that `vhd.chain` follows come from the disk file itself.
-The inventory step (`hyperv.migration.inventory`) does not read a disk whose
-file is on a share: its size fields are `not_supported`.
+`hyperv.export.vm` starts with a drive letter, a colon and a slash
+(`C:\VMs\disk0.vhdx`). The input form has this as its `pattern`
+(`DRIVE_LETTER_PATH_PATTERN` in `ops.py`), and each handler checks it again
+(`drive_letter_path`). Any other path is refused before anything goes to the
+host, and the three operations keep their levels.
+
+`hyperv.disks.vhd.chain` follows a parent only when its path starts with a
+drive letter, a colon and a slash. At any other parent the walk stops: the
+leaf and the links read so far stay in the answer, and the last row is
+`{Path, Read: "not_supported"}` for the parent that was not read.
+
+For a VM whose disk path does not start with a drive letter (for example a
+disk on a file share), `hyperv.disks.vhd.get` and `hyperv.disks.vhd.chain`
+are refused, and the inventory step (`hyperv.migration.inventory`) stores
+`not_supported` for that disk. A path under `C:\ClusterStorage` is read.
 
 ### No secret on the wire (deliberate)
 

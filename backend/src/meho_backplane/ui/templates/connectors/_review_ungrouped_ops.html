@@ -1,0 +1,42 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The imported operations of a connector that are in no group. Returned by
+  ``GET /ui/connectors/registry/{connector_id}/review/ungrouped`` and swapped
+  into the "Operations in no group" line of the "not confirmed" table
+  (``_review_bulk_confirm.html``) when the line opens.
+
+  Per operation: its op id and summary, whether it is switched on, whether a
+  stored fact is empty (a call of it waits for a person; the confirm stores
+  its facts) or its facts are stored (the confirm keeps them), and what "as
+  suggested" stores: read or change, and whether it deletes.
+
+  Context contract:
+    * ``operations`` -- list[UngroupedOperation]: by op id.
+-#}
+{% if operations %}
+  <ul class="divide-y divide-base-300 text-xs" role="list" data-ungrouped-ops>
+    {% for op in operations %}
+      <li class="py-1" data-ungrouped-op="{{ op.op_id }}">
+        <span class="font-mono">{{ op.op_id }}</span>
+        {% if op.summary and op.summary != op.op_id %}
+          <span class="text-subtle">{{ op.summary }}</span>
+        {% endif %}
+        <span class="block text-subtle">
+          {{ "Switched on" if op.is_enabled else "Switched off" }}
+          &middot;
+          {% if op.undeclared %}
+            <span class="text-warning" data-ungrouped-op-waits>facts empty, a call waits</span>
+          {% else %}
+            <span data-ungrouped-op-kept>facts stored, kept as they are</span>
+          {% endif %}
+          &middot; as suggested:
+          {{ op.suggested.effect }}{% if op.suggested.deletes %}, <span class="text-warning font-semibold">deletes</span>{% elif op.suggested.deletes is none %}, delete not known{% endif %}
+        </span>
+      </li>
+    {% endfor %}
+  </ul>
+{% else %}
+  <p class="text-xs text-subtle" data-ungrouped-empty>No imported operation is in no group.</p>
+{% endif %}

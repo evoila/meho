@@ -1726,7 +1726,8 @@ the operation.
   stored fact: the level code reads the facts of the operation, not the
   mark of the group, so these are the operations whose calls wait for a
   person. The list `connectors` holds, per connector, the imported
-  operations in no group (`ungrouped_imported_op_count`). The filter
+  operations in no group (`ungrouped_imported_op_count`) and the ones of
+  them with an empty stored fact (`ungrouped_undeclared_op_count`). The filter
   `connector_id` keeps the connector whose listed id (`<impl_id>-<version>`)
   equals the given string, character for character; the read does not split
   the id into parts, so an id copied from the list finds its groups. `unconfirmed=true` keeps the groups
@@ -1791,6 +1792,46 @@ the operation.
   details that are open load again (`meho:review-groups-confirmed`), and a
   group loads again each time it opens. There is no REST route, no CLI
   command and no MCP tool for this step.
+- **Confirm the imported operations in no group (console only).** The same
+  table has one more line at its end, "Operations in no group", while one
+  imported operation of the connector that is in no group has an empty
+  stored fact (`waiting_ungrouped` in `ingest/ungrouped_confirm.py`). The
+  line has the counts of a group line and its own check value: a hash of
+  the scope of the copy of the connector and, per operation, its op id,
+  whether it is switched on, its parameter schema, its seven stored facts,
+  and what "as suggested" stores. So a new import that adds a parameter
+  changes the check value, also when the facts stay empty. "As suggested"
+  stores only for the operations with an empty stored fact; an operation
+  whose facts are stored keeps them. The line says how many operations it
+  stores and how many it leaves as they are, and its counts of what "as
+  suggested" stores cover only the ones it stores. It reads the rows the
+  list read selects. Opening the line loads its operations
+  (`GET .../review/ungrouped`, `ungrouped_operations`) with no prompt: the
+  form keeps its save prompt to itself (`hx-disinherit="hx-confirm"`). Its
+  tick box sends the check value as `ungrouped` with the same click; an
+  operation to store whose delete answer MEHO does not know takes the tick
+  box away, as for a group. When only this line is ticked, the save finds
+  the connector by its rows, as the table does (`scope_has_rows`), so a
+  connector with no group row is confirmed too. When a tenant copy and an
+  install copy have the same id, the table and the opened line answer as
+  the drawer does: `409`, "Connector scope is ambiguous".
+  `confirm_ungrouped_as_suggested` runs in the same transaction as the
+  ticked groups, after the same person and role checks: it locks every
+  group of the connector, then these rows in the order of the row id,
+  refuses by op id an operation to store with no delete answer, refuses
+  "the operations in no group changed since this page was built" when the
+  check value differs, and then stores the suggestion of each operation
+  with an empty stored fact (the seven facts; the stored risk level is not
+  touched). The panel that asks for a new sign-in and the refusal of an
+  agent, service or runner login name the operations in no group when
+  only that line is ticked. There is no
+  group, so there is no mark: one
+  `meho_connector_confirm_ungrouped_attributes` audit row says who
+  confirmed, for which connector and scope, and how many operations
+  (`"bulk": true`). A later import that changes the method, the path or the
+  parameter schema of such an operation empties its facts
+  (`_apply_attributes` in `ingest/_upsert.py` does this for every imported
+  row, in a group or not), and the line comes back.
 
 **A pack's declared attributes (`attributes_overlay`).** A catalog row can
 declare `attributes_overlay`: a list of entries, each with the exact
@@ -1855,6 +1896,26 @@ when the overlay declares the new value. One comparison does this for
 every import: `answer_changes` in `ingest/group_attributes.py` compares
 the nine answers of the row before the import (`stored_answers`) with
 the answers after it.
+
+**An operation that becomes a delete.** A new import can turn an
+operation into a delete without changing its method, path or parameter
+schema, for example when only its `operationId` gets a delete name. When
+the import's delete decision (`deletes_at_import`) goes from "no" to
+"yes", and the stored answer of the operation says it does not delete,
+the group loses the person's mark. `new_delete_decision` in
+`ingest/group_attributes.py` reports this as one more change, so the same
+step clears the mark and writes the audit row; the change names the
+operation with `fact: "deletes_at_import"`, `value_before: false` and
+`value_after: true`. Clearing the confirm keeps the stored answers of the
+operations. The import itself can raise the stored risk level or turn
+approval on, as every import does. Only this change counts: a decision that was "yes"
+already, or that was empty (a row imported with an earlier release), keeps
+the mark. So the answer "does not delete" that a person gives after the
+import keeps the mark on each new import of the same file. For a group that is
+not confirmed, the console review drawer lists each operation whose
+import decision is "deletes" while its stored answer is "does not
+delete". The list does not say which change cleared the confirm; the
+audit row names it.
 
 Each import that clears a person's mark on a group, or replaces it with
 the pack's mark, writes one audit row

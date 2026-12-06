@@ -48,7 +48,9 @@ func newGroupsCmd() *cobra.Command {
 			"apart two rows with the same connector and scope: a tenant's old\n" +
 			"copy of a connector under a former product name.\n\n" +
 			"Below the table, each connector shows its imported operations that\n" +
-			"are in no group.\n\n" +
+			"are in no group, and how many of them have empty attributes. An\n" +
+			"Admin confirms those in the console review drawer, on the line\n" +
+			"\"Operations in no group\".\n\n" +
 			"[connector_id] shows one connector. --unconfirmed shows only the\n" +
 			"groups that still wait: no confirmation, or an operation with empty\n" +
 			"attributes. Confirm a group with `meho connector confirm-group`.\n\n" +
@@ -162,8 +164,8 @@ func printGroupsTable(w io.Writer, r *api.ImportedGroupsResponse) {
 		}
 	}
 	for _, c := range r.Connectors {
-		fmt.Fprintf(w, "%s (%s, product %s): %d imported operation(s) in no group\n",
-			c.ConnectorId, c.Scope, c.Product, c.UngroupedImportedOpCount)
+		fmt.Fprintf(w, "%s (%s, product %s): %d imported operation(s) in no group, %d with empty facts\n",
+			c.ConnectorId, c.Scope, c.Product, c.UngroupedImportedOpCount, c.UngroupedUndeclaredOpCount)
 	}
 }
 

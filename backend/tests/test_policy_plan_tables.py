@@ -322,9 +322,10 @@ def _check_shape(plan: dict[str, Any]) -> None:
     for rule in high_risk:
         assert rule["raises_to"] == "destructive", rule["id"]
     (target,) = [r for r in high_risk if r["id"] == "high_risk_target"]
-    assert set(target["set_by"]) <= set(_ROLES)
+    assert target["set_by"] == ["Admin", "Platform Admin"]
     assert target["removed_by"] == ["Platform Admin"]
     (meho,) = [r for r in high_risk if r["id"] == "inside_meho"]
+    assert meho["set_by"] == ["MEHO"]
     assert meho["removed_by"] == []
 
     imported = plan["imported_level"]["rows"]
@@ -482,6 +483,11 @@ def test_the_shape_check_fails_on_a_removed_or_doubled_high_risk_rule(change: st
         (0, "removed_by", ["Admin", "Platform Admin"]),
         (0, "removed_by", []),
         (1, "removed_by", ["Platform Admin"]),
+        (0, "set_by", ["Operator", "Platform Admin"]),
+        (0, "set_by", ["Admin"]),
+        (0, "set_by", ["Platform Admin", "Admin"]),
+        (1, "set_by", ["Operator"]),
+        (1, "set_by", []),
     ],
 )
 def test_the_shape_check_fails_on_a_wrong_high_risk_cell(index: int, key: str, value: Any) -> None:

@@ -32,10 +32,17 @@ Each tick box sends ``<check value>:<group key>``. The check value is what
 the page showed; the service refuses the step when one group changed since.
 A stored step fires the ``meho:review-groups-confirmed`` event
 (``HX-Trigger``), so the group details that are open in the drawer load again.
+
+The table has one more line for the imported operations of the connector
+that are in no group, while one of them waits
+(:mod:`~meho_backplane.operations.ingest.ungrouped_confirm`). Its tick box
+sends its check value as ``ungrouped``. Opening the line loads its
+operations (:func:`render_ungrouped_operations`).
 """
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -58,6 +65,7 @@ from meho_backplane.operations.ingest.group_attributes import (
     ConfirmNeedsTenantAdminError,
 )
 from meho_backplane.operations.ingest.service import ReviewService
+from meho_backplane.operations.ingest.ungrouped_confirm import BulkConfirmed
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import mint_csrf_token
 from meho_backplane.ui.routes.approvals.sign_in import (
@@ -78,9 +86,11 @@ from meho_backplane.ui.templating import get_templates
 __all__ = [
     "GROUPS_CONFIRMED_EVENT",
     "GROUP_CONFIRMED_EVENT",
+    "render_ungrouped_operations",
     "render_waiting_groups",
     "submit_bulk_confirm",
 ]
+
 
 #: The event a stored single-group confirmation fires; the table loads again.
 GROUP_CONFIRMED_EVENT = "meho:review-group-confirmed"
@@ -106,30 +116,23 @@ _CONNECTOR_REFUSALS = (
 )
 
 
-async def render_waiting_groups(
+async def _read_or_panel[T](
     request: Request,
     *,
     connector_id: str,
-    session_ctx: UISessionContext,
     operator: Operator,
-    can_confirm: bool,
-    confirmed: dict[str, int] | None = None,
-) -> HTMLResponse:
-    """Render the table of the groups of *connector_id* that still wait.
+    read: Callable[[], Awaitable[T]],
+) -> T | HTMLResponse:
+    """Run *read* after the read role of the drawer; a refusal about the connector is a panel.
 
-    The read role is checked as the drawer checks it. The scope and the
-    groups come from one session
-    (:meth:`~meho_backplane.operations.ingest.service.ReviewService.waiting_groups`).
-
-    *confirmed* (group key to operations) is the result of a bulk
-    confirmation that just stored; the table then says what it stored.
+    The panel (ambiguous, a former product name, not found) is shown only
+    to an Operator or an Admin of the tenant; anyone else gets the
+    drawer's ``403``.
     """
     _validate_connector_id(connector_id)
     _require_review_role(operator, None)
     try:
-        scope, waiting = await ReviewService(operator).waiting_groups(
-            connector_id, operator.tenant_id
-        )
+        return await read()
     except AmbiguousConnectorScopeError as exc:
         _require_operator_role(operator)
         return _panel_from_http_exception(
@@ -147,16 +150,48 @@ async def render_waiting_groups(
         return _panel_from_http_exception(
             request, HTTPException(status_code=404, detail=str(exc)), connector_id=connector_id
         )
+
+
+async def render_waiting_groups(
+    request: Request,
+    *,
+    connector_id: str,
+    session_ctx: UISessionContext,
+    operator: Operator,
+    can_confirm: bool,
+    confirmed: BulkConfirmed | None = None,
+) -> HTMLResponse:
+    """Render the table of the groups of *connector_id* that still wait.
+
+    The read role is checked as the drawer checks it. The scope, the groups
+    and the line of the operations in no group come from one session
+    (:meth:`~meho_backplane.operations.ingest.service.ReviewService.waiting_groups`).
+
+    *confirmed* is the result of a bulk confirmation that just stored; the
+    table then says what it stored.
+    """
+    found = await _read_or_panel(
+        request,
+        connector_id=connector_id,
+        operator=operator,
+        read=lambda: ReviewService(operator).waiting_groups(connector_id, operator.tenant_id),
+    )
+    if isinstance(found, HTMLResponse):
+        return found
+    scope, waiting, ungrouped = found
     if scope.tenant_id is not None or not operator.platform_admin:
         _require_operator_role(operator)
+    stored = confirmed or BulkConfirmed(groups={})
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, Any] = {
         "connector_id": connector_id,
         "waiting": waiting,
+        "ungrouped": ungrouped,
         "unconfirmable": sum(1 for group in waiting if not group.confirmable),
         "can_confirm": can_confirm,
-        "confirmed_groups": len(confirmed or {}),
-        "confirmed_ops": sum((confirmed or {}).values()),
+        "confirmed_groups": len(stored.groups),
+        "confirmed_ops": sum(stored.groups.values()),
+        "confirmed_ungrouped": stored.ungrouped,
         "csrf_token": csrf_token,
     }
     response = get_templates().TemplateResponse(
@@ -164,6 +199,48 @@ async def render_waiting_groups(
     )
     _set_csrf_cookie(response, csrf_token)
     return response
+
+
+async def render_ungrouped_operations(
+    request: Request,
+    *,
+    connector_id: str,
+    operator: Operator,
+) -> HTMLResponse:
+    """Render the imported operations of *connector_id* in no group: the opened line.
+
+    The read role is checked as for :func:`render_waiting_groups`. Each
+    operation shows whether it is switched on, whether a stored fact is
+    empty, and what "as suggested" stores for it.
+    """
+    found = await _read_or_panel(
+        request,
+        connector_id=connector_id,
+        operator=operator,
+        read=lambda: ReviewService(operator).ungrouped_operations(connector_id, operator.tenant_id),
+    )
+    if isinstance(found, HTMLResponse):
+        return found
+    scope, operations = found
+    if scope.tenant_id is not None or not operator.platform_admin:
+        _require_operator_role(operator)
+    return get_templates().TemplateResponse(
+        request, "connectors/_review_ungrouped_ops.html", {"operations": operations}
+    )
+
+
+def _sign_in_message(ticked: list[str], ungrouped: list[str]) -> str:
+    """The text of the panel that asks for a new sign-in; it names the ticked lines."""
+    if not ungrouped:
+        return (
+            "Confirming groups needs a recent sign-in. Sign in again, then "
+            "confirm the groups. Nothing was stored."
+        )
+    what = "the groups and " if ticked else ""
+    return (
+        f"Confirming {what}the operations in no group needs a recent sign-in. "
+        f"Sign in again, then confirm {what}the operations in no group. Nothing was stored."
+    )
 
 
 def _parse_ticked(values: list[str]) -> dict[str, str] | None:
@@ -186,13 +263,15 @@ async def submit_bulk_confirm(
     *,
     connector_id: str,
     ticked: list[str],
+    ungrouped: list[str],
     session_ctx: UISessionContext,
     operator: Operator,
     can_confirm: bool,
 ) -> HTMLResponse:
-    """Confirm the ticked groups as suggested, then render the table again.
+    """Confirm the ticked groups and the ticked line in no group, then render the table again.
 
-    The read role of the drawer is checked first. Without a fresh sign-in,
+    *ungrouped* holds the check value of the line of the operations in no
+    group when it is ticked. The read role of the drawer is checked first. Without a fresh sign-in,
     or when MEHO refuses the step, a panel says why, and nothing is stored
     for any group. A refusal that tells about the connector is shown only
     to a person who may open the drawer.
@@ -203,24 +282,24 @@ async def submit_bulk_confirm(
         return confirm_panel(
             request,
             title="Sign in again",
-            message=(
-                "Confirming groups needs a recent sign-in. Sign in again, then "
-                "confirm the groups. Nothing was stored."
-            ),
+            message=_sign_in_message(ticked, ungrouped),
             link=sign_in_url(_RETURN_TO, await web_sign_in_level()),
             target=_RESULT_SLOT,
         )
     checks = _parse_ticked(ticked)
-    if checks is None:
+    if checks is None or len(ungrouped) > 1 or "" in ungrouped:
         return confirm_panel(
             request,
             title="Not confirmed",
-            message="The list of ticked groups is not valid. Open the drawer again.",
+            message="The list of ticked lines is not valid. Open the drawer again.",
             target=_RESULT_SLOT,
         )
     try:
         confirmed = await ReviewService(operator).confirm_groups_as_suggested(
-            connector_id, checks, tenant_id=operator.tenant_id
+            connector_id,
+            checks,
+            tenant_id=operator.tenant_id,
+            ungrouped_check=ungrouped[0] if ungrouped else None,
         )
     except _CONNECTOR_REFUSALS as exc:
         _require_operator_role(operator)

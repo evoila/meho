@@ -145,11 +145,15 @@ def test_an_imported_row_raised_by_its_facts_gives_the_same_two_answers() -> Non
 def test_a_multi_step_operation_with_such_a_step() -> None:
     flow = _row("caution", op_id="pkg.flow.cleanup", source_kind="composite")
     marked = level_in_force(
-        flow, high_risk=False, steps={"pkg.widget.purge": Step(_purge(), has_preview=True)}
+        flow,
+        high_risk=False,
+        steps=[("pkg.widget.purge", Step(_purge(), high_risk=False, has_preview=True))],
     )
     assert marked == LevelInForce("destructive", ("code_level", "highest_step:pkg.widget.purge"))
     unmarked = level_in_force(
-        flow, high_risk=False, steps={"pkg.widget.purge": Step(_purge(), has_preview=False)}
+        flow,
+        high_risk=False,
+        steps=[("pkg.widget.purge", Step(_purge(), high_risk=False, has_preview=False))],
     )
     assert unmarked == LevelInForce(
         "dangerous",
@@ -168,7 +172,7 @@ def test_a_step_uses_its_own_fact_not_the_one_of_the_operation() -> None:
     answer = level_in_force(
         flow,
         high_risk=False,
-        steps={"pkg.widget.purge": Step(_purge(), has_preview=True)},
+        steps=[("pkg.widget.purge", Step(_purge(), high_risk=False, has_preview=True))],
         has_preview=False,
     )
     assert answer.level == "destructive"

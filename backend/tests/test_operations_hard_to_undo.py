@@ -30,6 +30,7 @@ from meho_backplane.operations.typed_register import (
     register_composite_operation,
     register_typed_operation,
 )
+from meho_backplane.policy.level import level_in_force
 from meho_backplane.settings import get_settings
 from tests.fixtures.composites.handlers import composite_dispatch_child_handler
 
@@ -292,3 +293,24 @@ async def test_a_multi_step_op_with_an_unknown_word_is_refused_and_writes_no_row
             embedding_service=embedding,
         )
     assert await _row(session, op_id) is None
+
+
+@pytest.mark.asyncio
+async def test_a_typed_and_a_multi_step_op_without_changes_rights_store_null(
+    session: AsyncSession, embedding: AsyncMock
+) -> None:
+    """Not declared is stored as null, and the level reads it as yes on a high-risk target."""
+    typed_id, composite_id = "undo-demo.widget.tune", "undo-demo.composite.tune"
+    await _register(session, embedding, typed_id, safety_level="caution", requires_approval=True)
+    await register_composite_operation(
+        **_composite(composite_id, safety_level="caution", requires_approval=True),
+        session=session,
+        embedding_service=embedding,
+    )
+    await session.commit()
+    for op_id in (typed_id, composite_id):
+        row = await _row(session, op_id)
+        assert row is not None
+        assert row.changes_rights is None, op_id
+        assert level_in_force(row, high_risk=True).level == "destructive", op_id
+        assert level_in_force(row, high_risk=False).level == "caution", op_id

@@ -62,6 +62,8 @@ __all__ = [
     "SafetyLevelChange",
     "UpsertContext",
     "build_upsert_context",
+    "source_identity",
+    "source_of_tags",
     "upsert_one_operation",
     "with_source_marker",
     "without_source_marker",
@@ -109,6 +111,7 @@ class UpsertContext:
     incoming_hash: str
     now: datetime
     overlay: Mapping[tuple[str, str], AttributesOverlayEntry] = field(default_factory=dict)
+    replaces: frozenset[str] = frozenset()
 
 
 def with_source_marker(tags: Sequence[str], spec_source: str) -> list[str]:
@@ -135,6 +138,7 @@ def build_upsert_context(
     spec_source: str,
     proto: EndpointDescriptorProto,
     now: datetime,
+    replaces: frozenset[str] = frozenset(),
 ) -> UpsertContext:
     """Compose the per-op upsert context from caller args + parser proto.
 
@@ -142,6 +146,9 @@ def build_upsert_context(
     synthetic ``f"spec:{spec_source}"`` marker appended -- the helper
     accepts the bare label (``"vcenter.yaml"``) and formats the prefix
     itself per the Task #403 API contract.
+
+    *replaces* holds the earlier sources whose rows this spec may take
+    over (:mod:`~meho_backplane.operations.ingest.source_replacement`).
     """
     tags_with_marker = with_source_marker(proto.tags, spec_source)
     incoming_text = build_embedding_text(
@@ -162,6 +169,7 @@ def build_upsert_context(
         incoming_hash=compute_embedding_text_hash(incoming_text),
         now=now,
         overlay=attributes_overlay_for(product, version),
+        replaces=replaces,
     )
 
 
@@ -200,10 +208,20 @@ def _extract_persisted_spec_source(existing: EndpointDescriptor) -> str | None:
     (older rows, hand-edited fixtures) return ``None`` and let the caller
     skip the cross-call check rather than raise a spurious collision.
     """
-    for tag in reversed(existing.tags or []):
+    return source_of_tags(existing.tags or [])
+
+
+def source_of_tags(tags: Sequence[str]) -> str | None:
+    """The source of a stored row's *tags*: its last ``spec:`` tag, without the prefix."""
+    for tag in reversed(tags):
         if tag.startswith(_SPEC_TAG_PREFIX):
             return tag[len(_SPEC_TAG_PREFIX) :]
     return None
+
+
+def source_identity(spec_source: str) -> str:
+    """The one name of a source: ``a.yaml`` and ``spec:a.yaml`` are one source."""
+    return _normalize_spec_source(spec_source)
 
 
 def _check_cross_source_collision(existing: EndpointDescriptor, ctx: UpsertContext) -> None:
@@ -226,11 +244,18 @@ def _check_cross_source_collision(existing: EndpointDescriptor, ctx: UpsertConte
     (#2274). A missing marker (older rows, hand-edited fixtures) skips
     the check. The raised exception carries the *raw* labels for
     diagnostics.
+
+    A row of a source the spec replaces (``ctx.replaces``: the same file
+    under another address, or the source a person named) is no clash: the
+    import updates it and stores the new address.
     """
     existing_spec_source = _extract_persisted_spec_source(existing)
     if existing_spec_source is None:
         return
-    if _normalize_spec_source(existing_spec_source) == _normalize_spec_source(ctx.spec_source):
+    existing_identity = _normalize_spec_source(existing_spec_source)
+    if existing_identity == _normalize_spec_source(ctx.spec_source):
+        return
+    if existing_identity in {_normalize_spec_source(source) for source in ctx.replaces}:
         return
     raise OpIdCollision(
         op_ids=[ctx.proto.op_id],
@@ -311,13 +336,13 @@ def _apply_skip_reembed(existing: EndpointDescriptor, ctx: UpsertContext) -> Non
     lands on this branch (unchanged embedding text) yet still carries
     the newly bundled schema.
     """
+    _apply_safety_metadata(existing, ctx)
     existing.method = ctx.proto.method
     existing.path = ctx.proto.path
     existing.tags = ctx.tags_with_marker
     existing.parameter_schema = ctx.proto.parameter_schema
     existing.response_schema = ctx.proto.response_schema
     _seed_llm_instructions(existing, ctx)
-    _apply_safety_metadata(existing, ctx)
     existing.needs_reingest = False
     existing.updated_at = ctx.now
 
@@ -333,6 +358,7 @@ def _apply_reembed_update(
     :func:`_apply_skip_reembed` — the incoming schema self-resolves by
     construction (#3102).
     """
+    _apply_safety_metadata(existing, ctx)
     existing.method = ctx.proto.method
     existing.path = ctx.proto.path
     existing.summary = ctx.proto.summary
@@ -341,7 +367,6 @@ def _apply_reembed_update(
     existing.parameter_schema = ctx.proto.parameter_schema
     existing.response_schema = ctx.proto.response_schema
     _seed_llm_instructions(existing, ctx)
-    _apply_safety_metadata(existing, ctx)
     existing.needs_reingest = False
     existing.embedding = embedding
     existing.updated_at = ctx.now
@@ -402,14 +427,33 @@ def _seed_llm_instructions(existing: EndpointDescriptor, ctx: UpsertContext) -> 
         existing.llm_instructions = ctx.proto.llm_instructions
 
 
+def _takes_over(existing: EndpointDescriptor, ctx: UpsertContext) -> bool:
+    """True when the import replaces an earlier source.
+
+    The row comes from another source that this file replaces, or the file
+    replaces an earlier source (``ctx.replaces``): a repeat of a replacement
+    finds the row under the new address already.
+    """
+    if ctx.replaces:
+        return True
+    stored = _extract_persisted_spec_source(existing)
+    return stored is not None and _normalize_spec_source(stored) != _normalize_spec_source(
+        ctx.spec_source
+    )
+
+
 def _keeps_stored_policy(existing: EndpointDescriptor, ctx: UpsertContext) -> bool:
     """Return whether a re-ingest may only raise the stored risk level and approval flag.
 
-    True when a floor governs the operation, or when the row has a class
-    (the stored class stays when the floor gives none): the stricter
-    stored policy of such a row must not be lowered.
+    True when a floor governs the operation, when the row has a class
+    (the stored class stays when the floor gives none), or when the import
+    replaces an earlier source (:func:`_takes_over`), also on a repeat of
+    the replacement: the stricter stored policy of such a row must not be
+    lowered.
     """
     if existing.op_class is not None or ctx.proto.op_class is not None:
+        return True
+    if _takes_over(existing, ctx):
         return True
     return has_safety_floor(
         product=ctx.product,
@@ -421,6 +465,9 @@ def _keeps_stored_policy(existing: EndpointDescriptor, ctx: UpsertContext) -> bo
 
 def _apply_safety_metadata(existing: EndpointDescriptor, ctx: UpsertContext) -> None:
     """Refresh safety metadata without weakening a connector-owned floor.
+
+    Runs first, while the row holds the ``spec:`` tag of its source, so
+    :func:`_keeps_stored_policy` sees the source the row came from.
 
     A class from the floor is stored. When the floor gives none, the stored
     class stays, like the stored risk level: a re-ingest never weakens a row.

@@ -423,6 +423,6 @@ def test_two_copies_of_the_id_and_no_copy_named_answer_409() -> None:
     line = _get(f"/ui/connectors/registry/{_CONNECTOR_ID}/review/ungrouped")
 
     assert drawer.status_code == table.status_code == line.status_code == 409
-    assert "data-review-pick-copy" in drawer.text
-    assert "Connector scope is ambiguous" in table.text
-    assert line.text == table.text
+    for response in (drawer, table, line):
+        assert "data-review-pick-copy" in response.text
+        assert response.headers["Meho-Review-Pick-Copy"] == "1"

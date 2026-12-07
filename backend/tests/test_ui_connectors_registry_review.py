@@ -1776,7 +1776,7 @@ def test_empty_error_slot_takes_no_room() -> None:
 
 
 @pytest.mark.parametrize("path", ["/groups/resources", "/groups/unknown"])
-def test_platform_admin_with_the_reader_role_gets_the_refusal_not_the_ambiguous_panel(
+def test_platform_admin_with_the_reader_role_gets_the_install_copy_not_the_ambiguous_panel(
     path: str,
 ) -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
@@ -1785,7 +1785,8 @@ def test_platform_admin_with_the_reader_role_gets_the_refusal_not_the_ambiguous_
 
     response = _get_review(path, role=TenantRole.READ_ONLY, platform_admin=True)
 
-    assert response.status_code == 403
+    assert response.status_code == 409
+    assert re.findall(r'data-pick-copy="([a-z]+)"', response.text) == ["builtin"]
     assert "ambiguous" not in response.text.lower()
     assert "data-registry-error" not in response.text
 

@@ -180,7 +180,8 @@ async def submit_confirm(
     the drawer. *prefer* is the copy the person picked in the drawer. A
     confirm that names no copy of an id stored in more than one copy is
     refused before anything is stored; the answer is the ``409`` dialog that
-    lists the copies.
+    lists the copies the person may act on (a platform admin with another
+    role in the tenant gets the install-wide copy).
     """
     if await console_run_auth(operator) is None:
         return confirm_panel(
@@ -202,14 +203,14 @@ async def submit_confirm(
             one_copy_only=True,
         )
     except HTTPException as exc:
-        if exc.status_code != 400:
-            require_read_role()
         if names_several_copies(exc):
             pick = await render_pick_copy(
                 request, connector_id=connector_id, operator=operator, refused=True
             )
             if pick is not None:
                 return pick
+        if exc.status_code != 400:
+            require_read_role()
         detail = exc.detail
         message = str(detail.get("message", detail)) if isinstance(detail, dict) else str(detail)
         return confirm_panel(request, title="Not confirmed", message=message)

@@ -15,24 +15,26 @@ table, the line "Operations in no group", the confirm steps, the
 single-operation edit) sends the ``prefer`` value of the copy it loaded
 (:func:`picked_copy`).
 
-A console write that names no copy is refused when the id has more than one
-copy (the drawer was opened on the only copy, and a second copy came after);
-the answer is the same dialog, shown in place of the drawer.
+A console read or write of the drawer that names no copy gets the same
+dialog when the id has more than one copy (the drawer was opened on the only
+copy, and a second copy came after), shown in place of the drawer. A write
+stores nothing then.
 
 The groups, the line "Operations in no group" and the confirm steps work on
-the picked copy only. A change of the risk level or approval of an operation
-is stored as an override under the name of the operation, and the review
-reads of the tenant's import and the install-wide import both apply it; the
-drawer says so next to those controls.
+the picked copy only. The risk level and the approval setting of an
+operation are stored for the operation in the tenant, so they hold for every
+copy. With more than one copy the drawer shows no control for them, and the
+console refuses such an edit.
 
 htmx 2.0.9 does not swap an error answer, so the dialog carries the header
 ``Meho-Review-Pick-Copy``; ``static/src/app/review-pick-copy.js`` turns the
 swap on for it.
 
 Who sees which copy: an Operator or an Admin of the tenant sees every copy;
-a platform admin with another role sees the install-wide copy only. The
-role of each step stays where it was: the read checks it on the picked copy,
-the confirm step checks Admin of the tenant or platform admin.
+a platform admin with another role sees the install-wide copy only, also in
+the dialog of a refused confirm. The role of each step stays where it was:
+the read checks it on the picked copy, the confirm step checks Admin of the
+tenant or platform admin on the picked copy.
 """
 
 from __future__ import annotations
@@ -61,6 +63,7 @@ __all__ = [
     "picked_copy",
     "readable_copies",
     "render_pick_copy",
+    "several_copies",
 ]
 
 #: Set on the dialog that lists the copies, so ``review-pick-copy.js`` swaps it in.
@@ -117,6 +120,15 @@ def readable_copies(operator: Operator, copies: list[ConnectorCopy]) -> list[Con
     return []
 
 
+async def several_copies(connector_id: str, operator: Operator) -> bool:
+    """Whether *connector_id* is stored in more than one copy, by the shared copy lookup."""
+    try:
+        copies = await ReviewService(operator).connector_copies(connector_id, operator.tenant_id)
+    except ConnectorNotFoundError:
+        return False
+    return len(copies) > 1
+
+
 async def render_pick_copy(
     request: Request,
     *,
@@ -127,10 +139,10 @@ async def render_pick_copy(
     """The ``409`` dialog that lists the copies of *connector_id* the person may read.
 
     ``None`` when the id has fewer than two copies, or the person may read
-    none of them; the caller then answers as before. Each button opens the
-    drawer of one copy with ``?prefer=<copy>`` in the modal container.
-    *refused* is for a write that named no copy: the dialog says nothing was
-    stored and replaces the drawer.
+    none of them; the caller then answers as before. The dialog replaces the
+    drawer in the modal container, and each button opens the drawer of one
+    copy with ``?prefer=<copy>`` there. *refused* is for a write that named
+    no copy: the dialog says nothing was stored.
     """
     try:
         copies = await ReviewService(operator).connector_copies(connector_id, operator.tenant_id)
@@ -154,7 +166,6 @@ async def render_pick_copy(
         status_code=409,
     )
     response.headers[PICK_COPY_HEADER] = "1"
-    if refused:
-        response.headers["HX-Retarget"] = "#connectors-modal-container"
-        response.headers["HX-Reswap"] = "innerHTML"
+    response.headers["HX-Retarget"] = "#connectors-modal-container"
+    response.headers["HX-Reswap"] = "innerHTML"
     return response

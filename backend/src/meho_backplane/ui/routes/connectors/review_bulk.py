@@ -178,8 +178,13 @@ async def render_waiting_groups(
     table then says what it stored. *prefer* is the copy the person picked
     in the drawer; the tick boxes and URLs come from the copy the read
     loaded, and a copy under a former product name has no tick boxes,
-    because MEHO never calls it.
+    because MEHO never calls it. A request that names no copy of an id
+    stored in more than one copy gets the ``409`` dialog that lists the copies.
     """
+    if prefer is None:
+        pick = await render_pick_copy(request, connector_id=connector_id, operator=operator)
+        if pick is not None:
+            return pick
     found = await _read_or_panel(
         request,
         connector_id=connector_id,
@@ -227,8 +232,14 @@ async def render_ungrouped_operations(
     The read role is checked as for :func:`render_waiting_groups`. Each
     operation shows whether it is switched on, and either its stored facts
     or, when a fact is empty, what "as suggested" stores for it. *prefer*
-    is the copy the person picked in the drawer.
+    is the copy the person picked in the drawer. A request that names no
+    copy of an id stored in more than one copy gets the ``409`` dialog that
+    lists the copies.
     """
+    if prefer is None:
+        pick = await render_pick_copy(request, connector_id=connector_id, operator=operator)
+        if pick is not None:
+            return pick
     found = await _read_or_panel(
         request,
         connector_id=connector_id,
@@ -296,7 +307,9 @@ async def submit_bulk_confirm(
     to a person who may open the drawer. *prefer* is the copy the person
     picked in the drawer; the step stores for that copy only. A step that
     names no copy of an id stored in more than one copy is refused before
-    anything is stored; the answer is the ``409`` dialog that lists the copies.
+    anything is stored; the answer is the ``409`` dialog that lists the
+    copies the person may act on (a platform admin with another role in the
+    tenant gets the install-wide copy).
     """
     _validate_connector_id(connector_id)
     _require_review_role(operator, None)
@@ -326,12 +339,12 @@ async def submit_bulk_confirm(
             one_copy_only=True,
         )
     except AmbiguousConnectorScopeError:
-        _require_operator_role(operator)
         pick = await render_pick_copy(
             request, connector_id=connector_id, operator=operator, refused=True
         )
         if pick is not None:
             return pick
+        _require_operator_role(operator)
         return confirm_panel(
             request,
             title="Not confirmed",

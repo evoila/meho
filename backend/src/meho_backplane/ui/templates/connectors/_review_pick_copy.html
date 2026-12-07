@@ -5,7 +5,8 @@
   The choice of copy, for a connector id stored in more than one copy (the
   tenant's own import, an install-wide import, a copy under a former
   product name). Returned with ``409`` by the review drawer when the
-  request names no copy, and by a console write that names no copy;
+  request names no copy, and by a console read or write of the drawer that
+  names no copy;
   ``review-pick-copy.js`` swaps it into ``#connectors-modal-container`` and
   ``modal-dialogs.js`` opens it.
 
@@ -36,10 +37,6 @@
           <code class="font-mono">{{ connector_id }}</code> is stored in more than one copy.
           Pick the copy to review. The groups, the line "Operations in no group" and the
           confirm steps then work on that copy only.
-        </p>
-        <p class="mt-1 text-xs text-muted" data-pick-copy-policy-note>
-          A change of the risk level or approval of an operation holds for that
-          operation in the tenant's import and in the install-wide import alike.
         </p>
         {% if refused %}
           <p class="mt-1 text-xs text-warning" data-pick-copy-refused>

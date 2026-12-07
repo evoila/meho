@@ -516,3 +516,21 @@ def test_prefer_tenant_that_loads_the_former_copy_is_read_only(
     assert body.status_code == 200, body.text
     assert "confirm-attributes" not in body.text
     assert "data-review-op-edit" not in body.text
+
+
+@pytest.mark.parametrize("part", ["waiting-groups", "groups/resources", "ungrouped"])
+def test_a_part_of_the_drawer_that_names_no_copy_shows_the_picker(
+    monkeypatch: pytest.MonkeyPatch, part: str
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _import_copy(_TENANT_A)
+    _seed_former_copy()
+    person = _Person(monkeypatch, TenantRole.TENANT_ADMIN)
+    try:
+        response = person.get(f"{_REVIEW}/{part}")
+    finally:
+        person.stop()
+
+    assert response.status_code == 409, response.text
+    assert _picks(response.text) == ["tenant", "legacy"]
+    assert response.headers["Meho-Review-Pick-Copy"] == "1"

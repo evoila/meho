@@ -69,10 +69,12 @@
                             applied, #4711).
     * ``is_tenant_admin``-- bool: edit controls vs read-only badges.
     * ``copy_query``     -- str: ``?prefer=<copy>`` of the picked copy, or
-                            empty; the edit goes to that copy. With a picked
-                            copy, a line says that a risk level or approval
-                            change holds in every copy (it is an override
-                            under the name of the operation).
+                            empty; the edit goes to that copy.
+    * ``several_copies`` -- bool: the connector id is stored in more than
+                            one copy. The risk level and the approval
+                            setting hold for every copy of the operation, so
+                            the row shows them read-only with one sentence
+                            in place of their controls.
     * ``csrf_token``     -- str: minted double-submit token.
     * ``warnings``       -- list[dict]: {code, connector_class, message}
                             EditOpResponse advisories (empty on read /
@@ -109,12 +111,6 @@
   </div>
 
   {% if is_tenant_admin %}
-    {% if copy_query | default("") %}
-      <p class="text-xs text-subtle" data-op-policy-every-copy>
-        A change of the risk level or approval holds for this operation in the
-        tenant's import and in the install-wide import alike, not only in this copy.
-      </p>
-    {% endif %}
     {#- ---- Edit controls (tenant_admin) ----
         Each control is its own micro-form so a change to one field does
         not bundle the others; the handler treats an omitted field as "no
@@ -123,6 +119,20 @@
       class="flex flex-wrap items-center gap-3 text-xs"
       data-op-edit-controls
     >
+      {% if several_copies | default(false) %}
+        {#- The risk level and approval are stored for the operation in the
+            tenant, so they hold for every copy; this view does not change them. -#}
+        <span class="flex items-center gap-1" data-op-policy-every-copy>
+          <span class="badge badge-xs badge-ghost" data-current-safety="{{ op.safety_level }}">{{ op.safety_level }}</span>
+          <span class="badge badge-xs badge-ghost" data-current-approval="{{ 'true' if op.requires_approval else 'false' }}">
+            {{ "approval: on" if op.requires_approval else "approval: off" }}
+          </span>
+          <span class="text-subtle">
+            The risk level and the approval setting hold for every copy of this
+            operation and are not changed in this view.
+          </span>
+        </span>
+      {% else %}
       {#- safety_level select: confirm-gated (relaxation loosens). -#}
       <form
         class="flex items-center gap-1"
@@ -192,6 +202,7 @@
           {{ "approval: on" if op.requires_approval else "approval: off" }}
         </button>
       </form>
+      {% endif %}
 
       {#- is_enabled toggle: enable loosens -> confirm; disable tightens
           -> direct. The hidden field submits the TARGET value. -#}

@@ -1683,7 +1683,9 @@ the operation.
   header `Meho-Review-Pick-Copy` lets `review-pick-copy.js` swap it in).
   It lists the copies the person may read: every copy for an Operator or
   an Admin of the tenant, only the install-wide copy for a platform admin
-  with another role. With one copy, also one under a former product name,
+  with another role. The parts of the drawer answer the same way when the
+  request names no copy: the group body, the table "Groups not confirmed"
+  and the line "Operations in no group". With one copy, also one under a former product name,
   the drawer opens as before, with no `prefer`. A click opens the drawer
   with `?prefer=tenant`, `builtin` or `legacy`, the `prefer` value of the
   REST review read. The label, the controls and every URL of the drawer
@@ -1699,23 +1701,32 @@ the operation.
   calls it, so the drawer offers no edit and no confirm, and a hand-made
   write to it is refused with `409 connector_legacy_tenant_copy`.
 - **A console write that names no copy.** The console calls the writes
-  with `one_copy_only=True`. When the request names no copy and the id has
-  more than one copy, the write is refused in its own transaction, before
-  anything is stored (`_refuse_several_copies`, `409
-  connector_scope_ambiguous`). This covers a drawer opened on the only
-  copy, with a second copy imported before the click. The console then
-  shows the dialog "Pick a copy" in place of the drawer, with the line
-  that nothing was stored. It holds for the confirm of a group, the
-  confirm of the line "Operations in no group" and the edit of one
-  operation. The REST routes keep their own rules.
-- **Risk level and approval hold in every copy.** An edit of the risk
-  level or of the approval setting is stored as an override keyed on the
-  name of the operation (`OperationPolicyOverride`: product, version,
+  with `one_copy_only=True`. When the request names no copy, the write
+  reads the copies one time, in its own transaction, and writes to exactly
+  that copy (`_resolve_picked_copy`); no second query chooses a copy.
+  With more than one copy it is refused before anything is stored (`409
+  connector_scope_ambiguous`). Right before the commit the write reads the
+  copies once more (`_check_copies_before_commit`): an import that
+  committed during the step is seen there, and the write is refused and
+  rolled back. This covers a drawer opened on the only copy, with a second
+  copy imported before or during the click. The console then shows the
+  dialog "Pick a copy" in place of the drawer, with the line that nothing
+  was stored. The dialog lists the copies the person may act on, so a
+  platform admin with the Reader role in the tenant gets the install-wide
+  copy, and the role check runs on the copy that is picked. It holds for
+  the confirm of a group, the confirm of the line "Operations in no group"
+  and the edit of one operation. The REST routes keep their own rules.
+- **Risk level and approval with more than one copy.** An edit of the
+  risk level or of the approval setting is stored as an override keyed on
+  the name of the operation (`OperationPolicyOverride`: product, version,
   implementation, operation id), in the tenant or for the whole install.
   The tenant's import and the install-wide import share that name, so the
-  review reads of both copies, and the calls, apply the same override. The
-  dialog "Pick a copy" and each operation row of a picked copy say so
-  before the save.
+  override holds for every copy. When the id has more than one copy, each
+  operation row shows these two values read-only, with one sentence that
+  they hold for every copy and are not changed in this view. A console
+  request that changes them anyway is refused with `400
+  policy_holds_for_every_copy` and stores nothing. With one copy the
+  controls work as before.
 - **What is stored.** `ReviewService.confirm_group_attributes` writes, in
   one transaction: the attributes on each imported row of the group
   (`effect`, `changes_rights`, `deletes`, `cannot_be_undone`,

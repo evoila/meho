@@ -221,6 +221,24 @@ def _scope_name(tenant_id: UUID | None) -> Literal["tenant", "install"]:
     return "install" if tenant_id is None else "tenant"
 
 
+def _several_copies_error(
+    connector_id: str, scope: ConnectorScope, copies: list[ConnectorCopy]
+) -> AmbiguousConnectorScopeError:
+    """The ``409`` of a console write that names no copy of an id with several *copies*."""
+    return AmbiguousConnectorScopeError(
+        connector_id=connector_id,
+        candidates=[
+            ConnectorScopeCandidate(
+                product=copy.product,
+                version=scope.version,
+                impl_id=scope.impl_id,
+                tenant_id=None if copy.prefer == "builtin" else scope.tenant_id,
+            )
+            for copy in copies
+        ],
+    )
+
+
 def _review_op(
     op: EndpointDescriptor,
     policies: dict[OpKey, EffectivePolicy] | None = None,
@@ -763,9 +781,8 @@ class ReviewService:
     ) -> ConnectorScope:
         """Resolve ``(connector_id, tenant_id)`` for a mutating state/edit action.
 
-        *prefer* names the copy (:meth:`_resolve_named_writable_scope`);
-        *one_copy_only* (the console) refuses a write with no copy named
-        when the id has several copies (:meth:`_refuse_several_copies`).
+        *prefer* names the copy; *one_copy_only* (the console) picks the only
+        copy of a write that names none (:meth:`_resolve_picked_copy`).
 
         *builtin_needs_platform_admin* ``False`` skips the ``platform_admin``
         gate on a built-in row. :meth:`edit_op` passes it for an edit of only
@@ -825,11 +842,10 @@ class ReviewService:
         and, for a ``platform_admin``, change a row every tenant shares.
         """
         scope = self._resolve_scope(connector_id, tenant_id)
-        if prefer is not None:
-            return await self._resolve_named_writable_scope(
-                connector_id, scope, session, prefer, builtin_needs_platform_admin
+        if prefer is not None or one_copy_only:
+            return await self._resolve_picked_copy(
+                connector_id, scope, session, prefer, probe, builtin_needs_platform_admin
             )
-        await self._refuse_several_copies(connector_id, scope, session, one_copy_only)
         if tenant_id is not None:
             if await probe(session, scope):
                 return scope
@@ -878,38 +894,80 @@ class ReviewService:
             self._require_platform_admin_for_builtin(connector_id, named)
         return named
 
-    async def _refuse_several_copies(
+    async def _resolve_picked_copy(
         self,
         connector_id: str,
         scope: ConnectorScope,
         session: AsyncSession,
-        one_copy_only: bool,
-    ) -> None:
-        """Refuse a console write that names no copy when the id has more than one copy.
+        prefer: CopyName | None,
+        probe: Callable[[AsyncSession, ConnectorScope], Awaitable[bool]],
+        builtin_needs_platform_admin: bool,
+    ) -> ConnectorScope:
+        """The copy of a console write: the one *prefer* names, else the only copy of the id.
 
-        The drawer a person opened may show the only copy of the id; when a
-        second copy is imported before the click, the write would otherwise
-        go to a copy the person never saw. The check reads the copies in the
-        session of the write, before anything is stored, and raises
-        :class:`AmbiguousConnectorScopeError` (the ``409`` of the drawer).
-        Without *one_copy_only* it checks nothing.
+        A named copy resolves as :meth:`_resolve_named_writable_scope` does.
+        For a write that names no copy, one read of the copies
+        (:func:`find_copies`) in the session of the write picks the copy, and
+        the write goes to exactly that copy: no second query chooses one. Two
+        or more copies raise :class:`AmbiguousConnectorScopeError` (the
+        ``409`` of the drawer). A copy under a former product name is refused
+        as on the other write paths. Before the commit,
+        :meth:`_check_copies_before_commit` reads the copies once more and
+        refuses the write when a second copy came during the step.
         """
-        if not one_copy_only:
+        if prefer is not None:
+            return await self._resolve_named_writable_scope(
+                connector_id, scope, session, prefer, builtin_needs_platform_admin
+            )
+        copies = await find_copies(session, scope)
+        if len(copies) > 1:
+            raise _several_copies_error(connector_id, scope, copies)
+        picked: ConnectorScope | None = None
+        if copies and copies[0].prefer == "legacy":
+            await self._refuse_legacy_tenant_copy(connector_id, scope, session)
+        elif copies:
+            picked = scope if copies[0].prefer == "tenant" else replace(scope, tenant_id=None)
+        if picked is None or not await probe(session, picked):
+            raise ConnectorNotFoundError(connector_id=connector_id, tenant_id=scope.tenant_id)
+        if picked.tenant_id is None and builtin_needs_platform_admin:
+            self._require_platform_admin_for_builtin(connector_id, picked)
+        return picked
+
+    async def _check_copies_before_commit(
+        self,
+        connector_id: str,
+        tenant_id: UUID | None,
+        session: AsyncSession,
+        one_copy_only: bool,
+        prefer: CopyName | None,
+        *,
+        policy_edit: bool = False,
+    ) -> None:
+        """Refuse a console write (*one_copy_only*), before its commit, that the copies forbid.
+
+        * *prefer* is ``None``: the write named no copy, and the id has more
+          than one copy now. An import that committed after the copy was
+          picked is seen here, and :class:`AmbiguousConnectorScopeError` rolls the
+          write back.
+        * *policy_edit*: the write changes the risk level or the approval
+          setting, which is stored for the operation in the tenant and so
+          holds for every copy. With more than one copy the console does not
+          change it (:class:`OpPolicyEditError`, code
+          ``policy_holds_for_every_copy``).
+        """
+        if not one_copy_only or (prefer is not None and not policy_edit):
             return
+        scope = self._resolve_scope(connector_id, tenant_id)
         copies = await find_copies(session, scope)
         if len(copies) < 2:
             return
-        raise AmbiguousConnectorScopeError(
-            connector_id=connector_id,
-            candidates=[
-                ConnectorScopeCandidate(
-                    product=copy.product,
-                    version=scope.version,
-                    impl_id=scope.impl_id,
-                    tenant_id=None if copy.prefer == "builtin" else scope.tenant_id,
-                )
-                for copy in copies
-            ],
+        if prefer is None:
+            raise _several_copies_error(connector_id, scope, copies)
+        raise OpPolicyEditError(
+            "policy_holds_for_every_copy",
+            "The risk level and the approval setting hold for every copy of this "
+            "operation. This connector id is stored in more than one copy, so the "
+            "review drawer does not change them.",
         )
 
     # -- public read API ---------------------------------------------------
@@ -1259,6 +1317,7 @@ class ReviewService:
         """
         row_edit = custom_description is not _UNSET or is_enabled is not None
         row_edit = row_edit or llm_instructions is not None
+        policy_edit = safety_level is not None or requires_approval is not None
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
             scope = await self._resolve_writable_scope(
@@ -1322,6 +1381,9 @@ class ReviewService:
                 op_id=OP_EDIT_OP,
                 event_class=AuditEventClass.CONFIG_CHANGE,
                 payload=payload,
+            )
+            await self._check_copies_before_commit(
+                connector_id, tenant_id, session, one_copy_only, prefer, policy_edit=policy_edit
             )
             await session.commit()
         return scope
@@ -1829,6 +1891,9 @@ class ReviewService:
                     "as_suggested": answers is None,
                 },
             )
+            await self._check_copies_before_commit(
+                connector_id, tenant_id, session, one_copy_only, prefer
+            )
             await session.commit()
         return GroupConfirmation(
             operations_confirmed=count, confirmed_by=self._operator.sub, confirmed_at=now
@@ -1961,6 +2026,9 @@ class ReviewService:
                     scope=scope,
                     count=ungrouped,
                 )
+            await self._check_copies_before_commit(
+                connector_id, tenant_id, session, one_copy_only, prefer
+            )
             await session.commit()
         return BulkConfirmed(groups=confirmed, ungrouped=ungrouped)
 

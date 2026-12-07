@@ -55,7 +55,20 @@ _LOG: Final = logging.getLogger("alembic.runtime.migration")
 
 _REVOKED_BY: Final = "system:policy-0.50"
 _REVOKED_REASON: Final = "policy model of release 0.50: make it again"
-_GRANT_TABLES: Final = ("service_principal_grant", "sandbox_delete_grant", "run_approval")
+_END_STANDING_GRANTS: Final[sa.TextClause] = sa.text(
+    "UPDATE service_principal_grant SET revoked_at = CURRENT_TIMESTAMP, "
+    "revoked_by_sub = :by, revoked_reason = :reason WHERE revoked_at IS NULL"
+)
+
+_END_SANDBOX_DELETE_GRANTS: Final[sa.TextClause] = sa.text(
+    "UPDATE sandbox_delete_grant SET revoked_at = CURRENT_TIMESTAMP, "
+    "revoked_by_sub = :by, revoked_reason = :reason WHERE revoked_at IS NULL"
+)
+
+_END_RUN_APPROVALS: Final[sa.TextClause] = sa.text(
+    "UPDATE run_approval SET revoked_at = CURRENT_TIMESTAMP, "
+    "revoked_by_sub = :by, revoked_reason = :reason WHERE revoked_at IS NULL"
+)
 
 _APPROVAL_ON_TO_DESTRUCTIVE: Final[sa.TextClause] = sa.text(
     "UPDATE operation_policy_override "
@@ -68,33 +81,27 @@ _CLEAR_APPROVAL_OFF: Final[sa.TextClause] = sa.text(
 ).bindparams(sa.bindparam("off", False))
 
 
-def _end_live_rows(bind: sa.Connection, table: str) -> int:
+def _end_live_rows(bind: sa.Connection, statement: sa.TextClause) -> int:
     """End every live row of one grant table and return how many ended."""
-    # The table name comes from _GRANT_TABLES, never from input.
-    result = bind.execute(
-        sa.text(
-            f"UPDATE {table} SET revoked_at = CURRENT_TIMESTAMP, "
-            "revoked_by_sub = :by, revoked_reason = :reason "
-            "WHERE revoked_at IS NULL"
-        ),
-        {"by": _REVOKED_BY, "reason": _REVOKED_REASON},
-    )
+    result = bind.execute(statement, {"by": _REVOKED_BY, "reason": _REVOKED_REASON})
     return result.rowcount
 
 
 def upgrade() -> None:
     """End the live grants and move the approval flags to the risk level."""
     bind = op.get_bind()
-    ended = {table: _end_live_rows(bind, table) for table in _GRANT_TABLES}
+    grants = _end_live_rows(bind, _END_STANDING_GRANTS)
+    delete_grants = _end_live_rows(bind, _END_SANDBOX_DELETE_GRANTS)
+    run_approvals = _end_live_rows(bind, _END_RUN_APPROVALS)
     to_destructive = bind.execute(_APPROVAL_ON_TO_DESTRUCTIVE).rowcount
     cleared = bind.execute(_CLEAR_APPROVAL_OFF).rowcount
     _LOG.info(
         "0204 policy model of release 0.50: ended %d service principal grants, "
         "%d sandbox delete grants, %d run approvals; %d overrides with approval on "
         "now destructive, %d overrides with approval off cleared",
-        ended["service_principal_grant"],
-        ended["sandbox_delete_grant"],
-        ended["run_approval"],
+        grants,
+        delete_grants,
+        run_approvals,
         to_destructive,
         cleared,
     )

@@ -303,7 +303,7 @@ COMPOSITES: tuple[CompositeSpec, ...] = (
             "Parent and child are named by number and must both be in the "
             "target's own repository. A child that has a parent is refused. To "
             "move a child to another parent, use gh.composite.sub_issue_move. A "
-            "ticket write: waits for approval."
+            "ticket write."
         ),
         parameter_schema=SUB_ISSUE_ADD_PARAMETER_SCHEMA,
         response_schema=SUB_ISSUE_ADD_RESPONSE_SCHEMA,

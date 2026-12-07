@@ -108,7 +108,7 @@ def _isolated_jwks_cache() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _registered_vault_substrate(_settings_env: None) -> Iterator[None]:
-    """Re-establish the v2 connector entry + the ``vault.kv.read`` descriptor row.
+    """Re-establish the v2 connector entry + the Vault descriptor rows (the proof read too).
 
     The TestClient fixture intentionally does **not** use the
     ``with TestClient(app) as client`` form (entering it would re-run
@@ -205,7 +205,13 @@ class _FakeKVv2:
         return {
             "data": {
                 "data": self.secret,
-                "metadata": {"version": self.version, "path": path},
+                # The metadata of a real KV v2 read: the proof read checks each part.
+                "metadata": {
+                    "version": self.version,
+                    "created_time": "2026-01-01T00:00:00.000000Z",
+                    "deletion_time": "",
+                    "destroyed": False,
+                },
             }
         }
 
@@ -689,7 +695,7 @@ def test_vault_malformed_payload_returns_200_with_read_failed_detail(
     fake = _install_fake_vault(monkeypatch)
     # Override the fake's read to return a structurally-broken payload —
     # ``data`` exists but ``metadata`` (and ``version``) do not. The
-    # _extract_version unwrap raises KeyError on this shape.
+    # proof read refuses this shape and names the part, never a value.
     monkeypatch.setattr(
         fake.secrets.kv.v2,
         "read_secret_version",
@@ -707,7 +713,7 @@ def test_vault_malformed_payload_returns_200_with_read_failed_detail(
     body = response.json()
     assert body["vault"]["reachable"] is True
     assert body["vault"]["read_ok"] is False
-    assert body["vault"]["detail"] == "read_failed: KeyError"
+    assert body["vault"]["detail"] == "read_failed: VaultKvAnswerShapeError"
 
 
 # ---------------------------------------------------------------------------

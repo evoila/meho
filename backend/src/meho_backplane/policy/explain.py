@@ -95,7 +95,7 @@ from meho_backplane.policy.routing import (
 from meho_backplane.policy.routing import today_kinds as _today_kinds
 from meho_backplane.policy.routing_floor import CATEGORY_NOT_STORED, install_floor
 from meho_backplane.policy.shadow import evaluate_call, shadow_enabled
-from meho_backplane.policy.stamp import forget_rule
+from meho_backplane.policy.stamp import forget_rule, keep_preview_rule
 from meho_backplane.policy.store import (
     _documents,
     _group_keys,
@@ -440,7 +440,8 @@ async def _today_and_evaluator(
                     params={},
                 )
     finally:
-        forget_rule()  # the gate's shadow kept a rule; explain writes no row
+        forget_rule()  # the gate kept a rule; explain writes no row
+        keep_preview_rule(None)  # and its request row names no rule
     return governance, gate, decision
 
 

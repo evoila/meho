@@ -130,7 +130,7 @@ from meho_backplane.operations.op_policy import plain_mark_counts_as_level
 from meho_backplane.operations.preview_needs_switch import preview_needs_switch
 from meho_backplane.operations.switch_params import schema_for_checks
 from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
-from meho_backplane.policy.stamp import take_rule
+from meho_backplane.policy.stamp import keep_preview_rule, take_rule
 from meho_backplane.redaction import apply_connector_boundary_redaction
 from meho_backplane.settings import get_settings
 
@@ -706,6 +706,7 @@ async def governance_and_gate(
     # The rule the evaluator matched for this gate (only in shadow mode). The
     # step checks below run gates of their own, so take it now.
     stamp = take_rule()
+    keep_preview_rule(stamp)
     step_refusal = None
     if verdict is not PermissionVerdict.DENY and get_settings().agent_grant_required == "on":
         # The same up-front check the dispatcher runs (#6189).

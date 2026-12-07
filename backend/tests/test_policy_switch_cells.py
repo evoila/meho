@@ -40,7 +40,6 @@ from meho_backplane.db.models import (
 from meho_backplane.operations import register_typed_operation
 from meho_backplane.operations._validate import policy_gate
 from meho_backplane.operations.call_level import call_level
-from meho_backplane.operations.dispatcher import binds_preview
 from meho_backplane.operations.service_grant_schemas import ServiceGrantCreate
 from meho_backplane.operations.service_grants import (
     GrantRoleFloorError,
@@ -60,6 +59,7 @@ from tests._hard_to_undo_helpers import (
 )
 from tests._oidc_jwt_helpers import mint_token
 from tests._sandbox_mode_helpers import seed_grant_row
+from tests.approval_table import register_all_descriptors
 
 _PLAN = yaml.safe_load((Path(__file__).parent / "policy_plan" / "plan_tables.yaml").read_text())
 _PRODUCT = {"product": "cellbox", "version": "1.x", "impl_id": "cellbox"}
@@ -109,7 +109,7 @@ async def _register(op_id: str, level: str, **facts: Any) -> None:
         description="Works on one box of a made-up product.",
         parameter_schema={"type": "object"},
         when_to_use=None,
-        safety_level=level,  # type: ignore[arg-type]
+        safety_level=level,
         requires_approval=level == "destructive",
         embedding_service=embedding,
         **facts,
@@ -382,27 +382,59 @@ async def test_a_package_operation_without_its_facts_keeps_its_approval_mark(
     assert (got, rule) == ("run", "model:standing_grant_runs")
 
 
-@pytest.mark.asyncio
-async def test_a_role_floor_refusal_names_its_rule_for_every_caller(
-    box: tuple[dict[str, EndpointDescriptor], Target], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from meho_backplane.operations import role_floors
+async def _built_in(op_id: str) -> EndpointDescriptor:
+    """The registered row of a built-in operation."""
+    rows = await register_all_descriptors()
+    return next(row for row in rows if row.op_id == op_id and row.tenant_id is None)
 
-    rows, target = box
-    monkeypatch.setitem(role_floors._FLOORS, _op_id("caution"), TenantRole.TENANT_ADMIN)
-    for column in ("person", "personal_agent", "service_agent"):
+
+@pytest.mark.asyncio
+async def test_the_role_floor_refuses_a_person_and_no_machine_login() -> None:
+    """``targets.register`` needs the Admin role. An Operator asks for it.
+
+    A person is refused (rule ``model:role_floor``), in the web console and
+    with a token. An agent login and a service login are not refused for
+    the role: their call waits, and the person who approves needs the role.
+    """
+    row = await _built_in("targets.register")
+    for column in ("person", "personal_agent"):
         verdict, reason = await policy_gate(
             operator=_caller(column, "Operator"),
-            descriptor=rows[_op_id("caution")],
-            target=target,
-            connector_id=_CONNECTOR,
+            descriptor=row,
+            target=None,
+            connector_id="targets-registry-1.x",
             params={},
             decide_only=True,
         )
-        assert verdict is PermissionVerdict.DENY
+        assert verdict is PermissionVerdict.DENY, column
         assert reason is not None and "model:role_floor" in reason
         stamp = take_rule()
         assert stamp is not None and stamp.label() == "model:role_floor"
+    agent = _caller("service_agent", "Operator").model_copy(
+        update={"principal_kind": PrincipalKind.AGENT, "client_id": "agent:cell-helper"}
+    )
+    for machine in (agent, _caller("service_agent", "Operator")):
+        verdict, _ = await policy_gate(
+            operator=machine,
+            descriptor=row,
+            target=None,
+            connector_id="targets-registry-1.x",
+            params={},
+            decide_only=True,
+        )
+        assert verdict is PermissionVerdict.NEEDS_APPROVAL, machine.principal_kind
+        stamp = take_rule()
+        assert stamp is not None and stamp.label() == "model:waits_for_person"
+    # An Admin passes the floor: the call waits by its level.
+    verdict, _ = await policy_gate(
+        operator=_caller("person", "Admin"),
+        descriptor=row,
+        target=None,
+        connector_id="targets-registry-1.x",
+        params={},
+        decide_only=True,
+    )
+    assert verdict is PermissionVerdict.NEEDS_APPROVAL
 
 
 def _grant_payload(op_id: str) -> ServiceGrantCreate:
@@ -438,16 +470,18 @@ async def test_grant_create_refuses_a_destructive_operation(
 
 
 @pytest.mark.asyncio
-async def test_grant_create_refuses_an_operation_above_the_makers_role(
-    box: tuple[dict[str, EndpointDescriptor], Target], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from meho_backplane.operations import role_floors
-
-    monkeypatch.setitem(role_floors._FLOORS, _op_id("caution"), TenantRole.TENANT_ADMIN)
+async def test_grant_create_refuses_an_operation_above_the_makers_role() -> None:
+    """``targets.register`` needs the Admin role; an Operator may not make a grant for it."""
+    await _built_in("targets.register")
     with pytest.raises(GrantRoleFloorError):
         await ServicePrincipalGrantService._review(
             TENANT,
-            _grant_payload(_op_id("caution")),
+            ServiceGrantCreate(
+                principal_sub=_SERVICE,
+                op_id="targets.register",
+                connector_id="targets-registry-1.x",
+                reason="test",
+            ),
             from_console=False,
             creator_role=TenantRole.OPERATOR,
         )
@@ -459,7 +493,7 @@ def test_the_policy_page_shows_two_fixed_rules() -> None:
 
 def test_a_step_is_built_only_with_its_preview_fact() -> None:
     with pytest.raises(TypeError):
-        Step(_imported("read"), high_risk=False)  # type: ignore[call-arg]
+        Step(_imported("read"), high_risk=False)
 
 
 async def _rest_call(client: tuple[Any, Any], op_id: str) -> dict[str, Any]:
@@ -522,30 +556,3 @@ async def test_a_field_of_the_call_never_says_whether_there_is_a_preview(
     )
     assert plain == claimed
     assert plain.level == "destructive"
-
-
-@pytest.mark.asyncio
-async def test_an_imported_row_stored_as_destructive_keeps_its_preview_binding(
-    box: tuple[dict[str, EndpointDescriptor], Target],
-) -> None:
-    _, target = box
-    row = _imported(None)
-    row.safety_level = "destructive"
-    got, rule = await _ask(_caller("person", "Admin"), row, target, decide_only=True)
-    assert (got, rule) == ("wait", "model:destructive_waits")
-    # Its own stored level is destructive, so the call must bind its preview.
-    assert binds_preview(row)
-    # A level that only the facts raise waits as dangerous and binds nothing.
-    raised = _imported(None)
-    assert not binds_preview(raised)
-
-
-@pytest.mark.asyncio
-async def test_a_raise_to_destructive_waits_and_is_not_refused_for_a_missing_block(
-    box: tuple[dict[str, EndpointDescriptor], Target],
-) -> None:
-    rows, _ = box
-    row = rows[_op_id("dangerous")]
-    row.code_safety_level = row.safety_level
-    row.safety_level = "destructive"
-    assert not binds_preview(row)

@@ -120,9 +120,11 @@ For time-bounded elevations: same path, plus `expires_at` set on the row. The gr
 
 ## Default model
 
-Since release 0.50, an agent grant only counts when it refuses a call
-(`deny`, rule `model:agent_grant_refused`). An `auto-execute` or
-`needs-approval` row does not make a call run or wait: the policy model
+Since release 0.50, an agent grant counts in two cases. A `deny` row
+refuses the call (rule `model:agent_grant_refused`). A `needs-approval`
+row makes a call wait that would run at once at level `safe` (rule
+`model:agent_grant_waits`). An `auto-execute` row makes no call run, and
+above `safe` a `needs-approval` row changes nothing: the policy model
 decides that by the level in force and the agent rules of the tenant's
 policy file (`decide_call`, see [policy.md](policy.md), "The decision of a
 call" and "The default policy").
@@ -132,7 +134,8 @@ call" and "The default policy").
 | No grants, switch `off` or `observe` | The policy model decides: with the default policy, `safe` runs at once; `caution`, `dangerous` and `destructive` wait for a person's approval |
 | No grants, switch `on` | Refused on every level, also `safe` (`agent_no_grant`) |
 | A `deny` row matches | Refused |
-| Any other row matches | The policy model decides, as with no grant |
+| A `needs-approval` row matches | A `safe` call waits for a person; above `safe` the policy model decides |
+| An `auto-execute` row matches | The policy model decides, as with no grant |
 
 A call that reads, writes or makes a credential counts at least as
 `dangerous`, so with the default policy an agent's call of it waits for a

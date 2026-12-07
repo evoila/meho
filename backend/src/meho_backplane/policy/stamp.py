@@ -9,7 +9,9 @@ dispatcher takes it right after the gate (:func:`take_rule`) and binds it
 to :data:`meho_backplane.operations._audit.policy_rule_var`. The audit
 writers and the approval queue read it from there. The gate also runs
 for previews and checks that write no row; their rule is dropped at the
-start of the next gate (:func:`forget_rule`).
+start of the next gate (:func:`forget_rule`). A preview keeps the rule of its
+own gate for the audit row of its request (:func:`keep_preview_rule`); the
+writers of that row take it (:func:`preview_rule_columns`).
 
 The policy gate's decision (``operations/decide_call.py``) makes the stamp:
 the rule of the policy model that decided (``model:<rule>``), with
@@ -28,7 +30,9 @@ __all__ = [
     "RuleStamp",
     "deciding_rule",
     "forget_rule",
+    "keep_preview_rule",
     "keep_rule",
+    "preview_rule_columns",
     "refused_rule",
     "row_rule",
     "take_rule",
@@ -154,3 +158,25 @@ def take_rule() -> RuleStamp | None:
     stamp = _kept.get()
     _kept.set(None)
     return stamp
+
+
+#: The rule of the preview of this request, until the audit row of the request is built.
+_preview_rule: ContextVar[RuleStamp | None] = ContextVar("policy_preview_rule", default=None)
+
+
+def keep_preview_rule(stamp: RuleStamp | None) -> None:
+    """Keep *stamp* as the rule of the preview that this request asked for."""
+    _preview_rule.set(stamp)
+
+
+def preview_rule_columns() -> dict[str, object]:
+    """``policy_rule`` and ``policy_version`` for the audit row of a preview request.
+
+    Empty when the request asked for no preview. The rule is dropped after
+    the read, so one row gets it.
+    """
+    stamp = _preview_rule.get()
+    if stamp is None:
+        return {}
+    _preview_rule.set(None)
+    return {"policy_rule": stamp.label(), "policy_version": stamp.policy_version}

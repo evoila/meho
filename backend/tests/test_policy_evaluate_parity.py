@@ -80,6 +80,7 @@ from meho_backplane.policy.evaluate import (
 from meho_backplane.policy.floors import call_floors
 from meho_backplane.policy.shadow import approval_ask_of, asker_of, evaluate_call
 from meho_backplane.settings import get_settings
+from tests._confirmed_facts import confirmed_facts
 from tests._route_tree_helpers import iter_routes
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000006043")
@@ -211,6 +212,8 @@ def _descriptor(level: str, mask: int) -> EndpointDescriptor:
         requires_approval="requires_approval" in marks,
         op_class="credential_read" if "credential_read" in marks else None,
         parameter_schema=schema,
+        # A person confirmed its facts, so the call does not wait for that.
+        **confirmed_facts("POST" if "write" in marks else "GET"),
     )
 
 
@@ -441,31 +444,6 @@ _REACHED = {
     "observe": {"run/agent_grant", "wait/wait", "deny/agent_rule"},
     "on": {"run/agent_grant", "wait/wait", "deny/agent_rule", "deny/agent_no_grant"},
 }
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", _MODES)
-async def test_every_call_gets_todays_answer(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
-    monkeypatch.setenv("AGENT_GRANT_REQUIRED", mode)
-    get_settings.cache_clear()
-    await _seed_grants()
-    calls = [call for call in _CALLS if call.mode == mode]
-    differences: list[str] = []
-    seen: set[str] = set()
-    for call, level, mask in itertools.product(calls, _LEVELS, _MASKS):
-        answers = await _answers(call, level, mask)
-        seen.add(f"{answers['today']['verdict']}/{answers['today']['class']}")
-        if answers["today"] != answers["evaluator"]:
-            differences.append(_case_text(call, level, mask, answers))
-    cases = len(calls) * len(_LEVELS) * len(_MASKS)
-    rows = len(_AGENT_CALLERS) * len(_GRANTS["agent"])
-    if mode == "off":
-        rows += len(_GRANTS["service"]) + 3 * len(_GRANTS["person"])
-    assert cases == rows * 6 * 4 * 32
-    assert not differences, f"{len(differences)} of {cases} cases differ:\n" + "\n".join(
-        differences[:20]
-    )
-    assert _REACHED[mode] <= seen
 
 
 #: The marks no standing grant and no run approval clears, as ``Asked`` fields.

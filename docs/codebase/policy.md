@@ -501,23 +501,37 @@ approvals:
 `policy_gate` in `operations/_validate.py` decides every call. It runs
 three refusals first: an agent login that MEHO revoked, a caller who may
 not ask for this call at all (for example a Reader who asks for a change),
-and an MCP profile with a connector list. Then it asks `decide_call` in
+and an MCP profile with a connector list. Each of them keeps its own rule
+for the audit row (`gate:agent_revoked`, `gate:reader_change`,
+`gate:requester_check`, `gate:mcp_profile`). Then it asks `decide_call` in
 `operations/decide_call.py`. There is no switch: since release 0.50 every
 call goes this way.
 
 What `decide_call` reads, in this order:
 
-1. **Refusals.** A caller below the operation's role floor is refused, for
-   every kind of caller (`model:role_floor`). An agent grant that refuses
+1. **Refusals.** A person below the operation's role floor is refused, in
+   the web console and with a token (`model:role_floor`). An agent login
+   and a service login are not checked for the floor, as in earlier
+   releases: their call waits or runs by the model, and the person who
+   approves needs the role. In a hosted agent run the person's floor
+   counts when the run's agent would run the call. An agent grant that refuses
    the call refuses it (`model:agent_grant_refused`). A call of an imported
    operation on a high-risk target is refused when nobody confirmed its
    facts and it has no preview (`model:unconfirmed_on_high_risk`).
 2. **The level in force** (`call_level`): the level the operation was
    registered with, the stored raises of the install and the tenant, the
    declared steps, the high-risk mark of the target and the preview fact
-   (`level_in_force`). A call whose input makes it a credential call or a
-   delete counts at least as `dangerous`. A call that sets a parameter
-   marked "wait when set" always waits, with no cover.
+   (`level_in_force`). A step row that the step gate builds in memory
+   takes its facts from the stored row of its operation. A call whose
+   input makes it a delete counts at least as `dangerous`. A call with a
+   rule for the call itself waits for a person on every call, with no
+   agent rule and no cover (`model:always_waits`): a call that sets a
+   parameter marked "wait when set"; a call that handles a credential by
+   its input or by its connector's mark (`declare_credential_check`,
+   `declare_credential_capable`: for example a read inside a guest
+   machine, a console, or a read of stored secrets through a generic
+   call); and every call of an operation that its connector marked "a
+   person approves each call" (`declare_per_call_approval`).
 3. **Run or wait** (`decide`): the level, the caller's column, the role,
    the agent rules as cells, the outer limits and the operation rules of
    `approvals.operations`. It reads only the parts `agents`, `limits` and
@@ -546,19 +560,42 @@ the caller can be covered. No cover helps a call that always waits
 own login realm: no grant and no run approval covers it, and only a
 platform admin approves it (`grant_cover_refusal` in
 `operations/grant_cover_check.py`). Grant create (`_review_by_level` in
-`operations/service_grants.py`) refuses a grant only when the level in
-force is `destructive`, when the person who makes it lacks the operation's
-role, or for a target-name wildcard. MEHO makes no sandbox delete grant
-any more.
+`operations/service_grants.py`) refuses a grant when the person who makes
+it lacks the operation's role, for a target-name wildcard, and when no
+grant can cover a call of the operation: the level in force is
+`destructive`, or every call of it waits (`always_waits`, the mark "a
+person approves each call", a credential capable operation). MEHO makes no
+sandbox delete grant any more.
+
+**An edit of one operation.** An edit stores only a risk level
+(`apply_policy_edit` in `operations/op_policy.py`), because the gate reads
+only that. "Approval on" is stored as a raise to `destructive`, the way
+migration 0204 converts the edits of earlier releases. "Approval off"
+passes its checks and stores no flag; it ends the scope's raise to
+`destructive`.
+
+**One exception to "destructive always waits".** An Admin's own change of
+rights in the web console, after a fresh sign-in, runs at once
+(`model:console_rights_change`, `runs_at_once_in_console`), as in earlier
+releases. This holds also when the level in force is `destructive` only
+because the operation is inside MEHO or its target is high risk. It does
+not hold for an operation that is registered or raised to `destructive`,
+for a call that writes a credential, or for a call with a token.
 
 Every answer keeps its rule (`model:<rule>`, `keep_rule` in
 `policy/stamp.py`). The dispatcher writes it on every audit row, with the
-kind of caller (`auth/caller_record.py`), with no switch. The dispatcher
-asks for the preview hash and the "what else is affected" block only when
-the operation was registered as `destructive` (`binds_preview` in
-`operations/dispatcher.py`). A level that a raise, the high-risk mark, a
-step or the facts made `destructive` waits as `destructive`, and is not
-refused for a missing block.
+kind of caller (`auth/caller_record.py`), with no switch. A preview keeps
+the rule of its own decision too (`keep_preview_rule`), and the audit row
+of the preview request names it (`preview_rule_columns`, read by `audit.py`
+and `mcp/audit.py`). The dispatcher
+asks for the preview hash and the "what else is affected" block when the
+level of the row is `destructive`: the registered level with the raises of
+the install and the tenant, as in earlier releases
+(`_handle_needs_approval` in `operations/dispatcher.py`). So a call of an
+operation that an admin raised to `destructive`, also by an "approval on"
+edit, is refused without the hash of a preview. A level that only the
+high-risk mark, a step or the facts made `destructive` waits and binds
+nothing.
 
 ## The shipped "small team" file
 

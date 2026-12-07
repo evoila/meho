@@ -101,10 +101,12 @@ async def _stand_ins(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
     get_settings.cache_clear()
 
 
-def _list(step: str) -> None:
+async def _list(step: str) -> None:
+    """Declare *step* as the one step of the stand-in operation, and store its row."""
     register_governed_subops(
         composite_op_id=s.COMPOSITE_OP_ID, connector_id=s.CONNECTOR_ID, sub_op_ids=(step,)
     )
+    await h.store_step_rows(s.CONNECTOR_ID, (step,))
 
 
 def _login(login: str, role: TenantRole) -> Operator:
@@ -179,7 +181,7 @@ def _assert_reader_refused(result: OperationResult) -> None:
 async def test_a_reader_multi_step_operation_with_a_step_list_is_refused_before_the_call_waits(
     step: str, level: str, login: str
 ) -> None:
-    _list(step)
+    await _list(step)
 
     result = await _run(login, TenantRole.READ_ONLY, step, level)
 
@@ -224,7 +226,7 @@ async def test_a_reader_multi_step_read_waits_and_then_runs(step: str, login: st
 @pytest.mark.parametrize("login", _LOGINS)
 async def test_an_operator_read_and_plain_safe_write_step_run_at_once(login: str) -> None:
     for step in (_READ_STEPS["list_name"], _CLASS_STEP):
-        _list(step)
+        await _list(step)
         s.sent.clear()
 
         result = await _run(login, TenantRole.OPERATOR, step, "safe")
@@ -243,7 +245,7 @@ async def test_an_operator_read_and_plain_safe_write_step_run_at_once(login: str
 async def test_an_operator_caution_or_credential_step_waits_for_its_own_approval(
     step: str, level: str, login: str
 ) -> None:
-    _list(step)
+    await _list(step)
 
     result = await _run(login, TenantRole.OPERATOR, step, level)
 
@@ -261,7 +263,7 @@ async def test_a_reader_agent_rest_call_gets_the_code_and_the_sentence(
     client: tuple[httpx.AsyncClient, Any], step: str
 ) -> None:
     ac, key = client
-    _list(step)
+    await _list(step)
     headers = _token(key, "reader-agent", role=TenantRole.READ_ONLY, kind="agent", client_id=_AGENT)
 
     response = await ac.post(
@@ -306,7 +308,7 @@ async def test_a_reader_agent_mcp_call_gets_the_code_and_the_sentence(
     client: tuple[httpx.AsyncClient, Any], mcp_as: Callable[[Operator], None], step: str
 ) -> None:
     ac, _ = client
-    _list(step)
+    await _list(step)
     mcp_as(_reader_agent())
 
     body = await _mcp_call(

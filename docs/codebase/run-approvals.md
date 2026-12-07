@@ -92,8 +92,11 @@ The status of that row stays `expired`.
 
 Since release 0.50 the policy gate decides with `decide_call`: it asks
 for a standing grant, then a run approval, only for a waiting call of a
-service login below `destructive`, and reads no fixed rule. The one
-exception is a write in MEHO's own login realm (`grant_cover_refusal`).
+service login below `destructive`, and reads no fixed rule. Three kinds
+of call get no cover: a write in MEHO's own login realm
+(`grant_cover_refusal`), a call that always waits by a rule for the call
+itself ("wait when set", a credential call by its input or its
+connector's mark), and an operation marked "a person approves each call".
 The rules below (`never_covered_reason`, the root shell mark) hold only
 for an open row: an operation that leaves out one of the nine facts. The
 text below describes the gate before release 0.50.
@@ -149,7 +152,8 @@ Since release 0.50 this holds only for an open row: a typed or
 multi-step operation that leaves out one of the nine facts (every
 connector package operation today). For every other operation a run
 approval covers a waiting call by level only, up to `dangerous`, never
-`destructive`, and nothing in this section refuses it
+`destructive`; only the mark "a person approves each call" and a call
+that always waits keep it from covering
 ([policy.md](policy.md), "The decision of a call").
 
 The automation design decided that a call that runs a command as root on a
@@ -215,7 +219,8 @@ Since release 0.50 this holds only for an open row: a typed or
 multi-step operation that leaves out one of the nine facts (every
 connector package operation today). For every other operation a run
 approval covers a waiting call by level only, up to `dangerous`, never
-`destructive`, and nothing in this section refuses it
+`destructive`; only the mark "a person approves each call" and a call
+that always waits keep it from covering
 ([policy.md](policy.md), "The decision of a call").
 
 A connector marks an operation with `declare_per_call_approval(op_ids)`
@@ -265,7 +270,8 @@ Since release 0.50 this holds only for an open row: a typed or
 multi-step operation that leaves out one of the nine facts (every
 connector package operation today). For every other operation a run
 approval covers a waiting call by level only, up to `dangerous`, never
-`destructive`, and nothing in this section refuses it
+`destructive`; only the mark "a person approves each call" and a call
+that always waits keep it from covering
 ([policy.md](policy.md), "The decision of a call").
 
 A call that reads, writes, makes or uses a credential always waits for a

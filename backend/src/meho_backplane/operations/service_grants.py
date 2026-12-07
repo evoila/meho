@@ -19,8 +19,8 @@ table:
   that no longer points at a live target (:func:`classify_orphaned_grants`).
 
 * **Enforcement** — :func:`consult_and_record_grant`, called by the
-  non-agent policy gate
-  (:func:`meho_backplane.operations._validate._non_agent_verdict`) for a
+  policy gate's decision
+  (:func:`meho_backplane.operations.decide_call.decide_call`) for a
   **service** principal whose op would otherwise park. It looks up a live
   matching grant and, when one exists, records the use in the **approvals
   audit ledger** ("auto-granted by standing grant ``<id>``") with the same
@@ -740,13 +740,22 @@ async def _review_by_level(
 ) -> None:
     """The create check for an operation that declares all nine facts.
 
-    Refused only when the maker lacks the operation's role, or when the
-    level in force is ``destructive``: no grant covers such a call. A
+    Refused when the maker lacks the operation's role, and when no grant
+    can cover a call of the operation: the level in force is
+    ``destructive``, every call of it waits for a person
+    (:attr:`~meho_backplane.policy.level.LevelInForce.always_waits`), its
+    connector marked it "a person approves each call"
+    (:func:`per_call_approval_grant_reason`) or as credential capable. A
     ``dangerous`` operation, also one with a credential or an address the
     caller gives, may get a grant.
     """
     from meho_backplane.operations.call_level import call_level
 
+    per_call_reason = per_call_approval_grant_reason(payload.op_id, descriptor)
+    if per_call_reason is not None:
+        raise GrantValidationError(per_call_reason)
+    if is_credential_capable(payload.op_id):
+        raise GrantValidationError(credential_refusal(payload.op_id) or "")
     _check_creator_role(payload, creator_role)
     _validate_expires_at(payload.expires_at)
     level = await call_level(tenant_id, descriptor, None)
@@ -754,6 +763,11 @@ async def _review_by_level(
         raise GrantValidationError(
             f"op {payload.op_id!r} is destructive ({', '.join(level.reasons)}); a destructive "
             "call always waits for a person, so no standing grant covers it"
+        )
+    if level.always_waits:
+        raise GrantValidationError(
+            f"every call of op {payload.op_id!r} waits for a person "
+            f"({', '.join(level.reasons)}), so no standing grant covers it"
         )
 
 
@@ -1623,11 +1637,9 @@ async def count_live_grants_for_principal(
     Liveness matches :func:`find_live_grant` (``revoked_at IS NULL`` and
     (``expires_at IS NULL`` or ``expires_at > now``)) but ignores the
     op/connector/target scope — it answers only "does this ``sub`` hold any
-    grant that *should* be evaluated". Used solely by the misclassification
-    WARN in :func:`~meho_backplane.operations._validate._non_agent_verdict`
-    (#3178): a non-service principal holding a live grant is almost
-    certainly a service account whose token missed the service-account
-    marker. Never on the auto-execute hot path.
+    grant that *should* be evaluated" (#3178): a non-service principal
+    holding a live grant is almost certainly a service account whose token
+    missed the service-account marker. Never on the auto-execute hot path.
     """
     cutoff = now or datetime.now(UTC)
     stmt = (
@@ -1749,7 +1761,10 @@ async def consult_and_record_grant(
 
     if not leaves_out_a_fact(descriptor):
         # The policy model decided the level: the gate asks for a cover only
-        # below ``destructive``, so no class or mark refuses the lookup here.
+        # below ``destructive``, so no class refuses the lookup here. A mark
+        # "a person approves each call" still does.
+        if per_call_approval_grant_reason(descriptor.op_id, descriptor) is not None:
+            return None
         return await _consult_live_grant(
             operator=operator,
             descriptor=descriptor,

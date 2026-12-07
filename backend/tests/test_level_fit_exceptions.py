@@ -10,10 +10,6 @@ member; the CI step "Judge the level exception lists against the base
 branch" fails on a member that the base branch does not have
 (``scripts/ci/level_exceptions_judge.py``).
 
-The agent preview of every built-in operation is checked here too,
-against the answers of main before the level move
-(``tests/data/agent_preview_answers_on_main.json``).
-
 Write the file again, from ``backend/``::
 
     MEHO_WRITE_LEVEL_EXCEPTIONS=1 uv run pytest -o tmp_path_retention_policy=failed \\

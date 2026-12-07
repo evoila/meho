@@ -302,10 +302,7 @@ _VAULT_KV_READ_LLM_INSTRUCTIONS: dict[str, Any] = {
         "reveal_secret: true to see the values. Read-only — never "
         "mutates the secret store. Operator identity is forwarded to "
         "Vault via OIDC, so every read shows up in Vault's audit log "
-        "attributed to the calling operator. This op waits for a person's "
-        "approval. If you need only the key names and metadata of an entry, "
-        "use vault.kv.read_hidden instead: it never returns a value and runs "
-        "at once."
+        "attributed to the calling operator."
     ),
     "parameter_hints": {
         "mount": (

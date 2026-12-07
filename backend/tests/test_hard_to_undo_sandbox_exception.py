@@ -28,7 +28,6 @@ import httpx
 import pytest
 
 from meho_backplane.auth.operator import TenantRole
-from meho_backplane.db.models import ServicePrincipalGrant
 from meho_backplane.op_classes import (
     _CREDENTIAL_CAPABLE,
     _SANDBOX_DELETE_GRANT,
@@ -57,7 +56,6 @@ from tests._hard_to_undo_helpers import (
 from tests._sandbox_mode_helpers import (
     grant_use_rows,
     seed_delete_grant,
-    seed_grant_row,
     soon,
     turn_sandbox_mode_on,
 )
@@ -154,48 +152,3 @@ async def test_case_15_a_delete_grant_for_a_marked_op_with_only_hard_to_undo_is_
     with pytest.raises(GrantValidationError) as refused:
         await _ask_for_a_delete_grant(_RESET)
     assert "credential" in str(refused.value)
-
-
-@pytest.mark.parametrize("on", [True, False], ids=["switch_on", "switch_off"])
-async def test_case_16_a_marked_op_with_a_delete_name_keeps_the_exception(
-    monkeypatch: pytest.MonkeyPatch, client: tuple[httpx.AsyncClient, Any], on: bool
-) -> None:
-    custom_policy(monkeypatch, on=on)
-    await _register(_DELETE, None)
-    grant_id = await _delete_grant(_DELETE)
-
-    result = await _call(client, _DELETE)
-    assert result["status"] == "ok", result
-    assert len(RUNS) == 1
-    assert len(await grant_use_rows(grant_id)) == 1
-
-    entry = await _ask_for_a_delete_grant(_DELETE)
-    assert entry.delete_grant is True
-    assert entry.op_id == _DELETE
-
-
-async def test_case_17_an_unmarked_hard_to_undo_op_keeps_the_ordinary_sandbox_rule(
-    monkeypatch: pytest.MonkeyPatch, client: tuple[httpx.AsyncClient, Any]
-) -> None:
-    custom_policy(monkeypatch, on=True)
-    await _register(_HALT, "stops")
-    delete_grant_id = await _delete_grant(_HALT)
-    ordinary_grant_id = await seed_grant_row(
-        model=ServicePrincipalGrant,
-        tenant_id=TENANT,
-        principal_sub=_OTHER_SERVICE,
-        op_id=_HALT,
-        connector_id=_CONNECTOR,
-        target_product="cowapi",
-    )
-
-    first = await _call(client, _HALT)
-    assert first["status"] == "ok", first
-    assert len(RUNS) == 1
-    assert len(await grant_use_rows(delete_grant_id)) == 1
-
-    second = await _call(client, _HALT, sub=_OTHER_SERVICE)
-    assert second["status"] == "awaiting_approval", second
-    assert len(RUNS) == 1
-    assert await request_op_ids() == [_HALT]
-    assert await grant_use_rows(ordinary_grant_id) == []

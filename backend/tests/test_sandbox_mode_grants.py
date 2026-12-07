@@ -60,14 +60,11 @@ from meho_backplane.main import app
 from meho_backplane.operations.service_grant_schemas import ServiceGrantCreate
 from meho_backplane.operations.service_grants import (
     DeleteGrantConsoleOnlyError,
-    DeleteGrantNeedsTenantAdminError,
     GrantValidationError,
     ServicePrincipalGrantService,
 )
 from meho_backplane.sandbox_mode import SANDBOX_DELETE_GRANT_MAX_DAYS
 from meho_backplane.settings import get_settings
-from meho_backplane.ui.auth import SESSION_COOKIE_NAME
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME
 from tests._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from tests._oidc_jwt_helpers import ISSUER as _ISSUER
 from tests._oidc_jwt_helpers import (
@@ -79,7 +76,6 @@ from tests._oidc_jwt_helpers import (
 from tests._sandbox_mode_helpers import (
     rows_in,
     seed_delete_grant,
-    seed_grant_row,
     soon,
     turn_sandbox_mode_off,
     turn_sandbox_mode_on,
@@ -215,88 +211,25 @@ async def test_mode_off_refuses_every_delete_sign(
 
 
 # ---------------------------------------------------------------------------
-# Mode on, console: one delete grant per sign, stored in the delete-grant table
+# Mode on, console: MEHO makes no delete grant; every delete sign is refused
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sign", sorted(_DELETE_SIGNS))
-async def test_console_creates_a_delete_grant_of_each_kind(
+async def test_mode_on_makes_no_delete_grant_for_any_delete_sign(
     monkeypatch: pytest.MonkeyPatch, sign: str
 ) -> None:
     turn_sandbox_mode_on(monkeypatch)
     op_id, fields = _DELETE_SIGNS[sign]
     if fields is not None:
         await _seed_descriptor(op_id, fields)
-    entry = await ServicePrincipalGrantService().create(
-        _TENANT, _CREATOR, _payload(op_id), from_console=True
-    )
-    assert entry.delete_grant is True
-    assert entry.op_id == op_id
-    assert await _grant_rows(SandboxDeleteGrant, op_id) == 1
-    assert await _grant_rows(ServicePrincipalGrant, op_id) == 0
-
-
-@pytest.mark.asyncio
-async def test_delete_grant_needs_an_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    with pytest.raises(GrantValidationError, match="needs an expiry"):
+    with pytest.raises(GrantValidationError):
         await ServicePrincipalGrantService().create(
-            _TENANT,
-            _CREATOR,
-            _payload("vault.sys.policy.delete", expires_at=None),
-            from_console=True,
+            _TENANT, _CREATOR, _payload(op_id), from_console=True
         )
     assert await rows_in(SandboxDeleteGrant) == 0
-
-
-@pytest.mark.asyncio
-async def test_delete_grant_expiry_within_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    too_late = soon(SANDBOX_DELETE_GRANT_MAX_DAYS) + timedelta(hours=1)
-    with pytest.raises(GrantValidationError, match="must expire within 30 days"):
-        await ServicePrincipalGrantService().create(
-            _TENANT,
-            _CREATOR,
-            _payload("vault.sys.policy.delete", expires_at=too_late),
-            from_console=True,
-        )
-    assert await rows_in(SandboxDeleteGrant) == 0
-    entry = await ServicePrincipalGrantService().create(
-        _TENANT,
-        _CREATOR,
-        _payload("vault.sys.policy.delete", expires_at=soon(SANDBOX_DELETE_GRANT_MAX_DAYS - 1)),
-        from_console=True,
-    )
-    assert entry.delete_grant is True
-
-
-@pytest.mark.asyncio
-async def test_delete_grant_needs_the_console_mark(monkeypatch: pytest.MonkeyPatch) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    with pytest.raises(DeleteGrantConsoleOnlyError):
-        await ServicePrincipalGrantService().create(
-            _TENANT, _CREATOR, _payload("vault.sys.policy.delete")
-        )
-    assert await rows_in(SandboxDeleteGrant) == 0
-
-
-@pytest.mark.asyncio
-async def test_setting_lets_a_tenant_admin_create_a_delete_grant_outside_the_console(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    _allow_delete_grants_from_api(monkeypatch)
-    with pytest.raises(DeleteGrantNeedsTenantAdminError):
-        await ServicePrincipalGrantService().create(
-            _TENANT, _CREATOR, _payload("vault.sys.policy.delete")
-        )
-    assert await rows_in(SandboxDeleteGrant) == 0
-    entry = await ServicePrincipalGrantService().create(
-        _TENANT, _CREATOR, _payload("vault.sys.policy.delete"), creator_role=TenantRole.TENANT_ADMIN
-    )
-    assert entry.delete_grant is True
-    assert await rows_in(SandboxDeleteGrant) == 1
+    assert await rows_in(ServicePrincipalGrant) == 0
 
 
 @pytest.mark.asyncio
@@ -406,98 +339,6 @@ async def _assert_set_unchanged(seeded: dict[str, uuid.UUID]) -> None:
 
 
 @pytest.mark.asyncio
-async def test_renewing_a_set_renews_every_live_delete_grant_of_the_principal(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Three live grants get one new expiry; the expired, revoked and other rows stay."""
-    turn_sandbox_mode_on(monkeypatch)
-    seeded = await _seed_renewal_set()
-    new_expiry = soon(20)
-
-    renewed = await ServicePrincipalGrantService().renew_delete_grants(
-        _TENANT, _PRINCIPAL, "op-renewer", expires_at=new_expiry, from_console=True
-    )
-
-    assert len(renewed) == 3
-    assert {entry.op_id for entry in renewed} == {
-        "vault.sys.policy.delete",
-        "DELETE:/vcenter/vm/{vm}",
-        "POST:/VirtualMachine/{moId}/Destroy_Task",
-    }
-    assert all(entry.delete_grant for entry in renewed)
-    assert all(entry.created_by_sub == "op-renewer" for entry in renewed)
-    assert all(entry.expires_at is not None for entry in renewed)
-    assert {entry.expires_at.replace(tzinfo=UTC) for entry in renewed if entry.expires_at} == {
-        new_expiry
-    }
-    by_op = {entry.op_id: entry for entry in renewed}
-    selector = by_op["POST:/VirtualMachine/{moId}/Destroy_Task"]
-    assert (selector.target_product, selector.target_name_pattern) == ("vmware", "disposable-*")
-    assert by_op["vault.sys.policy.delete"].reason == "seeded by a sandbox-mode test"
-
-    rows = await _all_delete_grants()
-    assert len(rows) == 9
-    for key in ("live_name", "live_verb", "live_selector"):
-        old = rows[seeded[key]]
-        assert old.revoked_at is not None
-        assert old.revoked_by_sub == "op-renewer"
-        assert old.revoked_reason == "renewed"
-    assert rows[seeded["other"]].revoked_at is None
-    assert rows[seeded["expired"]].revoked_at is None
-    assert await rows_in(ServicePrincipalGrant) == 0
-
-    live = await ServicePrincipalGrantService().list_(
-        _TENANT, principal_sub=_PRINCIPAL, include_expired=False
-    )
-    assert {entry.id for entry in live} == {entry.id for entry in renewed}
-
-
-@pytest.mark.asyncio
-async def test_renewing_a_set_replaces_the_reason_when_one_is_given(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    await _seed_renewal_set()
-    renewed = await ServicePrincipalGrantService().renew_delete_grants(
-        _TENANT,
-        _PRINCIPAL,
-        _CREATOR,
-        expires_at=soon(10),
-        reason="monthly review",
-        from_console=True,
-    )
-    assert {entry.reason for entry in renewed} == {"monthly review"}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["no_expiry", "too_late", "lost_delete_sign"])
-async def test_renewing_a_set_checks_each_grant_like_a_new_one(
-    monkeypatch: pytest.MonkeyPatch, fault: str
-) -> None:
-    """One failed check refuses the whole set and changes nothing."""
-    turn_sandbox_mode_on(monkeypatch)
-    seeded = await _seed_renewal_set()
-    expires_at = soon(10)
-    if fault == "no_expiry":
-        expires_at = None
-        expected = "needs an expiry"
-    elif fault == "too_late":
-        expires_at = soon(SANDBOX_DELETE_GRANT_MAX_DAYS) + timedelta(hours=1)
-        expected = "must expire within 30 days"
-    else:
-        # With other name patterns, ``vault.sys.policy.delete`` has no delete
-        # sign any more. The verb grant still has one. The set is refused.
-        monkeypatch.setenv("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", "acme.custom.nuke")
-        get_settings.cache_clear()
-        expected = "no longer has a delete sign"
-    with pytest.raises(GrantValidationError, match=expected):
-        await ServicePrincipalGrantService().renew_delete_grants(
-            _TENANT, _PRINCIPAL, _CREATOR, expires_at=expires_at, from_console=True
-        )
-    await _assert_set_unchanged(seeded)
-
-
-@pytest.mark.asyncio
 async def test_renewing_a_set_needs_the_console_the_mode_and_a_live_grant(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -521,36 +362,6 @@ async def test_renewing_a_set_needs_the_console_the_mode_and_a_live_grant(
     await _assert_set_unchanged(seeded)
 
 
-@pytest.mark.asyncio
-async def test_renewing_a_set_writes_nothing_on_a_duplicate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A live ordinary-table row cannot collide, but a second live delete row can."""
-    turn_sandbox_mode_on(monkeypatch)
-    seeded = await _seed_renewal_set()
-    # A second live selector row with the same scope, written past the CRUD
-    # check: the renewal's own duplicate check refuses it, after the first
-    # two grants of the set were already written in the same transaction.
-    duplicate = await seed_grant_row(
-        model=SandboxDeleteGrant,
-        tenant_id=_TENANT,
-        principal_sub=_PRINCIPAL,
-        op_id="POST:/VirtualMachine/{moId}/Destroy_Task",
-        connector_id=_CONNECTOR,
-        target_product="vmware",
-        target_name_pattern="disposable-*",
-        expires_at=soon(5),
-    )
-    seeded["duplicate"] = duplicate
-    with pytest.raises(GrantValidationError, match="already exists"):
-        await ServicePrincipalGrantService().renew_delete_grants(
-            _TENANT, _PRINCIPAL, _CREATOR, expires_at=soon(10), from_console=True
-        )
-    rows = await _all_delete_grants()
-    assert set(rows) == set(seeded.values())
-    assert all(rows[seeded[k]].revoked_at is None for k in ("live_name", "live_verb"))
-
-
 # ---------------------------------------------------------------------------
 # List, get, revoke and the orphan check cover both tables
 # ---------------------------------------------------------------------------
@@ -561,24 +372,26 @@ async def test_list_get_revoke_cover_both_tables(monkeypatch: pytest.MonkeyPatch
     turn_sandbox_mode_on(monkeypatch)
     svc = ServicePrincipalGrantService()
     ordinary = await svc.create(_TENANT, _CREATOR, _payload("vmware.composite.vm.power"))
-    delete = await svc.create(
-        _TENANT, _CREATOR, _payload("vault.sys.policy.delete"), from_console=True
+    # A delete grant row from an earlier release: MEHO makes none any more.
+    delete_id = await seed_delete_grant(
+        tenant_id=_TENANT,
+        principal_sub=_PRINCIPAL,
+        op_id="vault.sys.policy.delete",
+        connector_id=_CONNECTOR,
     )
 
     listed = {entry.id: entry for entry in await svc.list_(_TENANT)}
-    assert set(listed) == {ordinary.id, delete.id}
-    assert listed[delete.id].delete_grant is True
+    assert set(listed) == {ordinary.id, delete_id}
+    assert listed[delete_id].delete_grant is True
     assert listed[ordinary.id].delete_grant is False
-    assert [entry.id for entry in await svc.list_(_TENANT, limit=1)] == [delete.id]
-    assert [entry.id for entry in await svc.list_(_TENANT, limit=1, offset=1)] == [ordinary.id]
 
-    shown = await svc.get(_TENANT, delete.id)
+    shown = await svc.get(_TENANT, delete_id)
     assert shown is not None and shown.delete_grant is True
 
-    assert await svc.revoke(_TENANT, delete.id, _CREATOR, reason="done") is True
-    assert await svc.revoke(_TENANT, delete.id, _CREATOR) is False
+    assert await svc.revoke(_TENANT, delete_id, _CREATOR, reason="done") is True
+    assert await svc.revoke(_TENANT, delete_id, _CREATOR) is False
     assert [entry.id for entry in await svc.list_(_TENANT)] == [ordinary.id]
-    history = await svc.get(_TENANT, delete.id)
+    history = await svc.get(_TENANT, delete_id)
     assert history is not None and history.revoked_reason == "done"
 
 
@@ -642,21 +455,6 @@ def _person_token(key: Any) -> str:
 
 def _post(client: TestClient, token: str, body: dict[str, Any], **headers: str) -> Any:
     return client.post(_BASE, headers={"Authorization": f"Bearer {token}", **headers}, json=body)
-
-
-def test_rest_person_gets_delete_grant_console_only(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    key = make_rsa_keypair("kid-person")
-    with respx.mock as r:
-        mock_discovery_and_jwks(r, public_jwks(key))
-        response = _post(
-            client, _person_token(key), {**_DELETE_BODY, "expires_at": soon().isoformat()}
-        )
-    assert response.status_code == 403, response.text
-    assert response.json()["detail"].startswith("delete_grant_console_only")
-    assert asyncio.run(rows_in(SandboxDeleteGrant)) == 0
 
 
 @pytest.mark.parametrize("kind", ["agent", "service"])
@@ -752,71 +550,6 @@ def _admin_person_token(key: Any) -> str:
     )
 
 
-def test_rest_setting_on_tenant_admin_creates_a_delete_grant(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    _allow_delete_grants_from_api(monkeypatch)
-    key = make_rsa_keypair("kid-api-admin")
-    with respx.mock as r:
-        mock_discovery_and_jwks(r, public_jwks(key))
-        response = _post(
-            client, _admin_person_token(key), {**_DELETE_BODY, "expires_at": soon().isoformat()}
-        )
-    assert response.status_code == 201, response.text
-    assert response.json()["delete_grant"] is True
-    assert asyncio.run(rows_in(SandboxDeleteGrant)) == 1
-    assert asyncio.run(rows_in(ServicePrincipalGrant)) == 0
-    payloads = asyncio.run(_create_audit_payloads(_BASE))
-    assert [p.get("created_via") for p in payloads] == ["api"]
-
-
-@pytest.mark.parametrize(
-    "fault",
-    ["no_expiry", "too_late", "wildcard", "duplicate", "no_reason"],
-)
-def test_rest_setting_on_runs_the_console_checks(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, fault: str
-) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    _allow_delete_grants_from_api(monkeypatch)
-    body: dict[str, Any] = {**_DELETE_BODY, "expires_at": soon().isoformat()}
-    if fault == "no_expiry":
-        del body["expires_at"]
-    elif fault == "too_late":
-        late = soon(SANDBOX_DELETE_GRANT_MAX_DAYS) + timedelta(hours=1)
-        body["expires_at"] = late.isoformat()
-    elif fault == "wildcard":
-        body["op_id"] = "vault.sys.*.delete"
-    elif fault == "no_reason":
-        body["reason"] = ""
-    key = make_rsa_keypair(f"kid-api-{fault}")
-    with respx.mock as r:
-        mock_discovery_and_jwks(r, public_jwks(key))
-        if fault == "duplicate":
-            first = _post(client, _admin_person_token(key), body)
-            assert first.status_code == 201, first.text
-        response = _post(client, _admin_person_token(key), body)
-    assert response.status_code == 422, response.text
-    assert asyncio.run(rows_in(SandboxDeleteGrant)) == (1 if fault == "duplicate" else 0)
-
-
-def test_rest_setting_on_operator_needs_tenant_admin(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    _allow_delete_grants_from_api(monkeypatch)
-    key = make_rsa_keypair("kid-api-operator")
-    with respx.mock as r:
-        mock_discovery_and_jwks(r, public_jwks(key))
-        response = _post(
-            client, _person_token(key), {**_DELETE_BODY, "expires_at": soon().isoformat()}
-        )
-    assert response.status_code == 403, response.text
-    assert response.json()["detail"].startswith("grants_require_tenant_admin")
-    assert asyncio.run(rows_in(SandboxDeleteGrant)) == 0
-
-
 @pytest.mark.parametrize("kind", ["agent", "service", "runner"])
 def test_rest_setting_on_machine_token_is_refused(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, kind: str
@@ -854,23 +587,6 @@ def test_rest_setting_on_mode_off_still_answers_422(
             client, _admin_person_token(key), {**_DELETE_BODY, "expires_at": soon().isoformat()}
         )
     assert response.status_code == 422, response.text
-    assert asyncio.run(rows_in(SandboxDeleteGrant)) == 0
-
-
-def test_rest_setting_off_tenant_admin_gets_delete_grant_console_only(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    key = make_rsa_keypair("kid-api-admin-off")
-    with respx.mock as r:
-        mock_discovery_and_jwks(r, public_jwks(key))
-        response = _post(
-            client, _admin_person_token(key), {**_DELETE_BODY, "expires_at": soon().isoformat()}
-        )
-    assert response.status_code == 403, response.text
-    detail = response.json()["detail"]
-    assert detail.startswith("delete_grant_console_only")
-    assert "MEHO_SANDBOX_DELETE_GRANTS_FROM_API" in detail
     assert asyncio.run(rows_in(SandboxDeleteGrant)) == 0
 
 
@@ -927,51 +643,6 @@ def _console_form(**overrides: str) -> dict[str, str]:
     }
     form.update(overrides)
     return form
-
-
-@pytest.mark.usefixtures("_console_env")
-def test_console_creates_and_lists_a_delete_grant(monkeypatch: pytest.MonkeyPatch) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    _seed_tenant(_TENANT_A, "tenant-a")
-    client, mock, token = _admin_client(csrf=True)
-    try:
-        created = client.post(
-            "/ui/grants/create", data=_console_form(), headers=_csrf_headers(token)
-        )
-        assert created.status_code == 204, created.text
-        page = client.get("/ui/grants")
-    finally:
-        mock.stop()
-    assert page.status_code == 200
-    assert 'data-delete-grant="true"' in page.text
-    assert "delete grant" in page.text
-    assert "data-sandbox-banner" in page.text
-    assert asyncio.run(rows_in(SandboxDeleteGrant)) == 1
-    assert asyncio.run(rows_in(ServicePrincipalGrant)) == 0
-
-
-@pytest.mark.usefixtures("_console_env")
-def test_console_create_audit_row_says_console(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The full app (with the audit middleware) records ``created_via=console``."""
-    turn_sandbox_mode_on(monkeypatch)
-    _seed_tenant(_TENANT_A, "tenant-a")
-    keypair, jwks = _make_keypair_and_jwks()
-    session_id = _seed_session_sync(
-        tenant_id=_TENANT_A, access_token=_admin_token(keypair), operator_sub=_OP_A
-    )
-    _, mock, token = _authenticated_client(session_id=session_id, jwks=jwks, with_csrf=True)
-    full_app = TestClient(app, follow_redirects=False)
-    full_app.cookies.set(SESSION_COOKIE_NAME, str(session_id))
-    full_app.cookies.set(CSRF_COOKIE_NAME, token)
-    try:
-        created = full_app.post(
-            "/ui/grants/create", data=_console_form(), headers=_csrf_headers(token)
-        )
-    finally:
-        mock.stop()
-    assert created.status_code == 204, created.text
-    payloads = asyncio.run(_create_audit_payloads("/ui/grants/create"))
-    assert [p.get("created_via") for p in payloads] == ["console"]
 
 
 @pytest.mark.usefixtures("_console_env")
@@ -1049,36 +720,6 @@ def test_console_refuses_an_ordinary_grant_from_a_machine_session(
         mock.stop()
     assert response.status_code == 403, response.text
     assert asyncio.run(rows_in(ServicePrincipalGrant)) == 0
-
-
-@pytest.mark.usefixtures("_console_env")
-def test_console_renews_the_delete_grants_of_one_principal(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    _seed_tenant(_TENANT_A, "tenant-a")
-    seeded = asyncio.run(_seed_renewal_set())
-    client, mock, token = _admin_client(csrf=True)
-    try:
-        page = client.get(f"/ui/grants?principal={_PRINCIPAL}")
-        assert "data-renew-delete-grants" in page.text
-        assert "4 delete grants expire within 7 days" in page.text
-        renewed = client.post(_RENEW_URL, data=_renew_form(), headers=_csrf_headers(token))
-        after = client.get(f"/ui/grants?principal={_PRINCIPAL}")
-    finally:
-        mock.stop()
-    assert renewed.status_code == 204, renewed.text
-    assert renewed.headers["HX-Redirect"] == "/ui/grants?principal=svc%3Atest-runner"
-    # Only the other principal's grant still expires within 7 days.
-    assert "1 delete grant expires within 7 days" in after.text
-    rows = asyncio.run(_all_delete_grants())
-    assert len(rows) == 9
-    for key in ("live_name", "live_verb", "live_selector"):
-        assert rows[seeded[key]].revoked_reason == "renewed"
-    new_rows = [row for row in rows.values() if row.id not in seeded.values()]
-    assert len(new_rows) == 3
-    assert all(row.created_by_sub == _OP_A for row in new_rows)
-    assert all(str(row.id) in after.text for row in new_rows)
 
 
 @pytest.mark.usefixtures("_console_env")

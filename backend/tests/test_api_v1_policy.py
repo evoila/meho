@@ -52,21 +52,30 @@ from meho_backplane.connectors.policy.apply import (
     register_policy_apply_operation,
 )
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, PolicyRevision, TenantPolicy
+from meho_backplane.db.models import (
+    ApprovalRequest,
+    PermissionVerdict,
+    PolicyRevision,
+    TenantPolicy,
+)
 from meho_backplane.main import app
+from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 from meho_backplane.operations._request_preview import preview_dispatch
+from meho_backplane.operations._validate import policy_gate
 from meho_backplane.operations.approval_queue import (
     RightsChangeApprovalError,
     approve_request,
     resume_dispatch_after_approval,
 )
 from meho_backplane.operations.approval_rerun import rerun_failed_request
+from meho_backplane.operations.call_level import call_level
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.grant_approval import is_rights_change_op
 from meho_backplane.operations.role_floors import role_floor_for
 from meho_backplane.operations.typed_register import register_typed_operation
-from meho_backplane.policy.fixed_rules import FIXED_RULES, POLICY_CHANGE_WAITS
+from meho_backplane.policy.fixed_rules import POLICY_CHANGE_WAITS, rule_sentence
 from meho_backplane.policy.service import NO_CHANGE, POLICY_CHANGED, build_plan
+from meho_backplane.policy.stamp import take_rule
 from meho_backplane.settings import get_settings
 
 from ._oidc_jwt_helpers import (
@@ -503,6 +512,55 @@ _OLD_SIGN_IN_AGE = 2 * 24 * 3600
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch")
+async def test_the_gate_runs_an_admin_s_own_policy_change_in_the_console_at_destructive(
+    embedding: AsyncMock,
+) -> None:
+    """``policy.apply`` is inside MEHO, so its level in force is ``destructive``.
+
+    The one exception to "a destructive operation always waits": an Admin's
+    own change of rights in the web console, after a fresh sign-in, runs at
+    once. The same Admin with a token waits.
+    """
+    await _setup(embedding)
+    params = await _import_params()
+    product, version, impl_id = parse_connector_id("policy-registry-1.x")
+    descriptor = await lookup_descriptor(
+        tenant_id=_TENANT,
+        product=product,
+        version=version,
+        impl_id=impl_id,
+        op_id=POLICY_APPLY_OP_ID,
+    )
+    assert descriptor is not None
+    assert (await call_level(_TENANT, descriptor, None, params)).level == "destructive"
+
+    verdict, _ = await policy_gate(
+        operator=_admin("admin-a"),
+        descriptor=descriptor,
+        target=None,
+        connector_id="policy-registry-1.x",
+        params=params,
+        decide_only=True,
+    )
+    assert verdict is PermissionVerdict.AUTO_EXECUTE
+    stamp = take_rule()
+    assert stamp is not None and stamp.label() == "model:console_rights_change"
+
+    verdict, _ = await policy_gate(
+        operator=_admin("admin-a", web=False),
+        descriptor=descriptor,
+        target=None,
+        connector_id="policy-registry-1.x",
+        params=params,
+        decide_only=True,
+    )
+    assert verdict is PermissionVerdict.NEEDS_APPROVAL
+    stamp = take_rule()
+    assert stamp is not None and stamp.label() == "model:destructive_waits"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch")
 @pytest.mark.parametrize(
     ("caller", "status", "waits"),
     [
@@ -521,7 +579,7 @@ async def test_a_policy_change_runs_at_once_only_for_a_console_admin_with_a_fres
     embedding: AsyncMock, caller: dict[str, Any], status: str, waits: bool
 ) -> None:
     """The two sides of the sentence of ``policy_change_waits``."""
-    assert FIXED_RULES[POLICY_CHANGE_WAITS] == (
+    assert rule_sentence(POLICY_CHANGE_WAITS) == (
         "A change of the policy waits for a person, except an Admin's own change in the "
         "web console after a fresh sign-in."
     )

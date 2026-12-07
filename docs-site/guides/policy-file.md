@@ -530,7 +530,11 @@ approvals:
 
 An admin can raise the risk level of one operation, or make it ask for
 approval, in the web console or with `meho connector edit-op`. Each such
-change is a risk-level edit. With the setting `CUSTOM_POLICY` on,
+change is a risk-level edit. Since release 0.50 an edit stores only a risk
+level: "approval on" is stored as a raise to `destructive` (every call
+needs a person, and a call must send the hash of its preview), and
+"approval off" stores nothing and ends that raise. To make one operation
+wait for a person at its own level, name it under `approvals.operations`. With the setting `CUSTOM_POLICY` on,
 `meho policy export` also writes these edits, in the part `risk_levels`.
 So you keep them in the file, next to the rest of the policy.
 

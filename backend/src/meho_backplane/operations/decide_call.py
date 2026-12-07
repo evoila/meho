@@ -10,8 +10,11 @@ reads the facts of one call (:class:`CallFacts`) and answers with a
 
 The order:
 
-1. **Role refusals.** A caller below the operation's role floor is refused,
-   for every kind of caller (rule ``model:role_floor``). An agent grant that
+1. **Role refusals.** A person below the operation's role floor is refused
+   (rule ``model:role_floor``). An agent login and a service login are not
+   checked here: they wait or run by the model, and the person who approves
+   is checked at the approval. In a hosted agent run the person's floor
+   counts when the run's agent would run the call. An agent grant that
    refuses the call refuses it (``model:agent_grant_refused``); one that
    makes a ``safe`` call wait still does (``model:agent_grant_waits``). A call on a
    high-risk target of an imported operation whose facts nobody confirmed
@@ -41,9 +44,11 @@ a standing grant or a run approval covers it exactly as before this model,
 also with the refusal of a fixed rule
 (:func:`~meho_backplane.policy.fixed_rules.fixed_rule_for`).
 
-A call that sets a parameter marked "wait when set" always waits, with no
-cover. A call whose input makes it a credential call or a delete counts at
-least as ``dangerous``.
+A call with a rule for the call itself always waits, with no cover: one
+that sets a parameter marked "wait when set", and one that handles a
+credential by its input or by its connector's mark (for example a read
+inside a guest machine through a generic call). A call whose input makes it
+a delete counts at least as ``dangerous``.
 
 A hosted agent run asks twice: once for the caller, once for the run's
 agent in the ``service_agent`` column; the stricter answer wins.
@@ -55,13 +60,13 @@ row (:func:`~meho_backplane.policy.stamp.keep_rule`).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import Any, Final, cast
 
 import structlog
 
 from meho_backplane.auth.caller_kind import caller_kind
 from meho_backplane.auth.delegation import resolve_actor_sub
-from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole, is_human_principal
 from meho_backplane.auth.permissions import resolve_verdict
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
@@ -83,9 +88,6 @@ from meho_backplane.policy.model import (
 )
 from meho_backplane.policy.stamp import RuleStamp, keep_rule
 from meho_backplane.targets.high_risk import is_high_risk
-
-if TYPE_CHECKING:
-    pass
 
 __all__ = [
     "RULE_TEXTS",
@@ -258,16 +260,6 @@ async def _agent_grant_waits(facts: CallFacts, actor_sub: str | None) -> bool:
 
 async def _first_refusal(facts: CallFacts, actor_sub: str | None) -> tuple[str, str] | None:
     operator, descriptor = facts.operator, facts.descriptor
-    denial = role_floor_denial(descriptor.op_id, operator.tenant_role)
-    if denial is not None:
-        _log.info(
-            "policy_gate_role_floor_denied",
-            operator_sub=operator.sub,
-            tenant_id=str(operator.tenant_id),
-            op_id=descriptor.op_id,
-            actual_role=operator.tenant_role.value,
-        )
-        return "model:role_floor", f"{denial} (rule model:role_floor)"
     for agent in _agents(operator, actor_sub):
         verdict, reason = await _agent_grant_verdict(agent, descriptor, facts.target)
         if verdict is PermissionVerdict.DENY:
@@ -278,6 +270,29 @@ async def _first_refusal(facts: CallFacts, actor_sub: str | None) -> tuple[str, 
     if _unconfirmed_on_high_risk(descriptor, facts.target):
         return "model:unconfirmed_on_high_risk", RULE_TEXTS["model:unconfirmed_on_high_risk"]
     return None
+
+
+def _person_role_floor(facts: CallFacts) -> str | None:
+    """Why a person below the operation's role may not run it, or ``None``.
+
+    The floor holds for people. An agent login waits or is refused by its
+    grant rows, and a service login waits or runs under a cover a person
+    made; the person who approves is checked at the approval.
+    """
+    operator = facts.operator
+    if not is_human_principal(operator):
+        return None
+    denial = role_floor_denial(facts.descriptor.op_id, operator.tenant_role)
+    if denial is None:
+        return None
+    _log.info(
+        "policy_gate_role_floor_denied",
+        operator_sub=operator.sub,
+        tenant_id=str(operator.tenant_id),
+        op_id=facts.descriptor.op_id,
+        actual_role=operator.tenant_role.value,
+    )
+    return f"{denial} (rule model:role_floor)"
 
 
 async def _cover(facts: CallFacts, inputs: _Inputs) -> tuple[Cover, str] | None:
@@ -305,11 +320,7 @@ async def _cover(facts: CallFacts, inputs: _Inputs) -> tuple[Cover, str] | None:
         params=facts.params,
         decide_only=facts.decide_only,
     )
-    if cleared is None:
-        return None
-    reason = cleared[1]
-    cover: Cover = "run_approval" if "run approval" in reason else "standing_grant"
-    return cover, reason
+    return cleared
 
 
 def _coverable(answer: ModelAnswer) -> bool:
@@ -389,9 +400,11 @@ async def _run(
 async def _wait(
     facts: CallFacts, answer: ModelAnswer, level: LevelInForce
 ) -> tuple[PermissionVerdict, str | None]:
-    from meho_backplane.operations._validate import _null_target_park_hint
+    from meho_backplane.operations._validate import CREDENTIAL_WAIT_NOTE, _null_target_park_hint
 
     reason = _reason(answer.rule, level)
+    if "credential_call" in level.reasons:
+        reason = f"{reason}; {CREDENTIAL_WAIT_NOTE}"
     if (
         facts.operator.principal_kind is PrincipalKind.SERVICE
         and facts.connector_id is not None
@@ -437,6 +450,10 @@ async def decide_call(facts: CallFacts) -> tuple[PermissionVerdict, str | None]:
         return _refuse(*refusal)
     inputs = await _inputs(facts)
     own_column = column_of(caller_kind(operator, None)) or "personal_agent"
+    floor = _person_role_floor(facts)
+    if floor is not None and (actor_sub is None or _ask(inputs, "service_agent").answer == "run"):
+        # A hosted agent run whose agent waits keeps waiting; the person who approves is checked.
+        return _refuse("model:role_floor", floor)
     answer, cover_reason = await _answer(facts, inputs, own_column, actor_sub)
     if answer.answer == "wait" and own_column == "person" and actor_sub is None:
         console = await _console_answer(facts, answer, inputs.level)

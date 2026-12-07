@@ -291,9 +291,10 @@ async def test_a_stored_risk_level_above_safe_waits_for_approval(client: TestCli
 
 
 @pytest.mark.asyncio
-async def test_a_classification_rule_that_raises_the_level_waits(
+async def test_a_classification_rule_that_raises_the_level_changes_no_answer(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The policy model reads no classification entry: the read runs as before."""
     monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
     get_settings.cache_clear()
     await _add(
@@ -304,7 +305,7 @@ async def test_a_classification_rule_that_raises_the_level_waits(
             set_by_sub="admin",
         ),
     )
-    _assert_waits(client, _token())
+    _assert_runs(client, _token())
 
 
 @pytest.mark.asyncio

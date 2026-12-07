@@ -362,7 +362,7 @@ _MAIN_ANSWER: dict[str, Any] = {
     "target_id": None,
     "params_hash": "<params hash>",
     "preview_hash": None,
-    "proposed_effect": {"safety_level": "caution"},
+    "proposed_effect": {"safety_level": "caution", "caller_kind": "service_agent"},
     "reveal_secret": False,
     "waits_for_requester": False,
     "reveal_changes_something": False,

@@ -50,26 +50,71 @@ def test_every_caller_takes_has_preview_from_the_server() -> None:
     assert wrong == [], f"has_preview must come from has_blast_radius_preview: {wrong}"
 
 
-#: Every module that asks ``policy_gate``. A new caller fails this test until
-#: it is added here and its answer is checked by a cell.
-_GATE_CALLERS = {
-    "connectors/azure/_subscription_set.py",
-    "operations/_composite_preview.py",
-    "operations/_preview_steps.py",
-    "operations/_request_preview.py",
-    "operations/approved_run_rights.py",
-    "operations/composite.py",
-    "operations/dispatcher.py",
-    "operations/gateway_commands.py",
-    "operations/secondary_target_policy.py",
+_TESTS = Path(__file__).resolve().parents[1]
+
+#: Every module that asks ``policy_gate``, with the cell that checks its answer:
+#: a test file under ``tests/`` and a test in it. A new caller fails
+#: :func:`test_every_caller_of_the_policy_gate_has_a_cell` until it is added
+#: here with a cell that exists.
+_CELL_OF: dict[str, tuple[str, str]] = {
+    "connectors/azure/_subscription_set.py": (
+        "test_policy_switch_cells_callers.py",
+        "test_the_azure_subscription_set_cell",
+    ),
+    "operations/_composite_preview.py": (
+        "test_composite_preview_safe_view.py",
+        "test_preview_hides_free_form_map_values_and_keeps_keys",
+    ),
+    "operations/_preview_steps.py": (
+        "test_policy_switch_cells_callers.py",
+        "test_the_step_pre_check_cell",
+    ),
+    "operations/_request_preview.py": (
+        "test_policy_switch_cells_routes.py",
+        "test_each_cell_over_rest_mcp_and_explain",
+    ),
+    "operations/approved_run_rights.py": (
+        "test_approved_run_rights.py",
+        "test_rerun_after_a_deny_grant_is_refused",
+    ),
+    "operations/composite.py": (
+        "test_policy_switch_cells_callers.py",
+        "test_the_step_gate_cell",
+    ),
+    "operations/dispatcher.py": (
+        "test_policy_switch_cells_routes.py",
+        "test_each_cell_over_rest_mcp_and_explain",
+    ),
+    "operations/gateway_commands.py": (
+        "test_policy_switch_cells_callers.py",
+        "test_the_gateway_command_cell",
+    ),
+    "operations/secondary_target_policy.py": (
+        "test_policy_switch_cells_callers.py",
+        "test_the_second_target_cell",
+    ),
 }
 
 
-def test_every_caller_of_the_policy_gate_is_known() -> None:
+def _test_names(file_name: str) -> set[str]:
+    tree = ast.parse((_TESTS / file_name).read_text(encoding="utf-8"))
+    return {
+        node.name for node in tree.body if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    }
+
+
+def test_every_caller_of_the_policy_gate_has_a_cell() -> None:
+    """Fails when a module asks ``policy_gate`` and no cell checks its answer."""
     root = Path(level_in_force.__code__.co_filename).resolve().parents[1]
     callers = {
         str(path.relative_to(root))
         for path in root.rglob("*.py")
         if "policy_gate(" in path.read_text() and path.name != "_validate.py"
     }
-    assert callers == _GATE_CALLERS
+    assert callers == set(_CELL_OF), "a caller of policy_gate has no cell, or a cell has no caller"
+    missing = [
+        f"{caller}: {file_name}::{test}"
+        for caller, (file_name, test) in sorted(_CELL_OF.items())
+        if test not in _test_names(file_name)
+    ]
+    assert missing == [], f"the cell of a caller does not exist: {missing}"

@@ -40,10 +40,13 @@ The policy gate no longer runs the evaluator. It decides every call with
 `decide_call` (`operations/decide_call.py`, see [policy.md](policy.md),
 "The decision of a call"), with no switch. What that means for this page:
 
-- The role check (the operation's role floor) applies for every kind of
-  caller, not only a person. It runs in `decide_call`, the same place as
-  the gate, so `meho policy explain` (which asks the gate) says "refused"
-  there too (rule `model:role_floor`).
+- `meho policy explain` asks the gate itself, so it says "refused" where
+  the real call is refused: a person below the operation's role floor
+  (rule `model:role_floor`), and an agent login, a hosted agent run or a
+  service login that the operation's own check refuses (rule
+  `gate:requester_check`, for example `policy.apply`, `policy.classify`,
+  `policy.op_edit`, `policy.op_remove_override` and `tools.sign_out`).
+  The role floor applies to people, as in earlier releases.
 - Only two fixed rules remain: "a destructive operation always waits" and
   "an agent never approves" (see "The fixed rules").
 - Every audit row of a call names the rule of the policy model that
@@ -171,8 +174,9 @@ before the fixed rules, so a fixed rule names a wait that both make.
 policy, no tenant admin and no platform admin can lower. Since release
 0.50 there are two (`FIXED_RULES`, shown on the Policy page):
 `destructive_waits` ("A destructive operation always waits for a person's
-approval. No agent rule, no standing grant and no run approval covers
-it.") and `agent_never_approves`. The gate decides by the level in force
+approval: no agent rule, no standing grant and no run approval covers
+it." It then names the one exception, an Admin's own change of rights in
+the web console.) and `agent_never_approves`. The gate decides by the level in force
 and reads no other fixed rule. The other ids in the table below still name
 why a step of a multi-step operation waits, and why an edit may not turn
 approval off (`rule_sentence` gives their sentence). The table shows the

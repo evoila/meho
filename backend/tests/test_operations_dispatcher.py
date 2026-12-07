@@ -79,6 +79,7 @@ from meho_backplane.operations.ingest import (
 )
 from meho_backplane.operations.result_document import json_text_bytes
 from meho_backplane.settings import get_settings
+from tests._confirmed_facts import confirmed_facts
 from tests._result_store_helpers import MemoryResultStore
 
 # ---------------------------------------------------------------------------
@@ -654,6 +655,8 @@ async def test_dispatch_returns_unknown_op_when_descriptor_missing(
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
     operator = _make_operator()
     target = _FakeTarget(product="vault")
@@ -698,6 +701,8 @@ async def test_dispatch_returns_invalid_params_when_schema_violated(
         },
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     operator = _make_operator()
@@ -759,6 +764,8 @@ async def test_dispatch_invalid_params_never_echoes_the_rejected_value(
         },
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     result = await dispatch(
@@ -801,6 +808,8 @@ async def test_dispatch_invalid_params_caps_the_error_list(
         parameter_schema={"type": "object", "properties": properties},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     result = await dispatch(
@@ -868,6 +877,8 @@ async def test_dispatch_ingested_rejects_undeclared_param(
         custom_notes=None,
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
+        # A person confirmed its facts, so the call does not wait for that.
+        **confirmed_facts("GET"),
     )
     session.add(descriptor)
     await session.commit()
@@ -924,6 +935,8 @@ async def test_dispatch_returns_invalid_op_schema_for_poisoned_descriptor(
         },
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     operator = _make_operator()
@@ -997,6 +1010,8 @@ async def test_dispatch_typed_invokes_handler_and_returns_result(
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     operator = _make_operator()
@@ -1058,6 +1073,8 @@ async def test_dispatch_typed_handler_without_operator_param(
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     operator = _make_operator()
@@ -1116,6 +1133,8 @@ async def test_dispatch_ingested_returns_no_connector_when_resolver_misses(
         custom_notes=None,
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
+        # A person confirmed its facts, so the call does not wait for that.
+        **confirmed_facts("GET"),
     )
     session.add(descriptor)
     await session.commit()
@@ -1191,6 +1210,8 @@ async def test_no_connector_error_names_target_product_not_connector_id(
         custom_notes=None,
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
+        # A person confirmed its facts, so the call does not wait for that.
+        **confirmed_facts("GET"),
     )
     session.add(descriptor)
     await session.commit()
@@ -1266,6 +1287,8 @@ async def test_no_connector_error_names_the_probe_again_fix_for_old_openbao_targ
         custom_notes=None,
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
+        # A person confirmed its facts, so the call does not wait for that.
+        **confirmed_facts("GET"),
     )
     session.add(descriptor)
     await session.commit()
@@ -1333,6 +1356,8 @@ async def _add_ghost_ingested_op(
             custom_notes=None,
             created_at=datetime.now(UTC),
             updated_at=datetime.now(UTC),
+            # A person confirmed its facts, so the call does not wait for that.
+            **confirmed_facts("GET"),
         )
     )
     await session.commit()
@@ -1669,6 +1694,8 @@ async def test_dispatch_module_level_handler_no_target_still_dispatches(
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     operator = _make_operator()
@@ -1786,6 +1813,8 @@ async def test_dispatch_ingested_returns_ambiguous_when_resolver_cant_tiebreak(
         custom_notes=None,
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
+        # A person confirmed its facts, so the call does not wait for that.
+        **confirmed_facts("GET"),
     )
     session.add(descriptor)
     await session.commit()
@@ -1919,6 +1948,8 @@ async def test_dispatch_ingested_builds_request_via_request_json(
         custom_notes=None,
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
+        # A person confirmed its facts, so the call does not wait for that.
+        **confirmed_facts("GET"),
     )
     session.add(descriptor)
     await session.commit()
@@ -2043,6 +2074,8 @@ def _gh_issue_create_descriptor(embedding: Any) -> Any:
         custom_notes=None,
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
+        # A person confirmed its facts, so the call does not wait for that.
+        **confirmed_facts("POST"),
     )
 
 
@@ -2159,6 +2192,8 @@ def _gh_update_issue_descriptor(embedding: Any, *, verb: str) -> Any:
         custom_notes=None,
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
+        # A person confirmed its facts, so the call does not wait for that.
+        **confirmed_facts(verb),
     )
 
 
@@ -2287,6 +2322,8 @@ def _acme_thing_action_descriptor(embedding: Any) -> Any:
         custom_notes=None,
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
+        # A person confirmed its facts, so the call does not wait for that.
+        **confirmed_facts("POST"),
     )
 
 
@@ -2408,6 +2445,8 @@ async def test_dispatch_composite_receives_dispatch_and_emits_child_row(
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
     # Composite descriptor: inserted directly because T4's register
     # helper only emits typed rows.
@@ -2443,6 +2482,8 @@ async def test_dispatch_composite_receives_dispatch_and_emits_child_row(
                 custom_notes=None,
                 created_at=datetime.now(UTC),
                 updated_at=datetime.now(UTC),
+                # A high-risk target: the made-up operation declares no change of rights.
+                changes_rights=False,
             )
         )
         await s.commit()
@@ -2532,6 +2573,8 @@ async def _register_module_composite(op_id: str, handler_ref: str, embedding: An
                 custom_notes=None,
                 created_at=datetime.now(UTC),
                 updated_at=datetime.now(UTC),
+                # A high-risk target: the made-up operation declares no change of rights.
+                changes_rights=False,
             )
         )
         await s.commit()
@@ -2974,6 +3017,8 @@ async def test_dispatch_invokes_reducer_pass_through_by_default(
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
     operator = _make_operator()
     target = _FakeTarget(product="vault")
@@ -3027,6 +3072,8 @@ async def test_dispatch_uses_swapped_reducer(
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     operator = _make_operator()
@@ -3135,6 +3182,8 @@ async def test_dispatch_returns_handler_unreachable_when_import_fails(
             custom_notes=None,
             created_at=datetime.now(UTC),
             updated_at=datetime.now(UTC),
+            # A high-risk target: the made-up operation declares no change of rights.
+            changes_rights=False,
         )
     )
     await session.commit()
@@ -3176,6 +3225,8 @@ async def test_dispatch_returns_connector_error_when_handler_raises(
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     operator = _make_operator()
@@ -3232,6 +3283,8 @@ async def test_dispatch_kv_write_forbidden_uses_write_identity_error(
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     operator = _make_operator(sub="op-writer")
@@ -3296,6 +3349,8 @@ async def test_dispatch_denies_dangerous_op_by_agent_deny_row(
         safety_level="dangerous",
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     operator = _make_operator(principal_kind=PrincipalKind.AGENT)
@@ -3354,6 +3409,8 @@ async def test_dispatch_agent_deny_grant_on_client_id_denies_safe_op(
         safety_level="safe",
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     tenant_id = UUID("00000000-0000-0000-0000-00000000d795")
@@ -3441,6 +3498,8 @@ async def test_dispatch_pending_caution_op_no_permission_row(
         safety_level="caution",
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     operator = _make_operator(principal_kind=PrincipalKind.AGENT)
@@ -3520,6 +3579,8 @@ async def test_audit_row_stamps_policy_decision_per_verdict(
             safety_level=safety,
             when_to_use=None,
             embedding_service=stub_embedding_service,
+            # A high-risk target: the made-up operation declares no change of rights.
+            changes_rights=False,
         )
 
     target = _FakeTarget(product="vault")
@@ -3575,20 +3636,26 @@ async def test_audit_row_stamps_policy_decision_per_verdict(
     assert by_path["vault.kv.deny"].event_class == "policy_decision"
     assert by_path["approval.request"].event_class == "policy_decision"
 
-    # #6044: POLICY_ENGINE_SHADOW is off, so no row names a policy rule.
+    # Every row names the rule of the policy model that decided, with no switch.
+    assert by_path["vault.kv.autoexec"].policy_rule == "model:safe_runs"
+    assert by_path["vault.kv.deny"].policy_rule == "model:agent_grant_refused"
+    assert by_path["approval.request"].policy_rule == "model:waits_for_person"
     for row in by_path.values():
-        assert (row.policy_rule, row.policy_version) == (None, None)
-    assert (parked_request.policy_rule, parked_request.policy_version) == (None, None)
+        assert row.policy_version is None
+    rule = parked_request.policy_rule
+    assert rule is not None
+    assert (rule["source"], rule["rule_id"], rule["decided"]) == ("model", "waits_for_person", True)
+    assert parked_request.policy_version is None
 
 
 @pytest.mark.asyncio
-async def test_audit_rows_name_the_shadow_rule_when_the_switch_is_on(
+async def test_audit_rows_name_the_deciding_rule_also_with_the_shadow_switch_on(
     stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#6044: with POLICY_ENGINE_SHADOW on, each row names the evaluator's rule.
+    """With POLICY_ENGINE_SHADOW on, each row names the rule of the policy model that decided.
 
-    The rule is marked as not deciding: ``(shadow)`` on the audit row,
-    ``decided: false`` on the approval request. Today's verdicts stay.
+    The switch changes no stamp: the rule is marked as deciding on the audit
+    row and on the approval request.
     """
     from meho_backplane.db.models import ApprovalRequest
 
@@ -3608,6 +3675,8 @@ async def test_audit_rows_name_the_shadow_rule_when_the_switch_is_on(
             safety_level=safety,
             when_to_use=None,
             embedding_service=stub_embedding_service,
+            # A high-risk target: the made-up operation declares no change of rights.
+            changes_rights=False,
         )
     target = _FakeTarget(product="vault")
 
@@ -3637,16 +3706,15 @@ async def test_audit_rows_name_the_shadow_rule_when_the_switch_is_on(
 
     auto_row = by_path["vault.kv.autoexec"]
     assert auto_row.policy_decision == "auto-execute"
-    assert auto_row.policy_rule == "default:person.safe (shadow)"
+    assert auto_row.policy_rule == "model:safe_runs"
     assert auto_row.policy_version is None
     request_row = by_path["approval.request"]
     assert request_row.policy_decision == "needs-approval"
-    assert request_row.policy_rule is not None
-    assert request_row.policy_rule.endswith(" (shadow)")
+    assert request_row.policy_rule == "model:waits_for_person"
     rule = parked_request.policy_rule
     assert rule is not None
-    assert rule["decided"] is False
-    assert request_row.policy_rule == f"{rule['source']}:{rule['rule_id']} (shadow)"
+    assert rule["decided"] is True
+    assert request_row.policy_rule == f"{rule['source']}:{rule['rule_id']}"
     assert parked_request.policy_version is None
 
 
@@ -3666,6 +3734,8 @@ async def _register_human_op(
         safety_level=safety_level,
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
 
@@ -3817,6 +3887,8 @@ async def test_dispatch_human_requires_approval_op_queues(
         requires_approval=True,
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     result = await dispatch(
@@ -3858,6 +3930,8 @@ async def test_dispatch_agent_requires_approval_floors_safe_op_to_pending(
         requires_approval=True,
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     result = await dispatch(
@@ -3908,6 +3982,8 @@ async def test_park_populates_proposed_effect_from_builder(
         requires_approval=True,
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
     register_preview_builder("vault.kv.preview_op", _preview)
     try:
@@ -3967,6 +4043,8 @@ async def test_park_without_builder_uses_identifier_default(
         requires_approval=True,
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     result = await dispatch(
@@ -3997,6 +4075,7 @@ async def test_park_without_builder_uses_identifier_default(
             "safety_level": "safe",
             "preview_populated": False,
             "preview_reason": "connector_did_not_populate",
+            "caller_kind": "service_agent",
         }
         assert "preview" not in row.proposed_effect
 
@@ -4023,6 +4102,8 @@ async def test_park_keeps_the_catalog_risk_level_when_the_preview_build_fails(
         requires_approval=True,
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     with patch(
@@ -4051,6 +4132,7 @@ async def test_park_keeps_the_catalog_risk_level_when_the_preview_build_fails(
             "safety_level": "dangerous",
             "preview_populated": False,
             "preview_failed": True,
+            "caller_kind": "service_agent",
         }
 
 
@@ -4101,6 +4183,8 @@ async def test_park_merges_permission_preflight_onto_identifier_default(
         requires_approval=True,
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
     register_permission_preflight("vault.kv.preflight_op", _preflight)
     try:
@@ -4161,6 +4245,8 @@ async def test_park_params_echo_masks_secret_named_params(
         requires_approval=True,
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
     secret_values = ["FAKE-root-pw-0001", "FAKE-nsx-pw-0002", "FAKE-api-key-0003"]
     params: dict[str, Any] = {
@@ -4249,6 +4335,8 @@ async def test_park_refused_when_preflight_says_write_will_be_denied(
         requires_approval=True,
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
     register_permission_preflight("vault.kv.warn_op", _preflight)
     try:
@@ -4349,6 +4437,8 @@ async def _seed_gated_composite(
                 custom_notes=None,
                 created_at=datetime.now(UTC),
                 updated_at=datetime.now(UTC),
+                # A high-risk target: the made-up operation declares no change of rights.
+                changes_rights=False,
             )
         )
         await s.commit()
@@ -4486,24 +4576,16 @@ async def test_composite_parent_row_keeps_its_own_verdict_after_step_gate(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("switch", "parent_rule"),
-    [
-        ("POLICY_ENGINE_SHADOW", "default:person.safe (shadow)"),
-        ("CUSTOM_POLICY", "default:person.safe"),
-    ],
-)
+@pytest.mark.parametrize("switch", ["POLICY_ENGINE_SHADOW", "CUSTOM_POLICY"])
 async def test_composite_step_row_names_the_step_rule_and_the_parent_keeps_its_own(
     stub_embedding_service: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
     switch: str,
-    parent_rule: str,
 ) -> None:
-    """#6044: the step gate binds the step's rule only for its own rows.
+    """The step gate binds the step's rule only for its own rows.
 
-    The step's ``denied`` row names the rule the evaluator matched for the
-    step; the parent's row names the parent's. With CUSTOM_POLICY on, the
-    parent's rule decided; the step's rule is still marked ``(shadow)``.
+    The step's ``denied`` row names the rule of the policy model that decided
+    the step; the parent's row names the parent's. Neither switch changes that.
     """
     from meho_backplane.operations._preview import _PERMISSION_PREFLIGHTS
 
@@ -4533,8 +4615,8 @@ async def test_composite_step_row_names_the_step_rule_and_the_parent_keeps_its_o
     assert len(step_rows) == 1
     assert len(parent_rows) == 1
     assert step_rows[0].policy_rule is not None
-    assert step_rows[0].policy_rule.endswith(" (shadow)")
-    assert parent_rows[0].policy_rule == parent_rule
+    assert step_rows[0].policy_rule.startswith("model:")
+    assert parent_rows[0].policy_rule == "model:safe_runs"
     assert step_rows[0].policy_rule != parent_rows[0].policy_rule
 
 
@@ -4757,6 +4839,8 @@ async def test_reingest_repairs_pre_fix_row_through_dispatch_validation(
                 embedding=[0.5] * 384,
                 custom_description=None,
                 custom_notes=None,
+                # A person confirmed its facts, so the call does not wait for that.
+                **confirmed_facts("POST"),
             )
         )
         await session.commit()
@@ -4906,6 +4990,8 @@ async def test_dispatch_ingested_write_with_person_token_waits(
             custom_notes=None,
             created_at=now,
             updated_at=now,
+            # A person confirmed its facts, so the call does not wait for that.
+            **confirmed_facts(proto.method),
         )
     )
     await session.commit()

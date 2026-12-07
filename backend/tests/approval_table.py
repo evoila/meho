@@ -201,13 +201,11 @@ _COLUMNS: tuple[CallerColumn, ...] = ("person", "personal_agent", "service_agent
 def _answers(descriptor: EndpointDescriptor, normal: LevelInForce) -> dict[str, dict[str, str]]:
     """``answer`` and ``rule`` for each caller column: an Operator with no grant, normal target.
 
-    The policy is the default policy file. A role floor above Operator refuses.
+    The policy is the default policy file. A role floor above Operator refuses
+    a person, in the web console and with a token (``personal_agent``). A
+    service login is not checked for the floor: its call waits or runs by the
+    model, and the person who approves needs the role.
     """
-    if role_floor_denial(descriptor.op_id, TenantRole.OPERATOR) is not None:
-        return {
-            "answer": dict.fromkeys(_COLUMNS, "refuse"),
-            "rule": dict.fromkeys(_COLUMNS, "model:role_floor"),
-        }
     document = builtin_install_document()
     cells, limits, _ = cells_of(document, None)
     op_rule = operation_rule_for(descriptor.op_id, document, None)
@@ -224,10 +222,12 @@ def _answers(descriptor: EndpointDescriptor, normal: LevelInForce) -> dict[str, 
         )
         for column in _COLUMNS
     }
-    return {
-        "answer": {column: answer.answer for column, answer in decided.items()},
-        "rule": {column: answer.rule for column, answer in decided.items()},
-    }
+    answers = {column: answer.answer for column, answer in decided.items()}
+    rules = {column: answer.rule for column, answer in decided.items()}
+    if role_floor_denial(descriptor.op_id, TenantRole.OPERATOR) is not None:
+        for column in ("person", "personal_agent"):
+            answers[column], rules[column] = "refuse", "model:role_floor"
+    return {"answer": answers, "rule": rules}
 
 
 def build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:

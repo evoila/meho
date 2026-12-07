@@ -215,6 +215,8 @@ async def test_rerun_by_another_caller_writes_its_audit_row(
         "requester_sub": None,
         "result_status": "refused",
         "refusal": detail,
+        # The caller block of a person's token call, with no switch.
+        "caller": {"azp": None, "tool": None},
     }
     assert len(_RUNS) == 1
     request = await _request(request_id)

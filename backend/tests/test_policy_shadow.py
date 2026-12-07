@@ -26,7 +26,6 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from sqlalchemy import select
 from structlog.testing import capture_logs
 
 from meho_backplane.auth.delegation import actor_delegation
@@ -35,7 +34,6 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     AgentPermission,
     ApprovalRequest,
-    AuditLog,
     EndpointDescriptor,
     PermissionVerdict,
     SandboxDeleteGrant,
@@ -45,7 +43,7 @@ from meho_backplane.operations._validate import policy_gate
 from meho_backplane.operations.approval_rights import approve_right
 from meho_backplane.policy import shadow
 from meho_backplane.policy.evaluate import Decision, RuleRef, Verdict
-from meho_backplane.policy.stamp import RuleStamp, keep_rule, take_rule
+from meho_backplane.policy.stamp import RuleStamp
 from meho_backplane.settings import get_settings
 from tests._sandbox_mode_helpers import (
     seed_grant_row,
@@ -163,141 +161,15 @@ def _forced(verdict: Verdict) -> Any:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_switch_off_the_evaluator_does_not_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    _switch_off(monkeypatch)
-    calls: list[Any] = []
-
-    async def boom(**kwargs: Any) -> None:
-        calls.append(kwargs)
-        raise AssertionError("the shadow ran with the switch off")
-
-    monkeypatch.setattr(shadow, "evaluate_call", boom)
-    monkeypatch.setattr(shadow, "evaluate", _forced(Verdict.DENY))
-    with capture_logs() as logs:
-        verdict = await _gate("person", _operator("person"), _descriptor("safe"))
-    assert verdict is PermissionVerdict.AUTO_EXECUTE
-    assert calls == []
-    assert _mismatches(logs) == []
-
-
-@pytest.mark.asyncio
-async def test_a_forced_difference_writes_one_line_and_keeps_the_answer(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(shadow, "evaluate", _forced(Verdict.DENY))
-    before = _metric("call")
-    with capture_logs() as logs:
-        verdict = await _gate("person", _operator("person"), _descriptor("safe"))
-    assert verdict is PermissionVerdict.AUTO_EXECUTE
-    lines = _mismatches(logs)
-    assert len(lines) == 1
-    assert lines[0]["today_verdict"] == "auto-execute"
-    assert lines[0]["shadow_verdict"] == "deny"
-    assert lines[0]["shadow_rule_id"] == "forced"
-    assert lines[0]["op_id"] == _OP_IDS["none"]
-    assert _metric("call") == before + 1
-
-
-@pytest.mark.asyncio
-async def test_the_same_answer_writes_no_line(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(shadow, "evaluate", _forced(Verdict.RUN))
-    before = _metric("call")
-    with capture_logs() as logs:
-        verdict = await _gate("person", _operator("person"), _descriptor("safe"))
-    assert verdict is PermissionVerdict.AUTO_EXECUTE
-    assert _mismatches(logs) == []
-    assert _metric("call") == before
-
-
-@pytest.mark.asyncio
-async def test_a_failure_in_the_shadow_keeps_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    def broken(*_args: Any, **_kwargs: Any) -> Decision:
-        raise RuntimeError("evaluator broke")
-
-    monkeypatch.setattr(shadow, "evaluate", broken)
-    with capture_logs() as logs:
-        verdict = await _gate("person", _operator("person"), _descriptor("dangerous"))
-    assert verdict is PermissionVerdict.NEEDS_APPROVAL
-    assert _mismatches(logs) == []
-    assert any(e.get("event") == "policy_shadow_failed" for e in logs)
-
-
 # ---------------------------------------------------------------------------
 # The kept rule (#6044)
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_the_gate_keeps_the_rule_once_marked_as_not_deciding(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(shadow, "evaluate", _forced(Verdict.DENY))
-    verdict = await _gate("person", _operator("person"), _descriptor("safe"))
-    assert verdict is PermissionVerdict.AUTO_EXECUTE
-    stamp = take_rule()
-    assert stamp == RuleStamp(
-        source="default", rule_id="forced", text="x", decided=False, verdict="deny"
-    )
-    assert stamp.label() == "default:forced (shadow)"
-    assert stamp.as_json() == {
-        "source": "default",
-        "rule_id": "forced",
-        "text": "x",
-        "decided": False,
-    }
-    assert take_rule() is None
-
-
-@pytest.mark.asyncio
-async def test_switch_off_keeps_no_rule_and_drops_an_old_one(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switch_off(monkeypatch)
-    keep_rule(RuleStamp(source="default", rule_id="old", text="from an earlier gate"))
-    await _gate("person", _operator("person"), _descriptor("safe"))
-    assert take_rule() is None
-
-
-@pytest.mark.asyncio
-async def test_a_failure_in_the_shadow_keeps_no_rule(monkeypatch: pytest.MonkeyPatch) -> None:
-    def broken(*_args: Any, **_kwargs: Any) -> Decision:
-        raise RuntimeError("evaluator broke")
-
-    monkeypatch.setattr(shadow, "evaluate", broken)
-    keep_rule(RuleStamp(source="default", rule_id="old", text="from an earlier gate"))
-    await _gate("person", _operator("person"), _descriptor("safe"))
-    assert take_rule() is None
 
 
 def test_a_rule_that_decided_has_no_shadow_mark() -> None:
     stamp = RuleStamp(source="tenant_rule", rule_id="r1", text="t", policy_version=4, decided=True)
     assert stamp.label() == "tenant_rule:r1"
     assert stamp.as_json()["decided"] is True
-
-
-@pytest.mark.asyncio
-async def test_the_shadow_uses_no_grant() -> None:
-    """Today's gate records the grant use once; the shadow records nothing."""
-    grant_id = await seed_grant_row(
-        model=ServicePrincipalGrant,
-        tenant_id=_TENANT,
-        principal_sub="service:ordinary",
-        op_id=_OP_IDS["none"],
-        connector_id=_CONNECTOR,
-    )
-    with capture_logs() as logs:
-        verdict = await _gate("service", _operator("service", "ordinary"), _descriptor("dangerous"))
-    assert verdict is PermissionVerdict.AUTO_EXECUTE
-    assert _mismatches(logs) == []
-    async with get_sessionmaker()() as session:
-        rows = (
-            (await session.execute(select(AuditLog).where(AuditLog.path == "approval.decision")))
-            .scalars()
-            .all()
-        )
-    uses = [r for r in rows if r.payload.get("grant_id") == str(grant_id)]
-    assert len(uses) == 1
 
 
 # ---------------------------------------------------------------------------

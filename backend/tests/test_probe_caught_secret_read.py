@@ -225,7 +225,9 @@ async def _operation(name: str) -> dict[str, Any]:
         raw_jwt="fixture-jwt-not-real",
         tenant_id=_TENANT_ID,
         tenant_role=TenantRole.OPERATOR,
-        principal_kind=PrincipalKind.AGENT,
+        principal_kind=PrincipalKind.USER,
+        # ``targets.probe`` is ``caution``: a person in the web console runs it at once.
+        web_session=True,
     )
     return await call_operation(
         operator,

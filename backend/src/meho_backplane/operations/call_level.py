@@ -10,14 +10,22 @@ the declared steps with their stored rows, the high-risk mark of the target
 and the preview fact of the server
 (:func:`~meho_backplane.operations._preview.has_blast_radius_preview`).
 
+A step row that the step gate builds in memory declares no fact itself:
+it takes the facts of the stored row of its operation, when there is one.
+
 An **open row** (:func:`is_open_row`) is a typed or multi-step operation
 that leaves out one of the nine facts. As before the policy model, its
 approval flag, an address parameter, and for an agent, a service login or a
 hosted run its credential call and the root shell mark make it at least
 ``dangerous``.
 
-A call whose input makes it a credential call or a delete counts at least
-as ``dangerous``; a parameter marked "wait when set" makes every call wait.
+A call whose input makes it a delete counts at least as ``dangerous``. A
+call with a rule for the call itself waits for a person on every call, and
+no agent rule, no standing grant and no run approval covers it: a call that
+handles a credential by its input or by its connector's mark
+(:func:`_credential_call`), a call that sets a parameter marked "wait
+when set", and every call of an operation its connector marked with
+:func:`~meho_backplane.op_classes.declare_per_call_approval`.
 """
 
 from __future__ import annotations
@@ -29,7 +37,13 @@ from sqlalchemy import or_, select
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
-from meho_backplane.op_classes import is_root_shell, waits_when_set
+from meho_backplane.op_classes import (
+    is_credential_capable,
+    is_root_shell,
+    needs_per_call_approval,
+    params_make_credential_call,
+    waits_when_set,
+)
 from meho_backplane.operations._lookup import parse_connector_id
 from meho_backplane.operations._preview import has_blast_radius_preview
 from meho_backplane.operations.attribute_rules import LEVELS, leaves_out_a_fact
@@ -68,6 +82,66 @@ class _AsRegistered:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._row, name)
+
+
+#: What a step row built in memory takes from the stored row of its operation.
+_STORED_FACTS = frozenset(
+    {
+        "source_kind",
+        "op_class",
+        "effect",
+        "credential",
+        "changes_rights",
+        "caller_address",
+        "cannot_be_undone",
+        "runs_caller_code",
+        "turns_off_safeguard",
+        "interrupts_service",
+        "deletes",
+    }
+)
+
+
+class _WithStoredFacts(_AsRegistered):
+    """A step row built in memory, with the facts of the stored row of its operation.
+
+    The step gate builds a row from the level a multi-step operation names
+    for the step. That row declares no fact. The facts are the ones the
+    operation itself declares, so they come from its stored row; the level
+    and everything else stay the step's own.
+    """
+
+    def __init__(self, row: EndpointDescriptor, stored: EndpointDescriptor) -> None:
+        super().__init__(row)
+        self._stored = stored
+
+    def __getattr__(self, name: str) -> Any:
+        if name in _STORED_FACTS:
+            return getattr(self._stored, name)
+        return getattr(self._row, name)
+
+
+async def _stored_row(
+    session: AsyncSession, tenant_id: Any, row: EndpointDescriptor
+) -> EndpointDescriptor | None:
+    """The stored row of the operation of *row*; a tenant's own row wins over the built-in one."""
+    found = (
+        await session.execute(
+            select(EndpointDescriptor)
+            .where(
+                EndpointDescriptor.product == row.product,
+                EndpointDescriptor.version == row.version,
+                EndpointDescriptor.impl_id == row.impl_id,
+                EndpointDescriptor.op_id == row.op_id,
+                or_(
+                    EndpointDescriptor.tenant_id.is_(None),
+                    EndpointDescriptor.tenant_id == tenant_id,
+                ),
+            )
+            .order_by(EndpointDescriptor.tenant_id.is_(None))
+        )
+    ).scalars()
+    return found.first()
 
 
 def as_registered(row: EndpointDescriptor) -> EndpointDescriptor:
@@ -201,6 +275,11 @@ async def call_level(
     row = as_registered(descriptor)
     high_risk = is_high_risk(target) if target is not None else False
     async with get_sessionmaker()() as session:
+        if descriptor.id is None and leaves_out_a_fact(descriptor):
+            # A row built in memory (a step of a multi-step operation).
+            stored = await _stored_row(session, tenant_id, descriptor)
+            if stored is not None:
+                row = cast("EndpointDescriptor", _WithStoredFacts(descriptor, stored))
         overrides = (await _overrides(session, tenant_id, [descriptor])).get(_key(descriptor), [])
         steps = await _steps(
             session, tenant_id, descriptor.op_id, high_risk, frozenset({descriptor.op_id})
@@ -212,12 +291,30 @@ async def call_level(
         steps=steps,
         has_preview=has_blast_radius_preview(descriptor.op_id),
     )
-    if is_open_row(descriptor) and _open_row_floor(descriptor, machine=machine):
+    if is_open_row(row) and _open_row_floor(descriptor, machine=machine):
         answer = _at_least(answer, "dangerous", "open_row_floor")
-    if getattr(descriptor, "credential_call", False):
-        answer = _at_least(answer, "dangerous", "credential_call")
     if getattr(descriptor, "delete_call_reason", None) is not None:
         answer = _at_least(answer, "dangerous", "delete_call")
+    if _credential_call(descriptor, params):
+        level = answer.level if answer.level == "destructive" else "dangerous"
+        answer = LevelInForce(level, (*answer.reasons, "credential_call"), True)
     if params and waits_when_set(descriptor.op_id, params):
         answer = LevelInForce(answer.level, (*answer.reasons, "wait_when_set"), True)
+    if needs_per_call_approval(descriptor.op_id, descriptor.product, descriptor.impl_id):
+        answer = LevelInForce(answer.level, (*answer.reasons, "per_call_approval"), True)
     return answer
+
+
+def _credential_call(descriptor: EndpointDescriptor, params: dict[str, Any] | None) -> bool:
+    """True when this one call handles a credential by a rule for the call itself.
+
+    That is an operation a connector marked as credential capable, a call
+    whose input a credential check flags (for example a read inside a guest
+    machine through a generic call), and a row that
+    :func:`~meho_backplane.operations.wait_when_set.raise_descriptor_for_params`
+    marked. Such a call waits for a person on every call: no agent rule, no
+    standing grant and no run approval covers it.
+    """
+    if getattr(descriptor, "credential_call", False) or is_credential_capable(descriptor.op_id):
+        return True
+    return bool(params) and params_make_credential_call(descriptor.op_id, params or {})

@@ -3,7 +3,7 @@
 
 """The two sides of the sentences of ``rights_change_waits`` and ``delete_waits``.
 
-``FIXED_RULES`` says that a change of rights and a delete wait, except an
+The step reasons (``rule_sentence``) say that a change of rights and a delete wait, except an
 Admin's own change in the web console after a fresh sign-in (a tenant Admin
 outside MEHO's own login realm, or a platform admin) that is not destructive
 and writes no credential. These tests send ``keycloak.group.member.add`` and
@@ -25,7 +25,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.keycloak import KeycloakConnector
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations import dispatch
-from meho_backplane.policy.fixed_rules import DELETE_WAITS, FIXED_RULES, RIGHTS_CHANGE_WAITS
+from meho_backplane.policy.fixed_rules import DELETE_WAITS, RIGHTS_CHANGE_WAITS, rule_sentence
 from meho_backplane.targets.resolver import resolve_target
 from tests._keycloak_access_guard_helpers import platform_admins_not_counted
 from tests.test_rights_change_console_run import (
@@ -139,12 +139,12 @@ async def _assert_side(case: _Case, result: dict[str, Any], write: respx.Route) 
 
 
 def test_the_sentences_name_who_runs_at_once() -> None:
-    assert FIXED_RULES[RIGHTS_CHANGE_WAITS] == (
+    assert rule_sentence(RIGHTS_CHANGE_WAITS) == (
         "A change of rights waits for a person, except an Admin's own change in the web "
         "console after a fresh sign-in (a tenant Admin outside MEHO's own login realm, or a "
         "platform admin) that is not destructive and writes no credential."
     )
-    assert FIXED_RULES[DELETE_WAITS] == (
+    assert rule_sentence(DELETE_WAITS) == (
         "A delete waits for approval, except an Admin's own change of rights in the web "
         "console that is not destructive, after a fresh sign-in (a tenant Admin outside "
         "MEHO's own login realm, or a platform admin); in sandbox mode a delete grant may "

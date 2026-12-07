@@ -23,6 +23,7 @@ from meho_backplane.auth.current_tenant import tenant_role_source_payload
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog, EndpointDescriptor, RunApproval
+from meho_backplane.op_classes import needs_per_call_approval
 from meho_backplane.operations.attribute_rules import leaves_out_a_fact
 from meho_backplane.operations.run_approval_schemas import RunApprovalEntry
 from meho_backplane.operations.run_approvals import as_utc, target_kinds_enabled
@@ -75,15 +76,17 @@ def _never_covered(descriptor: EndpointDescriptor) -> bool:
     """True when no run approval covers *descriptor*.
 
     An operation that declares all nine facts is covered by level only: the
-    policy gate asks for a cover only below ``destructive``, so nothing here
-    refuses it. For an operation that leaves out a fact
+    policy gate asks for a cover only below ``destructive``. Only the mark
+    "a person approves each call"
+    (:func:`~meho_backplane.op_classes.declare_per_call_approval`) refuses
+    it here. For an operation that leaves out a fact
     (:func:`~meho_backplane.operations.attribute_rules.leaves_out_a_fact`)
     the rules from before the policy model hold: the rule of a standing
     grant (:func:`never_covered_reason`), plus an operation that runs a
     command as root on the host (:func:`root_shell_rule`).
     """
     if not leaves_out_a_fact(descriptor):
-        return False
+        return needs_per_call_approval(descriptor.op_id, descriptor.product, descriptor.impl_id)
     never = never_covered_reason(descriptor)
     if never is not None and never[0] == "credential":
         _log.info("run_approval_refused_credential", op_id=descriptor.op_id, reason=never[1])

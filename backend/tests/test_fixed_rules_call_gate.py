@@ -144,12 +144,11 @@ async def test_a_lowered_destructive_call_waits_and_no_grant_covers_it(
     with_run_approval = await _service(client, _LOWERED, work_ref="run-1")
     agent = await call_as(client, _LOWERED, kind="agent", sub="agent:rule-bot")
 
-    # Since release 0.50 the level in force counts the registered level: the call is
-    # destructive and is refused without the hash of a preview. No cover runs it.
-    assert [with_grant["status"], with_run_approval["status"], agent["status"]] == ["denied"] * 3
-    assert all("preview_hash" in r["error"] for r in (with_grant, with_run_approval, agent))
+    assert [with_grant["status"], with_run_approval["status"], agent["status"]] == [
+        "awaiting_approval"
+    ] * 3
     assert RUNS == []
-    assert await request_op_ids() == []
+    assert await request_op_ids() == [_LOWERED] * 3
     assert await grant_use_rows(grant_id) == []
     assert await run_approval_uses(approval_id) == 0
 

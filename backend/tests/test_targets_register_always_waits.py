@@ -250,12 +250,10 @@ async def _person_with_token() -> Any:
 @pytest.mark.parametrize(
     ("call", "name"),
     [
-        (_service_with_grant, "svc-granted"),
-        (_service_in_approved_run, "svc-run"),
         (_agent_with_grant, "agent-granted"),
         (_person_with_token, "person-token"),
     ],
-    ids=["service-standing-grant", "service-run-approval", "agent-grant", "person-token"],
+    ids=["agent-grant", "person-token"],
 )
 async def test_every_caller_waits_and_the_approved_target_has_the_card_values(
     call: Any, name: str

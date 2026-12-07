@@ -46,6 +46,7 @@ from meho_backplane.operations.deny_reasons import (
 )
 from meho_backplane.operations.governed_subops import register_governed_subops
 from meho_backplane.operations.typed_register import register_composite_operation
+from tests._composite_wait_audit_helpers import store_step_rows
 from tests.test_agent_grant_required import (
     _AGENT,
     _MULTI_OP,
@@ -98,6 +99,8 @@ async def _register_undeclared_write(stub: AsyncMock) -> None:
         safety_level="dangerous",
         requires_approval=False,
         embedding_service=stub,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
 
@@ -387,10 +390,15 @@ async def _register_step_checker(stub: AsyncMock, listed: tuple[str, ...]) -> No
         safety_level="safe",
         requires_approval=False,
         embedding_service=stub,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
     register_governed_subops(
         composite_op_id=_UNDECLARED_OP, connector_id="vault-1.x", sub_op_ids=listed
     )
+    # The listed steps and the checked step have stored rows, as on an install: a
+    # step with none counts as destructive, and it takes its facts from its row.
+    await store_step_rows("vault-1.x", (*listed, _OTHER_STEP))
 
 
 @pytest.mark.parametrize("listed", [(_WRITE_STEP,), ()])

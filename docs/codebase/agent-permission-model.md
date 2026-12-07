@@ -137,8 +137,9 @@ One row = one permission grant for a principal.
 
 Since release 0.50, `policy_gate` (`_validate.py`) runs three refusals
 (a revoked agent, a caller who may not ask, an MCP profile) and then asks
-`decide_call` for every kind of caller. `decide_call` refuses a caller
-below the op's role floor, for every kind of caller (see
+`decide_call` for every kind of caller. `decide_call` refuses a person
+below the op's role floor; an agent login and a service login are not
+checked for the floor (see
 [Per-op role floor](#per-op-role-floor-operationsrole_floorspy)), and a
 call that an agent grant refuses. Then it reads the level in force and
 the column of the caller (see "Safety levels at a glance"). A service

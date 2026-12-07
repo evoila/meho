@@ -156,8 +156,12 @@ _SENTENCES: Final[Mapping[FixedRuleId, str]] = MappingProxyType(
 FIXED_RULES: Final[Mapping[FixedRuleId, str]] = MappingProxyType(
     {
         DESTRUCTIVE_WAITS: (
-            "A destructive operation always waits for a person's approval. No agent rule, "
-            "no standing grant and no run approval covers it."
+            "A destructive operation always waits for a person's approval: no agent rule, "
+            "no standing grant and no run approval covers it. One exception: an Admin's own "
+            "change of rights in the web console, after a fresh sign-in, runs at once when "
+            "the operation is destructive only because it is inside MEHO or on a high-risk "
+            "target (a tenant Admin outside MEHO's own login realm, or a platform admin; "
+            "not when the call writes a credential)."
         ),
         AGENT_NEVER_APPROVES: "An agent, a service login and a runner never approve.",
     }

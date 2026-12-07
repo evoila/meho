@@ -1665,40 +1665,38 @@ def result_reducer_cls() -> type[Any]:
 
 
 @pytest.fixture
-def person_token_writes_run_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Let a person's token call run a non-safe op at once, as before #3980.
+async def person_token_runs_up_to_dangerous() -> None:
+    """Store a policy that lets a person's token call run up to ``dangerous`` at once.
 
-    Every MCP and REST call comes with a token, so since #3980 a person's
-    ``caution`` or ``dangerous`` op waits for approval. A suite that checks
-    the shape of an executed write uses this fixture to skip that wait.
-    ``destructive`` and ``requires_approval`` ops still wait. The token rule
-    itself is pinned in ``test_operations_dispatcher.py``.
+    Every MCP and REST call comes with a token, so a person's ``caution`` or
+    ``dangerous`` call waits for approval under the default policy. A suite
+    that checks the shape of an executed write stores this policy first: the
+    install's file sets the outer limit for personal agents to ``dangerous``,
+    and the file of the MCP test tenant has one agent rule for them. A
+    ``destructive`` call, and an operation where every call waits, still
+    wait. The rule itself is pinned in ``test_policy_switch_cells.py``.
     """
-    from meho_backplane.operations import _validate
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import TenantPolicy
+    from meho_backplane.policy.document import document_of, parse_policy_file
+    from tests.mcp_test_fixtures import OPERATOR_TENANT_ID
 
-    monkeypatch.setattr(_validate, "_person_park_reason", lambda _operator, _descriptor: None)
+    def _stored(text: str) -> dict[str, Any]:
+        parsed = parse_policy_file(text.encode())
+        assert parsed.model is not None, parsed.mistakes
+        return document_of(parsed.model)
 
-
-@pytest.fixture
-def marked_writes_run_at_once(
-    monkeypatch: pytest.MonkeyPatch, person_token_writes_run_at_once: None
-) -> None:
-    """Also let a person's op with the approval mark run at once, unless it is ``destructive``.
-
-    For a suite that checks the shape of an executed write whose operation
-    waits for approval because its declared facts moved its level up. The
-    wait itself is pinned in the approval table snapshot and the policy tests.
-    """
-    from meho_backplane.operations import _validate
-
-    real = _validate._non_agent_park_reason
-
-    def _reason(operator: Any, descriptor: Any, **kwargs: Any) -> str | None:
-        if descriptor.safety_level == "destructive":
-            return real(operator, descriptor, **kwargs)
-        return None
-
-    monkeypatch.setattr(_validate, "_non_agent_park_reason", _reason)
+    install = _stored("policy: v1\nlimits: {personal_agent: dangerous}\n")
+    tenant = _stored(
+        "policy: v1\nagents:\n"
+        "  - {name: person-tools, caller: personal_agent, "
+        "roles: [Admin, Operator], up_to: dangerous}\n"
+    )
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(TenantPolicy(tenant_id=None, document=install, set_by_sub="fixture"))
+        session.add(
+            TenantPolicy(tenant_id=OPERATOR_TENANT_ID, document=tenant, set_by_sub="fixture")
+        )
 
 
 @pytest.fixture(autouse=True)

@@ -31,7 +31,7 @@ import hashlib
 import hmac
 import json
 from collections.abc import Callable
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import structlog
 from jsonschema import Draft202012Validator
@@ -56,7 +56,7 @@ from meho_backplane.operations.role_floors import (
     requester_change_denial,
     requester_check_denial,
 )
-from meho_backplane.policy.stamp import forget_rule
+from meho_backplane.policy.stamp import RuleStamp, forget_rule, keep_rule
 from meho_backplane.settings import get_settings
 
 # Read-class HTTP verbs.
@@ -507,8 +507,7 @@ async def _null_target_park_hint(
     """Return the #3349 null-target loud-hint for a parking dispatch, or None.
 
     Fail-open — a diagnostic must never block a dispatch, so any lookup
-    error is swallowed after logging (mirrors
-    :func:`_warn_if_grant_holding_non_service`).
+    error is swallowed after logging.
     """
     from meho_backplane.operations.service_grants import null_target_only_park_hint
 
@@ -545,8 +544,8 @@ async def _grant_or_run_approval(
     preview_hash: str | None,
     params: dict[str, Any] | None,
     decide_only: bool,
-) -> tuple[PermissionVerdict, str] | None:
-    """A live standing grant (#3151) or run approval (#4126) that clears the call, or ``None``."""
+) -> tuple[Literal["standing_grant", "run_approval"], str] | None:
+    """A live standing grant or run approval that covers the call: its kind and a reason."""
     from meho_backplane.operations.run_approval_gate import consult_and_record_run_approval
     from meho_backplane.operations.service_grants import consult_and_record_grant
 
@@ -570,15 +569,8 @@ async def _grant_or_run_approval(
             target_id=target_id_str,
             grant_id=str(grant_id),
         )
-    if grant_id is not None and decide_only and descriptor.safety_level == "destructive":
-        # #5492: only a delete grant can cover a destructive call, and the
-        # real call uses it only with the hash of this preview.
-        return PermissionVerdict.AUTO_EXECUTE, (
-            f"auto-granted by delete grant {grant_id}, when the call sends the "
-            "preview_hash of this preview"
-        )
     if grant_id is not None:
-        return PermissionVerdict.AUTO_EXECUTE, f"auto-granted by standing grant {grant_id}"
+        return "standing_grant", f"auto-granted by standing grant {grant_id}"
 
     # #4126: a person approved the operation list of this run once.
     run_approval_id = await consult_and_record_run_approval(
@@ -589,7 +581,7 @@ async def _grant_or_run_approval(
         record=not decide_only,
     )
     if run_approval_id is not None:
-        return PermissionVerdict.AUTO_EXECUTE, f"auto-approved by run approval {run_approval_id}"
+        return "run_approval", f"auto-approved by run approval {run_approval_id}"
     return None
 
 
@@ -711,18 +703,27 @@ def _requester_denial(
     return denial
 
 
-def _asker_denial(
-    operator: Operator, descriptor: EndpointDescriptor, params: dict[str, Any] | None
-) -> str | None:
-    """Why *operator* may not ask for this call at all, or ``None``.
+#: One plain sentence for each refusal that comes before the policy model.
+REFUSALS_BEFORE_MODEL: Final[dict[str, str]] = {
+    "agent_revoked": "the agent login is revoked in MEHO",
+    "reader_change": "a caller with the Reader role may not ask for a change",
+    "requester_check": "the operation's own check refuses who asks for this call",
+    "mcp_profile": "the MCP profile of the session refuses this call",
+}
 
-    A Reader who asks for a change is denied first
-    (:func:`_reader_change_denial`), then the op's requester check runs
-    (:func:`_requester_denial`).
-    """
-    return _reader_change_denial(operator, descriptor, params) or _requester_denial(
-        operator, descriptor, params
+
+def _refused_before_model(rule_id: str, reason: str) -> tuple[PermissionVerdict, str]:
+    """Refuse a call before the policy model, and keep the rule ``gate:<rule_id>`` for the row."""
+    keep_rule(
+        RuleStamp(
+            source="gate",
+            rule_id=rule_id,
+            text=REFUSALS_BEFORE_MODEL[rule_id],
+            decided=True,
+            verdict="deny",
+        )
     )
+    return PermissionVerdict.DENY, reason
 
 
 async def policy_gate(
@@ -747,7 +748,9 @@ async def policy_gate(
     Three refusals run first: an agent login that MEHO revoked, a caller who
     may not ask for this call at all (a Reader who asks for a change, the
     operation's own requester check), and an MCP profile with a connector
-    list (#6099). Then :func:`~meho_backplane.operations.decide_call.decide_call`
+    list (#6099). Each keeps its own rule for the audit row
+    (:data:`REFUSALS_BEFORE_MODEL`, ``gate:<rule>``). Then
+    :func:`~meho_backplane.operations.decide_call.decide_call`
     decides by the level in force of the policy model, and keeps the rule
     that decided for the audit row
     (:func:`~meho_backplane.policy.stamp.take_rule`).
@@ -759,13 +762,16 @@ async def policy_gate(
     forget_rule()
     revoked = await _revoked_agent_denial(operator)
     if revoked is not None:
-        return PermissionVerdict.DENY, revoked
-    asker_denial = _asker_denial(operator, descriptor, params)
-    if asker_denial is not None:
-        return PermissionVerdict.DENY, asker_denial
+        return _refused_before_model("agent_revoked", revoked)
+    reader_denial = _reader_change_denial(operator, descriptor, params)
+    if reader_denial is not None:
+        return _refused_before_model("reader_change", reader_denial)
+    requester_denial = _requester_denial(operator, descriptor, params)
+    if requester_denial is not None:
+        return _refused_before_model("requester_check", requester_denial)
     profile_denial = await _profile_denial(operator, descriptor, connector_id, target)
     if profile_denial is not None:
-        return PermissionVerdict.DENY, profile_denial
+        return _refused_before_model("mcp_profile", profile_denial)
     from meho_backplane.operations.decide_call import CallFacts, decide_call
 
     return await decide_call(

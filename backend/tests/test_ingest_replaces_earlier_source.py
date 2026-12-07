@@ -325,7 +325,8 @@ async def test_a_replacement_keeps_what_a_person_set_like_a_second_import(
         row = await _row(session, "GET:/widgets")
         policy = (await effective_policy_map(session, tenant_id=None, rows=[row]))[OpKey.of(row)]
     assert row.tags[-1] == f"spec:{uri}"
-    assert policy.safety_level == "dangerous"
+    # The person's "approval on" is kept as a raise to ``destructive``.
+    assert policy.safety_level == "destructive"
     assert policy.requires_approval is True
     assert row.custom_description == "Our own text."
     assert row.is_enabled is True

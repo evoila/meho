@@ -59,6 +59,7 @@ from meho_backplane.operations._search import hybrid_search
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.policy import fixed_rules
 from meho_backplane.targets.resolver import resolve_target
+from tests._confirmed_facts import confirmed_facts
 from tests._hard_to_undo_helpers import (
     RUNS,
     TENANT,
@@ -320,6 +321,8 @@ async def test_an_imported_safe_op_with_the_plain_mark_still_waits(
                 parameter_schema={"type": "object"},
                 tags=[],
                 tenant_id=None,
+                # A person confirmed its facts, so the call does not wait for that.
+                **confirmed_facts("POST"),
             )
         )
 
@@ -497,19 +500,18 @@ async def _override(*, tenant_id: uuid.UUID | None, requires_approval: bool) -> 
         )
 
 
-async def test_a_platform_admin_s_approval_off_keeps_caution_and_runs_in_the_console(
+async def test_a_stored_approval_off_of_an_earlier_release_changes_no_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The gate reads no "approval off": the operation keeps the approval mark of its code."""
     custom_policy(monkeypatch, on=True)
     await _register()
     await seed_target(_TARGET, _PRODUCT, _VERSION)
     await _override(tenant_id=None, requires_approval=False)
 
-    assert await _console() == "ok"
-    assert RUNS == [{}]
-    assert await _requests() == []
-    contract = await _contract()
-    assert (contract.safety_level, contract.requires_approval) == ("caution", False)
+    assert await _console() == "awaiting_approval"
+    assert RUNS == []
+    assert len(await _requests()) == 1
 
 
 async def test_an_admin_s_override_with_approval_on_keeps_waiting(

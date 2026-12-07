@@ -634,7 +634,11 @@ def test_op_edit_safety_level_only_keeps_approval_and_enabled() -> None:
 
 
 def test_op_edit_requires_approval_only_keeps_enabled() -> None:
-    """Flipping ``requires_approval`` alone leaves ``is_enabled`` as it was."""
+    """Flipping ``requires_approval`` alone leaves ``is_enabled`` as it was.
+
+    "Approval on" is stored as a raise to ``destructive``: the level where
+    every call waits for a person.
+    """
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_connector(
         tenant_id=_TENANT_A,
@@ -646,7 +650,7 @@ def test_op_edit_requires_approval_only_keeps_enabled() -> None:
     status = _patch_op({"requires_approval": "true"})
 
     assert status == 200
-    assert _read_op_governance() == ("caution", True, True)
+    assert _read_op_governance() == ("destructive", True, True)
 
 
 def test_op_edit_tenant_admin_cannot_turn_approval_off() -> None:
@@ -669,8 +673,13 @@ def test_op_edit_lower_than_classification_is_refused() -> None:
     assert _read_op_governance()[0] == "dangerous"
 
 
-def test_op_edit_platform_admin_turns_approval_off_with_reason() -> None:
-    """#4711: in the console the web session is the person; a reason is still needed."""
+def test_op_edit_approval_off_by_a_platform_admin_needs_a_reason_and_stores_nothing() -> None:
+    """In the console the web session is the person; a reason is still needed.
+
+    The edit passes the checks, but MEHO stores no "approval off": the
+    policy gate reads only the risk level of an edit, so the operation
+    keeps its approval.
+    """
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
     client, mock, csrf = _client_with_role(
@@ -695,7 +704,7 @@ def test_op_edit_platform_admin_turns_approval_off_with_reason() -> None:
     assert without_reason.status_code == 400
     assert "reason" in without_reason.text
     assert with_reason.status_code == 200, with_reason.text
-    assert _read_op_governance() == ("caution", False, False)
+    assert _read_op_governance() == ("caution", True, False)
 
     async def _last_edit_reason() -> Any:
         async with get_sessionmaker()() as session:
@@ -1169,8 +1178,8 @@ def test_drawer_badges_profiled_but_staged_distinctly() -> None:
     assert 'data-connector-kind="profiled"' not in body
 
 
-def test_overrides_report_page_lists_reduced_approval() -> None:
-    """#4711: the console report lists operations with approval turned off."""
+def test_overrides_report_page_lists_no_reduced_approval_after_an_approval_off_edit() -> None:
+    """An "approval off" edit stores nothing, so the console report stays empty."""
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
     client, mock, csrf = _client_with_role(
@@ -1194,13 +1203,8 @@ def test_overrides_report_page_lists_reduced_approval() -> None:
     assert "data-overrides-empty" in empty.text
     assert edit.status_code == 200, edit.text
     assert report.status_code == 200, report.text
-    assert f'data-op-id="{_OP_ID}"' in report.text
-    assert "read-only in practice" in report.text
-    assert "turned off" in report.text
-    # The switch is off: no "Category" column; the page says what a whole-install row is.
-    assert "<th>Category</th>" not in report.text
-    assert "data-override-category" not in report.text
-    assert "data-overrides-install-note" in report.text
+    assert "data-overrides-empty" in report.text
+    assert f'data-op-id="{_OP_ID}"' not in report.text
 
 
 def test_overrides_report_page_shows_the_category_with_the_switch_on(

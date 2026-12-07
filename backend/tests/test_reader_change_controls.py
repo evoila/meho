@@ -112,6 +112,9 @@ async def register_stand_ins(embedding: Any, module: str = __name__) -> None:
             requires_approval=needs_approval,
             when_to_use=None,
             embedding_service=embedding,
+            # The target is high risk: every kind but the rights change declares
+            # that it changes no rights.
+            **({} if kind == "rights_change" else {"changes_rights": False}),
         )
     async with get_sessionmaker()() as session:
         await h.register_composite(

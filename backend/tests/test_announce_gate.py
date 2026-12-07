@@ -475,6 +475,8 @@ async def _register_op(
         when_to_use=None,
         embedding_service=stub_embedding_service,
         safety_level=safety_level,  # type: ignore[arg-type]
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
 
@@ -527,9 +529,10 @@ async def test_dispatch_rejected_when_gate_enabled_and_no_claim(
     assert len(rows) == 1
     assert rows[0].payload["result_status"] == "denied"
     assert result.audit_id == rows[0].id
+    # The row of a refused call never names a rule that allows: the rule of the
+    # policy model that let the call run is kept as the shadow, with no switch.
     rule = (rows[0].policy_rule, rows[0].payload.get("policy_rule_shadow"))
-    allow = "default:person.web.caution (shadow)"
-    assert rule == (("gate:deny", allow) if custom_policy else (allow, None))
+    assert rule == ("gate:deny", "model:person_runs_caution (shadow)")
 
 
 async def test_dispatch_rejects_a_write_whose_last_word_is_unknown(

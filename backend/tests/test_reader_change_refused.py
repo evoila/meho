@@ -170,6 +170,9 @@ async def kinds(stub_embedding_service: AsyncMock) -> AsyncIterator[None]:
             requires_approval=level == "destructive",
             when_to_use=None,
             embedding_service=stub_embedding_service,
+            # The target is high risk: every kind but the rights change declares
+            # that it changes no rights.
+            **({} if op_id == _KINDS["rights_change"][0] else {"changes_rights": False}),
         )
     async with get_sessionmaker()() as session:
         await h.register_composite(

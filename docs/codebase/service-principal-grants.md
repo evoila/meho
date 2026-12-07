@@ -27,10 +27,13 @@ ungated for a service principal (e.g. `POST:/vcenter/vm/{vm}/hardware/disk`).
 For an operation that declares all nine facts, a live standing grant or
 run approval covers a waiting call of a service login by level only: up
 to `dangerous`, never `destructive`, also for a credential call or an
-address from the caller. The one exception is a Keycloak write in MEHO's
-own login realm (`grant_cover_check.py`). Grant create
-(`_review_by_level`) refuses only a `destructive` level in force, a maker
-without the operation's role, and a target-name wildcard. MEHO makes no
+address from the caller. No cover helps a Keycloak write in MEHO's
+own login realm (`grant_cover_check.py`), a call that always waits by a
+rule for the call itself ("wait when set", a credential call by its input
+or its connector's mark), or an operation marked "a person approves each
+call". Grant create (`_review_by_level`) refuses a maker without the
+operation's role, a target-name wildcard, and an operation that no grant
+can cover: a `destructive` level in force, or every call of it waits. MEHO makes no
 sandbox delete grant any more. At the first start of 0.50, migration
 `0204` ended every live standing grant, sandbox delete grant and run
 approval. The rules below (`never_covered_reason`, the delete sign, the

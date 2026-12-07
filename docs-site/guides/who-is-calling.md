@@ -38,8 +38,8 @@ it may do.
 ## The kinds of caller
 
 MEHO refuses some calls at once, with no approval request. Examples:
-the caller's role is lower than the role the operation needs
-(registering a target needs `tenant_admin`), for every kind of caller,
+a person's role is lower than the role the operation needs
+(registering a target needs `tenant_admin`),
 or the operation's own check of who may ask says no (for example an
 agent or an Operator who asks to sign a tool out). The table is about
 calls the caller may make.
@@ -57,20 +57,31 @@ For every kind of caller:
 - `destructive` always waits for a person. No grant covers it.
 - An operation named under `approvals.operations` of the policy file
   always waits.
-- A call whose input makes it a credential call or a delete counts at
-  least as `dangerous`.
-- A call that sets a parameter marked "wait when set" always waits, and
-  no grant covers it.
+- A call whose input makes it a delete counts at least as `dangerous`.
+- Some calls wait for a person on every call, and no agent rule, no
+  standing grant and no run approval covers them: a call that sets a
+  parameter marked "wait when set"; a call that handles a credential by
+  its input (for example a read inside a guest machine, a console, or a
+  read of stored secrets through a generic call); and an operation that
+  its connector marked "a person approves each call".
 - An imported operation whose facts nobody confirmed waits on every
   call, until a person confirms its group.
 
-### When approval is turned off for an operation
+### When approval is turned on or off for one operation
 
-Since release 0.50, an edit that turns approval off has no effect, and
-the upgrade cleared every such edit. An edit that turned approval on
-became a raise of the risk level to `destructive`. To make an operation
-wait more, raise its risk level (`meho connector edit-op`), or name it
-under `approvals.operations` of the policy file.
+Since release 0.50, an edit of one operation stores only a risk level.
+
+- "Approval on" is stored as a raise of the risk level to `destructive`.
+  Every call of the operation then needs a person. A `destructive` call
+  must send the hash of its preview, so a call of an operation that has
+  no preview with the "what else is affected" part is refused while the
+  raise is there. The upgrade converted the earlier edits the same way.
+- "Approval off" stores nothing. It ends the raise to `destructive` of
+  the same scope, with the checks of who may do that. The upgrade cleared
+  every earlier "approval off" edit.
+
+To make an operation wait for a person without that raise, name it under
+`approvals.operations` of the policy file.
 
 ## Rules for every kind of caller
 

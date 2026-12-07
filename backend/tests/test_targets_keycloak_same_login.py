@@ -22,6 +22,8 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from meho_backplane.auth import jwt
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError
@@ -43,6 +45,15 @@ from ._targets_helpers import (
     _settings_env,  # noqa: F401
 )
 
+
+def _okp_jwk(curve: str, kid: str) -> dict[str, Any]:
+    """The public entry of a made-up OKP key of *curve*, built at run time."""
+    private = {"X25519": x25519.X25519PrivateKey, "Ed25519": ed25519.Ed25519PrivateKey}[curve]
+    raw = private.generate().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    x = base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+    return {"kty": "OKP", "crv": curve, "x": x, "kid": kid}
+
+
 _LOGIN_KEY = make_rsa_keypair("meho-login-kid")
 _OTHER_KEY = make_rsa_keypair("other-kid")
 _LOOK_ALIKE = make_rsa_keypair("meho-login-kid")
@@ -56,6 +67,9 @@ _SHARED_ENCRYPT_ONLY_JWK = {
     "key_ops": ["encrypt"],
     "alg": "RSA-OAEP",
 }
+#: A key-agreement key (X25519) and a signing key (Ed25519) both sides share.
+_SHARED_X25519_JWK = _okp_jwk("X25519", "shared-x25519-kid")
+_SHARED_ED25519_JWK = _okp_jwk("Ed25519", "shared-ed25519-kid")
 #: An entry that says it is an encryption key and holds no key.
 _ENC_ENTRY_WITHOUT_KEY = {"use": "enc"}
 _HOST = "kc-alias.test"
@@ -167,6 +181,20 @@ _ROWS: dict[str, tuple[Answer, Answer, dict[str, Any], dict[str, Any], Any]] = {
         {},
         "other_login_keys",
     ),
+    "only-a-shared-x25519-key": (
+        _keys(_OTHER_JWK, _SHARED_X25519_JWK),
+        _NO_REALM,
+        {"keys": [_LOGIN_JWK, _SHARED_X25519_JWK]},
+        {},
+        "other_login_keys",
+    ),
+    "a-shared-ed25519-key": (
+        _keys(_OTHER_JWK, _SHARED_ED25519_JWK),
+        _NO_REALM,
+        {"keys": [_LOGIN_JWK, _SHARED_ED25519_JWK]},
+        {},
+        "same_login_keys",
+    ),
     "signing-key-match-next-to-an-encryption-key": (
         _keys(_SHARED_ENC_JWK, _LOGIN_JWK),
         _NO_REALM,
@@ -245,6 +273,41 @@ _ROWS: dict[str, tuple[Answer, Answer, dict[str, Any], dict[str, Any], Any]] = {
     "block-refusal-is-raised": (_blocked, _SAME, _OWN, {}, PrincipalBlockedStepError),
     "target-tls-settings-are-used": (_SAME, _NO_REALM, _OWN, _TLS, "same_login_keys"),
 }
+
+#: One field of an entry with a JSON type the standard does not give it.
+_WRONG_TYPES: dict[str, Any] = {
+    "kty": 7,
+    "use": ["sig"],
+    "alg": ["RS256"],
+    "kid": 7,
+    "key_ops": "verify",
+    "n": 7,
+}
+
+for _field, _value in _WRONG_TYPES.items():
+    _bad_login = {**_LOGIN_JWK, _field: _value}
+    _bad_other = {**_OTHER_JWK, _field: _value}
+    _ROWS[f"{_field}-of-wrong-type-on-meho-side"] = (
+        _NO_REALM,
+        _NO_REALM,
+        {"keys": [_LOGIN_JWK, _bad_other]},
+        {},
+        "not_checked",
+    )
+    _ROWS[f"{_field}-of-wrong-type-on-the-target"] = (
+        _keys(_OTHER_JWK, _bad_login),
+        _NO_REALM,
+        _OWN,
+        {},
+        "not_checked",
+    )
+    _ROWS[f"{_field}-of-wrong-type-on-the-target-plus-a-match"] = (
+        _SAME,
+        _keys(_bad_login),
+        _OWN,
+        {},
+        "same_login_keys",
+    )
 
 
 def _target(**more: Any) -> TargetORM:
@@ -522,3 +585,33 @@ async def test_meho_own_list_with_only_an_encryption_entry_without_key_is_not_ch
         router.get(_certs_url("")).mock(side_effect=_NO_REALM)
         router.get(_certs_url("/auth")).mock(side_effect=_NO_REALM)
         assert await keycloak_same_login.same_login_keys(_target()) == "not_checked"
+
+
+async def test_a_login_realm_with_the_name_realms_is_read_as_realms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The issuer address has no realms part; discovery names the realm ``realms``.
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/")
+    monkeypatch.setenv("KEYCLOAK_DISCOVERY_URL", "https://keycloak.test/realms/realms")
+    monkeypatch.setenv("KEYCLOAK_ADMIN_URL", "")
+    get_settings.cache_clear()
+    own_certs = "https://keycloak.test/realms/realms/protocol/openid-connect/certs"
+    target_certs = f"https://{_HOST}{{}}/realms/realms/protocol/openid-connect/certs"
+
+    with respx.mock as router:
+        router.get("https://keycloak.test/realms/realms/.well-known/openid-configuration").mock(
+            return_value=httpx.Response(
+                200,
+                json={"issuer": "https://keycloak.test/realms/realms", "jwks_uri": own_certs},
+            )
+        )
+        router.get(own_certs).mock(return_value=httpx.Response(200, json=_OWN))
+        router.get(target_certs.format("")).mock(side_effect=_SAME)
+        router.get(target_certs.format("/auth")).mock(side_effect=_NO_REALM)
+        assert await keycloak_same_login.same_login_keys(_target()) == "same_login_keys"
+        sent = [call.request.url.path for call in router.calls if call.request.url.host == _HOST]
+
+    assert sorted(sent) == [
+        "/auth/realms/realms/protocol/openid-connect/certs",
+        "/realms/realms/protocol/openid-connect/certs",
+    ]

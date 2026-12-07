@@ -20,8 +20,10 @@ and the list of the realm with the same name from the target, at the root
 and at ``/auth`` (where MEHO's chart serves Keycloak), with the target's
 TLS settings. The realm is the one in the issuer address, else the one the
 discovery document names, else the one in ``keycloak_admin_url``. Every
-entry of a list is read first; then a key that cannot sign a login (its
-``use``, ``key_ops`` or ``alg`` says so) is left out on both sides. Both
+entry of a list is read first, and an entry counts as read only when it is
+well formed; then a key that cannot sign a login (by its key type and curve,
+or because its ``use``, ``key_ops`` or ``alg`` says so) is left out on both
+sides. Both
 lists are public, so no credential is sent. The function opens no database
 session, writes nothing and keeps no state.
 """
@@ -33,6 +35,7 @@ import ipaddress
 import json
 import re
 from typing import TYPE_CHECKING, Any, Final, Literal
+from urllib.parse import unquote, urlsplit
 
 import structlog
 
@@ -71,6 +74,14 @@ _BASE64URL: Final = re.compile(r"[A-Za-z0-9_-]+")
 #: 404 answers (a path it has no route for) prove nothing.
 _NO_SUCH_REALM: Final = {"error": "Realm does not exist"}
 
+#: The fields of an entry that are strings when present (RFC 7517 section 4).
+_STRING_FIELDS: Final = ("kty", "use", "alg", "kid")
+
+#: The key types that can sign, and the curves of an ``OKP`` key that can sign
+#: (RFC 8037: ``X25519`` and ``X448`` are for key agreement only).
+_SIGNING_KEY_TYPES: Final = frozenset({"RSA", "EC"})
+_SIGNING_OKP_CURVES: Final = frozenset({"Ed25519", "Ed448"})
+
 #: The ``use`` of a key that can sign a login.
 _SIGNING_USE: Final = "sig"
 
@@ -107,30 +118,49 @@ def _is_keycloak(target: Any) -> bool:
     return isinstance(product, str) and product.strip().lower() == _KEYCLOAK_PRODUCT
 
 
+def _well_formed(key: object) -> bool:
+    """Whether every field the check uses has the JSON type the standard gives it."""
+    if not isinstance(key, dict):
+        return False
+    kid, kty = key.get("kid"), key.get("kty")
+    if not isinstance(kid, str) or not kid or not isinstance(kty, str):
+        return False
+    if any(name in key and not isinstance(key[name], str) for name in _STRING_FIELDS):
+        return False
+    ops = key.get("key_ops", [])
+    if not isinstance(ops, list) or not all(isinstance(op, str) for op in ops):
+        return False
+    values = [key.get(name) for name in _PUBLIC_PARTS.get(kty, ("",))]
+    return all(isinstance(value, str) and _BASE64URL.fullmatch(value) for value in values)
+
+
 def _can_sign(key: dict[str, Any]) -> bool:
-    """Whether nothing in the entry limits the key to something other than signing."""
-    use = key.get("use")
+    """Whether the key can sign a login: its type and curve can, and nothing limits it.
+
+    Only for a well-formed entry (:func:`_well_formed`).
+    """
+    kty = key["kty"]
+    if kty not in _SIGNING_KEY_TYPES and not (
+        kty == "OKP" and key.get("crv") in _SIGNING_OKP_CURVES
+    ):
+        return False
     ops = key.get("key_ops")
-    alg = key.get("alg")
     return (
-        use in (None, _SIGNING_USE)
-        and (ops is None or (isinstance(ops, list) and bool(_SIGNING_OPS.intersection(ops))))
-        and (alg is None or alg in _SIGNING_ALGS)
+        key.get("use") in (None, _SIGNING_USE)
+        and (ops is None or bool(_SIGNING_OPS.intersection(ops)))
+        and key.get("alg") in (None, *_SIGNING_ALGS)
     )
 
 
 def _read_key(key: object) -> bytes | None:
-    """The public key of one entry in DER form; ``None`` when the entry holds no readable key."""
+    """The public key of one entry in DER form.
+
+    ``None`` when the entry is not well formed or holds no readable key.
+    """
     from authlib.jose import JsonWebKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-    if not isinstance(key, dict):
-        return None
-    kid, kty = key.get("kid"), key.get("kty")
-    if not isinstance(kid, str) or not kid or not isinstance(kty, str):
-        return None
-    values = [key.get(name) for name in _PUBLIC_PARTS.get(kty, ("",))]
-    if not all(isinstance(value, str) and _BASE64URL.fullmatch(value) for value in values):
+    if not _well_formed(key):
         return None
     try:
         public = JsonWebKey.import_key(key).get_public_key()
@@ -142,8 +172,9 @@ def _read_key(key: object) -> bytes | None:
 def _key_set(jwks: object) -> _KeySet | None:
     """The readable signing keys of a public key list, and whether every entry was readable.
 
-    Every entry is read first: an entry with no key, or with a key that does
-    not load, makes the list incomplete, whatever its ``use`` says. A key is
+    Every entry is read first: an entry that is not well formed, has no key,
+    or has a key that does not load makes the list incomplete, whatever its
+    ``use`` says. A key is
     its key id and the loaded public key written out again in DER, so another
     encoding of the same key is the same key. Then a key that cannot sign a
     login is left out. ``None`` unless the list has at least one entry.
@@ -157,9 +188,20 @@ def _key_set(jwks: object) -> _KeySet | None:
         public = _read_key(key)
         if public is None:
             complete = False
-        elif _can_sign(key):
+        elif isinstance(key, dict) and _can_sign(key):
             found.add((key["kid"], public))
     return found, complete
+
+
+def _key_list_realm(url: str) -> str | None:
+    """The realm of a key list address: the path part after the first part ``realms``.
+
+    So a realm with the name ``realms`` is read as ``realms``.
+    """
+    segments = [unquote(part) for part in urlsplit(url).path.split("/") if part]
+    if "realms" not in segments[:-1]:
+        return None
+    return segments[segments.index("realms") + 1]
 
 
 async def _own_login_keys(settings: Settings) -> tuple[str | None, _KeySet | None]:
@@ -176,7 +218,7 @@ async def _own_login_keys(settings: Settings) -> tuple[str | None, _KeySet | Non
     jwks_uri, issuer = discovery.get("jwks_uri"), discovery.get("issuer")
     if not isinstance(jwks_uri, str) or not jwks_uri:
         return None, None
-    realm = realm_from_url(jwks_uri)
+    realm = _key_list_realm(jwks_uri)
     if realm is None and isinstance(issuer, str):
         realm = realm_from_url(issuer)
     return realm, _key_set(await _http_get_json(jwks_uri))

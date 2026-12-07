@@ -39,36 +39,51 @@
     doesn't, so default to ``""`` here so the ``StrictUndefined``
     env does not raise when a route omits it. -#}
 {% set active_surface = active_surface | default("") %}
-{#- Sidebar surface registry: (key, href, icon name, label). -#}
+{#- Primary vs secondary sidebar navigation. Every mapped surface lives in
+    ``nav_surfaces`` so ``SURFACE_FEATURE`` maturity parity stays pinned
+    automatically. Each tuple is ``(key, href, icon_name, label, section)``:
+      * ``core-ops`` / ``core-infra`` -- always visible (9 items incl. Dashboard)
+      * ``automation`` / ``knowledge`` / ``admin`` -- tucked inside the
+        collapsed-by-default "More & Admin" disclosure (auto-opens only
+        when the active page is one of them). -#}
 {% set nav_surfaces = [
-  ("broadcast", "/ui/broadcast", "radio-tower", "Broadcast"),
-  ("knowledge", "/ui/kb", "book-open", "Knowledge"),
-  ("corpus", "/ui/corpus", "library", "Docs Corpus"),
-  ("retrieval", "/ui/retrieval", "search", "Retrieval"),
-  ("topology", "/ui/topology", "waypoints", "Topology"),
-  ("connectors", "/ui/connectors", "plug", "Targets"),
-  ("connectors-registry", "/ui/connectors/registry", "package", "Connectors"),
-  ("memory", "/ui/memory", "brain", "Memory"),
-  ("conventions", "/ui/conventions", "gauge", "Conventions"),
-  ("agents", "/ui/agents", "bot", "Agents"),
-  ("runbooks", "/ui/runbooks", "scroll", "Runbooks"),
-  ("scheduler", "/ui/scheduler", "clock", "Scheduler"),
-  ("checks", "/ui/checks", "activity", "Checks"),
-  ("sensors", "/ui/sensors", "zap", "Sensors"),
-  ("runners", "/ui/runners", "radio-tower", "Runners"),
-  ("event-source", "/ui/event-sources", "radio-tower", "Event Sources"),
-  ("operations", "/ui/operations", "terminal", "Operations"),
-  ("keycloak", "/ui/keycloak", "key-round", "Keycloak"),
-  ("pairing", "/ui/pairing", "plug", "Pairing"),
-  ("automation", "/ui/automation", "share-2", "Automation"),
-  ("vault", "/ui/vault", "lock", "Vault"),
-  ("approvals", "/ui/approvals", "bell", "Approvals"),
-  ("grants", "/ui/grants", "shield-check", "Grants"),
-  ("blocked-people", "/ui/blocked-people", "ban", "Blocked people"),
-  ("audit", "/ui/audit", "scroll-text", "Audit"),
-  ("settings", "/ui/settings", "table", "Settings file"),
+  ("broadcast", "/ui/broadcast", "radio-tower", "Broadcast", "core-ops"),
+  ("approvals", "/ui/approvals", "bell", "Approvals", "core-ops"),
+  ("audit", "/ui/audit", "scroll-text", "Audit", "core-ops"),
+  ("grants", "/ui/grants", "shield-check", "Grants", "core-ops"),
+  ("connectors", "/ui/connectors", "plug", "Targets", "core-infra"),
+  ("operations", "/ui/operations", "terminal", "Operations", "core-infra"),
+  ("agents", "/ui/agents", "bot", "Agents", "core-infra"),
+  ("knowledge", "/ui/kb", "book-open", "Knowledge", "core-infra"),
+  ("runbooks", "/ui/runbooks", "scroll", "Runbooks", "automation"),
+  ("topology", "/ui/topology", "waypoints", "Topology", "automation"),
+  ("checks", "/ui/checks", "activity", "Checks", "automation"),
+  ("sensors", "/ui/sensors", "zap", "Sensors", "automation"),
+  ("scheduler", "/ui/scheduler", "clock", "Scheduler", "automation"),
+  ("event-source", "/ui/event-sources", "radio-tower", "Event Sources", "automation"),
+  ("automation", "/ui/automation", "share-2", "Automation", "automation"),
+  ("memory", "/ui/memory", "brain", "Memory", "knowledge"),
+  ("conventions", "/ui/conventions", "gauge", "Conventions", "knowledge"),
+  ("corpus", "/ui/corpus", "library", "Docs Corpus", "knowledge"),
+  ("retrieval", "/ui/retrieval", "search", "Retrieval", "knowledge"),
+  ("connectors-registry", "/ui/connectors/registry", "package", "Connectors", "admin"),
+  ("blocked-people", "/ui/blocked-people", "ban", "Blocked people", "admin"),
+  ("runners", "/ui/runners", "monitor", "Runners", "admin"),
+  ("keycloak", "/ui/keycloak", "key-round", "Keycloak", "admin"),
+  ("vault", "/ui/vault", "lock", "Vault", "admin"),
+  ("pairing", "/ui/pairing", "plug", "Pairing", "admin"),
+  ("settings", "/ui/settings", "table", "Settings file", "admin"),
 ] %}
-{% if policy_menu | default(false) %}{% set nav_surfaces = nav_surfaces + [("policy", "/ui/policy", "shield-check", "Policy")] %}{% endif %}
+{% if policy_menu | default(false) %}
+{% set nav_surfaces = nav_surfaces + [("policy", "/ui/policy", "shield-check", "Policy", "admin")] %}
+{% endif %}
+{% set _secondary_sections = [
+  ("automation", "Automation & Monitoring"),
+  ("knowledge", "Knowledge & Memory"),
+  ("admin", "Platform & Admin"),
+] %}
+{% set _secondary_keys = nav_surfaces | selectattr(4, "in", ["automation", "knowledge", "admin"]) | map(attribute=0) | list %}
+{% set _more_open = active_surface in _secondary_keys %}
 {#- Notifications bell macro (G10.7-T3 #1778). Rendered once, in the top
     bar's notification slot, at every screen size; ``id_prefix``
     names the badge swap target (``topbar-approvals-badge``), and
@@ -334,29 +349,91 @@
         <nav
           class="meho-nav flex min-h-full w-64 flex-col border-r border-base-content/8 bg-base-200/95 backdrop-blur-xl lg:bg-transparent"
         >
-          {# Surface nav #}
-          <div class="px-3 pt-5">
-            <div class="meho-overline mb-2 px-3">
-              Surfaces
-            </div>
-            {#- DaisyUI's ``menu-active`` class marks the current
-                surface; ``aria-current="page"`` carries the same
-                signal to assistive tech. ``active_surface`` is set by
-                the rendering route. -#}
-            <ul class="menu menu-vertical w-full gap-1 p-0">
-              {% for key, href, icon_name, label in nav_surfaces if key != "blocked-people" or session_is_tenant_admin %}
+          {# Slim core sidebar nav + collapsed More & Admin disclosure #}
+          <div class="space-y-3 px-3 pt-4 pb-4">
+            <span class="sr-only">Surfaces</span>
+
+            {# Everyday operations & governance #}
+            <ul class="menu menu-vertical w-full gap-0.5 p-0">
               <li>
                 <a
-                  href="{{ href }}"
-                  class="flex items-center gap-2.5 px-3 py-2.5 text-[0.92rem]{% if active_surface == key %} menu-active{% endif %}"
-                  {% if active_surface == key %}aria-current="page"{% endif %}
+                  href="/ui/"
+                  class="flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[0.86rem]{% if active_surface == 'dashboard' %} menu-active font-medium{% endif %}"
+                  {% if active_surface == 'dashboard' %}aria-current="page"{% endif %}
                 >
-                  {{ icon(icon_name, class="size-[1.05rem] shrink-0") }}
-                  <span>{{ label }}</span>
+                  {{ icon("activity", class="size-4 shrink-0") }}
+                  <span class="truncate">Dashboard</span>
                 </a>
               </li>
+              {% for key, href, icon_name, label, section in nav_surfaces if section == "core-ops" %}
+                <li>
+                  <a
+                    href="/ui/{{ href[4:] }}"
+                    class="flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[0.86rem]{% if active_surface == key %} menu-active font-medium{% endif %}"
+                    {% if active_surface == key %}aria-current="page"{% endif %}
+                  >
+                    {{ icon(icon_name, class="size-4 shrink-0") }}
+                    <span class="truncate">{{ label }}</span>
+                  </a>
+                </li>
               {% endfor %}
             </ul>
+
+            <div class="border-t border-base-content/8"></div>
+
+            {# Everyday infrastructure, agents & knowledge #}
+            <ul class="menu menu-vertical w-full gap-0.5 p-0">
+              {% for key, href, icon_name, label, section in nav_surfaces if section == "core-infra" %}
+                <li>
+                  <a
+                    href="/ui/{{ href[4:] }}"
+                    class="flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[0.86rem]{% if active_surface == key %} menu-active font-medium{% endif %}"
+                    {% if active_surface == key %}aria-current="page"{% endif %}
+                  >
+                    {{ icon(icon_name, class="size-4 shrink-0") }}
+                    <span class="truncate">{{ label }}</span>
+                  </a>
+                </li>
+              {% endfor %}
+            </ul>
+
+            <div class="border-t border-base-content/8"></div>
+
+            {# Secondary / rarely used / admin surfaces -- collapsed by default #}
+            <details class="group/more"{% if _more_open %} open{% endif %}>
+              <summary
+                class="flex cursor-pointer list-none items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-subtle transition-colors hover:bg-base-content/5 hover:text-base-content [&::-webkit-details-marker]:hidden"
+              >
+                <span>More &amp; Admin</span>
+                <span class="transition-transform duration-150 group-open/more:rotate-180" aria-hidden="true">
+                  {{ icon("chevron-down", class="size-3.5") }}
+                </span>
+              </summary>
+
+              <div class="mt-2 space-y-3 pl-1">
+                {% for sec_key, sec_title in _secondary_sections %}
+                  <div>
+                    <div class="meho-overline mb-1 px-2 text-[0.62rem]">
+                      {{ sec_title }}
+                    </div>
+                    <ul class="menu menu-vertical w-full gap-0.5 p-0">
+                      {% for key, href, icon_name, label, section in nav_surfaces if section == sec_key and (key != "blocked-people" or session_is_tenant_admin) %}
+                        <li>
+                          <a
+                            href="/ui/{{ href[4:] }}"
+                            class="flex items-center gap-2.5 rounded-lg px-2 py-1 text-[0.82rem] text-muted{% if active_surface == key %} menu-active font-medium text-base-content{% endif %}"
+                            {% if active_surface == key %}aria-current="page"{% endif %}
+                          >
+                            {{ icon(icon_name, class="size-3.5 shrink-0") }}
+                            <span class="truncate">{{ label }}</span>
+                          </a>
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  </div>
+                {% endfor %}
+              </div>
+            </details>
           </div>
 
           {# Bottom block: tenant + status #}

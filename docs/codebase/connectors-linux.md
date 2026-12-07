@@ -196,6 +196,21 @@ back with no content. Those files always report size 0, so empty content is
 the kernel's empty answer, not an empty file. An empty regular file has
 `size_bytes: 0` and `zero_length: false`.
 
+A file the login may not read, a folder, and a read that fails after the
+open are errors, not empty content. `linux.file.read` raises
+`LinuxFileReadError`. Its text starts with `permission_denied`,
+`not_a_file` (a folder) or `read_failed`, and ends with the host's error
+line, cut to 200 characters. When the open fails, the command asks the
+host why with `head -c 0` in the C locale, so the reason does not depend
+on the language of the host. A failed read returns no part of the content.
+
+A missing file answers `exists=false`. The read command says "missing"
+only when the host's own answer is "No such file or directory" (also for
+a symlink whose target is gone). Every other answer is an error with the
+host's line: a folder the login may not search is `permission_denied`;
+a name that is too long or a part of the path that is not a folder is
+`read_failed`.
+
 ### Shared log read (`ops_logs_read.py`)
 
 `linux.logs.read` (group `logs`, risk level `safe`) is the log read with
@@ -490,8 +505,11 @@ The check runs twice:
    its path `(deleted)`), an error exit and an unclear answer (no
    reported path, more than one line, a path that is not clean hex) are
    refused too. A missing file
-   gives `exists=false` (`file.read`) or no rows (`log.tail`); a file
-   that exists but cannot be opened gives `exists=true` with no content.
+   gives `exists=false` (`file.read`) or no rows (`log.tail`). For
+   `file.read`, the reported path is checked first; then a folder, a file
+   that cannot be opened and a read that fails are errors
+   (`LinuxFileReadError`, with the host's error line). `log.tail` gives
+   no rows for a file that cannot be opened.
 
 Every refusal raises `PathConfinementError`. A root that is itself a
 symlink on a host (for example `/var/log` pointing elsewhere) is refused
@@ -662,6 +680,29 @@ read it. If the copy fails, the script stops before the rename: the old
 file stays as it was and the op returns `written: false`. A new file is
 created `0600` and owned by root. If a non-root service must read a new
 file, change its mode afterwards.
+
+`backup_path` names the backup only when it is on the host after the call:
+the script prints a status line after the copy, and the handler looks for
+that whole line. A new file has no backup, so `backup_path` is `null`. With
+`backup: false` it is `null` too. After a failed validation the backup is
+moved back over the file, so `backup_path` is `null` then as well.
+
+When the file exists and its backup copy fails, or the backup path is a
+folder, the script stops before the new content is written. The op ends as
+an error with a fixed sentence of MEHO: the backup failed and the file was
+not changed. The sentence holds no text from the host, so the caller sees
+it although `file.write` hides host text.
+
+After a failed validation, `rolled_back: true` means the backup was moved
+back over the file. When that move fails, the op ends as an error with a
+fixed sentence: the old content could not be put back, the file holds the
+new content, and a file with the suffix `.meho.bak` next to it may hold the
+old content. The two fixed sentences of a failed backup and a failed move
+back name no path, so no file name from the request reaches the answer or
+the audit row.
+
+The validate command writes to stderr. So nothing it prints can look like a
+status line of the script.
 
 ### Put a secret in a file (`secret.move` to `linux:`)
 

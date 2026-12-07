@@ -15,9 +15,12 @@ version), then ``linux.file.read`` on files under ``/proc``, ``/sys`` and
 * ``/sys/devices/system/cpu/online`` -- the online CPUs (``0-7``) give the cores.
 * ``/proc/meminfo`` -- ``MemTotal`` gives the memory the kernel sees.
 * ``/proc/partitions`` -- the whole disks and their sizes.
-* ``/sys/firmware/efi`` -- exists only when the host booted with UEFI.
+* ``/sys/firmware/efi`` -- a folder that exists only when the host booted
+  with UEFI. The read of a folder ends as a ``not_a_file`` error, so for
+  this path that error means UEFI. For any other file it is a failed read.
 * ``/sys/class/dmi/id/product_uuid`` -- the BIOS UUID; only root may read
-  it, so without root it is unknown (``no_permission``).
+  it, so without root the read ends as a ``permission_denied`` error and the
+  UUID is unknown (``no_permission``).
 * ``/sys/class/dmi/id/sys_vendor`` and ``product_name`` -- tell a VM from
   a physical server when they name a known hypervisor.
 * ``/etc/machine-id`` -- the stable id of the installed system.
@@ -198,7 +201,7 @@ def build_linux_record(
             reason = "not_reported_by_source"
         else:
             text = str(answer.get("content") or "").strip()
-            # The file is there but empty: the account may not read it.
+            # No content: a /sys file can give nothing when the login may not read it.
             reason = None if text else "no_permission"
         if reason is not None and field is not None:
             reasons[field] = reason
@@ -285,8 +288,14 @@ async def linux_migration_inventory(
             )
             files[key] = answer if isinstance(answer, dict) else "collection_failed"
         except ChildReadError as exc:
-            files[key] = exc.reason
-            builder.omit(f"file {path}", exc.reason)
+            if key == "efi" and exc.message.startswith("not_a_file:"):
+                files[key] = {"exists": True, "content": ""}
+                continue
+            reason: MissingReason = (
+                "no_permission" if exc.message.startswith("permission_denied:") else exc.reason
+            )
+            files[key] = reason
+            builder.omit(f"file {path}", reason)
     builder.add(build_linux_record(about, files, target=name, collected_at=datetime.now(UTC)))
     return await store_inventory(operator, builder, op_id=LINUX_INVENTORY_OP_ID)
 

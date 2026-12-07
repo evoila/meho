@@ -17,7 +17,7 @@ import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import httpx
@@ -29,10 +29,12 @@ import meho_backplane
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors import OperationResult
 from meho_backplane.connectors.base import Connector, ConnectorOwnMessage
+from meho_backplane.connectors.linux import LINUX_OPS, LinuxSshConnector
 from meho_backplane.connectors.linux.ops_write import (
     LinuxWriteError,
     LinuxWriteOwnMessageError,
     _resolve_sudo_password,
+    linux_file_write,
 )
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.connectors.rke2 import ops_snapshot as rke2_snapshot
@@ -513,5 +515,45 @@ async def test_dispatch_of_rke2_token_rotate_without_sudo_is_an_error_with_its_r
     assert result.status == "error"
     assert result.extras["exception_class"] == "Rke2WriteOwnMessageError"
     assert "no sudo_password / password" in result.extras["exception_message"]
+    assert payload["error"]["exception_message"] == result.extras["exception_message"]
+    assert VENDOR_TEXT_WITHHELD not in result.model_dump_json()
+
+
+_FILE_WRITE = next(op for op in LINUX_OPS if op.op_id == "linux.file.write")
+
+
+async def _file_write_with_a_failed_backup(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    connector = LinuxSshConnector()
+    proc = MagicMock(stdout="===MEHO_WRITE_BACKUP_FAILED===\n", stderr="", exit_status=4)
+    secret = {"username": "root", "sudo_password": "not-a-real-sudo-pass"}
+    with (
+        patch.object(connector, "_resolve_secret", AsyncMock(return_value=secret)),
+        patch(
+            "meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo",
+            AsyncMock(return_value=proc),
+        ),
+    ):
+        return await linux_file_write(
+            connector, target, {"path": "/etc/app/app.conf", "content": "x"}, operator
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_dispatch_env")
+async def test_dispatch_of_file_write_with_a_failed_backup_shows_the_fixed_sentence() -> None:
+    tags = list(_FILE_WRITE.tags)
+    assert sends_secret(_FILE_WRITE.op_id, tags)
+
+    result, payload = await _dispatch(
+        _file_write_with_a_failed_backup, op_id=_FILE_WRITE.op_id, tags=tags
+    )
+
+    assert result.status == "error"
+    assert result.extras["exception_class"] == "LinuxWriteOwnMessageError"
+    assert result.extras["exception_message"] == (
+        "backup failed: the copy of the file could not be made, so the file was not changed"
+    )
     assert payload["error"]["exception_message"] == result.extras["exception_message"]
     assert VENDOR_TEXT_WITHHELD not in result.model_dump_json()

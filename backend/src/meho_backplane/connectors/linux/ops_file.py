@@ -166,35 +166,35 @@ def build_file_read_command(confined_path: str, max_bytes: int) -> str:
     Like :func:`_opened_file_command` with ``head -c <max_bytes>`` as the
     reader, with three differences:
 
-    * The ``MISSING_MARKER`` is printed only when the host has no such
-      file: the deepest part of the path that exists is a symlink whose
-      target is gone, or a folder the login may search. A path under a
-      folder the login may not search is not called missing.
+    * The command opens the path first. Only when the open fails does it
+      ask the host why, with ``head -c 0`` in the C locale. The
+      ``MISSING_MARKER`` is printed only when the host's own answer is
+      "No such file or directory". Any other answer (no right to search
+      a folder, a name that is too long, a part of the path that is not a
+      folder) is not called missing.
     * After the path and size lines, a folder ends the command with exit
       ``20``, and a failed ``head`` ends it with exit ``21``. Its error
       line stays on stderr. So the handler checks the reported path
       first and then sees why the content is not there.
-    * When the open fails, the line after the ``UNREADABLE_MARKER`` says
-      why: ``permission_denied`` when the login may not read the file or
-      search its folder (the shell's own ``-r`` and ``-x`` tests), else
-      ``read_failed``. The shell's error line for the open stays on stderr.
+    * When the open fails for another reason, the line after the
+      ``UNREADABLE_MARKER`` says why: ``permission_denied`` when the host
+      answered "Permission denied", else ``read_failed``. The host's
+      answer is the last line on stderr.
 
     *max_bytes* is an ``int`` (bounded by :func:`_bounded_max_bytes`), so
     it is interpolated as a number -- no operator string reaches the shell.
     """
     quoted = shlex.quote(confined_path)
     return (
-        f"if [ ! -e {quoted} ]; then p={quoted}; "
-        'while [ ! -e "$p" ] && [ ! -L "$p" ]; do p="$(dirname -- "$p")"; done; '
-        'if [ -L "$p" ] || { [ -d "$p" ] && [ -x "$p" ]; }; '
-        f"then printf '%s\\n' {shlex.quote(MISSING_MARKER)}; exit 0; fi; fi; "
         f"{{ readlink /proc/self/fd/3 | od -An -v -tx1 | tr -d ' \\n'; echo; "
         f"stat -L -c %s /proc/self/fd/3 2>/dev/null || echo -1; "
         f"printf '%s\\n' {shlex.quote(CONTENT_MARKER)}; "
         f"if [ -d /proc/self/fd/3 ]; then exit {_FOLDER_EXIT}; fi; "
         f"head -c {int(max_bytes)} <&3 || exit {_READ_FAILED_EXIT}; }} 3<{quoted} "
-        f"|| {{ k=read_failed; if [ -e {quoted} ]; then [ -r {quoted} ] || k=permission_denied; "
-        'elif [ -d "$p" ] && [ ! -x "$p" ]; then k=permission_denied; fi; '
+        f'|| {{ e="$(LC_ALL=C head -c 0 -- {quoted} 2>&1 >/dev/null)"; case "$e" in '
+        f"*'No such file or directory'*) printf '%s\\n' {shlex.quote(MISSING_MARKER)}; exit 0;; "
+        "*'Permission denied'*) k=permission_denied;; *) k=read_failed;; esac; "
+        "printf '%s\\n' \"$e\" >&2; "
         f"printf '%s\\n%s\\n' {shlex.quote(UNREADABLE_MARKER)} \"$k\"; }}"
     )
 

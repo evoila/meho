@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from meho_backplane.connectors.linux.ops_write import (
-    LinuxWriteError,
+    LinuxWriteOwnMessageError,
     build_file_write_script,
     parse_file_write_output,
 )
@@ -144,10 +144,13 @@ def test_failed_backup_stops_the_write(tmp_path: Path) -> None:
     assert target.read_text() == "old\n"
     assert not (tmp_path / "app.conf.meho.bak").exists()
     assert _leftover_temp_files(tmp_path) == []
-    with pytest.raises(LinuxWriteError, match="backup failed"):
+    with pytest.raises(LinuxWriteOwnMessageError) as raised:
         parse_file_write_output(
             str(target), proc.stdout, proc.returncode, backup=True, validated=True
         )
+    assert str(raised.value) == (
+        "backup failed: the copy of the file could not be made, so the file was not changed"
+    )
 
 
 def test_failed_validation_puts_the_old_file_back_and_names_no_backup(tmp_path: Path) -> None:
@@ -165,6 +168,61 @@ def test_failed_validation_puts_the_old_file_back_and_names_no_backup(tmp_path: 
     assert result["backup_path"] is None
     assert target.read_text() == "old\n"
     assert not (tmp_path / "app.conf.meho.bak").exists()
+
+
+def test_backup_path_that_is_a_folder_stops_the_write(tmp_path: Path) -> None:
+    """``cp`` would copy into the folder; the script refuses before any copy."""
+    target = tmp_path / "app.conf"
+    target.write_text("old\n")
+    (tmp_path / "app.conf.meho.bak").mkdir()
+
+    script = build_file_write_script(str(target), "new\n", backup=True, validate_command="false")
+    proc = _run(script)
+
+    assert proc.returncode == 4
+    assert target.read_text() == "old\n"
+    assert list((tmp_path / "app.conf.meho.bak").iterdir()) == []
+    assert _leftover_temp_files(tmp_path) == []
+    with pytest.raises(LinuxWriteOwnMessageError) as raised:
+        parse_file_write_output(
+            str(target), proc.stdout, proc.returncode, backup=True, validated=True
+        )
+    assert str(raised.value) == (
+        f"backup failed: the backup path {str(target) + '.meho.bak'!r} is a folder, "
+        "so the file was not changed"
+    )
+
+
+def test_failed_restore_is_an_error_that_names_the_backup(tmp_path: Path) -> None:
+    """When the backup cannot be moved back, the answer never says "rolled back"."""
+    target = tmp_path / "app.conf"
+    target.write_text("old\n")
+    backup_file = tmp_path / "app.conf.meho.bak"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_mv = fake_bin / "mv"
+    real_mv = shutil.which("mv")
+    assert real_mv is not None
+    # The temp file still moves into place; only the move of the backup back fails.
+    fake_mv.write_text(f'#!/bin/sh\ncase "$2" in *.meho.bak) exit 1;; esac\nexec {real_mv} "$@"\n')
+    fake_mv.chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"}
+
+    script = build_file_write_script(str(target), "bad\n", backup=True, validate_command="false")
+    proc = _run(script, env=env)
+
+    assert proc.returncode == 5
+    assert "===MEHO_WRITE_VALIDATE_FAILED===" not in proc.stdout
+    assert target.read_text() == "bad\n"
+    assert backup_file.read_text() == "old\n"
+    with pytest.raises(LinuxWriteOwnMessageError) as raised:
+        parse_file_write_output(
+            str(target), proc.stdout, proc.returncode, backup=True, validated=True
+        )
+    assert str(raised.value) == (
+        f"validate failed and the old content could not be put back: {str(target)!r} "
+        f"holds the new content, and the old content is in the backup {str(backup_file)!r}"
+    )
 
 
 def test_validator_output_never_reads_as_a_status_line(tmp_path: Path) -> None:

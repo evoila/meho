@@ -332,6 +332,8 @@ _FILE_WRITE_OK = "===MEHO_WRITE_OK==="
 _FILE_WRITE_VALIDATE_FAILED = "===MEHO_WRITE_VALIDATE_FAILED==="
 _FILE_WRITE_BACKUP_MADE = "===MEHO_WRITE_BACKUP_MADE==="
 _FILE_WRITE_BACKUP_FAILED = "===MEHO_WRITE_BACKUP_FAILED==="
+_FILE_WRITE_BACKUP_IS_FOLDER = "===MEHO_WRITE_BACKUP_IS_FOLDER==="
+_FILE_WRITE_RESTORE_FAILED = "===MEHO_WRITE_RESTORE_FAILED==="
 _SYSCTL_OK = "===MEHO_SYSCTL_OK==="
 _FW_OK = "===MEHO_FW_OK==="
 _FW_VALIDATE_FAILED = "===MEHO_FW_VALIDATE_FAILED==="
@@ -433,8 +435,10 @@ def build_file_write_script(
     validate exit routes to the rollback branch rather than aborting the script
     before the original is restored. The validate command runs with the written
     path exported as ``MEHO_FILE`` so a validator can reference it. A requested
-    backup that fails stops the script before the temp file is made, so the
-    file stays as it was. The validator's output goes to stderr: the status
+    backup that fails, or a backup path that is a folder, stops the script
+    before the temp file is made, so the file stays as it was. When the
+    backup cannot be moved back after a failed validation, the script says
+    so and stops; the backup stays on the host. The validator's output goes to stderr: the status
     lines on stdout come only from the script itself.
     """
     q_path = shlex.quote(confined_path)
@@ -449,6 +453,7 @@ def build_file_write_script(
         f"do_backup={do_backup}",
         "had_backup=0",
         'if [ "$do_backup" = 1 ] && [ -e "$path" ]; then',
+        f'  if [ -d "$backup" ]; then echo "{_FILE_WRITE_BACKUP_IS_FOLDER}"; exit 4; fi',
         f'  if ! cp -a -- "$path" "$backup"; then echo "{_FILE_WRITE_BACKUP_FAILED}"; exit 4; fi',
         "  had_backup=1",
         f'  echo "{_FILE_WRITE_BACKUP_MADE}"',
@@ -471,7 +476,11 @@ def build_file_write_script(
             f'vcmd="$(printf %s {q_vb64} | base64 -d)"',
             # The validator writes to stderr, so its output never looks like a status line.
             'if ! bash -c "$vcmd" >&2; then',
-            '  if [ "$had_backup" = 1 ]; then mv -f "$backup" "$path"; else rm -f "$path"; fi',
+            '  if [ "$had_backup" = 1 ]; then',
+            '    if ! mv -f "$backup" "$path"; then',
+            f'      echo "{_FILE_WRITE_RESTORE_FAILED}"; exit 5',
+            "    fi",
+            '  else rm -f "$path"; fi',
             f'  echo "{_FILE_WRITE_VALIDATE_FAILED}"',
             "  exit 3",
             "fi",
@@ -496,17 +505,29 @@ def parse_file_write_output(
     the write landed (and validated, when a validate command was supplied).
     Each status is a whole stdout line. ``backup_path`` names the backup only
     when the script made one and it is still on the host: a rollback moves it
-    back over the file, so a rolled-back write names no backup. A failed backup
-    raises :class:`LinuxWriteError`; the file was not changed.
+    back over the file, so a rolled-back write names no backup. A failed backup,
+    a backup path that is a folder and a failed move back raise
+    :class:`LinuxWriteOwnMessageError` with a fixed sentence and no host text.
     """
     status = set(stdout.splitlines())
+    backup_file = confined_path + _BACKUP_SUFFIX
+    if _FILE_WRITE_BACKUP_IS_FOLDER in status:
+        raise LinuxWriteOwnMessageError(
+            f"backup failed: the backup path {backup_file!r} is a folder, "
+            "so the file was not changed"
+        )
     if _FILE_WRITE_BACKUP_FAILED in status:
-        raise LinuxWriteError(
-            f"backup failed: could not copy {confined_path!r} to "
-            f"{confined_path + _BACKUP_SUFFIX!r}, so the file was not changed"
+        raise LinuxWriteOwnMessageError(
+            "backup failed: the copy of the file could not be made, so the file was not changed"
+        )
+    if _FILE_WRITE_RESTORE_FAILED in status:
+        raise LinuxWriteOwnMessageError(
+            f"validate failed and the old content could not be put back: "
+            f"{confined_path!r} holds the new content, and the old content is "
+            f"in the backup {backup_file!r}"
         )
     made_backup = backup and _FILE_WRITE_BACKUP_MADE in status
-    backup_path = (confined_path + _BACKUP_SUFFIX) if made_backup else None
+    backup_path = backup_file if made_backup else None
     if _FILE_WRITE_VALIDATE_FAILED in status:
         return {
             "written": False,
@@ -1390,7 +1411,8 @@ _FILE_WRITE_OP = LinuxOp(
         "validated, rolled_back}; backup_path names the backup only when one "
         "was made and is still there, so it is null for a new file and after a "
         "rollback. A failed backup is an error and the file is not changed. "
-        "The content is never echoed."
+        "When validate fails and the old content cannot be put back, the call "
+        "is an error that names the backup. The content is never echoed."
     ),
     parameter_schema={
         "type": "object",

@@ -34,8 +34,10 @@ Coverage matrix (per Task #3360 acceptance criteria):
 from __future__ import annotations
 
 import shlex
+import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -467,6 +469,59 @@ async def test_file_read_missing_file_reports_absent() -> None:
     assert mock_cmd.await_count == 1
 
 
+def _run_in(shell: str) -> AsyncMock:
+    """A ``_run_command`` stand-in that runs the command in a local *shell*."""
+
+    async def _run(target: Any, cmd: str, operator: Any = None) -> Any:
+        done = subprocess.run([shell, "-c", cmd], capture_output=True, text=True, check=False)
+        return _proc(stdout=done.stdout, stderr=done.stderr, exit_status=done.returncode)
+
+    return AsyncMock(side_effect=_run)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shell", ["bash", "sh"])
+async def test_file_read_of_a_file_the_host_says_is_not_there_reports_absent(shell: str) -> None:
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", _run_in(shell)):
+        result = await connector.file_read(_TARGET, {"path": "/var/lib/meho-no-such-file.done"})
+    assert result["exists"] is False
+    assert result["content"] == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shell", ["bash", "sh"])
+async def test_file_read_of_a_name_that_is_too_long_is_an_error(shell: str) -> None:
+    """The host answers "File name too long", not "no such file": the read is an error."""
+    path = "/var/lib/" + "a" * 256
+    connector = LinuxSshConnector()
+    with (
+        patch.object(connector, "_run_command", _run_in(shell)),
+        pytest.raises(LinuxFileReadError) as raised,
+    ):
+        await connector.file_read(_TARGET, {"path": path})
+    message = str(raised.value)
+    assert message.startswith(f"read_failed: could not read {path!r}. The host could not read it.")
+    assert "head: cannot open '/var/lib/aaa" in message
+
+
+@pytest.mark.parametrize("shell", ["bash", "sh"])
+def test_file_read_command_names_the_host_reason_for_a_failed_open(
+    shell: str, tmp_path: Path
+) -> None:
+    """Only the host's "No such file or directory" is read as missing."""
+    (tmp_path / "plain").write_text("x")
+    cases = {
+        tmp_path / "nope": "===MEHO_FILE_MISSING===\n",
+        tmp_path / ("a" * 256): "===MEHO_FILE_UNREADABLE===\nread_failed\n",
+        tmp_path / "plain" / "x": "===MEHO_FILE_UNREADABLE===\nread_failed\n",
+    }
+    for path, expected in cases.items():
+        cmd = build_file_read_command(str(path), 10)
+        done = subprocess.run([shell, "-c", cmd], capture_output=True, text=True, check=False)
+        assert (done.returncode, done.stdout) == (0, expected), path
+
+
 @pytest.mark.asyncio
 async def test_file_read_without_the_right_to_read_is_an_error() -> None:
     connector = LinuxSshConnector()
@@ -667,9 +722,9 @@ async def test_file_read_checks_the_file_it_opened_not_the_typed_path() -> None:
     cmd = _cmd_of(mock_cmd)
     assert "readlink /proc/self/fd/3" in cmd
     assert "head -c 65536 <&3" in cmd
-    # The path is named only in the tests before the open, the open and the tests
-    # after a failed open; the read of the open file never names it again.
-    assert cmd.count(shlex.quote("/var/lib/app/current.log")) == 5
+    # The path is named only in the open and in the question to the host after a
+    # failed open; the read of the open file never names it again.
+    assert cmd.count(shlex.quote("/var/lib/app/current.log")) == 2
 
 
 @pytest.mark.asyncio
@@ -1441,14 +1496,14 @@ def test_build_file_read_command_opens_once_and_reads_the_open_file() -> None:
     confined = confine_read_path("/var/log/a b.log")
     cmd = build_file_read_command(confined, 100)
     quoted = shlex.quote(confined)
-    # The path is used for the existence test, the walk to the deepest part that
-    # exists, the open, and the two tests after a failed open, nowhere else.
-    assert cmd.count(quoted) == 5
-    assert f"if [ ! -e {quoted} ]; then p={quoted};" in cmd
-    assert 'if [ -L "$p" ] || { [ -d "$p" ] && [ -x "$p" ]; };' in cmd
+    # The path is used for the open and, when the open fails, to ask the host
+    # why; nowhere else.
+    assert cmd.count(quoted) == 2
+    assert cmd.startswith("{ readlink /proc/self/fd/3")
     assert "if [ -d /proc/self/fd/3 ]; then exit 20; fi;" in cmd
     assert "head -c 100 <&3 || exit 21;" in cmd
-    assert f"[ -r {quoted} ] || k=permission_denied;" in cmd
+    assert f'e="$(LC_ALL=C head -c 0 -- {quoted} 2>&1 >/dev/null)"' in cmd
+    assert "*'No such file or directory'*) printf '%s\\n' ===MEHO_FILE_MISSING===" in cmd
     assert f"3<{quoted}" in cmd
     assert "readlink /proc/self/fd/3 | od -An -v -tx1 | tr -d ' \\n'; echo;" in cmd
     assert "stat -L -c %s /proc/self/fd/3" in cmd

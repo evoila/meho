@@ -54,6 +54,7 @@ from meho_backplane.connectors.linux.ops_write import (
     ENV_NOTE,
     WRITE_OPS,
     LinuxWriteError,
+    LinuxWriteOwnMessageError,
     LinuxWriteSafetyError,
     _linux_file_write_preview,
     _linux_script_run_preview,
@@ -437,7 +438,7 @@ async def test_file_write_handler_backup_failure_is_an_error() -> None:
             "meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo",
             AsyncMock(return_value=_proc(stdout="===MEHO_WRITE_BACKUP_FAILED===\n", exit_status=4)),
         ),
-        pytest.raises(LinuxWriteError, match="backup failed"),
+        pytest.raises(LinuxWriteOwnMessageError, match=r"^backup failed: "),
     ):
         await linux_file_write(connector, _TARGET, {"path": "/etc/app/conf.yaml", "content": "x"})
 

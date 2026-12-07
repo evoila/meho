@@ -200,15 +200,16 @@ A file the login may not read, a folder, and a read that fails after the
 open are errors, not empty content. `linux.file.read` raises
 `LinuxFileReadError`. Its text starts with `permission_denied`,
 `not_a_file` (a folder) or `read_failed`, and ends with the host's error
-line, cut to 200 characters. The shell picks the reason with its own
-`-r` and `-x` tests, so the reason does not depend on the language of the
-host's error line. A failed read returns no part of the content.
+line, cut to 200 characters. When the open fails, the command asks the
+host why with `head -c 0` in the C locale, so the reason does not depend
+on the language of the host. A failed read returns no part of the content.
 
 A missing file answers `exists=false`. The read command says "missing"
-only when the host has no such file: the deepest part of the path that
-exists is a folder the login may search, or a symlink whose target is
-gone. A path under a folder the login may not search is a
-`permission_denied` error, not a missing file.
+only when the host's own answer is "No such file or directory" (also for
+a symlink whose target is gone). Every other answer is an error with the
+host's line: a folder the login may not search is `permission_denied`;
+a name that is too long or a part of the path that is not a folder is
+`read_failed`.
 
 ### Shared log read (`ops_logs_read.py`)
 
@@ -688,9 +689,16 @@ that whole line. A new file has no backup, so `backup_path` is `null`. With
 `backup: false` it is `null` too. After a failed validation the backup is
 moved back over the file, so `backup_path` is `null` then as well.
 
-When the file exists and its backup copy fails, the script stops before the
-new content is written. The op ends as an error that says the backup failed,
-and the file stays as it was.
+When the file exists and its backup copy fails, or the backup path is a
+folder, the script stops before the new content is written. The op ends as
+an error with a fixed sentence of MEHO: the backup failed and the file was
+not changed. The sentence holds no text from the host, so the caller sees
+it although `file.write` hides host text.
+
+After a failed validation, `rolled_back: true` means the backup was moved
+back over the file. When that move fails, the op ends as an error with a
+fixed sentence that names the file and the backup that holds the old
+content.
 
 The validate command writes to stderr. So nothing it prints can look like a
 status line of the script.

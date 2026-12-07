@@ -132,6 +132,17 @@ _CONFIG_YAML_FIXTURE = (
 )
 # A config.yaml.d drop-in the fake node refuses to `cat` (no right to read).
 _CONFIG_DENIED_DROPIN = "/etc/rancher/rke2/config.yaml.d/denied.yaml"
+# A drop-in behind a folder the login may not enter: the read script cannot
+# tell whether it is there.
+_CONFIG_UNCHECKED_DROPIN = "/etc/rancher/rke2/config.yaml.d/unchecked.yaml"
+# A made-up join token, built from parts so no scanner sees a literal.
+_BAD_YAML_TOKEN = "K10" + "made" + "up" + "joinvalue" + "::server:" + "zz9"
+# Drop-ins whose YAML read step fails: a value that cannot be converted, and
+# text that does not parse. Both hold the made-up token.
+_CONFIG_BAD_YAML_DROPINS = {
+    "/etc/rancher/rke2/config.yaml.d/badint.yaml": f"token: !!int {_BAD_YAML_TOKEN}\n",
+    "/etc/rancher/rke2/config.yaml.d/broken.yaml": f"token: [{_BAD_YAML_TOKEN}\n",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -169,6 +180,16 @@ async def _fake_shell_process_factory(process: Any) -> None:
         process.stderr.write(f"cat: {_CONFIG_DENIED_DROPIN}: Permission denied\n")
         process.exit(1)
         return
+    elif cmd.startswith("if [ -e ") and _CONFIG_UNCHECKED_DROPIN in cmd:
+        # rke2.node.config.get behind a folder the login may not enter.
+        process.stderr.write(
+            "cannot check whether the file exists: no right to enter /etc/rancher/rke2\n"
+        )
+        process.exit(3)
+        return
+    elif cmd.startswith("if [ -e ") and any(p in cmd for p in _CONFIG_BAD_YAML_DROPINS):
+        # rke2.node.config.get on a drop-in whose YAML read step fails.
+        response = next(v for p, v in _CONFIG_BAD_YAML_DROPINS.items() if p in cmd)
     elif cmd.startswith("if [ -e "):
         # rke2.node.config.get -- the bounded `cat` of config.yaml (#2854).
         response = _CONFIG_YAML_FIXTURE
@@ -534,6 +555,46 @@ async def test_rke2_e2e_config_get_read_failure_is_an_error(
     message = result["extras"]["exception_message"]
     assert "the login could not read the config file" in message
     assert "Permission denied" in message
+
+
+@pytest.mark.asyncio
+async def test_rke2_e2e_config_get_cannot_check_is_an_error(
+    rke2_e2e: _Rke2E2EBundle,
+) -> None:
+    """A path the login cannot check ends the call as an error, not as an empty answer."""
+    result = await call_operation(
+        _OPERATOR,
+        {
+            "connector_id": _CONNECTOR_ID,
+            "op_id": "rke2.node.config.get",
+            "target": {"name": _TARGET_NAME},
+            "params": {"path": _CONFIG_UNCHECKED_DROPIN},
+        },
+    )
+    assert result["status"] == "error", result
+    assert "connector_error" in result["error"]
+    message = result["extras"]["exception_message"]
+    assert "the login cannot check whether the config file" in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", sorted(_CONFIG_BAD_YAML_DROPINS))
+async def test_rke2_e2e_config_get_yaml_error_holds_no_token(
+    rke2_e2e: _Rke2E2EBundle, path: str
+) -> None:
+    """A YAML read error ends as an error, and the token is in no part of the answer."""
+    result = await call_operation(
+        _OPERATOR,
+        {
+            "connector_id": _CONNECTOR_ID,
+            "op_id": "rke2.node.config.get",
+            "target": {"name": _TARGET_NAME},
+            "params": {"path": path},
+        },
+    )
+    assert result["status"] == "error", result
+    assert "is not valid YAML" in result["extras"]["exception_message"]
+    assert _BAD_YAML_TOKEN not in repr(result)
 
 
 @pytest.mark.asyncio

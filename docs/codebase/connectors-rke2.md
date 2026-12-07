@@ -48,9 +48,16 @@ A later read op (#2854) reads config **content** rather than modes:
   rejected path raises `ConfigPathRejectedError`; a failed read (for example
   the login may not read the file), invalid YAML or a file that is not a
   mapping raise `Rke2ConfigReadError`. The failed-read message adds the
-  host's error line, cut to 400 characters. The invalid-YAML message gives
-  the line number only and never quotes a line of the file, because the file
-  can hold the join token. See [Redaction guarantee](#redaction-guarantee).
+  host's error line, cut to 400 characters. A failed read is also an empty
+  output with an error line when the SSH server sends no exit status.
+  A missing file and an empty file give `content: {}`. The read script tells
+  a missing file from a path the login cannot check: when the login may not
+  enter the nearest folder it can see on the path, the call ends as an error
+  that says so. A file that holds only a YAML null is not a mapping. The
+  invalid-YAML message (a parse error, or a value that cannot be converted,
+  such as `!!int` on text) gives the line number only, when the parser has
+  one. It never quotes the parser's message or a line of the file, because
+  the file can hold the join token. See [Redaction guarantee](#redaction-guarantee).
 
 All three `safety_level="safe"` / `requires_approval=false`. `rke2.about` and
 `rke2.posture.show` take no params; `rke2.node.config.get` takes one optional

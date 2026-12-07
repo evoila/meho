@@ -60,9 +60,11 @@ Coverage matrix (per Task #2221 acceptance criteria):
 
 from __future__ import annotations
 
+import subprocess
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -88,6 +90,7 @@ from meho_backplane.connectors.rke2.ops_read import (
     Rke2ConfigReadError,
     Rke2PostureProbeError,
     Rke2ServiceStatusProbeError,
+    _config_read_command,
     bound_read_config_path,
     build_posture_probe_command,
     build_service_status_command,
@@ -1046,6 +1049,139 @@ async def test_config_get_read_failure_cuts_long_stderr() -> None:
             await connector.config_get(_TARGET, {})
     assert "x" * 400 in str(excinfo.value)
     assert "x" * 401 not in str(excinfo.value)
+
+
+def _made_up_token() -> str:
+    """A made-up join token, built from parts so no scanner sees a literal."""
+    return "K10" + "made" + "up" + "joinvalue" + "::server:" + "zz9"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "template",
+    [
+        "tls-san: []\ntoken: !!int {token}\n",
+        "tls-san: []\ntoken: [{token}\n",
+    ],
+    ids=["conversion-error", "parse-error"],
+)
+async def test_config_get_yaml_error_holds_no_token(template: str) -> None:
+    """A conversion error and a parse error both end as one error with no token in it."""
+    token = _made_up_token()
+    connector = Rke2SshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(stdout=template.format(token=token))
+        with pytest.raises(Rke2ConfigReadError) as excinfo:
+            await connector.config_get(_TARGET, {})
+    message = str(excinfo.value)
+    assert message.startswith("the config file /etc/rancher/rke2/config.yaml is not valid YAML")
+    assert token not in message
+    assert token not in repr(excinfo.value)
+    assert excinfo.value.__cause__ is None
+    assert excinfo.value.__suppress_context__ is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stdout",
+    ["", "# only a comment\n"],
+    ids=["empty", "comment-only"],
+)
+async def test_config_get_file_with_no_document_returns_empty_content(stdout: str) -> None:
+    """A file with no YAML document gives the empty answer."""
+    connector = Rke2SshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(stdout=stdout)
+        result = await connector.config_get(_TARGET, {})
+    assert result["content"] == {}
+    assert result["redacted_keys"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stdout", ["null\n", "~\n"])
+async def test_config_get_explicit_null_is_not_a_mapping(stdout: str) -> None:
+    """A file whose whole content is a YAML null ends the call as an error."""
+    connector = Rke2SshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(stdout=stdout)
+        with pytest.raises(Rke2ConfigReadError) as excinfo:
+            await connector.config_get(_TARGET, {})
+    assert str(excinfo.value) == (
+        "the config file /etc/rancher/rke2/config.yaml is not a YAML mapping"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_status", [3, None])
+async def test_config_get_cannot_check_raises(exit_status: int | None) -> None:
+    """A path the login cannot check ends the call as an error, with or without exit status."""
+    connector = Rke2SshConnector()
+    stderr = "cannot check whether the file exists: no right to enter /etc/rancher/rke2\n"
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(stdout="", stderr=stderr, exit_status=exit_status)
+        with pytest.raises(Rke2ConfigReadError) as excinfo:
+            await connector.config_get(_TARGET, {})
+    message = str(excinfo.value)
+    assert "/etc/rancher/rke2/config.yaml" in message
+    assert "no right to enter /etc/rancher/rke2" in message
+    if exit_status == 3:
+        assert message.startswith("the login cannot check whether the config file")
+
+
+@pytest.mark.asyncio
+async def test_config_get_read_failure_with_no_exit_status_raises() -> None:
+    """Empty output with an error line and no exit status is a failed read."""
+    connector = Rke2SshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(
+            stdout="",
+            stderr="cat: /etc/rancher/rke2/config.yaml: Permission denied\n",
+            exit_status=None,
+        )
+        with pytest.raises(Rke2ConfigReadError) as excinfo:
+            await connector.config_get(_TARGET, {})
+    message = str(excinfo.value)
+    assert "the login could not read the config file /etc/rancher/rke2/config.yaml" in message
+    assert "Permission denied" in message
+
+
+@pytest.mark.asyncio
+async def test_config_get_content_with_no_exit_status_is_ok() -> None:
+    """Output with no error line and no exit status is a complete read."""
+    connector = Rke2SshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(stdout="tls-san: []\n", exit_status=None)
+        result = await connector.config_get(_TARGET, {})
+    assert result["content"] == {"tls-san": []}
+
+
+def _run_config_read_script(path: Path) -> subprocess.CompletedProcess[str]:
+    """Run the real config read script in a local ``sh``."""
+    return subprocess.run(
+        ["sh", "-c", _config_read_command(str(path))],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+
+
+def test_config_read_script_reads_a_present_file(tmp_path: Path) -> None:
+    """The real read script prints a file that is there."""
+    config = tmp_path / "config.yaml"
+    config.write_text("tls-san: []\n")
+    proc = _run_config_read_script(config)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, "tls-san: []\n", "")
+
+
+@pytest.mark.parametrize(
+    "relative",
+    ["config.yaml", "config.yaml.d/99-custom.yaml", "missing/config.yaml.d/99-custom.yaml"],
+)
+def test_config_read_script_missing_file_gives_empty_output(tmp_path: Path, relative: str) -> None:
+    """A missing file (also behind a missing folder) gives exit 0 and no output."""
+    proc = _run_config_read_script(tmp_path / relative)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
 
 
 @pytest.mark.asyncio

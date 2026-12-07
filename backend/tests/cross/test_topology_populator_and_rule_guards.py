@@ -37,13 +37,14 @@ from typing import Any, NamedTuple
 import pytest
 
 import meho_backplane.operations.typed_register as typed_register
-from meho_backplane.broadcast.events import is_secret_param_name
+from meho_backplane.broadcast.events import classify_op, is_secret_param_name
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import _eager_import_connectors, all_connectors_v2
-from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES, declared_op_class
+from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
 from meho_backplane.settings import get_settings
 from meho_backplane.topology import stitch
 from meho_backplane.topology.declarative import (
+    _TEMPLATE_TOKEN_RE,
     DeclarativeProjectionRule,
     EdgeProjectionSpec,
     IdentityProjectionSpec,
@@ -91,7 +92,7 @@ class _RegisteredOp(NamedTuple):
     op_id: str
     safety_level: str
     effect: str | None
-    op_class: str | None
+    credential: str | None
 
 
 @pytest.fixture(autouse=True)
@@ -118,15 +119,20 @@ def _capture_shim(real: Callable[..., Any], captured: list[_RegisteredOp]) -> Ca
                 op_id=str(a["op_id"]),
                 safety_level=str(a.get("safety_level") or "safe"),
                 effect=(str(a["effect"]) if a.get("effect") is not None else None),
-                op_class=(str(a["op_class"]) if a.get("op_class") is not None else None),
+                credential=(str(a["credential"]) if a.get("credential") is not None else None),
             )
         )
 
     return _capture
 
 
-def _collect_registered_ops() -> list[_RegisteredOp]:
-    """Run every queued connector registrar against capture shims (no DB)."""
+def _collect_registered_ops(
+    registrars: Iterable[Callable[..., Any]] | None = None,
+) -> list[_RegisteredOp]:
+    """Run every queued connector registrar against capture shims (no DB).
+
+    *registrars* replaces the queue only in a test of the capture itself.
+    """
     captured: list[_RegisteredOp] = []
     real_typed = typed_register.register_typed_operation
     real_composite = typed_register.register_composite_operation
@@ -150,7 +156,8 @@ def _collect_registered_ops() -> list[_RegisteredOp]:
                 patched.append((module, name, real_composite))
 
     async def _drain() -> None:
-        for registrar in typed_register._TYPED_OP_REGISTRARS:
+        queue = typed_register._TYPED_OP_REGISTRARS if registrars is None else registrars
+        for registrar in list(queue):
             await registrar(embedding_service=None)
 
     try:
@@ -187,11 +194,11 @@ def _path_segments(path: str) -> list[str]:
 
 
 def _is_safe_non_credential_op(op: _RegisteredOp) -> bool:
-    op_class = op.op_class or declared_op_class(op.op_id) or ""
     return (
         op.safety_level == "safe"
         and op.effect != "change"
-        and op_class not in CREDENTIAL_OP_CLASSES
+        and op.credential in (None, "none")
+        and classify_op(op.op_id) not in CREDENTIAL_OP_CLASSES
     )
 
 
@@ -209,6 +216,21 @@ def _check_secret_path(
                 f"rule ({rule.product!r}, {rule.op_id_prefix!r}) reads secret-named "
                 f"segment {seg!r} in {label} ({path!r})"
             )
+
+
+def _check_secret_template(
+    violations: list[str],
+    rule: DeclarativeProjectionRule,
+    label: str,
+    template: str | None,
+) -> None:
+    """Check each ``{token}`` of a name template; a token is an item path."""
+    if not template:
+        return
+    for match in _TEMPLATE_TOKEN_RE.finditer(template):
+        token = match.group(1).strip()
+        if token != "$target":
+            _check_secret_path(violations, rule, label, token)
 
 
 def _check_declarative_rules(
@@ -235,6 +257,8 @@ def _check_declarative_rules(
             )
 
         _check_secret_path(violations, rule, "name_path", rule.node.name_path)
+        _check_secret_template(violations, rule, "name_template", rule.node.name_template)
+        _check_secret_path(violations, rule, "skip_if_truthy", rule.node.skip_if_truthy)
         for static_key in rule.node.static_properties:
             if is_secret_param_name(str(static_key)):
                 violations.append(
@@ -251,6 +275,9 @@ def _check_declarative_rules(
 
         for edge in rule.node.edges:
             _check_secret_path(violations, rule, f"edge {edge.kind!r}", edge.to_name_path)
+            _check_secret_template(
+                violations, rule, f"edge {edge.kind!r} template", edge.to_name_template
+            )
 
         for ident in rule.node.identities:
             _check_secret_path(violations, rule, f"identity {ident.key_type!r}", ident.path)
@@ -263,71 +290,98 @@ def _check_declarative_rules(
     return violations
 
 
-def _expr_contains_forbidden_status(node: ast.AST) -> bool:
-    return any(
-        isinstance(child, ast.Constant)
+def _forbidden_statuses_in(node: ast.AST) -> frozenset[int]:
+    return frozenset(
+        child.value
+        for child in ast.walk(node)
+        if isinstance(child, ast.Constant)
         and isinstance(child.value, int)
         and not isinstance(child.value, bool)
         and child.value in _FORBIDDEN_SWALLOWED_STATUSES
-        for child in ast.walk(node)
     )
 
 
-def _body_always_raises(stmts: list[ast.stmt]) -> bool:
-    """True when a statement list unconditionally terminates via ``raise``."""
-    if not stmts:
-        return False
-    last = stmts[-1]
-    if isinstance(last, ast.Raise):
-        return True
-    if isinstance(last, ast.If) and last.orelse:
-        return _body_always_raises(last.body) and _body_always_raises(last.orelse)
-    return False
+_Statuses = frozenset[int]
 
 
-def _is_empty_or_falsy_return(val: ast.expr | None) -> bool:
-    if val is None:
-        return True
-    if isinstance(val, ast.Constant) and val.value in (None, False, 0, ""):
-        return True
-    if isinstance(val, (ast.List, ast.Tuple, ast.Set)) and not val.elts:
-        return True
-    if isinstance(val, ast.Dict) and not val.keys:
-        return True
-    return isinstance(val, ast.Call) and (
-        (isinstance(val.func, ast.Name) and val.func.id == "TopologyHints")
-        or (isinstance(val.func, ast.Attribute) and val.func.attr == "TopologyHints")
-    )
+def _split_compare(test: ast.Compare, statuses: _Statuses) -> tuple[_Statuses, _Statuses] | None:
+    """Split *statuses* by ``x == 404``, ``x != 404``, ``x in (...)`` or ``x not in (...)``."""
+    if len(test.ops) != 1:
+        return None
+    named = _forbidden_statuses_in(test)
+    if not named:
+        return None
+    op = test.ops[0]
+    if isinstance(op, (ast.Eq, ast.In)):
+        return statuses & named, statuses - named
+    if isinstance(op, (ast.NotEq, ast.NotIn)):
+        return statuses - named, statuses & named
+    return None
 
 
-def _branch_swallows(stmts: list[ast.stmt]) -> bool:
-    """True when a branch handling 403/404/501 does not unconditionally raise."""
-    if _body_always_raises(stmts):
-        return False
+def _split_statuses(test: ast.expr, statuses: _Statuses) -> tuple[_Statuses, _Statuses]:
+    """Return the statuses that take the true path and the false path of *test*.
+
+    A test this function cannot read sends every status down both paths.
+    """
+    if isinstance(test, ast.Compare):
+        return _split_compare(test, statuses) or (statuses, statuses)
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        when_true, when_false = _split_statuses(test.operand, statuses)
+        return when_false, when_true
+    if isinstance(test, ast.BoolOp):
+        parts = [_split_statuses(value, statuses) for value in test.values]
+        trues = [part[0] for part in parts]
+        falses = [part[1] for part in parts]
+        if isinstance(test.op, ast.And):
+            return frozenset.intersection(*trues), frozenset.union(*falses)
+        return frozenset.union(*trues), frozenset.intersection(*falses)
+    return statuses, statuses
+
+
+class _StatusSwallowedError(Exception):
+    """A refused status leaves the handler without a ``raise``."""
+
+
+def _flow_statuses(stmts: list[ast.stmt], statuses: _Statuses) -> _Statuses:
+    """Follow *statuses* through *stmts*; return the ones that reach the end.
+
+    Raises :exc:`_StatusSwallowedError` when a status reaches ``return``,
+    ``continue`` or ``break``. A ``raise`` ends its path.
+    """
     for stmt in stmts:
-        for child in ast.walk(stmt):
-            if isinstance(child, (ast.Continue, ast.Pass, ast.Break)):
-                return True
-            if isinstance(child, ast.Return) and _is_empty_or_falsy_return(child.value):
-                return True
-    # Any non-raising fallthrough (e.g. `items = []` without `raise`) swallows the error.
-    return True
+        if not statuses:
+            break
+        if isinstance(stmt, ast.Raise):
+            return frozenset()
+        if isinstance(stmt, ast.If):
+            when_true, when_false = _split_statuses(stmt.test, statuses)
+            statuses = _flow_statuses(stmt.body, when_true) | _flow_statuses(
+                stmt.orelse, when_false
+            )
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            statuses = _flow_statuses(stmt.body, statuses)
+        elif any(
+            isinstance(child, (ast.Return, ast.Continue, ast.Break)) for child in ast.walk(stmt)
+        ):
+            raise _StatusSwallowedError
+    return statuses
 
 
 def _handler_swallows_http_status(handler: ast.ExceptHandler) -> bool:
-    """True when an ``except`` block handles 403/404/501 without re-raising."""
-    if not _expr_contains_forbidden_status(handler):
-        return False
+    """True when an ``except`` block lets a 403/404/501 it names end without a ``raise``.
 
-    checked_guarded_branch = False
-    for node in ast.walk(handler):
-        if isinstance(node, ast.If) and _expr_contains_forbidden_status(node.test):
-            checked_guarded_branch = True
-            if _branch_swallows(node.body):
-                return True
-    if checked_guarded_branch:
+    The check follows each named status through the handler, also past an
+    ``if`` that raises, so ``if status != 404: raise`` and then
+    ``return []`` counts as a swallow of 404.
+    """
+    named = _forbidden_statuses_in(handler)
+    if not named:
         return False
-    return _branch_swallows(handler.body)
+    try:
+        return bool(_flow_statuses(handler.body, named))
+    except _StatusSwallowedError:
+        return True
 
 
 def _find_fail_open_status_handlers(source: str, filename: str) -> list[str]:
@@ -400,6 +454,9 @@ def test_populator_switch_guard_catches_ungated_connector() -> None:
 def test_declarative_topology_rules_are_safe_and_valid() -> None:
     """Registered declarative rules match safe reads and emit no secrets or NAT/SAN IDs."""
     ops = _collect_registered_ops()
+    assert any(op.credential not in (None, "none") for op in ops), (
+        "The capture must see the credential mark of the registered operations"
+    )
     rules = get_declarative_rules()
     assert rules, "Expected registered declarative topology rules"
     violations = _check_declarative_rules(rules, ops)
@@ -407,15 +464,81 @@ def test_declarative_topology_rules_are_safe_and_valid() -> None:
     assert "ip" not in stitch._KEY_PRIORITY
 
 
+def test_declarative_rule_guard_catches_rule_on_real_credential_read() -> None:
+    """Negative test: a made-up rule on a registered credential read is rejected."""
+    ops = _collect_registered_ops()
+    kv_read = [op for op in ops if op.op_id == "vault.kv.read"]
+    assert kv_read, "Expected vault.kv.read in the registered operations"
+    assert all(op.credential == "read" for op in kv_read)
+    rule = DeclarativeProjectionRule(
+        product="vault",
+        op_id_prefix="vault.kv.read",
+        node=NodeProjectionSpec(kind="secret", name_path="path"),
+    )
+    violations = _check_declarative_rules([rule], ops)
+    joined = "\n".join(violations)
+    assert "matches no registered safe" in joined
+    assert "overlaps unsafe/credential operation 'vault.kv.read'" in joined
+
+
+@pytest.mark.parametrize(
+    ("op_id", "credential"),
+    [
+        # The registration marks the operation as a credential operation.
+        ("demo.keys.fetch", "read"),
+        ("demo.keys.fetch", "use"),
+        # The registration has no mark; the class comes from the core list.
+        ("vault.kv.read", None),
+    ],
+)
+def test_declarative_rule_guard_catches_captured_credential_op(
+    op_id: str, credential: str | None
+) -> None:
+    """Negative test: a credential operation is caught through the capture."""
+
+    async def _handler(**_: Any) -> dict[str, Any]:
+        return {}
+
+    async def _registrar(*, embedding_service: Any = None) -> None:
+        del embedding_service
+        extra: dict[str, Any] = {} if credential is None else {"credential": credential}
+        await typed_register.register_typed_operation(
+            product="demo",
+            version="1.0",
+            impl_id="demo-rest",
+            op_id=op_id,
+            handler=_handler,
+            summary="Read a made-up item.",
+            description="Read a made-up item.",
+            parameter_schema={"type": "object", "properties": {}},
+            when_to_use=None,
+            safety_level="safe",
+            effect="read",
+            **extra,
+        )
+
+    ops = _collect_registered_ops([_registrar])
+    assert ops == [_RegisteredOp(op_id, "safe", "read", credential)]
+    rule = DeclarativeProjectionRule(
+        product="demo",
+        op_id_prefix=op_id,
+        node=NodeProjectionSpec(kind="vm", name_path="name"),
+    )
+    violations = _check_declarative_rules([rule], ops)
+    joined = "\n".join(violations)
+    assert "matches no registered safe" in joined
+    assert f"overlaps unsafe/credential operation {op_id!r}" in joined
+
+
 def test_declarative_rule_guard_catches_bad_rules() -> None:
     """Negative test: guard rejects secrets, NAT/tls-san IDs, and unsafe/overlapping ops."""
     ops = [
-        _RegisteredOp("demo.write", safety_level="dangerous", effect="change", op_class=None),
+        _RegisteredOp("demo.write", safety_level="dangerous", effect="change", credential=None),
+        _RegisteredOp("demo.secret.read", safety_level="safe", effect="read", credential="read"),
+        _RegisteredOp("demo.item.list", safety_level="safe", effect="read", credential="none"),
         _RegisteredOp(
-            "demo.secret.read", safety_level="safe", effect="read", op_class="credential_read"
+            "demo.item.delete", safety_level="dangerous", effect="change", credential=None
         ),
-        _RegisteredOp("demo.item.list", safety_level="safe", effect="read", op_class=None),
-        _RegisteredOp("demo.item.delete", safety_level="dangerous", effect="change", op_class=None),
     ]
     bad_rules = [
         DeclarativeProjectionRule(
@@ -467,6 +590,68 @@ def test_declarative_rule_guard_catches_bad_rules() -> None:
     assert "password" in joined
     assert "external_ip" in joined
     assert "tls-san" in joined
+
+
+@pytest.mark.parametrize(
+    ("node", "label", "segment"),
+    [
+        (NodeProjectionSpec(kind="vm", name_template="{api_token}"), "name_template", "api_token"),
+        (
+            NodeProjectionSpec(kind="vm", name_template="{$target}/{ auth.password }"),
+            "name_template",
+            "password",
+        ),
+        (
+            NodeProjectionSpec(
+                kind="vm",
+                name_path="name",
+                edges=(
+                    EdgeProjectionSpec(
+                        kind="depends-on",
+                        to_kind="service",
+                        to_name_template="{zone}-{creds[*].client_secret}",
+                    ),
+                ),
+            ),
+            "edge 'depends-on' template",
+            "client_secret",
+        ),
+        (
+            NodeProjectionSpec(kind="vm", name_path="name", skip_if_truthy="spec.private_key"),
+            "skip_if_truthy",
+            "private_key",
+        ),
+    ],
+)
+def test_declarative_rule_guard_catches_secret_in_template_and_skip_path(
+    node: NodeProjectionSpec, label: str, segment: str
+) -> None:
+    """Negative test: a secret-named field in a template or in skip_if_truthy is rejected."""
+    ops = [_RegisteredOp("demo.item.list", safety_level="safe", effect="read", credential=None)]
+    rule = DeclarativeProjectionRule(product="demo", op_id_prefix="demo.item.list", node=node)
+    violations = _check_declarative_rules([rule], ops)
+    assert len(violations) == 1
+    assert f"reads secret-named segment {segment!r} in {label} " in violations[0]
+
+
+def test_declarative_rule_guard_allows_plain_template_and_skip_path() -> None:
+    """Positive test: templates and a skip path with plain field names pass."""
+    ops = [_RegisteredOp("demo.item.list", safety_level="safe", effect="read", credential="none")]
+    rule = DeclarativeProjectionRule(
+        product="demo",
+        op_id_prefix="demo.item.list",
+        node=NodeProjectionSpec(
+            kind="vm",
+            name_template="{$target}/{metadata.namespace}/{metadata.name}",
+            skip_if_truthy="metadata.deletionTimestamp",
+            edges=(
+                EdgeProjectionSpec(
+                    kind="runs-on", to_kind="host", to_name_template="{spec.nodeName}"
+                ),
+            ),
+        ),
+    )
+    assert _check_declarative_rules([rule], ops) == []
 
 
 def test_discover_topology_implementations_do_not_swallow_403_404_501() -> None:
@@ -528,10 +713,49 @@ async def discover_demo_topology(get_list):
                 continue
             raise
 """,
+        """
+async def discover_demo_topology(get_list):
+    try:
+        return await get_list("/v1/items")
+    except HttpError as exc:
+        if exc.status_code != 404:
+            raise
+        return []
+""",
+        """
+async def discover_demo_topology(get_list):
+    try:
+        return await get_list("/v1/items")
+    except HttpError as exc:
+        if exc.status_code not in (403, 404):
+            raise
+        return []
+""",
+        """
+async def discover_demo_topology(get_list):
+    try:
+        items = await get_list("/v1/items")
+    except HttpError as exc:
+        if not exc.status_code == 501:
+            raise
+        items = []
+    return items
+""",
+        """
+async def discover_demo_topology(get_list):
+    try:
+        return await get_list("/v1/items")
+    except HttpError as exc:
+        if exc.status_code in (403, 404):
+            if exc.status_code == 403:
+                raise
+            return []
+        raise
+""",
     ],
 )
 def test_fail_open_ast_guard_catches_swallowing_patterns(bad_source: str) -> None:
-    """Negative test: AST guard catches return [], return {}, fallthrough, and continue."""
+    """Negative test: the guard catches return, fallthrough, continue and the inverted test."""
     findings = _find_fail_open_status_handlers(bad_source, "demo/_topology.py")
     assert len(findings) == 1
 
@@ -551,3 +775,32 @@ async def discover_demo_topology(get_list):
 """
     findings = _find_fail_open_status_handlers(good_source, "demo/_topology.py")
     assert findings == []
+
+
+@pytest.mark.parametrize(
+    "good_source",
+    [
+        """
+async def discover_demo_topology(get_list):
+    try:
+        return await get_list("/v1/items")
+    except HttpError as exc:
+        if exc.status_code != 404:
+            raise
+        raise LookupError("not found") from exc
+""",
+        """
+async def discover_demo_topology(get_list):
+    try:
+        return await get_list("/v1/items")
+    except HttpError as exc:
+        if exc.status_code not in (403, 404):
+            raise RuntimeError("read failed") from exc
+        else:
+            raise PermissionError("refused") from exc
+""",
+    ],
+)
+def test_fail_open_ast_guard_allows_inverted_test_that_raises(good_source: str) -> None:
+    """Positive test: an inverted status test passes when both paths raise."""
+    assert _find_fail_open_status_handlers(good_source, "demo/_topology.py") == []

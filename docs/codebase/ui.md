@@ -1435,6 +1435,8 @@ The web console is the one place where MEHO shows a secret value.
   | `not_found` | `refused` | No such request in the person's tenant. A request of another tenant gets the same answer and the same row. |
   | `not_request_owner` | `refused` | Another person asked for the value. |
   | `not_a_reveal`, `not_approved`, `already_used`, `window_passed`, `params_changed`, `connector_not_allowed` | `refused` | The one-time fetch refused. |
+  | `console_only` | `refused` | The one-time fetch refused the caller: a service login. The approval is not used. |
+  | `agent_refused` | `refused` | The one-time fetch refused the caller: an agent. The approval is not used. |
   | `run_denied`, `run_awaiting_approval` | `refused` | The run ended with this status and no value. On the Vault and Operations pages the outcome is `failed`. |
   | `run_error` | `failed` | The run ended with an error. |
   | `run_ok_nothing_released` | `failed` | Vault and Operations pages: the run ended `ok`, and MEHO put no secret value back into its answer. |

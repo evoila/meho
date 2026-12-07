@@ -16,9 +16,10 @@ the fetch time.
 from __future__ import annotations
 
 import asyncio
+import html
 import uuid
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
@@ -44,6 +45,7 @@ from meho_backplane.operations import dispatch, register_typed_operation, reset_
 from meho_backplane.operations._secret_values import register_caller_only_fields
 from meho_backplane.operations.approval_queue import approve_request, resume_dispatch_after_approval
 from meho_backplane.operations.approved_reveal import WAITING_FOR_REQUESTER
+from meho_backplane.operations.reveal_console_only import reveal_refusal_text
 from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
@@ -214,11 +216,18 @@ class _Console:
         sub: str = _SUB,
         tenant_id: uuid.UUID = _TENANT,
         second_sign_in_age: int | None = 0,
+        principal_kind: str | None = None,
     ) -> None:
         self.keypair = _KEYPAIR
         self.sub = sub
         self.tenant_id = tenant_id
-        access = mint_token(self.keypair, sub=sub, tenant_id=str(tenant_id), tenant_role="operator")
+        access = mint_token(
+            self.keypair,
+            sub=sub,
+            tenant_id=str(tenant_id),
+            tenant_role="operator",
+            principal_kind=principal_kind,
+        )
         self.session_id = asyncio.run(self._session(access))
         if second_sign_in_age is not None:
             self.sign_in_again(second_sign_in_age)
@@ -444,6 +453,55 @@ def test_second_fetch_and_a_fetch_after_the_time_get_no_value() -> None:
         ("refused", "already_used"),
         ("refused", "window_passed"),
     ]
+
+
+def _status_codes() -> list[int]:
+    """The status code of each ``secret_value.web_console`` row, oldest first."""
+
+    async def _do() -> list[int]:
+        async with get_sessionmaker()() as session:
+            rows = await session.scalars(
+                select(AuditLog.status_code)
+                .where(AuditLog.path == "secret_value.web_console")
+                .order_by(AuditLog.occurred_at)
+            )
+            return list(rows)
+
+    return asyncio.run(_do())
+
+
+@pytest.mark.parametrize(
+    ("principal_kind", "reason", "text"),
+    [
+        ("service", "console_only", reveal_refusal_text),
+        ("agent", "agent_refused", lambda: "Only a person can get a secret value."),
+    ],
+    ids=["service-login", "agent"],
+)
+def test_a_service_login_and_an_agent_get_no_value_and_the_row_names_the_reason(
+    principal_kind: str, reason: str, text: Callable[[], str]
+) -> None:
+    """The fetch refuses a service login and an agent: the row says which one.
+
+    The caller sees the same refusal as before, and the approval stays
+    usable: the person who asked still gets the value on the page.
+    """
+    request_id = asyncio.run(approved_reveal(_requester()))
+
+    refused = _Console(principal_kind=principal_kind).show(request_id)
+
+    assert refused.status_code == 200, refused.text
+    assert "data-secret-value-refused" in refused.text
+    assert html.escape(text()) in refused.text
+    assert SECRET_VALUE not in refused.text
+    assert not _says_no_store(refused)
+    assert reason in REASONS
+    assert _outcomes() == [("refused", reason)]
+    assert _status_codes() == [403]
+    assert SECRET_VALUE not in _all_visible_payloads()
+
+    assert SECRET_VALUE in _Console().show(request_id).text
+    assert _outcomes() == [("refused", reason), ("released", None)]
 
 
 def test_page_of_a_waiting_request_shows_its_status() -> None:

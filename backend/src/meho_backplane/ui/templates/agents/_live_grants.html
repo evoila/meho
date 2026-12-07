@@ -28,7 +28,7 @@
               {% else %}<span class="font-mono">{{ grant.target_scope }}</span>{% endif %}
             </td>
             <td>{{ grant.verdict }}</td>
-            <td>{% if grant.expires_at %}<span data-expires-at="{{ grant.expires_at.isoformat() }}">{{ grant.expires_at.isoformat() }}</span>{% else %}never{% endif %}</td>
+            <td>{% if grant.expires_at %}<span data-expires-at="{{ grant.expires_at.isoformat() }}"><time datetime="{{ grant.expires_at.isoformat() }}">{{ grant.expires_at.strftime("%Y-%m-%d %H:%M UTC") }}</time></span>{% else %}never{% endif %}</td>
           </tr>
         {% endfor %}
       </tbody>

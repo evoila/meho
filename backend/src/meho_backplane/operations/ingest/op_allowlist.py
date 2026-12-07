@@ -18,8 +18,8 @@ This module enforces it in code, declared in data. A catalog product MAY
 declare an :attr:`~meho_backplane.operations.ingest.catalog.ConnectorSpecEntry.op_allowlist`
 (a list of ``(method, path)`` pairs). :func:`apply_op_allowlist` is called on
 the ingest path **before persistence**, at the same layer the safety floor is
-applied (``register_ingested`` for the real register path,
-``pipeline._run_dry_run`` for the preview). Operations not on the allowlist
+applied (``register_ingested``, which the real register path and the
+dry-run preview both run). Operations not on the allowlist
 are dropped — they are never persisted and never staged, so the
 ``enable_connector`` cascade cannot reach them. Absence of an allowlist keeps
 the historical behaviour (persist every parsed op). The floor mechanism is

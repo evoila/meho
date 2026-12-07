@@ -85,6 +85,13 @@ each change is approved and stored in the audit log.
   two or more tenants with one login, follow
   [One person in several tenants](several-tenants.md).
 
+!!! note "On a Linux server (install form 2)"
+
+    You cannot follow this guide yourself yet. The Keycloak target needs
+    a Keycloak admin login, and on this form that login is inside the
+    built-in Kubernetes. See
+    [Add more people](../install/form-2-linux-server.md#add-more-people).
+
 ## Step 1: Make the tenant UUID
 
 ```bash

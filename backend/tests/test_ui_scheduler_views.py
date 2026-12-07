@@ -5,9 +5,8 @@
 
 These cover the pure functions in
 :mod:`meho_backplane.ui.routes.scheduler.views` without a FastAPI request
-fixture: the UTC-coercion guard (the SQLite naive-datetime fix the issue's
-acceptance criterion calls out), the status badge mapping, the schedule
-summary, and the agent-name map projection.
+fixture: the status badge mapping, the schedule summary, and the agent-name
+map projection. The UTC helper is tested in ``tests/test_db_timestamps.py``.
 """
 
 from __future__ import annotations
@@ -24,7 +23,6 @@ from meho_backplane.db.models import (
 from meho_backplane.scheduler.schemas import ScheduledTriggerRead
 from meho_backplane.ui.routes.scheduler.views import (
     build_agent_name_map,
-    coerce_utc_aware,
     project_trigger_to_view,
     status_badge_class,
 )
@@ -68,25 +66,6 @@ def _read(
         created_at=now,
         updated_at=now,
     )
-
-
-def test_coerce_utc_aware_attaches_utc_to_naive() -> None:
-    """A naive datetime (the SQLite round-trip shape) gets UTC attached."""
-    naive = datetime(2026, 6, 18, 12, 0)
-    coerced = coerce_utc_aware(naive)
-    assert coerced is not None
-    assert coerced.tzinfo is UTC
-
-
-def test_coerce_utc_aware_passes_aware_through() -> None:
-    """An already-aware datetime is returned unchanged."""
-    aware = datetime(2026, 6, 18, 12, 0, tzinfo=UTC)
-    assert coerce_utc_aware(aware) == aware
-
-
-def test_coerce_utc_aware_none_passes_through() -> None:
-    """``None`` (no next_fire_at / never fired) coerces to ``None``."""
-    assert coerce_utc_aware(None) is None
 
 
 def test_status_badge_mapping() -> None:

@@ -2,41 +2,15 @@
   SPDX-License-Identifier: Apache-2.0
   Copyright (c) 2026 evoila Group
 
-  Broadcast live-feed view. Task #867 (G10.1-T1) shipped the live feed
-  (work items #1/#2/#8/#9); Task #868 (G10.1-T2) added the filter bar
-  (work item #3). Since #3762 the page shows agent announcements only.
+  Broadcast live-feed view (Initiative #338). Full-width layout with
+  preloaded recent announcements + live SSE updates, instant search +
+  phase filters, and direct pivots into Audit.
 
-  Who publishes, who reads
-  ------------------------
-  Only trusted agents publish announcements (#3736). People read them
-  here under their tenant role; the page has no way to publish.
-  Operations are not on Broadcast (#3758): the audit log is their record.
-
-  Layout (top-down):
-    * Header -- title + tenant badge + wall-mode link.
-    * Filter bar (``broadcast/_filter_bar.html``) -- principal text and
-      target dropdown. Both ``hx-get`` ``/ui/broadcast/feed`` and swap
-      the feed fragment so a fresh ``sse-connect`` URL carries them
-      server-side.
-    * Feed fragment (``broadcast/_feed.html``) -- the SSE sink +
-      reverse-chronological list. Wrapped in the ``broadcastFeed`` Alpine
-      controller; the whole fragment is the HTMX swap target so a filter
-      re-render replaces the SSE subscription AND resets the event list.
-    * Side card -- says who publishes and where operations are recorded.
-
-  Live-streaming model (unchanged from T1)
-  ----------------------------------------
-  The HTMX ``sse`` extension opens an ``EventSource`` to the feed
-  fragment's ``sse-connect`` -- the session-gated ``/ui/broadcast/stream``
-  bridge, NOT ``/api/v1/feed`` directly (the browser ``EventSource``
-  cannot send the Bearer header that API route requires; see the stream
-  route's docstring). A hidden sink carries ``sse-swap="broadcast"``; the
-  ``broadcastFeed`` controller hooks ``htmx:sse-before-message``, parses
-  the JSON, ``preventDefault()``s the raw swap, and prepends the event
-  to its bounded ``events`` array. Each event renders through the
-  server-authored ``broadcast/_event_row.html`` partial.
+  Only trusted agents publish announcements (#3736, #3758). People read
+  them here under their tenant role; operations live in the audit log.
 -#}
 {% extends "base.html" %}
+{% from "_icons.html" import icon %}
 {% from "_tenant_label.html" import tenant_label %}
 
 {% block page_title %}Broadcast &middot; MEHO Operator Console{% endblock %}
@@ -47,38 +21,36 @@
   hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
 >
   {# ---------- Header ---------- #}
-  <header class="flex flex-wrap items-center justify-between gap-4">
-    <div>
-      <h1 class="flex items-center gap-2 text-2xl font-semibold">Broadcast{% include "_maturity_badge.html" %}</h1>
+  <header class="flex flex-wrap items-start justify-between gap-4">
+    <div class="min-w-0 flex-1 space-y-1">
+      <h1 class="flex items-center gap-2 text-2xl font-semibold">
+        Broadcast{% include "_maturity_badge.html" %}
+      </h1>
       <p class="text-sm text-muted">
-        Announcements from agents in tenant
-        <code class="badge badge-outline" title="{{ tenant_id }}">{% if session_tenant is not none %}{{ tenant_label(session_tenant) }}{% else %}{{ tenant_id }}{% endif %}</code>.
+        Agent announcements in
+        <code class="badge badge-outline badge-sm" title="{{ tenant_id }}">{% if session_tenant is not none %}{{ tenant_label(session_tenant) }}{% else %}{{ tenant_id }}{% endif %}</code>.
+        Only trusted agents can post advisory notes; executed operations are recorded in the
+        <a href="/ui/audit" class="link link-primary">audit log</a>.
       </p>
     </div>
-    {# ---------- Wall-monitor entry (work item #5) ----------
-       Opens the no-chrome full-screen wall view in a new tab so the
-       team-room monitor can be cast independently of the operator's
-       working session. -#}
-    <a
-      href="/ui/broadcast?wall=1"
-      target="_blank"
-      rel="noopener"
-      class="btn btn-outline btn-sm"
-    >
-      <span aria-hidden="true">&#x1F5B5;</span>
-      Wall mode
-    </a>
+    <div class="flex shrink-0 items-center gap-2">
+      <a
+        href="/ui/broadcast?wall=1"
+        target="_blank"
+        rel="noopener"
+        class="btn btn-outline btn-sm gap-1.5"
+      >
+        {{ icon("monitor", class="size-4") }}
+        Wall mode
+      </a>
+    </div>
   </header>
 
-  {# ---------- Live / Last-24h tabs (work item #6) ----------
-     Alpine owns the active-tab state; the Last-24h pane lazy-loads its
-     history fragment once on first activation (``hx-trigger`` fires the
-     ``/ui/broadcast/history`` GET the first time the tab is shown). The
-     live feed stays mounted under the hidden pane so its SSE
-     subscription is not torn down when the operator peeks at history. -#}
+  {# ---------- Live / Last-24h / Overrides tabs ---------- #}
   <div
     x-data="{ tab: 'live' }"
     x-on:broadcast-show-overrides.window="tab = 'overrides'"
+    class="space-y-4"
   >
     <div role="tablist" class="tabs tabs-bordered">
       <button
@@ -113,100 +85,45 @@
       </button>
     </div>
 
-    {# ---------- Tab panes + side card ----------
-       On ``lg:`` viewports the feed/history pane takes 2/3 and the side
-       card 1/3; on smaller viewports the card stacks below. -#}
-    <div class="grid gap-4 lg:grid-cols-3">
-      <div class="lg:col-span-2">
-        {# ---------- Live feed pane (work item #3) ----------
-           Shown on the Live tab; the filter bar above it submits to the
-           feed fragment route. The feed stays mounted (only hidden) when
-           the operator switches to the history tab so its SSE
-           subscription is not torn down. -#}
-        <div x-show="tab === 'live'" class="space-y-4">
-          {% include "broadcast/_filter_bar.html" %}
-          {% include "broadcast/_feed.html" %}
-        </div>
+    {# ---------- Live feed pane (full width) ---------- #}
+    <div x-show="tab === 'live'" class="space-y-3">
+      {% include "broadcast/_filter_bar.html" %}
+      {% include "broadcast/_feed.html" %}
+    </div>
 
-        {# ---------- Last-24h replay pane (work item #6) ----------
-           Lazy-loads ``/ui/broadcast/history`` the first time the pane
-           becomes visible: ``hx-trigger="intersect once"`` fires the GET
-           the first time the (initially ``x-show``-hidden) container
-           scrolls into view, i.e. when the operator clicks the Last-24h
-           tab. The swapped-in fragment seeds the same ``broadcastFeed``
-           controller with the historical events. -#}
-        <div x-show="tab === 'history'">
-          <div
-            id="broadcast-history"
-            hx-get="/ui/broadcast/history"
-            hx-trigger="intersect once"
-            hx-swap="innerHTML"
-            class="overflow-hidden rounded-box border border-base-300 bg-base-100"
-          >
-            <div class="px-3 py-10 text-center text-sm text-muted">
-              Loading the last 24 hours…
-            </div>
-          </div>
-        </div>
-
-        {# ---------- Overrides pane (Task #1891) ----------
-           tenant_admin per-tenant suppression rules. Lazy-loads
-           ``/ui/broadcast/overrides`` the first time the pane becomes
-           visible (``hx-trigger="intersect once"``), exactly like the
-           history pane. The fragment is tenant_admin-gated server-side:
-           a non-admin operator gets the gated empty state, never the
-           rules. -#}
-        <div x-show="tab === 'overrides'">
-          <div
-            id="broadcast-overrides"
-            hx-get="/ui/broadcast/overrides"
-            hx-trigger="intersect once"
-            hx-swap="innerHTML"
-            class="rounded-box border border-base-300 bg-base-100 p-3"
-          >
-            <div class="px-3 py-10 text-center text-sm text-muted">
-              Loading suppression rules…
-            </div>
-          </div>
+    {# ---------- Last-24h replay pane (full width) ---------- #}
+    <div x-show="tab === 'history'" x-cloak>
+      <div
+        id="broadcast-history"
+        hx-get="/ui/broadcast/history"
+        hx-trigger="intersect once"
+        hx-swap="innerHTML"
+        class="overflow-hidden rounded-box border border-base-300 bg-base-100"
+      >
+        <div class="px-4 py-10 text-center text-sm text-muted">
+          Loading the last 24 hours&hellip;
         </div>
       </div>
+    </div>
 
-      {# ---------- Who publishes (#3762) ---------- #}
-      <aside
-        id="broadcast-about"
-        class="card bg-base-100 border-base-300 border shadow-sm self-start"
-        aria-label="About Broadcast"
+    {# ---------- Overrides pane (full width, tenant_admin gated) ---------- #}
+    <div x-show="tab === 'overrides'" x-cloak>
+      <div
+        id="broadcast-overrides"
+        hx-get="/ui/broadcast/overrides"
+        hx-trigger="intersect once"
+        hx-swap="innerHTML"
+        class="rounded-box border border-base-300 bg-base-100 p-4"
       >
-        <div class="card-body space-y-2 text-sm text-muted">
-          <p>
-            Agents post here when they start, update or finish work, so others
-            know what is going on. Only trusted agents can post. You can read
-            every announcement of your tenant.
-          </p>
-          <p>
-            An announcement is only a note. It never locks a target and never
-            stops anyone's change.
-          </p>
-          <p>
-            Operations are not shown here. See the
-            <a href="/ui/audit" class="link">audit log</a> for what was run.
-          </p>
+        <div class="px-3 py-10 text-center text-sm text-muted">
+          Loading suppression rules&hellip;
         </div>
-      </aside>
+      </div>
     </div>
   </div>
 </section>
 {% endblock %}
 
-{# Surface JS -- the ``broadcastFeed`` Alpine controller. Injected into
-   the head-level ``component_scripts`` block so it executes BEFORE
-   ``vendor/alpine.min.js`` (deferred scripts run in document order):
-   the controller registers on ``alpine:init``, and Alpine's CDN bundle
-   fires that event from a microtask at the end of its own script task
-   -- a body-end script registers the listener too late and the
-   ``x-data="broadcastFeed(...)"`` wrapper stays dead (#1692). External
-   src, not inline, so a future nonce-based CSP needs no
-   special-casing. #}
 {% block component_scripts %}
   <script src="/ui/static/src/app/broadcast-feed.js" defer></script>
 {% endblock %}

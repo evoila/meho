@@ -1,0 +1,40 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The list "Operations in no group" of the "not confirmed" table
+  (``_review_bulk_confirm.html``), closed or open.
+
+  Closed, it loads its operations when a person opens it
+  (``GET .../review/ungrouped``). After a stored switch of one of its
+  operations the table renders again with the list open (``list_open``):
+  the operations are in the page then, from the same read as the check
+  value of the line, and the list does not load again.
+
+  Context contract:
+    * ``label``        -- str: the text of the line that opens the list.
+    * ``connector_id`` -- str: the ``<impl_id>-<version>`` key.
+    * ``copy_query``   -- str: ``?prefer=<copy>`` of the picked copy, or empty.
+    * ``list_open``    -- bool (default false): render the list open, from
+                          the context of ``_review_ungrouped_ops.html``.
+-#}
+<details
+  data-ungrouped-details
+  {% if list_open | default(false) %}
+    open
+  {% else %}
+    hx-get="/ui/connectors/registry/{{ connector_id }}/review/ungrouped{{ copy_query }}"
+    hx-trigger="toggle[this.open]"
+    hx-target="find [data-ungrouped-body]"
+    hx-swap="innerHTML"
+  {% endif %}
+>
+  <summary class="cursor-pointer">{{ label }}</summary>
+  <div data-ungrouped-body>
+    {% if list_open | default(false) %}
+      {% include "connectors/_review_ungrouped_ops.html" %}
+    {% else %}
+      <p class="text-xs text-subtle">Loading operations&hellip;</p>
+    {% endif %}
+  </div>
+</details>

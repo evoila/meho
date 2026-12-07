@@ -36,6 +36,7 @@ on the surface and free of a live-Keycloak dependency.
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -174,6 +175,7 @@ def _seed_principal(
     revoked: bool = False,
     owner_sub: str = _OP_A,
     created_by_sub: str = _OP_A,
+    created_at: datetime | None = None,
 ) -> None:
     """Persist one ``agent_principal`` row directly (bypasses the service)."""
 
@@ -190,6 +192,7 @@ def _seed_principal(
                     owner_sub=owner_sub,
                     revoked=revoked,
                     created_by_sub=created_by_sub,
+                    created_at=created_at or datetime.now(UTC),
                 ),
             )
 
@@ -350,6 +353,26 @@ def test_list_renders_rows_with_columns() -> None:
     assert 'Login name <span class="font-normal text-muted">(a block takes it)</span>' in body
     # Revoked principals are excluded from the default (active) view.
     assert "old-bot" not in body
+
+
+def test_list_prints_created_as_utc_minutes() -> None:
+    """The Created column reads ``YYYY-MM-DD HH:MM UTC``, not a raw ISO string."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_principal(
+        tenant_id=_TENANT_A,
+        name="deploy-bot",
+        created_at=datetime(2026, 6, 18, 9, 30, 12, 483920, tzinfo=UTC),
+    )
+    _, jwks = _make_keypair_and_jwks()
+    session_id = _seed_session_sync(tenant_id=_TENANT_A, access_token="unused", operator_sub=_OP_A)
+    client, mock, _csrf = _authenticated_client(session_id=session_id, jwks=jwks)
+    try:
+        response = client.get("/ui/agents/principals")
+    finally:
+        mock.stop()
+    assert response.status_code == 200, response.text
+    assert ">2026-06-18 09:30 UTC</time>" in response.text
+    assert "T09:30:12" not in re.sub(r"<[^>]*>", " ", response.text)
 
 
 def test_list_include_revoked_toggle_shows_revoked() -> None:

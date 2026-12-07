@@ -59,7 +59,16 @@
     still waits, so the Approve armer first opens one more confirm
     (``data-approval-confirm="out-of-order"``) that says the approver is
     approving step k before earlier steps; only after that does the normal
-    approve confirm appear. The step is computed by the route for every way
+    approve confirm appear.
+
+    ``request.chain_blocked`` names the earlier steps of the same change
+    ticket that are finished and did not run OK -- refused, withdrawn,
+    expired, or approved with a run that failed, is not known, or has not
+    happened. Those steps leave the step numbers, so a request whose
+    prerequisite was refused is step 1 again and nothing above would say a
+    word. Each one is named in the consequence banner and in the same extra
+    confirm (``data-approval-confirm="blocked-step"``).
+    The step is computed by the route for every way
     the modal opens (bell, history row, or a deep link), so the extra confirm
     cannot be skipped by the link the approver used.
 
@@ -91,6 +100,8 @@
                              reviewed_by / work_ref / created_at /
                              decided_at / expires_at / chain (#3596:
                              {work_ref, step, total} or None) /
+                             chain_blocked (list of {id, op_id, reason,
+                             message}, oldest first; empty when none) /
                              policy_rule / policy_version (#6044)
     reviewer_context      -- ReviewerContext (#3353): the redacted, resolved
                              judging context shared with ``meho approvals
@@ -958,6 +969,18 @@
         </div>
       {% endif %}
 
+      {#- Prominent proposed effect summary & blast radius when provided. -#}
+      {% if effect.get("summary") %}
+        <div class="mt-2 rounded-box border border-base-300 bg-base-200/40 p-3 text-sm" data-approval-effect-summary>
+          <p class="font-medium text-base-content [overflow-wrap:anywhere]">{{ effect.get("summary") }}</p>
+          {% if effect.get("blast_radius") %}
+            <p class="mt-1 text-xs text-muted [overflow-wrap:anywhere]">
+              <span class="font-semibold">Blast radius:</span> {{ effect.get("blast_radius") }}
+            </p>
+          {% endif %}
+        </div>
+      {% endif %}
+
       {#- The operation-specific fields: a bespoke ``preview`` when a builder
           computed one, else the generic redaction-safe ``params_echo``. Render
           the fields WITHIN that sub-dict as a table -- scalars inline, nested
@@ -1053,6 +1076,16 @@
         ``proposed_effect``. -#}
     {% set safety = effect.get("safety_level") %}
     {% set out_of_order = request.chain is not none and request.chain.step > 1 %}
+    {#- An earlier step of this change ticket is finished and did not run OK.
+        Such a step leaves the step numbers, so a request whose prerequisite
+        was refused reads as step 1 and ``out_of_order`` is false: without
+        this flag the approve confirm would be the plain one. -#}
+    {% set blocked_steps = request.chain_blocked %}
+    {% set approve_needs_care = out_of_order or blocked_steps %}
+    {#- A reveal request does not run when it is approved: the operation
+        runs when the requester fetches the values. Saying "runs at once"
+        here would tell the approver the wrong consequence of the click. -#}
+    {% set runs_on_approve = not request.reveal_secret %}
     <div
       role="alert"
       class="alert {{ 'alert-error' if safety in ('dangerous', 'destructive') else 'alert-warning' }} mt-5 items-start"
@@ -1082,10 +1115,19 @@
             of this change ticket still wait{{ "" if request.chain.step > 2 else "s" }} for a decision.
           </p>
         {% endif %}
+        {% for blocked in blocked_steps %}
+          <p class="mt-1 text-xs font-semibold [overflow-wrap:anywhere]" data-approval-chain-blocked="{{ blocked.reason }}">
+            {{ blocked.message }}
+            {% if runs_on_approve %}
+              If this step needs it, approving now runs this step without it.
+            {% else %}
+              If this step needs it, it runs without it when the requester gets the values.
+            {% endif %}
+          </p>
+        {% endfor %}
         {% if safety %}
           <div class="mt-2 flex flex-wrap items-center gap-2">
             {{ proposed_effect_safety_badge(safety) }}
-            <span class="text-xs text-muted">safety level: <span class="font-semibold">{{ safety }}</span></span>
           </div>
         {% endif %}
       </div>
@@ -1098,7 +1140,7 @@
         no modal-in-modal. The Confirm form carries the CSRF header echo, pulls
         the shared reason via ``hx-include``, and disables itself during dispatch
         exactly as the single-click form did before (#1693 / #1754). -#}
-    <label class="mt-4 flex w-full max-w-md flex-col gap-1">
+    <label class="mt-4 flex w-full flex-col gap-1">
       <span class="text-xs">Reason <span class="text-subtle">(optional)</span></span>
       {# Single shared reason field; each confirm form pulls it via
          hx-include so the operator types it once. A textarea, not a text
@@ -1152,7 +1194,7 @@
           type="button"
           class="btn btn-md btn-primary flex-1 gap-1 sm:btn-sm sm:flex-none"
           data-action="approve"
-          {% if approve_blocked %}disabled aria-disabled="true" aria-label="Approve disabled: {{ approve_right.message }}"{% elif out_of_order %}x-on:click="armed = 'approve-early'"{% else %}x-on:click="armed = 'approve'"{% endif %}
+          {% if approve_blocked %}disabled aria-disabled="true" aria-label="Approve disabled: {{ approve_right.message }}"{% elif approve_needs_care %}x-on:click="armed = 'approve-early'"{% else %}x-on:click="armed = 'approve'"{% endif %}
         >
           {{ icon("check", class="size-4") }}
           Approve
@@ -1190,15 +1232,35 @@
          approve (#1401, #3329): with no approve armer above and no confirm block
          here, there is no reachable approve confirm state at all. #}
       {% if not approve_blocked and not approve_needs_sign_in %}
-      {# Out-of-order step (#3596): one more confirm before the normal approve
-         confirm, when an earlier step of the same change ticket still waits. #}
-      {% if out_of_order %}
+      {# One more confirm before the normal approve confirm, when the rest of
+         the change ticket says to stop here: an earlier step still waits
+         (#3596), or an earlier step is finished and did not run OK. Both are
+         "this step may need something that has not happened", so both arm the
+         same gate and the person reads every reason before the second click. #}
+      {% if approve_needs_care %}
       <div x-show="armed === 'approve-early'" x-cloak class="flex flex-col items-stretch gap-2">
-        <p class="text-xs font-semibold text-error [overflow-wrap:anywhere]" data-approval-confirm="out-of-order">
-          You are approving step {{ request.chain.step }} of {{ request.chain.total }}
-          before the earlier steps. This runs at once and cannot be un-approved.
-          If this step needs an earlier step, it may fail.
-        </p>
+        {% if out_of_order %}
+          <p class="text-xs font-semibold text-error [overflow-wrap:anywhere]" data-approval-confirm="out-of-order">
+            You are approving step {{ request.chain.step }} of {{ request.chain.total }}
+            before the earlier steps.
+            {% if runs_on_approve %}This runs at once and cannot be un-approved.
+            {% else %}This runs when the requester gets the values, and cannot be un-approved.
+            {% endif %}
+            If this step needs an earlier step, it may fail.
+          </p>
+        {% endif %}
+        {% for blocked in blocked_steps %}
+          <p class="text-xs font-semibold text-error [overflow-wrap:anywhere]" data-approval-confirm="blocked-step">
+            {{ blocked.message }}
+            {% if runs_on_approve %}
+              Approving this step runs it at once and cannot be un-approved.
+            {% else %}
+              Approving lets the requester get the values; this step runs then, not
+              now, and cannot be un-approved.
+            {% endif %}
+            If it needs that earlier step, it may fail or change the wrong thing.
+          </p>
+        {% endfor %}
         <div class="flex items-center justify-end gap-2">
           <button type="button" class="btn btn-ghost btn-sm" x-on:click="armed = ''">Cancel</button>
           <button
@@ -1207,7 +1269,7 @@
             data-confirm="out-of-order"
             x-on:click="armed = 'approve'"
           >
-            Approve step {{ request.chain.step }} anyway
+            {% if request.chain %}Approve step {{ request.chain.step }} anyway{% else %}Approve anyway{% endif %}
           </button>
         </div>
       </div>

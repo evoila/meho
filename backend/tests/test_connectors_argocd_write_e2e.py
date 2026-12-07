@@ -424,6 +424,65 @@ async def test_app_delete_no_cascade_skips_tree_snapshot(
     assert result["result"]["proposed_effect"]["cascade_resources"] == []
 
 
+@pytest.mark.asyncio
+async def test_app_delete_sends_json_content_type_and_no_body(
+    argocd_write_e2e: ArgoCdConnector,
+) -> None:
+    """The DELETE names the JSON content type, has no body, and keeps ``cascade``."""
+    with respx.mock(base_url=_ARGOCD_BASE_URL, assert_all_called=False) as mock:
+        mock.get(f"/api/v1/applications/{_APP_NAME}/resource-tree").respond(
+            200, json=_RESOURCE_TREE
+        )
+        delete_route = mock.delete(f"/api/v1/applications/{_APP_NAME}").respond(200, json={})
+        result = await _dispatch("argocd.app.delete", {"name": _APP_NAME})
+    assert result["status"] == "ok", result.get("error")
+    request = delete_route.calls.last.request
+    assert request.headers.get_list("content-type") == ["application/json"]
+    assert request.headers.get("authorization") == f"Bearer {_BEARER_TOKEN}"
+    assert request.content == b""
+    assert request.url.params.get("cascade") == "true"
+
+
+@pytest.mark.asyncio
+async def test_writes_with_a_body_send_one_json_content_type(
+    argocd_write_e2e: ArgoCdConnector,
+) -> None:
+    """A write with a body still sends the JSON content type once, and its body."""
+    with respx.mock(base_url=_ARGOCD_BASE_URL, assert_all_called=False) as mock:
+        sync_route = mock.post(f"/api/v1/applications/{_APP_NAME}/sync").respond(200, json={})
+        mock.get(f"/api/v1/applications/{_APP_NAME}").respond(
+            200, json=_app_with_phase("Succeeded")
+        )
+        result = await _dispatch("argocd.app.sync", {"name": _APP_NAME})
+    assert result["status"] == "ok", result.get("error")
+    request = sync_route.calls.last.request
+    assert request.headers.get_list("content-type") == ["application/json"]
+    assert json.loads(request.content) == {"name": _APP_NAME}
+
+
+@pytest.mark.asyncio
+async def test_failed_app_delete_names_status_and_vendor_text(
+    argocd_write_e2e: ArgoCdConnector,
+) -> None:
+    """A refused DELETE ends as an error with Argo CD's status and its short text."""
+    with respx.mock(base_url=_ARGOCD_BASE_URL, assert_all_called=False) as mock:
+        mock.get(f"/api/v1/applications/{_APP_NAME}/resource-tree").respond(
+            200, json=_RESOURCE_TREE
+        )
+        delete_route = mock.delete(f"/api/v1/applications/{_APP_NAME}").respond(
+            415, text="Invalid content type"
+        )
+        result = await _dispatch("argocd.app.delete", {"name": _APP_NAME})
+    assert delete_route.called
+    assert result["status"] == "error"
+    assert result["result"] is None
+    extras = result["extras"]
+    assert extras["error_code"] == "connector_error"
+    assert extras["http_status"] == 415
+    assert "Invalid content type" in extras["upstream_message"]
+    assert _BEARER_TOKEN not in str(result)
+
+
 # ---------------------------------------------------------------------------
 # Refresh + appproject writes
 # ---------------------------------------------------------------------------

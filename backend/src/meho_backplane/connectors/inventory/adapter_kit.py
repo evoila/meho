@@ -91,12 +91,16 @@ _UUID: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a
 
 
 class ChildReadError(Exception):
-    """A child read did not answer. ``reason`` is the inventory's missing reason."""
+    """A child read did not answer. ``reason`` is the inventory's missing reason.
 
-    def __init__(self, op_id: str, reason: MissingReason) -> None:
+    ``message`` is the error text of the child's answer (empty when it has none).
+    """
+
+    def __init__(self, op_id: str, reason: MissingReason, message: str = "") -> None:
         super().__init__(f"{op_id} did not answer ({reason})")
         self.op_id = op_id
         self.reason: MissingReason = reason
+        self.message = message
 
 
 async def read_child(
@@ -120,7 +124,10 @@ async def read_child(
     if result.status == "denied":
         raise ChildReadError(op_id, "no_permission")
     if result.status != "ok":
-        raise ChildReadError(op_id, "collection_failed")
+        message = result.extras.get("exception_message")
+        raise ChildReadError(
+            op_id, "collection_failed", message if isinstance(message, str) else ""
+        )
     return capture.payload if capture.captured else result.result
 
 

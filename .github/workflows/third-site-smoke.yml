@@ -69,6 +69,9 @@ jobs:
         # (on a cache miss). --ubuntu-packages: php (for the pfSense tests)
         # and the GBK locale data are in the runner image, or the Ubuntu
         # archive answers, so a shard can install them on a cache miss.
+        # The script asks the archive for the file
+        # dists/<release>/InRelease of the runner's release, not for a
+        # folder: the archive can refuse a folder while its files work.
         # Each URL names a file that exists, because the check needs a 2xx
         # answer: the root of some of these hosts answers 404. The Helm file
         # is of the Helm version that ci.yml pins.

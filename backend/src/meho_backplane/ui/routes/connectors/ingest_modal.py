@@ -79,6 +79,7 @@ from meho_backplane.operations.ingest import (
     IngestRequest,
     SpecSource,
 )
+from meho_backplane.operations.ingest.spec_address import MAX_STORED_ADDRESS
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
 from meho_backplane.ui.templating import get_templates
@@ -92,6 +93,7 @@ __all__ = [
     "CATALOG_ENTRY_MAX",
     "IMPL_ID_MAX",
     "PRODUCT_MAX",
+    "REPLACES_MAX",
     "VERSION_MAX",
     "poll_job",
     "render_modal",
@@ -115,6 +117,9 @@ PRODUCT_MAX = 64
 VERSION_MAX = 64
 IMPL_ID_MAX = 128
 CATALOG_ENTRY_MAX = 128
+#: The cap of the "replaces an earlier source" field: the one limit of
+#: ``SpecSource.replaces``, so every stored form MEHO shows fits.
+REPLACES_MAX = MAX_STORED_ADDRESS
 #: Cap the number of spec-uri rows the form accepts (the schema caps
 #: ``specs`` at 16); a longer list is a malformed / fuzzed body. Each
 #: URI's own length is bounded by the template ``maxlength`` + the
@@ -320,6 +325,7 @@ async def render_modal(
     context: dict[str, Any] = {
         "catalog_entries": _build_catalog_entries(catalog),
         "csrf_token": csrf_token,
+        "replaces_max": REPLACES_MAX,
     }
     response = get_templates().TemplateResponse(
         request,
@@ -341,6 +347,7 @@ def _build_ingest_request(
     dry_run: bool,
     scope: str,
     operator_tenant_id: UUID,
+    replaces: str = "",
 ) -> IngestRequest:
     """Build exactly one :class:`IngestRequest` shape from the form fields.
 
@@ -365,6 +372,9 @@ def _build_ingest_request(
     would have to distrust (the REST route 403s a foreign UUID anyway,
     but a tampered value should not get that far). An unknown value is
     a tampered form and raises the friendly :class:`ValueError`.
+
+    ``replaces`` names the earlier source the one spec URL replaces. It
+    works only in the ``explicit`` mode with one spec URL.
     """
     if scope == "global":
         tenant_id: UUID | None = None
@@ -373,7 +383,13 @@ def _build_ingest_request(
     else:
         raise ValueError("Unknown write scope; reopen the modal and try again.")
 
+    replaces_v = replaces.strip() or None
     if mode == "catalog":
+        if replaces_v:
+            raise ValueError(
+                "A catalog import keeps its address, so it replaces no earlier source. "
+                "Clear the field 'Replaces an earlier source'."
+            )
         entry = catalog_entry.strip()
         if not entry:
             raise ValueError("Pick a catalog entry, or switch to the explicit-quadruple tab.")
@@ -390,33 +406,55 @@ def _build_ingest_request(
         return IngestRequest(catalog_entry=entry, dry_run=dry_run, tenant_id=tenant_id)
 
     if mode == "explicit":
-        product_v = product.strip()
-        version_v = version.strip()
-        impl_id_v = impl_id.strip()
-        uris = [uri.strip() for uri in spec_uris if uri.strip()]
-        missing = [
-            label
-            for label, value in (
-                ("product", product_v),
-                ("version", version_v),
-                ("impl_id", impl_id_v),
-            )
-            if not value
-        ]
-        if not uris:
-            missing.append("at least one spec URL")
-        if missing:
-            raise ValueError("The explicit-quadruple tab needs " + ", ".join(missing) + ".")
-        return IngestRequest(
-            product=product_v,
-            version=version_v,
-            impl_id=impl_id_v,
-            specs=[SpecSource(uri=uri) for uri in uris],
+        return _build_explicit_request(
+            product=product.strip(),
+            version=version.strip(),
+            impl_id=impl_id.strip(),
+            uris=[uri.strip() for uri in spec_uris if uri.strip()],
+            replaces=replaces_v,
             dry_run=dry_run,
             tenant_id=tenant_id,
         )
 
     raise ValueError("Unknown ingest mode; reopen the modal and try again.")
+
+
+def _build_explicit_request(
+    *,
+    product: str,
+    version: str,
+    impl_id: str,
+    uris: list[str],
+    replaces: str | None,
+    dry_run: bool,
+    tenant_id: UUID | None,
+) -> IngestRequest:
+    """The ``explicit`` mode's request, from stripped form fields.
+
+    Raises :class:`ValueError` with operator-readable copy for a blank
+    required field, and for ``replaces`` without exactly one spec URL.
+    """
+    missing = [
+        label
+        for label, value in (("product", product), ("version", version), ("impl_id", impl_id))
+        if not value
+    ]
+    if not uris:
+        missing.append("at least one spec URL")
+    if missing:
+        raise ValueError("The explicit-quadruple tab needs " + ", ".join(missing) + ".")
+    if replaces and len(uris) != 1:
+        raise ValueError(
+            "Name an earlier source only with one spec URL. Import each spec on its own."
+        )
+    return IngestRequest(
+        product=product,
+        version=version,
+        impl_id=impl_id,
+        specs=[SpecSource(uri=uri, replaces=replaces) for uri in uris],
+        dry_run=dry_run,
+        tenant_id=tenant_id,
+    )
 
 
 def _render_dry_run(request: Request, *, payload: dict[str, Any]) -> HTMLResponse:
@@ -477,6 +515,7 @@ async def submit_ingest(
     scope: str,
     session_ctx: UISessionContext,
     operator: Operator,
+    replaces: str = "",
 ) -> HTMLResponse:
     """``POST .../ingest`` -- build one request shape, ingest in-process, branch.
 
@@ -510,6 +549,7 @@ async def submit_ingest(
             dry_run=dry_run,
             scope=scope,
             operator_tenant_id=operator.tenant_id,
+            replaces=replaces,
         )
     except ValueError as exc:
         # Friendly pre-check error -- the operator mixed / omitted a shape.

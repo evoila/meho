@@ -35,6 +35,10 @@ The step runs :func:`~meho_backplane.operations.ingest.group_attributes.confirm_
 once per group, in one transaction. It writes only the seven stored facts and
 the group's mark, the same as the single "as suggested" button. The stored
 risk level of an operation is not touched.
+
+The table has one more line for the imported operations of the connector
+that are in no group
+(:mod:`~meho_backplane.operations.ingest.ungrouped_confirm`).
 """
 
 from __future__ import annotations
@@ -57,7 +61,9 @@ from meho_backplane.operations.ingest.group_attributes import (
     STORED_ANSWERS,
     AttributesNotConfirmableError,
     confirm_group,
+    hidden_rows_reason,
     lock_connector_groups,
+    refuse_hidden_rows,
     refuse_unknown_deletes,
     unknown_delete_op_ids,
 )
@@ -67,6 +73,9 @@ __all__ = [
     "SuggestedCounts",
     "WaitingGroup",
     "confirm_groups_as_suggested",
+    "row_tenant_clause",
+    "suggested_counts",
+    "suggested_facts",
     "waiting_groups",
 ]
 
@@ -83,15 +92,6 @@ class SuggestedCounts:
     deletes: int = 0
     credential: int = 0
     caller_address: int = 0
-
-
-def _hidden_rows_reason(count: int) -> str:
-    """Why a group with *count* imported operations the table does not show has no tick box."""
-    return (
-        f"{count} operation{'' if count == 1 else 's'} of this group "
-        f"{'belongs' if count == 1 else 'belong'} to a connector package that is not "
-        "installed, so the group cannot be confirmed in one step."
-    )
 
 
 @dataclass(frozen=True)
@@ -121,14 +121,14 @@ class WaitingGroup:
     @property
     def why_not_confirmable(self) -> str | None:
         """Why the group cannot be confirmed in this step, in one sentence; ``None`` when it can."""
+        if self.hidden_op_count:
+            return hidden_rows_reason(self.hidden_op_count)
         if self.unknown_deletes:
             count = len(self.unknown_deletes)
             return (
                 "Needs a new import of the API file, or your own answers: MEHO does not "
                 f"know whether {count} operation{'' if count == 1 else 's'} delete."
             )
-        if self.hidden_op_count:
-            return _hidden_rows_reason(self.hidden_op_count)
         return None
 
     @property
@@ -137,20 +137,12 @@ class WaitingGroup:
         return self.why_not_confirmable is None
 
 
-def _refuse_hidden_rows(group_key: str, hidden: int) -> None:
-    """Refuse, by name, a group with imported operations the table does not show."""
-    if hidden:
-        raise AttributesNotConfirmableError(
-            f"group {group_key!r}: {_hidden_rows_reason(hidden)} Nothing was stored."
-        )
-
-
-def _suggested(rows: Sequence[EndpointDescriptor]) -> list[tuple[str, OperationFacts]]:
+def suggested_facts(rows: Sequence[EndpointDescriptor]) -> list[tuple[str, OperationFacts]]:
     """The suggestion of each row, by op id."""
     return [(row.op_id, suggestion_for(row)) for row in sorted(rows, key=lambda r: r.op_id)]
 
 
-def _counts(suggested: Sequence[tuple[str, OperationFacts]]) -> SuggestedCounts:
+def suggested_counts(suggested: Sequence[tuple[str, OperationFacts]]) -> SuggestedCounts:
     facts = [values for _op_id, values in suggested]
     return SuggestedCounts(
         read=sum(1 for f in facts if f.effect == "read"),
@@ -169,7 +161,8 @@ def _check_value(group: OperationGroup, rows: Sequence[EndpointDescriptor]) -> s
     mark_at = None if confirmed_at is None else confirmed_at.astimezone(UTC).isoformat()
     enabled = {row.op_id: bool(row.is_enabled) for row in rows}
     operations = [
-        [op_id, enabled[op_id], sorted(asdict(facts).items())] for op_id, facts in _suggested(rows)
+        [op_id, enabled[op_id], sorted(asdict(facts).items())]
+        for op_id, facts in suggested_facts(rows)
     ]
     text = json.dumps(
         [
@@ -194,20 +187,20 @@ def _waits(group: OperationGroup, rows: Sequence[EndpointDescriptor]) -> bool:
 def _waiting_group(
     group: OperationGroup, rows: Sequence[EndpointDescriptor], hidden: int
 ) -> WaitingGroup:
-    suggested = _suggested(rows)
+    suggested = suggested_facts(rows)
     return WaitingGroup(
         group_key=group.group_key,
         name=group.name,
         imported_op_count=len(rows),
         enabled_op_count=sum(1 for row in rows if row.is_enabled),
-        stores=_counts(suggested),
+        stores=suggested_counts(suggested),
         unknown_deletes=tuple(unknown_delete_op_ids(suggested)),
         hidden_op_count=hidden,
         check=_check_value(group, rows),
     )
 
 
-def _row_tenant_clause(scope: ConnectorScope) -> ColumnElement[bool]:
+def row_tenant_clause(scope: ConnectorScope) -> ColumnElement[bool]:
     if scope.tenant_id is None:
         return EndpointDescriptor.tenant_id.is_(None)
     return EndpointDescriptor.tenant_id == scope.tenant_id
@@ -231,7 +224,7 @@ async def waiting_groups(session: AsyncSession, scope: ConnectorScope) -> list[W
             and_(
                 EndpointDescriptor.group_id == OperationGroup.id,
                 EndpointDescriptor.source_kind == "ingested",
-                _row_tenant_clause(scope),
+                row_tenant_clause(scope),
             ),
         )
         .where(
@@ -301,7 +294,7 @@ async def _locked_rows(
             .where(
                 EndpointDescriptor.group_id.in_(group_ids),
                 EndpointDescriptor.source_kind == "ingested",
-                _row_tenant_clause(scope),
+                row_tenant_clause(scope),
             )
             .order_by(EndpointDescriptor.id)
             .with_for_update()
@@ -313,7 +306,7 @@ async def _locked_rows(
                 select(EndpointDescriptor)
                 .where(
                     EndpointDescriptor.group_id.in_(group_ids),
-                    _row_tenant_clause(scope),
+                    row_tenant_clause(scope),
                     *listed_imported_row_clauses(),
                 )
                 .execution_options(populate_existing=True)
@@ -354,10 +347,11 @@ async def confirm_groups_as_suggested(
     :class:`AttributesNotConfirmableError` with nothing written:
 
     * no ticked group;
+    * a group with an imported operation of a connector package that is not
+      installed: the text names the group and says what to do; this check
+      comes first;
     * a group with an operation whose suggestion has no delete answer: the
       text names the group, the operations and the two ways out;
-    * a group with an imported operation that the table does not show (of a
-      connector package that is not installed): the text names the group;
     * a group that is gone, or whose check value differs: the page was built
       for another copy of the connector, or the group's mark, its
       operations, their suggestion or whether they are switched on changed.
@@ -377,8 +371,8 @@ async def confirm_groups_as_suggested(
     rows_by_group, hidden = await _locked_rows(session, scope, groups)
     for group in groups:
         rows = rows_by_group[group.id]
-        refuse_unknown_deletes(_suggested(rows), group_key=group.group_key)
-        _refuse_hidden_rows(group.group_key, hidden[group.id])
+        refuse_hidden_rows(group.group_key, hidden[group.id])
+        refuse_unknown_deletes(suggested_facts(rows), group_key=group.group_key)
         if _check_value(group, rows) != checks[group.group_key]:
             raise AttributesNotConfirmableError(_CHANGED)
     return {

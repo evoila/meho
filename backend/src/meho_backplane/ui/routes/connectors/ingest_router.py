@@ -40,6 +40,7 @@ from meho_backplane.ui.routes.connectors.ingest_modal import (
     CATALOG_ENTRY_MAX,
     IMPL_ID_MAX,
     PRODUCT_MAX,
+    REPLACES_MAX,
     VERSION_MAX,
     poll_job,
     render_modal,
@@ -95,6 +96,8 @@ def build_ingest_router() -> APIRouter:
         # default per #2085) or ``tenant`` (the operator's own tenant,
         # resolved server-side -- the form never posts a raw UUID).
         scope: str = Form(default="global", max_length=16),
+        # The earlier source the one spec URL replaces; empty for none.
+        replaces: str = Form(default="", max_length=REPLACES_MAX),
         session_ctx: UISessionContext = _require_session_dep,
         operator: Operator = _require_admin_dep,
     ) -> HTMLResponse:
@@ -109,6 +112,7 @@ def build_ingest_router() -> APIRouter:
             spec_uris=spec_uri,
             dry_run=dry_run,
             scope=scope,
+            replaces=replaces,
             session_ctx=session_ctx,
             operator=operator,
         )

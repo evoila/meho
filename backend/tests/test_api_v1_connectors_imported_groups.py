@@ -221,6 +221,7 @@ async def test_lists_each_group_with_its_mark_and_counts(client: TestClient) -> 
             "product": _PRODUCT,
             "scope": "tenant",
             "ungrouped_imported_op_count": 1,
+            "ungrouped_undeclared_op_count": 1,
         }
     ]
 

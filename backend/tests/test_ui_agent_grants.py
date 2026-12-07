@@ -24,6 +24,7 @@ the token and pick up the right :class:`TenantRole`.
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -169,6 +170,7 @@ def _seed_grant(
     verdict: str = "auto-execute",
     expires_at: datetime | None = None,
     created_by_sub: str = _OP_A,
+    created_at: datetime | None = None,
 ) -> uuid.UUID:
     """Persist one ``agent_permission`` row directly."""
     grant_id = uuid.uuid4()
@@ -186,6 +188,8 @@ def _seed_grant(
                     verdict=verdict,
                     created_by_sub=created_by_sub,
                     expires_at=expires_at,
+                    created_at=created_at or datetime.now(UTC),
+                    updated_at=created_at or datetime.now(UTC),
                 ),
             )
 
@@ -584,6 +588,50 @@ def test_detail_renders_full_grant() -> None:
     assert "agent-detail" in body
     assert "show.*" in body
     assert f"/ui/agents/grants/{grant_id}/revoke" in body
+
+
+_CREATED = datetime(2026, 6, 18, 9, 30, 12, 483920, tzinfo=UTC)
+_EXPIRES = datetime(2099, 1, 2, 3, 4, 5, 678901, tzinfo=UTC)
+
+
+def _get_as_admin(path: str) -> str:
+    keypair, jwks = _make_keypair_and_jwks()
+    token = _admin_token(keypair)
+    session_id = _seed_session_sync(tenant_id=_TENANT_A, access_token=token, operator_sub=_OP_A)
+    client, mock, _csrf = _authenticated_client(session_id=session_id, jwks=jwks)
+    try:
+        response = client.get(path)
+    finally:
+        mock.stop()
+    assert response.status_code == 200, response.text
+    return response.text
+
+
+def _assert_no_raw_iso_text(body: str) -> None:
+    """No visible text is a raw ``isoformat()`` value; attributes may carry one."""
+    text = re.sub(r"<[^>]*>", " ", body)
+    assert "T09:30:12" not in text
+    assert "T03:04:05" not in text
+
+
+def test_list_prints_times_as_utc_minutes() -> None:
+    """Created and auto-expires read ``YYYY-MM-DD HH:MM UTC`` on the list."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_grant(tenant_id=_TENANT_A, created_at=_CREATED, expires_at=_EXPIRES)
+    body = _get_as_admin("/ui/agents/grants")
+    assert ">2026-06-18 09:30 UTC</time>" in body
+    assert re.search(r"auto-expires\s*<time [^>]*>2099-01-02 03:04 UTC</time>", body), body
+    _assert_no_raw_iso_text(body)
+
+
+def test_detail_prints_times_as_utc_minutes() -> None:
+    """Expiry, Created and Updated read ``YYYY-MM-DD HH:MM UTC`` on the detail."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    grant_id = _seed_grant(tenant_id=_TENANT_A, created_at=_CREATED, expires_at=_EXPIRES)
+    body = _get_as_admin(f"/ui/agents/grants/{grant_id}")
+    assert body.count(">2026-06-18 09:30 UTC</time>") == 2
+    assert re.search(r"auto-expires\s*<time [^>]*>2099-01-02 03:04 UTC</time>", body), body
+    _assert_no_raw_iso_text(body)
 
 
 def test_detail_absent_id_is_404() -> None:

@@ -38,9 +38,9 @@ func newGroupsCmd() *cobra.Command {
 			"It lists every group that holds an operation imported from a vendor\n" +
 			"API file, for all connectors you may read. Each row shows who\n" +
 			"confirmed the group's attributes and when, and three counts:\n" +
-			"the imported operations, the ones switched on, and the ones whose\n" +
-			"stored attributes are empty (UNDECLARED). Every call of an\n" +
-			"operation with empty attributes waits for a person.\n\n" +
+			"the imported operations, the ones switched on, and the ones with\n" +
+			"empty facts (EMPTY FACTS). Every call of an operation with empty\n" +
+			"facts waits for a person.\n\n" +
 			"ENABLED counts the operations whose install setting is on, the same\n" +
 			"value `meho connector review` shows as enabled; your tenant's own\n" +
 			"on/off setting for a built-in operation is not part of it.\n\n" +
@@ -48,10 +48,12 @@ func newGroupsCmd() *cobra.Command {
 			"apart two rows with the same connector and scope: a tenant's old\n" +
 			"copy of a connector under a former product name.\n\n" +
 			"Below the table, each connector shows its imported operations that\n" +
-			"are in no group.\n\n" +
+			"are in no group, and how many of them have empty facts. An\n" +
+			"Admin confirms those in the console review drawer, on the line\n" +
+			"\"Operations in no group\".\n\n" +
 			"[connector_id] shows one connector. --unconfirmed shows only the\n" +
 			"groups that still wait: no confirmation, or an operation with empty\n" +
-			"attributes. Confirm a group with `meho connector confirm-group`.\n\n" +
+			"facts. Confirm a group with `meho connector confirm-group`.\n\n" +
 			"Role: operator.",
 		Args:          cobra.MaximumNArgs(1),
 		SilenceUsage:  true,
@@ -143,11 +145,11 @@ func getImportedGroups(
 func printGroupsTable(w io.Writer, r *api.ImportedGroupsResponse) {
 	fmt.Fprintf(w, "%d group(s) with imported operations\n", len(r.Items))
 	if len(r.Items) > 0 {
-		fmt.Fprintf(w, "%-28s %-8s %-20s %-9s %-36s %-10s %5s %7s %10s %s\n",
-			"CONNECTOR", "SCOPE", "GROUP", "STATUS", "CONFIRMED BY", "CONFIRMED", "OPS", "ENABLED", "UNDECLARED", "PRODUCT")
+		fmt.Fprintf(w, "%-28s %-8s %-20s %-9s %-36s %-10s %5s %7s %11s %s\n",
+			"CONNECTOR", "SCOPE", "GROUP", "STATUS", "CONFIRMED BY", "CONFIRMED", "OPS", "ENABLED", "EMPTY FACTS", "PRODUCT")
 		for _, g := range r.Items {
 			by, at := confirmedCells(g)
-			fmt.Fprintf(w, "%-28s %-8s %-20s %-9s %-36s %-10s %5d %7d %10d %s\n",
+			fmt.Fprintf(w, "%-28s %-8s %-20s %-9s %-36s %-10s %5d %7d %11d %s\n",
 				truncate(g.ConnectorId, 28),
 				g.Scope,
 				truncate(g.GroupKey, 20),
@@ -162,8 +164,8 @@ func printGroupsTable(w io.Writer, r *api.ImportedGroupsResponse) {
 		}
 	}
 	for _, c := range r.Connectors {
-		fmt.Fprintf(w, "%s (%s, product %s): %d imported operation(s) in no group\n",
-			c.ConnectorId, c.Scope, c.Product, c.UngroupedImportedOpCount)
+		fmt.Fprintf(w, "%s (%s, product %s): %d imported operation(s) in no group, %d with empty facts\n",
+			c.ConnectorId, c.Scope, c.Product, c.UngroupedImportedOpCount, c.UngroupedUndeclaredOpCount)
 	}
 }
 

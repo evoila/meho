@@ -755,7 +755,8 @@ async def test_a_label_with_a_line_break_stays_on_one_line_in_the_refusal(
         await _import(monkeypatch, embedding, earlier, _SPEC)
 
     text = str(refused.value)
-    assert text == "spec URI is not a valid web address"
+    assert text.startswith("spec label refused: it holds the character U+000A.")
+    assert len(text.splitlines()) == 1
     assert await _sources() == {}
 
 

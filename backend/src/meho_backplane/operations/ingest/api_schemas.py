@@ -197,9 +197,7 @@ class SpecSource(BaseModel):
             return self
         if ends_with_mark(self.uri):
             raise MarkedSpecAddressError
-        replaces = self.replaces
-        if replaces is not None and not ends_with_mark(replaces):
-            replaces = stored_spec_address(replaces)
+        replaces = None if self.replaces is None else stored_spec_address(self.replaces)
         stored = self.model_copy(
             update={"uri": stored_spec_address(self.uri), "replaces": replaces}
         )

@@ -3403,9 +3403,10 @@ understands all of it.
 - **A web address** has exactly this shape: `http` or `https` (any letter
   case), `://`, an optional name and password, a host (an ASCII name,
   IPv4, bracketed IPv6, or an internationalized name, which is turned into
-  its ASCII form first; hosts are compared in that form everywhere), an
-  optional port, path, query and fragment. Its stored form keeps the
-  scheme, host, port and path as typed (an internationalized host in ASCII)
+  its ASCII form first; hosts are compared in that form everywhere; a name
+  may hold `_` where the web library takes it), an optional port, path,
+  query and fragment. Its stored form keeps the scheme, host, port and path
+  as typed (an internationalized host in ASCII, an empty path empty)
   and leaves out the name and password, the query and the fragment. When
   one of `@`, `?`, `#` was typed, or the host was turned into ASCII,
   `;mark=` and a mark follow. The mark is a keyed one-way digest of the
@@ -3415,13 +3416,22 @@ understands all of it.
   only in letter case, a default port or percent-encoding.
 - **A label** (the name of an uploaded file, a pack's `spec:<resource>`
   label, a `file://` path or a `docs:` name the command line sends) is
-  stored as typed. A label that starts with `//`, or holds `@`, `?` or
-  `#`, is refused.
+  stored as typed, the plain space included. The label rule
+  (`LABEL_RULE`): a label cannot start with `//` and cannot hold `?`, `#`,
+  a control character or a line break; only a `file:///` path can hold
+  `@`. Its refusal names the sign. No source holds any space but U+0020, a
+  control character, or a line or paragraph separator, and an empty source
+  is refused.
 - Everything else that looks like a web address is refused with
   `InvalidSpecError` (HTTP 400) before anything is stored: `https:` with
   one slash or none, no host, a space or control character, a host that
-  httpx reads in another way, a typed `uri` that ends with a mark (a mark
-  names an earlier source, so it belongs in `replaces`). A stored form
+  httpx reads in another way or refuses (a bad IP literal; `web_url` is the
+  one place that builds the library's address object, for the stored form,
+  the download and its redirects), a typed `uri`
+  that ends with a mark (a mark names an earlier source, so it belongs in
+  `replaces`). A `replaces` value that ends with a mark gets the same checks
+  for characters and for a name and password, read as strictly as a typed
+  web address. A stored form
   longer than `MAX_STORED_ADDRESS` is refused with a text that names both
   lengths.
 - The key is the server key of the params hashes: it comes from
@@ -3461,9 +3471,12 @@ understands all of it.
   the two address tags of each ingested operation and each
   `spec_provenance.uri`. A text the import would refuse keeps what it
   shows (the scheme, host and path as stored without a name and password,
-  query or fragment; or a label's part in front of the first `@`, `?` or
-  `#`) and gets a mark of the whole text. Only a text with no host MEHO
-  reads becomes `unreadable-address` and a mark. It deletes no row and
+  query or fragment; or a label's part in front of the first `?` or `#`,
+  after the last `@` in that part, and nothing when an `@` follows the `?`
+  or `#`) and gets a mark of the whole text. Only a text with no host MEHO
+  reads becomes `unreadable-address` and a mark. A record that would share
+  a stored form with another of its scope gets a second mark, and so do the
+  tags of its operations. It deletes no row and
   writes no log line; its downgrade changes nothing. Run no import, and
   let a running import end, before the upgrade starts.
 

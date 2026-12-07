@@ -117,7 +117,11 @@ from meho_backplane.operations.ingest.schemas import (
     EndpointDescriptorProto,
     SafetyLevel,
 )
-from meho_backplane.operations.ingest.spec_address import existing_stored_form
+from meho_backplane.operations.ingest.spec_address import (
+    UnreadableSpecAddressError,
+    existing_stored_form,
+    web_url,
+)
 
 __all__ = [
     "InvalidSchemaError",
@@ -721,7 +725,11 @@ def _assert_fetchable_remote_url(url: str) -> None:
             stays path-free (no resolved IP / hostname echoed) so the
             response is not a network-topology oracle for the caller.
     """
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+        web_url(url)
+    except ValueError as exc:
+        raise UnreadableSpecAddressError from exc
     if parsed.scheme != "https":
         raise InvalidSpecError(
             f"spec URI must use the https scheme; got {parsed.scheme!r}. "
@@ -838,7 +846,7 @@ def _load_spec_bytes(spec_path_or_uri: str, content: str | None = None) -> bytes
                 f"spec content exceeds the {_MAX_SPEC_BYTES // (1024 * 1024)} MiB size limit"
             )
         return raw
-    if urlparse(spec_path_or_uri).scheme == "docs":
+    if spec_path_or_uri.lower().startswith("docs:"):
         # The ``docs:<connector-id>/<file>`` shorthand is a CLI-side
         # convenience the CLI expands to a real URI against
         # ``$CLAUDE_RDC_DOCS`` before the request reaches the backend,
@@ -889,8 +897,14 @@ def _fetch_spec_bytes(spec_path_or_uri: str) -> bytes:
         raise httpx.HTTPStatusError(
             _status_error_text(exc), request=exc.request, response=exc.response
         ) from None
-    except httpx.InvalidURL:
+    except (httpx.InvalidURL, UnreadableSpecAddressError):
         raise InvalidSpecError("spec URI is not a valid web address") from None
+    except httpx.RemoteProtocolError:
+        # The library's text can repeat the other server's redirect target.
+        address = existing_stored_form(spec_path_or_uri)
+        raise httpx.RemoteProtocolError(
+            f"the answer of the server for url '{address}' broke the HTTP rules"
+        ) from None
 
 
 def _status_error_text(exc: httpx.HTTPStatusError) -> str:
@@ -927,12 +941,15 @@ def _download_spec_bytes(spec_path_or_uri: str) -> bytes:
             # abort the read mid-flight; the ``with`` block closes the
             # socket on the redirect ``continue``, the over-cap ``raise``,
             # and the success ``return`` alike.
-            with client.stream("GET", current_url) as response:
+            with client.stream("GET", web_url(current_url)) as response:
                 if response.has_redirect_location:
                     # Resolve relative / protocol-relative Location headers
                     # against the current URL so a valid 30x to a relative
                     # path isn't rejected by the https-only guard.
-                    next_url = urljoin(current_url, str(response.headers["location"]))
+                    try:
+                        next_url = urljoin(current_url, str(response.headers["location"]))
+                    except ValueError as exc:
+                        raise UnreadableSpecAddressError from exc
                     # Re-validate the (now absolute) redirect target before
                     # following it so a 30x to a private IP is rejected here,
                     # before a socket opens to it.

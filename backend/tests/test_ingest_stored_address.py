@@ -339,7 +339,7 @@ def test_a_query_with_an_at_sign_and_no_slash_keeps_no_token(importer: Any) -> N
 
     assert imported, answer
     [(uri, _sha)] = _run(_records())
-    assert uri.startswith("https://localhost/;mark=")
+    assert uri.startswith("https://localhost;mark=")
     assert token not in answer + _run(_all_rows())
 
 
@@ -362,8 +362,14 @@ def test_the_stored_form_is_built_from_the_parts_the_download_reads(typed: str, 
 
 @pytest.mark.parametrize(
     "typed",
-    ["https://[localhost/a.yaml", "https://localhost/get a.yaml" + chr(1)],
-    ids=["unmatched-bracket", "control-character"],
+    [
+        "https://[localhost/a.yaml",
+        "https://localhost/get a.yaml" + chr(1),
+        "https://256.1.1.1/api.yaml",
+        "https://10.0.0.01/api.yaml",
+        "https://[1:2]/api.yaml",
+    ],
+    ids=["unmatched-bracket", "control-character", "ipv4-256", "ipv4-leading-zero", "ipv6-short"],
 )
 def test_an_address_the_library_cannot_read_is_a_bad_request(importer: Any, typed: str) -> None:
     imported, error = importer.ingest(typed, _FILE_C)
@@ -371,6 +377,34 @@ def test_an_address_the_library_cannot_read_is_a_bad_request(importer: Any, type
     assert not imported
     assert "not a valid web address" in error
     assert _run(_records()) == []
+
+
+@pytest.mark.parametrize(
+    ("label", "sign"),
+    [("api.yaml?x", "'?'"), ("a" + "@" + "b.yaml", "'@'"), ("//host/a.yaml", "'//'")],
+    ids=["question-mark", "at-sign", "leading-slashes"],
+)
+def test_a_label_refusal_names_the_sign(importer: Any, label: str, sign: str) -> None:
+    imported, error = importer.ingest(label, _FILE_C)
+
+    assert not imported
+    assert "spec label refused: it" in error and sign in error
+    assert "web address" not in error
+    assert _run(_records()) == []
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["my file.yaml", "file:///Users/me/My Specs/api.yaml", "file:///w/" + "@" + "scope/a.yaml"],
+    ids=["space", "file-path-with-space", "file-path-with-at-sign"],
+)
+def test_a_label_with_a_space_or_a_file_path_with_an_at_sign_is_stored(
+    importer: Any, label: str
+) -> None:
+    imported, answer = importer.ingest(label, _FILE_C)
+
+    assert imported, answer
+    assert [uri for uri, _sha in _run(_records())] == [label]
 
 
 def test_a_typed_address_with_a_mark_is_a_bad_request(importer: Any) -> None:
@@ -588,10 +622,12 @@ def _generated_table() -> list[tuple[str, list[str]]]:
         name, word = _made("n"), _made("p")
         logins.append((name + ":" + word + extra + "@", [name, word]))
     hosts = ["localhost", "127.0.0.1", "[::1]", "LOCALHOST", "bücher.localhost"]
-    hosts.append("xn--bcher-kva.localhost")
+    hosts += ["xn--bcher-kva.localhost", "h_x.localhost"]
+    # IP literals the web library refuses.
+    hosts += ["256.1.1.1", "10.0.0.01", "[1:2]"]
     schemes = ["https://", "http://", "HTTPS://", "Http://", "", "//", "https:/", "https:"]
     schemes.append("ftp://")
-    paths = ["", "/api.yaml", "/a%20b.yaml"]
+    paths = ["", "/", "/api.yaml", "/a%20b.yaml"]
     table: list[tuple[str, list[str]]] = []
     for scheme in schemes:
         for login, secret in logins:
@@ -610,8 +646,18 @@ def _generated_table() -> list[tuple[str, list[str]]]:
                     tail, values = tails[len(table) % len(tails)]
                     path = paths[len(table) % len(paths)]
                     table.append((f"{scheme}{login}{host}{port}{path}{tail}", secret + values))
-    for label in ("api.yaml", "api.yaml?", "api.yaml#", "spec:pack", "file:///tmp/a.yaml"):
-        table.append((label, []))
+    # An empty path and "/" side by side, with and without a query.
+    for head in ("https://localhost", "http://127.0.0.1:8443", "https://[::1]"):
+        for path in ("", "/"):
+            for tail in ("", "?x", "#y"):
+                table.append((head + path + tail, []))
+    labels = ["api.yaml", "my file.yaml", "spec:pack", "file:///tmp/a.yaml"]
+    labels += ["file:///Users/me/My Specs/api.yaml", "file:///work/" + "@" + "scope/api.yaml"]
+    labels += ["api.yaml?", "api.yaml#", "a" + "@" + "b.yaml", "//x/y.yaml", "a\tb.yaml"]
+    labels += ["file://host" + "@" + "x/a.yaml", "docs:v/a.yaml?x"]
+    # Only U+0020 of the spaces; no control, line or paragraph separator.
+    labels += ["a" + chr(code) + "b.yaml" for code in (0x2028, 0x2029, 0x85, 0x90, 0xA0, 0x3000)]
+    table += [(label, []) for label in labels]
     return table
 
 
@@ -627,7 +673,13 @@ def test_every_generated_source_is_refused_or_stored_safely() -> None:
         try:
             stored = stored_spec_address(typed)
         except UnreadableSpecAddressError as refused:
-            assert str(refused) == "spec URI is not a valid web address", typed
+            web = typed.lower().startswith(("http:", "https:"))
+            text = str(refused)
+            if web:
+                assert text == "spec URI is not a valid web address", typed
+            else:
+                assert text.startswith("spec label refused: it "), typed
+                assert "web address" not in text, typed
             migration_fixed += migrated.startswith("unreadable-address;mark=")
             continue
         assert not any(value in stored for value in values), typed  # (1)
@@ -655,7 +707,8 @@ def test_a_sample_of_the_generated_table_through_the_route() -> None:
             try:
                 stored = stored_spec_address(typed)
             except UnreadableSpecAddressError:
-                assert not imported and "not a valid web address" in answer, typed
+                assert not imported, typed
+                assert "not a valid web address" in answer or "spec label refused" in answer
                 assert records == []
                 continue
             assert imported, (typed, answer)
@@ -682,3 +735,74 @@ def test_one_import_works_out_its_mark_once(importer: Any, monkeypatch: pytest.M
     assert importer.ingest(_Address("a.yaml").typed, _FILE_C)[0]
 
     assert len(runs) == 1
+
+
+@pytest.mark.parametrize(
+    "replaces",
+    [
+        "https://n" + ":" + "p" + "@" + "localhost/a.yaml;mark=" + "0" * 16,
+        "api" + chr(1) + ".yaml;mark=" + "0" * 16,
+        "https:/n" + ":" + "p" + "@" + "localhost/a.yaml;mark=" + "0" * 16,
+        "api" + chr(0x2028) + ".yaml;mark=" + "0" * 16,
+    ],
+    ids=["name-and-password", "control-character", "one-slash", "line-separator"],
+)
+def test_a_replaces_value_with_a_mark_gets_the_same_checks(replaces: str) -> None:
+    spec = SpecSource(uri="https://localhost/z.yaml", replaces=replaces)
+
+    with pytest.raises(ValueError, match="spec"):
+        spec.with_stored_address()
+
+
+@pytest.mark.parametrize("code", [0x2028, 0x2029, 0x85, 0x90, 0xA0, 0x3000, 0x0A])
+def test_a_label_with_a_line_break_or_another_space_is_refused_on_one_line(code: int) -> None:
+    with pytest.raises(UnreadableSpecAddressError) as refused:
+        stored_spec_address("api" + chr(code) + ".yaml")
+
+    text = str(refused.value)
+    assert text.startswith(f"spec label refused: it holds the character U+{code:04X}.")
+    assert len(text.splitlines()) == 1 and chr(code) not in text
+
+
+def test_an_empty_source_says_so() -> None:
+    with pytest.raises(UnreadableSpecAddressError, match="the source is empty"):
+        stored_spec_address("")
+    assert existing_stored_form("").startswith("unreadable-address;mark=")
+
+
+def _plain_transport(_pin: object) -> httpx.HTTPTransport:
+    """A transport that dials 127.0.0.1 as asked (the test server is local)."""
+    return httpx.HTTPTransport()
+
+
+def test_a_redirect_to_an_address_the_library_cannot_read_is_a_download_error() -> None:
+    """A redirect target the library cannot read: a download error in MEHO's words."""
+
+    def _redirect(handler: http.server.BaseHTTPRequestHandler) -> None:
+        handler.send_response(302)
+        handler.send_header("Location", "http://[1:2]/a.yaml")
+        handler.end_headers()
+
+    def _no_log(*_args: object) -> None:
+        return None
+
+    redirecting_handler = type(
+        "_Redirect",
+        (http.server.BaseHTTPRequestHandler,),
+        {"do_GET": _redirect, "log_message": _no_log},
+    )
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), redirecting_handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with (
+            patch.object(openapi_mod, "_assert_fetchable_remote_url"),
+            patch.object(openapi_mod, "build_pinned_sync_transport", _plain_transport),
+            pytest.raises(httpx.HTTPError) as failed,
+        ):
+            openapi_mod._fetch_spec_bytes(f"http://127.0.0.1:{server.server_address[1]}/a")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert "broke the HTTP rules" in str(failed.value)
+    assert "1:2" not in str(failed.value)

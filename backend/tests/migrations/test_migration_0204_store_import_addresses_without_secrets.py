@@ -25,7 +25,7 @@ from sqlalchemy import text
 
 from meho_backplane.db.engine import reset_engine_for_testing
 from meho_backplane.db.migrations import alembic_config
-from meho_backplane.operations.ingest.spec_address import stored_spec_address
+from meho_backplane.operations.ingest.spec_address import existing_stored_form, stored_spec_address
 from meho_backplane.settings import get_settings
 
 _REVISION = "0204"
@@ -124,7 +124,7 @@ def test_upgrade_writes_the_stored_form_and_deletes_no_row(
     assert stored_first != stored_second
     after = _rows(sync_url)
     no_slash_tags = json.loads(after["tags"].pop("GET:/no-slash"))
-    assert no_slash_tags[-1].startswith("spec:https://localhost/;mark=")
+    assert no_slash_tags[-1].startswith("spec:https://localhost;mark=")
     unreadable_tags = json.loads(after["tags"].pop("GET:/unreadable"))
     assert unreadable_tags[-1].startswith("spec:unreadable-address;mark=")
     assert token not in json.dumps([no_slash_tags, unreadable_tags])
@@ -165,6 +165,8 @@ def test_upgrade_keeps_records_apart_that_differ_only_in_form(
         "//" + name + ":" + word + "@" + "localhost/x?q=" + token,
         "https://xn--bcher-kva.localhost/a.yaml",
         "https://bücher.localhost/a.yaml",
+        "https://256.1.1.1/a.yaml?sig=" + token,
+        "https://[1:2]/a.yaml",
     ]
     for index, typed in enumerate(texts):
         _record(sync_url, typed, f"sha-{index}")
@@ -182,3 +184,25 @@ def test_upgrade_keeps_records_apart_that_differ_only_in_form(
     assert by_sha["sha-7"].startswith("https://xn--bcher-kva.localhost/a.yaml;mark=")
     for value in (token, name, word):
         assert value not in json.dumps(records)
+    assert by_sha["sha-8"].startswith("https://256.1.1.1/a.yaml;mark=")
+    assert by_sha["sha-9"].startswith("https://[1:2]/a.yaml;mark=")
+
+
+def test_a_record_with_a_second_mark_gives_it_to_its_operations(
+    alembic_cfg: tuple[Config, str], copy_migrated_db: Callable[[Config, str], None]
+) -> None:
+    """A record whose stored form another record of its scope has already."""
+    cfg, sync_url = alembic_cfg
+    copy_migrated_db(cfg, _DOWN_REVISION)
+    taken = existing_stored_form("api.yaml?")
+    _record(sync_url, taken, "sha-stored")
+    _record(sync_url, "api.yaml?", "sha-old")
+    _seed(sync_url, "GET:/old", "ingested", ["spec:api.yaml?"])
+
+    command.upgrade(cfg, _REVISION)
+
+    records = {sha: uri for uri, sha in _rows(sync_url)["records"]}
+    assert records["sha-stored"] == taken
+    assert records["sha-old"].startswith(taken + ";mark=")
+    tags = json.loads(_rows(sync_url)["tags"]["GET:/old"])
+    assert tags == [f"spec:{records['sha-old']}"]

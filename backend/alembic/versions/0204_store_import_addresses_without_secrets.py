@@ -21,10 +21,18 @@ out. This step writes that form into the rows of earlier imports.
   Two records whose addresses differ only in a left-out part get two
   different marks, so both stay, each with its own checksum.
 
-A text the import would refuse (an address MEHO does not read fully, a
-label with ``@``, ``?`` or ``#``) keeps the part in front of those signs, or
-``unreadable-address``, and gets a mark of the whole text. Two records of one
-scope that get one stored form keep two by a second mark.
+A text the import would refuse keeps what it shows, and gets a mark of the
+whole text
+(:func:`~meho_backplane.operations.ingest.spec_address.existing_stored_form`):
+
+* with ``scheme://`` or ``//`` and a host MEHO reads: the head, the host and
+  the path as stored, without a name and password, a query or a fragment;
+* a label: the part in front of the first ``?`` or ``#``, after the last
+  ``@`` in that part (nothing when an ``@`` follows the ``?`` or ``#``);
+* anything else: ``unreadable-address``.
+
+Two records of one scope that would get one stored form keep two by a second
+mark, and the tags of their operations get the same form.
 
 The step deletes no row and writes no log line. It makes each mark with the
 key the running pods use: the Helm chart gives ``PARAMS_HASH_KEY`` from one
@@ -101,31 +109,8 @@ def upgrade() -> None:
     """Write the stored form of each import address; delete nothing."""
     stored_spec_address = _stored_form()
     bind = op.get_bind()
-    descriptor = sa.table(
-        "endpoint_descriptor",
-        sa.column("id", sa.Uuid()),
-        sa.column("source_kind", sa.Text()),
-        sa.column("tags", sa.JSON().with_variant(postgresql.JSONB(), "postgresql")),
-    )
-    rows = bind.execute(
-        sa.select(descriptor.c.id, descriptor.c.tags).where(descriptor.c.source_kind == "ingested")
-    ).all()
-    tag_updates = [
-        {"row_id": row_id, "new_tags": new_tags}
-        for row_id, tags in rows
-        if isinstance(tags, list)
-        and (new_tags := _stored_tags(tags, stored_spec_address)) is not None
-    ]
-    if tag_updates:
-        bind.execute(
-            sa.update(descriptor)
-            .where(descriptor.c.id == sa.bindparam("row_id"))
-            .values(tags=sa.bindparam("new_tags")),
-            tag_updates,
-        )
-
     provenance = sa.table("spec_provenance", sa.column("id"), sa.column("uri"))
-    uri_updates = _record_updates(bind, stored_spec_address)
+    uri_updates, again = _record_updates(bind, stored_spec_address)
     if uri_updates:
         bind.execute(
             sa.update(provenance)
@@ -134,14 +119,41 @@ def upgrade() -> None:
             uri_updates,
         )
 
+    descriptor = sa.table(
+        "endpoint_descriptor",
+        *(sa.column(name) for name in ("id", "tenant_id", "product", "version", "impl_id")),
+        sa.column("source_kind", sa.Text()),
+        sa.column("tags", sa.JSON().with_variant(postgresql.JSONB(), "postgresql")),
+    )
+    rows = bind.execute(sa.select(descriptor).where(descriptor.c.source_kind == "ingested")).all()
+    tag_updates = []
+    for row in rows:
+        scope = (row.tenant_id, row.product, row.version, row.impl_id)
 
-def _record_updates(bind: sa.engine.Connection, stored: Callable[[str], str]) -> list[Any]:
+        def stored(text: str, scope: tuple[Any, ...] = scope) -> str:
+            # A record that got a second mark: its operations carry the same form.
+            return again.get((*scope, text)) or stored_spec_address(text)
+
+        if isinstance(row.tags, list) and (new_tags := _stored_tags(row.tags, stored)) is not None:
+            tag_updates.append({"row_id": row.id, "new_tags": new_tags})
+    if tag_updates:
+        bind.execute(
+            sa.update(descriptor)
+            .where(descriptor.c.id == sa.bindparam("row_id"))
+            .values(tags=sa.bindparam("new_tags")),
+            tag_updates,
+        )
+
+
+def _record_updates(
+    bind: sa.engine.Connection, stored: Callable[[str], str]
+) -> tuple[list[Any], dict[tuple[Any, ...], str]]:
     """The new address of each file record whose stored form differs.
 
-    Two records of one scope can get one stored form when their old texts
-    differ only in letter case or in the spelling of the host. The second
-    one then gets a mark of its whole old text as well, so the unique index
-    holds and no row is deleted.
+    Two records of one scope could get one stored form. The second one then
+    gets a mark of its whole old text as well, so the unique index holds and
+    no row is deleted; the second value maps ``(scope, old text)`` to that
+    form, so the tags of its operations get it too.
     """
     from meho_backplane.operations._validate import compute_address_mark
 
@@ -152,6 +164,7 @@ def _record_updates(bind: sa.engine.Connection, stored: Callable[[str], str]) ->
     rows = bind.execute(sa.select(provenance)).all()
     taken = {(row.tenant_id, row.product, row.version, row.impl_id, row.uri) for row in rows}
     updates = []
+    again: dict[tuple[Any, ...], str] = {}
     for row in rows:
         new_uri = stored(row.uri)
         if new_uri == row.uri:
@@ -159,9 +172,10 @@ def _record_updates(bind: sa.engine.Connection, stored: Callable[[str], str]) ->
         scope = (row.tenant_id, row.product, row.version, row.impl_id)
         if (*scope, new_uri) in taken:
             new_uri += f";mark={compute_address_mark('again' + chr(10) + row.uri)}"
+            again[(*scope, row.uri)] = new_uri
         taken.add((*scope, new_uri))
         updates.append({"row_id": row.id, "new_uri": new_uri})
-    return updates
+    return updates, again
 
 
 def downgrade() -> None:

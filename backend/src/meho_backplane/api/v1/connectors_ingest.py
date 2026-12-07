@@ -307,6 +307,7 @@ from meho_backplane.operations.ingest.source_replacement import (
     ConflictingReplacesError,
     ensure_one_decision_per_source,
     ensure_person_may_replace,
+    stored_specs,
 )
 from meho_backplane.operations.meta_tools import ConnectorNotIngestedError
 from meho_backplane.operations.op_policy import OpPolicyEditError, OverrideNotFoundError
@@ -551,6 +552,7 @@ async def ingest_endpoint(
         llm_client_factory=llm_client_factory,
     )
     _authorize_write_scope_or_403(service, resolved.tenant_id)
+    resolved = resolved.model_copy(update={"specs": await _stored_specs_or_400(resolved.specs)})
     _authorize_source_replacement_or_403(operator, resolved.specs)
     if body.dry_run or not body.async_:
         return await _run_sync_ingest(
@@ -627,6 +629,18 @@ def _authorize_source_replacement_or_403(operator: Operator, specs: list[SpecSou
         raise HTTPException(http_status.HTTP_403_FORBIDDEN, str(exc)) from exc
     except ConflictingReplacesError as exc:
         raise HTTPException(http_status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+
+
+async def _stored_specs_or_400(specs: list[SpecSource]) -> list[SpecSource]:
+    """The specs with their stored forms, worked out once and off the event loop.
+
+    An address MEHO does not read fully is refused with HTTP 400 before
+    either branch, so a background import starts only with stored forms.
+    """
+    try:
+        return await asyncio.to_thread(stored_specs, specs)
+    except InvalidSpecError as exc:
+        raise _spec_error_http_exception(exc) from exc
 
 
 async def _run_sync_ingest(
@@ -1670,6 +1684,7 @@ async def apply_op_edit(
     person_present: bool,
     prefer: ConnectorScopePreference | None = None,
     one_copy_only: bool = False,
+    in_no_group_only: bool = False,
 ) -> EditOpResponse:
     """Run one per-op edit and map service errors to HTTP errors.
 
@@ -1677,7 +1692,9 @@ async def apply_op_edit(
     with ``person_present=True``: the web session is the person, #4711).
     The console names the copy the person picked with *prefer*, as on the
     review read, and sets *one_copy_only*: an edit that names no copy of an
-    id stored in more than one copy is refused with ``409``.
+    id stored in more than one copy is refused with ``409``. The switch of
+    an operation in no group sets *in_no_group_only*: an operation that is
+    in a group at the moment of the write is refused with ``400``.
     """
     service = ReviewService(operator)
     # Forward custom_description only when the operator supplied one. The
@@ -1694,6 +1711,7 @@ async def apply_op_edit(
         "person_present": person_present,
         "prefer": prefer,
         "one_copy_only": one_copy_only,
+        "in_no_group_only": in_no_group_only,
     }
     if body.custom_description is not None:
         edit_op_overrides["custom_description"] = body.custom_description

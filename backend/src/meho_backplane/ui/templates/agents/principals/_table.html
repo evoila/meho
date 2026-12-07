@@ -49,7 +49,7 @@
               <td class="text-xs text-muted break-all">{{ principal.owner_sub }}</td>
               <td class="text-xs text-muted break-all">{{ principal.created_by_sub }}</td>
               <td class="text-xs text-subtle" data-created-at="{{ principal.created_at.isoformat() }}">
-                {{ principal.created_at.isoformat() }}
+                <time datetime="{{ principal.created_at.isoformat() }}">{{ principal.created_at.strftime("%Y-%m-%d %H:%M UTC") }}</time>
               </td>
               {% if can_write %}
                 <td class="text-right">

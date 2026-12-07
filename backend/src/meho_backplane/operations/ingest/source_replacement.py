@@ -43,8 +43,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.db.models import EndpointDescriptor, SpecProvenance
+from meho_backplane.operations.ingest._internals import OP_SOURCE_REPLACED, write_audit_row
+from meho_backplane.operations.ingest._llm_grouping_internals import build_connector_id
 from meho_backplane.operations.ingest._upsert import source_identity, source_of_tags
 from meho_backplane.operations.ingest.api_schemas import SpecSource
+from meho_backplane.operations.ingest.exceptions import InvalidSpecError
+from meho_backplane.operations.ingest.spec_address import existing_stored_form
 from meho_backplane.operations.ingest.spec_provenance import load_spec_provenance
 
 __all__ = [
@@ -55,8 +59,11 @@ __all__ = [
     "ensure_one_decision_per_source",
     "ensure_person_may_replace",
     "forget_unused_sources",
+    "record_replacement",
     "record_source",
+    "sources_by_operation",
     "sources_replaced_by",
+    "stored_specs",
 ]
 
 #: The refusal text when a login that is not a person sets ``replaces``.
@@ -96,6 +103,19 @@ class SourceClaim:
     replaces: str | None = None
 
 
+def stored_specs(specs: Sequence[SpecSource]) -> list[SpecSource]:
+    """Return *specs* with the stored form of each address.
+
+    An address that cannot be read, or a typed ``uri`` that ends with a mark,
+    is refused with :class:`InvalidSpecError` (HTTP 400) before anything is
+    stored.
+    """
+    try:
+        return [spec.with_stored_address() for spec in specs]
+    except ValueError as exc:
+        raise InvalidSpecError(str(exc)) from None
+
+
 def ensure_person_may_replace(operator: Operator, specs: Sequence[SpecSource]) -> None:
     """Refuse a spec with ``replaces`` from an agent, service or runner login.
 
@@ -118,7 +138,7 @@ def ensure_one_decision_per_source(specs: Sequence[SpecSource]) -> None:
         decision = None if spec.replaces is None else source_identity(spec.replaces)
         if decisions.setdefault(address, decision) != decision:
             raise ConflictingReplacesError(
-                f"Two specs of this import have the address {spec.uri!r} and say "
+                f"Two specs of this import have the address {address!r} and say "
                 "different things about the earlier source they replace. Give each "
                 "file its own address, or import them one at a time."
             )
@@ -167,6 +187,13 @@ async def sources_replaced_by(
     return frozenset(earlier)
 
 
+async def sources_by_operation(
+    session: AsyncSession, coords: ConnectorCoordinates
+) -> dict[str, str]:
+    """Each ingested operation of the connector and its source, by the source's one name."""
+    return dict(await _operation_sources(session, coords))
+
+
 async def record_source(
     session: AsyncSession,
     coords: ConnectorCoordinates,
@@ -209,6 +236,65 @@ async def record_source(
     await session.flush()
 
 
+async def record_replacement(
+    session: AsyncSession,
+    coords: ConnectorCoordinates,
+    claim: SourceClaim,
+    replaced: Iterable[str],
+    *,
+    operator: Operator | None,
+) -> None:
+    """Write one audit row when the file of *claim* replaced earlier sources.
+
+    *replaced* holds only sources that lost at least one operation to this
+    file (:func:`sources_by_operation`, read before the file was written):
+    a ``replaces`` label that names no such source is in no audit row.
+
+    The row names the earlier sources and the new address, each in its stored
+    form, and the person or login that ran the import. It is written in
+    *session*, so a refused import or a dry run leaves no row. Nothing is
+    written when no earlier source was replaced, or when no login ran the
+    import.
+    """
+    earlier = sorted({existing_stored_form(uri) for uri in replaced})
+    if not earlier or operator is None:
+        return
+    await write_audit_row(
+        session,
+        operator_sub=operator.sub,
+        operator_tenant_id=operator.tenant_id,
+        op_id=OP_SOURCE_REPLACED,
+        payload={
+            "connector_id": build_connector_id(coords.product, coords.version, coords.impl_id),
+            "tenant_id": None if coords.tenant_id is None else str(coords.tenant_id),
+            "replaced_sources": earlier,
+            "source": existing_stored_form(claim.uri),
+        },
+    )
+
+
+async def _operation_sources(
+    session: AsyncSession, coords: ConnectorCoordinates
+) -> list[tuple[str, str]]:
+    """``(op_id, source)`` of each ingested operation of the connector that has a source."""
+    scope = select(EndpointDescriptor.op_id, EndpointDescriptor.tags).where(
+        EndpointDescriptor.product == coords.product,
+        EndpointDescriptor.version == coords.version,
+        EndpointDescriptor.impl_id == coords.impl_id,
+        EndpointDescriptor.source_kind == "ingested",
+    )
+    rows = await session.execute(
+        scope.where(EndpointDescriptor.tenant_id.is_(None))
+        if coords.tenant_id is None
+        else scope.where(EndpointDescriptor.tenant_id == coords.tenant_id)
+    )
+    return [
+        (op_id, source_identity(source))
+        for op_id, row_tags in rows
+        if (source := source_of_tags(row_tags or [])) is not None
+    ]
+
+
 async def forget_unused_sources(
     session: AsyncSession, coords: ConnectorCoordinates, replaced: Iterable[str]
 ) -> None:
@@ -220,23 +306,7 @@ async def forget_unused_sources(
     earlier = {source_identity(uri) for uri in replaced}
     if not earlier:
         return
-    scope = select(EndpointDescriptor.tags).where(
-        EndpointDescriptor.product == coords.product,
-        EndpointDescriptor.version == coords.version,
-        EndpointDescriptor.impl_id == coords.impl_id,
-        EndpointDescriptor.source_kind == "ingested",
-    )
-    tags = await session.execute(
-        scope.where(EndpointDescriptor.tenant_id.is_(None))
-        if coords.tenant_id is None
-        else scope.where(EndpointDescriptor.tenant_id == coords.tenant_id)
-    )
-    in_use = {
-        source_identity(source)
-        for (row_tags,) in tags
-        if (source := source_of_tags(row_tags or [])) is not None
-    }
-    unused = earlier - in_use
+    unused = earlier - {source for _op, source in await _operation_sources(session, coords)}
     rows = await load_spec_provenance(
         session,
         tenant_id=coords.tenant_id,

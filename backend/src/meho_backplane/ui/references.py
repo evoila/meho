@@ -75,6 +75,7 @@ from meho_backplane.db.models import (
     RunbookRun,
     Target,
 )
+from meho_backplane.db.timestamps import as_utc
 from meho_backplane.operations._audit import payload_session_from_client
 from meho_backplane.operations._lookup import parse_connector_id, visible_scope_clause
 
@@ -355,11 +356,7 @@ def humanize_relative(then: datetime, *, now: datetime) -> str:
     treated as the UTC it was written as rather than raising on the
     aware-minus-naive subtraction.
     """
-    if then.tzinfo is None:
-        then = then.replace(tzinfo=UTC)
-    if now.tzinfo is None:
-        now = now.replace(tzinfo=UTC)
-    delta = int((now - then).total_seconds())
+    delta = int((as_utc(now) - as_utc(then)).total_seconds())
     if delta < 60:
         return "just now"
     if delta < 3600:

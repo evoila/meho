@@ -5329,7 +5329,7 @@ def test_ingest_catalog_entry_vmware_9_0_html_portal_returns_422(
     assert detail["detail"] == "catalog_entry_upstream_not_spec"
     assert detail["catalog_entry"] == "vmwaret1211/9.0"
     assert detail["upstream_url"] == portal_url
-    assert detail["content_type"] == "text/html; charset=utf-8"
+    assert detail["content_type"] == "text/html"
     # T11 convention: the human-readable message names the values, the
     # remediation imperative, and the doc reference.
     assert "explicit-quadruple shape" in detail["message"]
@@ -5384,7 +5384,7 @@ def test_ingest_catalog_entry_sddc_manager_9_0_html_portal_returns_422(
     assert detail["detail"] == "catalog_entry_upstream_not_spec"
     assert detail["catalog_entry"] == "sddct1211/9.0"
     assert detail["upstream_url"] == portal_url
-    assert detail["content_type"] == "text/html; charset=utf-8"
+    assert detail["content_type"] == "text/html"
 
 
 def test_ingest_explicit_quadruple_html_upstream_returns_422_without_catalog_field(

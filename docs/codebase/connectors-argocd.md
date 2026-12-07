@@ -374,6 +374,10 @@ Writes go through the connector's `_write_json` helper (POST/PUT/DELETE,
 which the base `HttpConnector._request_json` deliberately refuses for
 non-idempotent methods.
 
+Every write names the content type `application/json`, also a write with
+no body. The application delete has no body, and argocd-server answers a
+write without this content type with HTTP 415.
+
 ### execute() shim
 
 `execute()` synthesises a system `Operator` with

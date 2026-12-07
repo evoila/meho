@@ -39,6 +39,7 @@ from sqlalchemy import select
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, OperationRun, OperationRunStatus
+from meho_backplane.db.timestamps import as_utc
 from meho_backplane.operations.approval_context import resolve_target_names
 from meho_backplane.operations.approval_outcome import resume_outcome
 from meho_backplane.operations.approval_outcome_check import (
@@ -63,6 +64,7 @@ from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_sessi
 from meho_backplane.ui.routes.approvals.render import (
     RESULT_STATE_PILL,
     STATUS_PILL_CLASS,
+    chain_of_row,
     console_result_state,
     operation_of,
     operations_for,
@@ -162,12 +164,7 @@ def _run_of_latest_attempt(row: ApprovalRequest, run: OperationRun | None) -> Op
     """
     if run is None or row.rerun_started_at is None:
         return run
-    return run if _as_utc(run.created_at) >= _as_utc(row.rerun_started_at) else None
-
-
-def _as_utc(value: datetime) -> datetime:
-    """Treat a naive datetime (the SQLite test driver) as UTC."""
-    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    return run if as_utc(run.created_at) >= as_utc(row.rerun_started_at) else None
 
 
 def _run_is_young(row: ApprovalRequest) -> bool:
@@ -317,6 +314,13 @@ def build_run_watch_router() -> APIRouter:
         session: UISessionContext = _require_session,
     ) -> HTMLResponse:
         """One row of the approvals list, as it is now."""
+        # FastAPI publishes this docstring as the route description, and
+        # ``cli/api/openapi.json`` is a checked-in snapshot of it, so the
+        # explanation lives here instead of in the docstring: the row
+        # carries its chain step and its blocked earlier steps, like the
+        # row the list rendered. This answer replaces that row, so leaving
+        # them out would take the step badge and the warning off a chain
+        # row every time the list refreshed itself.
         row, live = await _live_for(session.tenant_id, request_id)
         operations = await operations_for(
             get_sessionmaker(), tenant_id=session.tenant_id, rows=[row]
@@ -325,10 +329,13 @@ def build_run_watch_router() -> APIRouter:
             target_names = await resolve_target_names(
                 db_session, tenant_id=session.tenant_id, requests=[row]
             )
+        chain, blocked = await chain_of_row(session.tenant_id, row)
         req = project_request_to_view(
             row,
+            chain=chain,
             target_name=target_names.get(row.target_id) if row.target_id else None,
             operation=operation_of(operations, row),
+            chain_blocks=blocked,
         )
         req["live"] = live
         context: dict[str, object] = {

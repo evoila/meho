@@ -35,9 +35,9 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 
+from meho_backplane.db.timestamps import as_utc
 from meho_backplane.operations.addon_automation import active_automation_surface
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
-from meho_backplane.ui.routes.checks.views import coerce_utc_aware
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_automation_router"]
@@ -77,8 +77,8 @@ def build_automation_router() -> APIRouter:
                     "badge-success" if provider.contract_compatible else "badge-error"
                 ),
                 "compat_label": ("compatible" if provider.contract_compatible else "incompatible"),
-                "paired_at": coerce_utc_aware(provider.paired_at),
-                "last_seen": coerce_utc_aware(provider.last_seen_at),
+                "paired_at": as_utc(provider.paired_at),
+                "last_seen": as_utc(provider.last_seen_at),
                 "surfaces": [
                     {
                         "kind": entry.kind.value,

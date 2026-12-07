@@ -162,7 +162,9 @@ from meho_backplane.operations.ingest.source_replacement import (
     ConnectorCoordinates,
     SourceClaim,
     forget_unused_sources,
+    record_replacement,
     record_source,
+    sources_by_operation,
     sources_replaced_by,
 )
 from meho_backplane.operations.ingest.spec_corrections import apply_spec_corrections
@@ -840,8 +842,10 @@ async def _register_in_session(
     for index, (spec_source, operations) in enumerate(batches):
         claim = coords.claims[index] if coords.claims else None
         replaces = frozenset[str]()
+        before: dict[str, str] = {}
         if claim is not None:
             replaces = await sources_replaced_by(session, coords.scope, claim)
+            before = await sources_by_operation(session, coords.scope)
         replaced |= replaces
         for proto in operations:
             _refuse_clash_within_import(tally, coords, spec_source, proto.op_id)
@@ -863,6 +867,14 @@ async def _register_in_session(
                 claim,
                 operator_sub=None if operator is None else operator.sub,
             )
+            # Only sources that lost an operation to this file are named.
+            lost = {
+                before[proto.op_id]
+                for proto in operations
+                if proto.op_id in before and tally.written_by.get(proto.op_id) == spec_source
+            }
+            real = [uri for uri in replaces if source_identity(uri) in lost]
+            await record_replacement(session, coords.scope, claim, real, operator=operator)
     await forget_unused_sources(session, coords.scope, replaced)
 
     safety_changes = await _collect_safety_changes(

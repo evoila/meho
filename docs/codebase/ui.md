@@ -2179,11 +2179,12 @@ with its own recent rows. On a reconnect the browser's `Last-Event-Id` wins. The
 (`?wall=1`) uses the same Target and Principal filters for the preload
 and the stream.
 
-Each row names the agent that published first (`owner_sub`, else
-`principal_sub`). Only a hosted run records a person the agent acts for:
-on a row with `admission` `hosted_run` and a `principal_sub` that is not
-the agent, the row says "for" that person. A registered agent on its own
-login acts for no one, so its row has no "for". The agent's badge is no
+Each row names the agent that published (`owner_sub`, else
+`principal_sub`), and no one else. The row does not say for whom the
+agent acts: a stored row of a hosted run looks the same when a person
+started the run and when the agent started it with its own login. So the
+row has no "for" text, and the details block has no "Acts for" field.
+This holds for every kind of run. The agent's badge is no
 link: no Audit filter finds the rows of a hosted run's agent. Rows are ordered by the timestamp text with the seconds
 fraction padded to six digits (a JavaScript `Date` keeps only three), and
 by the row key only for equal times.
@@ -2454,8 +2455,8 @@ same on a laptop:
 * **Details.** A tap on the announcement text (or on its "Details"
   button, which carries `aria-expanded`) folds out a details block under
   the row on every screen width: the full text, the UTC time, "Agent",
-  "Acts for", targets, claim metadata and the audit links (`detailsOpen`,
-  local to the row).
+  targets, claim metadata and the audit links (`detailsOpen`, local to
+  the row).
 * **Sidebar.** `base.html` starts the sidebar closed on every page load
   below `lg`, so a phone shows the page and not the menu. Before, the
   saved open/closed choice (`meho.sidebar`, default open) opened the menu

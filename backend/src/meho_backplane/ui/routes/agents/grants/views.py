@@ -43,6 +43,7 @@ from fastapi.responses import HTMLResponse
 
 from meho_backplane.agents.grant_schemas import AgentGrantRead
 from meho_backplane.agents.grants import AgentGrantService
+from meho_backplane.db.timestamps import as_utc
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import (
     CSRF_COOKIE_NAME,
@@ -136,8 +137,9 @@ def _row_context(grant: AgentGrantRead) -> dict[str, object]:
         "verdict": grant.verdict,
         "verdict_badge": verdict_badge_class(grant.verdict),
         "created_by_sub": grant.created_by_sub,
-        "created_at": grant.created_at,
-        "expires_at": grant.expires_at,
+        # SQLite returns these columns naive; the templates print "UTC".
+        "created_at": as_utc(grant.created_at),
+        "expires_at": as_utc(grant.expires_at),
         # A grant with an expiry is a time-bounded elevation; the
         # template branches on this to label it "elevation" + show the
         # auto-expiry plainly rather than "permanent".
@@ -150,7 +152,7 @@ def _detail_context(grant: AgentGrantRead) -> dict[str, object]:
     return {
         **_row_context(grant),
         "tenant_id": str(grant.tenant_id),
-        "updated_at": grant.updated_at,
+        "updated_at": as_utc(grant.updated_at),
     }
 
 

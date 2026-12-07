@@ -81,6 +81,8 @@
     >Classify this group</a>
   </p>
 {% endif %}
+{#- The tenant's own setting for every operation of the group. -#}
+{% include "connectors/_review_group_tenant_setting.html" %}
 {% if ops %}
   <ul class="divide-y divide-base-300" role="list" data-group-ops="{{ group_key }}">
     {% for op in ops %}

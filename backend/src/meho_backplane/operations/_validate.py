@@ -30,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 from collections.abc import Callable
 from typing import Any, Final, Literal
 
@@ -70,6 +71,7 @@ __all__ = [
     "InstallKeyMissingError",
     "InvalidOpSchemaError",
     "ParamsCheck",
+    "compute_address_mark",
     "compute_audit_digest_hash",
     "compute_audit_params_hash",
     "compute_params_hash",
@@ -292,6 +294,43 @@ def compute_value_fingerprint(value: bytes) -> str:
     """
     message = _VALUE_FINGERPRINT_PREFIX + value
     return hmac.new(_params_hash_key(), message, hashlib.sha256).hexdigest()
+
+
+#: Prefix for :func:`compute_address_mark`, so a mark never equals another
+#: keyed hash of the same text.
+_ADDRESS_MARK_PREFIX: Final[bytes] = b"meho-spec-address-v1\x00"
+
+
+#: The work factor of :func:`compute_address_mark` (scrypt: 16 MiB of memory,
+#: a few tens of milliseconds per mark), so a guess at a left-out password
+#: costs as much to test as one mark.
+_ADDRESS_MARK_SCRYPT_N: Final[int] = 2**14
+
+
+def compute_address_mark(left_out: str) -> str:
+    """Return the mark that stands for the left-out parts of an import address.
+
+    The left-out parts can hold a password, so the mark comes from scrypt, a
+    slow function made for passwords, with the server key
+    (:func:`_params_hash_key`) and its own prefix as the salt. It is 16 hex
+    characters long. Every pod of an install gets the same mark for the same
+    text, and another key gives another mark. Without the server key the
+    left-out text cannot be checked against a mark.
+
+    The key is the one :func:`_params_hash_key` gives, read from the same two
+    variables (``PARAMS_HASH_KEY``, else ``DATABASE_URL``) without the other
+    settings, so a database upgrade with only those variables can make marks.
+    """
+    own_key = os.environ.get("PARAMS_HASH_KEY", "").strip()
+    key = _derive_key(own_key or os.environ["DATABASE_URL"])
+    return hashlib.scrypt(
+        left_out.encode("utf-8"),
+        salt=_ADDRESS_MARK_PREFIX + key,
+        n=_ADDRESS_MARK_SCRYPT_N,
+        r=8,
+        p=1,
+        dklen=8,
+    ).hex()
 
 
 def _unkeyed_params_hash(params: dict[str, Any]) -> str:

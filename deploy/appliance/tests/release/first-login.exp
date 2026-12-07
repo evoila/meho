@@ -1,0 +1,70 @@
+#!/usr/bin/expect -f
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+#
+# first-login.exp <address> <key file> <known hosts file>: the first Linux
+# login as admin on a new appliance (#4816). First start marks the wizard's
+# password as expired, and OpenSSH runs no command without a terminal until
+# it is changed. So this script opens a session with a terminal (ssh -tt),
+# gives the old password once and the new one twice, as an admin types them.
+#
+# The passwords come from the environment, never from the command line:
+# MEHO_ADMIN_OLD_PASSWORD and MEHO_ADMIN_NEW_PASSWORD. Nothing is logged.
+#
+# Exit codes: 0 the password is changed; 1 SSH does not let admin in yet;
+# 2 the appliance did not ask for the change, or refused it.
+
+if {[llength $argv] != 3} {
+    puts stderr "usage: first-login.exp <address> <key file> <known hosts file>"
+    exit 2
+}
+lassign $argv address key known_hosts
+set old $env(MEHO_ADMIN_OLD_PASSWORD)
+set new $env(MEHO_ADMIN_NEW_PASSWORD)
+log_user 0
+set timeout 60
+
+spawn ssh -tt -i $key -o IdentitiesOnly=yes -o BatchMode=no -o ConnectTimeout=10 \
+    -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$known_hosts \
+    -o PubkeyAuthentication=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
+    admin@$address
+
+expect {
+    -nocase -re {current password: ?$} { send -- "$old\r" }
+    -nocase -re {permission denied|connection refused|timed out|no route|closed} {
+        puts stderr "SSH does not let admin in yet."
+        exit 1
+    }
+    -re {\$ $} {
+        puts stderr "The appliance did not ask for a new password: the wizard password is not expired."
+        exit 2
+    }
+    timeout { puts stderr "SSH did not answer within 60 seconds."; exit 1 }
+    eof { puts stderr "SSH closed before the password change."; exit 1 }
+}
+expect {
+    -nocase -re {new password: ?$} { send -- "$new\r" }
+    timeout { puts stderr "The appliance did not ask for the new password."; exit 2 }
+    eof { puts stderr "The appliance refused the old password."; exit 2 }
+}
+expect {
+    -nocase -re {retype new password: ?$} { send -- "$new\r" }
+    -nocase -re {bad password[^\r\n]*} {
+        puts stderr "The appliance refused the new password: $expect_out(0,string)"
+        exit 2
+    }
+    timeout { puts stderr "The appliance did not ask to type the new password again."; exit 2 }
+    eof { puts stderr "The appliance refused the new password."; exit 2 }
+}
+expect {
+    -nocase -re {updated successfully} {}
+    -nocase -re {bad password[^\r\n]*} {
+        puts stderr "The appliance refused the new password: $expect_out(0,string)"
+        exit 2
+    }
+    timeout { puts stderr "The password change did not finish."; exit 2 }
+    eof { puts stderr "SSH closed before the password change finished."; exit 2 }
+}
+# After the change, SSH closes the session; the next login takes the key.
+expect eof
+exit 0

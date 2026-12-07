@@ -79,6 +79,7 @@ from meho_backplane.operations.ingest import (
     IngestRequest,
     SpecSource,
 )
+from meho_backplane.operations.ingest.spec_address import MAX_STORED_ADDRESS
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
 from meho_backplane.ui.templating import get_templates
@@ -116,8 +117,9 @@ PRODUCT_MAX = 64
 VERSION_MAX = 64
 IMPL_ID_MAX = 128
 CATALOG_ENTRY_MAX = 128
-#: The cap of the "replaces an earlier source" field (``SpecSource.replaces``).
-REPLACES_MAX = 2048
+#: The cap of the "replaces an earlier source" field: the one limit of
+#: ``SpecSource.replaces``, so every stored form MEHO shows fits.
+REPLACES_MAX = MAX_STORED_ADDRESS
 #: Cap the number of spec-uri rows the form accepts (the schema caps
 #: ``specs`` at 16); a longer list is a malformed / fuzzed body. Each
 #: URI's own length is bounded by the template ``maxlength`` + the
@@ -323,6 +325,7 @@ async def render_modal(
     context: dict[str, Any] = {
         "catalog_entries": _build_catalog_entries(catalog),
         "csrf_token": csrf_token,
+        "replaces_max": REPLACES_MAX,
     }
     response = get_templates().TemplateResponse(
         request,

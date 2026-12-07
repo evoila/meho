@@ -42,6 +42,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from html.parser import HTMLParser
 from typing import Any
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -815,19 +816,58 @@ class TestLivePreload:
         before, after = response.text.split("data-broadcast-publisher", 1)
         assert before.rsplit("<", 1)[1].startswith("span")
         assert "href" not in before.rsplit("<", 1)[1]
-        assert after.index('x-text="publisherOf(ev)"') < after.index("data-broadcast-acting-for")
+        assert 'x-text="publisherOf(ev)"' in after
         assert "auditUrlForPrincipal" not in _FEED_JS.read_text()
 
 
 # ---------------------------------------------------------------------------
-# Agent and "for" on a row: stored rows through the real script
+# What a row shows: stored rows through the real script and the row markup
 # ---------------------------------------------------------------------------
 
 _AGENT_CLIENT = "agent:night-shift"
+_AGENT_LOGIN = "service-account-night-shift"
+_TRIAGE_LOGIN = "service-account-triage"
+_PERSON = "person-p"
+
+# The attributes of the row whose value is an expression that prints text.
+_TEXT_BINDINGS = ("x-text", ":title", ":aria-label")
+
+
+class _RowMarkup(HTMLParser):
+    """Reads the announcement row of a page: its fixed words and its text expressions."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.words: list[str] = []
+        self.bindings: list[str] = []
+        self._inside: bool | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._inside is None and tag == "li" and ":data-event-id" in dict(attrs):
+            self._inside = True
+        if self._inside:
+            self.bindings += [value for name, value in attrs if name in _TEXT_BINDINGS and value]
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._inside and tag == "li":
+            self._inside = False
+
+    def handle_data(self, data: str) -> None:
+        if self._inside:
+            self.words += data.split()
+
+
+def _row_markup(body: str) -> _RowMarkup:
+    markup = _RowMarkup()
+    markup.feed(body)
+    assert markup.bindings, "the page has no announcement row"
+    return markup
+
 
 # Loads broadcast-feed.js with a fake Alpine, seeds the component from the
 # page's data-events attribute, adds each stream frame as the browser does,
-# and prints, per row, the agent and the person the row says it acts for.
+# and prints, per row, the agent and every text the row's expressions give.
+# An expression under an x-if is read too, so a hidden text counts as shown.
 _ROW_DRIVER = r"""
 "use strict";
 const fs = require("fs");
@@ -846,11 +886,14 @@ const sandbox = {
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(input.script, "utf8"), sandbox);
 onInit();
+const readers = input.bindings.map((expression) => new Function(
+  "ev", "tgt", "detailsOpen", "copyState", "with (this) { return (" + expression + "); }",
+));
 function rows(feed) {
   return feed.events.map((ev) => ({
     activity: ev.activity,
     agent: feed.publisherOf(ev),
-    actsFor: feed.actingForOf(ev),
+    texts: readers.map((read) => String(read.call(feed, ev, "", true, ""))),
   }));
 }
 function component() {
@@ -916,30 +959,45 @@ async def _store_announcement(admission: AgentAdmission, activity: str) -> None:
         await session.commit()
 
 
-async def _announce_from_a_hosted_run(activity: str) -> None:
-    """A hosted run of agent night-shift, started by person-p."""
-    run_id = await seed_agent_run(_TENANT_A, identity_sub="person-p")
-    person = Operator(
-        sub="person-p",
+async def _announce_from_a_hosted_run(starter: Operator, activity: str) -> None:
+    """A hosted run of agent night-shift, started by *starter*."""
+    run_id = await seed_agent_run(_TENANT_A, identity_sub=starter.sub, identity_act=_AGENT_CLIENT)
+    token = current_agent_run_id_var.set(run_id)
+    try:
+        with actor_delegation(_AGENT_CLIENT):
+            admission = await resolve_agent_admission(starter)
+    finally:
+        current_agent_run_id_var.reset(token)
+    await _store_announcement(admission, activity)
+
+
+def _a_person() -> Operator:
+    return Operator(
+        sub=_PERSON,
         raw_jwt="x",
         tenant_id=_TENANT_A,
         tenant_role=TenantRole.OPERATOR,
         principal_kind=PrincipalKind.USER,
     )
-    token = current_agent_run_id_var.set(run_id)
-    try:
-        with actor_delegation(_AGENT_CLIENT):
-            admission = await resolve_agent_admission(person)
-    finally:
-        current_agent_run_id_var.reset(token)
-    await _store_announcement(admission, activity)
+
+
+def _the_agent_on_its_own_login() -> Operator:
+    """Agent night-shift, signed in with its own service account."""
+    return Operator(
+        sub=_AGENT_LOGIN,
+        raw_jwt="x",
+        tenant_id=_TENANT_A,
+        tenant_role=TenantRole.OPERATOR,
+        principal_kind=PrincipalKind.AGENT,
+        client_id=_AGENT_CLIENT,
+    )
 
 
 async def _announce_from_a_registered_agent(activity: str) -> None:
     """A registered agent on its own login: its token sub differs from its client id."""
     await seed_agent_principal(_TENANT_A, "agent:triage")
     agent = Operator(
-        sub="service-account-triage",
+        sub=_TRIAGE_LOGIN,
         raw_jwt="x",
         tenant_id=_TENANT_A,
         tenant_role=TenantRole.OPERATOR,
@@ -949,38 +1007,83 @@ async def _announce_from_a_registered_agent(activity: str) -> None:
     await _store_announcement(await resolve_agent_admission(agent), activity)
 
 
-class TestAgentAndActsFor:
-    """The row names the agent, and "for" a person only when a hosted run records one."""
+def _rows_as_shown() -> dict[str, list[dict[str, Any]]]:
+    """The stored rows as the Live tab shows them: preloaded, and sent by the stream."""
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        response = _authenticated_client(session_id).get("/ui/broadcast")
+    assert response.status_code == 200, response.text
+    events_attr = html.unescape(
+        response.text.split('id="broadcast-feed"', 1)[1].split("data-events='", 1)[1]
+    ).split("'", 1)[0]
+    sent = _stream_text(None, AnnouncementFilter())
+    frames = [
+        line.removeprefix("data: ") for line in sent.splitlines() if line.startswith("data: ")
+    ]
+    node = shutil.which("node")
+    assert node is not None, "these tests run the real script in node"
+    run = subprocess.run(
+        [node, "-e", _ROW_DRIVER],
+        input=json.dumps(
+            {
+                "script": str(_FEED_JS),
+                "events": events_attr,
+                "frames": frames,
+                "bindings": _row_markup(response.text).bindings,
+            }
+        ),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    shown: dict[str, list[dict[str, Any]]] = json.loads(run.stdout)
+    return shown
 
-    def test_preloaded_and_streamed_rows_name_the_agent_and_who_it_acts_for(self) -> None:
-        asyncio.run(_announce_from_a_hosted_run("hosted run note"))
+
+def _assert_the_row_names_only(agent: str, activity: str) -> None:
+    """The one stored row shows *agent*, and no login name, preloaded and streamed."""
+    shown = _rows_as_shown()
+    for view in ("preload", "live"):
+        assert [(row["activity"], row["agent"]) for row in shown[view]] == [(activity, agent)], view
+        texts = shown[view][0]["texts"]
+        assert agent in texts, view
+        for login in (_PERSON, _AGENT_LOGIN, _TRIAGE_LOGIN):
+            assert [text for text in texts if login in text] == [], (view, login)
+
+
+class TestRowNamesOnlyTheAgent:
+    """The row names the agent that published, and no one the agent acts for."""
+
+    def test_a_hosted_run_the_agent_started_with_its_own_login(self) -> None:
+        asyncio.run(_announce_from_a_hosted_run(_the_agent_on_its_own_login(), "own run note"))
+
+        _assert_the_row_names_only(_AGENT_CLIENT, "own run note")
+
+    def test_a_hosted_run_a_person_started(self) -> None:
+        asyncio.run(_announce_from_a_hosted_run(_a_person(), "hosted run note"))
+
+        _assert_the_row_names_only(_AGENT_CLIENT, "hosted run note")
+
+    def test_a_registered_agent_on_its_own_login(self) -> None:
         asyncio.run(_announce_from_a_registered_agent("registered agent note"))
+
+        _assert_the_row_names_only("agent:triage", "registered agent note")
+
+    @pytest.mark.parametrize(
+        "path", ["/ui/broadcast", "/ui/broadcast?wall=1", "/ui/broadcast/history"]
+    )
+    def test_the_row_has_no_for_text_and_no_acts_for_field(self, path: str) -> None:
+        """Live, wall and history share the row: none says "for" or "Acts for"."""
         session_id = _seed_session_sync(tenant_id=_TENANT_A)
         with respx.mock(assert_all_called=False):
-            response = _authenticated_client(session_id).get("/ui/broadcast")
+            response = _authenticated_client(session_id).get(path)
         assert response.status_code == 200, response.text
-        events_attr = html.unescape(
-            response.text.split('id="broadcast-feed"', 1)[1].split("data-events='", 1)[1]
-        ).split("'", 1)[0]
-        sent = _stream_text(None, AnnouncementFilter())
-        frames = [
-            line.removeprefix("data: ") for line in sent.splitlines() if line.startswith("data: ")
-        ]
-        node = shutil.which("node")
-        assert node is not None, "these tests run the real script in node"
-        run = subprocess.run(
-            [node, "-e", _ROW_DRIVER],
-            input=json.dumps({"script": str(_FEED_JS), "events": events_attr, "frames": frames}),
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=30,
-        )
-        shown = json.loads(run.stdout)
+        markup = _row_markup(response.text)
 
-        expected = [
-            {"activity": "registered agent note", "agent": "agent:triage", "actsFor": ""},
-            {"activity": "hosted run note", "agent": _AGENT_CLIENT, "actsFor": "person-p"},
-        ]
-        assert shown["preload"] == expected
-        assert shown["live"] == expected
+        assert [word for word in markup.words if word.lower() in {"for", "acts"}] == []
+        assert [text for text in markup.bindings if "acts for" in text.lower()] == []
+        assert "Agent" in markup.words
+        assert "publisherOf(ev)" in markup.bindings
+        assert "actingfor" not in response.text.lower().replace("-", "").replace("_", "")
+        assert "actingFor" not in _FEED_JS.read_text()

@@ -1887,6 +1887,24 @@ the operation.
   drawer sends the picked copy (see "Pick a copy"). The opened line shows
   what "as suggested" stores for an operation with empty facts, and the
   stored facts for an operation whose facts are kept.
+  Each opened operation has a switch:
+  `PATCH .../review/ungrouped/{op_id}` calls the per-op edit
+  (`apply_op_edit`, `is_enabled` only, with `in_no_group_only`) on the
+  picked copy. The edit takes the lock of a console write, which an
+  import takes too. In the same transaction it checks that the operation
+  is a row of this list at that moment (`require_row_as_shown` in
+  `operations/ingest/shown_rows.py`): in no group, imported, and of a
+  connector package that is installed. If not, nothing is stored. The
+  answer of a stored switch is the whole "not confirmed" table again,
+  with the list open. The list and the check value of the line come from
+  one read of the rows (`ungrouped_line_and_operations`), the tick box of
+  the line is not ticked, and the row of the operation shows the warnings
+  of the edit. So a person ticks the line after they saw the list it
+  covers, and a confirm with an old check value is refused. The switch
+  shows only to a person who may write: an Admin of the tenant, and for
+  an install-wide import also a platform admin. Switching on asks first.
+  When no operation in no group waits, the table has no such line, and a
+  link below it opens the list.
   `confirm_ungrouped_as_suggested` runs in the same transaction as the
   ticked groups, after the same person and role checks: it locks every
   group of the connector, then these rows in the order of the row id,
@@ -2155,6 +2173,32 @@ itself only. Other tenants keep the install default.
   `meho connector review` prints a `ten` column next to `en`. The
   console review drawer shows "Install default: on. This tenant: off."
   on an op the tenant set.
+- **Switches in the console.** In the review drawer of a built-in
+  connector, an Admin of the tenant sees three switches on each operation
+  row, at the top of each group, and on each row of the list "Operations
+  in no group": on for this tenant, off for this tenant, use the install
+  default. They call `set_operation_setting` and `set_group_setting` for
+  the person's own tenant (`ui/routes/connectors/review_switches.py`), so
+  they write the same audit row. Each click is one step
+  (`ReviewService.set_shown_tenant_setting`): one transaction takes the
+  lock of an import of the connector, finds the copy, checks the row, and
+  stores the setting with its audit row. The copy is the one the person
+  picked, else the only copy of the id; a request that names no copy of
+  an id with more than one copy stores nothing and answers with the
+  dialog "Pick a copy". The write is for the product, version and
+  implementation of that copy, also when the version has a hyphen in it.
+  The form of an operation says where the page showed the row
+  (`group=<group key>` or `row=ungrouped`), and the write is refused when
+  the operation is not there at that moment (`require_row_as_shown`): no
+  setting and no audit row are stored. The switches do not show on the
+  install-wide copy while the tenant holds its own copy of the connector,
+  and such a request is refused. Each address has the op id in encoded
+  form, so an op id with a `?` in it reaches that operation. The row or
+  the group body renders again after the click. A switch that can turn
+  an operation on asks first, like the "disabled" button of a row. The
+  routes need the Admin role of the tenant, like the per-op edit. They
+  are console routes, left out of the API schema; there is no new REST
+  route or MCP tool.
 - **Tenant copies.** A connector the tenant imported for itself keeps
   its own rows (#3870); a tenant setting would have no effect there, so
   the write is refused with 409 `tenant_owns_connector`.
@@ -3394,6 +3438,95 @@ rows; the surfaces render that as "unknown (pre-provenance)" rather than
 fabricating a record. This is a spec-level table by design: a single
 spec fans out to hundreds of descriptor rows, so per-descriptor
 provenance columns would be the wrong shape.
+
+### The stored form of an import address
+
+An address of an API file can hold a secret: a name and a password in
+front of the host, or a token in the query string (a signed download
+link). MEHO uses the typed source for the download only. Everywhere else
+it uses the stored form. One function decides it, `stored_spec_address`
+(`ingest/spec_address.py`); MEHO stores a typed source only when it
+understands all of it.
+
+- **A web address** has exactly this shape: `http` or `https` (any letter
+  case), `://`, an optional name and password, a host (an ASCII name,
+  IPv4, bracketed IPv6, or an internationalized name, which is turned into
+  its ASCII form first; hosts are compared in that form everywhere; a name
+  may hold `_` where the web library takes it), an optional port, path,
+  query and fragment. Its stored form keeps the scheme, host, port and path
+  as typed (an internationalized host in ASCII, an empty path empty)
+  and leaves out the name and password, the query and the fragment. When
+  one of `@`, `?`, `#` was typed, or the host was turned into ASCII,
+  `;mark=` and a mark follow. The mark is a keyed one-way digest of the
+  left-out parts and of which of `@`, `?`, `#` were present
+  (`compute_address_mark` in `operations/_validate.py`, scrypt). So two
+  different typed texts never share a stored form, also when they differ
+  only in letter case, a default port or percent-encoding.
+- **A label** (the name of an uploaded file, a pack's `spec:<resource>`
+  label, a `file://` path or a `docs:` name the command line sends) is
+  stored as typed, the plain space included. The label rule
+  (`LABEL_RULE`): a label cannot start with `//` and cannot hold `?`, `#`,
+  a control character or a line break; only a `file:///` path can hold
+  `@`. Its refusal names the sign. No source holds any space but U+0020, a
+  control character, or a line or paragraph separator, and an empty source
+  is refused.
+- Everything else that looks like a web address is refused with
+  `InvalidSpecError` (HTTP 400) before anything is stored: `https:` with
+  one slash or none, no host, a space or control character, a host that
+  httpx reads in another way or refuses (a bad IP literal; `web_url` is the
+  one place that builds the library's address object, for the stored form,
+  the download and its redirects), a typed `uri`
+  that ends with a mark (a mark names an earlier source, so it belongs in
+  `replaces`). A `replaces` value that ends with a mark gets the same checks
+  for characters and for a name and password, read as strictly as a typed
+  web address. A stored form
+  longer than `MAX_STORED_ADDRESS` is refused with a text that names both
+  lengths.
+- The key is the server key of the params hashes: it comes from
+  `PARAMS_HASH_KEY` (one secret of the install, the same on every pod and
+  after a restart), else from `DATABASE_URL`. The mark reads only these two
+  variables, so a database upgrade needs no other setting. When that
+  secret changes, the marks change: a new import of the same address is
+  then another source by address, and the checksum still finds the same
+  file. The pods and the step that runs migrations must use the same key:
+  the Helm chart gives `PARAMS_HASH_KEY` from one Secret to the backplane
+  container, the `migrate` init container and the migration Job. With your
+  own PostgreSQL and a separate runtime database login, set
+  `paramsHashKey.secretName`, so the pods and the step that runs
+  migrations use the same key.
+- The REST route and the MCP tool turn each spec into its stored form
+  once per request (`stored_specs`, in a worker thread, so scrypt does not
+  run on the event loop) and pass it on; the service and the job keep it.
+  Only the download reads `SpecSource.download_address`, the source as
+  typed (a private attribute: in no answer and no dump).
+- So the tags of each operation, the stored file record, the clash error,
+  the job status, the refusal texts and the log lines hold the stored
+  form (`existing_stored_form` for a text already stored; it never
+  refuses). A failed download gives the status code and its standard
+  phrase, never the other server's reason text; a refused media type shows
+  only a strict `type/subtype`, else `unknown`.
+- Same source by address means equal stored forms. A fresh signed link
+  for the same file is the same source by its checksum (an audit row
+  `meho_connector_ingest_source_replaced`); two different files that
+  differ only in the query string clash, or stay two sources. A changed
+  file from a fresh link waits for a person to name the earlier source
+  with `replaces`, which takes the stored form as shown: `replaces` takes
+  up to `MAX_STORED_ADDRESS` characters (the address limit and a mark), in
+  the model, the REST route and the console form. The audit row names only
+  sources that lost an operation to this import; a `replaces` label that
+  names no such source is in no audit row.
+- Alembic `0204` writes the stored form into the rows of earlier imports:
+  the two address tags of each ingested operation and each
+  `spec_provenance.uri`. A text the import would refuse keeps what it
+  shows (the scheme, host and path as stored without a name and password,
+  query or fragment; or a label's part in front of the first `?` or `#`,
+  after the last `@` in that part, and nothing when an `@` follows the `?`
+  or `#`) and gets a mark of the whole text. Only a text with no host MEHO
+  reads becomes `unreadable-address` and a mark. A record that would share
+  a stored form with another of its scope gets a second mark, and so do the
+  tags of its operations. It deletes no row and
+  writes no log line; its downgrade changes nothing. Run no import, and
+  let a running import end, before the upgrade starts.
 
 ### Import a file again from a new address
 

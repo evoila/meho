@@ -120,6 +120,12 @@
       {% if req.chain %}
         <span class="badge badge-sm badge-info shrink-0" data-approval-chain-step="{{ req.chain.step }}">Step {{ req.chain.step }} of {{ req.chain.total }}</span>
       {% endif %}
+      {#- An earlier step of this change ticket is finished and did not run
+          OK. Those steps leave the step numbers above, so without this the
+          row after a refused step reads as step 1 and says nothing. -#}
+      {% if req.chain_blocked %}
+        <span class="badge badge-sm badge-warning shrink-0" data-approval-chain-blocked="{{ req.chain_blocked | length }}">{{ req.chain_blocked_headline }}</span>
+      {% endif %}
     </div>
     <p class="text-xs text-subtle [overflow-wrap:anywhere] sm:truncate">
       <span>{{ req.connector_id }}</span>

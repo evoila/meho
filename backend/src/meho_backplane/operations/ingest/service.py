@@ -132,6 +132,7 @@ from meho_backplane.operations.ingest.connector_copies import (
     CopyName,
     find_copies,
 )
+from meho_backplane.operations.ingest.connector_op_classes import lock_connector_op_classes
 from meho_backplane.operations.ingest.connector_registration import (
     resolve_authoring_kind,
     synthesise_profiled_class,
@@ -842,6 +843,7 @@ class ReviewService:
         and, for a ``platform_admin``, change a row every tenant shares.
         """
         scope = self._resolve_scope(connector_id, tenant_id)
+        await self._lock_copies_for_console_write(session, scope, one_copy_only)
         if prefer is not None or one_copy_only:
             return await self._resolve_picked_copy(
                 connector_id, scope, session, prefer, probe, builtin_needs_platform_admin
@@ -866,6 +868,17 @@ class ReviewService:
             connector_id=connector_id,
             tenant_id=tenant_id,
         )
+
+    @staticmethod
+    async def _lock_copies_for_console_write(
+        session: AsyncSession, scope: ConnectorScope, one_copy_only: bool
+    ) -> None:
+        """Take, for a console write, the lock an import of the connector holds until its commit.
+
+        No copy of the id then comes or goes until the write commits.
+        """
+        if one_copy_only:
+            await lock_connector_op_classes(session, product=scope.product, impl_id=scope.impl_id)
 
     async def _resolve_named_writable_scope(
         self,
@@ -911,9 +924,10 @@ class ReviewService:
         the write goes to exactly that copy: no second query chooses one. Two
         or more copies raise :class:`AmbiguousConnectorScopeError` (the
         ``409`` of the drawer). A copy under a former product name is refused
-        as on the other write paths. Before the commit,
-        :meth:`_check_copies_before_commit` reads the copies once more and
-        refuses the write when a second copy came during the step.
+        as on the other write paths. A console write holds the lock of an
+        import of the connector from before this read until its commit
+        (:meth:`_resolve_writable_scope`), so an import of a second copy
+        commits before the read or after the write.
         """
         if prefer is not None:
             return await self._resolve_named_writable_scope(
@@ -946,9 +960,8 @@ class ReviewService:
         """Refuse a console write (*one_copy_only*), before its commit, that the copies forbid.
 
         * *prefer* is ``None``: the write named no copy, and the id has more
-          than one copy now. An import that committed after the copy was
-          picked is seen here, and :class:`AmbiguousConnectorScopeError` rolls the
-          write back.
+          than one copy. :class:`AmbiguousConnectorScopeError` rolls the write
+          back.
         * *policy_edit*: the write changes the risk level or the approval
           setting, which is stored for the operation in the tenant and so
           holds for every copy. With more than one copy the console does not

@@ -1719,11 +1719,14 @@ the operation.
   reads the copies one time, in its own transaction, and writes to exactly
   that copy (`_resolve_picked_copy`); no second query chooses a copy.
   With more than one copy it is refused before anything is stored (`409
-  connector_scope_ambiguous`). Right before the commit the write reads the
-  copies once more (`_check_copies_before_commit`): an import that
-  committed during the step is seen there, and the write is refused and
-  rolled back. This covers a drawer opened on the only copy, with a second
-  copy imported before or during the click. The console then shows the
+  connector_scope_ambiguous`). Before it reads the copies, the write
+  takes the lock that an import of the connector holds until its commit
+  (`lock_connector_op_classes`). So an import of a second copy commits
+  before the write reads the copies, and the write is refused, or waits
+  until the write has committed. Right before the commit the write checks
+  the copies once more (`_check_copies_before_commit`). This covers a
+  drawer opened on the only copy, with a second copy imported before or
+  during the click. The console then shows the
   dialog "Pick a copy" in place of the drawer, with the line that nothing
   was stored. The dialog lists the copies the person may act on, so a
   platform admin with the Reader role in the tenant gets the install-wide

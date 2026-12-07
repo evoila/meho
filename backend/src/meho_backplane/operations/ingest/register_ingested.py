@@ -119,7 +119,7 @@ Two consequences of the single-commit boundary, both deliberate:
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -134,7 +134,9 @@ from meho_backplane.db.models import Sensor
 from meho_backplane.operations.ingest._llm_grouping_internals import build_connector_id
 from meho_backplane.operations.ingest._upsert import (
     SafetyLevelChange,
+    UpsertContext,
     build_upsert_context,
+    source_identity,
     upsert_one_operation,
 )
 from meho_backplane.operations.ingest.api_schemas import LoginSetupOutcome
@@ -156,6 +158,13 @@ from meho_backplane.operations.ingest.group_attributes import (
 from meho_backplane.operations.ingest.op_allowlist import DroppedOp, apply_op_allowlist
 from meho_backplane.operations.ingest.safety_floors import apply_safety_floor
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
+from meho_backplane.operations.ingest.source_replacement import (
+    ConnectorCoordinates,
+    SourceClaim,
+    forget_unused_sources,
+    record_source,
+    sources_replaced_by,
+)
 from meho_backplane.operations.ingest.spec_corrections import apply_spec_corrections
 from meho_backplane.retrieval.embedding import EmbeddingService
 
@@ -382,12 +391,42 @@ def _build_ingestion_result(
 
 @dataclass(frozen=True, slots=True)
 class _BatchCoordinates:
-    """Connector coordinates threaded through the batch loop."""
+    """Connector coordinates threaded through the batch loop.
+
+    ``claims`` holds one :class:`SourceClaim` per batch, in batch order, or
+    is empty (:mod:`~meho_backplane.operations.ingest.source_replacement`).
+    """
 
     tenant_id: UUID | None
     product: str
     version: str
     impl_id: str
+    claims: Sequence[SourceClaim] = ()
+
+    @property
+    def scope(self) -> ConnectorCoordinates:
+        return ConnectorCoordinates(
+            tenant_id=self.tenant_id,
+            product=self.product,
+            version=self.version,
+            impl_id=self.impl_id,
+        )
+
+
+@dataclass(slots=True)
+class _Tally:
+    """What the batch loop collects while it writes the operations."""
+
+    counts: dict[str, int] = field(
+        default_factory=lambda: {"inserted": 0, "updated": 0, "skipped": 0}
+    )
+    shifts: list[SafetyLevelChange] = field(default_factory=list)
+    refused: list[RefusedOp] = field(default_factory=list)
+    answer_changes: list[AnswerChange] = field(default_factory=list)
+    marks_cleared: dict[UUID, str] = field(default_factory=dict)
+    #: ``op_id`` -> the address of the file of this import that wrote it;
+    #: an operation the import refused is not in it.
+    written_by: dict[str, str] = field(default_factory=dict)
 
 
 async def _run_upsert_loop(
@@ -536,8 +575,16 @@ async def register_ingested_specs(
     embedding_service: EmbeddingService | None,
     register_shim: bool,
     operator: Operator | None,
+    claims: Sequence[SourceClaim] = (),
 ) -> IngestionResult:
     """Register the operations of every spec of one import as one whole.
+
+    *claims* holds one :class:`SourceClaim` per spec, in the same order, or
+    is empty. With claims, the import stores each file's checksum and decides
+    which earlier source a file replaces in the same transaction, under the
+    connector lock (:mod:`~meho_backplane.operations.ingest.source_replacement`).
+    A file that brings an operation an earlier file of the same import wrote
+    under another address is refused as a clash.
 
     *specs* holds ``(spec_source, operations)`` per spec. The rows of all
     specs are written in one transaction that commits once. The import
@@ -587,7 +634,11 @@ async def register_ingested_specs(
         session=session,
         sessionmaker=sessionmaker,
         coords=_BatchCoordinates(
-            tenant_id=tenant_id, product=product, version=version, impl_id=impl_id
+            tenant_id=tenant_id,
+            product=product,
+            version=version,
+            impl_id=impl_id,
+            claims=claims,
         ),
         batches=batches,
         embedding_service=embedding_service,
@@ -765,12 +816,7 @@ async def _register_in_session(
     ``commit=False`` defers transaction boundaries to the caller.
     """
     log = structlog.get_logger(__name__)
-    now = datetime.now(UTC)
-    counts: dict[str, int] = {"inserted": 0, "updated": 0, "skipped": 0}
-    shifts: list[SafetyLevelChange] = []
-    refused: list[RefusedOp] = []
-    answer_changes: list[AnswerChange] = []
-    marks_cleared: dict[UUID, str] = {}
+    tally = _Tally()
     # The start step stores marked classes under this lock, so the two
     # never run at the same time (one lock, taken before any other).
     await lock_connector_op_classes(session, product=coords.product, impl_id=coords.impl_id)
@@ -789,52 +835,40 @@ async def _register_in_session(
         tenant_id=coords.tenant_id,
     )
 
-    for spec_source, proto in [(source, op) for source, ops in batches for op in ops]:
-        ctx = build_upsert_context(
-            tenant_id=coords.tenant_id,
-            product=coords.product,
-            version=coords.version,
-            impl_id=coords.impl_id,
-            spec_source=spec_source,
-            proto=proto,
-            now=now,
-        )
-        action, safety_shift, changed, cleared_mark = await upsert_one_operation(
-            session,
-            ctx,
-            embedding_service=embedding_service,
-        )
-        answer_changes.extend(changed)
-        if cleared_mark is not None:
-            marks_cleared.setdefault(*cleared_mark)
-        if action == "refused":
-            refused.append(RefusedOp(op_id=proto.op_id, reason=_refusal_reason(proto.op_id)))
-            log.warning(
-                "ingested_operation_refused_typed_row",
+    now = datetime.now(UTC)
+    replaced: set[str] = set()
+    for index, (spec_source, operations) in enumerate(batches):
+        claim = coords.claims[index] if coords.claims else None
+        replaces = frozenset[str]()
+        if claim is not None:
+            replaces = await sources_replaced_by(session, coords.scope, claim)
+        replaced |= replaces
+        for proto in operations:
+            _refuse_clash_within_import(tally, coords, spec_source, proto.op_id)
+            ctx = build_upsert_context(
+                tenant_id=coords.tenant_id,
                 product=coords.product,
                 version=coords.version,
                 impl_id=coords.impl_id,
-                op_id=proto.op_id,
-                spec_source=spec_source_for_log(spec_source),
+                spec_source=spec_source,
+                proto=proto,
+                now=now,
+                replaces=replaces,
             )
-            continue
-        counts[action] += 1
-        if safety_shift is not None:
-            shifts.append(safety_shift)
-        log.debug(
-            "ingested_operation_upserted",
-            action=action,
-            product=coords.product,
-            version=coords.version,
-            impl_id=coords.impl_id,
-            op_id=proto.op_id,
-            spec_source=spec_source_for_log(spec_source),
-        )
+            await _upsert_and_tally(session, ctx, tally, embedding_service=embedding_service)
+        if claim is not None:
+            await record_source(
+                session,
+                coords.scope,
+                claim,
+                operator_sub=None if operator is None else operator.sub,
+            )
+    await forget_unused_sources(session, coords.scope, replaced)
 
     safety_changes = await _collect_safety_changes(
         session,
         coords=coords,
-        shifts=shifts,
+        shifts=tally.shifts,
         log=log,
     )
     connector_id = build_connector_id(coords.product, coords.version, coords.impl_id)
@@ -842,9 +876,9 @@ async def _register_in_session(
     operator_tenant_id = None if operator is None else operator.tenant_id
     await clear_marks_of_changed_answers(
         session,
-        answer_changes,
+        tally.answer_changes,
         marks_before=marks_before,
-        marks_cleared=marks_cleared,
+        marks_cleared=tally.marks_cleared,
         pack_confirmer_id=pack_confirmer(coords.product, coords.version),
         connector_id=connector_id,
         operator_sub=operator_sub,
@@ -852,7 +886,7 @@ async def _register_in_session(
     )
     await record_emptied_ungrouped_facts(
         session,
-        answer_changes,
+        tally.answer_changes,
         connector_id=connector_id,
         operator_sub=operator_sub,
         operator_tenant_id=operator_tenant_id,
@@ -874,10 +908,69 @@ async def _register_in_session(
         impl_id=coords.impl_id,
         spec_count=len(batches),
         safety_change_count=len(safety_changes),
-        refused_count=len(refused),
-        **counts,
+        refused_count=len(tally.refused),
+        **tally.counts,
     )
-    return counts, safety_changes, tuple(refused)
+    return tally.counts, safety_changes, tuple(tally.refused)
+
+
+def _refuse_clash_within_import(
+    tally: _Tally, coords: _BatchCoordinates, spec_source: str, op_id: str
+) -> None:
+    """Refuse an operation an earlier file of this import wrote under another address.
+
+    Without this check, a later file that replaces the earlier source (by
+    its checksum or by ``replaces``) would overwrite what the earlier file
+    of the same import just wrote. The refusal names both files: the way
+    out is to remove the overlap, not to name a replaced source.
+    """
+    earlier = tally.written_by.get(op_id)
+    if earlier is not None and source_identity(earlier) != source_identity(spec_source):
+        raise OpIdCollision(
+            op_ids=[op_id],
+            product=coords.product,
+            version=coords.version,
+            impl_id=coords.impl_id,
+            existing_spec_source=earlier,
+            incoming_spec_source=spec_source,
+            same_import=True,
+        )
+
+
+async def _upsert_and_tally(
+    session: AsyncSession,
+    ctx: UpsertContext,
+    tally: _Tally,
+    *,
+    embedding_service: EmbeddingService | None,
+) -> None:
+    """Write one operation and add its outcome to *tally*."""
+    log = structlog.get_logger(__name__)
+    op_id = ctx.proto.op_id
+    where = {
+        "product": ctx.product,
+        "version": ctx.version,
+        "impl_id": ctx.impl_id,
+        "op_id": op_id,
+        "spec_source": spec_source_for_log(ctx.spec_source),
+    }
+    action, safety_shift, changed, cleared_mark = await upsert_one_operation(
+        session,
+        ctx,
+        embedding_service=embedding_service,
+    )
+    tally.answer_changes.extend(changed)
+    if cleared_mark is not None:
+        tally.marks_cleared.setdefault(*cleared_mark)
+    if action == "refused":
+        tally.refused.append(RefusedOp(op_id=op_id, reason=_refusal_reason(op_id)))
+        log.warning("ingested_operation_refused_typed_row", **where)
+        return
+    tally.written_by.setdefault(op_id, ctx.spec_source)
+    tally.counts[action] += 1
+    if safety_shift is not None:
+        tally.shifts.append(safety_shift)
+    log.debug("ingested_operation_upserted", action=action, **where)
 
 
 # Public surface intentionally limited to register_ingested_operations

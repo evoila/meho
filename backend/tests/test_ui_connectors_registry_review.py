@@ -75,6 +75,8 @@ from meho_backplane.db.models import (
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations.change_reason import REASON_HOLDS_SECRET
 from meho_backplane.operations.ingest import ensure_connector_class_registered
+from meho_backplane.operations.ingest._internals import ConnectorScope
+from meho_backplane.operations.ingest.bulk_confirm import waiting_groups
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
 from meho_backplane.ui.auth import build_router as build_ui_auth_router
@@ -2278,3 +2280,86 @@ def test_select_all_skips_a_group_with_a_row_of_a_package_that_is_not_installed(
             return sorted(row.payload["group_key"] for row in rows)
 
     assert asyncio.run(_audited_groups()) == ["clusters", "nodes"]
+
+
+def _effects() -> dict[str, str | None]:
+    """Return ``{op_id: effect}`` of every stored row."""
+
+    async def _do() -> dict[str, str | None]:
+        async with get_sessionmaker()() as session:
+            rows = (await session.execute(select(EndpointDescriptor))).scalars()
+            return {row.op_id: row.effect for row in rows}
+
+    return asyncio.run(_do())
+
+
+def test_single_confirm_of_a_group_with_a_row_of_a_missing_package_shows_the_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(
+        tenant_id=_TENANT_A,
+        groups=_THREE_GROUPS,
+        op_ids=(_OP_ID, "GET:/api/v1/resource/hidden"),
+    )
+    _set_owner_package("GET:/api/v1/resource/hidden", "meho-connector-not-installed")
+
+    response = _confirm_click(monkeypatch, fresh=True)
+
+    assert response.status_code == 200, response.text
+    assert response.headers["HX-Retarget"] == "next [data-confirm-result]"
+    assert (
+        "group &#39;resources&#39;: 1 operation of this group belongs to a connector "
+        "package that is not installed, so the group cannot be confirmed. "
+        "Install the missing package, or remove the import. Nothing was stored."
+    ) in " ".join(response.text.split())
+    assert "GET:/api/v1/resource/hidden" not in response.text
+    assert _confirmed_by_group()["resources"] is None
+    effects = _effects()
+    assert effects[_OP_ID] is None
+    assert effects["GET:/api/v1/resource/hidden"] is None
+
+
+def _check_of(group_key: str) -> str:
+    """The check value MEHO builds for *group_key* of the tenant's connector."""
+
+    async def _do() -> str:
+        scope = ConnectorScope(
+            product=_PRODUCT, version=_VERSION, impl_id=_IMPL_ID, tenant_id=_TENANT_A
+        )
+        async with get_sessionmaker()() as session:
+            waiting = await waiting_groups(session, scope)
+        return next(group.check for group in waiting if group.group_key == group_key)
+
+    return asyncio.run(_do())
+
+
+def test_the_table_and_the_bulk_click_give_the_missing_package_refusal_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(
+        tenant_id=_TENANT_A,
+        groups=_THREE_GROUPS,
+        op_ids=(_OP_ID, "GET:/api/v1/resource/hidden"),
+    )
+    _forget_import_decisions()
+    _set_owner_package("GET:/api/v1/resource/hidden", "meho-connector-not-installed")
+
+    table = " ".join(_waiting_table().text.split())
+    row = table.partition('data-waiting-group="resources"')[2].partition("</tr>")[0]
+    response = _bulk_click(monkeypatch, [f"{_check_of('resources')}:resources"])
+
+    assert 'name="group"' not in row
+    assert (
+        "1 operation of this group belongs to a connector package that is not installed, "
+        "so the group cannot be confirmed. Install the missing package, or remove the import."
+    ) in row
+    assert "your own answers" not in row
+    assert response.status_code == 200, response.text
+    refusal = " ".join(response.text.split())
+    assert "group &#39;resources&#39;: 1 operation of this group belongs to a connector" in refusal
+    assert "Install the missing package, or remove the import." in refusal
+    assert "explicit answers" not in refusal
+    assert _confirmed_by_group()["resources"] is None
+    assert _effects()[_OP_ID] is None

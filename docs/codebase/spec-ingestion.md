@@ -3395,59 +3395,77 @@ provenance columns would be the wrong shape.
 
 An address of an API file can hold a secret: a name and a password in
 front of the host, or a token in the query string (a signed download
-link). MEHO uses the address as typed for the download only. Everywhere
-else it uses the stored form from `stored_spec_address`
-(`ingest/spec_address.py`). For an address with `://`, the stored form is
-built from the scheme, host, port and path that httpx (the library of the
-download) reads, so it names what MEHO connects to; the user part, the
-query string and the fragment are left out. When something was left out, `;mark=` and a mark follow the rest. The
-mark is a keyed one-way digest of the left-out text
-(`compute_address_mark` in `operations/_validate.py`), so two addresses
-that differ only in a left-out part get two stored forms, and none holds
-the left-out text.
+link). MEHO uses the typed source for the download only. Everywhere else
+it uses the stored form. One function decides it, `stored_spec_address`
+(`ingest/spec_address.py`); MEHO stores a typed source only when it
+understands all of it.
 
+- **A web address** has exactly this shape: `http` or `https` (any letter
+  case), `://`, an optional name and password, a host (an ASCII name,
+  IPv4, bracketed IPv6, or an internationalized name, which is turned into
+  its ASCII form first; hosts are compared in that form everywhere), an
+  optional port, path, query and fragment. Its stored form keeps the
+  scheme, host, port and path as typed (an internationalized host in ASCII)
+  and leaves out the name and password, the query and the fragment. When
+  one of `@`, `?`, `#` was typed, or the host was turned into ASCII,
+  `;mark=` and a mark follow. The mark is a keyed one-way digest of the
+  left-out parts and of which of `@`, `?`, `#` were present
+  (`compute_address_mark` in `operations/_validate.py`, scrypt). So two
+  different typed texts never share a stored form, also when they differ
+  only in letter case, a default port or percent-encoding.
+- **A label** (the name of an uploaded file, a pack's `spec:<resource>`
+  label, a `file://` path or a `docs:` name the command line sends) is
+  stored as typed. A label that starts with `//`, or holds `@`, `?` or
+  `#`, is refused.
+- Everything else that looks like a web address is refused with
+  `InvalidSpecError` (HTTP 400) before anything is stored: `https:` with
+  one slash or none, no host, a space or control character, a host that
+  httpx reads in another way, a typed `uri` that ends with a mark (a mark
+  names an earlier source, so it belongs in `replaces`). A stored form
+  longer than `MAX_STORED_ADDRESS` is refused with a text that names both
+  lengths.
 - The key is the server key of the params hashes: it comes from
   `PARAMS_HASH_KEY` (one secret of the install, the same on every pod and
-  after a restart), else from `DATABASE_URL`. The mark reads only these
-  two variables, so a database upgrade needs no other setting. When that secret changes,
-  the marks change: a new import of the same address is then another
-  source by address, and the checksum still finds the same file. The
-  pods and the step that runs migrations must use the same key: the Helm
-  chart gives `PARAMS_HASH_KEY` from one Secret to the backplane
+  after a restart), else from `DATABASE_URL`. The mark reads only these two
+  variables, so a database upgrade needs no other setting. When that
+  secret changes, the marks change: a new import of the same address is
+  then another source by address, and the checksum still finds the same
+  file. The pods and the step that runs migrations must use the same key:
+  the Helm chart gives `PARAMS_HASH_KEY` from one Secret to the backplane
   container, the `migrate` init container and the migration Job. With your
   own PostgreSQL and a separate runtime database login, set
   `paramsHashKey.secretName`, so the pods and the step that runs
   migrations use the same key.
-- `IngestionPipelineService.ingest`, the REST route and the MCP tool call
-  `stored_specs` (`source_replacement.py`) on each spec first. An address
-  httpx cannot read, a web address without a host, and a typed `uri` that
-  ends with a mark are refused with `InvalidSpecError` (HTTP 400) before
-  anything is stored: a mark names an earlier source, so it belongs in
-  `replaces`. From there on, `uri` and `replaces` hold the stored
-  form. Only the download reads `SpecSource.download_address`, the
-  address as typed (a private attribute: in no answer and no dump).
-- So the tags of each operation, the stored file record, the clash
-  error, the job status, the refusal texts and the log lines hold the
-  stored form. `_fetch_spec_bytes` gives the code and its standard phrase
-  of a non-2xx answer with the stored form, never the other server's
-  reason text, and turns an address httpx cannot read into
-  `InvalidSpecError` (HTTP 400).
+- The REST route and the MCP tool turn each spec into its stored form
+  once per request (`stored_specs`, in a worker thread, so scrypt does not
+  run on the event loop) and pass it on; the service and the job keep it.
+  Only the download reads `SpecSource.download_address`, the source as
+  typed (a private attribute: in no answer and no dump).
+- So the tags of each operation, the stored file record, the clash error,
+  the job status, the refusal texts and the log lines hold the stored
+  form (`existing_stored_form` for a text already stored; it never
+  refuses). A failed download gives the status code and its standard
+  phrase, never the other server's reason text; a refused media type shows
+  only a strict `type/subtype`, else `unknown`.
 - Same source by address means equal stored forms. A fresh signed link
   for the same file is the same source by its checksum (an audit row
   `meho_connector_ingest_source_replaced`); two different files that
   differ only in the query string clash, or stay two sources. A changed
-  file from a fresh link waits for a person to name the earlier
-  source with `replaces`, which takes the stored form: `replaces` takes up
-  to `MAX_STORED_ADDRESS` characters (the address limit and a mark). The
-  audit row names only sources the import really replaced; a `replaces`
-  label that names no source of the connector is ignored.
+  file from a fresh link waits for a person to name the earlier source
+  with `replaces`, which takes the stored form as shown: `replaces` takes
+  up to `MAX_STORED_ADDRESS` characters (the address limit and a mark), in
+  the model, the REST route and the console form. The audit row names only
+  sources that lost an operation to this import; a `replaces` label that
+  names no such source is in no audit row.
 - Alembic `0204` writes the stored form into the rows of earlier imports:
   the two address tags of each ingested operation and each
-  `spec_provenance.uri`. An address the import would refuse becomes
-  `unreadable address` and a mark. It deletes no row and writes no log
-  line; its downgrade changes nothing. On an install with its own
-  PostgreSQL, run no import of an API file while the upgrade runs: the
-  database step rewrites the rows that exist when it runs.
+  `spec_provenance.uri`. A text the import would refuse keeps what it
+  shows (the scheme, host and path as stored without a name and password,
+  query or fragment; or a label's part in front of the first `@`, `?` or
+  `#`) and gets a mark of the whole text. Only a text with no host MEHO
+  reads becomes `unreadable-address` and a mark. It deletes no row and
+  writes no log line; its downgrade changes nothing. Run no import, and
+  let a running import end, before the upgrade starts.
 
 ### Import a file again from a new address
 

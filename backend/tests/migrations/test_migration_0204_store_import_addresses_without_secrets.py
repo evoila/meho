@@ -126,7 +126,7 @@ def test_upgrade_writes_the_stored_form_and_deletes_no_row(
     no_slash_tags = json.loads(after["tags"].pop("GET:/no-slash"))
     assert no_slash_tags[-1].startswith("spec:https://localhost/;mark=")
     unreadable_tags = json.loads(after["tags"].pop("GET:/unreadable"))
-    assert unreadable_tags[-1].startswith("spec:unreadable address;mark=")
+    assert unreadable_tags[-1].startswith("spec:unreadable-address;mark=")
     assert token not in json.dumps([no_slash_tags, unreadable_tags])
     assert {op: json.loads(tags) for op, tags in after["tags"].items()} == {
         "GET:/a": ["inventory", stored_first, f"spec:{stored_first}"],
@@ -146,3 +146,39 @@ def test_upgrade_writes_the_stored_form_and_deletes_no_row(
     upgraded = _rows(sync_url)
     command.downgrade(cfg, _DOWN_REVISION)
     assert _rows(sync_url) == upgraded
+
+
+def test_upgrade_keeps_records_apart_that_differ_only_in_form(
+    alembic_cfg: tuple[Config, str], copy_migrated_db: Callable[[Config, str], None]
+) -> None:
+    """Letter case, a default port, a lone ``?`` or ``#``: every record stays, each its own."""
+    cfg, sync_url = alembic_cfg
+    copy_migrated_db(cfg, _DOWN_REVISION)
+    token = "t" + secrets.token_hex(8)
+    name, word = "n" + secrets.token_hex(3), "p" + secrets.token_hex(5)
+    texts = [
+        "https://HOST.localhost/a.yaml?sig=" + token,
+        "https://host.localhost/a.yaml?sig=" + token,
+        "https://host.localhost:443/a.yaml?sig=" + token,
+        "api.yaml?",
+        "api.yaml#",
+        "//" + name + ":" + word + "@" + "localhost/x?q=" + token,
+        "https://xn--bcher-kva.localhost/a.yaml",
+        "https://bücher.localhost/a.yaml",
+    ]
+    for index, typed in enumerate(texts):
+        _record(sync_url, typed, f"sha-{index}")
+
+    command.upgrade(cfg, _REVISION)
+
+    records = _rows(sync_url)["records"]
+    assert sorted(sha for _uri, sha in records) == sorted(f"sha-{i}" for i in range(len(texts)))
+    by_sha = {sha: uri for uri, sha in records}
+    assert len(set(by_sha.values())) == len(texts)
+    assert by_sha["sha-0"].startswith("https://HOST.localhost/a.yaml;mark=")
+    assert by_sha["sha-2"].startswith("https://host.localhost:443/a.yaml;mark=")
+    assert by_sha["sha-5"].startswith("//localhost/x;mark=")
+    assert by_sha["sha-6"] == "https://xn--bcher-kva.localhost/a.yaml"
+    assert by_sha["sha-7"].startswith("https://xn--bcher-kva.localhost/a.yaml;mark=")
+    for value in (token, name, word):
+        assert value not in json.dumps(records)

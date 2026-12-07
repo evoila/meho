@@ -804,7 +804,7 @@ class IngestionPipelineService:
         self.authorize_scope(tenant_id)
         # From here on each spec's ``uri`` and ``replaces`` are the stored form;
         # only the download reads the typed address (``download_address``).
-        specs = stored_specs(specs)
+        specs = await asyncio.to_thread(stored_specs, specs)
         ensure_person_may_replace(self._operator, specs)
         ensure_one_decision_per_source(specs)
         # Round-trip guard runs first — before the spec-vs-label
@@ -1228,6 +1228,7 @@ class IngestionPipelineService:
             spec.download_address,
             spec_source=spec.uri,
             content=spec.content,
+            stored_uri=spec.uri,
         )
 
     async def _stamp_profiled_connector(

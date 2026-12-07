@@ -48,7 +48,7 @@ from meho_backplane.operations.ingest._llm_grouping_internals import build_conne
 from meho_backplane.operations.ingest._upsert import source_identity, source_of_tags
 from meho_backplane.operations.ingest.api_schemas import SpecSource
 from meho_backplane.operations.ingest.exceptions import InvalidSpecError
-from meho_backplane.operations.ingest.spec_address import stored_spec_address
+from meho_backplane.operations.ingest.spec_address import existing_stored_form
 from meho_backplane.operations.ingest.spec_provenance import load_spec_provenance
 
 __all__ = [
@@ -61,7 +61,7 @@ __all__ = [
     "forget_unused_sources",
     "record_replacement",
     "record_source",
-    "sources_present",
+    "sources_by_operation",
     "sources_replaced_by",
     "stored_specs",
 ]
@@ -187,10 +187,11 @@ async def sources_replaced_by(
     return frozenset(earlier)
 
 
-async def sources_present(session: AsyncSession, coords: ConnectorCoordinates) -> set[str]:
-    """The sources the connector holds: a stored checksum or an operation, by their one name."""
-    current = await _current_checksums(session, coords)
-    return set(current) | await _sources_in_use(session, coords)
+async def sources_by_operation(
+    session: AsyncSession, coords: ConnectorCoordinates
+) -> dict[str, str]:
+    """Each ingested operation of the connector and its source, by the source's one name."""
+    return dict(await _operation_sources(session, coords))
 
 
 async def record_source(
@@ -245,9 +246,9 @@ async def record_replacement(
 ) -> None:
     """Write one audit row when the file of *claim* replaced earlier sources.
 
-    *replaced* holds only sources the connector held before the file was
-    written (:func:`sources_present`): a ``replaces`` label that names no
-    source is in no audit row.
+    *replaced* holds only sources that lost at least one operation to this
+    file (:func:`sources_by_operation`, read before the file was written):
+    a ``replaces`` label that names no such source is in no audit row.
 
     The row names the earlier sources and the new address, each in its stored
     form, and the person or login that ran the import. It is written in
@@ -255,7 +256,7 @@ async def record_replacement(
     written when no earlier source was replaced, or when no login ran the
     import.
     """
-    earlier = sorted({stored_spec_address(uri) for uri in replaced})
+    earlier = sorted({existing_stored_form(uri) for uri in replaced})
     if not earlier or operator is None:
         return
     await write_audit_row(
@@ -267,29 +268,31 @@ async def record_replacement(
             "connector_id": build_connector_id(coords.product, coords.version, coords.impl_id),
             "tenant_id": None if coords.tenant_id is None else str(coords.tenant_id),
             "replaced_sources": earlier,
-            "source": stored_spec_address(claim.uri),
+            "source": existing_stored_form(claim.uri),
         },
     )
 
 
-async def _sources_in_use(session: AsyncSession, coords: ConnectorCoordinates) -> set[str]:
-    """The sources that an ingested operation of the connector carries, by their one name."""
-    scope = select(EndpointDescriptor.tags).where(
+async def _operation_sources(
+    session: AsyncSession, coords: ConnectorCoordinates
+) -> list[tuple[str, str]]:
+    """``(op_id, source)`` of each ingested operation of the connector that has a source."""
+    scope = select(EndpointDescriptor.op_id, EndpointDescriptor.tags).where(
         EndpointDescriptor.product == coords.product,
         EndpointDescriptor.version == coords.version,
         EndpointDescriptor.impl_id == coords.impl_id,
         EndpointDescriptor.source_kind == "ingested",
     )
-    tags = await session.execute(
+    rows = await session.execute(
         scope.where(EndpointDescriptor.tenant_id.is_(None))
         if coords.tenant_id is None
         else scope.where(EndpointDescriptor.tenant_id == coords.tenant_id)
     )
-    return {
-        source_identity(source)
-        for (row_tags,) in tags
+    return [
+        (op_id, source_identity(source))
+        for op_id, row_tags in rows
         if (source := source_of_tags(row_tags or [])) is not None
-    }
+    ]
 
 
 async def forget_unused_sources(
@@ -303,7 +306,7 @@ async def forget_unused_sources(
     earlier = {source_identity(uri) for uri in replaced}
     if not earlier:
         return
-    unused = earlier - await _sources_in_use(session, coords)
+    unused = earlier - {source for _op, source in await _operation_sources(session, coords)}
     rows = await load_spec_provenance(
         session,
         tenant_id=coords.tenant_id,

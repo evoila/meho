@@ -244,9 +244,11 @@ async def _ingest_handler(
     # unpollable ``failed`` job (#2214).
     _authorize_write_scope_or_invalid_params(service, tenant_id)
     try:
-        stored_specs(request.specs)
+        # Each mark once per request, off the event loop; the service keeps them.
+        specs = await asyncio.to_thread(stored_specs, request.specs)
     except SPEC_ERROR_TYPES as exc:
         raise_invalid_params_for_spec_error(exc)
+    request = request.model_copy(update={"specs": specs})
     # Async offload only when the operator opted in *and* this is a real
     # write — ``dry_run`` runs the register step and rolls it back, with
     # no embedding and no grouping, so it stays inline and ``async`` is

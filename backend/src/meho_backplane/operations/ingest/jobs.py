@@ -61,7 +61,7 @@ from meho_backplane.operations.ingest.pipeline import (
     GroupingPhaseFailedError,
     IngestionPipelineResult,
 )
-from meho_backplane.operations.ingest.spec_address import stored_spec_address
+from meho_backplane.operations.ingest.spec_address import existing_stored_form
 
 __all__ = [
     "IngestJob",
@@ -271,7 +271,7 @@ class IngestJobRegistry:
         are exempt from the eviction pass.
 
         The job keeps the stored form of each address
-        (:func:`~meho_backplane.operations.ingest.spec_address.stored_spec_address`).
+        (:func:`~meho_backplane.operations.ingest.spec_address.existing_stored_form`).
         """
         async with self._lock:
             self._evict_oldest_terminal_locked()
@@ -283,7 +283,7 @@ class IngestJobRegistry:
                 product=product,
                 version=version,
                 impl_id=impl_id,
-                spec_uris=[stored_spec_address(uri) for uri in spec_uris],
+                spec_uris=[existing_stored_form(uri) for uri in spec_uris],
             )
             self._jobs[job.job_id] = job
             return job

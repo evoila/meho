@@ -21,8 +21,10 @@ out. This step writes that form into the rows of earlier imports.
   Two records whose addresses differ only in a left-out part get two
   different marks, so both stay, each with its own checksum.
 
-An address the import would refuse (one the web library cannot read)
-becomes ``unreadable address`` and the mark of the whole address.
+A text the import would refuse (an address MEHO does not read fully, a
+label with ``@``, ``?`` or ``#``) keeps the part in front of those signs, or
+``unreadable-address``, and gets a mark of the whole text. Two records of one
+scope that get one stored form keep two by a second mark.
 
 The step deletes no row and writes no log line. It makes each mark with the
 key the running pods use: the Helm chart gives ``PARAMS_HASH_KEY`` from one
@@ -77,23 +79,19 @@ def _stored_tags(tags: list[Any], stored: Callable[[str], str]) -> list[Any] | N
 def _stored_form() -> Callable[[str], str]:
     """The stored form for this step, worked out once per address.
 
-    An address the import would refuse gets a fixed text and the mark of the
-    whole address, so the step stores no part of it and deletes nothing.
+    It is the stored form of the import. A text the import would refuse (an
+    address MEHO does not read fully, a label with ``@``, ``?`` or ``#``)
+    gets the part in front of those signs and a mark of the whole text
+    (:func:`~meho_backplane.operations.ingest.spec_address.existing_stored_form`),
+    so the step stores no left-out part and deletes no row.
     """
-    from meho_backplane.operations._validate import compute_address_mark
-    from meho_backplane.operations.ingest.spec_address import (
-        UnreadableSpecAddressError,
-        stored_spec_address,
-    )
+    from meho_backplane.operations.ingest.spec_address import existing_stored_form
 
     done: dict[str, str] = {}
 
     def stored(address: str) -> str:
         if address not in done:
-            try:
-                done[address] = stored_spec_address(address)
-            except UnreadableSpecAddressError:
-                done[address] = f"unreadable address;mark={compute_address_mark(address)}"
+            done[address] = existing_stored_form(address)
         return done[address]
 
     return stored
@@ -126,14 +124,8 @@ def upgrade() -> None:
             tag_updates,
         )
 
-    provenance = sa.table(
-        "spec_provenance", sa.column("id", sa.Uuid()), sa.column("uri", sa.Text())
-    )
-    uri_updates = [
-        {"row_id": row_id, "new_uri": new_uri}
-        for row_id, uri in bind.execute(sa.select(provenance.c.id, provenance.c.uri)).all()
-        if (new_uri := stored_spec_address(uri)) != uri
-    ]
+    provenance = sa.table("spec_provenance", sa.column("id"), sa.column("uri"))
+    uri_updates = _record_updates(bind, stored_spec_address)
     if uri_updates:
         bind.execute(
             sa.update(provenance)
@@ -141,6 +133,35 @@ def upgrade() -> None:
             .values(uri=sa.bindparam("new_uri")),
             uri_updates,
         )
+
+
+def _record_updates(bind: sa.engine.Connection, stored: Callable[[str], str]) -> list[Any]:
+    """The new address of each file record whose stored form differs.
+
+    Two records of one scope can get one stored form when their old texts
+    differ only in letter case or in the spelling of the host. The second
+    one then gets a mark of its whole old text as well, so the unique index
+    holds and no row is deleted.
+    """
+    from meho_backplane.operations._validate import compute_address_mark
+
+    provenance = sa.table(
+        "spec_provenance",
+        *(sa.column(name) for name in ("id", "tenant_id", "product", "version", "impl_id", "uri")),
+    )
+    rows = bind.execute(sa.select(provenance)).all()
+    taken = {(row.tenant_id, row.product, row.version, row.impl_id, row.uri) for row in rows}
+    updates = []
+    for row in rows:
+        new_uri = stored(row.uri)
+        if new_uri == row.uri:
+            continue
+        scope = (row.tenant_id, row.product, row.version, row.impl_id)
+        if (*scope, new_uri) in taken:
+            new_uri += f";mark={compute_address_mark('again' + chr(10) + row.uri)}"
+        taken.add((*scope, new_uri))
+        updates.append({"row_id": row.id, "new_uri": new_uri})
+    return updates
 
 
 def downgrade() -> None:

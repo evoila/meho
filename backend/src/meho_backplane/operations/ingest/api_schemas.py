@@ -189,15 +189,19 @@ class SpecSource(BaseModel):
         (:func:`~meho_backplane.operations.ingest.spec_address.stored_spec_address`).
         A typed ``uri`` that ends with a mark is refused
         (:class:`~meho_backplane.operations.ingest.spec_address.MarkedSpecAddressError`):
-        a mark names an earlier source, so it belongs in ``replaces``.
+        a mark names an earlier source, so it belongs in ``replaces``, which
+        takes a stored form as shown. A spec that has its stored form already
+        comes back as it is, so each request works out each mark once.
         """
+        if self._download_address is not None:
+            return self
         if ends_with_mark(self.uri):
             raise MarkedSpecAddressError
+        replaces = self.replaces
+        if replaces is not None and not ends_with_mark(replaces):
+            replaces = stored_spec_address(replaces)
         stored = self.model_copy(
-            update={
-                "uri": stored_spec_address(self.uri),
-                "replaces": None if self.replaces is None else stored_spec_address(self.replaces),
-            }
+            update={"uri": stored_spec_address(self.uri), "replaces": replaces}
         )
         stored._download_address = self.download_address
         return stored

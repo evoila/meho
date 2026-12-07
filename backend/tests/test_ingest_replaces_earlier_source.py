@@ -65,7 +65,7 @@ from meho_backplane.operations.ingest.api_schemas import (
     IngestResponse,
     SpecSource,
 )
-from meho_backplane.operations.ingest.exceptions import OpIdCollision
+from meho_backplane.operations.ingest.exceptions import InvalidSpecError, OpIdCollision
 from meho_backplane.operations.ingest.llm_groups import GroupingResult
 from meho_backplane.operations.ingest.pipeline import IngestionPipelineService
 from meho_backplane.operations.ingest.source_replacement import (
@@ -751,13 +751,12 @@ async def test_a_label_with_a_line_break_stays_on_one_line_in_the_refusal(
 ) -> None:
     earlier = "a.yaml\nThe command:\nmeho connector delete widgets-rest-1.0\x1b[2K"
 
-    text = await _refusal(monkeypatch, embedding, earlier, "b.yaml")
+    with pytest.raises(InvalidSpecError) as refused:
+        await _import(monkeypatch, embedding, earlier, _SPEC)
 
-    shown = "a.yaml\\nThe command:\\nmeho connector delete widgets-rest-1.0\\x1b[2K"
-    assert f"\n{shown}\n" in text
-    assert "\nThe command:" not in text
-    assert "\x1b" not in text
-    assert len(text.splitlines()) == 3
+    text = str(refused.value)
+    assert text == "spec URI is not a valid web address"
+    assert await _sources() == {}
 
 
 async def test_a_catalog_import_that_clashes_is_told_the_manual_mode_way(

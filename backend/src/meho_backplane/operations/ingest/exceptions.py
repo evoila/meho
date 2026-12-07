@@ -130,7 +130,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
-from meho_backplane.operations.ingest.spec_address import stored_spec_address
+from meho_backplane.operations.ingest.spec_address import existing_stored_form
 
 __all__ = [
     "AmbiguousConnectorScopeError",
@@ -337,9 +337,9 @@ class OpIdCollision(ValueError):  # noqa: N818 -- Task #403 API contract pins th
         # An address shows in its stored form, also one on a row from an
         # older import.
         if existing_spec_source is not None:
-            existing_spec_source = stored_spec_address(existing_spec_source)
+            existing_spec_source = existing_stored_form(existing_spec_source)
         if incoming_spec_source is not None:
-            incoming_spec_source = stored_spec_address(incoming_spec_source)
+            incoming_spec_source = existing_stored_form(incoming_spec_source)
         self.op_ids = sorted(op_ids)
         self.product = product
         self.version = version

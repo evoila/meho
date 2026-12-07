@@ -54,7 +54,7 @@ from meho_backplane.operations.ingest.group_attributes import (
 )
 from meho_backplane.operations.ingest.safety_floors import has_safety_floor
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto, SafetyLevel
-from meho_backplane.operations.ingest.spec_address import stored_spec_address
+from meho_backplane.operations.ingest.spec_address import existing_stored_form
 from meho_backplane.operations.op_class_of import SECRET_CLASSES
 from meho_backplane.retrieval.embedding import EmbeddingService
 
@@ -192,7 +192,7 @@ def _normalize_spec_source(spec_source: str) -> str:
     while spec_source.startswith(_SPEC_TAG_PREFIX):
         spec_source = spec_source[len(_SPEC_TAG_PREFIX) :]
     # Compare stored forms: no left-out part of an address is compared as text.
-    return stored_spec_address(spec_source)
+    return existing_stored_form(spec_source)
 
 
 def _extract_persisted_spec_source(existing: EndpointDescriptor) -> str | None:

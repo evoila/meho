@@ -162,7 +162,7 @@ def test_built_in_postgres_migrates_in_the_backplane_pod() -> None:
     assert init["command"] == ["python", "-m", "meho_backplane.db.migrate"]
     # The runner needs the owner login, the name of the runtime role it
     # grants (test_chart_runtime_database_login.py) and the key of the
-    # keyed values a step writes (test_chart_migration_params_hash_key.py).
+    # keyed values a step writes (the PARAMS_HASH_KEY tests at the end of this file).
     assert [e["name"] for e in init["env"]] == [
         "DATABASE_URL",
         "DATABASE_RUNTIME_ROLE",

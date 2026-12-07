@@ -52,7 +52,7 @@ also declares its own attributes, and some ``dangerous`` writes declare
 * ``msad.computer.delete``        [dangerous+approval]  Remove-ADComputer.
 * ``msad.ou.list``                [safe]      Get-ADOrganizationalUnit -Filter * (list).
 * ``msad.ou.create``              [caution]   New-ADOrganizationalUnit.
-* ``msad.ou.move``                [caution]   Move-ADObject.
+* ``msad.ou.move``                [dangerous] Move-ADObject (takes the new parent's rights).
 * ``msad.ou.grant-create-child``  [dangerous+approval]  allow a group to create objects in an OU.
 * ``msad.ou.revoke-create-child`` [dangerous+approval]  remove that access rule again.
 
@@ -75,6 +75,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from meho_backplane.connectors._shared.pwsh import pwsh_run
+from meho_backplane.operations.attribute_rules import Credential
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -149,8 +150,8 @@ MSAD_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
     ),
     "ou": (
         "Use to inventory and shape the OU tree: list OUs (read-only, "
-        "``safe``); create a new OU (``create``) and move an object / OU to a "
-        "new parent (``move``) — both ``caution``; let a group create "
+        "``safe``); create a new OU (``create``, ``caution``) and move an object / "
+        "OU to a new parent (``move``, ``dangerous``); let a group create "
         "computers, users or groups in an OU (``grant-create-child``) and "
         "take that right away again (``revoke-create-child``) — both "
         "``dangerous``, and both wait for a person to approve them. Deleting an "
@@ -205,13 +206,15 @@ class MsadOp:
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool = False
+    changes_rights: bool | None = None
     effect: Literal["read", "change"] | None = None
     deletes: bool | None = None
     cannot_be_undone: bool | None = None
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
 
 
 def normalise_json_rows(payload: Any) -> list[dict[str, Any]]:
@@ -322,6 +325,9 @@ _MSAD_ABOUT_OP = MsadOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator wants to identify the AD domain behind a "

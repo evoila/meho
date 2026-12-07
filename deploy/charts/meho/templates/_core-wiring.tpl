@@ -122,3 +122,20 @@ Usage: {{- $hashKey := include "meho.paramsHashKey" . | fromYaml }}
 secretName: {{ $name | quote }}
 secretKey: {{ .Values.paramsHashKey.secretKey | quote }}
 {{- end }}
+
+{{/*
+The PARAMS_HASH_KEY line of a container, or nothing. The backplane
+container and both containers that run migrations get it from the same
+Secret, so a migration step that writes a keyed value (the mark of an
+import address) uses the key the pods use.
+*/}}
+{{- define "meho.paramsHashKeyEnv" -}}
+{{- $hashKey := include "meho.paramsHashKey" . | fromYaml -}}
+{{- if $hashKey.secretName -}}
+- name: PARAMS_HASH_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ $hashKey.secretName | quote }}
+      key: {{ $hashKey.secretKey | quote }}
+{{- end -}}
+{{- end }}

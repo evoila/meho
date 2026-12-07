@@ -53,7 +53,7 @@ Governance posture (same as the other credential reads, #2306)
   ``classify_op`` returns ``credential_read`` and the audit + broadcast
   rows collapse to aggregate-only.
 * the result is value-free **by construction** (only the ref + a
-  SHA-256 + byte length, like the secret broker's ``SecretMaterial``
+  keyed fingerprint + byte length, like the secret broker's ``SecretMaterial``
   provenance), so even the connector-boundary ``credential_read``
   response scrub (#2467) and the defensive Tier-1 engine have no secret
   to strip.
@@ -187,7 +187,7 @@ async def k8s_secret_read_to_ref(
     :func:`~meho_backplane.connectors.vault.tenant_paths.tenant_secret_ref`.
     The write rides the ``vault.kv.put`` handler so the tenant-scope guard
     runs under the operator's own Vault identity. Returns only the
-    ``secret_ref`` + provenance (SHA-256, byte length) — never the value.
+    ``secret_ref`` + provenance (keyed fingerprint, byte length) — never the value.
     """
     name: str = params["name"]
     namespace: str = params["namespace"]
@@ -373,6 +373,11 @@ SECRET_READ_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        # The call stores the value in Vault: a credential write. The op
+        # class stays credential_read, so the secret-read rules still apply.
+        credential="write",
+        changes_rights=False,
+        caller_address=False,
         hard_to_undo="overwrites",
         llm_instructions=_LLM_INSTRUCTIONS,
     ),

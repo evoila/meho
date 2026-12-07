@@ -32,6 +32,19 @@ this target; it reads the grants again right before each REST and MCP
 check of the case. Anything else makes the case "not covered", with the
 reason.
 
+A "who approves" case whose request can never wait (the cases say so) is
+"proven by test": no run can cover it, and its note names the tests in the
+repo that prove it (:data:`PROVEN_BY`). That holds only when a named test
+checks the cell and the case's answer equals the answer that test expects,
+read from a data file made from the tests' own tables
+(``policy_plan_pinned.json``, read by ``policy_plan_pinned.py``). A cell no named
+test checks is "not covered", and so is a "Reader never waits" case of
+another role or another relation. When the answers differ, the line is
+"differs from the test": the cell counts as not covered, the summary names
+it, and the run ends with exit code 1. A data file that cannot be read
+(missing, not JSON, a table missing) gives the same "differs from the
+test" line for each cell it touches, and the run goes on to the next case.
+
 A result line holds only fixed fields from an answer of MEHO, each checked
 to have its shape (a word from a known set, a rule name, an ID). Anything
 else is written as its kind and length, never as its text.
@@ -82,7 +95,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from policy_plan_cases import COVER_PROOF, GROUP_OF_ROLE
+from policy_plan_cases import COVER_PROOF, GROUP_OF_ROLE, REQUESTER_KINDS
 from policy_plan_covers import grant_covers, read_grants
 from policy_plan_install import (
     Hider,
@@ -94,6 +107,13 @@ from policy_plan_install import (
     quote,
     reach,
 )
+from policy_plan_pinned import (
+    PinnedTableError,
+    approve_answer,
+    approve_covers,
+    grid_answer,
+    grid_covers,
+)
 from policy_plan_standin import (
     Login,
     Operation,
@@ -102,7 +122,37 @@ from policy_plan_standin import (
     load_stand_in,
 )
 
-PASS, FAIL, NOT_COVERED = "pass", "fail", "not covered"
+PASS, FAIL, NOT_COVERED, PROVEN = "pass", "fail", "not covered", "proven by test"
+DIFFERS = "differs from the test"
+
+APPROVE_TABLE_TEST = (
+    "backend/tests/test_policy_approve_rule.py::test_every_cell_of_the_approve_table"
+)
+DEFAULT_GRID_TEST = "backend/tests/test_policy_model.py::test_every_cell_of_the_default_grid"
+
+#: For each ``request`` of a "who approves" case that can never wait: why,
+#: and the tests in the repo that prove the cell instead of a run.
+PROVEN_BY: dict[str, tuple[str, tuple[str, ...]]] = {
+    "runs_at_once": (
+        "the call that would make the request runs at once, so no request waits",
+        (DEFAULT_GRID_TEST, APPROVE_TABLE_TEST),
+    ),
+    "reader_never_waits": (
+        "a Reader's own call never waits: a change is refused, a plain read runs at once",
+        (
+            "backend/tests/test_reader_change_refused.py::test_a_reader_call_of_each_kind_is_refused",
+            "backend/tests/test_reader_change_refused.py::test_a_reader_plain_read_runs_at_once",
+            APPROVE_TABLE_TEST,
+        ),
+    ),
+}
+
+#: The only cells where a Reader's own call makes the request.
+_READER_OWN = ("own", "own_agent")
+#: Why a "Reader never waits" case of another role or relation is not covered.
+NOT_READER_OWN = "not covered: those tests prove only a Reader's own call; this cell is not one"
+#: Why a cell that no named test checks is not covered.
+NOT_PINNED = "not covered: the named test does not cover this cell"
 
 #: Why every console line, and every request made in the console, is not covered.
 CONSOLE_WAY = "not covered: the console way is Task #7715"
@@ -332,6 +382,17 @@ class Line:
         self.note = why
         return self
 
+    def proven(self, request: str) -> Line:
+        why, tests = PROVEN_BY[request]
+        self.result = PROVEN
+        self.note = f"proven by test: {why}; {', '.join(tests)}"
+        return self
+
+    def differs(self, why: str) -> Line:
+        self.result = DIFFERS
+        self.note = f"differs from the test: {why}"
+        return self
+
 
 def _tenant_of(reply: Reply) -> str | None:
     """The tenant ID of a health answer, when it has the shape of an ID; else None."""
@@ -456,8 +517,8 @@ class Runner:
                 self.lines.extend(handler(case))
         finally:
             self.reject_all()
-        failed = any(line.result == FAIL for line in self.lines)
-        covered = any(line.result != NOT_COVERED for line in self.lines)
+        failed = any(line.result in (FAIL, DIFFERS) for line in self.lines)
+        covered = any(line.result in (PASS, FAIL) for line in self.lines)
         bad = failed or self.left or not covered or self.cleanup_renewal is not None
         return 1 if bad else 0
 
@@ -901,6 +962,10 @@ class Runner:
 
     def _case_approve(self, case: dict[str, Any]) -> list[Line]:
         line = Line(case["id"], "approval_read", dict(case["expect"]))
+        request = case["expect"].get("request", "waits")
+        if request in PROVEN_BY:
+            # Decided first, from the case alone: no run can make this request wait.
+            return [_proven_or_differs(line, case, request)]
         reader = self.s.roles.get(case["role"])
         who, way = _REQUESTER.get(case["relation"], ("", ""))
         # The shortcut counts only when the case's requester is named: else
@@ -1088,6 +1153,57 @@ def _expected_of(expect: dict[str, Any], way: str) -> dict[str, Any]:
     return {k: expect[k] for k in keep if k in expect}
 
 
+def _pinned_differences(case: dict[str, Any], request: str) -> list[str]:
+    """Where the case's answer is not the one that the tests named for *request* expect."""
+    level, relation = case["level"], case["relation"]
+    found = []
+    pinned = approve_answer(case["role"], level, relation)
+    if pinned != case["expect"]["may_approve"]:
+        found.append(
+            f"the plan says may approve {case['expect']['may_approve']}, "
+            f"{APPROVE_TABLE_TEST} expects {pinned}"
+        )
+    if request == "runs_at_once":
+        for kind in REQUESTER_KINDS[relation]:
+            answer = grid_answer(level, kind)
+            if answer != "run":
+                found.append(
+                    f"the plan lets {kind} run at {level}, {DEFAULT_GRID_TEST} expects {answer}"
+                )
+    return found
+
+
+def _pinned_cover(case: dict[str, Any], request: str) -> bool:
+    """Do the tests named for *request* check this cell (role, level, relation, callers)?"""
+    level, relation = case["level"], case["relation"]
+    if not approve_covers(case["role"], level, relation):
+        return False
+    if request != "runs_at_once":
+        return True
+    kinds = REQUESTER_KINDS.get(relation, ())
+    return bool(kinds) and all(grid_covers(level, kind) for kind in kinds)
+
+
+def _proven_or_differs(line: Line, case: dict[str, Any], request: str) -> Line:
+    """Proven by test only when a named test checks the cell and expects the case's answer."""
+    if request == "reader_never_waits" and (
+        case["role"] != "Reader" or case["relation"] not in _READER_OWN
+    ):
+        return line.not_covered(NOT_READER_OWN)
+    try:
+        if not _pinned_cover(case, request):
+            return line.not_covered(NOT_PINNED)
+        found = _pinned_differences(case, request)
+    except PinnedTableError as exc:
+        return line.differs(f"cannot read the test's table: {exc}")
+    except Exception as exc:
+        # Any other fault in the data file (a missing file, a file that is
+        # not JSON): the cell is not proven and the run goes on.
+        # Only the kind of error goes into the line, never its text.
+        return line.differs(f"cannot read the test's table: {type(exc).__name__}")
+    return line.differs("; ".join(found)) if found else line.proven(request)
+
+
 def _check_answer(line: Line, reply: Reply, key: str) -> Line:
     """Compare the answer, and who approves when the reply shows it.
 
@@ -1120,20 +1236,48 @@ def _check_answer(line: Line, reply: Reply, key: str) -> Line:
     return line
 
 
+def cell_groups(cells: list[str], lines: list[Line]) -> dict[str, list[str]]:
+    """Each cell in one of four groups: ran and equal, ran and different, proven, not covered.
+
+    A cell ran when one of its lines ran; it is different when one of those
+    failed. A cell that did not run is proven when one of its lines is and
+    none differs from the test; else it is not covered. The extra key
+    :data:`DIFFERS` lists the not covered cells that differ from the test.
+    """
+    by_cell: dict[str, set[str]] = {}
+    for line in lines:
+        by_cell.setdefault(line.cell, set()).add(line.result)
+    groups: dict[str, list[str]] = {PASS: [], FAIL: [], DIFFERS: [], PROVEN: [], NOT_COVERED: []}
+    for cell in cells:
+        results = by_cell.get(cell, set())
+        if FAIL in results:
+            groups[FAIL].append(cell)
+        elif PASS in results:
+            groups[PASS].append(cell)
+        elif DIFFERS in results:
+            groups[NOT_COVERED].append(cell)
+            groups[DIFFERS].append(cell)
+        elif PROVEN in results:
+            groups[PROVEN].append(cell)
+        else:
+            groups[NOT_COVERED].append(cell)
+    return groups
+
+
 def summary(runner: Runner, url: str) -> str:
     """The short text summary of a run."""
     cells = list(dict.fromkeys(case["id"] for case in runner.cases))
-    by_cell: dict[str, list[Line]] = {}
-    for line in runner.lines:
-        by_cell.setdefault(line.cell, []).append(line)
-    covered = [c for c in cells if any(x.result != NOT_COVERED for x in by_cell.get(c, []))]
-    failed = [c for c in covered if any(x.result == FAIL for x in by_cell[c])]
-    count = {r: sum(1 for x in runner.lines if x.result == r) for r in (PASS, FAIL, NOT_COVERED)}
+    groups = cell_groups(cells, runner.lines)
+    covered = groups[PASS] + groups[FAIL]
+    count = {r: sum(1 for x in runner.lines if x.result == r) for r in groups}
     text = [
         f"policy plan test, run {runner.install.run_ref}, install {url}",
-        f"cells: {len(cells)}; covered: {len(covered)} (passed: {len(covered) - len(failed)}, "
-        f"failed: {len(failed)}); not covered: {len(cells) - len(covered)}",
-        f"lines: pass {count[PASS]}, fail {count[FAIL]}, not covered {count[NOT_COVERED]}",
+        f"cells: {len(cells)}; ran and equal: {len(groups[PASS])}; "
+        f"ran and different: {len(groups[FAIL])}; proven by test: {len(groups[PROVEN])}; "
+        f"not covered: {len(groups[NOT_COVERED])} "
+        f"(of these, differs from the test: {len(groups[DIFFERS])})",
+        f"lines: pass {count[PASS]}, fail {count[FAIL]}, differs from the test {count[DIFFERS]}, "
+        f"proven by test {count[PROVEN]}, not covered {count[NOT_COVERED]}",
         f"requests of this run rejected at the end: {runner.rejected}; "
         f"may still wait: {len(runner.left)}",
     ]
@@ -1144,6 +1288,8 @@ def summary(runner: Runner, url: str) -> str:
             text.append(
                 f"[FAIL] {line.cell} ({line.way}): {line.note}; audit row {line.audit_id or 'none'}"
             )
+        elif line.result == DIFFERS:
+            text.append(f"[DIFFERS] {line.cell}: {line.note}")
     for left in runner.left:
         text.append(f"[left] {left}")
     return "\n".join(text) + "\n"

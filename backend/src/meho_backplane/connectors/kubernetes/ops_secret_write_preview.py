@@ -235,7 +235,7 @@ async def _secret_delete_preview(ctx: PreviewContext) -> dict[str, Any] | None:
 def _register_kubernetes_secret_write_preview_builders() -> None:
     """Wire the Secret update and delete previews. Called at import time."""
     register_preview_builder("k8s.secret.update", _secret_update_preview)
-    register_preview_builder("k8s.secret.delete", _secret_delete_preview)
+    register_preview_builder("k8s.secret.delete", _secret_delete_preview, blast_radius=True)
 
 
 _register_kubernetes_secret_write_preview_builders()

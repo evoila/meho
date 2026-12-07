@@ -26,7 +26,7 @@ from meho_backplane.db.models import Tenant
 from meho_backplane.mcp.registry import get_tool, tool_for_settings
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.resolver import AmbiguousTargetError, TargetNotFoundError
-from meho_backplane.targets.schemas import TargetSummary
+from meho_backplane.targets.schemas import Target, TargetSummary
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
     build_operator,
@@ -57,6 +57,14 @@ _TARGETS = (
         "high_risk_source": "admin",
     },
     {"name": "web", "product": "linux", "host": "web.example"},
+    {"name": "login", "product": "keycloak", "host": "kc.example"},
+    {
+        "name": "lowered",
+        "product": "keycloak",
+        "host": "kc2.example",
+        "high_risk": False,
+        "high_risk_source": "admin",
+    },
 )
 
 
@@ -96,6 +104,8 @@ async def test_list_targets_shows_the_mark_while_the_switch_is_on(
         "cluster": (True, "admin"),
         "store": (True, "meho"),
         "web": (False, None),
+        "login": (True, "meho"),
+        "lowered": (False, None),
     }
 
 
@@ -110,7 +120,9 @@ async def test_list_targets_is_as_before_while_the_switch_is_off(
 
     rows = _list(client)
 
-    assert [sorted(row) for row in rows] == [["aliases", "host", "id", "name", "product"]] * 3
+    assert [sorted(row) for row in rows] == [["aliases", "host", "id", "name", "product"]] * len(
+        _TARGETS
+    )
 
 
 @pytest.mark.parametrize("on", [True, False])
@@ -158,3 +170,53 @@ def test_tools_list_shows_the_mark_fields_only_while_the_switch_is_on(
     assert definition.outputSchema is not None
     row = definition.outputSchema["properties"]["targets"]["items"]["properties"]
     assert ("high_risk" in row, "high_risk_source" in row) == (on, on)
+
+
+def test_rest_schema_and_list_targets_describe_the_source_with_one_sentence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _switch(monkeypatch, on=True)
+    registered = get_tool("list_targets")
+    assert registered is not None
+    definition = tool_for_settings(registered[0], build_operator(TenantRole.OPERATOR))
+    assert definition.outputSchema is not None
+    row = definition.outputSchema["properties"]["targets"]["items"]["properties"]
+    mcp_text = row["high_risk_source"]["description"]
+
+    rest_texts = {
+        model.model_json_schema()["properties"]["high_risk_source"]["description"]
+        for model in (TargetSummary, Target)
+    }
+
+    assert rest_texts == {mcp_text}
+    assert "MEHO set the mark itself or applied a high-risk default" in mcp_text
+    assert "MEHO's own components" in mcp_text
+    assert "a Keycloak target that no Platform Admin has lowered" in mcp_text
+    assert "while it cannot read its own settings" in mcp_text
+    assert "that the target is one of MEHO's own components" not in mcp_text
+
+
+def test_rest_schema_and_list_targets_describe_high_risk_with_one_sentence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _switch(monkeypatch, on=True)
+    registered = get_tool("list_targets")
+    assert registered is not None
+    definition = tool_for_settings(registered[0], build_operator(TenantRole.OPERATOR))
+    assert definition.outputSchema is not None
+    row = definition.outputSchema["properties"]["targets"]["items"]["properties"]
+    mcp_text = row["high_risk"]["description"]
+    rest_texts = [
+        model.model_json_schema()["properties"]["high_risk"]["description"]
+        for model in (TargetSummary, Target)
+    ]
+
+    sentence = (
+        "True when the target is high risk: it has the mark, or MEHO counts it as "
+        "high risk by default."
+    )
+    assert mcp_text.startswith(sentence)
+    assert rest_texts == [sentence, sentence]
+    assert "never sets or clears" not in mcp_text
+    assert "MEHO's own components" not in mcp_text
+    assert not any("MEHO's own components" in text for text in rest_texts)

@@ -72,6 +72,9 @@ ABOUT_OP = FreeipaTypedOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
 )
 
 DIRECTORY_OPS: tuple[FreeipaTypedOp, ...] = (
@@ -271,7 +274,7 @@ DIRECTORY_OPS: tuple[FreeipaTypedOp, ...] = (
             },
         },
         group_key=GROUP_IDENTITY,
-        tags=(*TAGS, "password", "policy"),
+        tags=(*TAGS, "pwpolicy", "policy"),
         safety_level="safe",
         requires_approval=False,
         llm_instructions={
@@ -295,5 +298,8 @@ DIRECTORY_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
 )

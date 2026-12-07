@@ -44,8 +44,33 @@ A later read op (#2854) reads config **content** rather than modes:
   and its `config.yaml.d/*.yaml` drop-ins — so sibling files whose secrets live
   in nested keys the flat redaction set cannot mask (the admin kubeconfig
   `rke2.yaml`, `registries.yaml`) and traversal are both rejected before any SSH
-  round-trip; non-mapping / invalid YAML returns a
-  structured `error`. See [Redaction guarantee](#redaction-guarantee).
+  round-trip. Links cannot open such a file either: when the file is there,
+  the read script resolves every link on the path, and the real file must
+  still be `config.yaml` or a `config.yaml.d/*.yaml` drop-in of the same
+  (resolved) config folder. A link to any other file (for example a drop-in,
+  or a linked `config.yaml.d` folder, that leads to `registries.yaml`) ends
+  the call as an error, and the script reads nothing. A failure ends the call as an error, never as an OK answer: a
+  rejected path raises `ConfigPathRejectedError`; a failed read (for example
+  the login may not read the file), invalid YAML or a file that is not a
+  mapping raise `Rke2ConfigReadError`. The failed-read message adds the
+  host's error line, cut to 400 characters. The call answers with content
+  only when the read reported exit status 0, wrote no error output and the
+  text is a YAML mapping. No exit status from the SSH server, or any error
+  line (also next to some output), ends the call as an error.
+  A missing file and an empty file give `content: {}`. The read script says
+  "missing" only on a positive sign: the path is not a file and not a link,
+  the nearest folder on the path is one the login may list (read and
+  enter), and the system answers "No such file or directory" for the path.
+  A link whose target the login cannot reach, a folder it may not list, a
+  part of the path that is a file, or a name the system refuses (for
+  example a name that is too long) ends the call as an error that says the
+  login cannot check. A file that holds only a YAML null is not a
+  mapping. The invalid-YAML message (a byte the reader refuses such as NUL,
+  a parse error, or a value that cannot be converted, such as `!!int` on
+  text) gives the line number only, when the parser has one. Output that
+  is not UTF-8 text is invalid YAML too, with no byte of the file in the
+  message. It never quotes the parser's message or a line of the file, because
+  the file can hold the join token. See [Redaction guarantee](#redaction-guarantee).
 
 All three `safety_level="safe"` / `requires_approval=false`. `rke2.about` and
 `rke2.posture.show` take no params; `rke2.node.config.get` takes one optional

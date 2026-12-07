@@ -329,6 +329,9 @@ def _read_spec(op_id: str, handler: Any, summary: str, description: str) -> dict
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "none",
+        "changes_rights": False,
+        "caller_address": False,
         "safety_level": "safe",
         "requires_approval": False,
     }
@@ -349,6 +352,9 @@ def _delete_spec(op_id: str, handler: Any, summary: str, description: str) -> di
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "none",
+        "changes_rights": False,
+        "caller_address": False,
         "safety_level": "dangerous",
         "requires_approval": True,
     }

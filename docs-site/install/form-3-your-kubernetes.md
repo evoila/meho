@@ -117,7 +117,9 @@ under `EXTERNAL-IP`). A cluster with no load balancer (for example kind)
 gives it no address. There, also pass
 `--set controller.hostPort.enabled=true --set controller.service.type=ClusterIP`,
 so the controller listens on the ports 80 and 443 of the node, as in
-[Try MEHO on your laptop](try-on-laptop.md).
+[Try MEHO on your laptop](try-on-laptop.md). On kind, this works only if
+the cluster was made with the ports 80 and 443 passed to the node, as in
+[Step 1 of that page](try-on-laptop.md#step-1-make-the-cluster).
 
 On VKS (vSphere Kubernetes Service), read the
 [VKS notes](#vks-vsphere-kubernetes-service) first.

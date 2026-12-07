@@ -99,6 +99,27 @@ _OTHER_RELATION: dict[str, str] = {
 }
 
 
+#: The kinds of caller that can make a request with each relation. ``own``
+#: and ``other_person`` are a person's requests in the web console;
+#: ``own_agent`` is the approver's own token; ``any_agent`` and
+#: ``unknown_requester`` are an agent or service login.
+REQUESTER_KINDS: dict[str, tuple[str, ...]] = {
+    "own": ("person",),
+    "own_agent": ("personal_agent",),
+    "any_agent": ("personal_agent", "service_agent"),
+    "other_person": ("person",),
+    "unknown_requester": ("personal_agent", "service_agent"),
+}
+
+#: The relations where the approver makes the request.
+_OWN_RELATIONS = ("own", "own_agent")
+
+#: The roles whose own call never makes a waiting request: a Reader's change
+#: is refused, and a Reader's plain read runs at once
+#: (``require_operator_for_call`` in ``backend/src/meho_backplane/auth/rbac.py``).
+ROLES_WITHOUT_REQUESTS = ("Reader",)
+
+
 def load_plan(path: Path) -> dict[str, Any]:
     """Read the plan's data file."""
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -196,11 +217,32 @@ def _changeable(plan: dict[str, Any], caller: str) -> list[str]:
     ]
 
 
+def _request(plan: dict[str, Any], role: str, level: str, relation: str) -> str:
+    """Can a request with *relation* at *level* wait for an approver with *role*?
+
+    ``waits``: it can. ``reader_never_waits``: the approver makes the request
+    and is a Reader. ``runs_at_once``: the plan lets every kind of caller
+    that makes it run at *level*.
+    """
+    if relation in _OWN_RELATIONS and role in ROLES_WITHOUT_REQUESTS:
+        return "reader_never_waits"
+    row = next(r for r in plan["default_policy"] if r["level"] == level)
+    kinds = REQUESTER_KINDS[relation]
+    if all(_answer_of(row, kind) == "run" for kind in kinds):
+        return "runs_at_once"
+    return "waits"
+
+
 def approve_cases(plan: dict[str, Any]) -> list[dict[str, Any]]:
-    """One case per role, risk level and relation of the approve table."""
+    """One case per role, risk level and relation of the approve table.
+
+    Each case says whether its request can wait at all (``request``, see
+    :func:`_request`). The runner reads that, and holds no list of cells.
+    """
     cases = []
     for row in plan["approve"]:
         for relation in (r["id"] for r in plan["relations"]):
+            request = _request(plan, row["role"], row["level"], relation)
             cases.append(
                 {
                     "id": f"approve:{row['role']}:{row['level']}:{relation}",
@@ -209,7 +251,7 @@ def approve_cases(plan: dict[str, Any]) -> list[dict[str, Any]]:
                     "level": row["level"],
                     "relation": relation,
                     "ways": ["approval_read"],
-                    "expect": {"may_approve": row[relation] == "yes"},
+                    "expect": {"may_approve": row[relation] == "yes", "request": request},
                 }
             )
     return cases

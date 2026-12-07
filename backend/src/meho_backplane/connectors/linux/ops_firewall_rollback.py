@@ -678,6 +678,8 @@ _FIREWALL_CONFIRM_OP = LinuxOp(
     runs_caller_code=False,
     turns_off_safeguard=True,
     interrupts_service=False,
+    credential="none",
+    caller_address=False,
 )
 
 

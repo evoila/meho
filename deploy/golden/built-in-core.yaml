@@ -2671,6 +2671,11 @@ spec:
                   key: url
             - name: DATABASE_RUNTIME_ROLE
               value: "meho_app"
+            - name: PARAMS_HASH_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "golden-core-params-hash"
+                  key: "params_hash_key"
           resources:
             limits:
               cpu: 500m

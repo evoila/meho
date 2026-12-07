@@ -32,6 +32,7 @@ from fastapi.testclient import TestClient
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.broadcast import reset_broadcast_client_for_testing
+from meho_backplane.broadcast.archive_cursor import encode_watch_checkpoint
 from meho_backplane.db.engine import reset_engine_for_testing
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import (
@@ -70,6 +71,10 @@ _BACKPLANE_URL = "https://meho.test"
 
 _TENANT_A = uuid.UUID("11111111-1111-1111-1111-111111111111")
 _TENANT_B = uuid.UUID("22222222-2222-2222-2222-222222222222")
+
+#: The ``since`` of the stream address in a tenant with no announcement: the
+#: watch checkpoint of stream position 0.
+_SINCE_EMPTY = "since=" + encode_watch_checkpoint(_TENANT_A, 0)
 
 
 @pytest.fixture(autouse=True)
@@ -297,7 +302,7 @@ def test_fragment_no_filters_streams_unfiltered() -> None:
     body = response.text
     # No filter in the URL -> stream everything. Only the page's tenant
     # marker rides along (#5240).
-    assert f'sse-connect="/ui/broadcast/stream?meho_tenant={_TENANT_A}"' in body
+    assert f'sse-connect="/ui/broadcast/stream?{_SINCE_EMPTY}&amp;meho_tenant={_TENANT_A}"' in body
     # The fragment is the swap target root.
     assert 'id="broadcast-feed"' in body
     # Fragment only -- no full-page chrome.
@@ -312,8 +317,8 @@ def test_fragment_single_filter_embedded_in_sse_url() -> None:
         response = client.get("/ui/broadcast/feed", params={"target": "example-vcenter"})
     body = response.text
     assert (
-        f'sse-connect="/ui/broadcast/stream?target=example-vcenter&amp;meho_tenant={_TENANT_A}"'
-        in body
+        f'sse-connect="/ui/broadcast/stream?target=example-vcenter&amp;{_SINCE_EMPTY}&amp;'
+        f'meho_tenant={_TENANT_A}"' in body
     )
 
 
@@ -392,7 +397,10 @@ def test_operation_filters_are_not_offered_or_carried() -> None:
         assert "vm.list" not in body
         assert "opIdFilter" not in body
         assert "badgeClasses" not in body
-    assert f'sse-connect="/ui/broadcast/stream?meho_tenant={_TENANT_A}"' in fragment.text
+    assert (
+        f'sse-connect="/ui/broadcast/stream?{_SINCE_EMPTY}&amp;meho_tenant={_TENANT_A}"'
+        in fragment.text
+    )
 
 
 def test_operation_drawer_route_is_gone() -> None:

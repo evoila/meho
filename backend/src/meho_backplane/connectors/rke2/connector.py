@@ -564,6 +564,8 @@ class Rke2SshConnector(SshConnector):
                 runs_caller_code=op.runs_caller_code,
                 turns_off_safeguard=op.turns_off_safeguard,
                 interrupts_service=op.interrupts_service,
+                credential=op.credential,
+                caller_address=op.caller_address,
                 hard_to_undo=op.hard_to_undo,
                 changes_rights=op.changes_rights,
                 llm_instructions=op.llm_instructions,

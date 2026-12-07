@@ -1161,7 +1161,9 @@ async def _filter_rule_delete_preview(ctx: PreviewContext) -> dict[str, Any] | N
 
 def register_pfsense_filter_rule_preview_builders() -> None:
     """Wire the delete's blast-radius builder. Import-time, idempotent."""
-    register_preview_builder("pfsense.filter.rule.delete", _filter_rule_delete_preview)
+    register_preview_builder(
+        "pfsense.filter.rule.delete", _filter_rule_delete_preview, blast_radius=True
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1400,6 +1402,8 @@ FILTER_RULE_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     PfSenseOp(
         op_id=_DELETE_OP_ID,
@@ -1433,6 +1437,8 @@ FILTER_RULE_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
 )
 

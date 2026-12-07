@@ -5747,7 +5747,10 @@ shows that order on the surfaces an approver uses. Nothing here changes what
   first (`created_at`, then `id`). It returns a `ChainPosition(work_ref,
   step, total)` per request, only for groups with **two or more** pending
   requests. The numbers count pending requests only: once step 1 is
-  decided, the old step 2 becomes step 1 of the rest.
+  decided, the old step 2 becomes step 1 of the rest. That is the right
+  answer for "which waiting step comes first" and no answer for "may I
+  approve this one" -- a decided step leaves the numbering whether it ran
+  or not. The next section covers the second question.
 - **Sort order.** `list_pending(order="oldest"|"newest")` (default
   `newest`) and `GET /api/v1/approvals?order=` (default `newest`, so a
   client that does not send it gets the same answer as before). `oldest`
@@ -5794,12 +5797,103 @@ shows that order on the surfaces an approver uses. Nothing here changes what
 - **CLI.** `meho approvals list --order oldest|newest`; oldest is the
   default when `--filter-work-ref` is set (see the CLI section above).
 
+### An earlier step of the change ticket did not run
+
+Step numbers say which waiting step comes first. They cannot say that a
+step is missing its prerequisite, because a step that was refused,
+withdrawn, expired, or approved with a run that did not end OK is no
+longer pending: it leaves the numbering, and the step after it is
+numbered step 1 -- the one number that reads as "nothing earlier to worry
+about". A ticket left with one waiting step gets no numbers at all, since
+they are drawn only from two or more pending requests. So on the plain
+list an approver could approve a dependant right after its prerequisite
+was refused, with nothing said, and the dispatch is immediate.
+
+`operations/approval_chain_blocks.py` answers that second question.
+`pending_chain_blocks(session, tenant_id=…, work_ref=None)` reads every
+request of the tenant that has a `work_ref`, groups them by `work_ref`,
+walks each group oldest first (`created_at`, then `id` -- the order the
+step numbers use) and returns, per **pending** request, the earlier
+requests of the same ticket that are finished and did not run OK, oldest
+first. A request with no such earlier step is not in the answer.
+
+A finished step is fine only when it was approved **and** its run ended
+`executed`. That is the same test the in-order run uses to skip a step
+instead of stopping on it, so the group button and the plain list give
+the approver the same advice about the same chain:
+
+| The earlier request is | `ChainBlockReason` |
+|---|---|
+| `rejected` | `rejected` |
+| `expired`, no reviewer on the row | `expired` |
+| `expired` with a reviewer (approved, then nobody started the run in time) | `expired_after_approval` |
+| `withdrawn` (#4987) | `withdrawn` |
+| `approved`, stored result `awaiting_approval` | `waits_for_approval` |
+| `approved`, run `failed` | `failed` |
+| `approved`, run `uncertain` (#5025) | `uncertain` |
+| `approved`, run `started` (claimed, no stored result) | `not_ended` |
+| `approved`, run `not_started` | `not_run_yet` |
+| `approved`, run `executed` | *(none -- it ran)* |
+| `pending` | *(none -- the step numbers cover it)* |
+
+Two of those rows are why the run state alone is not enough. An
+`expired` row carries its reviewer when
+`expire_unclaimed_approved_requests` ended it, so it *was* decided and
+must not read as "nobody decided it". And a stored result of
+`awaiting_approval` is not an error: a step of that run asked for its own
+approval, so the message says so and names the new request when the run
+recorded its id -- the same reading the in-order run does.
+
+`CHAIN_BLOCK_REASON_TEXT` holds one sentence per reason, and
+`chain_block_message` builds the line each surface prints, so the panel,
+the list row and the modal cannot drift apart. The projection puts them
+on `request.chain_blocked` (`{id, op_id, reason, message}`, oldest
+first, empty when there are none).
+
+- **Bell panel and list row.** A pending row whose ticket has such a step
+  carries a warning badge; the panel also prints the sentence. The badge
+  has two forms, from `chain_block_headline`: "Earlier step did not run"
+  when every earlier step certainly never ran, and "Check earlier step"
+  when any of them is in `MAY_HAVE_RUN` (`failed`, `uncertain`,
+  `not_ended`, `waits_for_approval`) -- in all four the run started, so it
+  may already have changed something, and telling an approver such a step
+  "did not run" is what sends them to make the change a second time. A
+  parked run counts: it ran far enough for one of its own steps to ask for
+  an approval. The reasons left out are the ones where no run was ever
+  claimed -- refused, withdrawn, expired (either kind), and approved with
+  nothing claimed yet. Every reason belongs to exactly one of the two
+  sides, and a test fails when a new one belongs to neither. The row the live refresh re-renders
+  (`GET /ui/approvals/{id}/row`) carries the step number and the warning
+  too, so a refresh does not take them off the screen.
+- **One ticket, two stored forms.** Rows are grouped by the cleaned ticket
+  id and selected on the trimmed stored text, so a ticket whose rows were
+  stored with and without surrounding spaces is one chain on every
+  surface. Otherwise the filtered list would warn about a step that the
+  bell panel and the request's own dialog -- which look the ticket up by
+  one stored text -- would not.
+- **Detail modal.** The consequence banner names each earlier step and
+  what happened to it, and the Approve armer opens the same extra confirm
+  the out-of-order step opens (`data-approval-confirm="blocked-step"`
+  beside `data-approval-confirm="out-of-order"`; both arm `approve-early`,
+  so one gate covers both and neither can be clicked past). The button
+  then reads "Approve step k anyway", or "Approve anyway" when the ticket
+  has no step numbers to quote. Both the banner and the confirm take the
+  timing from the request: a `reveal_secret` request does not run when it
+  is approved -- it runs when the requester fetches the values -- so they
+  say that instead of "runs at once".
+- **Still a console prompt, not a server rule.** Nothing is refused, no
+  permission is added and no order is stored. A change ticket groups the
+  parks one ticket authorised; it is not proof that the steps depend on
+  each other, which is why the console speaks and the approver still
+  decides. REST and CLI are unchanged.
+
 ### Approve a change ticket's requests in order (#3597)
 
-Step numbers (#3596) show the order, but approving still runs one step at a
-time, and nothing stops an approver from approving step 3 after step 2's run
-failed. The in-order action approves the steps for the approver, oldest
-first, and stops at the first failure. It exists on the CLI and in the
+Step numbers (#3596) show the order, and the section above warns an
+approver who is about to approve a step whose earlier step did not run.
+Approving still runs one step at a time, though, so a long chain is a long
+row of single decisions. The in-order action approves the steps for the
+approver, oldest first, and stops at the first failure. It exists on the CLI and in the
 console. Each step is still an ordinary single approval: its own
 `approval.decision` audit row, its own self-approval (#1401), role and
 approver (#3243) checks. There is no bulk-approve endpoint and no new
@@ -7006,6 +7100,19 @@ It also holds ten facts that the operation declares in its code (see
 - `cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard` and
   `interrupts_service`: each `true`, `false` or `null` (not declared).
 
+Two columns show the levels of the new policy model. No decision reads them
+yet:
+
+- `level_by_table`: the level the rule table gives for the declared facts
+  (`lowest_level`, see "The rule table" in
+  [policy-classification.md](policy-classification.md)).
+- `level_in_force`: the level in force (`level_in_force` in
+  `policy/level.py`), with the operation's preview mark
+  (`has_blast_radius_preview`) and the declared steps of a multi-step
+  operation. `normal` is the level for a normal target, `high_risk` the
+  level for a high-risk target, and `every_call_waits` is `true` when every
+  call waits for a person.
+
 A change of one of these shows in the diff of this file. The file is
 `backend/tests/snapshots/approval_table.json`. A row is one typed operation
 of one connector, with its operation id and connector id, sorted by
@@ -7038,6 +7145,12 @@ repository, no operation made from an API file at run time.
   can cover it"; moves from `credential_read`, `credential_write`,
   `credential_mint` or `credential_use` to another class; or is removed. A new row passes, and
   so does a change to more approval or a higher level.
+- **The levels of the model.** A lower `level_by_table`
+  (`lowered_level_by_table`), a lower `level_in_force` for a normal or a
+  high-risk target (`lowered_level_in_force`), and an `every_call_waits`
+  that goes from `true` to `false` (`lost_every_call_waits`) fail. A head row
+  without the column counts as lower. A column that the base row does not
+  have is not compared.
 - **A caller that runs more (`runs_more`).** A row may hold `answer`: each
   caller column (`person`, `personal_agent`, `service_agent`) with `run`,
   `wait` or `refuse`, and `rule`: each caller column with the id of the rule
@@ -7053,7 +7166,9 @@ repository, no operation made from an API file at run time.
 - **List a wanted change.** Add one entry for each change, with a one-line
   reason, to `backend/tests/snapshots/approval_table_approved.yaml`:
   `op_id`, `connector_id`, `change` (`lowered_level`, `lost_approval`,
-  `lost_never`, `left_credential`, `removed` or `lost_answer`) and `reason`. A `runs_more`
+  `lost_never`, `left_credential`, `lowered_level_by_table`,
+  `lowered_level_in_force`, `lost_every_call_waits`, `removed` or
+  `lost_answer`) and `reason`. A `runs_more`
   entry has `change: runs_more`, `rule` (the rule id) and `reason`, and no
   `op_id`: one entry approves every `runs_more` change whose head row names
   that rule for that caller column. One `lost_answer` entry covers every

@@ -304,9 +304,7 @@ def _is_previewable(descriptor: EndpointDescriptor) -> bool:
     is on. Off (the default), a typed op previews as before: when it is
     destructive, or when it carries ``requires_approval``, is not a
     credential-class op and is not listed in
-    :mod:`~meho_backplane.operations.preview_needs_switch`; an op of its
-    ``LEVEL_MOVE_OPS`` is judged as its copy with the code's approval mark
-    from before the level move (``preview_row_before_move``). With
+    :mod:`~meho_backplane.operations.preview_needs_switch`. With
     ``CUSTOM_POLICY`` on, the code's plain approval mark counts here too,
     although the effective flag no longer carries it
     (:func:`~meho_backplane.operations.op_policy.plain_mark_counts_as_level`).
@@ -317,11 +315,6 @@ def _is_previewable(descriptor: EndpointDescriptor) -> bool:
     if descriptor.safety_level == "destructive":
         return True
     if not get_settings().preview_typed_writes:
-        # An op whose code got its approval mark from the level move is judged
-        # as the copy with the mark from before the move (preview_needs_switch).
-        before = descriptor.preview_row_before_move
-        if before is not None:
-            descriptor = before
         return (
             (descriptor.requires_approval or plain_mark_counts_as_level(descriptor))
             and descriptor_op_class(descriptor) not in _SENSITIVE_CLASSES

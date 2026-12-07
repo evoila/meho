@@ -86,8 +86,9 @@ DEFAULT_MAX_GROUPS: Final[int] = 15
 
 #: Group-key sentinel returned by Pass 2 when no group is a fit. Ops
 #: assigned to this value stay ``group_id=NULL`` and bubble up as
-#: ``operations_unassigned`` -- the operator assigns them manually
-#: via T4's ``edit_op``.
+#: ``operations_unassigned``. No edit route puts an op into a group
+#: (``edit_op`` does not change ``group_id``); the grouping step of a
+#: later import files the ops that still have no group.
 NONE_GROUP_KEY: Final[str] = "none"
 
 #: Pattern enforcing snake_case on ``group_key``. Same shape the

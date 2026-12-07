@@ -166,6 +166,9 @@ _POOL_LIST_OP = GcloudOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_call": (
             "Call to see which workload identity pools exist, for example before "
@@ -273,6 +276,9 @@ _PROVIDER_LIST_OP = GcloudOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_call": (
             "Call to see which outside issuer one pool trusts and on which condition, "
@@ -362,6 +368,8 @@ _POOL_DELETE_OP = GcloudOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    caller_address=False,
     llm_instructions={
         "when_to_call": (
             "Call to remove an old workload identity pool, so that no outside system "
@@ -426,6 +434,9 @@ _SA_POLICY_READ_OP = GcloudOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_call": (
             "Call to see who may act as or use one service account, for example which "
@@ -517,6 +528,8 @@ _SA_BINDING_REMOVE_OP = GcloudOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    caller_address=False,
     llm_instructions={
         "when_to_call": (
             "Call to take away one member's role on one service account, for example "

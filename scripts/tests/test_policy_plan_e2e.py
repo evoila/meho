@@ -15,6 +15,7 @@ import contextlib
 import copy
 import io
 import json
+import re
 import socket
 import sys
 import tempfile
@@ -52,6 +53,9 @@ from policy_plan_install import Hider, Install, Key, Renewal, RenewalError, Secr
 from policy_plan_standin import CALLER_KEYS, StandInError, load_stand_in
 
 EXAMPLE = cases_module.ROOT / "scripts/acceptance/policy-plan-e2e.example.yaml"
+
+#: The results of a line that ran on the install.
+RAN = ("pass", "fail")
 
 
 def _cells(plan: dict[str, Any]) -> set[str]:
@@ -145,6 +149,48 @@ class GeneratorTest(unittest.TestCase):
         cases = {c["id"]: c for c in cases_module.generate(plan)["cases"]}
         proof = cases["hard_limit:destructive:service_agent:agent_rule"]["proof"]
         self.assertEqual(proof["levels"], ["caution"])
+
+    def test_the_cases_say_which_requests_can_never_wait(self) -> None:
+        cases = cases_module.generate(PLAN)["cases"]
+        request = {c["id"]: c["expect"]["request"] for c in cases if c["table"] == "approve"}
+        never = {cell for cell, value in request.items() if value != "waits"}
+        self.assertEqual(len(never), 33)
+        self.assertEqual(len(cases) - len(never), 81)
+        reader = {cell for cell, value in request.items() if value == "reader_never_waits"}
+        self.assertEqual(
+            reader,
+            {
+                f"approve:Reader:{row['level']}:{relation}"
+                for row in PLAN["default_policy"]
+                for relation in ("own", "own_agent")
+            },
+        )
+        # Every other such cell: the plan lets each caller of its request run.
+        kinds = {
+            "own": ["person"],
+            "other_person": ["person"],
+            "own_agent": ["personal_agent"],
+            "any_agent": ["personal_agent", "service_agent"],
+            "unknown_requester": ["personal_agent", "service_agent"],
+        }
+        answers = {row["level"]: row for row in PLAN["default_policy"]}
+        for cell, value in request.items():
+            _, _, level, relation = cell.split(":")
+            runs = all(answers[level][kind]["answer"] == "run" for kind in kinds[relation])
+            if cell not in reader:
+                self.assertEqual(value, "runs_at_once" if runs else "waits", cell)
+
+    def test_a_changed_cell_of_the_default_policy_changes_which_requests_wait(self) -> None:
+        plan = copy.deepcopy(PLAN)
+        row = next(r for r in plan["default_policy"] if r["level"] == "caution")
+        row["person"]["answer"] = "wait"
+        cases = {c["id"]: c for c in cases_module.generate(plan)["cases"]}
+        self.assertEqual(
+            cases["approve:Operator:caution:other_person"]["expect"]["request"], "waits"
+        )
+        self.assertEqual(
+            cases["approve:Reader:caution:own"]["expect"]["request"], "reader_never_waits"
+        )
 
     def test_the_command_writes_json(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -279,6 +325,18 @@ class McpSessionTest(unittest.TestCase):
         self.assertEqual(sent, ["initialize", "notifications/initialized"])
 
 
+def _summary_counts(test: unittest.TestCase, text: str) -> tuple[int, ...]:
+    """Cells, ran and equal, ran and different, proven, not covered, differs: from the summary."""
+    found = re.search(
+        r"cells: (\d+); ran and equal: (\d+); ran and different: (\d+); "
+        r"proven by test: (\d+); not covered: (\d+) \(of these, differs from the test: (\d+)\)",
+        text,
+    )
+    test.assertIsNotNone(found, text)
+    assert found is not None
+    return tuple(int(n) for n in found.groups())
+
+
 class RunnerTest(unittest.TestCase):
     def setUp(self) -> None:
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -390,7 +448,9 @@ class RunnerTest(unittest.TestCase):
         console += [
             x
             for x in lines
-            if x["cell"].startswith("approve:") and x["cell"].endswith((":own", ":other_person"))
+            if x["cell"].startswith("approve:")
+            and x["cell"].endswith((":own", ":other_person"))
+            and x["expected"]["request"] == "waits"
         ]
         self.assertTrue(console)
         for line in console:
@@ -466,7 +526,7 @@ class RunnerTest(unittest.TestCase):
         self.assertTrue(waits)
         self.assertTrue(all(x["result"] == "fail" for x in waits))
         self.assertIn("no list of who may approve", waits[0]["note"])
-        reads = [x for x in lines if x["way"] == "approval_read" and x["result"] != "not covered"]
+        reads = [x for x in lines if x["way"] == "approval_read" and x["result"] in RAN]
         self.assertTrue(reads)
         for x in reads:
             if x["got"].get("reason") != "insufficient_role":
@@ -618,18 +678,245 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("status rate_limited", caution[0]["note"])
 
     def test_a_login_that_may_not_read_approvals_may_not_approve(self) -> None:
-        # A Reader's own agent runs a safe call at once, so no request waits;
-        # MEHO refuses the Reader every approvals read: it may approve nothing.
-        code, text, _, lines = self.run_runner()
+        # No call is sent at caution, so no request waits there; MEHO refuses
+        # the Reader every approvals read: it may approve nothing.
+        def no_caution_call(data: dict[str, Any]) -> None:
+            data["levels"]["caution"]["may_run"] = False
+
+        code, text, _, lines = self.run_runner(edit=no_caution_call)
         self.assertEqual(code, 0, text)
-        for cell in ("approve:Reader:safe:own_agent", "approve:Reader:caution:own_agent"):
-            line = next(x for x in lines if x["cell"] == cell)
+        result = {x["cell"]: x for x in lines if x["way"] == "approval_read"}
+        for cell in ("approve:Reader:caution:any_agent", "approve:Reader:caution:unknown_requester"):
+            line = result[cell]
             self.assertEqual(line["result"], "pass", line)
             self.assertEqual(line["got"], {"may_approve": False, "reason": "insufficient_role"})
             self.assertIn("may not read approvals", line["note"])
-        # The console way is still decided first.
-        own = next(x for x in lines if x["cell"] == "approve:Reader:safe:own")
-        self.assertEqual(own["note"], runner_module.CONSOLE_WAY)
+        # A login that can read the list needs a request, and none waits here.
+        admin = result["approve:Admin:caution:any_agent"]
+        self.assertEqual(admin["result"], "not covered", admin)
+        self.assertIn("not sent", admin["note"])
+        # "Proven by test" and the console way are still decided first.
+        self.assertEqual(result["approve:Reader:safe:own_agent"]["result"], "proven by test")
+        other = result["approve:Reader:dangerous:other_person"]
+        self.assertEqual(other["note"], runner_module.CONSOLE_WAY)
+
+    def test_a_request_that_can_never_wait_is_proven_by_test(self) -> None:
+        code, text, _, lines = self.run_runner()
+        self.assertEqual(code, 0, text)
+        never = {
+            c["id"]
+            for c in cases_module.generate(PLAN)["cases"]
+            if c["table"] == "approve" and c["expect"]["request"] != "waits"
+        }
+        proven = [x for x in lines if x["result"] == "proven by test"]
+        self.assertEqual({x["cell"] for x in proven}, never)
+        self.assertEqual(len(proven), 33)
+        for line in proven:
+            self.assertEqual(line["got"], {})
+            self.assertIsNone(line["audit_id"])
+            self.assertTrue(line["note"].startswith("proven by test: "), line)
+            _, tests = runner_module.PROVEN_BY[line["expected"]["request"]]
+            for name in tests:
+                self.assertIn(name, line["note"])
+
+    def test_the_runner_takes_proven_cells_from_the_cases_not_from_a_list(self) -> None:
+        data = cases_module.generate(PLAN)
+        for case in data["cases"]:
+            if case["id"] == "approve:Admin:safe:any_agent":
+                case["expect"]["request"] = "waits"
+            if case["id"] == "approve:Admin:dangerous:any_agent":
+                case["expect"]["request"] = "runs_at_once"
+        self.cases.write_text(json.dumps(data), encoding="utf-8")
+        code, text, _, lines = self.run_runner()
+        result = {x["cell"]: x for x in lines if x["way"] == "approval_read"}
+        self.assertNotEqual(result["approve:Admin:safe:any_agent"]["result"], "proven by test")
+        # Taken from the case, and checked: the default grid test says agents wait there.
+        dangerous = result["approve:Admin:dangerous:any_agent"]
+        self.assertEqual(dangerous["result"], "differs from the test")
+        self.assertIn(runner_module.DEFAULT_GRID_TEST, dangerous["note"])
+        self.assertIn("expects wait", dangerous["note"])
+        self.assertEqual(code, 1, text)
+
+    def test_a_changed_approve_cell_of_the_plan_is_not_proven(self) -> None:
+        plan = copy.deepcopy(PLAN)
+        row = next(r for r in plan["approve"] if (r["role"], r["level"]) == ("Operator", "safe"))
+        row["own_agent"] = "no"
+        self.cases.write_text(json.dumps(cases_module.generate(plan)), encoding="utf-8")
+        code, text, _, lines = self.run_runner()
+        cell = "approve:Operator:safe:own_agent"
+        line = next(x for x in lines if x["cell"] == cell)
+        self.assertEqual(line["result"], "differs from the test")
+        self.assertIn(runner_module.APPROVE_TABLE_TEST, line["note"])
+        self.assertIn("the plan says may approve False", line["note"])
+        self.assertIn("expects True", line["note"])
+        self.assertEqual(code, 1, text)
+        self.assertIn("proven by test: 32;", text)
+        self.assertIn(f"[DIFFERS] {cell}: differs from the test: ", text)
+        others = [x for x in lines if x["result"] == "differs from the test"]
+        self.assertEqual([x["cell"] for x in others], [cell])
+        # The four groups still add up to every cell: the cell counts as not covered.
+        cells, equal, different, proven, not_covered, differs = _summary_counts(self, text)
+        self.assertEqual(cells, 114)
+        self.assertEqual(equal + different + proven + not_covered, cells)
+        self.assertEqual((proven, differs), (32, 1))
+
+    def test_a_reader_proof_counts_only_for_a_readers_own_call(self) -> None:
+        data = cases_module.generate(PLAN)
+        cell = "approve:Admin:dangerous:any_agent"
+        for case in data["cases"]:
+            if case["id"] == cell:
+                case["expect"]["request"] = "reader_never_waits"
+        self.cases.write_text(json.dumps(data), encoding="utf-8")
+        code, text, _, lines = self.run_runner()
+        self.assertEqual(code, 0, text)
+        line = next(x for x in lines if x["cell"] == cell)
+        self.assertEqual(line["result"], "not covered")
+        self.assertEqual(line["note"], runner_module.NOT_READER_OWN)
+        reader = next(x for x in lines if x["cell"] == "approve:Reader:dangerous:own")
+        self.assertEqual(reader["result"], "proven by test")
+
+    def test_a_level_the_named_test_does_not_check_is_never_proven(self) -> None:
+        plan = copy.deepcopy(PLAN)
+        plan["levels"].append("extreme")
+        plan["default_policy"].append(
+            {"level": "extreme", **{c["id"]: {"answer": "run"} for c in plan["callers"]}}
+        )
+        for role in plan["roles"]:
+            plan["approve"].append(
+                {"role": role, "level": "extreme", **{r["id"]: "no" for r in plan["relations"]}}
+            )
+        self.cases.write_text(json.dumps(cases_module.generate(plan)), encoding="utf-8")
+        _, text, stderr, lines = self.run_runner()
+        self.assertNotIn("KeyError", text + stderr)
+        extreme = [x for x in lines if x["cell"].startswith("approve:") and "extreme" in x["cell"]]
+        self.assertEqual(len(extreme), len(plan["roles"]) * len(plan["relations"]))
+        self.assertFalse([x for x in extreme if x["result"] == "proven by test"])
+        for line in extreme:
+            if line["expected"]["request"] != "waits":
+                self.assertEqual(line["note"], runner_module.NOT_PINNED, line["cell"])
+        # The other cells go on and are still proven.
+        self.assertEqual(len([x for x in lines if x["result"] == "proven by test"]), 33)
+
+    def test_every_proven_cell_of_the_plan_has_the_answer_the_tests_pin(self) -> None:
+        pinned = sys.modules["policy_plan_pinned"]
+        # The answers come from the data file next to the module.
+        self.assertEqual(
+            pinned.DATA_FILE, cases_module.ROOT / "scripts/acceptance/policy_plan_pinned.json"
+        )
+        for case in cases_module.generate(PLAN)["cases"]:
+            request = case["expect"].get("request")
+            if case["table"] == "approve" and request in runner_module.PROVEN_BY:
+                self.assertEqual(runner_module._pinned_differences(case, request), [], case["id"])
+
+    def _run_with_data_file(self, path: Path) -> tuple[int, str, list[dict[str, Any]]]:
+        """Run the runner with *path* as the data file of the pinned answers."""
+        pinned = sys.modules["policy_plan_pinned"]
+        pinned._data.cache_clear()
+        self.addCleanup(pinned._data.cache_clear)
+        with unittest.mock.patch.object(pinned, "DATA_FILE", path):
+            code, text, _, lines = self.run_runner()
+        return code, text, lines
+
+    def test_a_data_file_without_its_table_makes_the_cell_differ(self) -> None:
+        pinned = sys.modules["policy_plan_pinned"]
+        whole = json.loads(pinned.DATA_FILE.read_text(encoding="utf-8"))
+        no_table = {"default_grid": whole["default_grid"]}
+        word = copy.deepcopy(whole)
+        word["approve_table"]["may_approve"]["Admin"]["safe"]["own"] = "yes"
+        for data, fault in (
+            (no_table, "no approve_table or no default_grid"),
+            (word, "approve_table.may_approve is not role -> level -> relation -> true/false"),
+        ):
+            with self.subTest(fault=fault):
+                path = self.folder / "pinned.json"
+                path.write_text(json.dumps(data), encoding="utf-8")
+                code, text, lines = self._run_with_data_file(path)
+                differs = [x for x in lines if x["result"] == "differs from the test"]
+                self.assertEqual(len(differs), 33)
+                self.assertFalse([x for x in lines if x["result"] == "proven by test"])
+                note = f"differs from the test: cannot read the test's table: pinned.json: {fault}"
+                self.assertEqual({x["note"] for x in differs}, {note})
+                self.assertEqual(code, 1, text)
+
+    def test_a_broken_data_file_makes_each_cell_differ_and_the_run_goes_on(self) -> None:
+        broken = self.folder / "broken.json"
+        broken.write_text('{"approve_table": ', encoding="utf-8")
+        for path, kind in (
+            (broken, "JSONDecodeError"),
+            (self.folder / "gone.json", "FileNotFoundError"),
+        ):
+            with self.subTest(kind=kind):
+                code, text, lines = self._run_with_data_file(path)
+                differs = [x for x in lines if x["result"] == "differs from the test"]
+                self.assertEqual(len(differs), 33, text)
+                note = f"differs from the test: cannot read the test's table: {kind}"
+                self.assertEqual({x["note"] for x in differs}, {note})
+                self.assertFalse([x for x in lines if x["result"] == "proven by test"])
+                # The run goes on: the cases after the first broken cell ran too.
+                self.assertTrue([x for x in lines if x["result"] == "pass"], text)
+                self.assertIn(f"[DIFFERS] {differs[-1]['cell']}: {differs[-1]['note']}", text)
+                cells, equal, different, proven, not_covered, n_differs = _summary_counts(
+                    self, text
+                )
+                self.assertEqual(equal + different + proven + not_covered, cells)
+                self.assertEqual((proven, n_differs), (0, 33))
+                self.assertEqual(code, 1, text)
+
+    def test_a_cell_that_lacks_a_login_stays_not_covered(self) -> None:
+        def no_requesters(data: dict[str, Any]) -> None:
+            del data["requesters"]
+
+        code, text, _, lines = self.run_runner(edit=no_requesters)
+        self.assertEqual(code, 0, text)
+        result = {x["cell"]: x for x in lines if x["way"] == "approval_read"}
+        waits = result["approve:Admin:caution:any_agent"]
+        self.assertEqual(waits["result"], "not covered")
+        self.assertIn("names no login for requesters.any_agent", waits["note"])
+        self.assertEqual(result["approve:Admin:safe:any_agent"]["result"], "proven by test")
+
+    def test_the_summary_counts_four_groups_that_sum_to_the_cells(self) -> None:
+        def no_requesters(data: dict[str, Any]) -> None:
+            del data["requesters"]
+
+        self.install.wrong_rest_answer = ("dangerous", "personal_agent")
+        _, text, _, lines = self.run_runner(edit=no_requesters)
+        cells, equal, different, proven, not_covered, differs = _summary_counts(self, text)
+        self.assertEqual(cells, len(_cells(PLAN)))
+        self.assertEqual(equal + different + proven + not_covered, cells)
+        self.assertEqual(different, 1)
+        self.assertEqual(differs, 0)
+        self.assertEqual(proven, 33)
+        self.assertGreater(not_covered, 0)
+        self.assertEqual(proven, len({x["cell"] for x in lines if x["result"] == "proven by test"}))
+        self.assertIn(", proven by test 33,", text)
+
+    def test_every_test_that_proves_a_cell_is_in_the_repo(self) -> None:
+        for _, tests in runner_module.PROVEN_BY.values():
+            self.assertTrue(tests)
+            for name in tests:
+                path, _, function = name.partition("::")
+                source = cases_module.ROOT / path
+                self.assertTrue(source.is_file(), name)
+                if function:
+                    self.assertRegex(
+                        source.read_text(encoding="utf-8"),
+                        rf"(?m)^(async )?def {re.escape(function)}\(",
+                        name,
+                    )
+
+    def test_a_known_role_limit_is_not_covered(self) -> None:
+        def reader_calls(data: dict[str, Any]) -> None:
+            data["callers"]["personal_agent"] = "reader"
+
+        code, text, _, lines = self.run_runner(edit=reader_calls)
+        self.assertEqual(code, 0, text)
+        line = next(
+            x
+            for x in lines
+            if x["cell"] == "default_policy:caution:personal_agent" and x["way"] == "rest"
+        )
+        self.assertEqual(line["result"], "not covered")
+        self.assertIn("a known role limit", line["note"])
 
     def test_a_token_in_a_returned_list_is_hidden_in_the_summary_and_json(self) -> None:
         self.install.approvers_echo = SECRET
@@ -777,7 +1064,8 @@ class RunnerTest(unittest.TestCase):
 
         code, text, _, lines = self.run_runner(edit=nothing)
         self.assertEqual(code, 1)
-        self.assertTrue(all(x["result"] == "not covered" for x in lines))
+        self.assertTrue(all(x["result"] not in RAN for x in lines))
+        self.assertTrue(any(x["result"] == "proven by test" for x in lines))
         self.assertIn("[FAIL] no cell was covered", text)
 
     def test_a_missing_token_variable_stops_before_any_call(self) -> None:
@@ -889,9 +1177,7 @@ class RunnerTest(unittest.TestCase):
         code, text, _, lines = self.run_runner()
         self.assertEqual(code, 0, text)
         unknown = [
-            x
-            for x in lines
-            if x["cell"].endswith(":unknown_requester") and x["result"] != "not covered"
+            x for x in lines if x["cell"].endswith(":unknown_requester") and x["result"] in RAN
         ]
         self.assertTrue(unknown)
         self.assertTrue(all(x["result"] == "pass" for x in unknown), unknown)
@@ -907,21 +1193,27 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(code, 0, text)
         # Also for a Reader, whom MEHO refuses every approvals read: the
         # missing requester decides first.
-        stated = [x for x in lines if x["cell"].endswith((":any_agent", ":unknown_requester"))]
-        self.assertTrue([x for x in stated if x["cell"] == "approve:Reader:safe:unknown_requester"])
+        stated = [
+            x
+            for x in lines
+            if x["cell"].endswith((":any_agent", ":unknown_requester"))
+            and x["result"] != "proven by test"
+        ]
+        self.assertTrue(
+            [x for x in stated if x["cell"] == "approve:Reader:caution:unknown_requester"]
+        )
         for line in stated:
             self.assertEqual(line["result"], "not covered", line)
             self.assertIn("names no login for requesters.", line["note"])
+        # A Reader's own agent never makes a request: that cell is proven by test.
         own = next(x for x in lines if x["cell"] == "approve:Reader:safe:own_agent")
-        self.assertEqual(own["result"], "pass", own)
+        self.assertEqual(own["result"], "proven by test", own)
 
     def test_a_request_that_says_otherwise_than_the_stand_in_file_fails(self) -> None:
         self.install.people_behind_known = {"agent": False, "lone": False}
         code, _, _, lines = self.run_runner()
         self.assertEqual(code, 1)
-        any_agent = [
-            x for x in lines if x["cell"].endswith(":any_agent") and x["result"] != "not covered"
-        ]
+        any_agent = [x for x in lines if x["cell"].endswith(":any_agent") and x["result"] in RAN]
         self.assertTrue(any_agent)
         for line in any_agent:
             if line["got"].get("reason") != "insufficient_role":
@@ -933,9 +1225,7 @@ class RunnerTest(unittest.TestCase):
         code, _, _, lines = self.run_runner()
         self.assertEqual(code, 1)
         reader = [
-            x
-            for x in lines
-            if x["cell"].startswith("approve:Reader:") and x["result"] != "not covered"
+            x for x in lines if x["cell"].startswith("approve:Reader:") and x["result"] in RAN
         ]
         self.assertTrue(reader)
         for line in reader:

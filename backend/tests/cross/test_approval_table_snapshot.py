@@ -84,6 +84,8 @@ _FIELDS = {
     "runs_caller_code",
     "turns_off_safeguard",
     "interrupts_service",
+    "level_by_table",
+    "level_in_force",
 }
 
 

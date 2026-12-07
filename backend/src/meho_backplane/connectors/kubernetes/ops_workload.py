@@ -1301,6 +1301,9 @@ WORKLOAD_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=K8S_POD_LIST_LLM_INSTRUCTIONS,
     ),
     KubernetesOp(
@@ -1332,6 +1335,9 @@ WORKLOAD_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=K8S_POD_INFO_LLM_INSTRUCTIONS,
     ),
     KubernetesOp(
@@ -1359,6 +1365,9 @@ WORKLOAD_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=K8S_DEPLOYMENT_LIST_LLM_INSTRUCTIONS,
     ),
     KubernetesOp(
@@ -1390,6 +1399,9 @@ WORKLOAD_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=K8S_DEPLOYMENT_INFO_LLM_INSTRUCTIONS,
     ),
 )

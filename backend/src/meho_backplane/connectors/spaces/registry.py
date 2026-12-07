@@ -32,6 +32,7 @@ from meho_backplane.connectors.spaces.writes import (
     spaces_unassign,
 )
 from meho_backplane.operations._preview import register_preview_builder
+from meho_backplane.operations.attribute_rules import Credential
 from meho_backplane.operations.role_floors import register_role_floor
 from meho_backplane.operations.typed_register import register_typed_operation
 
@@ -58,6 +59,8 @@ _Spec = tuple[
     bool,  # runs caller code
     bool,  # turns off a safeguard
     bool,  # interrupts service
+    Credential,  # credential
+    bool,  # address from the caller
 ]
 
 _WRITE_TAGS = ["spaces", "write", "ownership"]
@@ -82,6 +85,8 @@ _SPECS: tuple[_Spec, ...] = (
         False,
         False,
         False,
+        "none",
+        False,
     ),
     (
         "spaces.unassign",
@@ -102,6 +107,8 @@ _SPECS: tuple[_Spec, ...] = (
         False,
         False,
         False,
+        "none",
+        False,
     ),
     (
         "spaces.reassign",
@@ -121,6 +128,8 @@ _SPECS: tuple[_Spec, ...] = (
         False,
         False,
         False,
+        False,
+        "none",
         False,
     ),
     (
@@ -145,6 +154,8 @@ _SPECS: tuple[_Spec, ...] = (
         False,
         False,
         False,
+        "none",
+        False,
     ),
     (
         import_op.IMPORT_OP_ID,
@@ -167,6 +178,8 @@ _SPECS: tuple[_Spec, ...] = (
         False,
         False,
         False,
+        "none",
+        False,
     ),
     (
         "spaces.overview",
@@ -187,6 +200,8 @@ _SPECS: tuple[_Spec, ...] = (
         False,
         False,
         False,
+        False,
+        "none",
         False,
     ),
     (
@@ -209,6 +224,8 @@ _SPECS: tuple[_Spec, ...] = (
         False,
         False,
         False,
+        False,
+        "none",
         False,
     ),
 )
@@ -245,6 +262,8 @@ async def register_spaces_operations(
         runs_caller_code,
         turns_off_safeguard,
         interrupts_service,
+        credential,
+        caller_address,
     ) in _SPECS:
         await register_typed_operation(
             product="spaces",
@@ -269,6 +288,8 @@ async def register_spaces_operations(
             runs_caller_code=runs_caller_code,
             turns_off_safeguard=turns_off_safeguard,
             interrupts_service=interrupts_service,
+            credential=credential,
+            caller_address=caller_address,
             llm_instructions=guidance,
             embedding_service=embedding_service,
         )

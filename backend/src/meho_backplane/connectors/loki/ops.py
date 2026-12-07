@@ -43,6 +43,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from meho_backplane.operations.attribute_rules import Credential
+
 __all__ = ["LOKI_OPS", "LOKI_WHEN_TO_USE_BY_GROUP", "LokiOp"]
 
 
@@ -74,6 +76,9 @@ class LokiOp:
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
+    changes_rights: bool | None = None
 
 
 #: Curated ``when_to_use`` blurbs per group. ``register_typed_operation``
@@ -209,6 +214,9 @@ _QUERY = LokiOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call for an instant LogQL evaluation at one point in time — a "
@@ -285,6 +293,9 @@ _QUERY_RANGE = LokiOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "The default log-triage op: fetch logs or a metric series across a "
@@ -362,6 +373,9 @@ _LABELS = LokiOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call first when building a LogQL selector and you don't yet know "
@@ -428,6 +442,9 @@ _LABEL_VALUES = LokiOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call after loki.labels to list the concrete values of a label, so "
@@ -499,6 +516,9 @@ _SERIES = LokiOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call to resolve which concrete streams a selector matches — useful "
@@ -566,6 +586,9 @@ _GET = LokiOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Use only when a needed read endpoint has no curated op. Prefer the "

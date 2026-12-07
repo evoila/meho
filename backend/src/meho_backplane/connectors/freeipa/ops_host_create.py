@@ -108,6 +108,8 @@ HOST_CREATE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="mint",
+        caller_address=False,
         llm_instructions={
             "when_to_call": (
                 "Call to add a new machine to the IPA domain before it joins, for example a new "

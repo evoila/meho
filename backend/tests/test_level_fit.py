@@ -6,7 +6,7 @@
 * A built-in operation that breaks a check is left out, and the log names it.
   One that keeps the check registers.
 * A connector package operation keeps the level and the approval mark it
-  declares. A missing fact, or a level below the table with all six facts
+  declares. A missing fact, or a level below the table with all nine facts
   declared, gives one warning that names it. A level above the table stays,
   with a warning.
 * ``level_reason`` is one line of text.
@@ -43,6 +43,9 @@ _KEY = (f"{_IMPL}-{_VERSION}", _OP)
 
 _READ: dict[str, Any] = {
     "effect": "read",
+    "credential": "none",
+    "changes_rights": False,
+    "caller_address": False,
     "deletes": False,
     "cannot_be_undone": False,
     "runs_caller_code": False,
@@ -197,7 +200,7 @@ async def test_a_package_operation_with_a_missing_fact_keeps_its_level_and_mark(
 
 
 @pytest.mark.asyncio
-async def test_a_package_operation_that_leaves_out_every_fact_gets_one_warning_with_all_six(
+async def test_a_package_operation_that_leaves_out_every_fact_gets_one_warning_with_all_nine(
     session: AsyncSession,
 ) -> None:
     with capture_logs() as logs:
@@ -207,9 +210,208 @@ async def test_a_package_operation_that_leaves_out_every_fact_gets_one_warning_w
     warning = _events(logs, "operation_facts_warning")
     assert len(warning) == 1
     assert warning[0]["reason"] == (
-        "leaves out effect, deletes, cannot_be_undone, runs_caller_code, "
-        "turns_off_safeguard, interrupts_service"
+        "leaves out effect, credential, changes_rights, caller_address, deletes, "
+        "cannot_be_undone, runs_caller_code, turns_off_safeguard, interrupts_service"
     )
+
+
+_OLDER_FACTS = ["credential", "changes_rights", "caller_address"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("built_in")
+@pytest.mark.parametrize("kind", ["typed", "multi-step"])
+@pytest.mark.parametrize("fact", _OLDER_FACTS)
+async def test_a_built_in_operation_that_leaves_out_an_older_fact_is_left_out_and_named(
+    session: AsyncSession, fact: str, kind: str
+) -> None:
+    facts = {k: v for k, v in _CHANGE.items() if k != fact}
+    with capture_logs() as logs:
+        assert await _register(session, kind, **_CAUTION, **facts) is None
+    left_out = _events(logs, "operation_left_out")
+    assert [e["op_id"] for e in left_out] == [_OP]
+    reason = left_out[0]["reason"]
+    assert f"a built-in operation declares all nine facts; it leaves out {fact};" in reason
+    assert f"(rule {fact}_not_declared)" in reason
+
+
+@pytest.mark.asyncio
+async def test_a_built_in_spec_list_names_each_op_with_a_missing_fact_and_registers_the_next(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession
+) -> None:
+    """A spec without ``credential``, then one without ``changes_rights``, then a full one."""
+    from meho_backplane.connectors.vault import ops_identity_token
+    from meho_backplane.connectors.vault.ops_identity import IDENTITY_OP_SPECS
+
+    by_id = {spec["op_id"]: spec for spec in IDENTITY_OP_SPECS}
+    no_credential = {
+        k: v for k, v in by_id["vault.identity.entity.read"].items() if k != "credential"
+    }
+    no_rights = {
+        k: v for k, v in by_id["vault.identity.group.read"].items() if k != "changes_rights"
+    }
+    full = by_id["vault.identity.entity.write"]
+    monkeypatch.setattr(ops_identity_token, "IDENTITY_OP_SPECS", (no_credential, no_rights, full))
+    for name in (
+        "IDENTITY_OIDC_OP_SPECS",
+        "TOKEN_OP_SPECS",
+        "TOKEN_ROLE_OP_SPECS",
+        "TOKEN_STORE_OP_SPECS",
+    ):
+        monkeypatch.setattr(ops_identity_token, name, ())
+    embedding = AsyncMock()
+    embedding.encode_one.return_value = [0.1] * 384
+
+    with capture_logs() as logs:
+        await ops_identity_token.register_vault_identity_token_operations(
+            embedding_service=embedding
+        )
+
+    left_out = {e["op_id"]: e["reason"] for e in _events(logs, "operation_left_out")}
+    assert set(left_out) == {"vault.identity.entity.read", "vault.identity.group.read"}
+    assert "it leaves out credential;" in left_out["vault.identity.entity.read"]
+    assert "it leaves out changes_rights;" in left_out["vault.identity.group.read"]
+    stored = (
+        await session.execute(
+            select(EndpointDescriptor.op_id).where(
+                EndpointDescriptor.op_id.in_(
+                    [spec["op_id"] for spec in (no_credential, no_rights, full)]
+                )
+            )
+        )
+    ).scalars()
+    assert set(stored) == {"vault.identity.entity.write"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fact", _OLDER_FACTS)
+async def test_a_built_in_builder_passes_a_left_out_fact_on_and_registers_the_next(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, fact: str
+) -> None:
+    """The Azure Migrate write builder without one fact, then a full operation."""
+    from meho_backplane.connectors.azure import migrate_write_ops, typed_ops
+
+    facts = {k: v for k, v in _CHANGE.items() if k not in ("effect", fact)}
+    facts["deletes"] = True
+    facts["cannot_be_undone"] = True
+    left_out = migrate_write_ops._write(
+        "azure.migrate.import.start",
+        "migrate_import_start",
+        "Import a CSV file of servers.",
+        "Imports a CSV file of servers into an Azure Migrate project.",
+        migrate_write_ops.IMPORT_START_PARAMS,
+        migrate_write_ops.IMPORT_START_RESPONSE,
+        migrate_write_ops._IMPORT_GUIDANCE,
+        effect="change",
+        safety_level="dangerous",
+        **facts,
+    )
+    assert getattr(left_out, fact) is None
+    full = next(op for op in migrate_write_ops.WRITE_OPS if op.op_id == "azure.migrate.job.list")
+    monkeypatch.setattr(typed_ops, "AZURE_TYPED_OPS", (left_out, full))
+    embedding = AsyncMock()
+    embedding.encode_one.return_value = [0.1] * 384
+
+    with capture_logs() as logs:
+        await typed_ops.register_azure_typed_operations(embedding_service=embedding)
+
+    reasons = {e["op_id"]: e["reason"] for e in _events(logs, "operation_left_out")}
+    assert set(reasons) == {"azure.migrate.import.start"}
+    assert f"it leaves out {fact}" in reasons["azure.migrate.import.start"]
+    stored = (
+        await session.execute(
+            select(EndpointDescriptor.op_id).where(
+                EndpointDescriptor.op_id.in_([left_out.op_id, full.op_id])
+            )
+        )
+    ).scalars()
+    assert set(stored) == {"azure.migrate.job.list"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fact", _OLDER_FACTS)
+async def test_a_package_operation_that_leaves_out_an_older_fact_keeps_its_level_and_mark(
+    session: AsyncSession, fact: str
+) -> None:
+    """The level and the approval mark stay as declared; one warning names the fact."""
+    facts = {k: v for k, v in _READ.items() if k != fact}
+    with capture_logs() as logs:
+        row = await _register(session, safety_level="safe", requires_approval=False, **facts)
+    assert row is not None
+    assert (row.safety_level, row.requires_approval) == ("safe", False)
+    assert getattr(row, fact) is None
+    warning = _events(logs, "operation_facts_warning")
+    assert [(w["op_id"], w["reason"]) for w in warning] == [(_OP, f"leaves out {fact}")]
+    assert not _events(logs, "operation_left_out")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("built_in")
+async def test_a_built_in_credential_read_below_dangerous_is_left_out(
+    session: AsyncSession,
+) -> None:
+    """The declared kind decides; the op id is in no list of credential operations."""
+    secret_read = {**_READ, "credential": "read"}
+    with capture_logs() as logs:
+        assert await _register(session, safety_level="safe", **secret_read) is None
+    assert "'dangerous' (rule credential)" in _events(logs, "operation_left_out")[0]["reason"]
+    row = await _register(session, safety_level="dangerous", **secret_read)
+    assert row is not None
+    assert (row.safety_level, row.credential) == ("dangerous", "read")
+
+
+_ADDRESS_SCHEMA = {
+    "type": "object",
+    "properties": {"url": {"type": "string", "x-meho-caller-address": True}},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("built_in")
+@pytest.mark.parametrize(
+    ("schema", "declared", "words"),
+    [
+        (_ADDRESS_SCHEMA, False, "caller_address=False does not match the parameter schema"),
+        (
+            {"type": "object", "properties": {}},
+            True,
+            "caller_address=True does not match the parameter schema",
+        ),
+    ],
+    ids=["mark-but-no", "yes-but-no-mark"],
+)
+async def test_a_built_in_caller_address_must_match_the_address_mark(
+    session: AsyncSession, schema: dict[str, Any], declared: bool, words: str
+) -> None:
+    facts = {**_CHANGE, "caller_address": declared}
+    with capture_logs() as logs:
+        row = await _register(
+            session,
+            safety_level="dangerous",
+            requires_approval=True,
+            parameter_schema=schema,
+            **facts,
+        )
+    assert row is None
+    assert words in _events(logs, "operation_left_out")[0]["reason"]
+    row = await _register(
+        session,
+        safety_level="dangerous",
+        requires_approval=True,
+        parameter_schema=_ADDRESS_SCHEMA,
+        **{**facts, "caller_address": True},
+    )
+    assert row is not None
+    assert row.caller_address is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [("credential", "secret"), ("caller_address", "yes")])
+async def test_an_unknown_older_fact_value_raises(
+    session: AsyncSession, bad: tuple[str, object]
+) -> None:
+    with pytest.raises(ValueError, match=bad[0]):
+        await _register(session, safety_level="caution", **{**_CHANGE, bad[0]: bad[1]})
 
 
 @pytest.mark.asyncio

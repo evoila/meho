@@ -1,0 +1,175 @@
+{
+  "approve_table": {
+    "levels": [
+      "safe",
+      "caution",
+      "dangerous",
+      "destructive"
+    ],
+    "roles": [
+      "Reader",
+      "Operator",
+      "Admin",
+      "Platform Admin"
+    ],
+    "relations": [
+      "own",
+      "own_agent",
+      "any_agent",
+      "other_person",
+      "unknown_requester"
+    ],
+    "may_approve": {
+      "Reader": {
+        "safe": {
+          "own": false,
+          "own_agent": false,
+          "any_agent": false,
+          "other_person": false,
+          "unknown_requester": false
+        },
+        "caution": {
+          "own": false,
+          "own_agent": false,
+          "any_agent": false,
+          "other_person": false,
+          "unknown_requester": false
+        },
+        "dangerous": {
+          "own": false,
+          "own_agent": false,
+          "any_agent": false,
+          "other_person": false,
+          "unknown_requester": false
+        },
+        "destructive": {
+          "own": false,
+          "own_agent": false,
+          "any_agent": false,
+          "other_person": false,
+          "unknown_requester": false
+        }
+      },
+      "Operator": {
+        "safe": {
+          "own": true,
+          "own_agent": true,
+          "any_agent": true,
+          "other_person": true,
+          "unknown_requester": false
+        },
+        "caution": {
+          "own": true,
+          "own_agent": true,
+          "any_agent": true,
+          "other_person": true,
+          "unknown_requester": false
+        },
+        "dangerous": {
+          "own": true,
+          "own_agent": true,
+          "any_agent": true,
+          "other_person": true,
+          "unknown_requester": false
+        },
+        "destructive": {
+          "own": false,
+          "own_agent": false,
+          "any_agent": false,
+          "other_person": false,
+          "unknown_requester": false
+        }
+      },
+      "Admin": {
+        "safe": {
+          "own": true,
+          "own_agent": true,
+          "any_agent": true,
+          "other_person": true,
+          "unknown_requester": true
+        },
+        "caution": {
+          "own": true,
+          "own_agent": true,
+          "any_agent": true,
+          "other_person": true,
+          "unknown_requester": true
+        },
+        "dangerous": {
+          "own": true,
+          "own_agent": true,
+          "any_agent": true,
+          "other_person": true,
+          "unknown_requester": true
+        },
+        "destructive": {
+          "own": true,
+          "own_agent": true,
+          "any_agent": true,
+          "other_person": true,
+          "unknown_requester": true
+        }
+      },
+      "Platform Admin": {
+        "safe": {
+          "own": true,
+          "own_agent": true,
+          "any_agent": true,
+          "other_person": true,
+          "unknown_requester": true
+        },
+        "caution": {
+          "own": true,
+          "own_agent": true,
+          "any_agent": true,
+          "other_person": true,
+          "unknown_requester": true
+        },
+        "dangerous": {
+          "own": true,
+          "own_agent": true,
+          "any_agent": true,
+          "other_person": true,
+          "unknown_requester": true
+        },
+        "destructive": {
+          "own": true,
+          "own_agent": true,
+          "any_agent": true,
+          "other_person": true,
+          "unknown_requester": true
+        }
+      }
+    }
+  },
+  "default_grid": {
+    "levels": [
+      "safe",
+      "caution",
+      "dangerous",
+      "destructive"
+    ],
+    "answer": {
+      "safe": {
+        "person": "run",
+        "personal_agent": "run",
+        "service_agent": "run"
+      },
+      "caution": {
+        "person": "run",
+        "personal_agent": "wait",
+        "service_agent": "wait"
+      },
+      "dangerous": {
+        "person": "wait",
+        "personal_agent": "wait",
+        "service_agent": "wait"
+      },
+      "destructive": {
+        "person": "wait",
+        "personal_agent": "wait",
+        "service_agent": "wait"
+      }
+    }
+  }
+}

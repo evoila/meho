@@ -31,6 +31,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from meho_backplane.operations.attribute_rules import Credential
+
 __all__ = ["PROMETHEUS_OPS", "PROMETHEUS_WHEN_TO_USE_BY_GROUP", "PrometheusOp"]
 
 
@@ -67,6 +69,9 @@ class PrometheusOp:
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
+    changes_rights: bool | None = None
 
 
 #: Curated ``when_to_use`` blurbs per group. ``register_typed_operation``
@@ -152,6 +157,9 @@ _INSTANT_QUERY_OP = PrometheusOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call to read the current value of a metric or the result of "
@@ -212,6 +220,9 @@ _RANGE_QUERY_OP = PrometheusOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call to read how a metric evolved across a window -- trends, "
@@ -265,6 +276,9 @@ _SERIES_OP = PrometheusOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": "Call to enumerate the series (and their labels) that match a selector.",
         "output_shape": "A list of label-set dicts, one per matching series.",
@@ -306,6 +320,9 @@ _LABELS_OP = PrometheusOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": "Call to discover which label names exist across the metrics tier.",
         "output_shape": "A list of label-name strings.",
@@ -351,6 +368,9 @@ _TARGETS_OP = PrometheusOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": "Call to check scrape-target health -- up/down, last scrape, last error.",
         "output_shape": (
@@ -405,6 +425,9 @@ _RULES_OP = PrometheusOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": "Call to inspect recording/alerting rule groups and their evaluation state.",
         "output_shape": "``{groups: [{name, file, rules: [...]}]}``.",
@@ -437,6 +460,9 @@ _ALERTS_OP = PrometheusOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": "Call to see which alerts are currently pending or firing.",
         "output_shape": "``{alerts: [{labels, annotations, state, activeAt, value}]}``.",
@@ -484,6 +510,9 @@ _GET_PASSTHROUGH_OP = PrometheusOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call only when no curated op fits the read endpoint you need under /api/v1/."

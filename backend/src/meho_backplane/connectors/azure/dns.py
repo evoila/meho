@@ -168,6 +168,9 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_ZONE_LIST,
     ),
     AzureTypedOp(
@@ -190,6 +193,9 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_RECORD_SET_LIST,
     ),
     AzureTypedOp(
@@ -212,6 +218,9 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_RECORD_SET_SHOW,
     ),
     AzureTypedOp(
@@ -236,6 +245,9 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_UPSERT,
     ),
     AzureTypedOp(
@@ -261,11 +273,16 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_DELETE,
     ),
 )
 
-register_preview_builder("azure.network.dns.recordset.delete", dns_writes.delete_card)
+register_preview_builder(
+    "azure.network.dns.recordset.delete", dns_writes.delete_card, blast_radius=True
+)
 register_preview_builder("azure.network.dns.recordset.upsert", dns_writes.upsert_card)
 
 

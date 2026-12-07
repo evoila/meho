@@ -44,12 +44,25 @@ it into the CHANGELOG). When the file does not exist at ``--base`` yet,
 its check is skipped with a note.
 
 Exit codes: 0 no breaking change (or an allowed one), 1 a breaking change
-that is not allowed, 2 the check could not run.
+that is not allowed, 2 the check could not run, 3 a breaking change was
+found (only with ``--check-only``).
 
 Usage::
 
     python scripts/ci/check_contract_compat.py --base HEAD^1 \\
         --labels "breaking-change,docs" --pr-body-file body.md
+
+The workflow calls it in two parts, so that no step that runs this script
+holds a GitHub token:
+
+    python scripts/ci/check_contract_compat.py --base HEAD^1 --check-only
+    python scripts/ci/check_contract_compat.py --decide pr.json
+
+``--check-only`` runs the checks and does not decide: exit 3 means a
+breaking change was found. ``--decide`` runs no check: it reads the pull
+request as the GitHub API returns it (``labels`` and ``body``) and applies
+the same rule as ``--labels`` and ``--pr-body-file``. Exit 0 allowed, 1 not
+allowed, 2 the file cannot be read.
 
 CI: ``.github/workflows/compat-gates.yml``. Needs PyYAML; the
 REST check needs the ``oasdiff`` binary (``--oasdiff``).
@@ -74,6 +87,7 @@ PUBLIC_PATHS = "^/api/v1/"
 VALUES_PATH = "deploy/charts/meho/values.yaml"
 VALUES_SCHEMA_PATH = "deploy/charts/meho/values.schema.json"
 LABEL = "breaking-change"
+EXIT_FOUND = 3
 
 _BREAKING_HEADING = re.compile(r"^#{2,6}\s*Breaking changes\s*$", re.IGNORECASE)
 _ANY_HEADING = re.compile(r"^#{1,6}\s")
@@ -543,6 +557,38 @@ def allowed(labels: list[str], body: str | None) -> tuple[bool, str]:
     return True, ""
 
 
+def read_pull_request(path: pathlib.Path) -> tuple[list[str], str | None]:
+    """Return the label names and the text of a pull request JSON file from the GitHub API."""
+    try:
+        pr = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CheckError(f"cannot read the pull request file {path}: {exc}") from exc
+    labels = pr.get("labels") if isinstance(pr, dict) else None
+    body = pr.get("body") if isinstance(pr, dict) else None
+    if not isinstance(labels, list) or not all(
+        isinstance(label, dict) and isinstance(label.get("name"), str) for label in labels
+    ):
+        raise CheckError(f"the pull request file {path} has no list of labels with names")
+    if body is not None and not isinstance(body, str):
+        raise CheckError(f"the pull request text in {path} is not a string")
+    return [label["name"] for label in labels], body
+
+
+def _report_decision(labels: list[str], body: str | None) -> int:
+    ok, missing = allowed(labels, body)
+    if ok:
+        print(
+            f"Allowed: the pull request has the '{LABEL}' label and a 'Breaking changes' section."
+        )
+        return 0
+    print(
+        "::error title=Breaking change::This change breaks clients of the REST API, the "
+        f"MCP tools or the Helm values. It needs {missing}. In that section, write what a client must change. "
+        "Or change the code so that it stays compatible."
+    )
+    return 1
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -588,12 +634,34 @@ def _helm_breaking(root: pathlib.Path, base_ref: str) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--base", required=True, help="git ref to compare with")
+    parser.add_argument("--base", default=None, help="git ref to compare with")
     parser.add_argument("--root", default=".", help="repository root")
     parser.add_argument("--oasdiff", default="oasdiff", help="path of the oasdiff binary")
     parser.add_argument("--labels", default=None, help="comma-separated pull request labels")
     parser.add_argument("--pr-body-file", default=None, help="file with the pull request text")
+    parser.add_argument(
+        "--check-only",
+        action="store_true",
+        help=f"run the checks only; exit {EXIT_FOUND} when a breaking change is found",
+    )
+    parser.add_argument(
+        "--decide",
+        default=None,
+        metavar="PR_JSON",
+        help="run no check; decide from a pull request JSON file of the GitHub API",
+    )
     args = parser.parse_args(argv)
+    if args.decide is not None:
+        if args.base is not None or args.check_only:
+            parser.error("--decide takes no --base and no --check-only")
+        try:
+            labels, body = read_pull_request(pathlib.Path(args.decide))
+        except CheckError as exc:
+            print(f"::error title=Compatibility check could not run::{exc}")
+            return 2
+        return _report_decision(labels, body)
+    if args.base is None:
+        parser.error("--base is required")
 
     root = pathlib.Path(args.root).resolve()
     try:
@@ -608,23 +676,14 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{len(found)} breaking change(s) since {args.base}:")
     for line in found:
         print(f"  - {line}")
+    if args.check_only:
+        return EXIT_FOUND
 
     labels = [label.strip() for label in (args.labels or "").split(",") if label.strip()]
     body = None
     if args.pr_body_file:
         body = pathlib.Path(args.pr_body_file).read_text(encoding="utf-8")
-    ok, missing = allowed(labels, body)
-    if ok:
-        print(
-            f"Allowed: the pull request has the '{LABEL}' label and a 'Breaking changes' section."
-        )
-        return 0
-    print(
-        "::error title=Breaking change::This change breaks clients of the REST API, the "
-        f"MCP tools or the Helm values. It needs {missing}. In that section, write what a client must change. "
-        "Or change the code so that it stays compatible."
-    )
-    return 1
+    return _report_decision(labels, body)
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ them tz-aware; on the SQLite ``aiosqlite`` test driver they come back
 naive (the chassis fixture leaves ``detect_types`` unset). The list
 template's ``_relative_time`` macro does ``now_utc - ts`` arithmetic,
 which raises ``TypeError: can't subtract offset-naive and offset-aware
-datetimes`` on a naive value. :func:`coerce_utc_aware` normalises every
+datetimes`` on a naive value. :func:`~meho_backplane.db.timestamps.as_utc` normalises every
 timestamp before it reaches the template -- the same shape the
 connectors list view applies (#873).
 """
@@ -29,16 +29,15 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Final
 
+from meho_backplane.db.timestamps import as_utc
 from meho_backplane.scheduler.schemas import ScheduledTriggerRead
 
 __all__ = [
     "KindFilterValue",
     "StatusFilterValue",
-    "coerce_utc_aware",
     "project_trigger_to_view",
     "status_badge_class",
 ]
@@ -84,24 +83,6 @@ _STATUS_BADGE: Final[dict[str, str]] = {
 }
 
 
-def coerce_utc_aware(ts: datetime | None) -> datetime | None:
-    """Normalise *ts* to a tz-aware UTC :class:`datetime` (``None`` passes through).
-
-    The SQLite test driver hands back naive datetimes for the
-    ``DateTime(timezone=True)`` columns; the list template's relative-time
-    macro does timedelta arithmetic against a tz-aware "now", so a naive
-    value raises ``TypeError`` mid-render. Attaching :data:`datetime.UTC`
-    to a naive value keeps the substrate dialect-portable without teaching
-    the column shape about the dialect mismatch (same fix the connectors
-    list view applies).
-    """
-    if ts is None:
-        return None
-    if ts.tzinfo is None:
-        return ts.replace(tzinfo=UTC)
-    return ts
-
-
 def status_badge_class(status_value: str) -> str:
     """Return the DaisyUI badge modifier class for a trigger status."""
     return _STATUS_BADGE.get(status_value, "badge-ghost")
@@ -118,9 +99,7 @@ def _schedule_summary(trigger: ScheduledTriggerRead) -> str:
     if trigger.cron_expr is not None:
         return trigger.cron_expr
     if trigger.fire_at is not None:
-        coerced = coerce_utc_aware(trigger.fire_at)
-        assert coerced is not None  # fire_at is not None on this branch
-        return coerced.isoformat()
+        return as_utc(trigger.fire_at).isoformat()
     return "event-driven"
 
 
@@ -144,8 +123,8 @@ def project_trigger_to_view(
         "status_badge": status_badge_class(trigger.status.value),
         "schedule_summary": _schedule_summary(trigger),
         "timezone": trigger.timezone,
-        "next_fire_at": coerce_utc_aware(trigger.next_fire_at),
-        "last_fired_at": coerce_utc_aware(trigger.last_fired_at),
+        "next_fire_at": as_utc(trigger.next_fire_at),
+        "last_fired_at": as_utc(trigger.last_fired_at),
         # Skip-state projection (#2327): a non-zero count drives a warning
         # badge next to the status so a silently-skipping 'active' trigger
         # no longer reads as healthy at a glance in the list.

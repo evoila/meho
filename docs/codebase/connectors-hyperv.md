@@ -148,6 +148,25 @@ host-read scripts take no operator input (constant scripts). The unit suite
 decodes the `-EncodedCommand` base64 back to the script and asserts the escaped
 form (e.g. `Get-VHD -Path 'C:\vm\o''db.vhdx'`).
 
+### Paths that start with a drive letter
+
+The `path` input of `hyperv.disks.vhd.get`, `hyperv.disks.vhd.chain` and
+`hyperv.export.vm` starts with a drive letter, a colon and a slash
+(`C:\VMs\disk0.vhdx`). The input form has this as its `pattern`
+(`DRIVE_LETTER_PATH_PATTERN` in `ops.py`), and each handler checks it again
+(`drive_letter_path`). Any other path is refused before anything goes to the
+host, and the three operations keep their levels.
+
+`hyperv.disks.vhd.chain` reads a parent only when its path starts with a
+drive letter, a colon and a slash; at any other parent the call is refused
+with an error that names this rule, and a chain of drive letter paths gives
+the fields of release 0.49.
+
+For a VM whose disk path does not start with a drive letter (for example a
+disk on a file share), `hyperv.disks.vhd.get` and `hyperv.disks.vhd.chain`
+are refused, and the inventory step (`hyperv.migration.inventory`) stores
+`not_supported` for that disk. A path under `C:\ClusterStorage` is read.
+
 ### No secret on the wire (deliberate)
 
 No op accepts a secret-value parameter — the SSH credential (resolved from the

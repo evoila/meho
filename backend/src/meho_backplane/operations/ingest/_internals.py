@@ -58,6 +58,7 @@ __all__ = [
     "OP_ENABLE_READS",
     "OP_LLM_GROUPING",
     "OP_PROFILE_STAMP",
+    "OP_SOURCE_REPLACED",
     "VALID_SAFETY_LEVELS",
     "ConnectorScope",
     "LoginType",
@@ -107,6 +108,10 @@ OP_PROFILE_STAMP: Final[str] = "meho_connector_profile_stamp"
 #: The row is attributed to the acting operator; the payload names the
 #: target tenant.
 OP_CROSS_TENANT_INGEST: Final[str] = "meho_connector_ingest_cross_tenant"
+#: Audit op-id for an import whose file takes over the operations of an
+#: earlier source of the connector. The payload holds the stored form of the
+#: earlier and the new address.
+OP_SOURCE_REPLACED: Final[str] = "meho_connector_ingest_source_replaced"
 
 #: Allowed values for :attr:`EndpointDescriptor.safety_level`. The
 #: same set is enforced by the DB CHECK constraint; the Python-side

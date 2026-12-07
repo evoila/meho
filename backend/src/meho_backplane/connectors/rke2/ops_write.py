@@ -1054,6 +1054,8 @@ _RKE2_TOKEN_ROTATE_OP = Rke2Op(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="mint",
+    caller_address=False,
     hard_to_undo="overwrites",
     changes_rights=True,
     llm_instructions={
@@ -1128,6 +1130,9 @@ _RKE2_SERVICE_RESTART_OP = Rke2Op(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=True,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": _WHEN_TO_USE_NODE_WRITE,
         "parameter_hints": {
@@ -1215,6 +1220,8 @@ _RKE2_CONFIG_UPDATE_OP = Rke2Op(
     runs_caller_code=False,
     turns_off_safeguard=True,
     interrupts_service=False,
+    credential="write",
+    caller_address=False,
     hard_to_undo="overwrites",
     changes_rights=True,
     llm_instructions={

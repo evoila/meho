@@ -2156,12 +2156,6 @@ class EndpointDescriptor(Base):
     #: before a switch hides a field from ``parameter_schema``. ``None`` on a
     #: row they did not return: ``parameter_schema`` is then the stored one.
     code_parameter_schema = cast("dict[str, object] | None", None)
-    #: Not a column. On a row that ``apply_effective_policy`` returned for an
-    #: op of ``operations/preview_needs_switch.LEVEL_MOVE_OPS``: a copy with
-    #: the code's approval mark from before the level move, with its own
-    #: effective values. While ``PREVIEW_TYPED_WRITES`` is off, the agent
-    #: preview is judged on it. ``None`` for every other row.
-    preview_row_before_move = cast("EndpointDescriptor | None", None)
     is_enabled: Mapped[bool] = mapped_column(
         sa.Boolean(),
         nullable=False,
@@ -2220,8 +2214,8 @@ class EndpointDescriptor(Base):
     # ``hard_to_undo`` is ``deletes``, ``stops`` or ``overwrites`` when a call
     # can do that and no later call of the same connector undoes it; NULL
     # means no. ``changes_rights`` is true when a call gives or takes rights,
-    # a login or an access policy in the target; NULL reads as no. Ingested
-    # ops leave both NULL. See ``docs/codebase/policy-classification.md``.
+    # a login or an access policy in the target; NULL means "not declared".
+    # Ingested ops leave both NULL. See ``docs/codebase/policy-classification.md``.
     hard_to_undo: Mapped[str | None] = mapped_column(Text, nullable=True)
     changes_rights: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
     # Two more facts from the op's own definition in code. ``effect`` is
@@ -2240,6 +2234,18 @@ class EndpointDescriptor(Base):
     runs_caller_code: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
     turns_off_safeguard: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
     interrupts_service: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    # Two more facts from the op's own definition in code: the kind of
+    # credential a call handles (``none``, ``read``, ``mint``, ``write`` or
+    # ``use``), and whether a parameter is an address that MEHO or the target
+    # connects to. NULL means "not declared". Imported ops leave both NULL:
+    # for them the op class and the parameter schema give these two facts.
+    credential: Mapped[str | None] = mapped_column(Text, nullable=True)
+    caller_address: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    # The import's own decision that an imported op deletes: the verb is
+    # ``DELETE``, or a delete name is in the ``operationId`` or the path. Each
+    # import writes it. NULL for a row written before the column existed, and
+    # for typed ops. Only the attribute suggestion reads it.
+    deletes_at_import: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -2298,6 +2304,10 @@ class EndpointDescriptor(Base):
         sa.CheckConstraint(
             "effect IN ('read', 'change')",
             name="ck_endpoint_descriptor_effect",
+        ),
+        sa.CheckConstraint(
+            "credential IN ('none', 'read', 'mint', 'write', 'use')",
+            name="ck_endpoint_descriptor_credential",
         ),
     )
 
@@ -2523,10 +2533,11 @@ class SpecProvenance(Base):
 
     Columns:
 
-    * ``uri`` — the audit label exactly as the operator presented it
-      (``spec:`` / ``https://`` / ``file:///`` / ``docs:`` form
-      preserved). It is *not* a trust signal on its own; ``origin`` +
-      ``sha256`` are.
+    * ``uri`` — the stored form of the source
+      (:func:`~meho_backplane.operations.ingest.spec_address.stored_spec_address`):
+      a label as typed, or a web address without its name and password,
+      query and fragment, with a mark in their place. It is *not* a trust
+      signal on its own; ``origin`` + ``sha256`` are.
     * ``sha256`` — hex digest over the **raw spec bytes** (fetched body
       or uploaded content), computed at the ``_load_spec_bytes`` trust
       boundary before any YAML/JSON decode. Different content under the

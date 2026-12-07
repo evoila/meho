@@ -557,6 +557,8 @@ async def register_targets_update_operation(
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        caller_address=True,
         handler=targets_update,
         group_key=_GROUP_KEY,
         when_to_use=_GROUP_WHEN_TO_USE,

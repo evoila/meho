@@ -96,7 +96,9 @@ It reads a Hyper-V host's inventory, VM configuration (including the
 firmware generation and secure-boot state a target needs), virtual-disk
 format and differencing chains, and checkpoints — the inputs a migration
 plan is built from. It can also create a checkpoint, start or stop a VM,
-and run `Export-VM` to seed the migration (all `caution`). Reverting or
+and run `Export-VM` to seed the migration (all `caution`). A disk path or
+an export folder starts with a drive letter, a colon and a slash; any other
+path is refused. Reverting or
 deleting a checkpoint is `dangerous` and waits for a person to approve
 it.
 It manages the *source* estate so you can plan and stage the move; it does
@@ -226,15 +228,6 @@ target 5.1 explicitly — the cmdlet surface is stable across Windows Server
     `guest.file.write` before you submit it. A destructive delete such as
     `windns.record.remove` is previewable too; the exact record set it
     would remove is enumerated when it parks for approval.
-
-    One limit: an operation got its approval mark in release 0.50 with its
-    level move, for example `winsrv.service.stop`. While the backplane
-    switch `PREVIEW_TYPED_WRITES` is off (the default), that new mark alone
-    does not open its preview. A rule that opened its preview before still
-    opens it, for example a stored tenant rule that already asks for
-    approval. Its call waits for approval in any case. The preview answer
-    names its new level, the reason, who may approve (while the switch
-    `POLICY_ENGINE_SHADOW` is on), and that the call needs approval.
 
     A credential operation such as `msad.user.set-password` stays
     `unavailable`. So does `guest.program.run`.

@@ -88,7 +88,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Final
+from decimal import Decimal
+from typing import Any, Final
+from urllib.parse import urlencode
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -363,39 +365,153 @@ def _is_agent_session(row: AuditEntry) -> bool:
     return row.agent_session_id is not None and not payload_session_from_client(row.payload)
 
 
+def _format_duration_ms(duration_ms: Decimal | None) -> str | None:
+    """Format duration_ms concisely for scannable audit list rows."""
+    if duration_ms is None:
+        return None
+    ms = float(duration_ms)
+    if ms < 1000:
+        return f"{round(ms)} ms"
+    return f"{ms / 1000:.1f} s"
+
+
+def _format_ts_human(ts: datetime) -> str:
+    """Short relative + UTC timestamp for scannable audit list rows."""
+    utc_ts = ts.astimezone(UTC) if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
+    delta = int((datetime.now(UTC) - utc_ts).total_seconds())
+    if 0 <= delta < 60:
+        return "just now"
+    if 60 <= delta < 3600:
+        return f"{delta // 60}m ago"
+    if 3600 <= delta < 86400:
+        return f"{delta // 3600}h ago"
+    return utc_ts.strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _status_badge_class(result_status: str) -> str:
+    """Color-coded DaisyUI badge variant for an audit row's result_status."""
+    low = (result_status or "").lower()
+    if low in ("ok", "approved", "success"):
+        return "badge-success"
+    if low in ("error", "denied", "rejected", "failed"):
+        return "badge-error"
+    if low in ("pending", "awaiting_approval", "timeout"):
+        return "badge-warning"
+    return "badge-ghost"
+
+
+#: The ``result_status`` values of a row whose call failed or was refused.
+_FAILED_RESULTS: Final[frozenset[str]] = frozenset({"error", "denied"})
+
+
+def _short(text: str) -> str:
+    text = text.strip()
+    return (text[:160] + "…") if len(text) > 160 else text
+
+
+def _clean(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _stored_error_text(payload: dict[str, Any]) -> str | None:
+    """The error text of a failed row, read where the writers store it.
+
+    The dispatcher stores its error envelope under ``payload["error"]``
+    (``error_code``, a refusal's ``reason_code`` and a message or
+    ``reason``); other writers store flat keys. A refusal shows both codes,
+    so a missing role and a refused grant read differently.
+    """
+    envelope = payload.get("error")
+    if isinstance(envelope, dict):
+        code = _clean(envelope.get("error_code"))
+        reason_code = _clean(envelope.get("reason_code"))
+        if reason_code and reason_code != code:
+            code = f"{code} ({reason_code})" if code else reason_code
+        message = _clean(
+            envelope.get("message") or envelope.get("upstream_message") or envelope.get("reason")
+        )
+        parts = [v for v in (code, message) if v]
+        if parts:
+            return ": ".join(parts)
+    elif isinstance(envelope, str) and envelope.strip():
+        return envelope.strip()
+    for key in ("error_message", "denial_reason", "error_code", "reason"):
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
+
+
+def _row_summary_line(row: AuditEntry) -> tuple[str | None, bool]:
+    """Return ``(summary_text, is_error)`` for an audit list row, obeying Decision #3.
+
+    Uses the drawer's own check (:func:`resolve_row_op_class` and
+    :func:`is_aggregate_only`), so a row whose payload the drawer withholds
+    shows no summary here either. ``is_error`` is true only when the row's
+    result is an error or a denial; a ``reason`` on any other row is plain
+    text.
+    """
+    payload = row.payload if isinstance(row.payload, dict) else {}
+    as_stored = AuditLog(
+        method=row.method,
+        path=row.path,
+        payload=payload,
+        event_class=AuditEventClass(row.event_class),
+    )
+    if is_aggregate_only(as_stored, resolve_row_op_class(as_stored, resolve_op_id(as_stored))):
+        return None, False
+    if row.result_status in _FAILED_RESULTS:
+        error_text = _stored_error_text(payload)
+        if error_text:
+            return _short(error_text), True
+    for key in ("result_summary", "reason"):
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip():
+            return _short(val), False
+    return None, False
+
+
 def _project_rows(result: AuditQueryResult, *, is_admin: bool) -> list[dict[str, object]]:
     """Project substrate :class:`AuditEntry` rows to the row template shape.
 
-    Each projected row carries the colour-coded badge class, the three
+    Each projected row carries the colour-coded badge class, human time +
+    duration, a Decision-#3-safe inline error/summary preview, the three
     pivot affordances (who-touched on ``target_name``, by-work-ref on
     ``work_ref``, replay on ``agent_session_id``), and the admin verdict
-    that gates the replay pivot's enabled state. ``params`` / raw payload are
-    not projected -- this surface is the aggregate row list (the row detail
-    drawer is T2).
+    that gates the replay pivot's enabled state. Full ``params`` / raw
+    payload stay in the row detail drawer.
     """
-    return [
-        {
-            "id": str(row.id),
-            "ts": row.ts.isoformat(),
-            "tenant_label": _tenant_label(row.tenant_name, row.tenant_id),
-            "principal_sub": row.principal_sub,
-            "principal_name": row.principal_name,
-            "target_name": row.target_name,
-            "op_id": row.op_id,
-            "op_class": row.op_class,
-            "badge_class": _badge_class(row.op_class),
-            "result_status": row.result_status,
-            "event_class": row.event_class,
-            "event_class_label": _EVENT_CLASS_LABELS.get(row.event_class, row.event_class),
-            "work_ref": row.work_ref,
-            "agent_session_id": (
-                str(row.agent_session_id) if row.agent_session_id is not None else None
-            ),
-            "replay_enabled": is_admin and row.agent_session_id is not None,
-            "agent_session": _is_agent_session(row),
-        }
-        for row in result.rows
-    ]
+    projected: list[dict[str, object]] = []
+    for row in result.rows:
+        summary_line, summary_is_error = _row_summary_line(row)
+        projected.append(
+            {
+                "id": str(row.id),
+                "ts": row.ts.isoformat(),
+                "ts_human": _format_ts_human(row.ts),
+                "duration_label": _format_duration_ms(row.duration_ms),
+                "tenant_label": _tenant_label(row.tenant_name, row.tenant_id),
+                "principal_sub": row.principal_sub,
+                "principal_name": row.principal_name,
+                "target_name": row.target_name,
+                "op_id": row.op_id,
+                "op_class": row.op_class,
+                "badge_class": _badge_class(row.op_class),
+                "result_status": row.result_status,
+                "status_badge_class": _status_badge_class(row.result_status),
+                "summary_line": summary_line,
+                "summary_is_error": summary_is_error,
+                "event_class": row.event_class,
+                "event_class_label": _EVENT_CLASS_LABELS.get(row.event_class, row.event_class),
+                "work_ref": row.work_ref,
+                "agent_session_id": (
+                    str(row.agent_session_id) if row.agent_session_id is not None else None
+                ),
+                "replay_enabled": is_admin and row.agent_session_id is not None,
+                "agent_session": _is_agent_session(row),
+            }
+        )
+    return projected
 
 
 def _project_replay_node(node: ReplayNode, *, is_admin: bool) -> dict[str, object]:
@@ -517,6 +633,13 @@ async def _build_drawer_context(
         "badge_class": _badge_class(op_class),
         "aggregate_only": aggregate_only,
         "request_payload": request_payload,
+        # The red error box: only for a failed or refused row whose payload
+        # the drawer shows, with the error where the writers store it.
+        "error_callout": (
+            _stored_error_text(row.payload if isinstance(row.payload, dict) else {})
+            if not aggregate_only and references.status.tone == "error"
+            else None
+        ),
         "trace": project_trace(trace_view),
         "is_execution": is_execution,
         "event_class_label": _EVENT_CLASS_LABELS.get(row.event_class, row.event_class),
@@ -859,7 +982,36 @@ async def _results_handler(
         mark_work_ref_refused(response, retarget="#audit-results", reswap="innerHTML")
     elif work_ref_error is not None:
         mark_work_ref_refused(response)
+    if partial != _RESULTS_PARTIAL_ROWS:
+        response.headers["HX-Push-Url"] = _page_url(request)
     return response
+
+
+#: The filters of ``GET /ui/audit`` that the address bar keeps.
+_PAGE_FILTERS: Final[tuple[str, ...]] = (
+    "target",
+    "principal",
+    "op_id",
+    "op_class",
+    "result_status",
+    "since",
+    "until",
+    "work_ref",
+    "agent_session_id",
+    "event_class",
+)
+
+
+def _page_url(request: Request) -> str:
+    """The ``/ui/audit`` address that shows the page with the request's filters.
+
+    The form fetches the ``/ui/audit/results`` fragment; the address bar
+    gets the full page address, so a reload or a shared link opens the same
+    filtered view with the toolbar. Each value stays as the person sent it,
+    spaces too, so the page shows the same rows after a reload.
+    """
+    params = [(key, value) for key in _PAGE_FILTERS if (value := request.query_params.get(key, ""))]
+    return f"/ui/audit?{urlencode(params)}" if params else "/ui/audit"
 
 
 def _check_work_ref(raw: str) -> tuple[str, str | None]:
@@ -892,9 +1044,9 @@ async def _page_handler(
     """``GET /ui/audit`` -- the full page: filter form + first result page.
 
     Filters are accepted on the full-page route too so a copy-pasted
-    filtered URL reproduces the operator's view (the form sets
-    ``hx-push-url`` on the fragment route, mirroring broadcast /
-    operations). Sets + echoes the CSRF cookie so the form's ``hx-get``
+    filtered URL reproduces the operator's view (the fragment route
+    answers with this page's address in ``HX-Push-Url``, as broadcast
+    does). Sets + echoes the CSRF cookie so the form's ``hx-get``
     passes the double-submit check, even though every route here is GET.
 
     ``?audit_id=<id>`` is the drawer deep-link: pasting an audit id into

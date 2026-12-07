@@ -162,6 +162,9 @@ POWER_OPS: tuple[HypervOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Start a Hyper-V VM. Recoverable; safety_level=caution. " + SSH_TRANSPORT_NOTE
@@ -216,6 +219,9 @@ POWER_OPS: tuple[HypervOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Stop a Hyper-V VM — graceful shutdown (default), hard turn-off, "

@@ -12,11 +12,10 @@ Coverage matrix (Task #2291 acceptance criteria):
   ``origin=fetched`` with ``sha256 == sha256(raw body)``; an inline
   upload records ``origin=inline``; a ``spec:``-labelled inline upload
   (the catalog shipped on-ramp) records ``origin=shipped``.
-* ``upsert_spec_provenance`` / ``load_spec_provenance`` — a first ingest
-  inserts, a re-ingest of the same ``(triple, uri, scope)`` updates the
-  row in place (new sha256, no duplicate), and tenant-scoped + global
-  ingests write correctly-scoped rows that coexist (mirrors the
-  descriptor scope tests).
+* ``load_spec_provenance`` reads the rows of one scope: a tenant row
+  and a global row of the same uri coexist (mirrors the descriptor
+  scope tests). The import writes the rows (``record_source``, tested
+  with the import in ``test_ingest_replaces_earlier_source``).
 * The connector review payload surfaces the provenance rows for its
   scope, and renders an empty list for a connector ingested before the
   table landed.
@@ -38,7 +37,6 @@ from unittest.mock import patch
 import httpx
 import pytest
 import respx
-from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
@@ -48,10 +46,7 @@ from meho_backplane.operations.ingest.openapi import (
     parse_openapi_with_provenance,
 )
 from meho_backplane.operations.ingest.service import ReviewService
-from meho_backplane.operations.ingest.spec_provenance import (
-    load_spec_provenance,
-    upsert_spec_provenance,
-)
+from meho_backplane.operations.ingest.spec_provenance import load_spec_provenance
 from meho_backplane.settings import get_settings
 
 FIXTURES = Path(__file__).parent / "fixtures" / "openapi"
@@ -176,94 +171,36 @@ def test_parse_with_provenance_fetched_hashes_response_body() -> None:
 
 
 # ---------------------------------------------------------------------------
-# upsert_spec_provenance / load_spec_provenance
+# load_spec_provenance
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_upsert_inserts_then_load_returns_global_row() -> None:
-    """A first global ingest inserts a row load_spec_provenance reads back."""
-    sessionmaker = get_sessionmaker()
-    await upsert_spec_provenance(
-        sessionmaker,
-        tenant_id=None,
-        product=_PRODUCT,
-        version=_VERSION,
-        impl_id=_IMPL_ID,
-        uri="https://vendor.example/openapi.yaml",
-        sha256="a" * 64,
-        origin="fetched",
-        operator_sub="user:alice",
-    )
-    async with sessionmaker() as session:
-        rows = await load_spec_provenance(
-            session,
-            tenant_id=None,
-            product=_PRODUCT,
-            version=_VERSION,
-            impl_id=_IMPL_ID,
-        )
-    assert len(rows) == 1
-    row = rows[0]
-    assert row.uri == "https://vendor.example/openapi.yaml"
-    assert row.sha256 == "a" * 64
-    assert row.origin == "fetched"
-    assert row.operator_sub == "user:alice"
-    assert row.tenant_id is None
-
-
-@pytest.mark.asyncio
-async def test_reingest_same_key_updates_in_place_without_duplicate() -> None:
-    """Re-ingesting the same (triple, uri, scope) updates the row, no duplicate."""
-    sessionmaker = get_sessionmaker()
-    common: dict[str, object] = {
-        "tenant_id": None,
-        "product": _PRODUCT,
-        "version": _VERSION,
-        "impl_id": _IMPL_ID,
-        "uri": "https://vendor.example/openapi.yaml",
-        "origin": "fetched",
-        "operator_sub": "user:alice",
-    }
-    await upsert_spec_provenance(sessionmaker, sha256="1" * 64, **common)  # type: ignore[arg-type]
-    await upsert_spec_provenance(sessionmaker, sha256="2" * 64, **common)  # type: ignore[arg-type]
-
-    async with sessionmaker() as session:
-        rows = (
-            (
-                await session.execute(
-                    select(SpecProvenance).where(
-                        SpecProvenance.product == _PRODUCT,
-                        SpecProvenance.uri == "https://vendor.example/openapi.yaml",
-                        SpecProvenance.tenant_id.is_(None),
-                    )
-                )
+async def _store(*, tenant_id: uuid.UUID | None, sha256: str) -> None:
+    """Store one provenance row of the fixture connector, as an import does."""
+    async with get_sessionmaker()() as session:
+        session.add(
+            SpecProvenance(
+                tenant_id=tenant_id,
+                product=_PRODUCT,
+                version=_VERSION,
+                impl_id=_IMPL_ID,
+                uri="https://vendor.example/openapi.yaml",
+                sha256=sha256,
+                origin="fetched",
+                operator_sub="user:alice",
             )
-            .scalars()
-            .all()
         )
-    assert len(rows) == 1, "re-ingest must update in place, not accumulate duplicates"
-    assert rows[0].sha256 == "2" * 64, "the stored digest must track the latest content"
+        await session.commit()
 
 
 @pytest.mark.asyncio
-async def test_tenant_and_global_scopes_write_distinct_rows() -> None:
-    """A tenant-scoped ingest and a global ingest of the same uri coexist."""
-    sessionmaker = get_sessionmaker()
+async def test_load_reads_the_rows_of_one_scope() -> None:
+    """A tenant row and a global row of the same uri coexist; each scope reads its own."""
     tenant_id = uuid.uuid4()
-    shared: dict[str, object] = {
-        "product": _PRODUCT,
-        "version": _VERSION,
-        "impl_id": _IMPL_ID,
-        "uri": "https://vendor.example/openapi.yaml",
-        "sha256": "b" * 64,
-        "origin": "fetched",
-        "operator_sub": "user:alice",
-    }
-    await upsert_spec_provenance(sessionmaker, tenant_id=None, **shared)  # type: ignore[arg-type]
-    await upsert_spec_provenance(sessionmaker, tenant_id=tenant_id, **shared)  # type: ignore[arg-type]
+    await _store(tenant_id=None, sha256="b" * 64)
+    await _store(tenant_id=tenant_id, sha256="b" * 64)
 
-    async with sessionmaker() as session:
+    async with get_sessionmaker()() as session:
         global_rows = await load_spec_provenance(
             session, tenant_id=None, product=_PRODUCT, version=_VERSION, impl_id=_IMPL_ID
         )
@@ -322,18 +259,7 @@ async def test_review_payload_surfaces_provenance_rows() -> None:
     """get_review_payload returns the scope's provenance, ordered by uri."""
     tenant_id = uuid.uuid4()
     await _seed_group_and_op(tenant_id=tenant_id)
-    sessionmaker = get_sessionmaker()
-    await upsert_spec_provenance(
-        sessionmaker,
-        tenant_id=tenant_id,
-        product=_PRODUCT,
-        version=_VERSION,
-        impl_id=_IMPL_ID,
-        uri="https://vendor.example/openapi.yaml",
-        sha256="c" * 64,
-        origin="fetched",
-        operator_sub="user:alice",
-    )
+    await _store(tenant_id=tenant_id, sha256="c" * 64)
 
     service = ReviewService(_make_operator(tenant_id=tenant_id))
     payload = await service.get_review_payload(_CONNECTOR_ID, tenant_id)

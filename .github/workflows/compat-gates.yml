@@ -13,7 +13,16 @@
 #     a narrower schema), with the same script.
 # A breaking change passes only when the pull request has the
 # `breaking-change` label and a "## Breaking changes" section in its text.
-# The job runs again when a label or the text changes.
+# The job runs again when a label or the text changes. It runs the checks
+# first and reads the labels and the text from GitHub after them, so it
+# judges the pull request as it is at the end of the run. It has three
+# steps:
+#   1. the check: exit 0 means no breaking change, exit 3 means one was
+#      found, and any other exit fails the job as "could not run";
+#   2. the read of the pull request, the only step with the token;
+#   3. the decision.
+# Steps 1 and 3 run scripts/ci/check_contract_compat.py from the pull
+# request, so they get no token.
 #
 # Other checks keep the snapshots equal to the code: the ci.yml job
 # `cli-api-snapshot-freshness` and backend/tests/test_mcp_tools_snapshot_drift.py.
@@ -41,11 +50,19 @@ on:
         required: false
         default: ''
 
+# pull-requests: read lets the read step get the current labels and text.
 permissions:
   contents: read
+  pull-requests: read
 
+# A run that a new commit starts (synchronize) cancels the run of the commit
+# before it: both are in the group that ends in "-commit". Every other run
+# (opened, reopened, a label, a text edit, a manual run) has a group of its
+# own, made from its run id. So it is never cancelled and never waits behind
+# another run. Each run reads the labels and the text after its checks, so
+# the last change decides.
 concurrency:
-  group: compat-gates-${{ github.ref }}-${{ github.event_name }}
+  group: compat-gates-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'synchronize' && 'commit' || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -90,20 +107,55 @@ jobs:
           tar -xzf "/tmp/${TAR}" -C /tmp/oasdiff oasdiff
           /tmp/oasdiff/oasdiff --version
 
+      # The check and the decision run code from the pull request, so they
+      # get no token. Only the read of the pull request has one.
       - name: Check for breaking changes
+        id: check
         env:
           EVENT: ${{ github.event_name }}
           BASE_INPUT: ${{ inputs.base }}
-          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
-          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           set -euo pipefail
           if [ "$EVENT" = "workflow_dispatch" ]; then
             python scripts/ci/check_contract_compat.py \
               --base "$BASE_INPUT" --oasdiff /tmp/oasdiff/oasdiff
-          else
-            printf '%s' "$PR_BODY" > /tmp/pr-body.md
-            python scripts/ci/check_contract_compat.py \
-              --base HEAD^1 --oasdiff /tmp/oasdiff/oasdiff \
-              --labels "$PR_LABELS" --pr-body-file /tmp/pr-body.md
+            exit 0
           fi
+          # Exit 0: no breaking change. Exit 3: a breaking change, so the
+          # labels and the text decide. Any other exit: the check could not
+          # run (also a crash of Python, which exits 1), so the job fails.
+          rc=0
+          python scripts/ci/check_contract_compat.py \
+            --base HEAD^1 --oasdiff /tmp/oasdiff/oasdiff --check-only || rc=$?
+          case "$rc" in
+            0) echo "found=false" >> "$GITHUB_OUTPUT" ;;
+            3) echo "found=true" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::error title=Compatibility check could not run::The check exited with code ${rc}. See the log of this step."
+              exit 1
+              ;;
+          esac
+
+      - name: Read the labels and the text of the pull request
+        # After the checks, so the decision uses the pull request as it is
+        # at the end of the run.
+        if: steps.check.outputs.found == 'true'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! curl -fsSL --retry 3 --retry-all-errors --max-time 120 \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -o "${RUNNER_TEMP}/pr.json" \
+              "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}"; then
+            echo "::error::Could not read the current labels and text of the pull request. Run the job again."
+            exit 1
+          fi
+
+      - name: Decide with the labels and the text
+        # Exit 0: allowed. Exit 1: not allowed. Exit 2: the file could not
+        # be read. Every exit other than 0 fails the job.
+        if: steps.check.outputs.found == 'true'
+        run: python scripts/ci/check_contract_compat.py --decide "${RUNNER_TEMP}/pr.json"

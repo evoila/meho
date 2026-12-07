@@ -62,6 +62,9 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read a database's recent backup history (when was the "
@@ -109,6 +112,9 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=True,
         llm_instructions={
             "when_to_use": (
                 "Back up a database to a disk device the SQL Server service "
@@ -159,6 +165,8 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        caller_address=True,
         hard_to_undo="overwrites",
         changes_rights=True,
         llm_instructions={

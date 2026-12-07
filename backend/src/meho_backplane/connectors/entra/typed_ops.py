@@ -25,6 +25,7 @@ import structlog
 
 from meho_backplane.connectors.entra import _schemas as schemas
 from meho_backplane.connectors.entra._llm_instructions import ENTRA_LLM_INSTRUCTIONS
+from meho_backplane.operations.attribute_rules import Credential
 
 if TYPE_CHECKING:
     from meho_backplane.retrieval.embedding import EmbeddingService
@@ -70,6 +71,9 @@ class EntraTypedOp:
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
+    changes_rights: bool | None = None
 
 
 #: The text of the group. The AI reads it through ``list_operation_groups``
@@ -120,6 +124,9 @@ def _read(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=ENTRA_LLM_INSTRUCTIONS[op_id],
     )
 
@@ -243,6 +250,9 @@ async def register_entra_typed_operations(
             runs_caller_code=op.runs_caller_code,
             turns_off_safeguard=op.turns_off_safeguard,
             interrupts_service=op.interrupts_service,
+            credential=op.credential,
+            changes_rights=op.changes_rights,
+            caller_address=op.caller_address,
             llm_instructions=op.llm_instructions,
             embedding_service=embedding_service,
         )

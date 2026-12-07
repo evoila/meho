@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html class="login-pf" lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+    <meta name="color-scheme" content="light dark">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <title>Sign in to MEHO</title>
+        <link rel="icon" href="/auth/resources/kwtst/login/keycloak.v2/img/favicon.ico" />
+        <link href="/auth/resources/kwtst/common/keycloak/vendor/patternfly-v5/patternfly.min.css" rel="stylesheet" />
+        <link href="/auth/resources/kwtst/common/keycloak/vendor/patternfly-v5/patternfly-addons.css" rel="stylesheet" />
+        <link href="/auth/resources/kwtst/login/keycloak.v2/css/styles.css" rel="stylesheet" />
+    <script type="importmap"></script>
+      <script type="module" async blocking="render"></script>
+    <script type="module" src="/auth/resources/kwtst/login/keycloak.v2/js/passwordVisibility.js"></script>
+    <script type="module"></script>
+    <script type="module"></script>
+        <script type="module"></script>
+    <script></script>
+</head>
+
+<body id="keycloak-bg" class="" data-page-id="login-login-config-totp">
+<div class="pf-v5-c-login">
+  <div class="pf-v5-c-login__container">
+    <header id="kc-header" class="pf-v5-c-login__header">
+      <div id="kc-header-wrapper"
+              class="pf-v5-c-brand">MEHO</div>
+    </header>
+    <main class="pf-v5-c-login__main">
+      <div class="pf-v5-c-login__main-header">
+        <h1 class="pf-v5-c-title pf-m-3xl" id="kc-page-title"><!-- template: login-config-totp.ftl -->
+
+        Mobile Authenticator Setup
+</h1>
+      </div>
+      <div class="pf-v5-c-login__main-body">
+
+            <div class="pf-v5-c-alert pf-m-inline pf-v5-u-mb-md pf-m-warning">
+                <div class="pf-v5-c-alert__icon">
+
+                    <span class="fa fa-fw fa-exclamation-triangle"></span>
+
+
+                </div>
+                <span class="pf-v5-c-alert__title kc-feedback-text">You need to set up Mobile Authenticator to activate your account.</span>
+            </div>
+
+<!-- template: login-config-totp.ftl -->
+
+        <ol id="kc-totp-settings" class="pf-v5-c-list pf-v5-u-mb-md">
+            <li>
+                <p>Install one of the following applications on your mobile:</p>
+
+                <ul id="kc-totp-supported-apps">
+                        <li>FreeOTP</li>
+                        <li>Google Authenticator</li>
+                        <li>Microsoft Authenticator</li>
+                </ul>
+            </li>
+
+                <li>
+                    <p>Open the application and scan the barcode:</p>
+  <div class="kc-qr-code pf-v5-u-display-flex pf-v5-u-flex-direction-column pf-v5-u-align-items-center pf-v5-u-my-sm">
+      <img id="kc-totp-secret-qr-code" src="data:image/png;base64, iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAW5j8bQAAAABJRU5ErkJggg==" alt="Open the application and scan the barcode:">
+                        <a href="https://meho.example.test:18099/auth/realms/meho/login-actions/required-action?client_id=meho-web&amp;tab_id=qfzKcFduKiw&amp;client_data=eyJydSI6Imh0dHBzOi8vbWVoby5leGFtcGxlLnRlc3Q6MTgwOTkvdWkvYXV0aC9jYWxsYmFjayIsInJ0IjoiY29kZSJ9&amp;mode=manual&amp;execution=CONFIGURE_TOTP" id="mode-manual">Unable to scan?</a>
+  </div>
+                </li>
+            <li>
+                <p>Enter the one-time code provided by the application and click Submit to finish the setup.</p>
+                <p>Provide a Device Name to help you manage your OTP devices.</p>
+            </li>
+        </ol>
+
+        <form action="https://meho.example.test:18099/auth/realms/meho/login-actions/required-action?session_code=o1y7miePp5i9VZkqPoh7senhUgqfmwf8TcWKJk1shy8&amp;execution=CONFIGURE_TOTP&amp;client_id=meho-web&amp;tab_id=qfzKcFduKiw&amp;client_data=eyJydSI6Imh0dHBzOi8vbWVoby5leGFtcGxlLnRlc3Q6MTgwOTkvdWkvYXV0aC9jYWxsYmFjayIsInJ0IjoiY29kZSJ9" class="pf-v5-c-form pf-v5-u-w-100" id="kc-totp-settings-form" method="post" novalidate="novalidate">
+            <div class="pf-v5-c-form__group">
+                <div class="pf-v5-c-form__label">
+                    <label class="pf-v5-c-form__label" for="form-vertical-name">
+                        <span class="pf-v5-c-form__label-text">One-time code</span>&nbsp;<span class="pf-v5-c-form__label-required" aria-hidden="true">&#42;</span>
+                    </label>
+                </div>
+                <div class="pf-v5-c-form-control ">
+                    <input type="text" required id="totp" name="totp" autocomplete="one-time-code"
+                           aria-invalid=""
+                           inputmode="numeric"
+                    />
+
+                </div>
+                <input type="hidden" id="totpSecret" name="totpSecret" value="MadeUpSecretForTests" />
+
+            </div>
+            <div class="pf-v5-c-form__group">
+                <div class="pf-v5-c-form__label">
+                    <label class="pf-v5-c-form__label" for="form-vertical-name">
+                        <span class="pf-v5-c-form__label-text">Device Name</span>
+                    </label>
+                </div>
+
+                <div class="pf-v5-c-form-control ">
+                    <input type="text" id="userLabel" name="userLabel" autocomplete="off"
+                           aria-invalid=""
+                    />
+
+                </div>
+            </div>
+
+            <div class="pf-v5-c-form__group">
+    <div id="kc-form-options" class="">
+        <div class="">
+  <div class="pf-v5-c-check">
+    <label for="logout-sessions" class="pf-v5-c-check">
+      <input
+        class="pf-v5-c-check__input"
+        type="checkbox"
+        id="logout-sessions"
+        name="logout-sessions"
+
+      />
+      <span class="pf-v5-c-check__label">Sign out from other devices</span>
+    </label>
+  </div>
+        </div>
+    </div>
+            </div>
+
+  <div class="pf-v5-c-form__group">
+    <div class="pf-v5-c-form__actions pf-v5-u-pt-xs pf-v5-u-flex-wrap">
+  <button class="pf-v5-c-button pf-m-primary pf-m-block" name="" id="saveTOTPBtn"
+          type="submit" >
+  Submit
+  </button>
+    </div>
+  </div>
+        </form>
+
+
+
+          <div class="pf-v5-c-login__main-footer">
+<!-- template: login-config-totp.ftl -->
+
+
+          </div>
+      </div>
+
+        <div class="pf-v5-c-login__main-footer">
+        </div>
+    </main>
+  </div>
+</div>
+</body>
+</html>

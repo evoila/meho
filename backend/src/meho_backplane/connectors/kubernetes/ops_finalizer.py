@@ -290,7 +290,7 @@ async def _finalizer_remove_preview(ctx: PreviewContext) -> dict[str, Any] | Non
     }
 
 
-register_preview_builder(_OP_ID, _finalizer_remove_preview)
+register_preview_builder(_OP_ID, _finalizer_remove_preview, blast_radius=True)
 
 _FINALIZER_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -406,6 +406,9 @@ FINALIZER_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         hard_to_undo="deletes",
         llm_instructions=_FINALIZER_LLM,
     ),

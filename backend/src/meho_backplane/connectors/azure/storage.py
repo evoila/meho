@@ -279,6 +279,9 @@ def _read(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=llm_instructions,
     )
 
@@ -361,6 +364,8 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="mint",
+        caller_address=False,
         llm_instructions=_LINK_CREATE_GUIDANCE,
     ),
     AzureTypedOp(
@@ -386,6 +391,8 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         llm_instructions=_ROLE_CREATE_GUIDANCE,
     ),
     AzureTypedOp(
@@ -410,6 +417,8 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         llm_instructions=_ROLE_DELETE_GUIDANCE,
     ),
 )

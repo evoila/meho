@@ -69,6 +69,7 @@ means the probe finished, and anything less raises.
 
 from __future__ import annotations
 
+import posixpath
 import re
 import shlex
 from typing import TYPE_CHECKING, Any
@@ -93,6 +94,7 @@ __all__ = [
     "STATUS_ABSENT",
     "STATUS_PRESENT",
     "STATUS_UNKNOWN",
+    "Rke2ConfigReadError",
     "Rke2PostureProbeError",
     "Rke2ServiceStatusProbeError",
     "bound_read_config_path",
@@ -854,6 +856,141 @@ _READ_CONFIG_PATH: str = "/etc/rancher/rke2/config.yaml"
 _READ_CONFIG_DROPIN_PREFIX: str = "/etc/rancher/rke2/config.yaml.d/"
 
 
+class Rke2ConfigReadError(RuntimeError):
+    """``rke2.node.config.get`` could not read or parse the config file.
+
+    Raised when the ``cat`` fails (for example the login may not read the
+    file), the login cannot check whether the file is there, the path is a
+    link to a file this op does not read, the file is not valid YAML (also
+    bytes that are not UTF-8 text), or it is not a YAML mapping (also a file that holds only a
+    YAML null). The
+    dispatcher maps it to a ``connector_error`` result, so a failed read is
+    never served as an OK answer. The message never quotes a line of the
+    file: the file can hold the cluster's join token.
+    """
+
+
+#: Exit status of the config read script when the login cannot find out
+#: whether the file is there (it may not enter a folder on the path).
+_CONFIG_CANNOT_CHECK_EXIT: int = 3
+
+#: Exit status of the config read script when the path is a link (or goes
+#: through a linked folder) to a file that is not an RKE2 server config file.
+_CONFIG_LINK_REFUSED_EXIT: int = 4
+
+
+def _config_root(path: str) -> str:
+    """Return the folder that holds ``config.yaml`` for a config or drop-in *path*."""
+    folder = posixpath.dirname(path)
+    if posixpath.basename(folder) == "config.yaml.d":
+        return posixpath.dirname(folder)
+    return folder
+
+
+def _config_read_command(path: str) -> str:
+    """Return the ``sh`` script that reads *path*, or tells why it cannot.
+
+    * The file is there: resolve every link on the path. The real file must
+      still be ``config.yaml`` or a ``config.yaml.d/*.yaml`` drop-in of the
+      same (resolved) config folder; then ``cat`` it (a ``cat`` failure exits
+      non-zero). Any other real file writes an error line and exits
+      :data:`_CONFIG_LINK_REFUSED_EXIT`, so a link never opens a file the
+      path check refuses (for example ``registries.yaml``).
+    * The file is missing for sure: print nothing and exit 0. That needs a
+      positive sign: the path is not a file and not a link, the nearest
+      folder on the path is one the login may list (read and enter), every
+      part of the path between them is missing too, and the system answers
+      "No such file or directory" for the path itself.
+    * Anything else -- a link whose target the login cannot reach, a folder
+      the login may not list, a part of the path that is a file or a link,
+      a name the system refuses (for example too long) -- writes an error
+      line and exits :data:`_CONFIG_CANNOT_CHECK_EXIT`, because ``[ -e ]`` is
+      false there even when the file may be there.
+    """
+    quoted_path = shlex.quote(path)
+    quoted_dir = shlex.quote(posixpath.dirname(path))
+    quoted_root = shlex.quote(_config_root(path))
+    code = _CONFIG_CANNOT_CHECK_EXIT
+    refused = _CONFIG_LINK_REFUSED_EXIT
+    return (
+        f"if [ -e {quoted_path} ]; then "
+        f"r=$(readlink -f -- {quoted_path}) && root=$(readlink -f -- {quoted_root}) "
+        '&& [ -n "$r" ] && [ -n "$root" ] || { '
+        'echo "cannot check which file the path leads to" >&2; '
+        f"exit {code}; }}; "
+        'case "$r" in "$root/config.yaml") ;; "$root/config.yaml.d/"*/*) '
+        'echo "the path leads to $r, which is not an RKE2 server config file" >&2; '
+        f"exit {refused};; "
+        '"$root/config.yaml.d/"*.yaml) ;; '
+        '*) echo "the path leads to $r, which is not an RKE2 server config file" >&2; '
+        f"exit {refused};; esac; "
+        'cat -- "$r"; '
+        f"elif [ -L {quoted_path} ]; then "
+        'echo "cannot check whether the file exists: it is a link whose target '
+        f'the login cannot reach" >&2; exit {code}; '
+        f"else d={quoted_dir}; "
+        'while [ ! -d "$d" ]; do '
+        'if [ -e "$d" ] || [ -L "$d" ]; then '
+        'echo "cannot check whether the file exists: $d is not a folder" >&2; '
+        f"exit {code}; fi; "
+        'd="${d%/*}"; [ -n "$d" ] || d=/; done; '
+        'if [ ! -r "$d" ] || [ ! -x "$d" ]; then '
+        'echo "cannot check whether the file exists: no right to list $d" >&2; '
+        f"exit {code}; fi; "
+        f"e=$(LC_ALL=C ls -d -- {quoted_path} 2>&1 >/dev/null) && {{ "
+        'echo "cannot check whether the file exists: it appeared during the check" >&2; '
+        f"exit {code}; }}; "
+        'case "$e" in *": No such file or directory") ;; '
+        '*) echo "cannot check whether the file exists: $e" >&2; '
+        f"exit {code};; esac; fi"
+    )
+
+
+def _parse_config_yaml(stdout: str, path: str) -> dict[str, Any]:
+    """Parse the config file text into a mapping, or raise ``Rke2ConfigReadError``.
+
+    Text with no YAML document (empty, or only comments) is the empty
+    mapping. Every error of the YAML read step -- the reader refusing a byte
+    (a NUL), a parse error or a value that cannot be converted
+    (``token: !!int ...``) -- becomes one message that names the line when the
+    parser has one. The parser's own message is never used: it can quote a
+    value of the file, and the file can hold the cluster's join token.
+    """
+    try:
+        has_document, parsed = _load_single_yaml_document(stdout)
+    except Exception as exc:
+        line = _yaml_error_line(exc) if isinstance(exc, yaml.YAMLError) else ""
+        raise Rke2ConfigReadError(f"the config file {path} is not valid YAML{line}") from None
+    if not has_document:
+        return {}
+    if not isinstance(parsed, dict):
+        raise Rke2ConfigReadError(f"the config file {path} is not a YAML mapping")
+    return parsed
+
+
+def _load_single_yaml_document(text: str) -> tuple[bool, Any]:
+    """Load *text* with the safe loader: ``(False, None)`` when it holds no document."""
+    loader = yaml.SafeLoader(text)
+    try:
+        node = loader.get_single_node()
+        if node is None:
+            return False, None
+        return True, loader.construct_document(node)
+    finally:
+        loader.dispose()
+
+
+def _yaml_error_line(exc: yaml.YAMLError) -> str:
+    """Return `` (line N)`` for a YAML parse error, or an empty string.
+
+    ``str(exc)`` of a PyYAML error quotes the bad line of the file, which can
+    hold the join token, so only the line number is used.
+    """
+    mark = getattr(exc, "problem_mark", None) or getattr(exc, "context_mark", None)
+    line = getattr(mark, "line", None)
+    return f" (line {line + 1})" if isinstance(line, int) else ""
+
+
 def bound_read_config_path(raw_path: Any) -> str:
     """Return the read-confined config path, or raise ``ConfigPathRejectedError``.
 
@@ -909,33 +1046,55 @@ async def rke2_config_get(
     config only -- ``config.yaml`` or a ``config.yaml.d/*.yaml`` drop-in -- so a
     traversal attempt *and* a sibling file whose nested secrets this op cannot
     redact (the admin kubeconfig ``rke2.yaml``, ``registries.yaml``) are
-    rejected before any SSH round trip. Non-mapping or unparseable YAML surfaces
-    a structured ``error`` rather than crashing the dispatch. Never mutates the
-    node.
+    rejected before any SSH round trip. Never mutates the node.
+
+    A failure is never an OK answer: a rejected path raises
+    :class:`~meho_backplane.connectors.rke2.ops_write.ConfigPathRejectedError`,
+    and a failed read, a path the login cannot check, a link to a file that is
+    not a server config file, invalid YAML (also bytes that are not UTF-8
+    text) or a file that is not a mapping raise :class:`Rke2ConfigReadError`. A missing file
+    and an empty file yield ``content: {}``; any other read outcome than
+    exit status 0 with no error output is an error. The dispatcher maps both errors
+    to a
+    ``connector_error`` result.
     """
-    from meho_backplane.connectors.rke2.ops_write import Rke2WriteSafetyError
+    path = bound_read_config_path(params.get("path"))
 
     try:
-        path = bound_read_config_path(params.get("path"))
-    except Rke2WriteSafetyError as exc:
-        return {"error": f"config.get path check: {exc}"}
-
-    quoted_path = shlex.quote(path)
-    read_cmd = f"if [ -e {quoted_path} ]; then cat -- {quoted_path}; fi"
-    read_proc = await connector._run_command(target, read_cmd, operator=operator)
-    if getattr(read_proc, "exit_status", None) not in (0, None):
-        return {"path": path, "error": "failed to read the config file"}
-
+        read_proc = await connector._run_command(
+            target, _config_read_command(path), operator=operator
+        )
+    except UnicodeDecodeError:
+        # The SSH adapter decodes the answer as UTF-8. The codec message can
+        # quote a byte of the file, so it is not used.
+        raise Rke2ConfigReadError(
+            f"the config file {path} is not valid YAML: it holds bytes that are not UTF-8 text"
+        ) from None
+    exit_status = getattr(read_proc, "exit_status", None)
     stdout_raw = read_proc.stdout if hasattr(read_proc, "stdout") else ""
     stdout = stdout_raw if isinstance(stdout_raw, str) else ""
-    try:
-        parsed = yaml.safe_load(stdout)
-    except yaml.YAMLError as exc:
-        return {"path": path, "error": f"config file is not valid YAML: {exc}"}
-    content: dict[str, Any] = parsed if parsed is not None else {}
-    if not isinstance(content, dict):
-        return {"path": path, "error": "config file is not a YAML mapping"}
+    stderr_raw = getattr(read_proc, "stderr", "")
+    stderr_txt = stderr_raw.strip()[:400] if isinstance(stderr_raw, str) else ""
+    if exit_status == _CONFIG_CANNOT_CHECK_EXIT:
+        raise Rke2ConfigReadError(
+            f"the login cannot check whether the config file {path} exists: "
+            f"{stderr_txt or 'no stderr'}"
+        )
+    if exit_status == _CONFIG_LINK_REFUSED_EXIT:
+        raise Rke2ConfigReadError(
+            f"the config file {path} is a link to a file this operation does not read: "
+            f"{stderr_txt or 'no stderr'}"
+        )
+    # Only a known-good read is served: exit status 0 and no error output.
+    # No exit status, or any error line (also next to some output), is a
+    # failed or partial read.
+    if exit_status != 0 or stderr_txt:
+        raise Rke2ConfigReadError(
+            f"the login could not read the config file {path} (exit {exit_status}): "
+            f"{stderr_txt or 'no stderr'}"
+        )
 
+    content = _parse_config_yaml(stdout, path)
     redacted, redacted_keys = redact_config_content(content)
     return {"path": path, "content": redacted, "redacted_keys": redacted_keys}
 
@@ -958,8 +1117,10 @@ _RKE2_CONFIG_GET_OP = Rke2Op(
         "``redacted_keys``. The path is confined to the server config "
         "``config.yaml`` + ``config.yaml.d/*.yaml`` drop-ins -- sibling files "
         "like ``rke2.yaml`` / ``registries.yaml`` and traversal are rejected "
-        "before any SSH; non-mapping / invalid YAML "
-        "returns a structured ``error``. safety_level=safe, "
+        "before any SSH. A rejected path, a failed read (for example no "
+        "right to read the file), a path the login cannot check, invalid "
+        "YAML or a file that is not a mapping ends the call as an error. "
+        "safety_level=safe, "
         "requires_approval=False, read-only."
     ),
     parameter_schema={
@@ -1033,8 +1194,10 @@ _RKE2_CONFIG_GET_OP = Rke2Op(
             "``***redacted***`` and ``datastore-endpoint`` userinfo masked; "
             "``redacted_keys`` lists exactly which keys were masked (empty "
             "when the file holds no secrets). A missing or empty file yields "
-            "``content: {}``. On a path-bound violation or unparseable YAML: "
-            "``{error}`` (plus ``path`` when the path was valid)."
+            "``content: {}``. A rejected path, a failed read, a path the "
+            "login cannot check, invalid YAML or a file that is not a mapping "
+            "(also a file that holds only a YAML null) ends the call as an "
+            "error, not as an answer."
         ),
     },
 )

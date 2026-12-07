@@ -409,7 +409,7 @@ _BULK_IMPORT_ROWS_PROPERTY: dict[str, Any] = {
 
 #: Typed-op parameter schema (apply path only): the ``rows`` array with
 #: no ``dry_run`` — the dispatched op is always the apply, so the
-#: ``ApprovalRequest`` an agent parks carries exactly the batch to apply
+#: ``ApprovalRequest`` of a waiting call carries exactly the batch to apply
 #: and nothing else. The MCP front routes the free dry-run away from
 #: dispatch, so ``dry_run`` never reaches this schema.
 BULK_IMPORT_PARAMETER_SCHEMA: dict[str, Any] = {

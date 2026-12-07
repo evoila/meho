@@ -11,7 +11,7 @@ walks ``connectors/<product>/`` and imports each subpackage) queues
 :func:`~meho_backplane.connectors.topology.ops.register_topology_graph_operations`
 onto the lifespan-driven registrar list via
 :func:`~meho_backplane.operations.typed_register.register_typed_op_registrar`,
-so the three ``topology.*`` ``endpoint_descriptor`` rows land before the
+so the ``topology.*`` ``endpoint_descriptor`` rows land before the
 first dispatch.
 
 Like the secret broker, this package calls neither ``register_connector``

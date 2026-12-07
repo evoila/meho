@@ -164,8 +164,8 @@ async def msad_computer_unjoin(
     """Handler for ``msad.computer.unjoin`` (dangerous) — ``Disable-ADAccount``.
 
     Disables the computer account so the machine can no longer authenticate to
-    the domain while the object is retained (re-enable to restore trust). A full
-    object removal is ``msad.computer.delete``.
+    the domain while the object is retained. A full object removal is
+    ``msad.computer.delete``.
     """
     identity = params["identity"]
     script = (
@@ -402,8 +402,7 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         description=(
             "Runs ``Disable-ADAccount -Identity <computer>`` — the machine can "
             "no longer authenticate to the domain, but the account object is "
-            "retained (re-enable to restore trust). The object removal is "
-            "``msad.computer.delete``."
+            "retained. The object removal is ``msad.computer.delete``."
         ),
         parameter_schema={
             "type": "object",

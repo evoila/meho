@@ -2362,8 +2362,12 @@ described in "Platform-admin ingest into another tenant"), and it
 registers no connector class. It skips
 the slow embedding step (a zero vector stands in, and the rows are
 rolled back) and the LLM grouping, so it returns `grouping=None`.
-The steps after the register phase (the stored spec record, the login
-setup of `auth_scheme`, the grouping) do not run.
+Like the real import, the dry run reads the stored checksum rows and
+passes each file's checksum and `replaces` to the register phase, so
+the same file from a new address and a named earlier source give the
+answer of the real import; the checksum rows it writes roll back with
+the rest. The steps after the register phase (the login setup of
+`auth_scheme`, the grouping) do not run.
 
 Multi-spec merge: a single `ingest()` call processes a list of
 `SpecSource` entries; each is parsed and upserted under the same

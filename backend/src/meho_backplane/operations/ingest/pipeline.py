@@ -1094,6 +1094,15 @@ class IngestionPipelineService:
                     embedding_service=_DryRunEmbedding(),
                     register_shim=False,
                     operator=self._operator,
+                    claims=[
+                        SourceClaim(
+                            uri=provenance.uri,
+                            sha256=provenance.sha256,
+                            origin=provenance.origin,
+                            replaces=spec.replaces,
+                        )
+                        for spec, (_protos, provenance) in zip(specs, parsed, strict=True)
+                    ],
                 )
             finally:
                 await session.rollback()

@@ -2667,12 +2667,15 @@ class _DryRunHarness:
         spec_path.write_text(text)
         return _register_spec_at_https(self._router, spec_path, path=name)
 
-    def ingest(self, spec_url: str, *, dry_run: bool) -> Any:
+    def ingest(self, spec_url: str, *, dry_run: bool, replaces: str | None = None) -> Any:
+        spec: dict[str, Any] = {"uri": spec_url}
+        if replaces is not None:
+            spec["replaces"] = replaces
         body: dict[str, Any] = {
             "product": "dryrun",
             "version": "1.0",
             "impl_id": "dryrun-impl",
-            "specs": [{"uri": spec_url}],
+            "specs": [spec],
         }
         body["dry_run" if dry_run else "async"] = dry_run
         return self._client.post(
@@ -2726,10 +2729,10 @@ def dry_run_harness(client: TestClient, tmp_path: Path) -> Iterator[_DryRunHarne
 
 
 def test_dry_run_gives_the_refusal_of_the_real_import(dry_run_harness: _DryRunHarness) -> None:
-    """The same API file from another address: both runs refuse the same way."""
+    """A changed API file from another address: both runs refuse the same way."""
     first = dry_run_harness.spec_url("first.yaml", _DRY_RUN_SPEC)
     assert dry_run_harness.ingest(first, dry_run=False).status_code == 200
-    other = dry_run_harness.spec_url("other.yaml", _DRY_RUN_SPEC)
+    other = dry_run_harness.spec_url("other.yaml", _DRY_RUN_SPEC_UPDATED)
 
     dry = dry_run_harness.ingest(other, dry_run=True)
     real = dry_run_harness.ingest(other, dry_run=False)
@@ -2782,13 +2785,40 @@ def test_dry_run_leaves_every_table_as_it_was(dry_run_harness: _DryRunHarness) -
     url = dry_run_harness.spec_url("spec.yaml", _DRY_RUN_SPEC)
     assert dry_run_harness.ingest(url, dry_run=False).status_code == 200
     dry_run_harness.spec_url("spec.yaml", _DRY_RUN_SPEC_UPDATED)
-    other = dry_run_harness.spec_url("other.yaml", _DRY_RUN_SPEC)
+    other = dry_run_harness.spec_url("other.yaml", _DRY_RUN_SPEC_UPDATED)
     before = asyncio.run(_all_rows())
 
     assert dry_run_harness.ingest(url, dry_run=True).status_code == 200
     assert dry_run_harness.ingest(other, dry_run=True).status_code == 400
 
     assert asyncio.run(_all_rows()) == before
+
+
+@pytest.mark.parametrize(
+    ("text", "names_earlier_source"),
+    [(_DRY_RUN_SPEC, False), (_DRY_RUN_SPEC_UPDATED, True)],
+    ids=["same-file-new-address", "changed-file-replaces"],
+)
+def test_dry_run_of_a_replacement_gives_the_real_answer_and_writes_no_row(
+    dry_run_harness: _DryRunHarness, text: str, names_earlier_source: bool
+) -> None:
+    """A file from a new address that replaces the earlier source.
+
+    The same file (same checksum), or a changed file with ``replaces``: the
+    dry run gives the counts of the real import, and it changes no row.
+    """
+    first = dry_run_harness.spec_url("first.yaml", _DRY_RUN_SPEC)
+    assert dry_run_harness.ingest(first, dry_run=False).status_code == 200
+    other = dry_run_harness.spec_url("other.yaml", text)
+    replaces = first if names_earlier_source else None
+    before = asyncio.run(_all_rows())
+
+    dry = dry_run_harness.ingest(other, dry_run=True, replaces=replaces)
+    assert asyncio.run(_all_rows()) == before
+    real = dry_run_harness.ingest(other, dry_run=False, replaces=replaces)
+
+    assert _ingest_counts(real)["updated_count"] >= 1
+    assert _ingest_counts(dry) == _ingest_counts(real)
 
 
 #: One operation the delete-name rule leaves at ``caution``.
@@ -2892,7 +2922,7 @@ def test_tool_dry_run_gives_the_refusal_of_the_real_import(
     """Through the tool, a clash gives the same refusal in the dry run and the real import."""
     first = dry_run_harness.spec_url("first.yaml", _DRY_RUN_SPEC)
     dry_run_harness.ingest_via_tool(first, dry_run=False)
-    other = dry_run_harness.spec_url("other.yaml", _DRY_RUN_SPEC)
+    other = dry_run_harness.spec_url("other.yaml", _DRY_RUN_SPEC_UPDATED)
 
     with pytest.raises(McpInvalidParamsError) as dry:
         dry_run_harness.ingest_via_tool(other, dry_run=True)

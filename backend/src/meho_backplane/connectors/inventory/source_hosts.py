@@ -201,7 +201,7 @@ def build_linux_record(
             reason = "not_reported_by_source"
         else:
             text = str(answer.get("content") or "").strip()
-            # No content: a /sys file can give nothing without the right privilege.
+            # No content: a /sys file can give nothing when the login may not read it.
             reason = None if text else "no_permission"
         if reason is not None and field is not None:
             reasons[field] = reason

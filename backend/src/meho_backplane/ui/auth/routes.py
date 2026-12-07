@@ -238,7 +238,13 @@ def login_binding_cookie_name(state: str) -> str:
     return f"{LOGIN_BINDING_COOKIE_PREFIX}{digest}"
 
 
-def set_login_binding_cookie(response: Response, state: str, browser_binding: str) -> None:
+def set_login_binding_cookie(
+    response: Response,
+    state: str,
+    browser_binding: str,
+    *,
+    path: str = _LOGIN_BINDING_COOKIE_PATH,
+) -> None:
     """Attach the short-lived login-binding cookie to *response* (F10, #272).
 
     Sets the per-flow secret :func:`~meho_backplane.ui.auth.flow.
@@ -256,6 +262,10 @@ def set_login_binding_cookie(response: Response, state: str, browser_binding: st
     ``Secure`` match the session cookie's hardening (no JS read, TLS
     only). ``Max-Age`` mirrors the server-side flow TTL so an abandoned
     login's cookie self-expires rather than lingering.
+
+    *path* is the path the cookie is sent on. A login keeps the default,
+    ``/ui/auth``. The passkey touch of an approval passes a wider one,
+    because its last step is a console page outside ``/ui/auth``.
     """
     response.set_cookie(
         key=login_binding_cookie_name(state),
@@ -264,22 +274,25 @@ def set_login_binding_cookie(response: Response, state: str, browser_binding: st
         httponly=True,
         secure=True,
         samesite="lax",
-        path=_LOGIN_BINDING_COOKIE_PATH,
+        path=path,
     )
 
 
-def clear_login_binding_cookie(response: Response, state: str) -> None:
+def clear_login_binding_cookie(
+    response: Response, state: str, *, path: str = _LOGIN_BINDING_COOKIE_PATH
+) -> None:
     """Erase the login-binding cookie once its flow completes (F10, #272).
 
     Called on the callback success path so the single-use binding is
     consumed and cleared. The attributes match
     :func:`set_login_binding_cookie` (same name, path, ``Secure`` /
     ``HttpOnly`` / ``SameSite``) so user agents that check attribute
-    parity on overwrite reliably expire it.
+    parity on overwrite reliably expire it. *path* is the one the cookie
+    was set with.
     """
     response.delete_cookie(
         key=login_binding_cookie_name(state),
-        path=_LOGIN_BINDING_COOKIE_PATH,
+        path=path,
         secure=True,
         httponly=True,
         samesite="lax",
@@ -683,7 +696,7 @@ async def _handle_callback(
     state: Annotated[str | None, Query()] = None,
     error: Annotated[str | None, Query()] = None,
     error_description: Annotated[str | None, Query()] = None,
-) -> RedirectResponse:
+) -> Response:
     """Finish the OAuth round-trip, create the session, set the cookie.
 
     ``code``, ``state``, ``error``, and ``error_description`` are all
@@ -705,9 +718,11 @@ async def _handle_callback(
     # The passkey touch of a console approve comes back to this address
     # too: it is the one return address the console client has in Keycloak
     # (#6215). The server-side flow of the ``state`` says which of the two
-    # this is. A touch never makes or replaces a console session.
+    # this is. A touch never makes or replaces a console session. This
+    # request saves no decision either: it answers with a page that makes
+    # the browser load the step that does.
     if state and await get_verifier_store().is_touch(state):
-        from meho_backplane.ui.routes.approvals.touch import handle_touch_callback
+        from meho_backplane.ui.routes.approvals.touch_return import handle_touch_callback
 
         return await handle_touch_callback(request, state=state, idp_error=error)
     if error:

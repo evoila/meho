@@ -83,12 +83,19 @@ class TouchFlow:
     ``request_id`` the approval request, ``tenant_id`` the tenant of the
     console page that started the touch, and ``reason`` the text the
     person typed for the approve.
+
+    ``result`` is ``None`` until Keycloak sent the browser back. Then the
+    console checks the touch and keeps the flow with the result: ``ok`` or
+    the reason the touch failed. ``nonce`` is the ``nonce`` of the checked
+    ID token. The next step of the console saves the decision with both.
     """
 
     challenge_id: uuid.UUID
     request_id: uuid.UUID
     tenant_id: uuid.UUID
     reason: str = ""
+    result: str | None = None
+    nonce: str = ""
 
 
 @dataclass(frozen=True)
@@ -210,6 +217,16 @@ class PKCEVerifierStore:
             if now - flow.created_at > AUTHORIZATION_FLOW_TTL_SECONDS:
                 return None
             return flow
+
+    async def put_back(self, state: str, flow: PendingFlow) -> None:
+        """Keep *flow* under *state* again, after a :meth:`pop`.
+
+        The flow keeps the time it was first made, so it ends when it
+        would have ended anyway. The passkey touch uses this between the
+        return from Keycloak and the step that saves the decision.
+        """
+        async with self._lock:
+            self._flows[state] = flow
 
     async def is_touch(self, state: str) -> bool:
         """Whether the live flow for *state* is a passkey touch (#6215).

@@ -224,6 +224,7 @@ from meho_backplane.ui.routes.approvals.run_watch import (
     start_approved_run,
 )
 from meho_backplane.ui.routes.approvals.sign_in import approve_sign_in_state, web_approval_auth
+from meho_backplane.ui.routes.approvals.touch_attempts import failed_start_note
 from meho_backplane.ui.routes.approvals.waiting import WaitingFirstPager
 from meho_backplane.ui.routes.work_ref_form import (
     filter_work_ref,
@@ -1231,6 +1232,9 @@ async def _decide(
             decision=decision,
             reason=reason,
             session_id=session.session_id,
+            # A passkey touch that could not start goes on the audit row of
+            # the approve. ``None`` with the switch off, and for most clicks.
+            amend_auth=failed_start_note(session.session_id, request_id),
         )
     except HTTPException as exc:
         # The page of a refused click can have HTTP 200, so the audit row of

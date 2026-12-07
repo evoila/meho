@@ -5,7 +5,9 @@
 
 A console approve of a ``dangerous`` or ``destructive`` request shows the
 touch card with the match code, sends the person to Keycloak for the
-touch, and comes back. MEHO checks the ID token and writes the result on
+touch, and comes back. MEHO checks the ID token on the return from
+Keycloak. It saves the decision on the next step, a request of the console
+itself, which carries the session cookie. The result of the touch goes on
 the approval's audit row. The sign-in check of today still decides: a
 failed touch never blocks the approval.
 
@@ -16,6 +18,7 @@ from respx, and the token endpoint answers with an ID token the test signs.
 from __future__ import annotations
 
 import asyncio
+import html
 import re
 import time
 import uuid
@@ -48,7 +51,7 @@ from meho_backplane.ui.auth.routes import SESSION_COOKIE_NAME
 from meho_backplane.ui.auth.session_store import revoke_session
 from meho_backplane.ui.auth.touch_token import TOUCH_OK, check_touch_claims
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRF_HEADER_NAME
-from meho_backplane.ui.routes.approvals.touch import TOUCH_RESULT_TEXT
+from meho_backplane.ui.routes.approvals.touch_result import TOUCH_RESULT_TEXT
 from tests._console_app import console_app, console_app_guard
 from tests.conftest import make_rsa_keypair, mint_token, public_jwks
 from tests.test_ui_approvals import (
@@ -252,7 +255,7 @@ class _Touch:
         claims = {name: value for name, value in claims.items() if value is not None}
         return mint_token(key, extra_claims=claims, **mint)
 
-    def callback(
+    def back(
         self,
         monkeypatch: pytest.MonkeyPatch,
         answer: dict[str, Any] | httpx2.Response | Exception,
@@ -274,6 +277,41 @@ class _Touch:
             _mock_oidc_metadata(router, jwks=public_jwks(self.key))
             return self.client.get(f"/ui/auth/callback?{query or f'code=touch-code&state={state}'}")
 
+    def finish(
+        self, page: Any, *, session_cookie: uuid.UUID | None = None, signed_out: bool = False
+    ) -> Any:
+        """Load the next step that the page of the return names, as the browser does.
+
+        This request is one of the console itself, so the browser sends the
+        session cookie: the one of the session that started the touch, or
+        *session_cookie*, or none (*signed_out*).
+        """
+        address = _finish_address(page.text)
+        self.client.cookies.delete(SESSION_COOKIE_NAME)
+        if not signed_out:
+            self.client.cookies.set(SESSION_COOKIE_NAME, str(session_cookie or self.session_id))
+        with (
+            respx.mock(assert_all_called=False) as router,
+            self.signed_in(),
+            patch(_RESUME_DISPATCH, self.resume),
+        ):
+            _mock_oidc_metadata(router, jwks=public_jwks(self.key))
+            return self.client.get(address)
+
+    def callback(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        answer: dict[str, Any] | httpx2.Response | Exception,
+        *,
+        query: str | None = None,
+        session_cookie: uuid.UUID | None = None,
+    ) -> Any:
+        """Come back from Keycloak and load the next step; the answer of the last request made."""
+        page = self.back(monkeypatch, answer, query=query, session_cookie=session_cookie)
+        if page.status_code != 200:
+            return page
+        return self.finish(page)
+
     def answer(self, id_token: str | None) -> dict[str, Any]:
         body: dict[str, Any] = {
             "access_token": "touch-access-token",
@@ -291,10 +329,17 @@ class _Touch:
         return auth.get("presence_observe")
 
 
-def _match_code(html: str) -> str:
-    found = re.search(r'data-testid="approval-touch-match-code">([^<]+)<', html)
-    assert found is not None, html
+def _match_code(text: str) -> str:
+    found = re.search(r'data-testid="approval-touch-match-code">([^<]+)<', text)
+    assert found is not None, text
     return found.group(1)
+
+
+def _finish_address(text: str) -> str:
+    """The address the page of the return sends the browser on to."""
+    found = re.search(r'<meta http-equiv="refresh" content="0;url=([^"]+)"', text)
+    assert found is not None, text
+    return html.unescape(found.group(1))
 
 
 # ---------------------------------------------------------------------------
@@ -310,6 +355,12 @@ def _modal(touch: _Touch) -> str:
         response = touch.client.get(f"/ui/approvals/{touch.rid}", headers=_HX_HEADERS)
     assert response.status_code == 200, response.text
     return str(response.text)
+
+
+def _switch_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The setting after a restart with ``APPROVAL_PRESENCE_TOUCH=off``."""
+    monkeypatch.setenv("APPROVAL_PRESENCE_TOUCH", "off")
+    get_settings.cache_clear()
 
 
 @pytest.mark.parametrize("level", ["dangerous", "destructive"])
@@ -335,8 +386,7 @@ def test_safe_and_caution_approvals_do_not_change(level: str) -> None:
 
 
 def test_with_the_switch_off_nothing_changes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("APPROVAL_PRESENCE_TOUCH", "off")
-    get_settings.cache_clear()
+    _switch_off(monkeypatch)
     touch = _Touch()
     html = _modal(touch)
     assert "passkey touch" not in html
@@ -420,6 +470,32 @@ def test_the_card_of_a_decided_request_is_the_normal_window() -> None:
     assert _challenges() == []
 
 
+def test_the_card_of_a_secret_reveal_says_that_the_run_waits_for_the_requester() -> None:
+    """Approving a request that reveals a secret runs nothing: the requester fetches the value."""
+    touch = _Touch()
+    touch.rid = _seed_request(
+        tenant_id=_TENANT_A,
+        principal_sub=_REQUESTER_SUB,
+        op_id="vsphere.vm.destroy",
+        proposed_effect={
+            "op_id": "vsphere.vm.destroy",
+            "connector_id": "vsphere-1.x",
+            "safety_level": "dangerous",
+        },
+        reveal_secret=True,
+    )
+    card = touch.card()
+    assert 'data-testid="approval-touch-card"' in card.text
+    assert "at once" not in card.text
+    assert 'data-testid="approval-touch-waits-for-requester"' in card.text
+    assert "The operation runs when the requester fetches the value, not now." in card.text
+    # A request that reveals nothing runs on the approve, and the card says so.
+    touch.rid = _seed_touch_request()
+    plain = touch.card()
+    assert "Approving runs the operation at once." in plain.text
+    assert 'data-testid="approval-touch-waits-for-requester"' not in plain.text
+
+
 # ---------------------------------------------------------------------------
 # A read-only session: refused on every touch route
 # ---------------------------------------------------------------------------
@@ -449,6 +525,10 @@ def test_a_read_only_session_is_refused_on_the_touch_routes_of_an_unknown_reques
     touch.rid = uuid.uuid4()
     assert touch.card().status_code == 403
     assert touch.start(uuid.uuid4()).status_code == 403
+    with respx.mock(assert_all_called=False), touch.signed_in():
+        finish = touch.client.get(f"/ui/approvals/{touch.rid}/touch/finish")
+    assert finish.status_code == 403, finish.text
+    assert finish.json() == {"detail": "operator_required"}
 
 
 def test_a_read_only_session_cannot_start_the_touch() -> None:
@@ -474,6 +554,24 @@ def test_a_callback_of_a_session_that_is_read_only_now_is_refused(
     assert response.status_code == 403, response.text
     assert response.json() == {"detail": "operator_required"}
     assert touch.calls == []
+    assert _request_status(touch.rid) == _PENDING
+    touch.resume.assert_not_awaited()
+    (row,) = _challenges()
+    assert row.used_at is None
+
+
+def test_a_session_that_is_read_only_at_the_next_step_saves_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The person lost the operator role between the return and the next step."""
+    touch = _Touch()
+    challenge = touch.begin()
+    page = touch.back(monkeypatch, touch.answer(touch.id_token(challenge)))
+    assert page.status_code == 200, page.text
+    touch.operator = _reader()
+    response = touch.finish(page)
+    assert response.status_code == 403, response.text
+    assert response.json() == {"detail": "operator_required"}
     assert _request_status(touch.rid) == _PENDING
     touch.resume.assert_not_awaited()
     (row,) = _challenges()
@@ -604,6 +702,138 @@ def test_the_start_when_keycloak_cannot_be_reached_keeps_the_way_to_approve() ->
     assert _request_status(touch.rid) == _PENDING
 
 
+def _failed_start(touch: _Touch, *, html_answer: bool = False) -> uuid.UUID:
+    """Open the card and click "Touch to approve" while Keycloak is down; the challenge id."""
+    touch.card()
+    (challenge,) = _challenges()
+    with (
+        respx.mock(assert_all_called=False) as router,
+        touch.signed_in(),
+    ):
+        discovery = router.get(url__regex=r".*openid-configuration")
+        if html_answer:
+            discovery.respond(200, html="<html>maintenance</html>")
+        else:
+            discovery.respond(503)
+        response = touch.client.post(
+            f"/ui/approvals/{touch.rid}/touch/start",
+            data={"challenge_id": str(challenge.id), "reason": "window agreed"},
+            headers={**_HX_HEADERS, CSRF_HEADER_NAME: touch.csrf},
+        )
+    assert response.status_code == 200, response.text
+    assert "HX-Redirect" not in response.headers
+    assert "Approve without a passkey" in response.text
+    challenge_id: uuid.UUID = challenge.id
+    return challenge_id
+
+
+def _approve_without_a_passkey(touch: _Touch) -> Any:
+    with (
+        respx.mock(assert_all_called=False),
+        touch.signed_in(),
+        patch(_RESUME_DISPATCH, touch.resume),
+    ):
+        return touch.client.post(
+            f"/ui/approvals/{touch.rid}/approve",
+            data={"reason": "keycloak is down"},
+            headers={CSRF_HEADER_NAME: touch.csrf},
+        )
+
+
+def test_a_touch_that_could_not_start_is_on_the_audit_row_of_the_approve() -> None:
+    """Keycloak is down, so the person approves without a passkey: the audit row says so."""
+    touch = _Touch()
+    challenge_id = _failed_start(touch)
+    response = _approve_without_a_passkey(touch)
+    assert response.status_code == 200, response.text
+    assert _request_status(touch.rid) == _APPROVED
+    assert touch.recorded() == {
+        "result": "not_started_keycloak_unavailable",
+        "challenge_id": str(challenge_id),
+    }
+    # The sign-in check of today made the proof, as for every console approve.
+    auth = _decision_approval_auth(touch.rid)
+    assert isinstance(auth, dict)
+    assert auth["method"] == "fresh_sign_in"
+
+
+def test_a_start_with_a_discovery_answer_that_cannot_be_read_is_on_the_audit_row() -> None:
+    touch = _Touch()
+    challenge_id = _failed_start(touch, html_answer=True)
+    assert _approve_without_a_passkey(touch).status_code == 200
+    assert touch.recorded() == {
+        "result": "not_started_keycloak_unavailable",
+        "challenge_id": str(challenge_id),
+    }
+
+
+def test_a_start_without_the_client_secret_is_on_the_audit_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    touch = _Touch()
+    monkeypatch.delenv("UI_KEYCLOAK_CLIENT_SECRET")
+    get_settings.cache_clear()
+    challenge_id = _failed_start(touch)
+    assert _approve_without_a_passkey(touch).status_code == 200
+    assert touch.recorded() == {
+        "result": "not_started_not_configured",
+        "challenge_id": str(challenge_id),
+    }
+
+
+def test_a_failed_start_of_another_console_session_is_not_on_the_audit_row() -> None:
+    """The failed start belongs to the console session that made it."""
+    touch = _Touch()
+    _failed_start(touch)
+    other_session = _seed_session_sync(tenant_id=_TENANT_A, operator_sub=_REVIEWER_SUB)
+    touch.client = _client(other_session)
+    touch.csrf = _csrf_token(other_session)
+    assert _approve_without_a_passkey(touch).status_code == 200
+    assert _request_status(touch.rid) == _APPROVED
+    assert touch.recorded() is None
+
+
+def test_a_start_that_works_after_a_failed_one_drops_the_failed_one() -> None:
+    """Keycloak is back and the next start works: the failed start is no longer the last word."""
+    touch = _Touch()
+    _failed_start(touch)
+    challenge = _challenges()[-1]
+    assert touch.start(challenge.id).status_code == 204
+    assert _approve_without_a_passkey(touch).status_code == 200
+    assert _request_status(touch.rid) == _APPROVED
+    assert touch.recorded() is None
+
+
+def test_with_the_switch_off_an_open_card_starts_no_touch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A card that was open before a restart with the switch off: the normal window comes back."""
+    touch = _Touch()
+    touch.card()
+    (challenge,) = _challenges()
+    _switch_off(monkeypatch)
+    response = touch.start(challenge.id)
+    assert response.status_code == 200, response.text
+    assert "HX-Redirect" not in response.headers
+    assert touch.query == {}
+    assert 'data-testid="approval-touch-card"' not in response.text
+    assert "passkey" not in response.text
+    assert f'hx-post="/ui/approvals/{touch.rid}/approve"' in response.text
+    assert len(_challenges()) == 1
+    assert _request_status(touch.rid) == _PENDING
+
+
+def test_with_the_switch_off_a_failed_start_is_not_on_the_audit_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    touch = _Touch()
+    _failed_start(touch)
+    _switch_off(monkeypatch)
+    assert _approve_without_a_passkey(touch).status_code == 200
+    assert _request_status(touch.rid) == _APPROVED
+    assert touch.recorded() is None
+
+
 # ---------------------------------------------------------------------------
 # The way back: a good touch
 # ---------------------------------------------------------------------------
@@ -619,7 +849,7 @@ def test_a_good_touch_approves_and_is_recorded_ok(
     response = touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
 
     assert response.status_code == 302, response.text
-    assert response.headers["location"] == f"/ui/approvals/{touch.rid}/touch?touch=ok"
+    assert response.headers["location"] == f"/ui/approvals/{touch.rid}/touch"
     assert _request_status(touch.rid) == _APPROVED
     assert touch.recorded() == {"result": "ok", "challenge_id": str(challenge.id)}
     touch.resume.assert_awaited_once()
@@ -670,6 +900,181 @@ def test_the_callback_works_when_the_browser_still_sends_the_same_session_cookie
 
 
 # ---------------------------------------------------------------------------
+# The way back: the return saves nothing; the next step proves the session
+# ---------------------------------------------------------------------------
+
+
+def test_the_return_from_keycloak_saves_nothing_and_sends_the_browser_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The return carries no session cookie, so it cannot say which session the browser has."""
+    touch = _Touch()
+    challenge = touch.begin()
+    page = touch.back(monkeypatch, touch.answer(touch.id_token(challenge)))
+
+    assert page.status_code == 200, page.text
+    state = touch.query["state"][0]
+    assert _finish_address(page.text) == f"/ui/approvals/{touch.rid}/touch/finish?state={state}"
+    assert page.headers["cache-control"] == "no-store"
+    assert SESSION_COOKIE_NAME not in page.headers.get("set-cookie", "")
+    # The code was swapped and the touch checked, but nothing is decided yet.
+    assert len(touch.calls) == 1
+    assert _request_status(touch.rid) == _PENDING
+    touch.resume.assert_not_awaited()
+    (row,) = _challenges()
+    assert row.used_at is None
+
+
+def test_a_second_person_who_signed_in_in_another_tab_approves_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The browser has the session of a second person now: nothing is saved under any name.
+
+    The return from Keycloak carries no session cookie, as in a browser.
+    The next step carries the cookie of the second person.
+    """
+    touch = _Touch()
+    challenge = touch.begin()
+    second_person = _seed_session_sync(tenant_id=_TENANT_A, operator_sub="op-other")
+    page = touch.back(monkeypatch, touch.answer(touch.id_token(challenge)))
+    assert _request_status(touch.rid) == _PENDING
+
+    response = touch.finish(page, session_cookie=second_person)
+
+    assert response.status_code == 403, response.text
+    assert "approval_touch_other_session" in response.text
+    assert _request_status(touch.rid) == _PENDING
+    touch.resume.assert_not_awaited()
+    (row,) = _challenges()
+    assert row.used_at is None
+
+    async def _decisions() -> int:
+        async with get_sessionmaker()() as session:
+            rows = await session.execute(
+                select(func.count(AuditLog.id)).where(AuditLog.path == "approval.decision")
+            )
+            return int(rows.scalar_one())
+
+    assert _run(_decisions()) == 0
+    # The checked touch is gone: the first person cannot finish it later either.
+    again = touch.finish(page)
+    assert again.status_code == 400, again.text
+    assert _request_status(touch.rid) == _PENDING
+
+
+def test_the_next_step_without_a_session_goes_to_the_login_and_saves_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    touch = _Touch()
+    challenge = touch.begin()
+    page = touch.back(monkeypatch, touch.answer(touch.id_token(challenge)))
+    response = touch.finish(page, signed_out=True)
+    assert response.status_code == 302, response.text
+    assert response.headers["location"].startswith("/ui/auth/login?return_to=")
+    assert _request_status(touch.rid) == _PENDING
+    touch.resume.assert_not_awaited()
+
+
+def test_the_next_step_needs_the_browser_that_started_the_touch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    touch = _Touch()
+    challenge = touch.begin()
+    page = touch.back(monkeypatch, touch.answer(touch.id_token(challenge)))
+    other_browser = _client(touch.session_id)
+    with (
+        respx.mock(assert_all_called=False),
+        touch.signed_in(),
+        patch(_RESUME_DISPATCH, touch.resume),
+    ):
+        response = other_browser.get(_finish_address(page.text))
+    assert response.status_code == 400, response.text
+    assert _request_status(touch.rid) == _PENDING
+    touch.resume.assert_not_awaited()
+
+
+def test_the_next_step_of_another_request_saves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The address names another request than the touch was made for."""
+    touch = _Touch()
+    challenge = touch.begin()
+    page = touch.back(monkeypatch, touch.answer(touch.id_token(challenge)))
+    other_request = _seed_touch_request()
+    address = _finish_address(page.text).replace(str(touch.rid), str(other_request))
+    with (
+        respx.mock(assert_all_called=False),
+        touch.signed_in(),
+        patch(_RESUME_DISPATCH, touch.resume),
+    ):
+        touch.client.cookies.set(SESSION_COOKIE_NAME, str(touch.session_id))
+        response = touch.client.get(address)
+    assert response.status_code == 400, response.text
+    assert _request_status(touch.rid) == _PENDING
+    assert _request_status(other_request) == _PENDING
+    touch.resume.assert_not_awaited()
+
+
+def test_the_next_step_before_the_return_saves_nothing() -> None:
+    """A touch that Keycloak has not answered yet has no result to save."""
+    touch = _Touch()
+    touch.begin()
+    state = touch.query["state"][0]
+    with (
+        respx.mock(assert_all_called=False),
+        touch.signed_in(),
+        patch(_RESUME_DISPATCH, touch.resume),
+    ):
+        response = touch.client.get(f"/ui/approvals/{touch.rid}/touch/finish?state={state}")
+        unknown = touch.client.get(f"/ui/approvals/{touch.rid}/touch/finish?state=not-a-state")
+        missing = touch.client.get(f"/ui/approvals/{touch.rid}/touch/finish")
+    assert (response.status_code, unknown.status_code, missing.status_code) == (400, 400, 400)
+    assert _request_status(touch.rid) == _PENDING
+    touch.resume.assert_not_awaited()
+
+
+def test_a_return_that_is_sent_twice_approves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A checked touch does not go through the check of the return again."""
+    touch = _Touch()
+    challenge = touch.begin()
+    answer = touch.answer(touch.id_token(challenge))
+    page = touch.back(monkeypatch, answer)
+    again = touch.back(monkeypatch, answer)
+    assert again.status_code == 400, again.text
+    assert touch.calls == []
+    assert touch.finish(page).status_code == 400
+    assert _request_status(touch.rid) == _PENDING
+    touch.resume.assert_not_awaited()
+
+
+def test_with_the_switch_off_a_kept_challenge_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A touch that started in observe comes back after a restart with the switch off."""
+    touch = _Touch()
+    challenge = touch.begin()
+    _switch_off(monkeypatch)
+    response = touch.back(monkeypatch, touch.answer(touch.id_token(challenge)))
+    assert response.status_code == 400, response.text
+    assert "authorization_state_expired" in response.text
+    assert touch.calls == []
+    assert _request_status(touch.rid) == _PENDING
+    touch.resume.assert_not_awaited()
+    (row,) = _challenges()
+    assert row.used_at is None
+
+
+def test_with_the_switch_off_a_checked_touch_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The switch goes off between the return and the next step: nothing is saved."""
+    touch = _Touch()
+    challenge = touch.begin()
+    page = touch.back(monkeypatch, touch.answer(touch.id_token(challenge)))
+    _switch_off(monkeypatch)
+    response = touch.finish(page)
+    assert response.status_code == 400, response.text
+    assert _request_status(touch.rid) == _PENDING
+    touch.resume.assert_not_awaited()
+    (row,) = _challenges()
+    assert row.used_at is None
+
+
+# ---------------------------------------------------------------------------
 # The way back: each check fails alone, with its own reason, and never blocks
 # ---------------------------------------------------------------------------
 
@@ -712,7 +1117,7 @@ def test_each_failed_check_is_recorded_with_its_reason_and_does_not_block(
     response = touch.callback(monkeypatch, touch.answer(touch.id_token(challenge, **changes)))
 
     assert response.status_code == 302, response.text
-    assert response.headers["location"] == f"/ui/approvals/{touch.rid}/touch?touch={reason}"
+    assert response.headers["location"] == f"/ui/approvals/{touch.rid}/touch"
     assert _request_status(touch.rid) == _APPROVED
     assert touch.recorded() == {"result": reason, "challenge_id": str(challenge.id)}
     touch.resume.assert_awaited_once()
@@ -751,6 +1156,34 @@ def test_a_failed_token_request_is_recorded_and_does_not_block(
     assert touch.recorded() == {"result": reason, "challenge_id": str(challenge.id)}
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx2.Response(200, html="<html><body>Sign in</body></html>"),
+        httpx2.Response(200, text=""),
+        httpx2.Response(200, json=["not", "an", "object"]),
+    ],
+    ids=["html", "empty", "json-list"],
+)
+def test_a_token_answer_that_cannot_be_read_is_recorded_and_does_not_block(
+    monkeypatch: pytest.MonkeyPatch, answer: httpx2.Response
+) -> None:
+    """Keycloak, or a proxy in front of it, answers ``200`` with no token answer."""
+    touch = _Touch()
+    challenge = touch.begin()
+    response = touch.callback(monkeypatch, answer)
+    assert response.status_code == 302, response.text
+    assert _request_status(touch.rid) == _APPROVED
+    assert touch.recorded() == {"result": "token_not_readable", "challenge_id": str(challenge.id)}
+    touch.resume.assert_awaited_once()
+    # The sign-in check of today made the proof.
+    auth = _decision_approval_auth(touch.rid)
+    assert isinstance(auth, dict)
+    assert auth["method"] == "fresh_sign_in"
+    (row,) = _challenges()
+    assert row.used_at is None
+
+
 def test_a_touch_keycloak_refused_is_recorded_and_does_not_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -768,8 +1201,9 @@ def test_a_touch_keycloak_refused_is_recorded_and_does_not_block(
     assert touch.recorded() == {"result": "keycloak_refused", "challenge_id": str(challenge.id)}
 
 
+@pytest.mark.parametrize("keys_answer", ["503", "html"])
 def test_realm_keys_that_cannot_be_loaded_are_recorded_and_do_not_block(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, keys_answer: str
 ) -> None:
     touch = _Touch()
     challenge = touch.begin()
@@ -782,8 +1216,13 @@ def test_realm_keys_that_cannot_be_loaded_are_recorded_and_do_not_block(
         patch(_RESUME_DISPATCH, touch.resume),
     ):
         _mock_oidc_metadata(router)
-        router.get(url__regex=r".*/certs").respond(503)
-        response = touch.client.get(f"/ui/auth/callback?code=c&state={state}")
+        if keys_answer == "html":
+            router.get(url__regex=r".*/certs").respond(200, html="<html>maintenance</html>")
+        else:
+            router.get(url__regex=r".*/certs").respond(503)
+        page = touch.client.get(f"/ui/auth/callback?code=c&state={state}")
+    assert page.status_code == 200, page.text
+    response = touch.finish(page)
     assert response.status_code == 302, response.text
     assert _request_status(touch.rid) == _APPROVED
     assert touch.recorded() == {"result": "keys_unavailable", "challenge_id": str(challenge.id)}
@@ -906,10 +1345,13 @@ def test_a_second_callback_with_the_same_state_approves_nothing_more(
     touch = _Touch()
     challenge = touch.begin()
     answer = touch.answer(touch.id_token(challenge))
-    assert touch.callback(monkeypatch, answer).status_code == 302
-    again = touch.callback(monkeypatch, answer)
+    page = touch.back(monkeypatch, answer)
+    assert touch.finish(page).status_code == 302
+    again = touch.back(monkeypatch, answer)
     assert again.status_code == 400
     assert touch.calls == []
+    # The next step cannot be loaded a second time either.
+    assert touch.finish(page).status_code == 400
     touch.resume.assert_awaited_once()
 
 
@@ -934,8 +1376,14 @@ def test_the_sign_in_check_of_today_still_decides(monkeypatch: pytest.MonkeyPatc
     challenge = touch.begin()
     touch.operator = _admin(sign_in_age=3600)
     response = touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
-    assert response.status_code == 302
-    assert response.headers["location"] == f"/ui/approvals/{touch.rid}/touch?refused=401&touch=ok"
+    # The page says at once why nothing was approved; the address carries no result.
+    assert response.status_code == 200, response.text
+    assert 'data-testid="approval-touch-status">pending<' in response.text
+    assert "MEHO did not approve the request: your sign-in is too old for an approval." in (
+        response.text
+    )
+    assert "Keycloak confirmed your passkey touch." in response.text
+    assert "MEHO approved the request" not in response.text
     assert _request_status(touch.rid) == _PENDING
     touch.resume.assert_not_awaited()
     # Nothing was approved, so the challenge is not used.
@@ -957,8 +1405,10 @@ def test_a_request_decided_in_the_meantime_is_not_approved_again(
 
     _run(_reject())
     response = touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
-    assert response.status_code == 302
-    assert "refused=409" in response.headers["location"]
+    assert response.status_code == 200, response.text
+    assert 'data-testid="approval-touch-status">rejected<' in response.text
+    assert "it was already decided, or its time has passed" in response.text
+    assert "MEHO approved the request" not in response.text
     assert _request_status(touch.rid) == ApprovalRequestStatus.REJECTED.value
     touch.resume.assert_not_awaited()
 
@@ -995,21 +1445,59 @@ def _page(touch: _Touch, query: str) -> str:
     return str(response.text)
 
 
-def test_the_result_page_says_how_the_touch_went_and_makes_no_challenge() -> None:
+@pytest.mark.parametrize(
+    "query",
+    ["", "?touch=ok", "?touch=expired", "?refused=401&touch=ok", "?touch=%3Cb%3Enot-a-result"],
+    ids=["no-query", "touch-ok", "touch-expired", "refused", "unknown"],
+)
+def test_the_result_page_of_a_waiting_request_takes_nothing_from_the_address(query: str) -> None:
+    """A value in the address cannot make the page say that MEHO approved or refused."""
     touch = _Touch()
-    ok = _page(touch, "?touch=ok")
-    assert "Keycloak confirmed your passkey touch." in ok
-    assert "as before" not in ok
-    failed = _page(touch, "?touch=expired")
-    assert "The passkey touch took too long." in failed
-    assert "MEHO approved the request with your sign-in, as before." in failed
-    refused = _page(touch, "?refused=401&touch=ok")
-    assert "your sign-in is too old for an approval" in refused
-    unknown = _page(touch, "?touch=%3Cb%3Enot-a-result&refused=999")
-    assert 'data-testid="approval-touch-outcome"' not in unknown
-    assert "not-a-result" not in unknown
-    assert "MEHO did not approve the request." in unknown
+    page = _page(touch, query)
+    assert 'data-testid="approval-touch-status">pending<' in page
+    assert 'data-testid="approval-touch-outcome"' not in page
+    assert 'data-testid="approval-touch-refused"' not in page
+    assert "approved" not in page
+    assert "Keycloak confirmed your passkey touch." not in page
+    assert "The passkey touch took too long." not in page
+    assert "not-a-result" not in page
     assert _challenges() == []
+
+
+def test_the_result_page_shows_the_stored_result_of_a_good_touch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    touch = _Touch()
+    challenge = touch.begin()
+    response = touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
+    page = _page(touch, urlparse(response.headers["location"]).query)
+    assert 'data-testid="approval-touch-status">approved<' in page
+    assert "Keycloak confirmed your passkey touch." in page
+    assert "as before" not in page
+    # A changed value in the address changes nothing.
+    assert _page(touch, "?touch=expired&refused=401") == page
+
+
+def test_the_result_page_shows_the_stored_result_of_a_failed_touch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    touch = _Touch()
+    challenge = touch.begin()
+    touch.callback(monkeypatch, touch.answer(touch.id_token(challenge, acr="1")))
+    page = _page(touch, "?touch=ok")
+    assert 'data-testid="approval-touch-status">approved<' in page
+    assert "The sign-in did not reach the passkey touch level." in page
+    assert "MEHO approved the request with your sign-in, as before." in page
+    assert "Keycloak confirmed your passkey touch." not in page
+
+
+def test_the_result_page_of_an_approve_without_a_touch_shows_only_the_status() -> None:
+    touch = _Touch()
+    touch.card()
+    assert _approve_without_a_passkey(touch).status_code == 200
+    page = _page(touch, "?touch=ok")
+    assert 'data-testid="approval-touch-status">approved<' in page
+    assert 'data-testid="approval-touch-outcome"' not in page
 
 
 def test_the_result_page_of_another_tenants_request_is_404() -> None:
@@ -1026,8 +1514,11 @@ def test_every_result_has_a_sentence() -> None:
         "keycloak_refused",
         "code_exchange_failed",
         "keycloak_unreachable",
+        "token_not_readable",
         "id_token_missing",
         "keys_unavailable",
+        "not_started_keycloak_unavailable",
+        "not_started_not_configured",
         "not_found",
         "used",
         "expired",
@@ -1053,7 +1544,7 @@ _GOOD_CLAIMS: dict[str, Any] = {
 def _check(**changes: Any) -> str:
     claims = {**_GOOD_CLAIMS, **changes}
     return check_touch_claims(
-        claims, sub="op-42", binding_hash="a" * 64, challenge_created_at=_CREATED, leeway_seconds=30
+        claims, sub="op-42", binding_hash="a" * 64, challenge_created_at=_CREATED
     )
 
 
@@ -1067,13 +1558,42 @@ def test_the_claim_checks_pass_a_good_token_and_name_each_failure() -> None:
     assert _check(amr=["pwd", "hwk"]) == TOUCH_OK
 
 
-def test_the_touch_time_allows_only_the_clock_leeway() -> None:
+def test_a_sign_in_from_before_the_challenge_is_not_a_touch() -> None:
+    """The times are compared in whole seconds, as the token carries them. No leeway."""
     created = int(_CREATED.timestamp())
+    assert _check(auth_time=created - 1) == "auth_time_before_challenge"
     assert _check(auth_time=created) == TOUCH_OK
-    assert _check(auth_time=created - 30) == TOUCH_OK
-    assert _check(auth_time=created - 31) == "auth_time_before_challenge"
+    assert _check(auth_time=created + 1) == TOUCH_OK
+    assert _check(auth_time=created - 30) == "auth_time_before_challenge"
     assert _check(auth_time=True) == "auth_time_before_challenge"
     assert _check(auth_time=float(created + 5)) == "auth_time_before_challenge"
+
+
+def test_a_challenge_made_late_in_a_second_takes_a_sign_in_of_that_second() -> None:
+    late = _CREATED.replace(microsecond=999_999)
+    claims = {**_GOOD_CLAIMS, "auth_time": int(_CREATED.timestamp())}
+    assert (
+        check_touch_claims(claims, sub="op-42", binding_hash="a" * 64, challenge_created_at=late)
+        == TOUCH_OK
+    )
+
+
+@pytest.mark.parametrize(
+    ("seconds", "result"),
+    [(-1, "auth_time_before_challenge"), (0, "ok"), (1, "ok")],
+    ids=["one-second-before", "the-same-second", "one-second-after"],
+)
+def test_the_sign_in_time_of_the_touch_is_recorded_against_the_challenge(
+    monkeypatch: pytest.MonkeyPatch, seconds: int, result: str
+) -> None:
+    """Through the whole way back: a sign-in one second before the challenge is no touch."""
+    touch = _Touch()
+    challenge = touch.begin()
+    made = int(challenge.created_at.replace(tzinfo=UTC).timestamp())
+    token = touch.id_token(challenge, auth_time=made + seconds)
+    touch.callback(monkeypatch, touch.answer(token))
+    assert _request_status(touch.rid) == _APPROVED
+    assert touch.recorded() == {"result": result, "challenge_id": str(challenge.id)}
 
 
 @pytest.mark.parametrize("value", ["on", "required", "observ", "1"])

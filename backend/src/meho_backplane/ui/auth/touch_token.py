@@ -17,6 +17,9 @@ swaps the code for the ID token and checks it:
 * :func:`check_touch_claims` checks what the token says about the touch:
   the person, the ``nonce``, the time, the level and the method.
 
+An answer of Keycloak that cannot be read (for example an HTML page with
+status ``200``) is a failure with a reason, like every other one.
+
 Every failure has its own reason, a short machine-readable word. No token
 is ever logged.
 """
@@ -70,8 +73,10 @@ class TouchTokenError(Exception):
 
     * ``code_exchange_failed``: Keycloak did not swap the code for tokens.
     * ``keycloak_unreachable``: the token request did not reach Keycloak.
+    * ``token_not_readable``: the answer to the token request is not a
+      token answer, for example an HTML page.
     * ``id_token_missing``: the answer had no ID token.
-    * ``keys_unavailable``: the realm keys could not be loaded.
+    * ``keys_unavailable``: the realm keys could not be loaded or read.
     * ``id_token_invalid``: the signature, the issuer, the audience or the
       end time of the ID token is wrong.
     """
@@ -105,6 +110,9 @@ async def fetch_touch_id_token(
         raise TouchTokenError("code_exchange_failed") from exc
     except (httpx.HTTPError, httpx2.HTTPError) as exc:
         raise TouchTokenError("keycloak_unreachable") from exc
+    except ValueError as exc:
+        # The answer is not JSON, or not a JSON object.
+        raise TouchTokenError("token_not_readable") from exc
     id_token = token.get("id_token")
     if not isinstance(id_token, str) or not id_token:
         raise TouchTokenError("id_token_missing")
@@ -133,6 +141,14 @@ def _decode(id_token: str, jwks: dict[str, Any], settings: Settings) -> dict[str
         return dict(claims)
 
 
+async def _realm_keys(*, force_refresh: bool = False) -> dict[str, Any]:
+    """The realm keys; ``keys_unavailable`` when they cannot be loaded or read."""
+    try:
+        return await _fetch_jwks(force_refresh=force_refresh)
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
+        raise TouchTokenError("keys_unavailable") from exc
+
+
 async def read_touch_id_token(id_token: str) -> dict[str, Any]:
     """Check the signature and the standard claims of *id_token*; return its claims.
 
@@ -141,10 +157,7 @@ async def read_touch_id_token(id_token: str) -> dict[str, Any]:
     read.
     """
     settings = get_settings()
-    try:
-        jwks = await _fetch_jwks()
-    except (httpx.HTTPError, KeyError) as exc:
-        raise TouchTokenError("keys_unavailable") from exc
+    jwks = await _realm_keys()
     try:
         return _decode(id_token, jwks, settings)
     except ValueError:
@@ -154,10 +167,7 @@ async def read_touch_id_token(id_token: str) -> dict[str, Any]:
         raise TouchTokenError("id_token_invalid") from exc
     if not await _reserve_forced_refresh():
         raise TouchTokenError("id_token_invalid")
-    try:
-        jwks = await _fetch_jwks(force_refresh=True)
-    except (httpx.HTTPError, KeyError) as exc:
-        raise TouchTokenError("keys_unavailable") from exc
+    jwks = await _realm_keys(force_refresh=True)
     try:
         return _decode(id_token, jwks, settings)
     except ValueError as exc:
@@ -172,7 +182,6 @@ def check_touch_claims(
     sub: str,
     binding_hash: str,
     challenge_created_at: datetime,
-    leeway_seconds: int,
 ) -> str:
     """What the ID token says about the touch: :data:`TOUCH_OK` or the reason it fails.
 
@@ -183,8 +192,10 @@ def check_touch_claims(
     2. ``nonce_mismatch``: ``nonce`` is not *binding_hash*, so the touch
        was not made for this approval.
     3. ``auth_time_before_challenge``: ``auth_time`` is missing, or the
-       person touched before the challenge was made. *leeway_seconds*
-       allows for a clock difference between Keycloak and MEHO.
+       sign-in is from before the challenge was made. The token carries
+       the time in whole seconds, so whole seconds are compared: a
+       sign-in in an earlier second than the challenge is not a touch.
+       There is no leeway.
     4. ``acr_not_touch_level``: ``acr`` is not the passkey touch level.
     5. ``amr_without_passkey``: ``amr`` does not name the passkey step.
 
@@ -201,7 +212,7 @@ def check_touch_claims(
     if (
         not isinstance(auth_time, int)
         or isinstance(auth_time, bool)
-        or auth_time + leeway_seconds < int(challenge_created_at.timestamp())
+        or auth_time < int(challenge_created_at.timestamp())
     ):
         return "auth_time_before_challenge"
     if claims.get("acr") != TOUCH_LEVEL_ACR:

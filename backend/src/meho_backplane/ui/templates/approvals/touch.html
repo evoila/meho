@@ -4,14 +4,16 @@
 
   The result page of the passkey touch of a console approve (#6215).
 
-  The browser lands here after Keycloak sent it back and MEHO checked the
-  touch. The page says where the request is now and how the touch went.
-  It makes no touch challenge.
+  The browser lands here after MEHO saved the decision of a touch. The
+  page says where the request is now and how the touch went. Both come
+  from what MEHO stored, never from the address. It makes no touch
+  challenge.
 
   Context:
     approval     -- ApprovalRequest: the stored request, as it is now
     touch_text   -- str | None: one sentence about the result of the touch
     touch_ok     -- bool: Keycloak confirmed the touch
+    approved     -- bool: the stored request is approved
     refused_text -- str | None: one sentence when MEHO did not approve
 -#}
 {% extends "base.html" %}
@@ -34,7 +36,7 @@
   {% if touch_text %}
     <div class="alert {{ 'alert-success' if touch_ok else 'alert-warning' }} text-sm" role="status" data-testid="approval-touch-outcome">
       {{ touch_text }}
-      {% if not touch_ok and not refused_text %}
+      {% if approved and not touch_ok %}
         MEHO approved the request with your sign-in, as before.
       {% endif %}
     </div>

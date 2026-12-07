@@ -8001,11 +8001,10 @@ type IngestKbRequest struct {
 // “ingest_request_underspecified“. “base_url“, “dry_run“, and
 // “tenant_id“ are accepted in both shapes.
 //
-// “dry_run=True“ skips both the DB writes and the grouping pass:
-// only :func:`parse_openapi` runs, and the response carries
-// :class:`IngestionResultModel` counts derived from the parse output
-// plus “grouping=None“. Operators use the dry-run path to validate
-// a spec before committing.
+// “dry_run=True“ runs the register phase of the real import and
+// rolls it back, and skips the grouping pass: the response carries
+// the :class:`IngestionResultModel` counts (or the refusal) the real
+// import would give, plus “grouping=None“. It writes nothing.
 //
 // “base_url“ is the optional default base URL for the auto-
 // registered :class:`GenericRestConnector` shim; “None“ leaves

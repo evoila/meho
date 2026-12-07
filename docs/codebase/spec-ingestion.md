@@ -2315,10 +2315,9 @@ refuses an `impl_id` that has a dash followed by a digit (for example
 `<impl_id>-<version>` is split at the first dash followed by a digit, so
 such a name would turn `1912-19.12` into the version.
 
-Called from `register_ingested_operations` (real path) and from
-`IngestionPipelineService._run_dry_run` (dry-run path) so an
-operator's `dry_run=True` validation sees the same 422 the real
-path would.
+Called from `register_ingested_specs`, which the real path and the
+dry-run path both run, so an operator's `dry_run=True` validation
+sees the same 422 the real path would.
 
 ### `IngestionPipelineService` (`ingest/pipeline.py`)
 
@@ -2348,10 +2347,27 @@ The `embedding_service` parameter is the test seam to inject
 `AsyncMock` so unit tests don't pull the fastembed ONNX model from
 huggingface.co.
 
-`ingest(..., dry_run=True)` short-circuits both the DB writes and
-the LLM call: parses every spec and returns the parser's
-`inserted_count` projection with `grouping=None`. Operators use
-this path to validate a spec before committing.
+`ingest(..., dry_run=True)` runs the register phase of the real
+import and then rolls it back (`_run_dry_run`). It parses every spec
+and calls `register_ingested_specs` in one database session that is
+always rolled back. So the dry run runs the same checks in the same
+order as the real import, stops with the same refusal (for example
+`OpIdCollision` when another spec file owns an operation id), and gives
+the same counts of inserted, updated, skipped and refused operations.
+Its `safety_changes` list is empty, on REST and through the tool
+`meho_connector_ingest`. It writes nothing: no operation, no group, no
+stored spec record, no audit row of an import (a dry run into another
+tenant writes one audit row with `dry_run: true` in its payload,
+described in "Platform-admin ingest into another tenant"), and it
+registers no connector class. It skips
+the slow embedding step (a zero vector stands in, and the rows are
+rolled back) and the LLM grouping, so it returns `grouping=None`.
+Like the real import, the dry run reads the stored checksum rows and
+passes each file's checksum and `replaces` to the register phase, so
+the same file from a new address and a named earlier source give the
+answer of the real import; the checksum rows it writes roll back with
+the rest. The steps after the register phase (the login setup of
+`auth_scheme`, the grouping) do not run.
 
 Multi-spec merge: a single `ingest()` call processes a list of
 `SpecSource` entries; each is parsed and upserted under the same
@@ -3053,7 +3069,9 @@ admin seat yet. The rules:
   `AUDIT_WRAPPER_ROWS_RETIRED` is on. The async MCP path keeps the
   session too: the background task copies the tool call's context.
   If that write fails, the ingest stops with nothing written. A dry
-  run writes no audit row.
+  run into another tenant reads that tenant's stored operations, so it
+  writes this audit row too, with `dry_run: true` in the payload, and
+  nothing else.
 - The `--auth-scheme` profile stamp follows the same allowance:
   `ReviewService.record_profile_stamp` passes
   `allow_platform_admin_cross_tenant=True` to `_resolve_scope`. No
@@ -3748,8 +3766,8 @@ on purpose: the auto-shim's `supported_version_range` is derived
 from the operator's own `version` label (via
 `derive_supported_version_range`), so a post-shim check would
 always pass vacuously. The dry-run path in `IngestionPipelineService`
-calls the same helper so an operator validating a spec sees the
-422 they would see on the real path.
+runs the same `register_ingested_specs`, so an operator validating a
+spec sees the 422 they would see on the real path.
 
 The skip-re-embed path is the operationally critical branch on spec
 re-ingest: an unchanged 3,000-op vCenter spec must not re-embed
@@ -3914,9 +3932,9 @@ the pod restart in production; G0.16-T1 (#1303) replaced the
 synchronous default with the 202 + job-handle shape so an operator
 reaching for the escape hatch doesn't kill the pod.
 
-**`dry_run=true` stays synchronous.** The parse-only leg is the
-fast path (~30 s walltime for the same vmware spec, but with no DB
-or LLM hops and steady event-loop yields between operations). It
+**`dry_run=true` stays synchronous.** The dry run is the fast path:
+it reads and writes the database in a session it rolls back, but it
+computes no embedding and runs no LLM grouping. It
 returns the legacy `IngestResponse` at 200 with `grouping=None`.
 
 **`async=false` keeps the legacy blocking shape.** Small-spec

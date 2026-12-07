@@ -1738,12 +1738,18 @@ the operation.
   the name of the operation (`OperationPolicyOverride`: product, version,
   implementation, operation id), in the tenant or for the whole install.
   The tenant's import and the install-wide import share that name, so the
-  override holds for every copy. When the id has more than one copy, each
-  operation row shows these two values read-only, with one sentence that
-  they hold for every copy and are not changed in this view. A console
-  request that changes them anyway is refused with `400
-  policy_holds_for_every_copy` and stores nothing. With one copy the
-  controls work as before.
+  override holds for both. When the id has a tenant copy and an
+  install-wide copy, each operation row shows these two values read-only,
+  with one sentence that they hold for this tenant's import and the
+  install-wide import and are not changed in this view. A console request
+  that changes them anyway is refused with `400
+  policy_holds_for_every_copy` and stores nothing. A copy under a former
+  product name has a product name of its own, so its override is its own:
+  it does not count here (`op_policy_is_shared` in
+  `ingest/connector_copies.py`). With a current tenant copy and a copy
+  under a former product name, and no install-wide copy, the drawer of the
+  tenant copy has these controls, and an edit stores one override. With one
+  copy the controls work as before.
 - **What is stored.** `ReviewService.confirm_group_attributes` writes, in
   one transaction: the attributes on each imported row of the group
   (`effect`, `changes_rights`, `deletes`, `cannot_be_undone`,
@@ -1871,9 +1877,9 @@ the operation.
   operation to store whose delete answer MEHO does not know takes the tick
   box away, as for a group. When only this line is ticked, the save finds
   the connector by its rows, as the table does (`scope_has_rows`), so a
-  connector with no group row is confirmed too. When a tenant copy and an
-  install copy have the same id and the request names no copy, the table
-  and the opened line answer `409`, "Connector scope is ambiguous"; the
+  connector with no group row is confirmed too. When the id has more than
+  one copy and the request names no copy, the table "Groups not confirmed"
+  and the opened line answer `409` with the dialog "Pick a copy"; the
   drawer sends the picked copy (see "Pick a copy"). The opened line shows
   what "as suggested" stores for an operation with empty facts, and the
   stored facts for an operation whose facts are kept.

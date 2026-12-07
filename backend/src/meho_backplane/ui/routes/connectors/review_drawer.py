@@ -88,9 +88,9 @@ from meho_backplane.ui.routes.connectors.review_copy import (
     COPY_LABELS,
     copy_query,
     names_several_copies,
+    op_policy_shared,
     picked_copy,
     render_pick_copy,
-    several_copies,
 )
 from meho_backplane.ui.templating import get_templates
 
@@ -430,8 +430,9 @@ async def render_group_body(
     *prefer* is the copy the person picked in the drawer; the controls
     come from the copy the read loaded. A request that names no copy of an
     id stored in more than one copy gets the ``409`` dialog that lists the
-    copies. With more than one copy the rows show the risk level and the
-    approval setting read-only: they hold for every copy of the operation.
+    copies. When the id has a tenant copy and an install-wide copy, the rows
+    show the risk level and the approval setting read-only: they hold for
+    both copies of the operation.
     """
     _validate_connector_id(connector_id)
     _validate_group_key(group_key)
@@ -478,7 +479,7 @@ async def render_group_body(
         "attributes": attributes,
         "is_tenant_admin": is_tenant_admin and writable,
         "can_confirm": writable and (is_tenant_admin or operator.platform_admin),
-        "several_copies": await several_copies(connector_id, operator),
+        "op_policy_shared": await op_policy_shared(connector_id, operator),
         "csrf_token": csrf_token,
     }
     response = get_templates().TemplateResponse(
@@ -499,7 +500,7 @@ def render_op_row(
     csrf_token: str,
     warnings: list[dict[str, Any]] | None = None,
     prefer: CopyName | None = None,
-    several_copies: bool = False,
+    op_policy_shared: bool = False,
 ) -> HTMLResponse:
     """Render a single op row (the ``hx-swap="outerHTML"`` unit).
 
@@ -508,7 +509,7 @@ def render_op_row(
     ``unreplaced_auto_shim`` enable-time advisory) so the row surfaces the
     dispatch dead end inline -- the edit still landed (warnings never
     block), the operator just learns the consequence here.
-    *several_copies* shows the risk level and approval read-only.
+    *op_policy_shared* shows the risk level and approval read-only.
     """
     response = get_templates().TemplateResponse(
         request,
@@ -518,7 +519,7 @@ def render_op_row(
             "connector_id": connector_id,
             "op": _op_context(op),
             "is_tenant_admin": is_tenant_admin,
-            "several_copies": several_copies,
+            "op_policy_shared": op_policy_shared,
             "csrf_token": csrf_token,
             "warnings": warnings or [],
         },
@@ -715,7 +716,7 @@ async def _render_edited_row(
         csrf_token=csrf_token,
         warnings=warnings,
         prefer=picked_copy(prefer, connector_id, payload.tenant_id, payload.product),
-        several_copies=await several_copies(connector_id, operator),
+        op_policy_shared=await op_policy_shared(connector_id, operator),
     )
     _set_csrf_cookie(response, csrf_token)
     return response

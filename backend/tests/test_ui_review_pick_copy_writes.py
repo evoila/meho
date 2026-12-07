@@ -14,11 +14,16 @@
   the install-wide copy for such a refused confirm, and confirms that copy
   after the pick.
 * The risk level and the approval setting are stored for the operation in
-  the tenant, so they hold for every copy. With more than one copy the
-  drawer shows no control for them, and a request made by hand to change
-  them is refused and stores nothing. With one copy the controls work.
+  the tenant, so they hold for the tenant copy and the install-wide copy
+  alike. With both copies the drawer shows no control for them, and a
+  request made by hand to change them is refused and stores nothing. With
+  one copy the controls work. A copy under a former product name has a
+  rule of its own: with a current tenant copy and such a copy, and no
+  install-wide copy, the controls of the tenant copy work.
 
-The copies are made by importing an API file through the importer.
+The copies are made by importing an API file through the importer. Only a
+copy under a former product name is written as rows (``_seed_former_copy``):
+the importer refuses a product name that does not match the connector id.
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ from tests.test_ui_review_pick_copy import (
     _import_copy,
     _Person,
     _picks,
+    _seed_former_copy,
     _seed_two_copies,
     _state,
 )
@@ -256,6 +262,36 @@ def test_with_one_copy_the_risk_and_approval_controls_work(
     assert 'name="safety_level"' in body
     assert 'name="requires_approval"' in body
     assert edit.status_code == 200, edit.text
+    assert 'data-control="requires_approval"' in edit.text
+    assert 'data-current="true"' in edit.text
+    assert _overrides() == 1
+
+
+def test_a_former_copy_does_not_block_the_risk_and_approval_edit_of_the_tenant_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _import_copy(_TENANT_A)
+    _seed_former_copy()
+    person = _Person(monkeypatch, TenantRole.TENANT_ADMIN)
+    try:
+        pick = person.get(_REVIEW)
+        body = person.get(f"{_REVIEW}/groups/resources?prefer=tenant").text
+        edit = person.client.patch(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}?prefer=tenant",
+            data={"requires_approval": "true"},
+            headers=person.headers(),
+        )
+    finally:
+        person.stop()
+
+    assert pick.status_code == 409, pick.text
+    assert _picks(pick.text) == ["tenant", "legacy"]
+    assert "data-op-policy-every-copy" not in body
+    assert 'name="safety_level"' in body
+    assert 'name="requires_approval"' in body
+    assert edit.status_code == 200, edit.text
+    assert "data-op-policy-every-copy" not in edit.text
     assert 'data-control="requires_approval"' in edit.text
     assert 'data-current="true"' in edit.text
     assert _overrides() == 1

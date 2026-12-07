@@ -14,8 +14,8 @@
 * An operation whose facts are stored keeps them.
 * Opening the line asks for nothing; the save keeps its prompt.
 * With a tenant copy and an install copy of the same id, and no copy named,
-  the drawer, the table and the line answer ``409``: the drawer with the
-  list of copies, the table and the line with the same panel.
+  the drawer, the table and the line answer ``409`` with the dialog "Pick a
+  copy", which lists the copies.
 """
 
 from __future__ import annotations

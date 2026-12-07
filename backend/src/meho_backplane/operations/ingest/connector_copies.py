@@ -26,7 +26,7 @@ from meho_backplane.operations.ingest._internals import (
 )
 from meho_backplane.operations.ingest.parser import parse_connector_id
 
-__all__ = ["ConnectorCopy", "CopyName", "find_copies", "loaded_copy"]
+__all__ = ["ConnectorCopy", "CopyName", "find_copies", "loaded_copy", "op_policy_is_shared"]
 
 #: The ``prefer`` value that names one copy.
 CopyName = Literal["tenant", "builtin", "legacy"]
@@ -57,6 +57,18 @@ async def find_copies(session: AsyncSession, scope: ConnectorScope) -> list[Conn
     if await scope_has_rows(session, replace(scope, tenant_id=None)):
         copies.append(ConnectorCopy(prefer="builtin", product=scope.product))
     return copies
+
+
+def op_policy_is_shared(copies: list[ConnectorCopy]) -> bool:
+    """Whether a stored risk level or approval setting holds for more than one of *copies*.
+
+    The rule is stored for the product, version, implementation and
+    operation in the tenant, so it holds for the tenant copy and the
+    install-wide copy alike. A copy under a former product name has a
+    product name of its own, so a rule stored for the other copies does not
+    hold for it.
+    """
+    return sum(1 for copy in copies if copy.prefer != "legacy") > 1
 
 
 def loaded_copy(connector_id: str, tenant_id: UUID | None, product: str) -> CopyName:

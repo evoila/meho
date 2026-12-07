@@ -131,6 +131,7 @@ from meho_backplane.operations.ingest.connector_copies import (
     ConnectorCopy,
     CopyName,
     find_copies,
+    op_policy_is_shared,
 )
 from meho_backplane.operations.ingest.connector_op_classes import lock_connector_op_classes
 from meho_backplane.operations.ingest.connector_registration import (
@@ -873,9 +874,11 @@ class ReviewService:
     async def _lock_copies_for_console_write(
         session: AsyncSession, scope: ConnectorScope, one_copy_only: bool
     ) -> None:
-        """Take, for a console write, the lock an import of the connector holds until its commit.
+        """Take, for a console write, the lock of the connector's product and implementation.
 
-        No copy of the id then comes or goes until the write commits.
+        An import of the connector and the start step take this lock too
+        (:func:`lock_connector_op_classes`), so no copy of the id comes or
+        goes until the write commits.
         """
         if one_copy_only:
             await lock_connector_op_classes(session, product=scope.product, impl_id=scope.impl_id)
@@ -964,9 +967,11 @@ class ReviewService:
           back.
         * *policy_edit*: the write changes the risk level or the approval
           setting, which is stored for the operation in the tenant and so
-          holds for every copy. With more than one copy the console does not
-          change it (:class:`OpPolicyEditError`, code
-          ``policy_holds_for_every_copy``).
+          holds for the tenant copy and the install-wide copy alike. When the
+          id has both, the console does not change it
+          (:class:`OpPolicyEditError`, code ``policy_holds_for_every_copy``).
+          A copy under a former product name has a rule of its own
+          (:func:`op_policy_is_shared`), so it does not count here.
         """
         if not one_copy_only or (prefer is not None and not policy_edit):
             return
@@ -976,11 +981,13 @@ class ReviewService:
             return
         if prefer is None:
             raise _several_copies_error(connector_id, scope, copies)
+        if not op_policy_is_shared(copies):
+            return
         raise OpPolicyEditError(
             "policy_holds_for_every_copy",
-            "The risk level and the approval setting hold for every copy of this "
-            "operation. This connector id is stored in more than one copy, so the "
-            "review drawer does not change them.",
+            "The risk level and the approval setting hold for the tenant copy and the "
+            "install-wide copy of this operation. This connector id is stored in both, "
+            "so the review drawer does not change them.",
         )
 
     # -- public read API ---------------------------------------------------

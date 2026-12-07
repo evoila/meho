@@ -22,9 +22,11 @@ stores nothing then.
 
 The groups, the line "Operations in no group" and the confirm steps work on
 the picked copy only. The risk level and the approval setting of an
-operation are stored for the operation in the tenant, so they hold for every
-copy. With more than one copy the drawer shows no control for them, and the
-console refuses such an edit.
+operation are stored for the operation in the tenant, so they hold for the
+tenant copy and the install-wide copy alike. When the id has both, the
+drawer shows no control for them, and the console refuses such an edit. A
+copy under a former product name has a rule of its own and does not count
+(:func:`op_policy_shared`).
 
 htmx 2.0.9 does not swap an error answer, so the dialog carries the header
 ``Meho-Review-Pick-Copy``; ``static/src/app/review-pick-copy.js`` turns the
@@ -50,6 +52,7 @@ from meho_backplane.operations.ingest.connector_copies import (
     ConnectorCopy,
     CopyName,
     loaded_copy,
+    op_policy_is_shared,
 )
 from meho_backplane.operations.ingest.exceptions import ConnectorNotFoundError
 from meho_backplane.operations.ingest.service import ReviewService
@@ -60,10 +63,10 @@ __all__ = [
     "PICK_COPY_HEADER",
     "copy_query",
     "names_several_copies",
+    "op_policy_shared",
     "picked_copy",
     "readable_copies",
     "render_pick_copy",
-    "several_copies",
 ]
 
 #: Set on the dialog that lists the copies, so ``review-pick-copy.js`` swaps it in.
@@ -120,13 +123,18 @@ def readable_copies(operator: Operator, copies: list[ConnectorCopy]) -> list[Con
     return []
 
 
-async def several_copies(connector_id: str, operator: Operator) -> bool:
-    """Whether *connector_id* is stored in more than one copy, by the shared copy lookup."""
+async def op_policy_shared(connector_id: str, operator: Operator) -> bool:
+    """Whether a risk level or approval edit of *connector_id* would reach more than one copy.
+
+    True when the id has a tenant copy and an install-wide copy
+    (:func:`~meho_backplane.operations.ingest.connector_copies.op_policy_is_shared`).
+    A copy under a former product name does not count.
+    """
     try:
         copies = await ReviewService(operator).connector_copies(connector_id, operator.tenant_id)
     except ConnectorNotFoundError:
         return False
-    return len(copies) > 1
+    return op_policy_is_shared(copies)
 
 
 async def render_pick_copy(

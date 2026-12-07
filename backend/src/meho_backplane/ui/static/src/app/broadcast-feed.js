@@ -310,16 +310,6 @@ document.addEventListener("alpine:init", () => {
       return (ev && (ev.owner_sub || ev.principal_sub)) || "";
     },
 
-    // The person the agent acts for: only a hosted run records one. A
-    // registered agent on its own login acts for no one.
-    actingForOf(ev) {
-      if (!ev || ev.admission !== "hosted_run") {
-        return "";
-      }
-      const principal = ev.principal_sub || "";
-      return principal && principal !== this.publisherOf(ev) ? principal : "";
-    },
-
     // Resolves true only after the clipboard write succeeds.
     copyText(text) {
       if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {

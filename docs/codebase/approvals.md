@@ -4753,7 +4753,8 @@ approve is refused.
    callback that carries the cookie of another console session is a
    `403`. Nothing is approved in either case.
 3. Check the role of that session. A session that is `read_only` now
-   is a `403`. MEHO asks Keycloak for nothing and approves nothing.
+   is a `403`. MEHO returns `403` before it swaps the touch code for
+   tokens, and it approves nothing.
 4. Swap the code for tokens and keep only the ID token. The other
    tokens are dropped. The callback never makes or replaces a console
    session and stores no token.

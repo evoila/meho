@@ -15,7 +15,11 @@
 #            data: they are in the runner image, or the Ubuntu archive
 #            answers, so a shard whose package cache misses can install
 #            them. The output says which of the two it was. This only
-#            checks: it installs nothing and changes no apt file.
+#            checks: it installs nothing and changes no apt file. The
+#            check asks the archive for the file dists/<release>/InRelease,
+#            not for a folder: the archive can refuse a folder while its
+#            files work. <release> is the release name of the runner image
+#            (for example noble), read from /etc/os-release.
 #   <url>    the URLs this runner must reach. Name a file that exists: the
 #            check needs a 2xx answer, after redirects. An error answer such
 #            as a 502 from a proxy does not count as reached.
@@ -170,7 +174,9 @@ for url in "$@"; do
 done
 
 ubuntu_archive="http://archive.ubuntu.com/ubuntu/"
+archive_url="${ubuntu_archive}"
 i18n_dir="${MEHO_CI_I18N_DIR:-/usr/share/i18n}"
+os_release="${MEHO_CI_OS_RELEASE:-/etc/os-release}"
 
 # The same checks as ready() in the step "Install the GBK locale data" of
 # ci.yml, and php for the step "Install PHP CLI".
@@ -182,12 +188,37 @@ in_image() {
     && [[ -f "${i18n_dir}/charmaps/GB18030.gz" ]]
 }
 
+# Prints the Ubuntu release name of the runner image, for example noble.
+# UBUNTU_CODENAME wins over VERSION_CODENAME, so an image built on Ubuntu
+# still gives the name the Ubuntu archive knows.
+release_name() {
+  local key value ubuntu="" version=""
+  [[ -r "${os_release}" ]] || return 0
+  while IFS='=' read -r key value || [[ -n "${key}" ]]; do
+    value="${value%\"}"
+    value="${value#\"}"
+    case "${key}" in
+      UBUNTU_CODENAME) ubuntu="${value}" ;;
+      VERSION_CODENAME) version="${value}" ;;
+    esac
+  done < "${os_release}"
+  echo "${ubuntu:-${version}}"
+}
+
 # True when the archive gives a 2xx answer in up to three tries.
 archive_answers() {
+  local release
+  release="$(release_name)"
+  if [[ ! "${release}" =~ ^[a-z]+$ ]]; then
+    why="no Ubuntu release name in ${os_release}"
+    echo "cannot check ${ubuntu_archive}: ${why}"
+    return 1
+  fi
+  archive_url="${ubuntu_archive}dists/${release}/InRelease"
   for (( try = 1; try <= tries; try++ )); do
     status="$(curl --silent --head --location --connect-timeout "${connect_seconds}" \
       --max-time "${reach_max_seconds}" --output /dev/null --write-out '%{http_code}' \
-      "${ubuntu_archive}" 2>/dev/null)"
+      "${archive_url}" 2>/dev/null)"
     code=$?
     if [[ "${code}" -eq 0 && "${status}" =~ ^2[0-9][0-9]$ ]]; then
       return 0
@@ -197,7 +228,7 @@ archive_answers() {
     else
       why="HTTP status ${status:-none}"
     fi
-    echo "try ${try} of ${tries}: cannot reach ${ubuntu_archive} (${why})"
+    echo "try ${try} of ${tries}: cannot reach ${archive_url} (${why})"
     if (( try < tries )); then
       sleep "${pause_seconds}"
     fi
@@ -212,9 +243,9 @@ if [[ -n "${packages}" ]]; then
     echo "Ubuntu packages: php and the locale data are in the runner image"
   elif archive_answers; then
     packages_from="the archive"
-    echo "Ubuntu packages: the archive ${ubuntu_archive} answered"
+    echo "Ubuntu packages: the archive ${archive_url} answered"
   else
-    fail "php or the GBK locale data are missing in the runner image and the Ubuntu archive ${ubuntu_archive} did not answer (${why}), so a unit test shard whose package cache misses cannot install them, and this site must not count as online."
+    fail "php or the GBK locale data are missing in the runner image and the Ubuntu archive ${archive_url} did not answer (${why}), so a unit test shard whose package cache misses cannot install them, and this site must not count as online."
   fi
 fi
 

@@ -2485,6 +2485,7 @@ def _smoke(
     packages: bool = False,
     php: bool = False,
     locale_files: tuple[str, ...] = (),
+    os_release: str | None = "VERSION_CODENAME=noble\nUBUNTU_CODENAME=noble\n",
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run the smoke check with a fake curl, docker and sleep.
 
@@ -2498,7 +2499,8 @@ def _smoke(
     ``packages`` adds ``--ubuntu-packages``. Then PATH holds only the fakes
     and the few real tools they need, so the runner's own php does not
     count. ``php`` adds a fake ``php`` and ``localedef``, and
-    ``locale_files`` are made in a temporary i18n folder.
+    ``locale_files`` are made in a temporary i18n folder. ``os_release`` is
+    the text of the runner's os-release file; ``None`` means there is no file.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -2582,6 +2584,10 @@ exit "${{codes[n - 1]}}"
             (i18n / name).parent.mkdir(parents=True, exist_ok=True)
             (i18n / name).touch()
         env["MEHO_CI_I18N_DIR"] = str(i18n)
+        release_file = tmp_path / "os-release"
+        if os_release is not None:
+            release_file.write_text(os_release)
+        env["MEHO_CI_OS_RELEASE"] = str(release_file)
         env["PATH"] = f"{bin_dir}{os.pathsep}{tools}"
     result = _run(_SMOKE, tmp_path, env, *args, *reach)
     return result, calls.read_text().splitlines() if calls.exists() else []
@@ -2857,7 +2863,8 @@ def test_smoke_stops_a_pull_that_hangs_at_the_limit(tmp_path: Path) -> None:
     _assert_private(result, _ADDRESS)
 
 
-_ARCHIVE = "http://archive.ubuntu.com/ubuntu/"
+_ARCHIVE_ROOT = "http://archive.ubuntu.com/ubuntu/"
+_ARCHIVE = f"{_ARCHIVE_ROOT}dists/noble/InRelease"
 _LOCALE_FILES = ("locales/zh_CN", "charmaps/GBK.gz", "charmaps/GB18030.gz")
 _NO_PACKAGES = (
     "::error title=Second runner site smoke::php or the GBK locale data are missing in the "
@@ -2928,6 +2935,53 @@ def test_smoke_counts_only_a_2xx_answer_of_the_archive(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert f"cannot reach {_ARCHIVE} (HTTP status 502)" in result.stdout
     assert "did not answer (HTTP status 502)" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("os_release", "release"),
+    [
+        ("VERSION_CODENAME=noble\nUBUNTU_CODENAME=noble\n", "noble"),
+        ('NAME="Ubuntu"\nVERSION_CODENAME="jammy"\n', "jammy"),
+        ("VERSION_CODENAME=wilma\nUBUNTU_CODENAME=noble", "noble"),
+    ],
+)
+def test_smoke_asks_the_archive_for_the_inrelease_file_of_the_release(
+    tmp_path: Path, os_release: str, release: str
+) -> None:
+    result, calls = _smoke(
+        tmp_path, _ADDRESS, _REACH, packages=True, locale_files=_LOCALE_FILES, os_release=os_release
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    url = f"http://archive.ubuntu.com/ubuntu/dists/{release}/InRelease"
+    assert [call.split()[-1] for call in calls if "archive.ubuntu.com" in call] == [url]
+    assert f"Ubuntu packages: the archive {url} answered" in result.stdout
+
+
+def test_smoke_passes_when_the_archive_refuses_the_folder_but_serves_the_file(
+    tmp_path: Path,
+) -> None:
+    result, calls = _smoke(
+        tmp_path, _ADDRESS, _REACH, packages=True, statuses={_ARCHIVE_ROOT: "403"}
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not any(call.endswith(_ARCHIVE_ROOT) for call in calls)
+
+
+def test_smoke_fails_when_the_archive_refuses_the_file(tmp_path: Path) -> None:
+    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, packages=True, statuses={_ARCHIVE: "403"})
+    assert result.returncode == 1
+    assert sum(call.endswith(_ARCHIVE) for call in calls) == 3
+    assert f"Ubuntu archive {_ARCHIVE} did not answer (HTTP status 403)" in result.stdout
+
+
+@pytest.mark.parametrize("os_release", [None, 'NAME="Ubuntu"\n', "VERSION_CODENAME=no/ble\n"])
+def test_smoke_fails_without_a_release_name(tmp_path: Path, os_release: str | None) -> None:
+    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, packages=True, os_release=os_release)
+    assert result.returncode == 1
+    assert not any("archive.ubuntu.com" in call for call in calls)
+    assert f"Ubuntu archive {_ARCHIVE_ROOT} did not answer (no Ubuntu release name in" in (
+        result.stdout
+    )
 
 
 @pytest.mark.parametrize("workflow", ["second-site-smoke.yml", "third-site-smoke.yml"])

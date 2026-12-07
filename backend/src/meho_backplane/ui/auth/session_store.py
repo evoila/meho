@@ -116,6 +116,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog, WebSession
+from meho_backplane.db.timestamps import as_utc
 from meho_backplane.settings import get_settings
 
 __all__ = [
@@ -248,7 +249,7 @@ class ActiveSessionRow:
     projection rather than a per-row decrypt.
 
     All four ``datetime`` fields are returned UTC-aware (coerced through
-    :func:`_coerce_utc`) so the route + template can compare them against
+    :func:`~meho_backplane.db.timestamps.as_utc`) so the route + template can compare them against
     ``datetime.now(UTC)`` without a dialect-portability surprise on the
     SQLite dev/test path.
     """
@@ -521,7 +522,7 @@ async def load_session(
     # datetimes from a ``timestamptz`` column under aiosqlite; PG
     # returns aware. Coerce naive values to UTC-aware before
     # comparing so the inequality is well-defined on both dialects.
-    expires_at = _coerce_utc(row.expires_at)
+    expires_at = as_utc(row.expires_at)
     if expires_at <= now:
         return None
     access_plaintext = _decrypt(row.access_token)
@@ -537,13 +538,13 @@ async def load_session(
     # by an absolute cap from ``created_at`` so a permanent display
     # cannot create an immortal session. Returns the (possibly extended)
     # ``expires_at`` and mutates the row in place.
-    expires_at = _maybe_extend_expiry(row, created_at=_coerce_utc(row.created_at), now=now)
+    expires_at = _maybe_extend_expiry(row, created_at=as_utc(row.created_at), now=now)
     await session.flush()
     return DecryptedSession(
         id=row.id,
         operator_sub=row.operator_sub,
         tenant_id=row.tenant_id,
-        created_at=_coerce_utc(row.created_at),
+        created_at=as_utc(row.created_at),
         expires_at=expires_at,
         access_token=access_plaintext,
         refresh_token=refresh_plaintext,
@@ -593,14 +594,14 @@ async def load_session_for_update(
     if row.revoked_at is not None:
         return None
     now = datetime.now(UTC)
-    expires_at = _coerce_utc(row.expires_at)
+    expires_at = as_utc(row.expires_at)
     if expires_at <= now:
         return None
     return DecryptedSession(
         id=row.id,
         operator_sub=row.operator_sub,
         tenant_id=row.tenant_id,
-        created_at=_coerce_utc(row.created_at),
+        created_at=as_utc(row.created_at),
         expires_at=expires_at,
         access_token=_decrypt(row.access_token),
         refresh_token=_decrypt(row.refresh_token),
@@ -669,7 +670,7 @@ async def list_active_sessions(
 
     The expiry filter applies ``datetime.now(UTC)`` Python-side after the
     fetch rather than in SQL so the ``timestamptz``-vs-naive coercion
-    (:func:`_coerce_utc`) stays in one place and the comparison is
+    (:func:`~meho_backplane.db.timestamps.as_utc`) stays in one place and the comparison is
     dialect-portable across PostgreSQL and the SQLite dev/test path
     (which returns naive UTC datetimes from a ``timestamptz`` column).
     """
@@ -684,16 +685,16 @@ async def list_active_sessions(
     )
     rows: list[ActiveSessionRow] = []
     for row in result.scalars():
-        if _coerce_utc(row.expires_at) <= now:
+        if as_utc(row.expires_at) <= now:
             continue
         rows.append(
             ActiveSessionRow(
                 id=row.id,
                 operator_sub=row.operator_sub,
                 tenant_id=row.tenant_id,
-                created_at=_coerce_utc(row.created_at),
-                last_seen_at=_coerce_utc(row.last_seen_at),
-                expires_at=_coerce_utc(row.expires_at),
+                created_at=as_utc(row.created_at),
+                last_seen_at=as_utc(row.last_seen_at),
+                expires_at=as_utc(row.expires_at),
             )
         )
     return rows
@@ -894,7 +895,7 @@ async def _locked_row_or_replay(
 
     stored_refresh = _decrypt(row.refresh_token)
     is_revoked = row.revoked_at is not None
-    is_expired = _coerce_utc(row.expires_at) <= now
+    is_expired = as_utc(row.expires_at) <= now
     is_mismatch = presented_refresh != stored_refresh
 
     if is_revoked or is_expired or is_mismatch:
@@ -937,11 +938,11 @@ async def _apply_rotation(
     row.access_token = _encrypt(new_access_token)
     row.refresh_token = _encrypt(new_refresh_token)
     row.last_seen_at = now
-    effective_expires_at = _coerce_utc(row.expires_at)
+    effective_expires_at = as_utc(row.expires_at)
     if new_lifetime is not None:
         extended = _refresh_extended_expiry(
             current=effective_expires_at,
-            created_at=_coerce_utc(row.created_at),
+            created_at=as_utc(row.created_at),
             now=now,
             new_lifetime=new_lifetime,
         )
@@ -953,7 +954,7 @@ async def _apply_rotation(
         id=row.id,
         operator_sub=row.operator_sub,
         tenant_id=row.tenant_id,
-        created_at=_coerce_utc(row.created_at),
+        created_at=as_utc(row.created_at),
         expires_at=effective_expires_at,
         access_token=new_access_token,
         refresh_token=new_refresh_token,
@@ -1008,9 +1009,9 @@ def _maybe_extend_expiry(
     settings = get_settings()
     sliding = settings.ui_session_sliding_extension_seconds
     if sliding <= 0:
-        return _coerce_utc(row.expires_at)
+        return as_utc(row.expires_at)
 
-    current = _coerce_utc(row.expires_at)
+    current = as_utc(row.expires_at)
     # Absolute ceiling from session birth -- the extension can never
     # push expiry past this, so a permanent display still re-auths.
     ceiling = created_at + timedelta(seconds=settings.ui_session_absolute_lifetime_seconds)
@@ -1065,22 +1066,6 @@ def _refresh_extended_expiry(
     ceiling = created_at + timedelta(seconds=settings.ui_session_absolute_lifetime_seconds)
     candidate = min(now + new_lifetime, ceiling)
     return candidate if candidate > current else current
-
-
-def _coerce_utc(value: datetime) -> datetime:
-    """Return *value* as a UTC-aware ``datetime``.
-
-    SQLite (the dev/test path via aiosqlite) returns naive UTC
-    values from ``timestamptz`` columns; PostgreSQL returns
-    timezone-aware values. The chassis-wide convention is "naive
-    means UTC" (every write goes through ``datetime.now(UTC)``);
-    this helper aligns the read-side to that contract so
-    inequality comparisons against :func:`datetime.now` (always
-    aware in this module) are dialect-portable.
-    """
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value
 
 
 def _build_replay_audit_row(

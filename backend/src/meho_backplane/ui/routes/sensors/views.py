@@ -24,8 +24,8 @@ timestamp is coerced to tz-aware UTC before it reaches the template.
 from __future__ import annotations
 
 from meho_backplane.checks.schemas import SensorRead
+from meho_backplane.db.timestamps import as_utc
 from meho_backplane.ui.routes.checks.views import (
-    coerce_utc_aware,
     failed_call_line,
     state_badge_class,
 )
@@ -83,6 +83,6 @@ def project_sensor_to_row(sensor: SensorRead) -> dict[str, object]:
         "last_state_badge": state_badge_class(sensor.last_state),
         "last_value": None if sensor.last_value is None else str(sensor.last_value),
         "failed_call": failed_call_line(sensor.last_evidence),
-        "last_evaluated_at": coerce_utc_aware(sensor.last_evaluated_at),
-        "state_since": coerce_utc_aware(sensor.state_since),
+        "last_evaluated_at": as_utc(sensor.last_evaluated_at),
+        "state_since": as_utc(sensor.state_since),
     }

@@ -829,7 +829,8 @@ async def analyze_impact(
     """Compute blast-radius dependents + upstream causes enriched with live sensor health.
 
     With *include_walk_targets* the result also holds ``walk_target_ids``:
-    the targets of every node the walk read (for a caller's read-scope check).
+    the targets of every node the walk read, with ``None`` for a node with
+    no target (for a caller's read-scope check).
 
     Health carries counts and states only, never sensor rows.
     ``depth_limit_reached`` is ``True`` when another dependent lies past
@@ -904,8 +905,4 @@ async def analyze_impact(
         "unhealthy_dependents": unhealthy_dependents[:25],
         "dependents": impacted_rows[:1000],
         "dependents_truncated": len(impacted_rows) > 1000,
-    } | (
-        {"walk_target_ids": {n.target_id for n in node_rows if n.target_id is not None}}
-        if include_walk_targets
-        else {}
-    )
+    } | ({"walk_target_ids": {n.target_id for n in node_rows}} if include_walk_targets else {})

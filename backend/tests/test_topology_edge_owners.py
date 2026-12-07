@@ -502,3 +502,51 @@ async def test_the_owner_retires_its_link_after_its_start_node_moved(
             )
         ).scalars()
     assert edge.last_seen is None
+
+
+@pytest.mark.asyncio
+async def test_a_target_with_no_node_left_keeps_its_link_live() -> None:
+    """Pins what happens: the owner's refresh with no node of its own reads no link edge.
+
+    A writes a link from a shared node, B then reports that node (it carries
+    B's id), and A's next answer has no node at all. The link reconcile of a
+    target with no node row returns at once, so A's link stays live. B does
+    not own the link, so B's refresh leaves it too.
+    """
+    tenant_id = uuid.uuid4()
+    op = _op(tenant_id)
+    first = _target(tenant_id, "dns-11a", "dns")
+    second = _target(tenant_id, "dns-11b", "dns")
+    vc_target = _target(tenant_id, "vc-11", "vmware")
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug=f"none-{tenant_id.hex[:8]}", name="No node"))
+        session.add_all([first, second, vc_target])
+
+    record = NodeHint(kind="dns-record", name="app.example.com")
+    link = LinkHint(
+        from_kind="dns-record",
+        from_name="app.example.com",
+        to_kinds=("vm",),
+        match_names=("app-vm-11",),
+    )
+    steps = (
+        (vc_target, (NodeHint(kind="vm", name="app-vm-11"),), ()),
+        (first, (record,), (link,)),
+        (second, (record,), ()),
+        (first, (), ()),
+        (second, (record,), ()),
+    )
+    for target, nodes, links in steps:
+        hints = TopologyHints(nodes=nodes, edges=(), links=links, discovered_at=datetime.now(UTC))
+        with _connector_returning(hints):
+            await refresh_target_topology(target, op)
+
+    async with get_sessionmaker()() as session:
+        (edge,) = (
+            await session.execute(
+                select(GraphEdge).where(
+                    GraphEdge.tenant_id == tenant_id, GraphEdge.kind == "resolves-to"
+                )
+            )
+        ).scalars()
+    assert edge.last_seen is not None

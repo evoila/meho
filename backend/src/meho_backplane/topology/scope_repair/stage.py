@@ -94,11 +94,13 @@ def system_operator(tenant_id: uuid.UUID) -> Operator:
 async def _stored_hints(session: AsyncSession, target: Any) -> TopologyHints:
     """The live probe-made nodes of *target* and the edges between them, as hints.
 
-    Also the nodes (not another target's own node) that an edge written by
-    the target's product links to them: a node two targets of one product
-    shared carries the id of the last one, and its edge keeps the claim of
-    the other. The node ids stay in the
-    database (subqueries), so a large target stays under the limit of bind
+    A shared node counts for a target when the target's own node links to
+    it; a node further away counts only for the target that reported it
+    last. A node two targets of one product shared carries the id of the
+    last one; an edge of the product between it and this target's own
+    ``target`` node proves that this target reported it too, because only
+    this target writes that edge. The node ids stay in the database
+    (subqueries), so a large target stays under the limit of bind
     parameters.
     """
     product = getattr(target, "product", None)
@@ -108,16 +110,27 @@ async def _stored_hints(session: AsyncSession, target: Any) -> TopologyHints:
         GraphNode.source == "auto",
         GraphNode.last_seen.is_not(None),
     )
-    edge_filter = (
+    product_edge = (
         GraphEdge.tenant_id == target.tenant_id,
         GraphEdge.source == "auto",
         GraphEdge.last_seen.is_not(None),
         GraphEdge.discovered_by == product,
+    )
+    edge_filter = (
+        *product_edge,
         sa.or_(GraphEdge.from_node_id.in_(own), GraphEdge.to_node_id.in_(own)),
     )
+    own_target_node = own.where(GraphNode.kind == "target")
+    linked_to_own_target_node = (
+        *product_edge,
+        sa.or_(
+            GraphEdge.from_node_id.in_(own_target_node),
+            GraphEdge.to_node_id.in_(own_target_node),
+        ),
+    )
     ends = sa.union(
-        sa.select(GraphEdge.from_node_id).where(*edge_filter),
-        sa.select(GraphEdge.to_node_id).where(*edge_filter),
+        sa.select(GraphEdge.from_node_id).where(*linked_to_own_target_node),
+        sa.select(GraphEdge.to_node_id).where(*linked_to_own_target_node),
     )
     nodes = (
         (

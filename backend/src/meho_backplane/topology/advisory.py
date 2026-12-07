@@ -176,7 +176,7 @@ async def build_operation_topology_advisory(
     target_name: str | None = None,
     params: Mapping[str, Any] | None = None,
     allow_param_anchor: bool = False,
-    may_read_targets: Callable[[set[uuid.UUID]], Awaitable[bool]] | None = None,
+    may_read_targets: Callable[[set[uuid.UUID | None]], Awaitable[bool]] | None = None,
 ) -> dict[str, Any] | None:
     """Compute a compact, target-scoped topology blast-radius advisory, or ``None``.
 
@@ -190,7 +190,8 @@ async def build_operation_topology_advisory(
     dependent lies past the walk's depth, ``dependent_count_complete`` is
     ``False`` and the summary says the count is up to that depth.
     With *may_read_targets*, there is no advisory when the walk reads a node
-    of a target the caller may not read.
+    the caller may not read: a node of such a target, or a node with no
+    target (``None``) that the caller may not read.
     """
     clean_target_name = (
         target_name.strip() if isinstance(target_name, str) and target_name.strip() else None

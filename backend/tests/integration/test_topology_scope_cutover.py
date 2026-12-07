@@ -41,7 +41,9 @@ Coverage:
 * **Switch off** -- a target whose discovery needs
   ``TOPOLOGY_ESTATE_GRAPH`` is not asked; its stored nodes and edges stay
   in its scope, keep their own times, and the cut-over goes through. Two
-  such targets that shared a realm row each keep their path to it.
+  such targets that shared a realm row each keep their path to it. A
+  shared node counts for a target when the target's own node links to it;
+  a node further away counts only for the target that reported it last.
 """
 
 from __future__ import annotations
@@ -804,3 +806,106 @@ async def test_switch_off_cutover_keeps_the_times_of_the_stored_rows(
     async with get_sessionmaker()() as session:
         (edge,) = (await session.execute(sa.select(GraphEdge))).scalars()
     assert edge.last_seen == week_ago
+
+
+def _with(name: str, nodes: list[tuple[str, str]], edges: list[tuple[str, ...]]) -> TopologyHints:
+    """A switched target's answer: its own node, *nodes*, and the *edges* between them."""
+    return TopologyHints(
+        discovered_at=datetime.now(UTC),
+        nodes=(NodeHint(kind="target", name=name), *(NodeHint(kind=k, name=n) for k, n in nodes)),
+        edges=tuple(
+            EdgeHint(from_kind=a, from_name=b, to_kind=c, to_name=d, kind=kind)
+            for a, b, c, d, kind in edges
+        ),
+    )
+
+
+def _realm(name: str, *, provider: bool) -> TopologyHints:
+    nodes = [("namespace", "apps")]
+    edges = [("namespace", "apps", "target", name, "belongs-to")]
+    if provider:
+        nodes.append(("service", "google"))
+        edges.append(("service", "google", "namespace", "apps", "belongs-to"))
+    return _with(name, nodes, edges)
+
+
+async def _cut_over_switched(
+    monkeypatch: pytest.MonkeyPatch, answers: list[tuple[str, TopologyHints]]
+) -> dict[str, Target]:
+    """Refresh switched targets in order with the switch on, then cut over with it off."""
+    register_connector_v2(product="fakeswitched", version="", impl_id="", cls=_SwitchedCluster)
+    targets = {name: await _switched_target(name) for name, _ in answers}
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    for name, hints in answers:
+        await _refresh(targets[name], hints)
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
+    for target in targets.values():
+        _FakeCluster.answers[target.id] = RuntimeError("discovery must not run")
+    await cut_over((await stage_scope_repair()).id)
+    return targets
+
+
+async def _scoped_names(target: Target) -> set[tuple[str, str]]:
+    return {
+        (n.kind, n.name)
+        for n in await _nodes()
+        if n.source_scope == f"target:{target.id}" and n.last_seen is not None
+    }
+
+
+async def test_switch_off_cutover_gives_no_target_a_node_only_another_reported(
+    scope_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two targets share a realm; only the first has the provider; the second refreshed last."""
+    targets = await _cut_over_switched(
+        monkeypatch,
+        [
+            ("realm-1", _realm("realm-1", provider=True)),
+            ("realm-2", _realm("realm-2", provider=False)),
+        ],
+    )
+
+    assert await _scoped_names(targets["realm-1"]) == {("namespace", "apps"), ("service", "google")}
+    assert await _scoped_names(targets["realm-2"]) == {("namespace", "apps")}
+
+
+async def test_switch_off_cutover_gives_no_target_the_vms_of_another_on_a_shared_host(
+    scope_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two Proxmox-like targets report a host of the same name; each keeps its own VMs."""
+
+    def host(name: str, vm: str) -> TopologyHints:
+        return _with(
+            name,
+            [("host", "pve"), ("vm", vm)],
+            [("host", "pve", "target", name, "belongs-to"), ("vm", vm, "host", "pve", "runs-on")],
+        )
+
+    targets = await _cut_over_switched(
+        monkeypatch, [("pve-1", host("pve-1", "vm-1")), ("pve-2", host("pve-2", "vm-2"))]
+    )
+
+    assert await _scoped_names(targets["pve-1"]) == {("host", "pve"), ("vm", "vm-1")}
+    assert await _scoped_names(targets["pve-2"]) == {("host", "pve"), ("vm", "vm-2")}
+
+
+async def test_switch_off_cutover_keeps_a_shared_node_further_away_only_for_the_last_target(
+    scope_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pins what happens: both targets report the realm and the provider; the second is last.
+
+    The stored rows cannot show that the first target reported the provider:
+    the provider row carries the second target's id, and its one edge goes to
+    the shared realm, not to the first target's own node. So the provider is
+    kept only for the second target, and the first target loses it at the
+    cut-over. The first target keeps its path to the realm.
+    """
+    targets = await _cut_over_switched(
+        monkeypatch,
+        [("both-1", _realm("both-1", provider=True)), ("both-2", _realm("both-2", provider=True))],
+    )
+
+    assert await _scoped_names(targets["both-1"]) == {("namespace", "apps")}
+    assert await _scoped_names(targets["both-2"]) == {("namespace", "apps"), ("service", "google")}

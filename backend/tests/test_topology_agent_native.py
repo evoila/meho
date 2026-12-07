@@ -1982,3 +1982,135 @@ async def test_preview_topology_note_needs_the_read_scope_of_every_walked_target
         assert preview["topology_impact"]["high_risk_dependents"] == ["vm-on-wb on vault-wb"]
     else:
         assert "vm-on-wb" not in str(preview)
+
+
+@pytest.mark.parametrize(
+    ("entries", "shown"),
+    [
+        ([{"target_name_pattern": "vault-nt"}], False),
+        ([{"target_name_pattern": "vault-nt"}, {"no_target": True}], True),
+    ],
+    ids=["scope-without-no-target-entry", "scope-with-no-target-entry"],
+)
+@pytest.mark.asyncio
+async def test_preview_note_keeps_to_the_read_scope_of_the_walk_also_for_a_node_with_no_target(
+    monkeypatch: pytest.MonkeyPatch, entries: list[dict[str, object]], shown: bool
+) -> None:
+    """A node with no target counts as the read scope counts a call with no target."""
+    from meho_backplane.auth.operator import PrincipalKind
+    from meho_backplane.db.models import GraphEdge, GraphNode, ServicePrincipalReadScope
+    from meho_backplane.operations.meta_tools import preview_operation
+
+    importlib.import_module("meho_backplane.connectors.vault")
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    tenant_id = uuid.uuid4()
+    now = datetime.now(UTC)
+    target = Target(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        name="vault-nt",
+        product="vault",
+        version="1.18.0",
+        host="vault-nt.example.test",
+        port=8200,
+        secret_ref="vault:secret/data/vault-nt",
+        auth_model="shared_service_account",
+    )
+
+    def node(kind: str, name: str, target_id: uuid.UUID | None) -> GraphNode:
+        return GraphNode(
+            id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            target_id=target_id,
+            kind=kind,
+            name=name,
+            source="auto" if target_id else "curated",
+            properties={},
+            discovered_by="vault" if target_id else "person-admin",
+            first_seen=now,
+            last_seen=now,
+        )
+
+    root = node("target", "vault-nt", target.id)
+    upstream = node("database", "db-nt", None)
+    dependent = node("service", "svc-nt", None)
+
+    def edge(from_node: GraphNode, to_node: GraphNode) -> GraphEdge:
+        return GraphEdge(
+            id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            from_node_id=from_node.id,
+            to_node_id=to_node.id,
+            kind="depends-on",
+            source="curated",
+            properties={},
+            discovered_by="person-admin",
+            first_seen=now,
+            last_seen=now,
+        )
+
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug=f"nt-{tenant_id.hex[:8]}", name="No target"))
+        await session.flush()
+        session.add(target)
+        await session.flush()
+        session.add_all([root, upstream, dependent])
+        await session.flush()
+        session.add_all([edge(root, upstream), edge(dependent, root)])
+        session.add(
+            Sensor(
+                id=uuid.uuid4(),
+                tenant_id=tenant_id,
+                name="db-nt-check",
+                connector_id="vault-1.x",
+                op_id="vault.sys.health",
+                target={"name": "vault-nt"},
+                graph_node_id=upstream.id,
+                params={},
+                assertion={
+                    "select": {"path": "$.ok"},
+                    "compare": {"type": "equals", "value": True},
+                },
+                status="active",
+                cadence_kind="interval",
+                interval_seconds=60,
+                severity="critical",
+                last_state="critical",
+                created_by_sub="person-admin",
+            )
+        )
+        session.add(
+            ServicePrincipalReadScope(
+                tenant_id=tenant_id,
+                principal_sub="login-nt",
+                entries=entries,
+                set_by_sub="person-admin",
+                set_at=now,
+            )
+        )
+
+    op = _op(tenant_id).model_copy(
+        update={"sub": "login-nt", "principal_kind": PrincipalKind.SERVICE}
+    )
+    with patch(
+        "meho_backplane.operations.meta_tools.preview_dispatch",
+        new=AsyncMock(return_value={"status": "ok", "policy_verdict": "needs-approval"}),
+    ):
+        preview = await preview_operation(
+            op,
+            {
+                "connector_id": "vault-1.x",
+                "op_id": "vault.sys.mounts.delete",
+                "params": {},
+                "target": "vault-nt",
+            },
+        )
+    if shown:
+        note = preview["topology_impact"]
+        assert note["dependent_count"] == 1
+        assert [cause["name"] for cause in note["upstream_unhealthy_root_causes"]] == ["db-nt"]
+    else:
+        assert "topology_impact" not in preview
+        assert "db-nt" not in str(preview)
+        assert "svc-nt" not in str(preview)

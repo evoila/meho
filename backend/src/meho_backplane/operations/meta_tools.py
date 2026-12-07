@@ -2097,15 +2097,23 @@ async def call_operation_with_approval(
     )
 
 
-async def _service_may_read_targets(operator: Operator, target_ids: set[uuid.UUID]) -> bool:
-    """Whether the read scope of a service login covers every one of *target_ids*."""
+async def _service_may_read_targets(operator: Operator, target_ids: set[uuid.UUID | None]) -> bool:
+    """Whether the read scope of a service login covers every one of *target_ids*.
+
+    ``None`` stands for a walked node with no target. The read scope covers
+    it as it covers a call with no target: only with a ``no_target`` entry.
+    """
     from meho_backplane.operations.service_read_scopes import read_scope_denial
+
+    if None in target_ids and await read_scope_denial(operator=operator, target=None) is not None:
+        return False
 
     async with get_sessionmaker()() as session:
         targets = (
             await session.execute(
                 select(Target).where(
-                    Target.tenant_id == operator.tenant_id, Target.id.in_(target_ids)
+                    Target.tenant_id == operator.tenant_id,
+                    Target.id.in_({tid for tid in target_ids if tid is not None}),
                 )
             )
         ).scalars()

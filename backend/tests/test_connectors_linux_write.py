@@ -262,7 +262,8 @@ def test_file_write_script_backup_write_validate_rollback_shape() -> None:
     assert ".meho.bak" in script
     assert 'mktemp "$dir/.meho-write.XXXXXX"' in script
     assert "===MEHO_WRITE_VALIDATE_FAILED===" in script
-    assert 'mv -f "$backup" "$path"' in script  # rollback restores the backup
+    assert 'mktemp "$dir/.meho-keep.XXXXXX"' in script  # the old file is kept for the check
+    assert 'mv -f "$keep" "$path"' in script  # rollback puts the kept file back
     # The path is shlex.quoted into the assignment.
     assert f"path={shlex.quote('/etc/app/conf.yaml')}" in script
 

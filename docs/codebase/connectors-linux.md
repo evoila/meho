@@ -683,25 +683,53 @@ file stays as it was and the op returns `written: false`. A new file is
 created `0600` and owned by root. If a non-root service must read a new
 file, change its mode afterwards.
 
+A path that is a folder (or a link to a folder) is refused before any
+step. The op ends as an error with a fixed sentence, and nothing in the
+folder changes.
+
+**The old file during a check.** With a `validate_command`, the script first
+copies the old file to a name of its own in the same folder
+(`.meho-keep.XXXXXX`, made by `mktemp`). It does this also with
+`backup: false`. Each write has its own name, so two writes to one file
+never use each other's copy.
+
+- The check fails: the kept copy is moved back over the file, and only then
+  the answer says `rolled_back: true`. A new file is removed.
+- The check passes: with `backup: true` the kept copy is moved to
+  `<file>.meho.bak`. With `backup: false` it is removed, so no extra file
+  stays.
+
+Without a `validate_command`, a backup is copied to `<file>.meho.bak` before
+the write, and no other copy is made.
+
 `backup_path` names the backup only when it is on the host after the call:
-the script prints a status line after the copy, and the handler looks for
-that whole line. A new file has no backup, so `backup_path` is `null`. With
-`backup: false` it is `null` too. After a failed validation the backup is
-moved back over the file, so `backup_path` is `null` then as well.
+the script prints a status line after the backup is in its place, and the
+handler looks for that whole line. A new file has no backup, so
+`backup_path` is `null`. With `backup: false` it is `null` too. After a
+failed validation the write made no backup, so `backup_path` is `null` then
+as well.
 
-When the file exists and its backup copy fails, or the backup path is a
-folder, the script stops before the new content is written. The op ends as
-an error with a fixed sentence of MEHO: the backup failed and the file was
-not changed. The sentence holds no text from the host, so the caller sees
-it although `file.write` hides host text.
+When the old file cannot be copied (for the backup or for the check), or
+the backup path is a folder, the script stops before the new content is
+written. The op ends as an error with a fixed sentence of MEHO: the file
+was not changed. The sentence holds no text from the host, so the caller
+sees it although `file.write` hides host text.
 
-After a failed validation, `rolled_back: true` means the backup was moved
-back over the file. When that move fails, the op ends as an error with a
-fixed sentence: the old content could not be put back, the file holds the
-new content, and a file with the suffix `.meho.bak` next to it may hold the
-old content. The two fixed sentences of a failed backup and a failed move
-back name no path, so no file name from the request reaches the answer or
-the audit row.
+The script says what happened only after the step has worked. So these
+cases end as an error with a fixed sentence, never as `rolled_back: true`
+or as a named backup:
+
+- The check fails and the kept copy cannot be moved back: the file holds
+  the new content, and a file whose name starts with `.meho-keep.` in the
+  same folder holds the old content.
+- The check fails and the new file cannot be removed: the file holds the
+  new content.
+- The check passes and the kept copy cannot be moved to the backup name:
+  the new content is written, and a file whose name starts with
+  `.meho-keep.` in the same folder holds the old content.
+
+The fixed sentences name no path, so no file name from the request reaches
+the answer or the audit row.
 
 The validate command writes to stderr. So nothing it prints can look like a
 status line of the script.

@@ -13,8 +13,9 @@ reloading the firewall -- into governed, previewable, audited operations.
 Tier table:
 
 * ``linux.file.write`` -- ``dangerous`` + approval (group ``file``). Atomic
-  backup -> write (``umask 077`` temp + rename, keeping an existing file's
-  mode and owner) -> optional
+  backup (or a kept copy of the old file for the time of the check) -> write
+  (``umask 077`` temp + rename, keeping an existing file's mode and owner)
+  -> optional
   ``validate_command`` -> rollback-on-fail of a path-confined, allow-listed
   config file. Its ``content`` may carry secrets, so it is pinned
   ``credential_write`` in the broadcast clamp and previews only at park time
@@ -200,6 +201,11 @@ _DEFAULT_INTERPRETER: str = "/bin/bash"
 #: the ``arguments``, which the interpreter gets as its own arguments.
 _SCRIPT_RUN_REMOTE_CMD: str = "bash -s"
 
+#: Start of the name under which ``linux.file.write`` keeps the old file while
+#: ``validate_command`` runs. ``mktemp`` adds a random end, so each write has a
+#: name of its own in the folder of the file.
+_KEEP_PREFIX: str = ".meho-keep."
+
 #: Suffix of the sibling backup ``linux.file.write`` writes before replacing an
 #: existing file, so the park-time preview can echo a deterministic path and
 #: the rollback-on-validate-failure restores from a known location.
@@ -334,6 +340,10 @@ _FILE_WRITE_BACKUP_MADE = "===MEHO_WRITE_BACKUP_MADE==="
 _FILE_WRITE_BACKUP_FAILED = "===MEHO_WRITE_BACKUP_FAILED==="
 _FILE_WRITE_BACKUP_IS_FOLDER = "===MEHO_WRITE_BACKUP_IS_FOLDER==="
 _FILE_WRITE_RESTORE_FAILED = "===MEHO_WRITE_RESTORE_FAILED==="
+_FILE_WRITE_TARGET_IS_FOLDER = "===MEHO_WRITE_TARGET_IS_FOLDER==="
+_FILE_WRITE_KEEP_FAILED = "===MEHO_WRITE_KEEP_FAILED==="
+_FILE_WRITE_REMOVE_FAILED = "===MEHO_WRITE_REMOVE_FAILED==="
+_FILE_WRITE_BACKUP_NOT_PLACED = "===MEHO_WRITE_BACKUP_NOT_PLACED==="
 _SYSCTL_OK = "===MEHO_SYSCTL_OK==="
 _FW_OK = "===MEHO_FW_OK==="
 _FW_VALIDATE_FAILED = "===MEHO_FW_VALIDATE_FAILED==="
@@ -419,27 +429,87 @@ def _b64(text: str) -> str:
 # ===========================================================================
 
 
+def _file_write_keep_lines(*, with_check: bool) -> list[str]:
+    """Script lines that save the old file before the new content is written.
+
+    Without a check: the requested backup, copied to the backup name. With a
+    check: a copy under a name of its own, which the check lines put back, move
+    to the backup name, or remove.
+    """
+    if not with_check:
+        return [
+            'if [ "$exists" = 1 ] && [ "$do_backup" = 1 ]; then',
+            f'  if ! cp -a -- "$path" "$backup"; then stop "{_FILE_WRITE_BACKUP_FAILED}" 1; fi',
+            f'  echo "{_FILE_WRITE_BACKUP_MADE}"',
+            "fi",
+        ]
+    return [
+        'if [ "$exists" = 1 ]; then',
+        f'  if [ "$do_backup" = 1 ]; then keep_failed="{_FILE_WRITE_BACKUP_FAILED}"; else keep_failed="{_FILE_WRITE_KEEP_FAILED}"; fi',  # noqa: E501
+        f'  keep="$(mktemp "$dir/{_KEEP_PREFIX}XXXXXX")" || stop "$keep_failed" 1',
+        '  if ! cp -a -- "$path" "$keep"; then stop "$keep_failed" 1; fi',
+        "fi",
+    ]
+
+
+def _file_write_check_lines(validate_command: str) -> list[str]:
+    """Script lines that run the check and act on its result."""
+    q_vb64 = shlex.quote(_b64(validate_command))
+    return [
+        'export MEHO_FILE="$path"',
+        f'vcmd="$(printf %s {q_vb64} | base64 -d)"',
+        # The validator writes to stderr, so its output never looks like a status line.
+        'if ! bash -c "$vcmd" >&2; then',
+        '  if [ -n "$keep" ]; then',
+        f'    if ! mv -f "$keep" "$path"; then echo "{_FILE_WRITE_RESTORE_FAILED}"; exit 5; fi',
+        '  elif ! rm -f "$path" || [ -e "$path" ] || [ -L "$path" ]; then',
+        f'    echo "{_FILE_WRITE_REMOVE_FAILED}"; exit 5',
+        "  fi",
+        f'  echo "{_FILE_WRITE_VALIDATE_FAILED}"',
+        "  exit 3",
+        "fi",
+        'if [ -n "$keep" ]; then',
+        '  if [ "$do_backup" = 1 ]; then',
+        '    if [ -d "$backup" ] || ! mv -f "$keep" "$backup"; then',
+        f'      echo "{_FILE_WRITE_BACKUP_NOT_PLACED}"; exit 6',
+        "    fi",
+        f'    echo "{_FILE_WRITE_BACKUP_MADE}"',
+        '  else rm -f "$keep"; fi',
+        "fi",
+    ]
+
+
 def build_file_write_script(
     confined_path: str, content: str, *, backup: bool, validate_command: str | None
 ) -> str:
     """Render the root-owned atomic file-write bash script.
 
-    Backup (optional) -> atomic write (``umask 077``, base64 -> same-dir temp ->
-    rename) -> optional ``validate_command`` -> rollback-on-fail. When the file
-    already exists, the temp file takes its mode and owner before the rename, so
-    the write does not change who can read the file. If they cannot be copied,
-    the script stops before the rename and the original file stays as it was.
-    A new file is created ``0600`` and owned by root. The content
-    and the validate command are base64-carried (never spliced raw); every path
-    is ``shlex.quote``d. ``set -e`` is deliberately *not* used so a non-zero
-    validate exit routes to the rollback branch rather than aborting the script
-    before the original is restored. The validate command runs with the written
-    path exported as ``MEHO_FILE`` so a validator can reference it. A requested
-    backup that fails, or a backup path that is a folder, stops the script
-    before the temp file is made, so the file stays as it was. When the
-    backup cannot be moved back after a failed validation, the script says
-    so and stops; the backup stays on the host. The validator's output goes to stderr: the status
-    lines on stdout come only from the script itself.
+    A path that is a folder is refused before any step. Then: keep or back up
+    the old file -> atomic write (``umask 077``, base64 -> same-dir temp ->
+    rename) -> optional ``validate_command`` -> rollback-on-fail.
+
+    Without a ``validate_command``, a requested backup is copied to the backup
+    name before the write. With one, the old file is first copied to a name of
+    its own (``mktemp``, :data:`_KEEP_PREFIX`), also when no backup was asked,
+    so two writes to one file never share it. After a failed validation that
+    copy is moved back over the file. After a passed validation it is moved to
+    the backup name, or removed when no backup was asked. A new file is removed
+    after a failed validation. The script prints a status line only after the
+    step it names has worked: when the old file cannot be kept or backed up it
+    stops before the new content is written, and when the old content cannot
+    be put back it says so and leaves the kept copy on the host.
+
+    When the file already exists, the temp file takes its mode and owner before
+    the rename, so the write does not change who can read the file. If they
+    cannot be copied, the script stops before the rename and the original file
+    stays as it was. A new file is created ``0600`` and owned by root. The
+    content and the validate command are base64-carried (never spliced raw);
+    every path is ``shlex.quote``d. ``set -e`` is deliberately *not* used so a
+    non-zero validate exit routes to the rollback branch rather than aborting
+    the script before the original is restored. The validate command runs with
+    the written path exported as ``MEHO_FILE`` so a validator can reference it.
+    The validator's output goes to stderr: the status lines on stdout come only
+    from the script itself.
     """
     q_path = shlex.quote(confined_path)
     q_backup = shlex.quote(confined_path + _BACKUP_SUFFIX)
@@ -451,42 +521,72 @@ def build_file_write_script(
         f"path={q_path}",
         f"backup={q_backup}",
         f"do_backup={do_backup}",
-        "had_backup=0",
-        'if [ "$do_backup" = 1 ] && [ -e "$path" ]; then',
-        f'  if [ -d "$backup" ]; then echo "{_FILE_WRITE_BACKUP_IS_FOLDER}"; exit 4; fi',
-        f'  if ! cp -a -- "$path" "$backup"; then echo "{_FILE_WRITE_BACKUP_FAILED}"; exit 4; fi',
-        "  had_backup=1",
-        f'  echo "{_FILE_WRITE_BACKUP_MADE}"',
-        "fi",
+        'keep=""',
+        'tmp=""',
+        f'if [ -d "$path" ]; then echo "{_FILE_WRITE_TARGET_IS_FOLDER}"; exit 4; fi',
+        "exists=0",
+        'if [ -e "$path" ] || [ -L "$path" ]; then exists=1; fi',
         'dir="$(dirname -- "$path")"',
-        'tmp="$(mktemp "$dir/.meho-write.XXXXXX")" || { echo "===MEHO_WRITE_ERR:mktemp===" >&2; exit 4; }',  # noqa: E501
-        f'if ! printf %s {q_b64} | base64 -d > "$tmp"; then rm -f "$tmp"; echo "===MEHO_WRITE_ERR:decode===" >&2; exit 4; fi',  # noqa: E501
+        # Stop before the new content is in place: remove what the script made.
+        'stop() { [ -z "$tmp" ] || rm -f "$tmp"; [ -z "$keep" ] || rm -f "$keep"; echo "$1" >&"$2"; exit 4; }',  # noqa: E501
+        'if [ "$exists" = 1 ] && [ "$do_backup" = 1 ]; then',
+        f'  if [ -d "$backup" ]; then stop "{_FILE_WRITE_BACKUP_IS_FOLDER}" 1; fi',
+        "fi",
+    ]
+    lines += _file_write_keep_lines(with_check=validate_command is not None)
+    lines += [
+        'tmp="$(mktemp "$dir/.meho-write.XXXXXX")" || stop "===MEHO_WRITE_ERR:mktemp===" 2',
+        f'if ! printf %s {q_b64} | base64 -d > "$tmp"; then stop "===MEHO_WRITE_ERR:decode===" 2; fi',  # noqa: E501
         'chmod 0600 "$tmp"',
         # Keep the mode and owner of a file that is already there: the rename
         # would otherwise leave it 0600 root:root and lock out a non-root daemon.
         'if [ -f "$path" ]; then',
-        '  owner="$(stat -L -c %u:%g "$path")" && mode="$(stat -L -c %a "$path")" && chown "$owner" "$tmp" && chmod "$mode" "$tmp" || { rm -f "$tmp"; echo "===MEHO_WRITE_ERR:mode===" >&2; exit 4; }',  # noqa: E501
+        '  owner="$(stat -L -c %u:%g "$path")" && mode="$(stat -L -c %a "$path")" && chown "$owner" "$tmp" && chmod "$mode" "$tmp" || stop "===MEHO_WRITE_ERR:mode===" 2',  # noqa: E501
         "fi",
-        'if ! mv -f "$tmp" "$path"; then rm -f "$tmp"; echo "===MEHO_WRITE_ERR:mv===" >&2; exit 4; fi',  # noqa: E501
+        'if ! mv -f "$tmp" "$path"; then stop "===MEHO_WRITE_ERR:mv===" 2; fi',
     ]
     if validate_command is not None:
-        q_vb64 = shlex.quote(_b64(validate_command))
-        lines += [
-            'export MEHO_FILE="$path"',
-            f'vcmd="$(printf %s {q_vb64} | base64 -d)"',
-            # The validator writes to stderr, so its output never looks like a status line.
-            'if ! bash -c "$vcmd" >&2; then',
-            '  if [ "$had_backup" = 1 ]; then',
-            '    if ! mv -f "$backup" "$path"; then',
-            f'      echo "{_FILE_WRITE_RESTORE_FAILED}"; exit 5',
-            "    fi",
-            '  else rm -f "$path"; fi',
-            f'  echo "{_FILE_WRITE_VALIDATE_FAILED}"',
-            "  exit 3",
-            "fi",
-        ]
+        lines += _file_write_check_lines(validate_command)
     lines.append(f'echo "{_FILE_WRITE_OK}"')
     return "\n".join(lines) + "\n"
+
+
+#: Fixed sentences of ``linux.file.write``, by the status line the script
+#: prints. Each one holds no path and no text from the host.
+_FILE_WRITE_OWN_MESSAGES: tuple[tuple[str, str], ...] = (
+    (
+        _FILE_WRITE_TARGET_IS_FOLDER,
+        "the path is a folder, not a file, so nothing was changed",
+    ),
+    (
+        _FILE_WRITE_BACKUP_IS_FOLDER,
+        "backup failed: the backup place of this file is a folder, so the file was not changed",
+    ),
+    (
+        _FILE_WRITE_BACKUP_FAILED,
+        "backup failed: the copy of the file could not be made, so the file was not changed",
+    ),
+    (
+        _FILE_WRITE_KEEP_FAILED,
+        "the old content could not be kept for the time of the check, so the file was not changed",
+    ),
+    (
+        _FILE_WRITE_RESTORE_FAILED,
+        "validate failed and the old content could not be put back: the file holds "
+        f"the new content, and a file whose name starts with {_KEEP_PREFIX} in the same "
+        "folder holds the old content",
+    ),
+    (
+        _FILE_WRITE_REMOVE_FAILED,
+        "validate failed and the new file could not be removed: the file holds the new content",
+    ),
+    (
+        _FILE_WRITE_BACKUP_NOT_PLACED,
+        "the new content is written and the check passed, but the backup could not be put "
+        f"in its place: a file whose name starts with {_KEEP_PREFIX} in the same folder "
+        "holds the old content",
+    ),
+)
 
 
 def parse_file_write_output(
@@ -501,30 +601,21 @@ def parse_file_write_output(
 
     Returns ``{written, path, backup_path, validated, rolled_back}``. The
     ``===MEHO_WRITE_VALIDATE_FAILED===`` marker (exit 3) means the write was
-    rolled back and the original is back in place; ``===MEHO_WRITE_OK===`` means
-    the write landed (and validated, when a validate command was supplied).
+    rolled back: the old content is back in place, or the new file is removed;
+    ``===MEHO_WRITE_OK===`` means the write landed (and validated, when a
+    validate command was supplied).
     Each status is a whole stdout line. ``backup_path`` names the backup only
-    when the script made one and it is still on the host: a rollback moves it
-    back over the file, so a rolled-back write names no backup. A failed backup,
-    a backup path that is a folder and a failed move back raise
-    :class:`LinuxWriteOwnMessageError` with a fixed sentence that holds no path
-    and no host text.
+    when the script made one and it is still on the host. A rolled-back write
+    made no backup, so it names none. A path that is a folder, an old file that
+    could not be kept or backed up, old content that could not be put back, a
+    new file that could not be removed and a backup that could not be put in
+    its place raise :class:`LinuxWriteOwnMessageError` with a fixed sentence
+    that holds no path and no host text (:data:`_FILE_WRITE_OWN_MESSAGES`).
     """
     status = set(stdout.splitlines())
-    if _FILE_WRITE_BACKUP_IS_FOLDER in status:
-        raise LinuxWriteOwnMessageError(
-            "backup failed: the backup place of this file is a folder, so the file was not changed"
-        )
-    if _FILE_WRITE_BACKUP_FAILED in status:
-        raise LinuxWriteOwnMessageError(
-            "backup failed: the copy of the file could not be made, so the file was not changed"
-        )
-    if _FILE_WRITE_RESTORE_FAILED in status:
-        raise LinuxWriteOwnMessageError(
-            "validate failed and the old content could not be put back: the file holds "
-            f"the new content, and a file with the suffix {_BACKUP_SUFFIX} next to it "
-            "may hold the old content"
-        )
+    for marker, sentence in _FILE_WRITE_OWN_MESSAGES:
+        if marker in status:
+            raise LinuxWriteOwnMessageError(sentence)
     made_backup = backup and _FILE_WRITE_BACKUP_MADE in status
     backup_path = confined_path + _BACKUP_SUFFIX if made_backup else None
     if _FILE_WRITE_VALIDATE_FAILED in status:
@@ -564,8 +655,8 @@ async def linux_file_write(
     Confines the operator-named ``path`` under the write-root allow-list
     (traversal rejected before any SSH), then runs one sudo bash script that
     backs up the existing file (unless ``backup=false``), writes the new content
-    atomically, optionally runs ``validate_command``, and rolls back to the
-    backup if validation fails. Never echoes the content in the result.
+    atomically, optionally runs ``validate_command``, and puts the old content
+    back if validation fails. Never echoes the content in the result.
     """
     confined = confine_write_path(params["path"])
     content = params["content"]
@@ -1398,10 +1489,12 @@ _FILE_WRITE_OP = LinuxOp(
         "Writes CONTENT to a single file whose path is confined under the "
         "write-root allow-list (/etc, /var/lib, /run, /opt, /srv, /usr/local); "
         "a path outside every root, or one using traversal, is rejected before "
-        "any SSH command runs. Flow: back up the existing file (unless "
+        "any SSH command runs. A path that is a folder is refused and nothing "
+        "changes. Flow: back up the existing file (unless "
         "backup=false), write the new content atomically (umask 077, temp + "
-        "rename) as root, then -- if validate_command is set -- run it and roll "
-        "back to the backup when it fails, so a bad config never stays live. "
+        "rename) as root, then -- if validate_command is set -- run it and put "
+        "the old content back when it fails, also with backup=false, so a bad "
+        "config never stays live. "
         "An existing file keeps its mode and owner (for example 0644 root:root "
         "stays 0644 root:root); a new file is created 0600, owned by root. "
         "Root runs need sudo_password (or password) in the target's Vault secret. "
@@ -1411,7 +1504,8 @@ _FILE_WRITE_OP = LinuxOp(
         "was made and is still there, so it is null for a new file and after a "
         "rollback. A failed backup is an error and the file is not changed. "
         "When validate fails and the old content cannot be put back, the call "
-        "is an error that names the backup. The content is never echoed."
+        "is an error that says where the old content is. The content is never "
+        "echoed."
     ),
     parameter_schema={
         "type": "object",
@@ -1484,7 +1578,8 @@ _FILE_WRITE_OP = LinuxOp(
         },
         "output_shape": (
             "{written, path, backup_path, validated, rolled_back}. rolled_back "
-            "is true when validate failed and the original was restored. "
+            "is true when validate failed and the old content is back (a new "
+            "file is removed). "
             "backup_path is null when no backup is on the host after the call."
         ),
     },

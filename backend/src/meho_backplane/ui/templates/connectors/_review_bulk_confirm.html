@@ -27,13 +27,20 @@
   The line says how many operations it stores (empty facts) and how many it
   leaves as they are. The form keeps its save prompt (``hx-confirm``) to
   itself (``hx-disinherit``), so opening the line sends its read with no
-  prompt.
+  prompt. When none of these operations waits, a link below the table
+  still opens their list, so a person can switch one of them. A stored
+  switch of one of them answers with this section again, with the list open
+  (``list_open``) and no box ticked.
 
   Context contract:
     * ``connector_id``      -- str: the ``<impl_id>-<version>`` key.
     * ``waiting``           -- list[WaitingGroup]: the groups that still wait.
     * ``ungrouped``         -- WaitingUngrouped | None: the line of the
                                operations in no group; ``None`` when none waits.
+    * ``in_no_group``       -- int: the imported operations in no group.
+    * ``list_open``         -- bool: render the list "Operations in no group"
+                               open, from ``operations`` and the context of
+                               its rows (``_review_ungrouped_ops.html``).
     * ``unconfirmable``     -- int: groups of ``waiting`` with no tick box.
     * ``can_confirm``       -- bool: shows the tick boxes and the button.
     * ``confirmed_groups``  -- int: groups the last step stored (0: none).
@@ -156,18 +163,9 @@
                   </td>
                 {% endif %}
                 <td>
-                  <details
-                    data-ungrouped-details
-                    hx-get="/ui/connectors/registry/{{ connector_id }}/review/ungrouped{{ copy_query }}"
-                    hx-trigger="toggle[this.open]"
-                    hx-target="find [data-ungrouped-body]"
-                    hx-swap="innerHTML"
-                  >
-                    <summary class="cursor-pointer">Operations in no group</summary>
-                    <div data-ungrouped-body>
-                      <p class="text-xs text-subtle">Loading operations&hellip;</p>
-                    </div>
-                  </details>
+                  {% with label="Operations in no group" %}
+                    {% include "connectors/_review_ungrouped_details.html" %}
+                  {% endwith %}
                   <span class="block text-xs text-subtle" data-ungrouped-undeclared>
                     Stores the facts of {{ ungrouped.undeclared_op_count }} operation{{ "" if ungrouped.undeclared_op_count == 1 else "s" }} with empty facts.
                     Leaves {{ ungrouped.kept_op_count }} operation{{ "" if ungrouped.kept_op_count == 1 else "s" }} as {{ "it is" if ungrouped.kept_op_count == 1 else "they are" }}.
@@ -202,5 +200,12 @@
       {% endif %}
       <div data-bulk-confirm-result></div>
     </form>
+  {% endif %}
+  {% if not ungrouped and in_no_group %}
+    <div class="mt-2 text-sm">
+      {% with label="Operations in no group (" ~ in_no_group ~ ")" %}
+        {% include "connectors/_review_ungrouped_details.html" %}
+      {% endwith %}
+    </div>
   {% endif %}
 </section>

@@ -48372,7 +48372,7 @@
             ],
             "nullable": true,
             "title": "High Risk Source",
-            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
+            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that the target is one of MEHO's own components, or a Keycloak target that no Platform Admin has lowered. null when there is no mark."
           },
           "created_at": {
             "type": "string",
@@ -48849,7 +48849,7 @@
             ],
             "nullable": true,
             "title": "High Risk Source",
-            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
+            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that the target is one of MEHO's own components, or a Keycloak target that no Platform Admin has lowered. null when there is no mark."
           },
           "created_at": {
             "type": "string",
@@ -49130,7 +49130,7 @@
             ],
             "nullable": true,
             "title": "High Risk Source",
-            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
+            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that the target is one of MEHO's own components, or a Keycloak target that no Platform Admin has lowered. null when there is no mark."
           },
           "created_at": {
             "type": "string",

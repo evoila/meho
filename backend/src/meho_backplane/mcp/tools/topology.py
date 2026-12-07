@@ -1842,7 +1842,12 @@ register_mcp_tool(
                             "high_risk_source": {
                                 "type": ["string", "null"],
                                 "enum": ["meho", "admin", None],
-                                "description": "Who set the mark: `meho` or `admin`.",
+                                "description": (
+                                    "Who set the mark: `meho` or `admin`. `meho` "
+                                    "means that the target is one of MEHO's own "
+                                    "components, or a Keycloak target that no "
+                                    "Platform Admin has lowered."
+                                ),
                             },
                         },
                         "required": ["id", "name", "aliases", "product", "host"],

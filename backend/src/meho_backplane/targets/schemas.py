@@ -100,8 +100,9 @@ _HIGH_RISK_DESCRIPTION = (
     "target change never sets or clears it."
 )
 _HIGH_RISK_SOURCE_DESCRIPTION = (
-    "Who set the high risk mark: `meho` (MEHO found its own component; nobody "
-    "can take it off) or `admin`. null when there is no mark."
+    "Who set the high risk mark: `meho` or `admin`. `meho` means that the target "
+    "is one of MEHO's own components, or a Keycloak target that no Platform "
+    "Admin has lowered. null when there is no mark."
 )
 
 

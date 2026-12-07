@@ -19,8 +19,10 @@ Every other Keycloak target is high risk too, until a Platform Admin lowers
 it (:func:`is_lowered`): a second name or address of MEHO's own login
 system must not pass as low risk. This default is read from the stored
 product only. It is never stored and never copied to a peer. A change of
-the address takes a lowering away (:func:`drop_lowering_if_moved`), and
-MEHO's own login address is high risk also when it is lowered.
+the address of a Keycloak target takes its lowering away
+(:func:`drop_lowering_if_moved`). A change that keeps the address keeps the
+lowering, also next to a marked peer. MEHO's own login address is high risk
+also when it is lowered.
 
 An agent reads the mark only while the switch ``AGENT_TARGET_HIGH_RISK`` is
 on (:func:`agent_sees_mark`); the operator surfaces always show it.
@@ -42,6 +44,7 @@ yet.
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -194,9 +197,12 @@ def _database_hosts(url: object) -> set[str]:
     return {address for address in found if address is not None and not address.startswith("/")}
 
 
-def _product(target: Any) -> str:
-    product = getattr(target, "product", None)
+def _product_name(product: object) -> str:
     return product.strip().lower() if isinstance(product, str) else ""
+
+
+def _product(target: Any) -> str:
+    return _product_name(getattr(target, "product", None))
 
 
 def meho_own_reason(target: Any, settings: Settings | None) -> MehoOwnReason | None:
@@ -272,20 +278,30 @@ def lowering_address(target: Any) -> tuple[object, ...]:
     """The values whose change takes a lowering of *target* away.
 
     The product, ``host``, ``port``, ``fqdn``, ``tls_server_name`` and
-    ``extras.scheme``, as stored.
+    ``extras.scheme``, as stored. The scheme is kept as JSON text, so a key
+    that is added or removed and a value of another JSON type count as a
+    change (``"scheme": null`` is not the same as no ``scheme``).
     """
     extras = getattr(target, "extras", None)
-    scheme = extras.get("scheme") if isinstance(extras, dict) else None
+    scheme = (
+        json.dumps(extras["scheme"], sort_keys=True)
+        if isinstance(extras, dict) and "scheme" in extras
+        else None
+    )
     return (*(getattr(target, name, None) for name in _LOWERING_FIELDS), scheme)
 
 
 def drop_lowering_if_moved(row: TargetORM, before: tuple[object, ...]) -> None:
-    """Take the lowering of *row* away when :func:`lowering_address` changed from *before*.
+    """Take the lowering of a Keycloak *row* away when its address changed.
 
-    The row has no stored mark after this, so a Keycloak target is high
-    risk again by MEHO's default.
+    *before* is :func:`lowering_address` before the change. Only a row whose
+    product is ``keycloak`` before or after the change loses its lowering:
+    the row has no stored mark after this, so it is high risk again by
+    MEHO's default. A row of another product keeps its stored pair.
     """
-    if is_lowered(row) and lowering_address(row) != before:
+    if not is_lowered(row) or lowering_address(row) == before:
+        return
+    if _KEYCLOAK_PRODUCT in (_product(row), _product_name(before[0])):
         row.high_risk_source = None
 
 
@@ -346,16 +362,27 @@ def mark_meho_own(row: TargetORM) -> None:
         row.high_risk_source = SOURCE_MEHO
 
 
+def _keycloak_lowered(row: TargetORM) -> bool:
+    """Whether *row* is a Keycloak target that a Platform Admin lowered.
+
+    The change path takes the lowering away first when the address moved
+    (:func:`drop_lowering_if_moved`), so a row that is still lowered here
+    kept its address, and a marked peer does not take its lowering away.
+    """
+    return _product(row) == _KEYCLOAK_PRODUCT and is_lowered(row)
+
+
 async def mark_after_write(session: AsyncSession, row: TargetORM) -> None:
     """Add the mark to *row* after it was registered or changed. Never clear it.
 
     MEHO's own component gets the source ``meho``, also over an ``admin``
     mark (:func:`mark_meho_own`). Otherwise a target at the same ``host`` or
     ``fqdn`` as a high-risk target of the same tenant gets the source
-    ``admin`` (:func:`_marked_peer_at_same_address`).
+    ``admin`` (:func:`_marked_peer_at_same_address`), but not a lowered
+    Keycloak target (:func:`_keycloak_lowered`).
     """
     mark_meho_own(row)
-    if row.high_risk:
+    if row.high_risk or _keycloak_lowered(row):
         return
     if await _marked_peer_at_same_address(session, row):
         row.high_risk = True

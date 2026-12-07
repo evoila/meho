@@ -80,16 +80,24 @@ def _keycloak(name: str, host: str) -> dict[str, Any]:
     return {"name": name, "product": "keycloak", "host": host, "extras": {"managed_realm": "apps"}}
 
 
-async def _insert_lowered(name: str, host: str) -> TargetORM:
-    """A Keycloak row a Platform Admin lowered: ``high_risk`` no, source ``admin``."""
+async def _insert_lowered(
+    name: str, host: str, *, product: str = "keycloak", extras: dict[str, Any] | None = None
+) -> TargetORM:
+    """A row a Platform Admin lowered: ``high_risk`` no, source ``admin``."""
     return await _insert_target(
         name=name,
-        product="keycloak",
+        product=product,
         host=host,
         port=8443,
-        extras={"managed_realm": "apps", "scheme": "https"},
+        extras={"managed_realm": "apps", "scheme": "https"} if extras is None else extras,
         high_risk=False,
         high_risk_source="admin",
+    )
+
+
+async def _insert_marked_peer(host: str) -> None:
+    await _insert_target(
+        name="peer", product="k8s", host=host, high_risk=True, high_risk_source="admin"
     )
 
 
@@ -211,6 +219,113 @@ async def test_a_change_of_other_fields_keeps_the_lowering(
     assert response.json()["high_risk"] is False
     row = await _stored("other")
     assert (row.high_risk, row.high_risk_source) == (False, "admin")
+
+
+async def test_a_notes_edit_keeps_the_lowering_next_to_a_marked_peer(client: TestClient) -> None:
+    await _insert_lowered("other", "other-keycloak.test")
+    await _insert_marked_peer("other-keycloak.test")
+
+    response = _call(client, "PATCH", "/api/v1/targets/other", {"notes": "checked"})
+
+    assert response.status_code == 200, response.text
+    row = await _stored("other")
+    assert (row.high_risk, row.high_risk_source) == (False, "admin")
+    described = _call(client, "GET", "/api/v1/targets/other").json()
+    assert (described["high_risk"], described["high_risk_source"]) == (False, None)
+
+
+async def test_a_lowered_keycloak_target_moved_to_a_marked_peer_gets_the_mark(
+    client: TestClient,
+) -> None:
+    await _insert_lowered("other", "other-keycloak.test")
+    await _insert_marked_peer("10.2.2.2")
+
+    response = _call(client, "PATCH", "/api/v1/targets/other", {"host": "10.2.2.2"})
+
+    assert response.status_code == 200, response.text
+    row = await _stored("other")
+    assert (row.high_risk, row.high_risk_source) == (True, "admin")
+
+
+async def test_a_notes_edit_of_a_lowered_target_at_meho_login_address_marks_it(
+    client: TestClient,
+) -> None:
+    await _insert_lowered("login", "keycloak.test")
+
+    response = _call(client, "PATCH", "/api/v1/targets/login", {"notes": "checked"})
+
+    assert response.status_code == 200, response.text
+    assert (response.json()["high_risk"], response.json()["high_risk_source"]) == (True, "meho")
+    row = await _stored("login")
+    assert (row.high_risk, row.high_risk_source) == (True, "meho")
+
+
+@pytest.mark.parametrize(
+    ("stored", "sent"),
+    [
+        ({"managed_realm": "apps"}, {"managed_realm": "apps", "scheme": None}),
+        ({"managed_realm": "apps", "scheme": "https"}, {"managed_realm": "apps"}),
+        ({"managed_realm": "apps", "scheme": None}, {"managed_realm": "apps"}),
+        ({"managed_realm": "apps", "scheme": 1}, {"managed_realm": "apps", "scheme": True}),
+    ],
+)
+async def test_every_change_of_the_scheme_takes_the_lowering_away(
+    client: TestClient, stored: dict[str, Any], sent: dict[str, Any]
+) -> None:
+    await _insert_lowered("other", "other-keycloak.test", extras=stored)
+
+    response = _call(client, "PATCH", "/api/v1/targets/other", {"extras": sent})
+
+    assert response.status_code == 200, response.text
+    assert (response.json()["high_risk"], response.json()["high_risk_source"]) == (True, "meho")
+    row = await _stored("other")
+    assert (row.high_risk, row.high_risk_source) == (False, None)
+
+
+@pytest.mark.parametrize(
+    "extras",
+    [
+        {"managed_realm": "apps", "scheme": "https"},
+        {"managed_realm": "apps", "scheme": None},
+        {"managed_realm": "apps"},
+    ],
+)
+async def test_sending_the_same_scheme_keeps_the_lowering(
+    client: TestClient, extras: dict[str, Any]
+) -> None:
+    await _insert_lowered("other", "other-keycloak.test", extras=extras)
+
+    response = _call(client, "PATCH", "/api/v1/targets/other", {"extras": dict(extras)})
+
+    assert response.status_code == 200, response.text
+    row = await _stored("other")
+    assert (row.high_risk, row.high_risk_source) == (False, "admin")
+
+
+@pytest.mark.parametrize("change", [{"port": 9443}, {"host": "moved.test"}])
+async def test_an_address_change_keeps_the_stored_pair_of_another_product(
+    client: TestClient, change: dict[str, Any]
+) -> None:
+    await _insert_lowered("web", "web.test", product="linux", extras={})
+
+    response = _call(client, "PATCH", "/api/v1/targets/web", change)
+
+    assert response.status_code == 200, response.text
+    row = await _stored("web")
+    assert (row.high_risk, row.high_risk_source) == (False, "admin")
+
+
+@pytest.mark.parametrize(("before", "after"), [("keycloak", "linux"), ("linux", "keycloak")])
+async def test_a_product_change_to_or_from_keycloak_takes_the_lowering_away(
+    client: TestClient, before: str, after: str
+) -> None:
+    await _insert_lowered("other", "other-keycloak.test", product=before)
+
+    response = _call(client, "PATCH", "/api/v1/targets/other", {"product": after})
+
+    assert response.status_code == 200, response.text
+    row = await _stored("other")
+    assert (row.high_risk, row.high_risk_source) == (False, None)
 
 
 @pytest.mark.parametrize("product", ["linux", "k8s", "postgres", "keycloak-proxy"])

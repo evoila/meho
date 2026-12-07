@@ -334,9 +334,17 @@ from the target over the network.
   high risk.
 - `apply_target_update` takes the lowering away when the `product`,
   `host`, `port`, `fqdn`, `tls_server_name` or `extras.scheme` changes
-  (`drop_lowering_if_moved`, inside the row lock of the change). The
-  stored source goes back to empty, so the target is high risk again. A
-  change of other fields, for example the notes, keeps the lowering.
+  (`drop_lowering_if_moved`, inside the row lock of the change), and the
+  product is `keycloak` before or after the change. The stored source
+  goes back to empty, so the target is high risk again. A `scheme` key
+  that is added or removed, or a value of another JSON type, is a change
+  too: `"scheme": null` is not the same as no `scheme`.
+- A change of other fields, for example the notes, keeps the lowering.
+  A high-risk target at the same `host` or `fqdn` does not take it away
+  either: `mark_after_write` copies no peer mark to a lowered Keycloak
+  target.
+- A target of another product keeps its stored pair on an address
+  change.
 - A write that does not go through `apply_target_update` (a direct
   database update) keeps the lowering.
 

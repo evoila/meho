@@ -21,7 +21,8 @@ and at ``/auth`` (where MEHO's chart serves Keycloak), with the target's
 TLS settings. The realm is the one in the issuer address, else the one the
 discovery document names, else the one in ``keycloak_admin_url``. Every
 entry of a list is read first, and an entry counts as read only when it is
-well formed; then a key that cannot sign a login (by its key type and curve,
+well formed (a signature algorithm in ``alg`` must fit the key type and
+curve); then a key that cannot sign a login (by its key type and curve,
 or because its ``use``, ``key_ops`` or ``alg`` says so) is left out on both
 sides. Both
 lists are public, so no credential is sent. The function opens no database
@@ -88,11 +89,22 @@ _SIGNING_USE: Final = "sig"
 #: The ``key_ops`` that let a public key check a login's signature.
 _SIGNING_OPS: Final = frozenset({"sign", "verify"})
 
-#: The signature algorithms of a key with a public half (RFC 7518, RFC 8037, RFC 8812).
-_SIGNING_ALGS: Final = frozenset(
-    {f"{family}{bits}" for family in ("RS", "PS", "ES") for bits in (256, 384, 512)}
-    | {"ES256K", "EdDSA", "Ed25519", "Ed448"}
-)
+#: The signature algorithms of a key with a public half, each with the key type
+#: and the curves it needs (RFC 7518, RFC 8037, RFC 8812).
+_SIGNING_ALGS: Final[dict[str, tuple[str, frozenset[str] | None]]] = {
+    **{f"{family}{bits}": ("RSA", None) for family in ("RS", "PS") for bits in (256, 384, 512)},
+    "ES256": ("EC", frozenset({"P-256"})),
+    "ES384": ("EC", frozenset({"P-384"})),
+    "ES512": ("EC", frozenset({"P-521"})),
+    "ES256K": ("EC", frozenset({"secp256k1"})),
+    "EdDSA": ("OKP", _SIGNING_OKP_CURVES),
+    "Ed25519": ("OKP", frozenset({"Ed25519"})),
+    "Ed448": ("OKP", frozenset({"Ed448"})),
+}
+
+#: The last path parts of a standard Keycloak key list address, after
+#: ``realms/<realm>``.
+_KEY_LIST_TAIL: Final = ("protocol", "openid-connect", "certs")
 
 _NOT_FOUND: Final = 404
 _OK: Final = 200
@@ -131,7 +143,21 @@ def _well_formed(key: object) -> bool:
     if not isinstance(ops, list) or not all(isinstance(op, str) for op in ops):
         return False
     values = [key.get(name) for name in _PUBLIC_PARTS.get(kty, ("",))]
-    return all(isinstance(value, str) and _BASE64URL.fullmatch(value) for value in values)
+    if not all(isinstance(value, str) and _BASE64URL.fullmatch(value) for value in values):
+        return False
+    return _alg_fits(key)
+
+
+def _alg_fits(key: dict[str, Any]) -> bool:
+    """Whether a signature algorithm in ``alg`` fits the key type and curve.
+
+    An ``alg`` that is not a signature algorithm fits any key.
+    """
+    needs = _SIGNING_ALGS.get(key.get("alg", ""))
+    if needs is None:
+        return True
+    kty, curves = needs
+    return key["kty"] == kty and (curves is None or key.get("crv") in curves)
 
 
 def _can_sign(key: dict[str, Any]) -> bool:
@@ -148,7 +174,7 @@ def _can_sign(key: dict[str, Any]) -> bool:
     return (
         key.get("use") in (None, _SIGNING_USE)
         and (ops is None or bool(_SIGNING_OPS.intersection(ops)))
-        and key.get("alg") in (None, *_SIGNING_ALGS)
+        and (key.get("alg") is None or key["alg"] in _SIGNING_ALGS)
     )
 
 
@@ -194,14 +220,16 @@ def _key_set(jwks: object) -> _KeySet | None:
 
 
 def _key_list_realm(url: str) -> str | None:
-    """The realm of a key list address: the path part after the first part ``realms``.
+    """The realm of a standard Keycloak key list address.
 
-    So a realm with the name ``realms`` is read as ``realms``.
+    It is the path part right before ``/protocol/openid-connect/certs``, after
+    a part ``realms``. So a base path with a part ``realms``, and a realm with
+    the name ``realms``, are read right. ``None`` for any other address.
     """
     segments = [unquote(part) for part in urlsplit(url).path.split("/") if part]
-    if "realms" not in segments[:-1]:
+    if len(segments) < 5 or tuple(segments[-3:]) != _KEY_LIST_TAIL or segments[-5] != "realms":
         return None
-    return segments[segments.index("realms") + 1]
+    return segments[-4]
 
 
 async def _own_login_keys(settings: Settings) -> tuple[str | None, _KeySet | None]:

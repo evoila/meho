@@ -22,7 +22,7 @@ from typing import Any
 import httpx
 import pytest
 import respx
-from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, x25519
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from meho_backplane.auth import jwt
@@ -40,10 +40,9 @@ from ._oidc_jwt_helpers import (
     mock_discovery_and_jwks,
     public_jwks,
 )
-from ._targets_helpers import (
-    _isolated_jwks_cache,  # noqa: F401
-    _settings_env,  # noqa: F401
-)
+from ._targets_helpers import _isolated_jwks_cache, _settings_env
+
+__all__ = ["_isolated_jwks_cache", "_settings_env"]
 
 
 def _okp_jwk(curve: str, kid: str) -> dict[str, Any]:
@@ -52,6 +51,21 @@ def _okp_jwk(curve: str, kid: str) -> dict[str, Any]:
     raw = private.generate().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     x = base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
     return {"kty": "OKP", "crv": curve, "x": x, "kid": kid}
+
+
+def _ec_jwk(curve: str, kid: str) -> dict[str, Any]:
+    """The public entry of a made-up EC key of *curve*, built at run time."""
+    numbers = (
+        ec.generate_private_key({"P-256": ec.SECP256R1(), "P-384": ec.SECP384R1()}[curve])
+        .public_key()
+        .public_numbers()
+    )
+    size = 32 if curve == "P-256" else 48
+
+    def part(value: int) -> str:
+        return base64.urlsafe_b64encode(value.to_bytes(size, "big")).rstrip(b"=").decode()
+
+    return {"kty": "EC", "crv": curve, "x": part(numbers.x), "y": part(numbers.y), "kid": kid}
 
 
 _LOGIN_KEY = make_rsa_keypair("meho-login-kid")
@@ -70,6 +84,15 @@ _SHARED_ENCRYPT_ONLY_JWK = {
 #: A key-agreement key (X25519) and a signing key (Ed25519) both sides share.
 _SHARED_X25519_JWK = _okp_jwk("X25519", "shared-x25519-kid")
 _SHARED_ED25519_JWK = _okp_jwk("Ed25519", "shared-ed25519-kid")
+#: Shared keys whose ``alg`` does not fit the key type or curve, and one whose does.
+_SHARED_RSA_ES256_JWK = {
+    **public_jwks(make_rsa_keypair("shared-rsa-es256-kid"))["keys"][0],
+    "alg": "ES256",
+}
+_SHARED_P256_JWK = _ec_jwk("P-256", "shared-p256-kid")
+_SHARED_P256_ES384_JWK = {**_SHARED_P256_JWK, "alg": "ES384"}
+_SHARED_P256_ES256_JWK = {**_SHARED_P256_JWK, "alg": "ES256"}
+_SHARED_ED25519_ED448_JWK = {**_okp_jwk("Ed25519", "shared-ed-kid"), "alg": "Ed448"}
 #: An entry that says it is an encryption key and holds no key.
 _ENC_ENTRY_WITHOUT_KEY = {"use": "enc"}
 _HOST = "kc-alias.test"
@@ -195,6 +218,13 @@ _ROWS: dict[str, tuple[Answer, Answer, dict[str, Any], dict[str, Any], Any]] = {
         {},
         "same_login_keys",
     ),
+    "a-shared-ec-key-with-its-own-alg": (
+        _keys(_OTHER_JWK, _SHARED_P256_ES256_JWK),
+        _NO_REALM,
+        {"keys": [_LOGIN_JWK, _SHARED_P256_ES256_JWK]},
+        {},
+        "same_login_keys",
+    ),
     "signing-key-match-next-to-an-encryption-key": (
         _keys(_SHARED_ENC_JWK, _LOGIN_JWK),
         _NO_REALM,
@@ -283,6 +313,43 @@ _WRONG_TYPES: dict[str, Any] = {
     "key_ops": "verify",
     "n": 7,
 }
+
+#: Entries whose signature algorithm does not fit the key type or curve.
+_ALG_MISFITS: dict[str, dict[str, Any]] = {
+    "rsa-key-with-an-ec-alg": _SHARED_RSA_ES256_JWK,
+    "p256-key-with-the-alg-of-p384": _SHARED_P256_ES384_JWK,
+    "ed25519-key-with-the-alg-of-ed448": _SHARED_ED25519_ED448_JWK,
+}
+
+for _name, _misfit in _ALG_MISFITS.items():
+    _ROWS[f"a-shared-{_name}"] = (
+        _keys(_OTHER_JWK, _misfit),
+        _NO_REALM,
+        {"keys": [_LOGIN_JWK, _misfit]},
+        {},
+        "not_checked",
+    )
+    _ROWS[f"{_name}-on-meho-side"] = (
+        _NO_REALM,
+        _NO_REALM,
+        {"keys": [_LOGIN_JWK, _misfit]},
+        {},
+        "not_checked",
+    )
+    _ROWS[f"{_name}-on-the-target"] = (
+        _keys(_OTHER_JWK, _misfit),
+        _NO_REALM,
+        _OWN,
+        {},
+        "not_checked",
+    )
+    _ROWS[f"{_name}-on-the-target-plus-a-match"] = (
+        _SAME,
+        _keys(_misfit),
+        _OWN,
+        {},
+        "same_login_keys",
+    )
 
 for _field, _value in _WRONG_TYPES.items():
     _bad_login = {**_LOGIN_JWK, _field: _value}
@@ -587,23 +654,27 @@ async def test_meho_own_list_with_only_an_encryption_entry_without_key_is_not_ch
         assert await keycloak_same_login.same_login_keys(_target()) == "not_checked"
 
 
-async def test_a_login_realm_with_the_name_realms_is_read_as_realms(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("base", "realm"),
+    [("", "realms"), ("/realms", "staff")],
+    ids=["realm-named-realms", "base-path-named-realms"],
+)
+async def test_the_login_realm_is_the_path_part_before_the_key_list_tail(
+    monkeypatch: pytest.MonkeyPatch, base: str, realm: str
 ) -> None:
-    # The issuer address has no realms part; discovery names the realm ``realms``.
+    # The issuer address has no realms part; discovery names the login realm,
+    # under a Keycloak whose base path may itself be ``/realms``.
+    issuer = f"https://keycloak.test{base}/realms/{realm}"
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/")
-    monkeypatch.setenv("KEYCLOAK_DISCOVERY_URL", "https://keycloak.test/realms/realms")
+    monkeypatch.setenv("KEYCLOAK_DISCOVERY_URL", issuer)
     monkeypatch.setenv("KEYCLOAK_ADMIN_URL", "")
     get_settings.cache_clear()
-    own_certs = "https://keycloak.test/realms/realms/protocol/openid-connect/certs"
-    target_certs = f"https://{_HOST}{{}}/realms/realms/protocol/openid-connect/certs"
+    own_certs = f"{issuer}/protocol/openid-connect/certs"
+    target_certs = f"https://{_HOST}{{}}/realms/{realm}/protocol/openid-connect/certs"
 
     with respx.mock as router:
-        router.get("https://keycloak.test/realms/realms/.well-known/openid-configuration").mock(
-            return_value=httpx.Response(
-                200,
-                json={"issuer": "https://keycloak.test/realms/realms", "jwks_uri": own_certs},
-            )
+        router.get(f"{issuer}/.well-known/openid-configuration").mock(
+            return_value=httpx.Response(200, json={"issuer": issuer, "jwks_uri": own_certs})
         )
         router.get(own_certs).mock(return_value=httpx.Response(200, json=_OWN))
         router.get(target_certs.format("")).mock(side_effect=_SAME)
@@ -612,6 +683,6 @@ async def test_a_login_realm_with_the_name_realms_is_read_as_realms(
         sent = [call.request.url.path for call in router.calls if call.request.url.host == _HOST]
 
     assert sorted(sent) == [
-        "/auth/realms/realms/protocol/openid-connect/certs",
-        "/realms/realms/protocol/openid-connect/certs",
+        f"/auth/realms/{realm}/protocol/openid-connect/certs",
+        f"/realms/{realm}/protocol/openid-connect/certs",
     ]

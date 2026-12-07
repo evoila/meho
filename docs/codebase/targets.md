@@ -380,8 +380,9 @@ server name). No product path calls them yet.
   cache. Its login realm is the one in `keycloak_issuer_url`, else the
   one the discovery document names (in its key list address, else in its
   issuer), else the one in `keycloak_admin_url`. The realm of a key list
-  address is the path part after the first part `realms`, so a realm
-  with the name `realms` is read as `realms`. It reads the list of the same realm from
+  address is the path part right before `/protocol/openid-connect/certs`,
+  after a part `realms`. So a base path with a part `realms`, and a realm
+  with the name `realms`, are read right. It reads the list of the same realm from
   the target, with the target's TLS settings (`verify_tls`,
   `tls_ca_pin`, `tls_server_name`). Both lists are public, so MEHO sends
   no credential.
@@ -399,7 +400,9 @@ server name). No product path calls them yet.
 - Every entry of a list is read first. An entry counts as read only when
   it is well formed: `kty`, `use`, `alg` and `kid` are strings,
   `key_ops` is a list of strings, and the key numbers are there and can
-  be read. Any other entry makes the list incomplete, whatever its `use`
+  be read. A signature algorithm in `alg` must fit the key: `RS*` and
+  `PS*` need an RSA key, `ES256` an EC key of the curve P-256 (and so on),
+  `EdDSA` an OKP key of the curve Ed25519 or Ed448. Any other entry makes the list incomplete, whatever its `use`
   says. No entry makes the check fail with an error of its own.
 - Then only keys that can sign a login are compared, on both sides. A key
   counts as a signing key only when it can sign: its key type is RSA or

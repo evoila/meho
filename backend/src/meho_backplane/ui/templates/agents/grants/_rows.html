@@ -45,7 +45,7 @@
               elevation
             </span>
             <span class="block text-muted" data-expires-at="{{ grant.expires_at.isoformat() }}">
-              auto-expires {{ grant.expires_at.isoformat() }}
+              auto-expires <time datetime="{{ grant.expires_at.isoformat() }}">{{ grant.expires_at.strftime("%Y-%m-%d %H:%M UTC") }}</time>
             </span>
           {% else %}
             <span class="text-subtle">permanent</span>
@@ -53,7 +53,7 @@
         </td>
         <td class="text-xs break-all max-w-[12rem]">{{ grant.created_by_sub }}</td>
         <td class="text-xs text-muted" data-created-at="{{ grant.created_at.isoformat() }}">
-          {{ grant.created_at.isoformat() }}
+          <time datetime="{{ grant.created_at.isoformat() }}">{{ grant.created_at.strftime("%Y-%m-%d %H:%M UTC") }}</time>
         </td>
         <td class="text-right whitespace-nowrap">
           <a

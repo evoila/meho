@@ -507,14 +507,13 @@ def parse_file_write_output(
     when the script made one and it is still on the host: a rollback moves it
     back over the file, so a rolled-back write names no backup. A failed backup,
     a backup path that is a folder and a failed move back raise
-    :class:`LinuxWriteOwnMessageError` with a fixed sentence and no host text.
+    :class:`LinuxWriteOwnMessageError` with a fixed sentence that holds no path
+    and no host text.
     """
     status = set(stdout.splitlines())
-    backup_file = confined_path + _BACKUP_SUFFIX
     if _FILE_WRITE_BACKUP_IS_FOLDER in status:
         raise LinuxWriteOwnMessageError(
-            f"backup failed: the backup path {backup_file!r} is a folder, "
-            "so the file was not changed"
+            "backup failed: the backup place of this file is a folder, so the file was not changed"
         )
     if _FILE_WRITE_BACKUP_FAILED in status:
         raise LinuxWriteOwnMessageError(
@@ -522,12 +521,12 @@ def parse_file_write_output(
         )
     if _FILE_WRITE_RESTORE_FAILED in status:
         raise LinuxWriteOwnMessageError(
-            f"validate failed and the old content could not be put back: "
-            f"{confined_path!r} holds the new content, and the old content is "
-            f"in the backup {backup_file!r}"
+            "validate failed and the old content could not be put back: the file holds "
+            f"the new content, and a file with the suffix {_BACKUP_SUFFIX} next to it "
+            "may hold the old content"
         )
     made_backup = backup and _FILE_WRITE_BACKUP_MADE in status
-    backup_path = backup_file if made_backup else None
+    backup_path = confined_path + _BACKUP_SUFFIX if made_backup else None
     if _FILE_WRITE_VALIDATE_FAILED in status:
         return {
             "written": False,

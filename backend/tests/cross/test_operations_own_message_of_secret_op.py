@@ -522,11 +522,15 @@ async def test_dispatch_of_rke2_token_rotate_without_sudo_is_an_error_with_its_r
 _FILE_WRITE = next(op for op in LINUX_OPS if op.op_id == "linux.file.write")
 
 
-async def _file_write_with_a_failed_backup(
-    operator: Operator, target: Any, params: dict[str, Any]
+_SAMPLE_WRITE_PATH = "/etc/app/sample-payroll-export.conf"
+_SAMPLE_FILE_NAME = "sample-payroll-export"
+
+
+async def _file_write_with_host_output(
+    operator: Operator, target: Any, stdout: str, exit_status: int
 ) -> Any:
     connector = LinuxSshConnector()
-    proc = MagicMock(stdout="===MEHO_WRITE_BACKUP_FAILED===\n", stderr="", exit_status=4)
+    proc = MagicMock(stdout=stdout, stderr="", exit_status=exit_status)
     secret = {"username": "root", "sudo_password": "not-a-real-sudo-pass"}
     with (
         patch.object(connector, "_resolve_secret", AsyncMock(return_value=secret)),
@@ -536,24 +540,72 @@ async def _file_write_with_a_failed_backup(
         ),
     ):
         return await linux_file_write(
-            connector, target, {"path": "/etc/app/app.conf", "content": "x"}, operator
+            connector,
+            target,
+            {"path": _SAMPLE_WRITE_PATH, "content": "x", "validate_command": "false"},
+            operator,
         )
+
+
+async def _file_write_backup_copy_failed(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_BACKUP_FAILED===\n", 4
+    )
+
+
+async def _file_write_backup_place_is_a_folder(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_BACKUP_IS_FOLDER===\n", 4
+    )
+
+
+async def _file_write_restore_failed(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_BACKUP_MADE===\n===MEHO_WRITE_RESTORE_FAILED===\n", 5
+    )
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_dispatch_env")
-async def test_dispatch_of_file_write_with_a_failed_backup_shows_the_fixed_sentence() -> None:
+@pytest.mark.parametrize(
+    ("handler", "sentence"),
+    [
+        (
+            _file_write_backup_copy_failed,
+            "backup failed: the copy of the file could not be made, so the file was not changed",
+        ),
+        (
+            _file_write_backup_place_is_a_folder,
+            "backup failed: the backup place of this file is a folder, so the file was not changed",
+        ),
+        (
+            _file_write_restore_failed,
+            "validate failed and the old content could not be put back: the file holds the "
+            "new content, and a file with the suffix .meho.bak next to it may hold the old "
+            "content",
+        ),
+    ],
+    ids=["backup-copy-failed", "backup-place-is-a-folder", "restore-failed"],
+)
+async def test_dispatch_of_file_write_errors_shows_the_fixed_sentence_and_no_path(
+    handler: Any, sentence: str
+) -> None:
     tags = list(_FILE_WRITE.tags)
     assert sends_secret(_FILE_WRITE.op_id, tags)
 
-    result, payload = await _dispatch(
-        _file_write_with_a_failed_backup, op_id=_FILE_WRITE.op_id, tags=tags
-    )
+    result, payload = await _dispatch(handler, op_id=_FILE_WRITE.op_id, tags=tags)
 
     assert result.status == "error"
     assert result.extras["exception_class"] == "LinuxWriteOwnMessageError"
-    assert result.extras["exception_message"] == (
-        "backup failed: the copy of the file could not be made, so the file was not changed"
-    )
+    assert result.extras["exception_message"] == sentence
     assert payload["error"]["exception_message"] == result.extras["exception_message"]
     assert VENDOR_TEXT_WITHHELD not in result.model_dump_json()
+    assert _SAMPLE_FILE_NAME not in (result.error or "")
+    assert _SAMPLE_FILE_NAME not in json.dumps(result.extras)
+    assert _SAMPLE_FILE_NAME not in json.dumps(payload["error"])

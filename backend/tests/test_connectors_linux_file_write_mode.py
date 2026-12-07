@@ -188,12 +188,12 @@ def test_backup_path_that_is_a_folder_stops_the_write(tmp_path: Path) -> None:
             str(target), proc.stdout, proc.returncode, backup=True, validated=True
         )
     assert str(raised.value) == (
-        f"backup failed: the backup path {str(target) + '.meho.bak'!r} is a folder, "
-        "so the file was not changed"
+        "backup failed: the backup place of this file is a folder, so the file was not changed"
     )
+    assert str(target) not in str(raised.value)
 
 
-def test_failed_restore_is_an_error_that_names_the_backup(tmp_path: Path) -> None:
+def test_failed_restore_is_an_error_with_a_fixed_sentence(tmp_path: Path) -> None:
     """When the backup cannot be moved back, the answer never says "rolled back"."""
     target = tmp_path / "app.conf"
     target.write_text("old\n")
@@ -220,9 +220,10 @@ def test_failed_restore_is_an_error_that_names_the_backup(tmp_path: Path) -> Non
             str(target), proc.stdout, proc.returncode, backup=True, validated=True
         )
     assert str(raised.value) == (
-        f"validate failed and the old content could not be put back: {str(target)!r} "
-        f"holds the new content, and the old content is in the backup {str(backup_file)!r}"
+        "validate failed and the old content could not be put back: the file holds the new "
+        "content, and a file with the suffix .meho.bak next to it may hold the old content"
     )
+    assert str(target) not in str(raised.value)
 
 
 def test_validator_output_never_reads_as_a_status_line(tmp_path: Path) -> None:

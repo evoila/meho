@@ -697,8 +697,11 @@ it although `file.write` hides host text.
 
 After a failed validation, `rolled_back: true` means the backup was moved
 back over the file. When that move fails, the op ends as an error with a
-fixed sentence that names the file and the backup that holds the old
-content.
+fixed sentence: the old content could not be put back, the file holds the
+new content, and a file with the suffix `.meho.bak` next to it may hold the
+old content. The two fixed sentences of a failed backup and a failed move
+back name no path, so no file name from the request reaches the answer or
+the audit row.
 
 The validate command writes to stderr. So nothing it prints can look like a
 status line of the script.

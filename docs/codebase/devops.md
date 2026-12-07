@@ -3249,6 +3249,14 @@ checks: it installs nothing and changes no apt file. The setting
 `MEHO_CI_I18N_DIR` gives another folder than `/usr/share/i18n`; the tests
 use it for their fake locale files.
 
+The check asks the archive for a file, not for a folder:
+`dists/<release>/InRelease`, which every release has. The archive can
+answer 403 for a folder while its files answer 200. `<release>` is the
+release name of the runner image (for example `noble`), from
+`UBUNTU_CODENAME` or else `VERSION_CODENAME` in `/etc/os-release`. Without
+a release name the check fails. The setting `MEHO_CI_OS_RELEASE` gives
+another file than `/etc/os-release`; the tests use it.
+
 In the worst case that still passes, the five hosts and the archive take 11
 minutes (two tries of 30 seconds, two pauses and a third try of 30 seconds
 each) and the pulls take 155 seconds (three tries of 45 seconds and two

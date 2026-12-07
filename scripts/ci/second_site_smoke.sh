@@ -191,12 +191,15 @@ in_image() {
 # Prints the Ubuntu release name of the runner image, for example noble.
 # UBUNTU_CODENAME wins over VERSION_CODENAME, so an image built on Ubuntu
 # still gives the name the Ubuntu archive knows.
+# A value may stand in double quotes, in single quotes or in no quotes.
 release_name() {
   local key value ubuntu="" version=""
+  local double_quoted='^"(.*)"$' single_quoted="^'(.*)'$"
   [[ -r "${os_release}" ]] || return 0
   while IFS='=' read -r key value || [[ -n "${key}" ]]; do
-    value="${value%\"}"
-    value="${value#\"}"
+    if [[ "${value}" =~ ${double_quoted} || "${value}" =~ ${single_quoted} ]]; then
+      value="${BASH_REMATCH[1]}"
+    fi
     case "${key}" in
       UBUNTU_CODENAME) ubuntu="${value}" ;;
       VERSION_CODENAME) version="${value}" ;;

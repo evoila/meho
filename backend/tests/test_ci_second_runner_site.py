@@ -38,6 +38,7 @@ import stat
 import subprocess
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -2937,6 +2938,26 @@ def test_smoke_counts_only_a_2xx_answer_of_the_archive(tmp_path: Path) -> None:
     assert "did not answer (HTTP status 502)" in result.stdout
 
 
+def _archive_urls(calls: list[str]) -> list[str]:
+    """The addresses of the curl calls whose host is the Ubuntu archive."""
+    urls = [call.split()[-1] for call in calls if call.split()]
+    return [url for url in urls if urlsplit(url).hostname == "archive.ubuntu.com"]
+
+
+@pytest.mark.parametrize(
+    "os_release",
+    ["VERSION_CODENAME='jammy'\n", 'VERSION_CODENAME="jammy"\n', "VERSION_CODENAME=jammy\n"],
+)
+def test_smoke_reads_the_release_name_in_each_quote_style(tmp_path: Path, os_release: str) -> None:
+    result, calls = _smoke(
+        tmp_path, _ADDRESS, _REACH, packages=True, locale_files=_LOCALE_FILES, os_release=os_release
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    url = f"{_ARCHIVE_ROOT}dists/jammy/InRelease"
+    assert _archive_urls(calls) == [url]
+    assert f"Ubuntu packages: the archive {url} answered" in result.stdout
+
+
 @pytest.mark.parametrize(
     ("os_release", "release"),
     [
@@ -2953,7 +2974,7 @@ def test_smoke_asks_the_archive_for_the_inrelease_file_of_the_release(
     )
     assert result.returncode == 0, result.stdout + result.stderr
     url = f"http://archive.ubuntu.com/ubuntu/dists/{release}/InRelease"
-    assert [call.split()[-1] for call in calls if "archive.ubuntu.com" in call] == [url]
+    assert _archive_urls(calls) == [url]
     assert f"Ubuntu packages: the archive {url} answered" in result.stdout
 
 
@@ -2978,7 +2999,7 @@ def test_smoke_fails_when_the_archive_refuses_the_file(tmp_path: Path) -> None:
 def test_smoke_fails_without_a_release_name(tmp_path: Path, os_release: str | None) -> None:
     result, calls = _smoke(tmp_path, _ADDRESS, _REACH, packages=True, os_release=os_release)
     assert result.returncode == 1
-    assert not any("archive.ubuntu.com" in call for call in calls)
+    assert _archive_urls(calls) == []
     assert f"Ubuntu archive {_ARCHIVE_ROOT} did not answer (no Ubuntu release name in" in (
         result.stdout
     )

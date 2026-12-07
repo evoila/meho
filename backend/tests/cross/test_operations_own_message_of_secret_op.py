@@ -567,7 +567,33 @@ async def _file_write_restore_failed(
     operator: Operator, target: Any, params: dict[str, Any]
 ) -> Any:
     return await _file_write_with_host_output(
-        operator, target, "===MEHO_WRITE_BACKUP_MADE===\n===MEHO_WRITE_RESTORE_FAILED===\n", 5
+        operator, target, "===MEHO_WRITE_RESTORE_FAILED===\n", 5
+    )
+
+
+async def _file_write_path_is_a_folder(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_TARGET_IS_FOLDER===\n", 4
+    )
+
+
+async def _file_write_keep_failed(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
+    return await _file_write_with_host_output(operator, target, "===MEHO_WRITE_KEEP_FAILED===\n", 4)
+
+
+async def _file_write_remove_failed(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_REMOVE_FAILED===\n", 5
+    )
+
+
+async def _file_write_backup_not_placed(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_BACKUP_NOT_PLACED===\n", 6
     )
 
 
@@ -587,11 +613,38 @@ async def _file_write_restore_failed(
         (
             _file_write_restore_failed,
             "validate failed and the old content could not be put back: the file holds the "
-            "new content, and a file with the suffix .meho.bak next to it may hold the old "
-            "content",
+            "new content, and a file whose name starts with .meho-keep. in the same folder "
+            "holds the old content",
+        ),
+        (
+            _file_write_path_is_a_folder,
+            "the path is a folder, not a file, so nothing was changed",
+        ),
+        (
+            _file_write_keep_failed,
+            "the old content could not be kept for the time of the check, so the file was "
+            "not changed",
+        ),
+        (
+            _file_write_remove_failed,
+            "validate failed and the new file could not be removed: the file holds the new content",
+        ),
+        (
+            _file_write_backup_not_placed,
+            "the new content is written and the check passed, but the backup could not be "
+            "put in its place: a file whose name starts with .meho-keep. in the same folder "
+            "holds the old content",
         ),
     ],
-    ids=["backup-copy-failed", "backup-place-is-a-folder", "restore-failed"],
+    ids=[
+        "backup-copy-failed",
+        "backup-place-is-a-folder",
+        "restore-failed",
+        "path-is-a-folder",
+        "keep-failed",
+        "remove-failed",
+        "backup-not-placed",
+    ],
 )
 async def test_dispatch_of_file_write_errors_shows_the_fixed_sentence_and_no_path(
     handler: Any, sentence: str

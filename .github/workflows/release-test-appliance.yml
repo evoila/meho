@@ -18,7 +18,9 @@
 #   5. meho-host check: no red line; the firewall and the CIS profile ok.
 #   6. A scan of every TCP port from the runner: only 80 and 443 answer, and
 #      22 only from the admin network; 22 refuses a password.
-#   7. The test VMs are deleted, also when a step failed.
+#   7. The test VMs are deleted when the test passed or was stopped. After
+#      a failure they stay for a look at the console, and the next run
+#      stops at once while they are there: they hold the test addresses.
 #
 # The update part (the previous release's appliance updated in place with
 # the OS-package file) follows when the OS-package file is published.
@@ -91,9 +93,12 @@ jobs:
       group: ${{ inputs.build_run_id != '' && 'appliance-build' || format('release-test-appliance-{0}', github.run_id) }}
       cancel-in-progress: false
     runs-on: meho-runners-ci
-    # Two imports of a large OVA, first start with the core install (up to
-    # 40 minutes, both at once), the checks and two port scans.
-    timeout-minutes: 180
+    # The OVA download (up to about 40 minutes), two imports, first start
+    # with the core install (both at once), the checks and two port scans.
+    # Above the first-login step's own limit: a step that runs out of time
+    # fails, so the VMs stay. When the whole job runs out of time, GitHub
+    # stops it, and the VMs are deleted as after a stop.
+    timeout-minutes: 200
     permissions:
       contents: read
       actions: read
@@ -260,6 +265,11 @@ jobs:
             echo "MEHO_TEST_NTP=ntp.ubuntu.com"
           } >> "${GITHUB_ENV}"
 
+      - name: Check that no test VMs of an earlier run are left
+        run: |
+          set -euo pipefail
+          "${TEST}" no-old-vms
+
       - name: Import the OVA twice with the wizard fields
         run: |
           set -euo pipefail
@@ -267,6 +277,9 @@ jobs:
           "${TEST}" import "${VM_B}" "${OVA}" "${ADDRESS_B}" "${HOST_B}" "${ADMIN_NETWORK}"
 
       - name: First Linux login and first start
+        # release-test.sh waits up to 40 minutes for the login and 60 for
+        # first start on A; B starts at the same time, so it is quick.
+        timeout-minutes: 110
         run: |
           set -euo pipefail
           "${TEST}" first-login "${IP_A}"
@@ -355,4 +368,13 @@ jobs:
       - name: Name the test VMs that stay
         if: failure()
         run: |
-          echo "::warning::The test failed, so its VMs stay for a look at the console: ${VM_A} and ${VM_B}. Delete them by hand in vCenter when done: the lab has no room for the next build while they run."
+          # Only the VMs that exist: an early step may fail before the import.
+          kept=()
+          for vm in "${VM_A}" "${VM_B}"; do
+            if [[ -n "$(govc find -type m -name "${vm}" 2>/dev/null)" ]]; then
+              kept+=("${vm}")
+            fi
+          done
+          if [[ "${#kept[@]}" -gt 0 ]]; then
+            echo "::warning::These test VMs stay for a look at the console: ${kept[*]}. Delete them by hand in vCenter when done: the next test run stops while they are there."
+          fi

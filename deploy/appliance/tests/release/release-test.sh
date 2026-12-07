@@ -17,11 +17,15 @@
 #       password from standard input.
 #   admin-network <address> <range>
 #       Change the appliance's admin network with meho-host, and answer its
-#       question when the new range leaves out this machine.
+#       question when the new range leaves out this machine. meho-host's
+#       output is shown only on a failure, with every IPv4 address hidden.
 #   ports <address> <ssh: open|closed>
 #       Scan every TCP port from here. Only 80 and 443 may answer, and 22
 #       only when it is open for this address; then 22 must refuse a
 #       password.
+#   no-old-vms
+#       Stop when VMs of an earlier test run (meho-release-test-*) are still
+#       there: they hold the test addresses.
 #   destroy <vm>...
 #       Delete the test VMs that exist. A VM that is not there is fine; a
 #       failed lookup is not.
@@ -119,9 +123,17 @@ command_root() {
 
 command_admin_network() {
     (($# == 2)) || usage
-    # meho-host asks "Type yes" when the new range leaves out the SSH client.
+    local out
+    # meho-host asks "Type yes" when the new range leaves out the SSH client,
+    # and its warning names the address that SSH comes from: a lab address,
+    # and the job log is public. So its output is kept, and shown only on a
+    # failure, with every IPv4 address hidden.
     # shellcheck disable=SC2016 # $1 is the remote sh's argument
-    command_root "$1" sh -c 'echo yes | meho-host admin-network "$1"' sh "$2"
+    if ! out=$(command_root "$1" sh -c 'echo yes | meho-host admin-network "$1"' sh "$2" 2>&1); then
+        sed -E 's/[0-9]+(\.[0-9]+){3}/<address>/g' <<<"$out" >&2
+        fail "meho-host admin-network failed; its output is above, with the addresses hidden."
+    fi
+    ok "meho-host changed the admin network"
 }
 
 command_ports() {
@@ -151,6 +163,16 @@ command_ports() {
     ok "SSH takes keys only: $methods"
 }
 
+command_no_old_vms() {
+    (($# == 0)) || usage
+    local found
+    found=$(govc find -type m -name 'meho-release-test-*') || fail "could not look for old test VMs in vCenter."
+    # Names only: the full path names the lab's datacenter and folder.
+    [[ -z $found ]] ||
+        fail "VMs of an earlier test run are still there: $(awk -F/ '{ print $NF }' <<<"$found" | xargs). They hold the test addresses. Read their console if needed, delete them in vCenter, then run the test again."
+    ok "no VMs of an earlier test run"
+}
+
 command_destroy() {
     local vm found rc=0
     for vm in "$@"; do
@@ -178,6 +200,7 @@ main() {
         first-login) command_first_login "$@" ;;
         root) command_root "$@" ;;
         admin-network) command_admin_network "$@" ;;
+        no-old-vms) command_no_old_vms "$@" ;;
         ports) command_ports "$@" ;;
         destroy) command_destroy "$@" ;;
         *) usage ;;

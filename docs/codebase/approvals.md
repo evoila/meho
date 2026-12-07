@@ -4550,7 +4550,8 @@ With the switch off, every operation keeps its level and its mark.
 A later step lets MEHO ask for a passkey touch before a `dangerous` or
 `destructive` approval (setting `APPROVAL_PRESENCE_TOUCH`, off by
 default). This section is the Keycloak part. It is inert until MEHO
-asks for the touch level; nothing in the backplane reads it yet.
+asks for the touch level. The console asks for it when the setting is
+`observe` (see "Passkey touch in the console" below).
 
 * **Realm file** (`deploy/charts/meho/charts/keycloak/files/meho-realm.json`):
   the realm attribute `acr.loa.map` maps `meho-touch` to level 3 (level 2
@@ -4698,6 +4699,91 @@ deletes rows that were never used and are older than 14 days. Used rows
 stay: the audit row names them by `challenge_id`. The table has no foreign
 key to the tenant, so rows of a deleted tenant stay until this clean-up
 removes them (used rows stay for good). The rows hold only hashes.
+
+## Passkey touch in the console (`APPROVAL_PRESENCE_TOUCH=observe`, #6215)
+
+With `APPROVAL_PRESENCE_TOUCH=observe`, a console approve of a
+`dangerous` or `destructive` request also runs a passkey touch. The
+sign-in check of today still decides. The touch is only recorded: a
+failed touch never blocks the approval, and the audit row says why it
+failed. `safe` and `caution` approvals do not change. With the setting
+`off` (the default) nothing changes for anyone. Any other value stops
+the start. `/ready` shows the value as `approval_queue.presence_touch`.
+
+Code: `ui/routes/approvals/touch.py` (the routes and the way back),
+`ui/auth/touch_token.py` (the ID token checks),
+`operations/approval_presence.py` (`touch_applies`, `open_touch`).
+Templates: `approvals/_touch.html` (the card), `approvals/touch.html`
+(the result page).
+
+**What the person sees.**
+
+1. In the approval window, the confirm step says "You will confirm with
+   your passkey". Its button opens the touch card.
+2. The card shows the request (operation, connector, target, risk
+   level, who asked), the 6-character match code and the button "Touch
+   to approve". The match code names this request; it is good for
+   `APPROVAL_PRESENCE_TOUCH_VALID_SECONDS`.
+3. The button sends the browser to Keycloak. The person touches the
+   passkey and comes back to the result page.
+4. A person with no passkey reads one sentence on the card that says
+   where to add one (the account page of Keycloak), and uses "Approve
+   without a passkey". That button is the normal approve.
+
+**Routes.**
+
+| Route | What it does |
+| --- | --- |
+| `GET /ui/approvals/{id}/touch` (htmx, from the approval window) | Makes the touch challenge (`start_touch`, channel `web`) and renders the card. A person who cannot approve the request now (may not approve, sign-in too old, request decided, not one of the two levels, setting off) gets the normal approval window and no challenge. |
+| `GET /ui/approvals/{id}/touch` (a page load) | The result page: where the request is now, and one sentence about the touch. Makes no challenge. |
+| `POST /ui/approvals/{id}/touch/start` | Session and CSRF checked like every console POST (`ui/csrf.py`). Takes the `challenge_id` of the card. Sends the browser to Keycloak with the console client: `acr_values=meho-touch`, `nonce` = the binding hash, PKCE. It does not send `max_age=0` (that asks for the password again). A challenge that can no longer be used gets a new card with a new match code. |
+| `GET /ui/auth/callback` | The way back. It is the one return address the console client has in Keycloak, so the login and the touch share it. The server-side flow of the `state` says which one it is (`PendingFlow.touch`); a touch goes to `handle_touch_callback`. |
+
+**The way back** (`handle_touch_callback`), in this order:
+
+1. Take the flow of the `state` and check the browser cookie of the
+   flow, as the login does. A failure is a `400`; nothing is approved.
+2. Find the console session that started the touch. The flow keeps its
+   id, because a browser leaves the `SameSite=Strict` session cookie out
+   when Keycloak sends it back. An ended session goes to the login. A
+   callback that carries the cookie of another console session is a
+   `403`. Nothing is approved in either case.
+3. Swap the code for tokens and keep only the ID token. The other
+   tokens are dropped. The callback never makes or replaces a console
+   session and stores no token.
+4. Check the ID token: the signature against the realm keys, the
+   issuer, the audience (the console client) and the end time
+   (`read_touch_id_token`). Then, each with its own reason
+   (`check_touch_claims`): `sub` is the console person; `nonce` is the
+   binding hash; `auth_time` is not before the challenge was made (the
+   token clock leeway `KEYCLOAK_JWT_LEEWAY_SECONDS` applies); `acr` is
+   `meho-touch`; `amr` has `hwk`. The level, the `nonce` and the time
+   decide; `amr` alone never does.
+5. Approve with the sign-in check of today (`_commit_decision`). In the
+   same transaction, a good touch marks its challenge used (`use_touch`:
+   unused, not ended, the request unchanged). When the approve is
+   refused, the transaction rolls back and the challenge stays unused.
+6. Send the browser to the result page.
+
+**What is recorded.** The `approval_auth` block of the
+`approval.decision` audit row gets
+`presence_observe: {"result": ..., "challenge_id": ...}`. `result` is
+`ok` or one reason:
+
+| Reason | Meaning |
+| --- | --- |
+| `keycloak_refused` | Keycloak sent an error instead of a code. |
+| `code_exchange_failed`, `keycloak_unreachable` | The code could not be swapped for tokens. |
+| `id_token_missing`, `id_token_invalid`, `keys_unavailable` | No ID token, a token that fails the signature or standard checks, or the realm keys could not be loaded. |
+| `other_person`, `nonce_mismatch`, `auth_time_before_challenge`, `acr_not_touch_level`, `amr_without_passkey` | One claim check failed. |
+| `not_found`, `used`, `expired`, `request_changed` | The challenge row could not be used. |
+
+The `presence` and `binding` fields stay empty in `observe`: they mean
+that a touch decided, and here the sign-in decided. An approve with
+"Approve without a passkey" has no `presence_observe`.
+
+Tests: `tests/test_ui_approvals_touch.py` (a fake Keycloak that signs
+ID tokens).
 
 ## Catalog `safety_level` on every envelope (#1855)
 

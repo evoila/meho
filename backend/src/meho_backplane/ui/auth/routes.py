@@ -117,6 +117,7 @@ from meho_backplane.ui.auth.flow import (
     TokenExchangeResult,
     build_authorization_request,
     exchange_code_for_tokens,
+    get_verifier_store,
     resolve_oidc_endpoints,
 )
 from meho_backplane.ui.auth.session_cookie import SESSION_COOKIE_NAME, read_session_cookie
@@ -237,7 +238,7 @@ def login_binding_cookie_name(state: str) -> str:
     return f"{LOGIN_BINDING_COOKIE_PREFIX}{digest}"
 
 
-def set_login_binding_cookie(response: RedirectResponse, state: str, browser_binding: str) -> None:
+def set_login_binding_cookie(response: Response, state: str, browser_binding: str) -> None:
     """Attach the short-lived login-binding cookie to *response* (F10, #272).
 
     Sets the per-flow secret :func:`~meho_backplane.ui.auth.flow.
@@ -701,6 +702,14 @@ async def _handle_callback(
     # re-parses the full URL); the typed extraction here exists purely
     # so the OpenAPI document lists the parameter.
     del code
+    # The passkey touch of a console approve comes back to this address
+    # too: it is the one return address the console client has in Keycloak
+    # (#6215). The server-side flow of the ``state`` says which of the two
+    # this is. A touch never makes or replaces a console session.
+    if state and await get_verifier_store().is_touch(state):
+        from meho_backplane.ui.routes.approvals.touch import handle_touch_callback
+
+        return await handle_touch_callback(request, state=state, idp_error=error)
     if error:
         _raise_idp_error(error, error_description)
     # The login-binding cookie the initiating browser holds for this

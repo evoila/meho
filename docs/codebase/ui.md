@@ -50,6 +50,7 @@ own page:
 | Surface | Described in |
 | --- | --- |
 | `/ui/approvals` | [`approvals.md`](approvals.md) |
+| `/ui/approvals/{id}/touch`, `/ui/approvals/{id}/touch/start` | "Passkey touch routes" below, and "Passkey touch in the console" in [`approvals.md`](approvals.md) |
 | `/ui/audit` | [`audit_query.md`](audit_query.md) and "Tenant on the audit and approvals pages" below |
 | `/ui/scheduler` | [`scheduler.md`](scheduler.md) |
 | `/ui/runners` | [`satellite-runner.md`](satellite-runner.md) |
@@ -1442,6 +1443,26 @@ The web console is the one place where MEHO shows a secret value.
   | `error` | `failed` | The lookup or the read stopped on an error, for example a database error. `not_found` comes only from a lookup that answered "no such request". |
 - Tests: `backend/tests/test_ui_secret_values.py`,
   `backend/tests/test_ui_vault.py`, `backend/tests/test_ui_operations.py`.
+
+## Passkey touch routes
+
+With `APPROVAL_PRESENCE_TOUCH=observe`, the approve of a `dangerous` or
+`destructive` request in the console goes through a passkey touch
+(`ui/routes/approvals/touch.py`). The full description is in
+[`approvals.md`](approvals.md), "Passkey touch in the console".
+
+- `GET /ui/approvals/{id}/touch`: as an htmx request from the approval
+  window it makes a touch challenge and renders the touch card
+  (`approvals/_touch.html`) into the window. As a page load it renders
+  the result page (`approvals/touch.html`) and makes no challenge.
+- `POST /ui/approvals/{id}/touch/start`: checks the session and the CSRF
+  token like every other console POST, then sends the browser to
+  Keycloak. For an htmx request the answer is `204` with `HX-Redirect`,
+  so the browser loads the Keycloak page as a full page; else it is a
+  `303`.
+- `GET /ui/auth/callback`: Keycloak sends the browser back here after a
+  login and after a touch. The route reads the kind from the stored flow
+  of the `state`. A touch never makes or replaces a console session.
 
 ## Approval notifications
 

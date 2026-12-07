@@ -92,15 +92,48 @@ def system_operator(tenant_id: uuid.UUID) -> Operator:
 
 
 async def _stored_hints(session: AsyncSession, target: Any) -> TopologyHints:
-    """The live probe-made nodes of *target* and the edges between them, as hints."""
+    """The live probe-made nodes of *target* and the edges between them, as hints.
+
+    Also the nodes (not another target's own node) that an edge written by
+    the target's product links to them: a node two targets of one product
+    shared carries the id of the last one, and its edge keeps the claim of
+    the other. The node ids stay in the
+    database (subqueries), so a large target stays under the limit of bind
+    parameters.
+    """
+    product = getattr(target, "product", None)
+    own = sa.select(GraphNode.id).where(
+        GraphNode.tenant_id == target.tenant_id,
+        GraphNode.target_id == target.id,
+        GraphNode.source == "auto",
+        GraphNode.last_seen.is_not(None),
+    )
+    edge_filter = (
+        GraphEdge.tenant_id == target.tenant_id,
+        GraphEdge.source == "auto",
+        GraphEdge.last_seen.is_not(None),
+        GraphEdge.discovered_by == product,
+        sa.or_(GraphEdge.from_node_id.in_(own), GraphEdge.to_node_id.in_(own)),
+    )
+    ends = sa.union(
+        sa.select(GraphEdge.from_node_id).where(*edge_filter),
+        sa.select(GraphEdge.to_node_id).where(*edge_filter),
+    )
     nodes = (
         (
             await session.execute(
                 sa.select(GraphNode).where(
                     GraphNode.tenant_id == target.tenant_id,
-                    GraphNode.target_id == target.id,
                     GraphNode.source == "auto",
                     GraphNode.last_seen.is_not(None),
+                    sa.or_(
+                        GraphNode.id.in_(own),
+                        sa.and_(
+                            GraphNode.id.in_(ends),
+                            GraphNode.discovered_by == product,
+                            GraphNode.kind != "target",
+                        ),
+                    ),
                 )
             )
         )
@@ -108,21 +141,7 @@ async def _stored_hints(session: AsyncSession, target: Any) -> TopologyHints:
         .all()
     )
     by_id = {n.id: n for n in nodes}
-    edges = (
-        (
-            await session.execute(
-                sa.select(GraphEdge).where(
-                    GraphEdge.tenant_id == target.tenant_id,
-                    GraphEdge.from_node_id.in_(list(by_id)),
-                    GraphEdge.to_node_id.in_(list(by_id)),
-                    GraphEdge.source == "auto",
-                    GraphEdge.last_seen.is_not(None),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
+    edges = (await session.execute(sa.select(GraphEdge).where(*edge_filter))).scalars().all()
     return TopologyHints(
         nodes=tuple(NodeHint(kind=n.kind, name=n.name) for n in nodes),
         edges=tuple(
@@ -134,6 +153,7 @@ async def _stored_hints(session: AsyncSession, target: Any) -> TopologyHints:
                 kind=e.kind,
             )
             for e in edges
+            if e.from_node_id in by_id and e.to_node_id in by_id
         ),
         discovered_at=datetime.now(UTC),
     )
@@ -156,11 +176,10 @@ async def _discover_one(target: Any, session: AsyncSession | None = None) -> Tar
         connector = get_or_create_connector_instance(resolve_connector(target))
         await forget_target_if_changed(target)
         if session is not None and _switch_holds_discovery(type(connector)):
-            hints = await _stored_hints(session, target)
-        else:
-            hints = await _invoke_discover_topology(
-                connector, target, system_operator(target.tenant_id)
-            )
+            return TargetDiscovery(**base, hints=await _stored_hints(session, target), stored=True)
+        hints = await _invoke_discover_topology(
+            connector, target, system_operator(target.tenant_id)
+        )
     except Exception as exc:
         _log.warning(
             "topology_scope_repair_target_unavailable",

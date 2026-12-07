@@ -15,7 +15,8 @@ the error, and the nodes of the good refresh stay live:
 
 With ``TOPOLOGY_ESTATE_GRAPH`` off, a refresh or a scope repair of a
 Keycloak or Proxmox target makes no call to it, and the refresh keeps the
-saved graph and records no removal.
+saved graph and records no removal. The scope repair reads a large stored
+target with few bind parameters.
 """
 
 from __future__ import annotations
@@ -381,3 +382,34 @@ async def test_scope_repair_with_the_switch_off_calls_neither_proxmox_nor_keyclo
         assert discovery.failure is None
         assert discovery.hints is not None
         assert (discovery.hints.nodes, discovery.hints.edges) == ((), ())
+
+
+@pytest.mark.asyncio
+async def test_scope_repair_reads_a_large_stored_target_in_few_bind_parameters() -> None:
+    """The stored node ids stay in the database: the statements do not list them."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from sqlalchemy.dialects import postgresql
+
+    stored = [
+        SimpleNamespace(id=uuid.uuid4(), kind="vm", name=f"vm-{index}") for index in range(20000)
+    ]
+    statements: list[Any] = []
+
+    class _Session:
+        async def execute(self, statement: Any) -> Any:
+            statements.append(statement)
+            result = MagicMock()
+            result.scalars.return_value.all.return_value = stored if len(statements) == 1 else []
+            return result
+
+    target = SimpleNamespace(tenant_id=uuid.uuid4(), id=uuid.uuid4(), product="proxmox")
+    hints = await scope_repair_stage._stored_hints(_Session(), target)
+
+    assert len(hints.nodes) == len(stored)
+    for statement in statements:
+        compiled = statement.compile(
+            dialect=postgresql.asyncpg.dialect(), compile_kwargs={"render_postcompile": True}
+        )
+        assert len(compiled.positiontup) < 50

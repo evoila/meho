@@ -261,14 +261,18 @@ async def _load_existing_link_edges(
     * any ``resolves-to`` edge (legacy default kind);
     * any edge whose owner record names this target (*owner*), so a
       removed link of any custom kind is marked as gone even when the new
-      snapshot sends no link of that kind.
+      snapshot sends no link of that kind, and also when its start node
+      has left this target's nodes.
     """
     rows = (
         (
             await session.execute(
                 select(GraphEdge).where(
                     GraphEdge.tenant_id == tenant_id,
-                    GraphEdge.from_node_id.in_(own_ids),
+                    or_(
+                        GraphEdge.from_node_id.in_(own_ids),
+                        GraphEdge.properties[LINK_OWNER_KEY].as_string() == owner,
+                    ),
                 )
             )
         )
@@ -278,8 +282,12 @@ async def _load_existing_link_edges(
     return {
         (row.from_node_id, row.to_node_id, row.kind): row
         for row in rows
-        if row.to_node_id not in own_ids
-        and (row.kind == LINK_EDGE_KIND or row.kind in incoming_kinds or _link_owner(row) == owner)
+        if _link_owner(row) == owner
+        or (
+            row.from_node_id in own_ids
+            and row.to_node_id not in own_ids
+            and (row.kind == LINK_EDGE_KIND or row.kind in incoming_kinds)
+        )
     }
 
 

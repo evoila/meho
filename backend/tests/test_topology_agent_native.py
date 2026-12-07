@@ -1880,3 +1880,105 @@ def test_mcp_http_route_rejects_switched_off_topology_refresh(
     finally:
         app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
         get_settings.cache_clear()
+
+
+@pytest.mark.parametrize(("scope_pattern", "shown"), [("vault-wa", False), ("vault-w*", True)])
+@pytest.mark.asyncio
+async def test_preview_topology_note_needs_the_read_scope_of_every_walked_target(
+    monkeypatch: pytest.MonkeyPatch, scope_pattern: str, shown: bool
+) -> None:
+    """A dependent on a target outside the login's read scope leaves the note out."""
+    from meho_backplane.auth.operator import PrincipalKind
+    from meho_backplane.db.models import GraphEdge, GraphNode, ServicePrincipalReadScope
+    from meho_backplane.operations.meta_tools import preview_operation
+
+    importlib.import_module("meho_backplane.connectors.vault")
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    tenant_id = uuid.uuid4()
+    now = datetime.now(UTC)
+
+    def vault(name: str, **extra: object) -> Target:
+        return Target(
+            id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            name=name,
+            product="vault",
+            version="1.18.0",
+            host=f"{name}.example.test",
+            port=8200,
+            secret_ref=f"vault:secret/data/{name}",
+            auth_model="shared_service_account",
+            **extra,
+        )
+
+    def node(target: Target, kind: str, name: str) -> GraphNode:
+        return GraphNode(
+            id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            target_id=target.id,
+            kind=kind,
+            name=name,
+            source="auto",
+            properties={},
+            discovered_by="vault",
+            first_seen=now,
+            last_seen=now,
+        )
+
+    readable = vault("vault-wa")
+    other = vault("vault-wb", high_risk=True)
+    root = node(readable, "target", "vault-wa")
+    dependent = node(other, "vm", "vm-on-wb")
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug=f"walk-{tenant_id.hex[:8]}", name="Walk"))
+        await session.flush()
+        session.add_all([readable, other])
+        await session.flush()
+        session.add_all([root, dependent])
+        await session.flush()
+        session.add(
+            GraphEdge(
+                id=uuid.uuid4(),
+                tenant_id=tenant_id,
+                from_node_id=dependent.id,
+                to_node_id=root.id,
+                kind="depends-on",
+                source="auto",
+                properties={},
+                discovered_by="vault",
+                first_seen=now,
+                last_seen=now,
+            )
+        )
+        session.add(
+            ServicePrincipalReadScope(
+                tenant_id=tenant_id,
+                principal_sub="svc-walk",
+                entries=[{"target_name_pattern": scope_pattern}],
+                set_by_sub="person-admin",
+                set_at=now,
+            )
+        )
+
+    op = _op(tenant_id).model_copy(
+        update={"sub": "svc-walk", "principal_kind": PrincipalKind.SERVICE}
+    )
+    with patch(
+        "meho_backplane.operations.meta_tools.preview_dispatch",
+        new=AsyncMock(return_value={"status": "ok", "policy_verdict": "needs-approval"}),
+    ):
+        preview = await preview_operation(
+            op,
+            {
+                "connector_id": "vault-1.x",
+                "op_id": "vault.sys.mounts.delete",
+                "params": {},
+                "target": "vault-wa",
+            },
+        )
+    assert ("topology_impact" in preview) is shown
+    if shown:
+        assert preview["topology_impact"]["high_risk_dependents"] == ["vm-on-wb on vault-wb"]
+    else:
+        assert "vm-on-wb" not in str(preview)

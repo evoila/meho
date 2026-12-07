@@ -40,7 +40,8 @@ Coverage:
   no path joins the two targets.
 * **Switch off** -- a target whose discovery needs
   ``TOPOLOGY_ESTATE_GRAPH`` is not asked; its stored nodes and edges stay
-  in its scope and the cut-over goes through.
+  in its scope, keep their own times, and the cut-over goes through. Two
+  such targets that shared a realm row each keep their path to it.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
 
 import pytest
@@ -731,3 +732,75 @@ async def test_switch_off_cutover_keeps_the_stored_nodes_of_a_switched_target(
     assert kept.last_seen is not None
     closure = await find_dependents(_operator(), "switched-a", kind="target")
     assert {n.name for n in closure} == {"switched-a", "realm-users"}
+
+
+async def _switched_target(name: str) -> Target:
+    target = Target(
+        id=uuid.uuid4(),
+        tenant_id=TENANT,
+        name=name,
+        aliases=[],
+        product="fakeswitched",
+        host=f"{name}.example.test",
+    )
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(target)
+    return target
+
+
+async def test_switch_off_cutover_keeps_both_paths_to_a_realm_two_targets_shared(
+    scope_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two switched targets reported a realm of the same name: each keeps its path."""
+    register_connector_v2(product="fakeswitched", version="", impl_id="", cls=_SwitchedCluster)
+    first = await _switched_target("switched-1")
+    second = await _switched_target("switched-2")
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    await _refresh(first, _cluster("switched-1", "realm-shared"))
+    await _refresh(second, _cluster("switched-2", "realm-shared"))
+
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
+    for target in (first, second):
+        _FakeCluster.answers[target.id] = RuntimeError("discovery must not run")
+    manifest = await stage_scope_repair()
+    assert manifest.status == "staged"
+    await cut_over(manifest.id)
+
+    for target in (first, second):
+        closure = await find_dependents(_operator(), target.name, kind="target")
+        assert {(n.name, n.source_scope) for n in closure if n.kind == "namespace"} == {
+            ("realm-shared", f"target:{target.id}")
+        }
+
+
+async def test_switch_off_cutover_keeps_the_times_of_the_stored_rows(
+    scope_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stored node and edge keep their own last_seen; the target was not asked."""
+    register_connector_v2(product="fakeswitched", version="", impl_id="", cls=_SwitchedCluster)
+    target = await _switched_target("switched-old")
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    await _refresh(target, _cluster("switched-old", "realm-old"))
+    week_ago = datetime.now(UTC) - timedelta(days=7)
+    async with get_sessionmaker()() as session, session.begin():
+        await session.execute(
+            sa.update(GraphNode).where(GraphNode.tenant_id == TENANT).values(last_seen=week_ago)
+        )
+        await session.execute(
+            sa.update(GraphEdge).where(GraphEdge.tenant_id == TENANT).values(last_seen=week_ago)
+        )
+
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
+    _FakeCluster.answers[target.id] = RuntimeError("discovery must not run")
+    await cut_over((await stage_scope_repair()).id)
+
+    nodes = {(n.kind, n.name): n for n in await _nodes()}
+    assert nodes[("namespace", "realm-old")].last_seen == week_ago
+    assert nodes[("target", "switched-old")].last_seen == week_ago
+    async with get_sessionmaker()() as session:
+        (edge,) = (await session.execute(sa.select(GraphEdge))).scalars()
+    assert edge.last_seen == week_ago

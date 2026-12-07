@@ -16,7 +16,7 @@ Strictly fail-open: any DB or lookup error logs at debug level and returns
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from urllib.parse import quote
 
@@ -176,6 +176,7 @@ async def build_operation_topology_advisory(
     target_name: str | None = None,
     params: Mapping[str, Any] | None = None,
     allow_param_anchor: bool = False,
+    may_read_targets: Callable[[set[uuid.UUID]], Awaitable[bool]] | None = None,
 ) -> dict[str, Any] | None:
     """Compute a compact, target-scoped topology blast-radius advisory, or ``None``.
 
@@ -188,6 +189,8 @@ async def build_operation_topology_advisory(
     Health carries counts and states only, never sensor rows. When another
     dependent lies past the walk's depth, ``dependent_count_complete`` is
     ``False`` and the summary says the count is up to that depth.
+    With *may_read_targets*, there is no advisory when the walk reads a node
+    of a target the caller may not read.
     """
     clean_target_name = (
         target_name.strip() if isinstance(target_name, str) and target_name.strip() else None
@@ -229,9 +232,14 @@ async def build_operation_topology_advisory(
                     query,
                     kind=kind,
                     target_id=resolved_target_id,
+                    include_walk_targets=may_read_targets is not None,
                 )
             except (NodeNotFoundError, AmbiguousNodeError):
                 continue
+            if may_read_targets is not None and not await may_read_targets(
+                result.pop("walk_target_ids")
+            ):
+                return None
             return _advisory_from_impact(result, query, resolved_target_name)
     except Exception as exc:  # pragma: no cover - fail-open safety net
         _log.debug(

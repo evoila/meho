@@ -729,7 +729,9 @@ transaction, and adds its counts to the edge counts.
   edge that another target owns, also when two targets of one product
   share a node. A second target that reports the same live edge leaves
   it as it is, with no history row. An edge marked as gone comes back
-  with the next target that reports it as its owner. An edge with no owner record (written by a release)
+  with the next target that reports it as its owner. The owner finds its
+  link edges by the owner record, so it marks a link as gone also after
+  the start node moved to another target. An edge with no owner record (written by a release)
   counts as a link edge only when it is a `resolves-to` edge, as in the
   release. When the link reports such an edge again and the owner record
   is the only change, the refresh adds it with no history row. A curated edge is never marked as
@@ -2320,8 +2322,9 @@ behaviour is gated behind `Settings.topology_estate_graph`
   connector allow-list or a restricted MCP tool profile applies, and never
   carries sensor rows. A preview with `policy_verdict` `deny` carries no
   `topology_impact`. A service login gets the note only for a target its
-  read scope covers, whatever the verdict is (the gate does not check the
-  read scope of a call that waits for approval). The note counts each
+  read scope covers, and only when the scope also covers the target of
+  every node the walk reads, whatever the verdict is (the gate does not
+  check the read scope of a call that waits for approval). The note counts each
   high-risk dependent node once, by its id, and each example names its
   target (`app-01 on vc-prod`).
   The approval review window always
@@ -2333,7 +2336,13 @@ behaviour is gated behind `Settings.topology_estate_graph`
   refresh changes nothing in the saved graph and records no removal. The
   scope repair uses the target's live stored nodes and the edges between
   them as its answer, so the plan keeps them in the target's scope: they
-  are not set aside as not found again, and the cut-over goes through. A
+  are not set aside as not found again, and the cut-over goes through.
+  A node that two targets of one product shared (it carries the id of
+  the last one) counts for each target whose own nodes an edge of that
+  product links it to; another target's own node never does. The stored
+  rows keep their own `last_seen`. The node ids stay in the database
+  (subqueries), so a large target stays under the limit of bind
+  parameters. A
   discovery that cannot read a complete, correct list fails the refresh
   and the graph keeps what it has: a redirected read, an entry that is not
   an object, a Proxmox resource with no type, a type that is not a

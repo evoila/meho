@@ -78,6 +78,7 @@ Wire identity across MCP and REST is the contract the CLI relies on.
 
 from __future__ import annotations
 
+import functools
 import time
 import uuid
 from contextlib import AsyncExitStack
@@ -90,7 +91,7 @@ from sqlalchemy import func, select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, OperationGroup, PermissionVerdict
+from meho_backplane.db.models import EndpointDescriptor, OperationGroup, PermissionVerdict, Target
 from meho_backplane.operations._audit import work_ref_var
 from meho_backplane.operations._code_presence import connector_code_missing
 from meho_backplane.operations._contract import UnknownOperationError, build_operation_contract
@@ -2096,6 +2097,25 @@ async def call_operation_with_approval(
     )
 
 
+async def _service_may_read_targets(operator: Operator, target_ids: set[uuid.UUID]) -> bool:
+    """Whether the read scope of a service login covers every one of *target_ids*."""
+    from meho_backplane.operations.service_read_scopes import read_scope_denial
+
+    async with get_sessionmaker()() as session:
+        targets = (
+            await session.execute(
+                select(Target).where(
+                    Target.tenant_id == operator.tenant_id, Target.id.in_(target_ids)
+                )
+            )
+        ).scalars()
+        rows = list(targets)
+    for target in rows:
+        if await read_scope_denial(operator=operator, target=target) is not None:
+            return False
+    return True
+
+
 async def preview_operation(
     operator: Operator,
     arguments: dict[str, Any],
@@ -2156,9 +2176,9 @@ async def preview_operation(
         params=params,
     )
     # A call the policy refuses gets no topology note: no dependent names, no health.
-    # The note needs read access to the target, whatever the verdict is: a call
-    # that waits for approval does not meet the gate's check of a service login's
-    # read scope.
+    # The note needs read access to the target, and to every target of the
+    # nodes it walks, whatever the verdict is: a call that waits for approval
+    # does not meet the gate's check of a service login's read scope.
     if (
         envelope.get("status") == "ok"
         and envelope.get("policy_verdict") != PermissionVerdict.DENY
@@ -2184,6 +2204,11 @@ async def preview_operation(
                 target_name=getattr(resolved_target, "name", None),
                 params=params,
                 allow_param_anchor=True,
+                may_read_targets=(
+                    functools.partial(_service_may_read_targets, operator)
+                    if operator.principal_kind is PrincipalKind.SERVICE
+                    else None
+                ),
             )
             if advisory is not None:
                 envelope["topology_impact"] = advisory

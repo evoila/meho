@@ -10,7 +10,8 @@ changed writes no history row.
 
 The stitcher reads its node ids and identity values in batches. Each link
 edge carries the target that owns it: two targets of one product that
-share a node never mark each other's edges as gone.
+share a node never mark each other's edges as gone, and the owner marks its
+link as gone also after its start node moved to the other target.
 """
 
 from __future__ import annotations
@@ -437,3 +438,67 @@ async def test_switch_off_history_shows_the_row_where_a_link_takes_over_a_stitch
     assert len(edge_rows) == 1
     assert edge_rows[0]["snapshot"]["after"]["discovered_by"] == "kubernetes"
     assert "stitched_by" not in str(edge_rows)
+
+
+@pytest.mark.parametrize("switch", ["false", "true"])
+@pytest.mark.asyncio
+async def test_the_owner_retires_its_link_after_its_start_node_moved(
+    monkeypatch: pytest.MonkeyPatch, switch: str
+) -> None:
+    """A writes a link from a shared node; B reports the node; A drops it: the link goes."""
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", switch)
+    get_settings.cache_clear()
+    tenant_id = uuid.uuid4()
+    op = _op(tenant_id)
+    first = _target(tenant_id, "dns-10a", "dns")
+    second = _target(tenant_id, "dns-10b", "dns")
+    vc_target = _target(tenant_id, "vc-10", "vmware")
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug=f"move-{tenant_id.hex[:8]}", name="Moved"))
+        session.add_all([first, second, vc_target])
+
+    def hints(*names: str, link: bool = False) -> TopologyHints:
+        links = (
+            (
+                LinkHint(
+                    from_kind="dns-record",
+                    from_name="app.example.com",
+                    to_kinds=("vm",),
+                    match_names=("app-vm-10",),
+                ),
+            )
+            if link
+            else ()
+        )
+        return TopologyHints(
+            nodes=tuple(NodeHint(kind="dns-record", name=name) for name in names),
+            edges=(),
+            links=links,
+            discovered_at=datetime.now(UTC),
+        )
+
+    with _connector_returning(
+        TopologyHints(
+            nodes=(NodeHint(kind="vm", name="app-vm-10"),),
+            edges=(),
+            discovered_at=datetime.now(UTC),
+        )
+    ):
+        await refresh_target_topology(vc_target, op)
+    for target, answer in (
+        (first, hints("app.example.com", "other.example.com", link=True)),
+        (second, hints("app.example.com")),
+        (first, hints("other.example.com")),
+    ):
+        with _connector_returning(answer):
+            await refresh_target_topology(target, op)
+
+    async with get_sessionmaker()() as session:
+        (edge,) = (
+            await session.execute(
+                select(GraphEdge).where(
+                    GraphEdge.tenant_id == tenant_id, GraphEdge.kind == "resolves-to"
+                )
+            )
+        ).scalars()
+    assert edge.last_seen is None

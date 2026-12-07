@@ -3325,6 +3325,43 @@ fabricating a record. This is a spec-level table by design: a single
 spec fans out to hundreds of descriptor rows, so per-descriptor
 provenance columns would be the wrong shape.
 
+### The clean form of an import address
+
+An address of an API file can hold a secret: a user and password in
+front of the host (`https://user:password@host/...`), or a token in the
+query string (a signed download link). MEHO uses the address as typed
+for the download only. Everywhere else it uses the clean form: no user
+part, no query string, no fragment.
+
+- `clean_spec_address` (`ingest/spec_address.py`) is the one function
+  that makes the clean form.
+- `IngestionPipelineService.ingest` calls `SpecSource.with_clean_address`
+  on each spec first. From there on, `uri` and `replaces` hold the clean
+  form. Only the download reads `SpecSource.download_address`, the
+  address as typed (a private attribute: it is in no answer, no `repr`
+  and no `model_dump`).
+- So the tags of each operation, the stored file record
+  (`ParsedSpecProvenance.uri`), the clash error, the job status
+  (`IngestJobRegistry.create` keeps clean `spec_uris`), the refusal texts
+  and the log lines hold the clean form.
+- `_fetch_spec_bytes` builds the text of a non-2xx answer again with the
+  clean form, also for a redirect target, and turns an address httpx
+  cannot read into `InvalidSpecError`. `UpstreamNotSpecError` names the
+  clean form.
+- `source_identity` compares clean forms, so the same address with
+  another query string is the same source, also for a row stored before
+  the clean form.
+- Alembic `0204` writes the clean form into the rows of earlier imports:
+  the two address tags of each ingested operation and each
+  `spec_provenance.uri`. When two records of one scope get the same clean
+  address, the newest stays. The migration writes no log line.
+
+Tests: `tests/test_ingest_keeps_clean_address.py` (REST and MCP, the
+foreground and the background import, the clash error, a failed
+download, the review read of a built-in import by another tenant, all
+with made-up values built at run time) and
+`tests/migrations/test_migration_0204_clean_stored_import_addresses.py`.
+
 ### Import a file again from a new address
 
 Each imported operation keeps the address of its file as its last tag
@@ -3394,6 +3431,13 @@ third source that defines the same operation still clashes. Before the
 commit, `forget_unused_sources` deletes the `spec_provenance` row of each
 replaced source that no operation still uses (an operation that the new
 file no longer has keeps the old address, and its row stays).
+
+Each file that replaced an earlier source leaves one audit row
+`meho_connector_ingest_source_replaced` (`record_replacement`), in the
+import's transaction. Its payload names the connector, the scope, the
+earlier sources and the new address, each in the clean form; the row
+names the login that ran the import. A dry run and a refused import leave
+no such row.
 
 The refusal of a cross-source clash starts with a short lead (import
 with `--replaces` and this earlier address), then the earlier address on

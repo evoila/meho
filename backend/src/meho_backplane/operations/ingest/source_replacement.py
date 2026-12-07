@@ -43,8 +43,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.db.models import EndpointDescriptor, SpecProvenance
+from meho_backplane.operations.ingest._internals import OP_SOURCE_REPLACED, write_audit_row
+from meho_backplane.operations.ingest._llm_grouping_internals import build_connector_id
 from meho_backplane.operations.ingest._upsert import source_identity, source_of_tags
 from meho_backplane.operations.ingest.api_schemas import SpecSource
+from meho_backplane.operations.ingest.spec_address import clean_spec_address
 from meho_backplane.operations.ingest.spec_provenance import load_spec_provenance
 
 __all__ = [
@@ -55,6 +58,7 @@ __all__ = [
     "ensure_one_decision_per_source",
     "ensure_person_may_replace",
     "forget_unused_sources",
+    "record_replacement",
     "record_source",
     "sources_replaced_by",
 ]
@@ -118,7 +122,7 @@ def ensure_one_decision_per_source(specs: Sequence[SpecSource]) -> None:
         decision = None if spec.replaces is None else source_identity(spec.replaces)
         if decisions.setdefault(address, decision) != decision:
             raise ConflictingReplacesError(
-                f"Two specs of this import have the address {spec.uri!r} and say "
+                f"Two specs of this import have the address {address!r} and say "
                 "different things about the earlier source they replace. Give each "
                 "file its own address, or import them one at a time."
             )
@@ -207,6 +211,39 @@ async def record_source(
     mine.operator_sub = operator_sub
     mine.ingested_at = datetime.now(UTC)
     await session.flush()
+
+
+async def record_replacement(
+    session: AsyncSession,
+    coords: ConnectorCoordinates,
+    claim: SourceClaim,
+    replaced: Iterable[str],
+    *,
+    operator: Operator | None,
+) -> None:
+    """Write one audit row when the file of *claim* replaced earlier sources.
+
+    The row names the earlier sources and the new address, each in its clean
+    form, and the person or login that ran the import. It is written in
+    *session*, so a refused import or a dry run leaves no row. Nothing is
+    written when no earlier source was replaced, or when no login ran the
+    import.
+    """
+    earlier = sorted({clean_spec_address(uri) for uri in replaced})
+    if not earlier or operator is None:
+        return
+    await write_audit_row(
+        session,
+        operator_sub=operator.sub,
+        operator_tenant_id=operator.tenant_id,
+        op_id=OP_SOURCE_REPLACED,
+        payload={
+            "connector_id": build_connector_id(coords.product, coords.version, coords.impl_id),
+            "tenant_id": None if coords.tenant_id is None else str(coords.tenant_id),
+            "replaced_sources": earlier,
+            "source": clean_spec_address(claim.uri),
+        },
+    )
 
 
 async def forget_unused_sources(

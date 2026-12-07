@@ -700,7 +700,7 @@ class IngestionPipelineService:
         per_spec: list[tuple[str, str | None]] = []
         mismatches: list[tuple[str, str | None]] = []
         for spec in specs:
-            info_version = read_spec_info_version(spec.uri, content=spec.content)
+            info_version = read_spec_info_version(spec.download_address, content=spec.content)
             per_spec.append((spec.uri, info_version))
             if info_version is None:
                 # No info.version → no cross-check possible. Operators
@@ -801,6 +801,9 @@ class IngestionPipelineService:
         registers nothing).
         """
         self.authorize_scope(tenant_id)
+        # From here on each spec's ``uri`` and ``replaces`` are the clean form;
+        # only the download reads the typed address (``download_address``).
+        specs = [spec.with_clean_address() for spec in specs]
         ensure_person_may_replace(self._operator, specs)
         ensure_one_decision_per_source(specs)
         # Round-trip guard runs first — before the spec-vs-label
@@ -1221,7 +1224,7 @@ class IngestionPipelineService:
         """
         return await asyncio.to_thread(
             parse_openapi_with_provenance,
-            spec.uri,
+            spec.download_address,
             spec_source=spec.uri,
             content=spec.content,
         )

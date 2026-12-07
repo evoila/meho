@@ -79,6 +79,7 @@ from meho_backplane.connectors.rke2.connector import (
 )
 from meho_backplane.connectors.rke2.ops_read import (
     _CONFIG_CANNOT_CHECK_EXIT,
+    _CONFIG_LINK_REFUSED_EXIT,
     POSTURE_CONFIG_PATHS,
     REDACTED_SENTINEL,
     RKE2_TOKEN_PATH,
@@ -855,7 +856,8 @@ async def test_config_get_returns_redacted_content() -> None:
     # One bounded SSH round-trip; the same cat+parse the update op runs.
     mock_cmd.assert_awaited_once()
     cmd = mock_cmd.await_args.args[1]
-    assert "cat -- /etc/rancher/rke2/config.yaml" in cmd
+    assert "readlink -f -- /etc/rancher/rke2/config.yaml)" in cmd
+    assert 'cat -- "$r"' in cmd
     assert result["path"] == "/etc/rancher/rke2/config.yaml"
     content = result["content"]
     # Non-secret operator-facing keys are returned verbatim.
@@ -970,7 +972,7 @@ async def test_config_get_accepts_config_yaml_d_dropin() -> None:
         )
     mock_cmd.assert_awaited_once()
     cmd = mock_cmd.await_args.args[1]
-    assert "cat -- /etc/rancher/rke2/config.yaml.d/99-custom.yaml" in cmd
+    assert "readlink -f -- /etc/rancher/rke2/config.yaml.d/99-custom.yaml)" in cmd
     assert result["path"] == "/etc/rancher/rke2/config.yaml.d/99-custom.yaml"
     assert result["content"]["token"] == REDACTED_SENTINEL
 
@@ -1277,6 +1279,74 @@ def test_config_read_script_file_in_path_cannot_check(tmp_path: Path) -> None:
     proc = _run_config_read_script(tmp_path / "config.yaml.d" / "99-custom.yaml")
     assert proc.returncode == _CONFIG_CANNOT_CHECK_EXIT
     assert "is not a folder" in proc.stderr
+
+
+def _made_up_registry_password() -> str:
+    """A made-up registry password, built from parts so no scanner sees a literal."""
+    return "made" + "up" + "-registry-" + "value" + "42"
+
+
+@pytest.mark.parametrize("linked", ["file", "folder"])
+def test_config_read_script_link_to_sibling_file_is_refused(tmp_path: Path, linked: str) -> None:
+    """A link (file or drop-in folder) to a sibling such as registries.yaml is refused."""
+    password = _made_up_registry_password()
+    (tmp_path / "registries.yaml").write_text(
+        f"configs:\n  registry.example:\n    auth:\n      password: {password}\n"
+    )
+    if linked == "file":
+        (tmp_path / "config.yaml.d").mkdir()
+        path = tmp_path / "config.yaml.d" / "50-extra.yaml"
+        path.symlink_to(tmp_path / "registries.yaml")
+    else:
+        (tmp_path / "config.yaml.d").symlink_to(tmp_path)
+        path = tmp_path / "config.yaml.d" / "registries.yaml"
+    proc = _run_config_read_script(path)
+    assert proc.returncode == _CONFIG_LINK_REFUSED_EXIT
+    assert proc.stdout == ""
+    assert "which is not an RKE2 server config file" in proc.stderr
+    assert password not in proc.stderr
+
+
+def test_config_read_script_link_to_a_config_file_reads_it(tmp_path: Path) -> None:
+    """A drop-in that links to config.yaml of the same folder is read."""
+    (tmp_path / "config.yaml").write_text("tls-san: []\n")
+    (tmp_path / "config.yaml.d").mkdir()
+    path = tmp_path / "config.yaml.d" / "50-extra.yaml"
+    path.symlink_to(tmp_path / "config.yaml")
+    proc = _run_config_read_script(path)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, "tls-san: []\n", "")
+
+
+def test_config_read_script_name_too_long_cannot_check(tmp_path: Path) -> None:
+    """A name the system refuses (too long) is "cannot check", not a missing file."""
+    (tmp_path / "config.yaml.d").mkdir()
+    path = tmp_path / "config.yaml.d" / ("x" * 251 + ".yaml")
+    proc = _run_config_read_script(path)
+    assert proc.returncode == _CONFIG_CANNOT_CHECK_EXIT
+    assert proc.stdout == ""
+    assert "File name too long" in proc.stderr
+
+
+@pytest.mark.asyncio
+async def test_config_get_link_refused_raises() -> None:
+    """The handler ends a refused link as an error that names the path."""
+    connector = Rke2SshConnector()
+    stderr = (
+        "the path leads to /etc/rancher/rke2/registries.yaml, "
+        "which is not an RKE2 server config file\n"
+    )
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(stderr=stderr, exit_status=_CONFIG_LINK_REFUSED_EXIT)
+        with pytest.raises(Rke2ConfigReadError) as excinfo:
+            await connector.config_get(
+                _TARGET, {"path": "/etc/rancher/rke2/config.yaml.d/50-extra.yaml"}
+            )
+    message = str(excinfo.value)
+    assert message.startswith(
+        "the config file /etc/rancher/rke2/config.yaml.d/50-extra.yaml is a link to a file "
+        "this operation does not read"
+    )
+    assert "registries.yaml" in message
 
 
 @pytest.mark.asyncio

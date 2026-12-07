@@ -860,8 +860,9 @@ class Rke2ConfigReadError(RuntimeError):
     """``rke2.node.config.get`` could not read or parse the config file.
 
     Raised when the ``cat`` fails (for example the login may not read the
-    file), the login cannot check whether the file is there, the file is not
-    valid YAML, or it is not a YAML mapping (also a file that holds only a
+    file), the login cannot check whether the file is there, the path is a
+    link to a file this op does not read, the file is not valid YAML (also
+    bytes that are not UTF-8 text), or it is not a YAML mapping (also a file that holds only a
     YAML null). The
     dispatcher maps it to a ``connector_error`` result, so a failed read is
     never served as an OK answer. The message never quotes a line of the
@@ -873,25 +874,57 @@ class Rke2ConfigReadError(RuntimeError):
 #: whether the file is there (it may not enter a folder on the path).
 _CONFIG_CANNOT_CHECK_EXIT: int = 3
 
+#: Exit status of the config read script when the path is a link (or goes
+#: through a linked folder) to a file that is not an RKE2 server config file.
+_CONFIG_LINK_REFUSED_EXIT: int = 4
+
+
+def _config_root(path: str) -> str:
+    """Return the folder that holds ``config.yaml`` for a config or drop-in *path*."""
+    folder = posixpath.dirname(path)
+    if posixpath.basename(folder) == "config.yaml.d":
+        return posixpath.dirname(folder)
+    return folder
+
 
 def _config_read_command(path: str) -> str:
     """Return the ``sh`` script that reads *path*, or tells why it cannot.
 
-    * The file is there: ``cat`` it (a ``cat`` failure exits non-zero).
+    * The file is there: resolve every link on the path. The real file must
+      still be ``config.yaml`` or a ``config.yaml.d/*.yaml`` drop-in of the
+      same (resolved) config folder; then ``cat`` it (a ``cat`` failure exits
+      non-zero). Any other real file writes an error line and exits
+      :data:`_CONFIG_LINK_REFUSED_EXIT`, so a link never opens a file the
+      path check refuses (for example ``registries.yaml``).
     * The file is missing for sure: print nothing and exit 0. That needs a
-      positive sign: the path is not a file and not a link, and the nearest
-      folder on the path is one the login may list (read and enter). Every
-      part of the path between them is missing too, not a file or a link.
+      positive sign: the path is not a file and not a link, the nearest
+      folder on the path is one the login may list (read and enter), every
+      part of the path between them is missing too, and the system answers
+      "No such file or directory" for the path itself.
     * Anything else -- a link whose target the login cannot reach, a folder
-      the login may not list, a part of the path that is a file or a link --
-      writes an error line and exits :data:`_CONFIG_CANNOT_CHECK_EXIT`,
-      because ``[ -e ]`` is false there even when the file may be there.
+      the login may not list, a part of the path that is a file or a link,
+      a name the system refuses (for example too long) -- writes an error
+      line and exits :data:`_CONFIG_CANNOT_CHECK_EXIT`, because ``[ -e ]`` is
+      false there even when the file may be there.
     """
     quoted_path = shlex.quote(path)
     quoted_dir = shlex.quote(posixpath.dirname(path))
+    quoted_root = shlex.quote(_config_root(path))
     code = _CONFIG_CANNOT_CHECK_EXIT
+    refused = _CONFIG_LINK_REFUSED_EXIT
     return (
-        f"if [ -e {quoted_path} ]; then cat -- {quoted_path}; "
+        f"if [ -e {quoted_path} ]; then "
+        f"r=$(readlink -f -- {quoted_path}) && root=$(readlink -f -- {quoted_root}) "
+        '&& [ -n "$r" ] && [ -n "$root" ] || { '
+        'echo "cannot check which file the path leads to" >&2; '
+        f"exit {code}; }}; "
+        'case "$r" in "$root/config.yaml") ;; "$root/config.yaml.d/"*/*) '
+        'echo "the path leads to $r, which is not an RKE2 server config file" >&2; '
+        f"exit {refused};; "
+        '"$root/config.yaml.d/"*.yaml) ;; '
+        '*) echo "the path leads to $r, which is not an RKE2 server config file" >&2; '
+        f"exit {refused};; esac; "
+        'cat -- "$r"; '
         f"elif [ -L {quoted_path} ]; then "
         'echo "cannot check whether the file exists: it is a link whose target '
         f'the login cannot reach" >&2; exit {code}; '
@@ -903,7 +936,13 @@ def _config_read_command(path: str) -> str:
         'd="${d%/*}"; [ -n "$d" ] || d=/; done; '
         'if [ ! -r "$d" ] || [ ! -x "$d" ]; then '
         'echo "cannot check whether the file exists: no right to list $d" >&2; '
-        f"exit {code}; fi; fi"
+        f"exit {code}; fi; "
+        f"e=$(LC_ALL=C ls -d -- {quoted_path} 2>&1 >/dev/null) && {{ "
+        'echo "cannot check whether the file exists: it appeared during the check" >&2; '
+        f"exit {code}; }}; "
+        'case "$e" in *": No such file or directory") ;; '
+        '*) echo "cannot check whether the file exists: $e" >&2; '
+        f"exit {code};; esac; fi"
     )
 
 
@@ -1011,8 +1050,9 @@ async def rke2_config_get(
 
     A failure is never an OK answer: a rejected path raises
     :class:`~meho_backplane.connectors.rke2.ops_write.ConfigPathRejectedError`,
-    and a failed read, a path the login cannot check, invalid YAML or a file
-    that is not a mapping raise :class:`Rke2ConfigReadError`. A missing file
+    and a failed read, a path the login cannot check, a link to a file that is
+    not a server config file, invalid YAML (also bytes that are not UTF-8
+    text) or a file that is not a mapping raise :class:`Rke2ConfigReadError`. A missing file
     and an empty file yield ``content: {}``; any other read outcome than
     exit status 0 with no error output is an error. The dispatcher maps both errors
     to a
@@ -1020,7 +1060,16 @@ async def rke2_config_get(
     """
     path = bound_read_config_path(params.get("path"))
 
-    read_proc = await connector._run_command(target, _config_read_command(path), operator=operator)
+    try:
+        read_proc = await connector._run_command(
+            target, _config_read_command(path), operator=operator
+        )
+    except UnicodeDecodeError:
+        # The SSH adapter decodes the answer as UTF-8. The codec message can
+        # quote a byte of the file, so it is not used.
+        raise Rke2ConfigReadError(
+            f"the config file {path} is not valid YAML: it holds bytes that are not UTF-8 text"
+        ) from None
     exit_status = getattr(read_proc, "exit_status", None)
     stdout_raw = read_proc.stdout if hasattr(read_proc, "stdout") else ""
     stdout = stdout_raw if isinstance(stdout_raw, str) else ""
@@ -1029,6 +1078,11 @@ async def rke2_config_get(
     if exit_status == _CONFIG_CANNOT_CHECK_EXIT:
         raise Rke2ConfigReadError(
             f"the login cannot check whether the config file {path} exists: "
+            f"{stderr_txt or 'no stderr'}"
+        )
+    if exit_status == _CONFIG_LINK_REFUSED_EXIT:
+        raise Rke2ConfigReadError(
+            f"the config file {path} is a link to a file this operation does not read: "
             f"{stderr_txt or 'no stderr'}"
         )
     # Only a known-good read is served: exit status 0 and no error output.

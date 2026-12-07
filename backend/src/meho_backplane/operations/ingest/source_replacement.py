@@ -47,6 +47,7 @@ from meho_backplane.operations.ingest._internals import OP_SOURCE_REPLACED, writ
 from meho_backplane.operations.ingest._llm_grouping_internals import build_connector_id
 from meho_backplane.operations.ingest._upsert import source_identity, source_of_tags
 from meho_backplane.operations.ingest.api_schemas import SpecSource
+from meho_backplane.operations.ingest.exceptions import InvalidSpecError
 from meho_backplane.operations.ingest.spec_address import stored_spec_address
 from meho_backplane.operations.ingest.spec_provenance import load_spec_provenance
 
@@ -60,7 +61,9 @@ __all__ = [
     "forget_unused_sources",
     "record_replacement",
     "record_source",
+    "sources_present",
     "sources_replaced_by",
+    "stored_specs",
 ]
 
 #: The refusal text when a login that is not a person sets ``replaces``.
@@ -98,6 +101,19 @@ class SourceClaim:
     sha256: str
     origin: str
     replaces: str | None = None
+
+
+def stored_specs(specs: Sequence[SpecSource]) -> list[SpecSource]:
+    """Return *specs* with the stored form of each address.
+
+    An address that cannot be read, or a typed ``uri`` that ends with a mark,
+    is refused with :class:`InvalidSpecError` (HTTP 400) before anything is
+    stored.
+    """
+    try:
+        return [spec.with_stored_address() for spec in specs]
+    except ValueError as exc:
+        raise InvalidSpecError(str(exc)) from None
 
 
 def ensure_person_may_replace(operator: Operator, specs: Sequence[SpecSource]) -> None:
@@ -171,6 +187,12 @@ async def sources_replaced_by(
     return frozenset(earlier)
 
 
+async def sources_present(session: AsyncSession, coords: ConnectorCoordinates) -> set[str]:
+    """The sources the connector holds: a stored checksum or an operation, by their one name."""
+    current = await _current_checksums(session, coords)
+    return set(current) | await _sources_in_use(session, coords)
+
+
 async def record_source(
     session: AsyncSession,
     coords: ConnectorCoordinates,
@@ -223,6 +245,10 @@ async def record_replacement(
 ) -> None:
     """Write one audit row when the file of *claim* replaced earlier sources.
 
+    *replaced* holds only sources the connector held before the file was
+    written (:func:`sources_present`): a ``replaces`` label that names no
+    source is in no audit row.
+
     The row names the earlier sources and the new address, each in its stored
     form, and the person or login that ran the import. It is written in
     *session*, so a refused import or a dry run leaves no row. Nothing is
@@ -246,17 +272,8 @@ async def record_replacement(
     )
 
 
-async def forget_unused_sources(
-    session: AsyncSession, coords: ConnectorCoordinates, replaced: Iterable[str]
-) -> None:
-    """Delete the stored checksum of each replaced source that no operation still uses.
-
-    An earlier source keeps its row while an operation of the connector still
-    carries its address, for example an operation the new file no longer has.
-    """
-    earlier = {source_identity(uri) for uri in replaced}
-    if not earlier:
-        return
+async def _sources_in_use(session: AsyncSession, coords: ConnectorCoordinates) -> set[str]:
+    """The sources that an ingested operation of the connector carries, by their one name."""
     scope = select(EndpointDescriptor.tags).where(
         EndpointDescriptor.product == coords.product,
         EndpointDescriptor.version == coords.version,
@@ -268,12 +285,25 @@ async def forget_unused_sources(
         if coords.tenant_id is None
         else scope.where(EndpointDescriptor.tenant_id == coords.tenant_id)
     )
-    in_use = {
+    return {
         source_identity(source)
         for (row_tags,) in tags
         if (source := source_of_tags(row_tags or [])) is not None
     }
-    unused = earlier - in_use
+
+
+async def forget_unused_sources(
+    session: AsyncSession, coords: ConnectorCoordinates, replaced: Iterable[str]
+) -> None:
+    """Delete the stored checksum of each replaced source that no operation still uses.
+
+    An earlier source keeps its row while an operation of the connector still
+    carries its address, for example an operation the new file no longer has.
+    """
+    earlier = {source_identity(uri) for uri in replaced}
+    if not earlier:
+        return
+    unused = earlier - await _sources_in_use(session, coords)
     rows = await load_spec_provenance(
         session,
         tenant_id=coords.tenant_id,

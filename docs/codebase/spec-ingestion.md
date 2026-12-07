@@ -3331,8 +3331,10 @@ An address of an API file can hold a secret: a name and a password in
 front of the host, or a token in the query string (a signed download
 link). MEHO uses the address as typed for the download only. Everywhere
 else it uses the stored form from `stored_spec_address`
-(`ingest/spec_address.py`): no user part, no query string, no fragment.
-When something was left out, `;mark=` and a mark follow the rest. The
+(`ingest/spec_address.py`). For an address with `://`, the stored form is
+built from the scheme, host, port and path that httpx (the library of the
+download) reads, so it names what MEHO connects to; the user part, the
+query string and the fragment are left out. When something was left out, `;mark=` and a mark follow the rest. The
 mark is a keyed one-way digest of the left-out text
 (`compute_address_mark` in `operations/_validate.py`), so two addresses
 that differ only in a left-out part get two stored forms, and none holds
@@ -3340,28 +3342,46 @@ the left-out text.
 
 - The key is the server key of the params hashes: it comes from
   `PARAMS_HASH_KEY` (one secret of the install, the same on every pod and
-  after a restart), else from `DATABASE_URL`. When that secret changes,
+  after a restart), else from `DATABASE_URL`. The mark reads only these
+  two variables, so a database upgrade needs no other setting. When that secret changes,
   the marks change: a new import of the same address is then another
-  source by address, and the checksum still finds the same file.
-- `IngestionPipelineService.ingest` calls `SpecSource.with_stored_address`
-  on each spec first. From there on, `uri` and `replaces` hold the stored
+  source by address, and the checksum still finds the same file. The
+  pods and the step that runs migrations must use the same key: the Helm
+  chart gives `PARAMS_HASH_KEY` from one Secret to the backplane
+  container, the `migrate` init container and the migration Job. With your
+  own PostgreSQL and a separate runtime database login, set
+  `paramsHashKey.secretName`, so the pods and the step that runs
+  migrations use the same key.
+- `IngestionPipelineService.ingest`, the REST route and the MCP tool call
+  `stored_specs` (`source_replacement.py`) on each spec first. An address
+  httpx cannot read, a web address without a host, and a typed `uri` that
+  ends with a mark are refused with `InvalidSpecError` (HTTP 400) before
+  anything is stored: a mark names an earlier source, so it belongs in
+  `replaces`. From there on, `uri` and `replaces` hold the stored
   form. Only the download reads `SpecSource.download_address`, the
   address as typed (a private attribute: in no answer and no dump).
 - So the tags of each operation, the stored file record, the clash
   error, the job status, the refusal texts and the log lines hold the
-  stored form. `_fetch_spec_bytes` names the stored form in the text of
-  a non-2xx answer and turns an address httpx cannot read into
+  stored form. `_fetch_spec_bytes` gives the code and its standard phrase
+  of a non-2xx answer with the stored form, never the other server's
+  reason text, and turns an address httpx cannot read into
   `InvalidSpecError` (HTTP 400).
 - Same source by address means equal stored forms. A fresh signed link
   for the same file is the same source by its checksum (an audit row
   `meho_connector_ingest_source_replaced`); two different files that
   differ only in the query string clash, or stay two sources. A changed
-  file from a fresh link is refused until a person names the earlier
-  source with `replaces`, which takes the stored form.
+  file from a fresh link waits for a person to name the earlier
+  source with `replaces`, which takes the stored form: `replaces` takes up
+  to `MAX_STORED_ADDRESS` characters (the address limit and a mark). The
+  audit row names only sources the import really replaced; a `replaces`
+  label that names no source of the connector is ignored.
 - Alembic `0204` writes the stored form into the rows of earlier imports:
   the two address tags of each ingested operation and each
-  `spec_provenance.uri`. It deletes no row and writes no log line; its
-  downgrade changes nothing.
+  `spec_provenance.uri`. An address the import would refuse becomes
+  `unreadable address` and a mark. It deletes no row and writes no log
+  line; its downgrade changes nothing. On an install with its own
+  PostgreSQL, run no import of an API file while the upgrade runs: the
+  database step rewrites the rows that exist when it runs.
 
 ### Import a file again from a new address
 

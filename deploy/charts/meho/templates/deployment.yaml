@@ -114,6 +114,9 @@ spec:
             {{- with include "meho.postgres.runtimeRoleEnv" . }}
             {{- . | nindent 12 }}
             {{- end }}
+            {{- with include "meho.paramsHashKeyEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -332,13 +335,8 @@ spec:
                   key: {{ $handoff.secretKey | quote }}
             {{- end }}
             {{- /* The key of the params hashes and value fingerprints, kept when the database password changes. */}}
-            {{- $hashKey := include "meho.paramsHashKey" . | fromYaml }}
-            {{- if $hashKey.secretName }}
-            - name: PARAMS_HASH_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $hashKey.secretName | quote }}
-                  key: {{ $hashKey.secretKey | quote }}
+            {{- with include "meho.paramsHashKeyEnv" . }}
+            {{- . | nindent 12 }}
             {{- end }}
             {{- /* Approval notifications in the browser: off unless webPush.enabled. */}}
             {{- $push := include "meho.webPush" . | fromYaml }}

@@ -892,11 +892,15 @@ def _fetch_spec_bytes(spec_path_or_uri: str) -> bytes:
 
 
 def _status_error_text(exc: httpx.HTTPStatusError) -> str:
-    """The text of a non-2xx answer, with the stored form of the address."""
+    """The text of a non-2xx answer: the stored address, the code and its standard phrase.
+
+    The reason text of the other server is never used: it can repeat a part
+    of the query.
+    """
     code = exc.response.status_code
     kind = "Redirect response" if code < 400 else "Client error" if code < 500 else "Server error"
     address = stored_spec_address(str(exc.request.url))
-    return f"{kind} '{code} {exc.response.reason_phrase}' for url '{address}'"
+    return f"{kind} '{code} {httpx.codes.get_reason_phrase(code)}' for url '{address}'"
 
 
 def _download_spec_bytes(spec_path_or_uri: str) -> bytes:

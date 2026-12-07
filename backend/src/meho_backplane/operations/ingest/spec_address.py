@@ -14,38 +14,94 @@ every log line.
 from __future__ import annotations
 
 import re
+from urllib.parse import urlsplit, urlunsplit
 
-__all__ = ["stored_spec_address"]
+import httpx
 
-# The text before the first "//" holds no "/", so only a "//" right after
-# the scheme starts an authority. The user part is everything up to the
-# last "@" before the next "/". A "?" or "#" counts as part of the user
-# part here, so a password with such a character never stays in the text.
-_USER_PART = re.compile(r"^(?P<head>[^/]*//)[^/]*@")
+__all__ = [
+    "MAX_STORED_ADDRESS",
+    "MarkedSpecAddressError",
+    "UnreadableSpecAddressError",
+    "ends_with_mark",
+    "stored_spec_address",
+]
+
+_MARK_TEXT = ";mark="
+_MARK_LENGTH = 16
+#: The longest stored form: the longest typed address (``SpecSource.uri``)
+#: and a mark. ``SpecSource.replaces`` takes this length, so every stored
+#: form MEHO shows can be typed back as the earlier source.
+MAX_STORED_ADDRESS = 2048 + len(_MARK_TEXT) + _MARK_LENGTH
+_MARK_AT_END = re.compile(re.escape(_MARK_TEXT) + f"[0-9a-f]{{{_MARK_LENGTH}}}$")
+
+
+class UnreadableSpecAddressError(ValueError):
+    """The address cannot be read as a web address, or its parts are in doubt."""
+
+    def __init__(self) -> None:
+        super().__init__("spec URI is not a valid web address")
+
+
+class MarkedSpecAddressError(ValueError):
+    """A typed spec address ends with the mark of a stored form."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "a spec URI cannot end with ';mark=': it names an earlier source; "
+            "give it in 'replaces' and the new file's own address in 'uri'"
+        )
+
+
+def ends_with_mark(address: str) -> bool:
+    """True when *address* ends with the mark of a stored form."""
+    return _MARK_AT_END.search(address) is not None
 
 
 def stored_spec_address(address: str) -> str:
     """Return the stored form of *address*.
 
-    The user part (a name and a password in front of the host), the query
-    string and the fragment are left out. When something was left out, a
-    mark follows the rest: ``;mark=`` and a keyed one-way digest of the
-    left-out text (:func:`~meho_backplane.operations._validate.compute_address_mark`).
-    So two addresses that differ only in a left-out part get two stored
-    forms, and neither holds the left-out text. An address with nothing to
-    leave out comes back as it is. Safe to run twice.
+    An address with ``://`` is read by the web library of the download
+    (httpx): the stored form is built from its scheme, host, port and path,
+    so it names what MEHO connects to. The user part (a name and a password
+    in front of the host), the query string and the fragment are left out.
+    Another address (a file name, a ``spec:`` label) loses only its query
+    string and fragment. When something was left out, a mark follows the
+    rest: ``;mark=`` and a keyed one-way digest of the left-out parts
+    (:func:`~meho_backplane.operations._validate.compute_address_mark`).
+    An address with nothing to leave out comes back as it is. Safe to run
+    twice.
+
+    Raises :class:`UnreadableSpecAddressError` for an address the library
+    cannot read, a web address without a host, a host the standard library
+    reads in another way, and a stored form longer than
+    :data:`MAX_STORED_ADDRESS`.
     """
-    user = ""
-    rest = address
-    match = _USER_PART.match(address)
-    if match is not None:
-        user = address[len(match.group("head")) : match.end()]
-        rest = match.group("head") + address[match.end() :]
-    cut = min((i for i in (rest.find("?"), rest.find("#")) if i >= 0), default=len(rest))
-    left_out = user + rest[cut:]
-    if not left_out:
+    try:
+        if "://" in address:
+            url = httpx.URL(address)
+            # The standard library must read the same host, or the parts are in doubt.
+            if (urlsplit(address).hostname or "") != url.host or (
+                url.scheme in ("http", "https") and not url.host
+            ):
+                raise UnreadableSpecAddressError
+            left_out = url.userinfo.decode("ascii") + "?" + url.query.decode("ascii")
+            left_out += "#" + url.fragment
+            rest = url.copy_with(userinfo=b"", query=None, fragment=None)
+            if rest.path == "/":
+                rest = rest.copy_with(path="/")
+            kept = str(rest)
+        else:
+            parts = urlsplit(address)
+            left_out = "?" + parts.query + "#" + parts.fragment
+            kept = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+    except (httpx.InvalidURL, ValueError) as exc:
+        raise UnreadableSpecAddressError from exc
+    if left_out == "?#" and "?" not in address and "#" not in address:
         return address
-    # Imported here: the key comes from the settings at call time.
+    # Imported here: the key is read at call time.
     from meho_backplane.operations._validate import compute_address_mark
 
-    return f"{rest[:cut]};mark={compute_address_mark(left_out)}"
+    stored = f"{kept}{_MARK_TEXT}{compute_address_mark(left_out)}"
+    if len(stored) > MAX_STORED_ADDRESS:
+        raise UnreadableSpecAddressError
+    return stored

@@ -10,7 +10,7 @@ Create Date: 2026-12-07
 MEHO keeps the address of an imported API file in the tags of each imported
 operation (the ``spec:<address>`` tag at the end, and a tag with the bare
 address) and in the stored file record (``spec_provenance.uri``). The import
-now keeps the stored form of the address
+keeps the stored form of the address
 (:func:`meho_backplane.operations.ingest.spec_address.stored_spec_address`):
 no user part (a name and a password in front of the host), no query string
 and no fragment, and a keyed mark in their place when something was left
@@ -21,9 +21,14 @@ out. This step writes that form into the rows of earlier imports.
   Two records whose addresses differ only in a left-out part get two
   different marks, so both stay, each with its own checksum.
 
-The step deletes no row and writes no log line. The function is imported
-inside ``upgrade()`` on purpose: one copy keeps this step and the import in
-agreement.
+An address the import would refuse (one the web library cannot read)
+becomes ``unreadable address`` and the mark of the whole address.
+
+The step deletes no row and writes no log line. It makes each mark with the
+key the running pods use: the Helm chart gives ``PARAMS_HASH_KEY`` from one
+Secret to the backplane and to the containers that run migrations. The
+function is imported inside ``upgrade()`` on purpose: one copy keeps this
+step and the import in agreement.
 
 ``downgrade()`` changes nothing: the left-out parts are kept nowhere, so the
 old addresses cannot be written back. The stored form works with an older
@@ -69,10 +74,34 @@ def _stored_tags(tags: list[Any], stored: Callable[[str], str]) -> list[Any] | N
     return [new if tag == source else tag for tag in tags[:-1]] + [f"{_SPEC_TAG_PREFIX}{new}"]
 
 
+def _stored_form() -> Callable[[str], str]:
+    """The stored form for this step, worked out once per address.
+
+    An address the import would refuse gets a fixed text and the mark of the
+    whole address, so the step stores no part of it and deletes nothing.
+    """
+    from meho_backplane.operations._validate import compute_address_mark
+    from meho_backplane.operations.ingest.spec_address import (
+        UnreadableSpecAddressError,
+        stored_spec_address,
+    )
+
+    done: dict[str, str] = {}
+
+    def stored(address: str) -> str:
+        if address not in done:
+            try:
+                done[address] = stored_spec_address(address)
+            except UnreadableSpecAddressError:
+                done[address] = f"unreadable address;mark={compute_address_mark(address)}"
+        return done[address]
+
+    return stored
+
+
 def upgrade() -> None:
     """Write the stored form of each import address; delete nothing."""
-    from meho_backplane.operations.ingest.spec_address import stored_spec_address
-
+    stored_spec_address = _stored_form()
     bind = op.get_bind()
     descriptor = sa.table(
         "endpoint_descriptor",

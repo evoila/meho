@@ -12,11 +12,13 @@ inline content, so nothing is downloaded.
 
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import secrets
 import subprocess
 import sys
+import threading
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -43,9 +45,15 @@ from meho_backplane.db.models import AuditLog, Base, SpecProvenance
 from meho_backplane.main import app as main_app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.middleware import RequestContextMiddleware
+from meho_backplane.operations._validate import (
+    compute_address_mark,
+    compute_audit_digest_hash,
+    compute_value_fingerprint,
+)
 from meho_backplane.operations.ingest import reset_job_registry_for_tests
 from meho_backplane.operations.ingest._internals import OP_SOURCE_REPLACED
-from meho_backplane.operations.ingest.spec_address import stored_spec_address
+from meho_backplane.operations.ingest.api_schemas import SpecSource
+from meho_backplane.operations.ingest.spec_address import MAX_STORED_ADDRESS, stored_spec_address
 from meho_backplane.settings import get_settings
 from tests._oidc_jwt_helpers import (
     AUDIENCE,
@@ -62,8 +70,8 @@ from tests.mcp_test_fixtures import (
     required_settings_env,
 )
 
-#: The MCP tool list and settings fixtures, used by name (autouse).
-_AUTOUSE_FIXTURES = (isolated_registry, required_settings_env)
+#: The autouse fixtures this module takes from the MCP test fixtures.
+__all__ = ["isolated_registry", "required_settings_env"]
 
 _CONNECTOR = {"product": "zzaddr", "version": "1.0", "impl_id": "zzaddr-rest"}
 
@@ -150,7 +158,7 @@ class _Rest:
         app.add_middleware(RequestContextMiddleware)
         app.include_router(ingest_router)
         self._client = TestClient(app)
-        set_llm_client_factory(lambda: _Llm())
+        set_llm_client_factory(_Llm)
 
     def ingest(self, uri: str, content: str) -> tuple[bool, str]:
         response = self._client.post(
@@ -166,7 +174,7 @@ class _Mcp:
 
     def __init__(self, client: TestClient) -> None:
         self._client = client
-        set_llm_client_factory(lambda: _Llm())
+        set_llm_client_factory(_Llm)
 
     def ingest(self, uri: str, content: str) -> tuple[bool, str]:
         body = post_mcp(
@@ -277,31 +285,148 @@ def test_a_fresh_link_for_the_same_file_is_the_same_source_by_checksum(importer:
     assert row["source"] == stored_spec_address(fresh.typed)
 
 
-def test_the_route_refuses_an_address_the_web_library_cannot_read() -> None:
-    with respx.mock as router, patch.object(openapi_mod, "_assert_fetchable_remote_url"):
+def test_a_query_with_an_at_sign_and_no_slash_keeps_no_token(importer: Any) -> None:
+    token = "t" + secrets.token_hex(8)
+    typed = "https://localhost?contact=a" + "@" + "b&sig=" + token
+
+    imported, answer = importer.ingest(typed, _FILE_C)
+
+    assert imported, answer
+    [(uri, _sha)] = _run(_records())
+    assert uri.startswith("https://localhost/;mark=")
+    assert token not in answer + _run(_all_rows())
+
+
+@pytest.mark.parametrize(
+    ("typed", "kept"),
+    [
+        ("https://u" + ":" + "p@ss" + "@" + "localhost/x?y", "https://localhost/x;mark="),
+        ("https://[::1]:8443/x?y", "https://[::1]:8443/x;mark="),
+        ("https://localhost:8443/x#y", "https://localhost:8443/x;mark="),
+    ],
+    ids=["password-with-at-sign", "ipv6", "port"],
+)
+def test_the_stored_form_is_built_from_the_parts_the_download_reads(typed: str, kept: str) -> None:
+    stored = stored_spec_address(typed)
+
+    assert stored.startswith(kept)
+    assert len(stored) == len(kept) + 16
+    assert "ss" not in stored.split("://")[1].split("/")[0]
+
+
+@pytest.mark.parametrize(
+    "typed",
+    ["https://[localhost/a.yaml", "https://localhost/get a.yaml" + chr(1)],
+    ids=["unmatched-bracket", "control-character"],
+)
+def test_an_address_the_library_cannot_read_is_a_bad_request(importer: Any, typed: str) -> None:
+    imported, error = importer.ingest(typed, _FILE_C)
+
+    assert not imported
+    assert "not a valid web address" in error
+    assert _run(_records()) == []
+
+
+def test_a_typed_address_with_a_mark_is_a_bad_request(importer: Any) -> None:
+    first = _Address("a.yaml")
+    assert importer.ingest(first.typed, _FILE_A)[0]
+
+    imported, error = importer.ingest(stored_spec_address(first.typed), _FILE_B)
+
+    assert not imported
+    assert "cannot end with ';mark='" in error
+    assert len(_run(_records())) == 1
+
+
+def test_an_unused_replaces_label_names_no_replaced_source() -> None:
+    with respx.mock as router:
         rest = _Rest(router)
-        bad = "https://localhost/get a.yaml" + chr(1)
         response = rest._client.post(
             "/api/v1/connectors/ingest",
-            json={**_CONNECTOR, "specs": [{"uri": bad}], "async": False},
+            json={
+                **_CONNECTOR,
+                "specs": [
+                    {
+                        "uri": "https://localhost/new.yaml",
+                        "content": _FILE_C,
+                        "replaces": "https://localhost/never-imported.yaml",
+                    }
+                ],
+                "async": False,
+            },
             headers={"Authorization": f"Bearer {rest._token}"},
         )
-    assert response.status_code == 400
-    assert "not a valid web address" in response.text
+
+    assert response.status_code == 200, response.text
+    assert _run(_replacement_rows()) == []
 
 
-def test_a_failed_download_names_the_stored_form() -> None:
-    address = _Address("a.yaml")
-    request = httpx.Request("GET", address.typed)
-    error = httpx.HTTPStatusError(
-        "x", request=request, response=httpx.Response(404, request=request)
+def test_every_stored_form_fits_in_replaces() -> None:
+    base = "https://localhost/"
+    typed = base + "x" * (2048 - len(base) - 1) + "?"
+
+    stored = stored_spec_address(typed)
+
+    assert len(typed) == 2048
+    assert len(stored) <= MAX_STORED_ADDRESS
+    assert SpecSource(uri=base + "y", replaces=stored).replaces == stored
+    with pytest.raises(ValueError, match="at most"):
+        SpecSource(uri=base + "y", replaces="x" * (MAX_STORED_ADDRESS + 1))
+
+
+def test_a_failed_download_shows_no_text_of_the_other_server() -> None:
+    token = "t" + secrets.token_hex(8)
+
+    def _no_log(*_args: object) -> None:
+        return None
+
+    def _refuse(handler: http.server.BaseHTTPRequestHandler) -> None:
+        handler.send_response(403, "Forbidden " + token)
+        handler.end_headers()
+
+    # The library calls the method ``do_GET``; the reason text holds the token.
+    refusing_handler = type(
+        "_Refuse",
+        (http.server.BaseHTTPRequestHandler,),
+        {"do_GET": _refuse, "log_message": _no_log},
     )
 
-    text = openapi_mod._status_error_text(error)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), refusing_handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    address = f"http://127.0.0.1:{server.server_address[1]}/a.yaml?sig={token}"
 
-    assert "404" in text
-    for value in address.values:
-        assert value not in text
+    def _download(uri: str) -> bytes:
+        httpx.get(uri).raise_for_status()
+        return b""
+
+    try:
+        with (
+            patch.object(openapi_mod, "_download_spec_bytes", _download),
+            pytest.raises(httpx.HTTPStatusError) as failed,
+        ):
+            openapi_mod._fetch_spec_bytes(address)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert "403 Forbidden" in str(failed.value)
+    assert token not in str(failed.value)
+
+
+def test_the_mark_of_one_input_differs_under_two_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    left_out = "u" + secrets.token_hex(4) + ":" + "p" + secrets.token_hex(6)
+    marks = []
+    for _key in range(2):
+        monkeypatch.setenv("PARAMS_HASH_KEY", "k" + secrets.token_hex(16))
+        get_settings.cache_clear()
+        marks.append(compute_address_mark(left_out))
+
+    assert marks[0] != marks[1]
+    for mark in marks:
+        assert len(mark) == 16 and int(mark, 16) >= 0
+    # Under the last key, no other keyed digest of MEHO equals the mark.
+    assert marks[1] not in compute_audit_digest_hash(left_out)
+    assert marks[1] not in compute_value_fingerprint(left_out.encode("utf-8"))
 
 
 def test_the_mark_is_the_same_in_two_app_instances_with_the_same_key() -> None:

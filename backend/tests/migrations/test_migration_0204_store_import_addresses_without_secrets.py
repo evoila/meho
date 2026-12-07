@@ -38,9 +38,9 @@ def alembic_cfg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[tup
     async_url = f"sqlite+aiosqlite:///{db_path}"
     monkeypatch.setenv("DATABASE_URL", async_url)
     monkeypatch.setenv("PARAMS_HASH_KEY", "k" + secrets.token_hex(16))
-    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
-    monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
-    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    # A database upgrade needs DATABASE_URL and the key only, no sign-in setting.
+    for name in ("KEYCLOAK_ISSUER_URL", "KEYCLOAK_AUDIENCE", "VAULT_ADDR"):
+        monkeypatch.delenv(name, raising=False)
     get_settings.cache_clear()
     reset_engine_for_testing()
     cfg = alembic_config()
@@ -107,6 +107,11 @@ def test_upgrade_writes_the_stored_form_and_deletes_no_row(
     _seed(sync_url, "GET:/a", "ingested", ["inventory", first, f"spec:{first}"])
     _seed(sync_url, "GET:/b", "ingested", [second, f"spec:{second}"])
     _seed(sync_url, "GET:/plain", "ingested", ["plain.yaml", "spec:plain.yaml"])
+    token = "t" + secrets.token_hex(8)
+    no_slash = "https://localhost?contact=a" + "@" + "b&sig=" + token
+    unreadable = "https://[localhost/c.yaml?sig=" + token
+    _seed(sync_url, "GET:/no-slash", "ingested", [no_slash, f"spec:{no_slash}"])
+    _seed(sync_url, "GET:/unreadable", "ingested", [f"spec:{unreadable}"])
     _seed(sync_url, "typed.op", "typed", ["x?y", "spec:k?q"])
     # Two records of one scope that differ only in the left-out parts.
     _record(sync_url, first, "sha-of-a")
@@ -118,6 +123,11 @@ def test_upgrade_writes_the_stored_form_and_deletes_no_row(
     stored_first, stored_second = stored_spec_address(first), stored_spec_address(second)
     assert stored_first != stored_second
     after = _rows(sync_url)
+    no_slash_tags = json.loads(after["tags"].pop("GET:/no-slash"))
+    assert no_slash_tags[-1].startswith("spec:https://localhost/;mark=")
+    unreadable_tags = json.loads(after["tags"].pop("GET:/unreadable"))
+    assert unreadable_tags[-1].startswith("spec:unreadable address;mark=")
+    assert token not in json.dumps([no_slash_tags, unreadable_tags])
     assert {op: json.loads(tags) for op, tags in after["tags"].items()} == {
         "GET:/a": ["inventory", stored_first, f"spec:{stored_first}"],
         "GET:/b": [stored_second, f"spec:{stored_second}"],
@@ -133,5 +143,6 @@ def test_upgrade_writes_the_stored_form_and_deletes_no_row(
     for value in (*first_values, *second_values):
         assert value not in dump
 
+    upgraded = _rows(sync_url)
     command.downgrade(cfg, _DOWN_REVISION)
-    assert _rows(sync_url) == after
+    assert _rows(sync_url) == upgraded

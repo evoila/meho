@@ -155,6 +155,7 @@ from meho_backplane.operations.ingest.source_replacement import (
     SourceClaim,
     ensure_one_decision_per_source,
     ensure_person_may_replace,
+    stored_specs,
 )
 from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION, EmbeddingService
 
@@ -803,7 +804,7 @@ class IngestionPipelineService:
         self.authorize_scope(tenant_id)
         # From here on each spec's ``uri`` and ``replaces`` are the stored form;
         # only the download reads the typed address (``download_address``).
-        specs = [spec.with_stored_address() for spec in specs]
+        specs = stored_specs(specs)
         ensure_person_may_replace(self._operator, specs)
         ensure_one_decision_per_source(specs)
         # Round-trip guard runs first — before the spec-vs-label

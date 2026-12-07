@@ -160,9 +160,14 @@ def test_built_in_postgres_migrates_in_the_backplane_pod() -> None:
     (init,) = pod["initContainers"]
     assert init["name"] == "migrate"
     assert init["command"] == ["python", "-m", "meho_backplane.db.migrate"]
-    # The runner needs the owner login and the name of the runtime role
-    # it grants (test_chart_runtime_database_login.py), nothing else.
-    assert [e["name"] for e in init["env"]] == ["DATABASE_URL", "DATABASE_RUNTIME_ROLE"]
+    # The runner needs the owner login, the name of the runtime role it
+    # grants (test_chart_runtime_database_login.py) and the key of the
+    # keyed values a step writes (test_chart_migration_params_hash_key.py).
+    assert [e["name"] for e in init["env"]] == [
+        "DATABASE_URL",
+        "DATABASE_RUNTIME_ROLE",
+        "PARAMS_HASH_KEY",
+    ]
     assert init["env"][0]["valueFrom"]["secretKeyRef"] == {
         "name": "test-core-postgres-meho",
         "key": "url",
@@ -191,7 +196,10 @@ def test_built_in_postgres_runs_no_pre_install_job_that_needs_the_database() -> 
 
 
 def test_init_container_is_the_same_container_as_the_hook_job() -> None:
-    (job,) = _migrate_jobs(_render(*_EXTRAS))
+    # The built-in part makes the key Secret; the Job names the same one.
+    (job,) = _migrate_jobs(
+        _render(*_EXTRAS, "--set", "paramsHashKey.secretName=test-core-params-hash")
+    )
     job_pod = job["spec"]["template"]["spec"]
     job_container = job_pod["containers"][0]
     pod = _backplane_pod(_render(*_EXTRAS, *_CORE_ON))
@@ -236,3 +244,46 @@ def test_form_2_render_migrates_in_the_backplane_pod() -> None:
     (init,) = _backplane_pod(docs)["initContainers"]
     assert init["name"] == "migrate"
     assert init["env"][0]["valueFrom"]["secretKeyRef"]["name"] == "meho-core-postgres-meho"
+
+
+def _hash_key_ref(container: dict[str, Any]) -> dict[str, Any] | None:
+    """The Secret reference of a container's PARAMS_HASH_KEY, or ``None``."""
+    for entry in container.get("env", []):
+        if entry["name"] == "PARAMS_HASH_KEY":
+            ref: dict[str, Any] = entry["valueFrom"]["secretKeyRef"]
+            return ref
+    return None
+
+
+def _backplane_container(docs: list[dict[str, Any]]) -> dict[str, Any]:
+    (container,) = [c for c in _backplane_pod(docs)["containers"] if c["name"] == "backplane"]
+    return container
+
+
+def test_the_init_container_gets_the_key_of_the_backplane() -> None:
+    """A migration step that writes a keyed value uses the key of the pods."""
+    docs = _render(*_CORE_ON)
+    (init,) = _backplane_pod(docs)["initContainers"]
+
+    key = _hash_key_ref(_backplane_container(docs))
+
+    assert key == {"name": "test-core-params-hash", "key": "params_hash_key"}
+    assert _hash_key_ref(init) == key
+
+
+def test_the_migration_job_gets_the_key_of_the_backplane() -> None:
+    docs = _render("--set", "paramsHashKey.secretName=my-params-hash")
+    (job,) = _migrate_jobs(docs)
+
+    key = _hash_key_ref(_backplane_container(docs))
+
+    assert key == {"name": "my-params-hash", "key": "params_hash_key"}
+    assert _hash_key_ref(job["spec"]["template"]["spec"]["containers"][0]) == key
+
+
+def test_without_a_key_secret_no_container_gets_the_key() -> None:
+    docs = _render()
+    (job,) = _migrate_jobs(docs)
+
+    assert _hash_key_ref(_backplane_container(docs)) is None
+    assert _hash_key_ref(job["spec"]["template"]["spec"]["containers"][0]) is None

@@ -71,7 +71,12 @@ from meho_backplane.connectors.profile import AuthSchemeName
 from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.operations.ingest.catalog import _compatibility_pattern_to_specifier
 from meho_backplane.operations.ingest.job_phase import IngestJobPhase
-from meho_backplane.operations.ingest.spec_address import stored_spec_address
+from meho_backplane.operations.ingest.spec_address import (
+    MAX_STORED_ADDRESS,
+    MarkedSpecAddressError,
+    ends_with_mark,
+    stored_spec_address,
+)
 
 __all__ = [
     "AffectedSensorModel",
@@ -155,7 +160,7 @@ class SpecSource(BaseModel):
     replaces: str | None = Field(
         default=None,
         min_length=1,
-        max_length=2048,
+        max_length=MAX_STORED_ADDRESS,
         description=(
             "The address of an earlier source of this connector that this spec "
             "replaces. The import then updates that source's operations instead of "
@@ -182,7 +187,12 @@ class SpecSource(BaseModel):
         (:attr:`download_address`). Everything else reads ``uri``, which
         then holds no user part, no query string and no fragment
         (:func:`~meho_backplane.operations.ingest.spec_address.stored_spec_address`).
+        A typed ``uri`` that ends with a mark is refused
+        (:class:`~meho_backplane.operations.ingest.spec_address.MarkedSpecAddressError`):
+        a mark names an earlier source, so it belongs in ``replaces``.
         """
+        if ends_with_mark(self.uri):
+            raise MarkedSpecAddressError
         stored = self.model_copy(
             update={
                 "uri": stored_spec_address(self.uri),

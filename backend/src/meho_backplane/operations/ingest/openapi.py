@@ -117,6 +117,11 @@ from meho_backplane.operations.ingest.schemas import (
     EndpointDescriptorProto,
     SafetyLevel,
 )
+from meho_backplane.operations.ingest.spec_address import (
+    UnreadableSpecAddressError,
+    existing_stored_form,
+    web_url,
+)
 
 __all__ = [
     "InvalidSchemaError",
@@ -511,6 +516,7 @@ def parse_openapi_with_provenance(
     *,
     spec_source: str | None = None,
     content: str | None = None,
+    stored_uri: str | None = None,
 ) -> tuple[list[EndpointDescriptorProto], ParsedSpecProvenance]:
     """Parse a spec and return its operations **plus** its provenance.
 
@@ -529,7 +535,8 @@ def parse_openapi_with_provenance(
     """
     spec_bytes = _load_spec_bytes(spec_path_or_uri, content=content)
     provenance = ParsedSpecProvenance(
-        uri=spec_path_or_uri,
+        # The caller's stored form when it gives one, so no mark is worked out again.
+        uri=stored_uri or existing_stored_form(spec_path_or_uri),
         sha256=hashlib.sha256(spec_bytes).hexdigest(),
         origin=classify_spec_origin(spec_path_or_uri, content),
     )
@@ -718,7 +725,11 @@ def _assert_fetchable_remote_url(url: str) -> None:
             stays path-free (no resolved IP / hostname echoed) so the
             response is not a network-topology oracle for the caller.
     """
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+        web_url(url)
+    except ValueError as exc:
+        raise UnreadableSpecAddressError from exc
     if parsed.scheme != "https":
         raise InvalidSpecError(
             f"spec URI must use the https scheme; got {parsed.scheme!r}. "
@@ -835,7 +846,7 @@ def _load_spec_bytes(spec_path_or_uri: str, content: str | None = None) -> bytes
                 f"spec content exceeds the {_MAX_SPEC_BYTES // (1024 * 1024)} MiB size limit"
             )
         return raw
-    if urlparse(spec_path_or_uri).scheme == "docs":
+    if spec_path_or_uri.lower().startswith("docs:"):
         # The ``docs:<connector-id>/<file>`` shorthand is a CLI-side
         # convenience the CLI expands to a real URI against
         # ``$CLAUDE_RDC_DOCS`` before the request reaches the backend,
@@ -846,7 +857,7 @@ def _load_spec_bytes(spec_path_or_uri: str, content: str | None = None) -> bytes
         # scheme error.
         raise UnsupportedSpecError(
             f"the 'docs:' spec-source scheme is not resolvable by the "
-            f"backplane (got {spec_path_or_uri!r}); it is a CLI-side "
+            f"backplane (got {existing_stored_form(spec_path_or_uri)!r}); it is a CLI-side "
             f"shorthand the CLI expands against $CLAUDE_RDC_DOCS before "
             f"the request reaches the backend. Set $CLAUDE_RDC_DOCS so "
             f"the CLI resolves it, or pass an 'https://' spec URI.",
@@ -875,7 +886,41 @@ def _fetch_spec_bytes(spec_path_or_uri: str) -> bytes:
         UpstreamNotSpecError: 2xx response with a non-spec ``Content-Type``.
         httpx.HTTPStatusError: Non-2xx HTTP response.
         httpx.HTTPError: Network-level fetch failure.
+
+    The text of each error names only the stored form of an address
+    (:func:`existing_stored_form`), also of a redirect target.
     """
+    try:
+        return _download_spec_bytes(spec_path_or_uri)
+    except httpx.HTTPStatusError as exc:
+        # ``from None``: the text of the original error holds the full address.
+        raise httpx.HTTPStatusError(
+            _status_error_text(exc), request=exc.request, response=exc.response
+        ) from None
+    except (httpx.InvalidURL, UnreadableSpecAddressError):
+        raise InvalidSpecError("spec URI is not a valid web address") from None
+    except httpx.RemoteProtocolError:
+        # The library's text can repeat the other server's redirect target.
+        address = existing_stored_form(spec_path_or_uri)
+        raise httpx.RemoteProtocolError(
+            f"the answer of the server for url '{address}' broke the HTTP rules"
+        ) from None
+
+
+def _status_error_text(exc: httpx.HTTPStatusError) -> str:
+    """The text of a non-2xx answer: the stored address, the code and its standard phrase.
+
+    The reason text of the other server is never used: it can repeat a part
+    of the query.
+    """
+    code = exc.response.status_code
+    kind = "Redirect response" if code < 400 else "Client error" if code < 500 else "Server error"
+    address = existing_stored_form(str(exc.request.url))
+    return f"{kind} '{code} {httpx.codes.get_reason_phrase(code)}' for url '{address}'"
+
+
+def _download_spec_bytes(spec_path_or_uri: str) -> bytes:
+    """Download the spec body; the body of :func:`_fetch_spec_bytes`."""
     _assert_fetchable_remote_url(spec_path_or_uri)
 
     current_url = spec_path_or_uri
@@ -896,12 +941,15 @@ def _fetch_spec_bytes(spec_path_or_uri: str) -> bytes:
             # abort the read mid-flight; the ``with`` block closes the
             # socket on the redirect ``continue``, the over-cap ``raise``,
             # and the success ``return`` alike.
-            with client.stream("GET", current_url) as response:
+            with client.stream("GET", web_url(current_url)) as response:
                 if response.has_redirect_location:
                     # Resolve relative / protocol-relative Location headers
                     # against the current URL so a valid 30x to a relative
                     # path isn't rejected by the https-only guard.
-                    next_url = urljoin(current_url, str(response.headers["location"]))
+                    try:
+                        next_url = urljoin(current_url, str(response.headers["location"]))
+                    except ValueError as exc:
+                        raise UnreadableSpecAddressError from exc
                     # Re-validate the (now absolute) redirect target before
                     # following it so a 30x to a private IP is rejected here,
                     # before a socket opens to it.
@@ -910,7 +958,7 @@ def _fetch_spec_bytes(spec_path_or_uri: str) -> bytes:
                     continue
                 response.raise_for_status()
                 _reject_non_spec_content_type(
-                    upstream_url=spec_path_or_uri,
+                    upstream_url=existing_stored_form(spec_path_or_uri),
                     content_type=response.headers.get("content-type"),
                 )
                 # Cap the body size as it streams in, so a redirect to a
@@ -927,6 +975,10 @@ def _fetch_spec_bytes(spec_path_or_uri: str) -> bytes:
                     chunks.append(chunk)
                 return b"".join(chunks)
         raise InvalidSpecError(f"spec URI followed more than {_MAX_REDIRECTS} redirects")
+
+
+#: A media type MEHO shows from the other server's ``Content-Type``.
+_SAFE_MEDIA_TYPE = re.compile(r"[a-z0-9.+-]+/[a-z0-9.+-]+")
 
 
 def _reject_non_spec_content_type(
@@ -954,7 +1006,9 @@ def _reject_non_spec_content_type(
     # case-insensitive per RFC 9110 §8.3.1.
     normalized = content_type.lower().split(";", 1)[0].strip()
     if not any(normalized == accepted for accepted in _ACCEPTED_SPEC_CONTENT_TYPES):
-        raise UpstreamNotSpecError(upstream_url=upstream_url, content_type=content_type)
+        # Only a strict type/subtype of the other server's header is shown.
+        shown = normalized if _SAFE_MEDIA_TYPE.fullmatch(normalized) else "unknown"
+        raise UpstreamNotSpecError(upstream_url=upstream_url, content_type=shown)
 
 
 def _decode_spec(content: bytes) -> dict[str, Any]:

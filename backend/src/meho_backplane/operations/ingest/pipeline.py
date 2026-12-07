@@ -155,6 +155,7 @@ from meho_backplane.operations.ingest.source_replacement import (
     SourceClaim,
     ensure_one_decision_per_source,
     ensure_person_may_replace,
+    stored_specs,
 )
 from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION, EmbeddingService
 
@@ -700,7 +701,7 @@ class IngestionPipelineService:
         per_spec: list[tuple[str, str | None]] = []
         mismatches: list[tuple[str, str | None]] = []
         for spec in specs:
-            info_version = read_spec_info_version(spec.uri, content=spec.content)
+            info_version = read_spec_info_version(spec.download_address, content=spec.content)
             per_spec.append((spec.uri, info_version))
             if info_version is None:
                 # No info.version → no cross-check possible. Operators
@@ -801,6 +802,9 @@ class IngestionPipelineService:
         registers nothing).
         """
         self.authorize_scope(tenant_id)
+        # From here on each spec's ``uri`` and ``replaces`` are the stored form;
+        # only the download reads the typed address (``download_address``).
+        specs = await asyncio.to_thread(stored_specs, specs)
         ensure_person_may_replace(self._operator, specs)
         ensure_one_decision_per_source(specs)
         # Round-trip guard runs first — before the spec-vs-label
@@ -1221,9 +1225,10 @@ class IngestionPipelineService:
         """
         return await asyncio.to_thread(
             parse_openapi_with_provenance,
-            spec.uri,
+            spec.download_address,
             spec_source=spec.uri,
             content=spec.content,
+            stored_uri=spec.uri,
         )
 
     async def _stamp_profiled_connector(

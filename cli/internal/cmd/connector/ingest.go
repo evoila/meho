@@ -83,6 +83,9 @@ func newIngestCmd() *cobra.Command {
 			"    - file:///abs/path/to/spec.yaml          (read + uploaded by the CLI)\n" +
 			"    - docs:<product-version>/<spec.yaml>      (CLI-side shorthand against\n" +
 			"      $CLAUDE_RDC_DOCS; read + uploaded by the CLI like file://)\n" +
+			"  A file:// or docs: spec is a label: it cannot start with '//' and\n" +
+			"  cannot hold '?', '#', a control character or a line break; only a\n" +
+			"  file:/// path can hold '@'.\n" +
 			"  Repeat --spec to merge multiple specs under one connector_id\n" +
 			"  (vSphere is the canonical case: vcenter.yaml + vi-json.yaml).\n\n" +
 			"  Swagger 2.0: MEHO imports only OpenAPI 3. When a file:// or docs:\n" +

@@ -65,12 +65,18 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from meho_backplane.connectors.profile import AuthSchemeName
 from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.operations.ingest.catalog import _compatibility_pattern_to_specifier
 from meho_backplane.operations.ingest.job_phase import IngestJobPhase
+from meho_backplane.operations.ingest.spec_address import (
+    MAX_STORED_ADDRESS,
+    MarkedSpecAddressError,
+    ends_with_mark,
+    stored_spec_address,
+)
 
 __all__ = [
     "AffectedSensorModel",
@@ -154,7 +160,7 @@ class SpecSource(BaseModel):
     replaces: str | None = Field(
         default=None,
         min_length=1,
-        max_length=2048,
+        max_length=MAX_STORED_ADDRESS,
         description=(
             "The address of an earlier source of this connector that this spec "
             "replaces. The import then updates that source's operations instead of "
@@ -165,6 +171,38 @@ class SpecSource(BaseModel):
         # server that does not know the field (``extra="forbid"``).
         json_schema_extra={"x-omitempty": True},
     )
+
+    # The address as typed, kept only for the download (with_stored_address).
+    _download_address: str | None = PrivateAttr(default=None)
+
+    @property
+    def download_address(self) -> str:
+        """The address MEHO downloads the file from: the one the caller typed."""
+        return self._download_address or self.uri
+
+    def with_stored_address(self) -> SpecSource:
+        """Return this spec with the stored form of ``uri`` and ``replaces``.
+
+        The copy keeps the typed address for the download only
+        (:attr:`download_address`). Everything else reads ``uri``, which
+        then holds no user part, no query string and no fragment
+        (:func:`~meho_backplane.operations.ingest.spec_address.stored_spec_address`).
+        A typed ``uri`` that ends with a mark is refused
+        (:class:`~meho_backplane.operations.ingest.spec_address.MarkedSpecAddressError`):
+        a mark names an earlier source, so it belongs in ``replaces``, which
+        takes a stored form as shown. A spec that has its stored form already
+        comes back as it is, so each request works out each mark once.
+        """
+        if self._download_address is not None:
+            return self
+        if ends_with_mark(self.uri):
+            raise MarkedSpecAddressError
+        replaces = None if self.replaces is None else stored_spec_address(self.replaces)
+        stored = self.model_copy(
+            update={"uri": stored_spec_address(self.uri), "replaces": replaces}
+        )
+        stored._download_address = self.download_address
+        return stored
 
 
 #: Minimum digit count for a ``version`` to be treated as a Unix-epoch

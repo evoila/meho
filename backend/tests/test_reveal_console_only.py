@@ -10,14 +10,17 @@ address. An agent keeps the refusal of release v0.49.0, word for word. These
 tests check it on REST and MCP, for a person's token, an agent and a service
 login, on an operation that runs at once and on one that would wait for
 approval. They also check the approval wait of a hosted agent, a copied
-caller, a failed audit row, and the team knowledge block.
+caller, a step of a multi-step operation, a failed audit row, and the team
+knowledge block.
 """
 
 from __future__ import annotations
 
 import types
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -30,14 +33,14 @@ from meho_backplane.auth.delegation import actor_delegation
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, AuditLog
+from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor
 from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.mcp.tools import _operation_recall
 from meho_backplane.mcp.tools._operation_recall import with_recall
 from meho_backplane.middleware import verify_jwt_and_bind
+from meho_backplane.operations import DispatchChild, dispatch, reset_dispatcher_caches
 from meho_backplane.operations import _audit as audit_module
-from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations.meta_tools import call_operation, call_operation_with_approval
 from meho_backplane.operations.reveal_console_only import (
     AGENT_REVEAL_REFUSED_TEXT,
@@ -46,6 +49,7 @@ from meho_backplane.operations.reveal_console_only import (
     reveal_refusal_text,
 )
 from meho_backplane.recall import RECALL_KEY
+from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION
 from meho_backplane.settings import get_settings
 from tests._reveal_fetch_helpers import (
     CONNECTOR_ID,
@@ -258,6 +262,81 @@ async def test_a_copied_or_acting_caller_is_refused(caller: str) -> None:
         answer = await call_operation(service, arguments, console_value_page=True)
 
     await _assert_refused_once(answer, PLAIN_OP, agent=caller == "hosted-agent-run-on-a-value-page")
+
+
+#: A multi-step operation whose one step sends ``reveal_secret``.
+_STEP_PARENT_OP: Final[str] = "vault.app.config.copy"
+
+
+async def reveal_in_a_step(
+    operator: Operator, target: Any, params: dict[str, Any], dispatch_child: DispatchChild
+) -> dict[str, Any]:
+    """Run :data:`PLAIN_OP` as a step with ``reveal_secret`` and say how the step ended."""
+    step = await dispatch_child(
+        connector_id=CONNECTOR_ID, op_id=PLAIN_OP, params={"reveal_secret": True}
+    )
+    return {
+        "step_status": step.status,
+        "step_reason": step.extras.get("reason_code"),
+        "step_result": step.result,
+    }
+
+
+async def _register_step_parent() -> None:
+    now = datetime.now(UTC)
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            EndpointDescriptor(
+                id=uuid.uuid4(),
+                tenant_id=None,
+                product="vault",
+                version="1.x",
+                impl_id="vault",
+                op_id=_STEP_PARENT_OP,
+                source_kind="composite",
+                handler_ref=f"{__name__}.reveal_in_a_step",
+                summary="Copy the app config.",
+                description="Copy the app config.",
+                tags=[],
+                parameter_schema={"type": "object"},
+                safety_level="safe",
+                requires_approval=False,
+                is_enabled=True,
+                embedding=[0.0] * EMBEDDING_DIMENSION,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+
+
+@pytest.mark.parametrize("parent_reveals", [False, True], ids=["plain-parent", "parent-reveals"])
+@pytest.mark.usefixtures("reads")
+async def test_a_step_of_a_multi_step_operation_gets_no_value(parent_reveals: bool) -> None:
+    """A step that sends the flag is refused, also when the parent comes from a value page."""
+    await _register_step_parent()
+    in_console = _PERSON.model_copy(update={"web_session": True})
+
+    result = await dispatch(
+        operator=in_console,
+        connector_id=CONNECTOR_ID,
+        op_id=_STEP_PARENT_OP,
+        target=None,
+        params={"reveal_secret": True} if parent_reveals else {},
+        console_value_page=True,
+    )
+
+    assert result.status == "ok", result.error
+    assert result.result == {
+        "step_status": "denied",
+        "step_reason": "reveal_console_only",
+        "step_result": None,
+    }
+    assert SECRET_VALUE not in result.model_dump_json()
+    assert await _requests() == []
+    (row,) = await _rows(PLAIN_OP)
+    assert row.payload["result_status"] == "denied"
+    assert row.payload["reveal_secret"] is True
+    assert SECRET_VALUE not in str(row.payload)
 
 
 @pytest.mark.usefixtures("reads")

@@ -48,6 +48,7 @@ from meho_backplane.operations.ingest.group_attributes import (
     clear_attributes,
     lock_group,
     new_delete_decision,
+    overlay_names,
     stored_answers,
     unconfirm_group,
 )
@@ -62,6 +63,8 @@ __all__ = [
     "SafetyLevelChange",
     "UpsertContext",
     "build_upsert_context",
+    "source_identity",
+    "source_of_tags",
     "upsert_one_operation",
     "with_source_marker",
     "without_source_marker",
@@ -109,6 +112,7 @@ class UpsertContext:
     incoming_hash: str
     now: datetime
     overlay: Mapping[tuple[str, str], AttributesOverlayEntry] = field(default_factory=dict)
+    replaces: frozenset[str] = frozenset()
 
 
 def with_source_marker(tags: Sequence[str], spec_source: str) -> list[str]:
@@ -135,6 +139,7 @@ def build_upsert_context(
     spec_source: str,
     proto: EndpointDescriptorProto,
     now: datetime,
+    replaces: frozenset[str] = frozenset(),
 ) -> UpsertContext:
     """Compose the per-op upsert context from caller args + parser proto.
 
@@ -142,6 +147,9 @@ def build_upsert_context(
     synthetic ``f"spec:{spec_source}"`` marker appended -- the helper
     accepts the bare label (``"vcenter.yaml"``) and formats the prefix
     itself per the Task #403 API contract.
+
+    *replaces* holds the earlier sources whose rows this spec may take
+    over (:mod:`~meho_backplane.operations.ingest.source_replacement`).
     """
     tags_with_marker = with_source_marker(proto.tags, spec_source)
     incoming_text = build_embedding_text(
@@ -162,6 +170,7 @@ def build_upsert_context(
         incoming_hash=compute_embedding_text_hash(incoming_text),
         now=now,
         overlay=attributes_overlay_for(product, version),
+        replaces=replaces,
     )
 
 
@@ -200,10 +209,20 @@ def _extract_persisted_spec_source(existing: EndpointDescriptor) -> str | None:
     (older rows, hand-edited fixtures) return ``None`` and let the caller
     skip the cross-call check rather than raise a spurious collision.
     """
-    for tag in reversed(existing.tags or []):
+    return source_of_tags(existing.tags or [])
+
+
+def source_of_tags(tags: Sequence[str]) -> str | None:
+    """The source of a stored row's *tags*: its last ``spec:`` tag, without the prefix."""
+    for tag in reversed(tags):
         if tag.startswith(_SPEC_TAG_PREFIX):
             return tag[len(_SPEC_TAG_PREFIX) :]
     return None
+
+
+def source_identity(spec_source: str) -> str:
+    """The one name of a source: ``a.yaml`` and ``spec:a.yaml`` are one source."""
+    return _normalize_spec_source(spec_source)
 
 
 def _check_cross_source_collision(existing: EndpointDescriptor, ctx: UpsertContext) -> None:
@@ -226,11 +245,18 @@ def _check_cross_source_collision(existing: EndpointDescriptor, ctx: UpsertConte
     (#2274). A missing marker (older rows, hand-edited fixtures) skips
     the check. The raised exception carries the *raw* labels for
     diagnostics.
+
+    A row of a source the spec replaces (``ctx.replaces``: the same file
+    under another address, or the source a person named) is no clash: the
+    import updates it and stores the new address.
     """
     existing_spec_source = _extract_persisted_spec_source(existing)
     if existing_spec_source is None:
         return
-    if _normalize_spec_source(existing_spec_source) == _normalize_spec_source(ctx.spec_source):
+    existing_identity = _normalize_spec_source(existing_spec_source)
+    if existing_identity == _normalize_spec_source(ctx.spec_source):
+        return
+    if existing_identity in {_normalize_spec_source(source) for source in ctx.replaces}:
         return
     raise OpIdCollision(
         op_ids=[ctx.proto.op_id],
@@ -276,12 +302,16 @@ async def _lookup_under_group_lock(
 ) -> EndpointDescriptor | None:
     """Find the existing row, lock its group, then read the row again.
 
-    The group is locked before the import writes the row, the same order a
+    Every read takes the stored values from the database, also when the
+    session already holds the row: the import holds the connector's lock
+    (:func:`~.group_attributes.lock_connector_groups`), so the first read
+    sees the facts a console step stored for an operation in no group. The
+    group is locked before the import writes the row, the same order a
     confirmation takes (:func:`~.group_attributes.confirm_group`), so the
     two never wait for each other in a circle. The second read sees the
     answers a confirmation stored while the import ran.
     """
-    existing = await _lookup_existing_descriptor(session, ctx)
+    existing = await _lookup_existing_descriptor(session, ctx, fresh=True)
     locked: set[UUID] = set()
     while (
         existing is not None
@@ -311,13 +341,13 @@ def _apply_skip_reembed(existing: EndpointDescriptor, ctx: UpsertContext) -> Non
     lands on this branch (unchanged embedding text) yet still carries
     the newly bundled schema.
     """
+    _apply_safety_metadata(existing, ctx)
     existing.method = ctx.proto.method
     existing.path = ctx.proto.path
     existing.tags = ctx.tags_with_marker
     existing.parameter_schema = ctx.proto.parameter_schema
     existing.response_schema = ctx.proto.response_schema
     _seed_llm_instructions(existing, ctx)
-    _apply_safety_metadata(existing, ctx)
     existing.needs_reingest = False
     existing.updated_at = ctx.now
 
@@ -333,6 +363,7 @@ def _apply_reembed_update(
     :func:`_apply_skip_reembed` — the incoming schema self-resolves by
     construction (#3102).
     """
+    _apply_safety_metadata(existing, ctx)
     existing.method = ctx.proto.method
     existing.path = ctx.proto.path
     existing.summary = ctx.proto.summary
@@ -341,7 +372,6 @@ def _apply_reembed_update(
     existing.parameter_schema = ctx.proto.parameter_schema
     existing.response_schema = ctx.proto.response_schema
     _seed_llm_instructions(existing, ctx)
-    _apply_safety_metadata(existing, ctx)
     existing.needs_reingest = False
     existing.embedding = embedding
     existing.updated_at = ctx.now
@@ -402,14 +432,33 @@ def _seed_llm_instructions(existing: EndpointDescriptor, ctx: UpsertContext) -> 
         existing.llm_instructions = ctx.proto.llm_instructions
 
 
+def _takes_over(existing: EndpointDescriptor, ctx: UpsertContext) -> bool:
+    """True when the import replaces an earlier source.
+
+    The row comes from another source that this file replaces, or the file
+    replaces an earlier source (``ctx.replaces``): a repeat of a replacement
+    finds the row under the new address already.
+    """
+    if ctx.replaces:
+        return True
+    stored = _extract_persisted_spec_source(existing)
+    return stored is not None and _normalize_spec_source(stored) != _normalize_spec_source(
+        ctx.spec_source
+    )
+
+
 def _keeps_stored_policy(existing: EndpointDescriptor, ctx: UpsertContext) -> bool:
     """Return whether a re-ingest may only raise the stored risk level and approval flag.
 
-    True when a floor governs the operation, or when the row has a class
-    (the stored class stays when the floor gives none): the stricter
-    stored policy of such a row must not be lowered.
+    True when a floor governs the operation, when the row has a class
+    (the stored class stays when the floor gives none), or when the import
+    replaces an earlier source (:func:`_takes_over`), also on a repeat of
+    the replacement: the stricter stored policy of such a row must not be
+    lowered.
     """
     if existing.op_class is not None or ctx.proto.op_class is not None:
+        return True
+    if _takes_over(existing, ctx):
         return True
     return has_safety_floor(
         product=ctx.product,
@@ -421,6 +470,9 @@ def _keeps_stored_policy(existing: EndpointDescriptor, ctx: UpsertContext) -> bo
 
 def _apply_safety_metadata(existing: EndpointDescriptor, ctx: UpsertContext) -> None:
     """Refresh safety metadata without weakening a connector-owned floor.
+
+    Runs first, while the row holds the ``spec:`` tag of its source, so
+    :func:`_keeps_stored_policy` sees the source the row came from.
 
     A class from the floor is stored. When the floor gives none, the stored
     class stays, like the stored risk level: a re-ingest never weakens a row.
@@ -514,6 +566,35 @@ async def _apply_attributes(
     return answer_changes(row, before), cleared_by
 
 
+def _new_delete_changes(
+    row: EndpointDescriptor,
+    ctx: UpsertContext,
+    decision_before: bool | None,
+    before: dict[str, object],
+) -> list[AnswerChange]:
+    """The change of *row* when the import turned it into a delete against a stored "no".
+
+    *before* holds the answers of the row before the import changed them
+    (:func:`stored_answers`), so a row whose facts the import emptied for a
+    changed parameter still gives the change.
+
+    A row in a group gets the change, and its group loses a person's mark
+    (:func:`new_delete_decision`). A row in no group has no mark: the import
+    empties its stored facts, so a person confirms it again, and the change
+    goes into one audit row of the import
+    (:func:`~meho_backplane.operations.ingest.group_attributes.record_emptied_ungrouped_facts`).
+    A row in no group that the pack's overlay names keeps the facts the pack
+    declares and gives no change.
+    """
+    changes = new_delete_decision(row, decision_before, before["deletes"])
+    if not changes or row.group_id is not None:
+        return changes
+    if overlay_names(row, ctx.overlay):
+        return []
+    clear_attributes(row)
+    return changes
+
+
 async def upsert_one_operation(
     session: AsyncSession,
     ctx: UpsertContext,
@@ -530,7 +611,8 @@ async def upsert_one_operation(
     (first-register rows have no previous value to diff against);
     *answer_changes* lists each stored answer of the row that the import
     changed, and the change of its delete decision from "no" to "yes" when
-    the stored answer says it does not delete; *cleared_mark* is
+    the stored answer says it does not delete (for a row in no group this
+    change empties its stored facts); *cleared_mark* is
     ``(group_id, confirmed_by)`` when the update
     cleared the mark of the row's group, ``None`` otherwise. The three
     branches (skip-re-embed / re-embed / first-register) live in dedicated
@@ -574,7 +656,7 @@ async def upsert_one_operation(
         answer_changes, cleared_by = await _apply_attributes(
             session, existing, ctx, same_shape=same_shape, before=before
         )
-        answer_changes.extend(new_delete_decision(existing, decision_before))
+        answer_changes.extend(_new_delete_changes(existing, ctx, decision_before, before))
         await session.flush()
         cleared_mark = None
         if group_id is not None and cleared_by is not None:

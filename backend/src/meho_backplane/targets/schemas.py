@@ -64,7 +64,13 @@ from meho_backplane.connectors.schemas import AuthModel
 from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.targets.extras_limits import check_extras_size
 from meho_backplane.targets.field_rules import check_target_host, check_target_name
-from meho_backplane.targets.high_risk import HighRiskSource, high_risk_view, refuse_mark_keys
+from meho_backplane.targets.high_risk import (
+    HIGH_RISK_DESCRIPTION,
+    HIGH_RISK_SOURCE_DESCRIPTION,
+    HighRiskSource,
+    high_risk_view,
+    refuse_mark_keys,
+)
 from meho_backplane.targets.keycloak_realm_warnings import shown_fingerprint
 from meho_backplane.targets.ssrf_guard import assert_public_destination
 
@@ -92,17 +98,6 @@ __all__ = [
 #: that check must not do I/O. The handler of each op checks the model again
 #: without it, so the screen still runs before anything is stored.
 NO_DESTINATION_SCREEN = "no_destination_screen"
-
-
-_HIGH_RISK_DESCRIPTION = (
-    "True when the target is high risk: it has the stored mark, or it is one of "
-    "MEHO's own components (its secret store, login system or database). A "
-    "target change never sets or clears it."
-)
-_HIGH_RISK_SOURCE_DESCRIPTION = (
-    "Who set the high risk mark: `meho` (MEHO found its own component; nobody "
-    "can take it off) or `admin`. null when there is no mark."
-)
 
 
 def _null_refused(schema: dict[str, Any]) -> None:
@@ -251,9 +246,9 @@ class TargetSummary(BaseModel):
     # #3272. Per-target capture tri-state (see :class:`Target`); listed so the
     # list row doesn't silently mask the detail field (api-shape-conventions §5).
     flight_recorder_capture: bool | None = None
-    high_risk: bool = Field(default=False, description=_HIGH_RISK_DESCRIPTION)
+    high_risk: bool = Field(default=False, description=HIGH_RISK_DESCRIPTION)
     high_risk_source: HighRiskSource | None = Field(
-        default=None, description=_HIGH_RISK_SOURCE_DESCRIPTION
+        default=None, description=HIGH_RISK_SOURCE_DESCRIPTION
     )
     created_at: datetime
     updated_at: datetime
@@ -392,9 +387,9 @@ class Target(BaseModel):
     # #3272 / #3212 (F1). Per-target capture override, tri-state: ``None`` inherit
     # / ``True`` force ON / ``False`` force OFF (resolved by ``should_capture``).
     flight_recorder_capture: bool | None = None
-    high_risk: bool = Field(default=False, description=_HIGH_RISK_DESCRIPTION)
+    high_risk: bool = Field(default=False, description=HIGH_RISK_DESCRIPTION)
     high_risk_source: HighRiskSource | None = Field(
-        default=None, description=_HIGH_RISK_SOURCE_DESCRIPTION
+        default=None, description=HIGH_RISK_SOURCE_DESCRIPTION
     )
     created_at: datetime
     updated_at: datetime

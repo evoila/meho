@@ -206,6 +206,7 @@ async def submit_op_tenant_setting(
         warnings=[],
         session_ctx=session_ctx,
         operator=operator,
+        prefer=None,
     )
 
 

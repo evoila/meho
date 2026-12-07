@@ -68,6 +68,13 @@
                             the effective values (operator overrides
                             applied, #4711).
     * ``is_tenant_admin``-- bool: edit controls vs read-only badges.
+    * ``copy_query``     -- str: ``?prefer=<copy>`` of the picked copy, or
+                            empty; the edit goes to that copy.
+    * ``op_policy_shared`` -- bool: the connector id has a tenant copy and
+                            an install-wide copy. The risk level and the
+                            approval setting hold for both, so the row shows
+                            them read-only with one sentence in place of
+                            their controls.
     * ``csrf_token``     -- str: minted double-submit token.
     * ``warnings``       -- list[dict]: {code, connector_class, message}
                             EditOpResponse advisories (empty on read /
@@ -75,7 +82,7 @@
 -#}
 
 {% from "_components.html" import badge %}
-{%- set patch_url = "/ui/connectors/registry/" ~ connector_id ~ "/operations/" ~ op.op_id -%}
+{%- set patch_url = "/ui/connectors/registry/" ~ connector_id ~ "/operations/" ~ op.op_id ~ (copy_query | default("")) -%}
 {%- set row_id = "review-op-row-" ~ op.op_id -%}
 <li
   id="{{ row_id }}"
@@ -112,6 +119,22 @@
       class="flex flex-wrap items-center gap-3 text-xs"
       data-op-edit-controls
     >
+      {% if op_policy_shared | default(false) %}
+        {#- The risk level and approval are stored for the operation in the
+            tenant, so they hold for the tenant copy and the install-wide
+            copy alike; this view does not change them. -#}
+        <span class="flex items-center gap-1" data-op-policy-every-copy>
+          <span class="badge badge-xs badge-ghost" data-current-safety="{{ op.safety_level }}">{{ op.safety_level }}</span>
+          <span class="badge badge-xs badge-ghost" data-current-approval="{{ 'true' if op.requires_approval else 'false' }}">
+            {{ "approval: on" if op.requires_approval else "approval: off" }}
+          </span>
+          <span class="text-subtle">
+            The risk level and the approval setting hold for this tenant's import
+            and the install-wide import of this operation, and are not changed in
+            this view.
+          </span>
+        </span>
+      {% else %}
       {#- safety_level select: confirm-gated (relaxation loosens). -#}
       <form
         class="flex items-center gap-1"
@@ -181,6 +204,7 @@
           {{ "approval: on" if op.requires_approval else "approval: off" }}
         </button>
       </form>
+      {% endif %}
 
       {#- is_enabled toggle: enable loosens -> confirm; disable tightens
           -> direct. The hidden field submits the TARGET value. -#}

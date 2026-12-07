@@ -402,6 +402,18 @@ func TestValidateIngestModeTable(t *testing.T) {
 		{"save-converted + catalog", ingestOptions{
 			Catalog: "vmware/9.0", SaveConverted: "/tmp/out.json",
 		}, "--save-converted cannot be combined with --catalog"},
+		{"replaces with one spec is fine", ingestOptions{
+			Product: "acme", Version: "1.2", ImplID: "acme-rest",
+			Specs: []string{"file:///new/x.yaml"}, Replaces: "file:///old/x.yaml",
+		}, ""},
+		{"replaces with two specs", ingestOptions{
+			Product: "acme", Version: "1.2", ImplID: "acme-rest",
+			Specs:    []string{"file:///new/x.yaml", "file:///new/y.yaml"},
+			Replaces: "file:///old/x.yaml",
+		}, "--replaces works with one --spec"},
+		{"replaces + catalog", ingestOptions{
+			Catalog: "vmware/9.0", Replaces: "file:///old/x.yaml",
+		}, "--replaces cannot be combined with --catalog"},
 	}
 	for _, c := range cases {
 		err := validateIngestMode(c.opts)
@@ -474,6 +486,40 @@ func TestBuildIngestRequestSpecInfoVersionsCompatible(t *testing.T) {
 			t.Errorf("SpecInfoVersionsCompatible = %v, want nil", *body.SpecInfoVersionsCompatible)
 		}
 	})
+}
+
+// TestBuildIngestRequestReplaces — --replaces names the earlier source
+// the one spec replaces; without the flag the field stays nil, so the
+// key is left out of the request body.
+func TestBuildIngestRequestReplaces(t *testing.T) {
+	opts := ingestOptions{
+		Product: "acme", Version: "1.2", ImplID: "acme-rest",
+		Specs: []string{"https://specs.example.test/acme.yaml"},
+	}
+	body, err := buildIngestRequest(opts)
+	if err != nil {
+		t.Fatalf("buildIngestRequest: %v", err)
+	}
+	if got := (*body.Specs)[0].Replaces; got != nil {
+		t.Errorf("Replaces = %q, want nil", *got)
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(raw), "replaces") {
+		t.Errorf("body %s: want no replaces key", raw)
+	}
+
+	opts.Replaces = "file:///old/acme.yaml"
+	body, err = buildIngestRequest(opts)
+	if err != nil {
+		t.Fatalf("buildIngestRequest: %v", err)
+	}
+	got := (*body.Specs)[0].Replaces
+	if got == nil || *got != "file:///old/acme.yaml" {
+		t.Errorf("Replaces = %v, want file:///old/acme.yaml", got)
+	}
 }
 
 // TestBuildIngestRequestAuthScheme — the manual-mode --auth-scheme /

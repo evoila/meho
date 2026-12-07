@@ -1687,6 +1687,69 @@ the operation.
   only to a person who may open the drawer; anyone else gets
   `403 operator_required`, for an existing connector and a missing one
   alike.
+- **Pick a copy (console).** One connector id can be stored in more than
+  one copy: the tenant's own import, an install-wide import, and a tenant
+  copy under a former product name (`find_copies` in
+  `ingest/connector_copies.py`). When the drawer request names no copy,
+  the drawer asks this shared copy lookup first. With two or more copies
+  it answers `409` with the dialog "Pick a copy"
+  (`ui/routes/connectors/review_copy.py`, `_review_pick_copy.html`; the
+  header `Meho-Review-Pick-Copy` lets `review-pick-copy.js` swap it in).
+  It lists the copies the person may read: every copy for an Operator or
+  an Admin of the tenant, only the install-wide copy for a platform admin
+  with another role. The parts of the drawer answer the same way when the
+  request names no copy: the group body, the table "Groups not confirmed"
+  and the line "Operations in no group". With one copy, also one under a former product name,
+  the drawer opens as before, with no `prefer`. A click opens the drawer
+  with `?prefer=tenant`, `builtin` or `legacy`, the `prefer` value of the
+  REST review read. The label, the controls and every URL of the drawer
+  come from the copy the read loaded (`loaded_copy`), not from the
+  request: `?prefer=tenant` loads a copy under a former product name when
+  the tenant has no current copy, and the drawer then shows that copy
+  read-only with `?prefer=legacy`. Every URL carries the value: the
+  groups, the table, the line "Operations in no group", both confirm steps
+  and the single-operation edit. The writes resolve the named copy
+  (`_resolve_writable_scope` with `prefer`) and keep their role checks, so
+  a tenant Admin who picks the install-wide copy is refused at the confirm
+  step. A copy under a former product name opens read-only: MEHO never
+  calls it, so the drawer offers no edit and no confirm, and a hand-made
+  write to it is refused with `409 connector_legacy_tenant_copy`.
+- **A console write that names no copy.** The console calls the writes
+  with `one_copy_only=True`. When the request names no copy, the write
+  reads the copies one time, in its own transaction, and writes to exactly
+  that copy (`_resolve_picked_copy`); no second query chooses a copy.
+  With more than one copy it is refused before anything is stored (`409
+  connector_scope_ambiguous`). Before it reads the copies, the write
+  takes the lock that an import of the connector holds until its commit
+  (`lock_connector_op_classes`). So an import of a second copy commits
+  before the write reads the copies, and the write is refused, or waits
+  until the write has committed. Right before the commit the write checks
+  the copies once more (`_check_copies_before_commit`). This covers a
+  drawer opened on the only copy, with a second copy imported before or
+  during the click. The console then shows the
+  dialog "Pick a copy" in place of the drawer, with the line that nothing
+  was stored. The dialog lists the copies the person may act on, so a
+  platform admin with the Reader role in the tenant gets the install-wide
+  copy, and the role check runs on the copy that is picked. It holds for
+  the confirm of a group, the confirm of the line "Operations in no group"
+  and the edit of one operation. The REST routes keep their own rules.
+- **Risk level and approval with more than one copy.** An edit of the
+  risk level or of the approval setting is stored as an override keyed on
+  the name of the operation (`OperationPolicyOverride`: product, version,
+  implementation, operation id), in the tenant or for the whole install.
+  The tenant's import and the install-wide import share that name, so the
+  override holds for both. When the id has a tenant copy and an
+  install-wide copy, each operation row shows these two values read-only,
+  with one sentence that they hold for this tenant's import and the
+  install-wide import and are not changed in this view. A console request
+  that changes them anyway is refused with `400
+  policy_holds_for_every_copy` and stores nothing. A copy under a former
+  product name has a product name of its own, so its override is its own:
+  it does not count here (`op_policy_is_shared` in
+  `ingest/connector_copies.py`). With a current tenant copy and a copy
+  under a former product name, and no install-wide copy, the drawer of the
+  tenant copy has these controls, and an edit stores one override. With one
+  copy the controls work as before.
 - **What is stored.** `ReviewService.confirm_group_attributes` writes, in
   one transaction: the attributes on each imported row of the group
   (`effect`, `changes_rights`, `deletes`, `cannot_be_undone`,
@@ -1814,10 +1877,13 @@ the operation.
   operation to store whose delete answer MEHO does not know takes the tick
   box away, as for a group. When only this line is ticked, the save finds
   the connector by its rows, as the table does (`scope_has_rows`), so a
-  connector with no group row is confirmed too. When a tenant copy and an
-  install copy have the same id, the table and the opened line answer as
-  the drawer does: `409`, "Connector scope is ambiguous".
-  Each opened operation has a switch (#7931):
+  connector with no group row is confirmed too. When the id has more than
+  one copy and the request names no copy, the table "Groups not confirmed"
+  and the opened line answer `409` with the dialog "Pick a copy"; the
+  drawer sends the picked copy (see "Pick a copy"). The opened line shows
+  what "as suggested" stores for an operation with empty facts, and the
+  stored facts for an operation whose facts are kept.
+  Each opened operation has a switch:
   `PATCH .../review/ungrouped/{op_id}` calls the per-op edit
   (`apply_op_edit`, `is_enabled` only) and renders the switch again from
   a new read of the operations in no group. It shows only to a person who
@@ -1839,7 +1905,9 @@ the operation.
   (`"bulk": true`). A later import that changes the method, the path or the
   parameter schema of such an operation empties its facts
   (`_apply_attributes` in `ingest/_upsert.py` does this for every imported
-  row, in a group or not), and the line comes back.
+  row, in a group or not), and the line comes back. So does an import
+  that turns such an operation into a delete against a stored "does not
+  delete" (see "An operation that becomes a delete" below).
 
 **A pack's declared attributes (`attributes_overlay`).** A catalog row can
 declare `attributes_overlay`: a list of entries, each with the exact
@@ -1858,19 +1926,20 @@ whose imported operations are all named counts as confirmed by
 file first. Then it writes the rows of all files in one transaction, which
 commits once after the last file (the pipeline's register phase). So a
 refusal of any file rolls back every file: no row, no cleared mark, and no
-audit row of a cleared mark. The provenance of each file is written after
-that commit. A refusal names its true cause: the import checks that no
-other file owns the op id (`OpIdCollision`) before it checks the overlay
-entry of the row (`attributes_not_confirmable`).
+audit row of a cleared mark. The checksum row (provenance) of each file is
+written in the same transaction. A refusal names its true cause: the
+import checks that no other file owns the op id (`OpIdCollision`) before
+it checks the overlay entry of the row (`attributes_not_confirmable`).
 
 The import first collects, then acts once (`register_ingested_specs` in
 `ingest/register_ingested.py`). While it writes the rows of all files,
 nothing happens outside the transaction. It collects the changed answers
 of all files, and right before the commit it clears each group's mark
 once, with one audit row per group that names every changed operation of
-the whole import. Only after the commit does it register the connector
-class in memory, write the provenance of each file, set up the login
-type, and start the grouping step.
+the whole import. The checksum row of each file is written in the same
+transaction, right after that file's rows. Only after the commit does it
+register the connector class in memory, set up the login type, and start
+the grouping step.
 
 **A new import.** A row whose method, path and parameter schema did not
 change keeps its stored attributes. Any other existing row gets empty
@@ -1925,6 +1994,23 @@ import decision is "deletes" while its stored answer is "does not
 delete". The list does not say which change cleared the confirm; the
 audit row names it.
 
+The same rule holds for an imported operation in no group. It has no
+mark, so the import empties its seven stored facts instead
+(`_new_delete_changes` in `ingest/_upsert.py`), and the line "Operations
+in no group" of the console review shows it again. One audit row per
+import names all such operations (`record_emptied_ungrouped_facts` in
+`ingest/group_attributes.py`), in the form of the group row:
+`meho_connector_import_changed_confirmed_answers`, with `group_id`,
+`group_key` and `cleared_confirmed_by` set to `null`, `mark_cleared:
+false`, `facts_emptied: true`, and the same changes. An operation in no
+group that the pack's overlay names keeps the facts the pack declares.
+An import with no operator that would empty such facts stops with
+`ImportNeedsOperatorError` and is rolled back. The stored risk level and
+the approval flag are not changed by this step. The import compares the
+new delete decision with the stored answer from before it changed the
+row, so an operation that also gets a new parameter in the same import
+gets the audit row too.
+
 Each import that clears a person's mark on a group, or replaces it with
 the pack's mark, writes one audit row
 `meho_connector_import_changed_confirmed_answers` for that group, class
@@ -1961,6 +2047,14 @@ one order, never in a circle. In detail:
   connector in the order of the group id (`lock_connector_groups`). Every
   later group lock of the import is a lock it already holds, so two
   imports of one connector, for example one per spec file, also finish.
+- `lock_connector_groups` first takes the lock of the connector that the
+  import takes first (`lock_connector_op_classes`). It holds also when the
+  connector has no group. So the console step that confirms the
+  operations in no group (`confirm_ungrouped_as_suggested`) and an import
+  of the same connector run one after the other, and the import reads
+  the facts that step stored. The import reads each existing operation
+  from the database, also when the caller's session already holds it, so
+  a value the session loaded earlier never hides the stored facts.
 - A confirmation locks the group, then writes the answers of its rows.
 - The grouping step (`run_llm_grouping` in `ingest/llm_groups.py`) locks
   every group of the connector in the same order once, after its last
@@ -2330,10 +2424,9 @@ refuses an `impl_id` that has a dash followed by a digit (for example
 `<impl_id>-<version>` is split at the first dash followed by a digit, so
 such a name would turn `1912-19.12` into the version.
 
-Called from `register_ingested_operations` (real path) and from
-`IngestionPipelineService._run_dry_run` (dry-run path) so an
-operator's `dry_run=True` validation sees the same 422 the real
-path would.
+Called from `register_ingested_specs`, which the real path and the
+dry-run path both run, so an operator's `dry_run=True` validation
+sees the same 422 the real path would.
 
 ### `IngestionPipelineService` (`ingest/pipeline.py`)
 
@@ -2363,10 +2456,27 @@ The `embedding_service` parameter is the test seam to inject
 `AsyncMock` so unit tests don't pull the fastembed ONNX model from
 huggingface.co.
 
-`ingest(..., dry_run=True)` short-circuits both the DB writes and
-the LLM call: parses every spec and returns the parser's
-`inserted_count` projection with `grouping=None`. Operators use
-this path to validate a spec before committing.
+`ingest(..., dry_run=True)` runs the register phase of the real
+import and then rolls it back (`_run_dry_run`). It parses every spec
+and calls `register_ingested_specs` in one database session that is
+always rolled back. So the dry run runs the same checks in the same
+order as the real import, stops with the same refusal (for example
+`OpIdCollision` when another spec file owns an operation id), and gives
+the same counts of inserted, updated, skipped and refused operations.
+Its `safety_changes` list is empty, on REST and through the tool
+`meho_connector_ingest`. It writes nothing: no operation, no group, no
+stored spec record, no audit row of an import (a dry run into another
+tenant writes one audit row with `dry_run: true` in its payload,
+described in "Platform-admin ingest into another tenant"), and it
+registers no connector class. It skips
+the slow embedding step (a zero vector stands in, and the rows are
+rolled back) and the LLM grouping, so it returns `grouping=None`.
+Like the real import, the dry run reads the stored checksum rows and
+passes each file's checksum and `replaces` to the register phase, so
+the same file from a new address and a named earlier source give the
+answer of the real import; the checksum rows it writes roll back with
+the rest. The steps after the register phase (the login setup of
+`auth_scheme`, the grouping) do not run.
 
 Multi-spec merge: a single `ingest()` call processes a list of
 `SpecSource` entries; each is parsed and upserted under the same
@@ -3068,7 +3178,9 @@ admin seat yet. The rules:
   `AUDIT_WRAPPER_ROWS_RETIRED` is on. The async MCP path keeps the
   session too: the background task copies the tool call's context.
   If that write fails, the ingest stops with nothing written. A dry
-  run writes no audit row.
+  run into another tenant reads that tenant's stored operations, so it
+  writes this audit row too, with `dry_run: true` in the payload, and
+  nothing else.
 - The `--auth-scheme` profile stamp follows the same allowance:
   `ReviewService.record_profile_stamp` passes
   `allow_platform_admin_cross_tenant=True` to `_resolve_scope`. No
@@ -3271,16 +3383,18 @@ the REST/MCP/CLI entry points:
   `uri="spec:<resource>"`, #1975).
 - `content` set under any other label → `inline` (an operator upload).
 
-The register phase (`IngestionPipeline._run_register_phase`) upserts one
-`spec_provenance` row per accepted spec after the descriptor rows of all
-specs commit — each in its **own** transaction, because provenance is record-and-surface
-metadata and must not roll back the operations it describes. The row is
+The register phase (`IngestionPipeline._run_register_phase`) stores one
+`spec_provenance` row (the checksum row) per accepted spec in the import's
+own transaction, under the connector lock, right after the spec's
+descriptor rows (`record_source` in `ingest/source_replacement.py`). A
+refused import rolls back its checksum rows with its operations, and the
+next import reads the checksums the last one stored. The row is
 keyed on `(tenant_id, product, version, impl_id, uri)` (two partial
 unique indexes, `tenant_id IS NULL` = global, mirroring the descriptor
 scope split), so re-ingesting the same spec updates the row in place
 (new `sha256` + `ingested_at`, no duplicate) and different content under
-the same label changes the stored digest. `upsert_spec_provenance` /
-`load_spec_provenance` live in `ingest/spec_provenance.py`; the
+the same label changes the stored digest. `load_spec_provenance` lives in
+`ingest/spec_provenance.py`; the
 `SpecProvenance` model is in `db/models.py` (Alembic `0056`).
 
 The review service reads the rows back via `load_spec_provenance` and
@@ -3292,6 +3406,90 @@ rows; the surfaces render that as "unknown (pre-provenance)" rather than
 fabricating a record. This is a spec-level table by design: a single
 spec fans out to hundreds of descriptor rows, so per-descriptor
 provenance columns would be the wrong shape.
+
+### Import a file again from a new address
+
+Each imported operation keeps the address of its file as its last tag
+(`spec:<address>`). A second import that brings the same operation from
+another address is refused with `OpIdCollision`, because two different
+files of one connector must not write over each other's operations. An
+address goes stale easily (a path on the machine that ran the CLI, a
+temp folder), so `ingest/source_replacement.py` lets a spec take over
+the operations of an earlier source in two cases:
+
+1. **The same file.** `sources_replaced_by` reads the stored
+   `spec_provenance` rows of the connector. The newest row of an earlier
+   source with the same `sha256` as the new spec, under another address,
+   marks an earlier source of the same file. This works for every
+   caller, agents too.
+2. **A person names it.** `SpecSource.replaces` holds the earlier
+   address: `meho connector ingest --replaces <address>` (manual mode,
+   one `--spec`), or the field "Replaces an earlier source" in the
+   console's import form (explicit mode, one spec URL). It is for a
+   changed file, or a connector imported before MEHO kept a checksum.
+   `ensure_person_may_replace` refuses it for an agent, service or
+   runner login (`PermissionError`, HTTP 403 at the REST route, before
+   the async job starts). The MCP tool `meho_connector_ingest` has no
+   such argument.
+
+The decision belongs to one file. The register phase passes one
+`SourceClaim` per spec (address, `sha256`, origin, `replaces`) to
+`register_ingested_specs` (`claims`). Two specs of one import with the
+same address and a different `replaces` are refused before any write
+(`ensure_one_decision_per_source`, `ConflictingReplacesError`, HTTP 422
+at the REST route).
+
+The check and the write see the same state. `_register_in_session` takes
+the connector lock first. Then, file by file, it reads the checksums
+(`sources_replaced_by`), writes the file's operations, and stores the
+file's checksum (`record_source`), all in the one transaction of the
+import. So the next file of the same import, and an import that waits
+for the lock, see the new checksum. A file that brings an operation an
+earlier file of the same import wrote under another address is refused
+as a clash (`_refuse_clash_within_import`), also when it names that
+address in `replaces`. An operation counts as written by a file only
+when the import took it: an operation the import refuses (one a typed
+connector owns) is listed in `refused_ops`, and two files that both hold
+it import their other operations. The refusal of a clash between two
+files of one import names both files and says to remove the overlap or
+to import only the file that is meant (`OpIdCollision.same_import`).
+
+One source has one name: `a.yaml` and `spec:a.yaml` are the same source
+(`source_identity`). `record_source` keeps one checksum row per source and
+removes the rows of the other spelling. For rows stored earlier under
+both spellings, `sources_replaced_by` reads the newest one.
+
+`_check_cross_source_collision` lets the rows of a replaced source
+through. The update then runs the code of every second import, from the
+same address too: the group, the texts, the on/off state and the
+confirmed answers stay, and the row stores the new address. When a row
+comes from a replaced source, the stored risk level and approval flag
+of the row only go up: the stricter of the stored value and the new
+file's value is kept (`_takes_over` in `_keeps_stored_policy`). This
+holds for every row of an import that replaces an earlier source, so a
+repeat of the same replacement, which finds the rows under the new
+address already, keeps the stricter values too. A risk
+level or an approval that a person raised is an
+`operation_policy_override` row; it is keyed on the operation's name,
+so every import keeps it. A
+third source that defines the same operation still clashes. Before the
+commit, `forget_unused_sources` deletes the `spec_provenance` row of each
+replaced source that no operation still uses (an operation that the new
+file no longer has keeps the old address, and its row stays).
+
+The refusal of a cross-source clash starts with a short lead (import
+with `--replaces` and this earlier address), then the earlier address on
+a line of its own, then the way out in words. It holds no command to
+paste: the person adds `--replaces` with the earlier address to their
+own import command, so its scope (`--tenant-id`) and other options stay.
+For an inline upload (the file's content in the request), the caller
+sends the same content once more with `replaces` set to that address.
+For a catalog import (an address that starts with `spec:`), the words
+say that `--replaces` works only in manual mode with one `--spec`. The
+address shows a line break or other control character as an escape
+(`\n`), so a stored label stays on its one line and cannot add a line
+that looks like MEHO's own text. A background job keeps only the start
+of a long message, so the lead and the address come first.
 
 ## Security: fetch address and local-file guard
 
@@ -3677,8 +3875,8 @@ on purpose: the auto-shim's `supported_version_range` is derived
 from the operator's own `version` label (via
 `derive_supported_version_range`), so a post-shim check would
 always pass vacuously. The dry-run path in `IngestionPipelineService`
-calls the same helper so an operator validating a spec sees the
-422 they would see on the real path.
+runs the same `register_ingested_specs`, so an operator validating a
+spec sees the 422 they would see on the real path.
 
 The skip-re-embed path is the operationally critical branch on spec
 re-ingest: an unchanged 3,000-op vCenter spec must not re-embed
@@ -3843,9 +4041,9 @@ the pod restart in production; G0.16-T1 (#1303) replaced the
 synchronous default with the 202 + job-handle shape so an operator
 reaching for the escape hatch doesn't kill the pod.
 
-**`dry_run=true` stays synchronous.** The parse-only leg is the
-fast path (~30 s walltime for the same vmware spec, but with no DB
-or LLM hops and steady event-loop yields between operations). It
+**`dry_run=true` stays synchronous.** The dry run is the fast path:
+it reads and writes the database in a session it rolls back, but it
+computes no embedding and runs no LLM grouping. It
 returns the legacy `IngestResponse` at 200 with `grouping=None`.
 
 **`async=false` keeps the legacy blocking shape.** Small-spec

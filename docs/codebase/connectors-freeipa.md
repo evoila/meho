@@ -161,6 +161,11 @@ keys named `<attribute>_<object type>`, for example `member_host`.
 `granted` is FreeIPA's `value`. FreeIPA's `warning` and `error` lists are
 renamed, so they cannot be mistaken for a failed call.
 
+`freeipa.pwpolicy.show` carries the tag `pwpolicy`, not `password`. A tag
+with a secret word such as `password` makes MEHO treat the op as one that
+sends a secret, and then MEHO hides FreeIPA's error text. This read sends
+only a group name, so its errors (such as `NotFound`) stay visible.
+
 ### The host writes
 
 Bodies are in `writes.py`, metadata in `ops_host_writes.py`. All six are in
@@ -544,8 +549,6 @@ The other writes show the generic echo of their parameters.
   `maxsequence`, `dictcheck`, `usercheck`, the credits) and the grace
   login limit are not offered yet. It cannot make a new group policy
   (`pwpolicy_add`).
-- `freeipa.pwpolicy.show` carries the tag `password`, so MEHO hides
-  FreeIPA's error text of that read.
 - There is no read of automember rules yet. An agent sees a rule's
   conditions only in the answer of `freeipa.automember.condition.add`.
 - Adding a host that is already a member fails, because FreeIPA lists it in

@@ -21,6 +21,8 @@ which connector, and how many operations. The stored risk level is not
 touched. A later import that changes the method, the path or the
 parameters of such an operation empties its facts, as for an operation in
 a group (:func:`~meho_backplane.operations.ingest._upsert.upsert_one_operation`).
+So does a later import that turns such an operation into a delete while its
+stored answer says it does not delete.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ from sqlalchemy import Select, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import EndpointDescriptor
-from meho_backplane.operations.attribute_rules import OperationFacts
+from meho_backplane.operations.attribute_rules import OperationFacts, facts_of
 from meho_backplane.operations.ingest._internals import ConnectorScope
 from meho_backplane.operations.ingest.attribute_suggestion import suggestion_for
 from meho_backplane.operations.ingest.bulk_confirm import (
@@ -145,13 +147,18 @@ class WaitingUngrouped:
 
 @dataclass(frozen=True)
 class UngroupedOperation:
-    """One imported operation in no group, as the opened line shows it."""
+    """One imported operation in no group, as the opened line shows it.
+
+    *stored* holds the stored facts of an operation whose facts are all
+    stored (the confirm keeps them); ``None`` while a fact is empty.
+    """
 
     op_id: str
     summary: str | None
     is_enabled: bool
     undeclared: bool
     suggested: OperationFacts
+    stored: OperationFacts | None = None
 
 
 def _undeclared(row: EndpointDescriptor) -> bool:
@@ -241,6 +248,7 @@ async def ungrouped_operations(
             is_enabled=bool(row.is_enabled),
             undeclared=_undeclared(row),
             suggested=suggestion_for(row),
+            stored=None if _undeclared(row) else facts_of(row),
         )
         for row in sorted(rows, key=lambda r: r.op_id)
     ]

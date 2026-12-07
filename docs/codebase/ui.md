@@ -1059,6 +1059,57 @@ can switch.
 
 Tests: `tests/test_ui_tenant_switch.py`.
 
+### The sidebar and the dashboard
+
+`base.html` lists the console pages in `nav_surfaces`, one tuple
+`(key, href, icon, label, section)` each. The sidebar shows two groups at
+the top: everyday operations (Broadcast, Approvals, Audit, Grants) and
+everyday infrastructure (Targets, Operations, Agents, Knowledge), under
+Dashboard. Every other page sits in a closed **More & Admin** section,
+grouped by `_secondary_sections` (Automation & Monitoring, Knowledge &
+Memory, Platform & Admin); it opens by itself when the current page is
+in it. Each `href` starts with `/ui/`, and the link writes that fixed
+path in the template (`href="/ui/{{ href[4:] }}"`), so the variable
+fills only the part after it. The dashboard's **Quick jump** grid
+(`_SURFACE_TILES` in `ui/routes/dashboard.py`) shows eight shortcuts in
+four columns and builds its links the same way.
+
+### The Audit page: list rows and drawer
+
+The Audit page (`audit/index.html`) has one filter row (operation,
+target, principal, result) with time buttons 1h / 24h / 7d / 30d and a
+"More" row for the other filters. A time button sets the Since field; the
+highlighted button follows the Since value (Alpine `since`), after a
+click and after a manual edit of the field. The form fetches the
+`/ui/audit/results` fragment; that answer sends the full page address
+(`/ui/audit?...` with the chosen filters) in `HX-Push-Url`, so a reload or
+a shared link opens the same view with the toolbar. Each filter value
+stays as the person sent it, spaces too, so a reload shows the same rows. "Load more"
+(`partial=rows`) leaves the address as it is.
+
+Each list row (`audit/_results_rows.html`) shows the result as a colour
+badge, the time, the duration and a one-line summary. The summary uses
+the drawer's own check (`resolve_row_op_class` and `is_aggregate_only`
+in `ui/routes/broadcast/aggregate_gate.py`): a row whose payload the
+drawer withholds shows no summary. A failed or refused row
+(`result_status` `error` or `denied`) shows its stored error in red: the
+dispatcher's `payload["error"]` (`error_code`, a refusal's
+`reason_code`, and the message or `reason`), else the flat error keys. A
+refusal reads `denied (role_insufficient): <reason>`, so a missing role
+and a refused grant show different texts. On any other row a `reason` or `result_summary` is plain
+text.
+
+The row drawer (`audit/_drawer.html`) is a slide-over panel with the tabs
+Overview, Trace and Raw payload. Its red error box follows the same rule:
+only a failed or refused row whose payload it shows. The drawer is a
+`role="dialog"` without `aria-modal`, because it does not move the focus
+into itself. "Copy JSON" says "Copied" only after the clipboard write
+succeeds, and "Copy failed" when it fails.
+
+Each approval row (`approvals/_history_row.html`) names its target on
+every tab, also after a single-row refresh. The route reads the names with
+`resolve_target_names`, in the session's tenant only.
+
 ### Tenant on the audit and approvals pages (#5238)
 
 One person can work in several tenants, so these pages name the tenant:
@@ -2018,8 +2069,9 @@ keeps a full-screen wall display from logging out mid-stream.
 
 | Route | Renders |
 | ----- | ------- |
-| `GET /ui/broadcast` | Full-page live-feed view (`broadcast/feed.html`, extends `base.html`). Sidebar active-state on Broadcast. Shows agent announcements only (#3762) and a side card that says only trusted agents post and links the audit log. Accepts `?principal=&target=` so a copy-pasted filtered URL reproduces the view. `?wall=1` selects the no-chrome wall-monitor layout (`broadcast/wall.html`) instead. |
-| `GET /ui/broadcast/feed` | Filtered feed **fragment** (`broadcast/_feed.html`) — the filter-bar submit target. Re-renders the feed with the active server-side filters baked into a fresh `sse-connect` URL. |
+| `GET /ui/broadcast` | Full-page live-feed view (`broadcast/feed.html`, extends `base.html`). Sidebar active-state on Broadcast. Shows agent announcements only; the header says only trusted agents post and links the audit log. The Live tab opens with up to 50 recent announcements of the session tenant (see "Live preload" below). Accepts `?principal=&target=` so a copy-pasted filtered URL reproduces the view. `?wall=1` selects the no-chrome wall-monitor layout (`broadcast/wall.html`) instead. |
+| `HEAD /ui/broadcast` | The tenant probe of `page-tenant.js`: `200` with no body for the current tenant, `409` from the tenant check for a changed one. Its own route, kept out of the API schema, so `GET` keeps its operation id. |
+| `GET /ui/broadcast/feed` | Filtered feed **fragment** (`broadcast/_feed.html`) — the filter-bar submit target. Re-renders the feed with the active server-side filters baked into a fresh `sse-connect` URL and a fresh preload. Its `HX-Push-Url` header puts the full page address with the chosen filters (`/ui/broadcast?target=…&principal=…`) into the address bar, so a reload and the tenant probe use the page route. |
 | `GET /ui/broadcast/stream` | SSE bridge behind `require_ui_operator` (`text/event-stream`). The feed view's `sse-connect` target. Accepts `principal` / `target` filters. |
 | `GET /ui/broadcast/history` | Last-24h replay **fragment** (`broadcast/_history.html`) — the "Last 24h" tab's HTMX target. A finite read of the tenant's last-24h stored announcements seeded into the shared `broadcastFeed` controller. |
 | `GET/POST /ui/broadcast/overrides`, `DELETE /ui/broadcast/overrides/{override_id}` | The Overrides tab (`ui/routes/broadcast/overrides.py`). A `tenant_admin` lists, creates and deletes broadcast override rules. For another role the list answers 403 with a gated view that shows no rules, and a create or delete answers 403. |
@@ -2078,22 +2130,63 @@ the colour policy stays one auditable map.
 
 | File | Purpose |
 | ---- | ------- |
-| `broadcast/feed.html` | Full-page view: header, filter bar include, feed-fragment include, side card (who posts, where operations are recorded). Injects the controller `<script src>` into the head-level `{% block component_scripts %}` so it executes before `alpine.min.js` (#1692). |
-| `broadcast/_filter_bar.html` | The principal / target controls. Both server filters `hx-get` to `/ui/broadcast/feed`. No operation filter since #3762. |
-| `broadcast/_feed.html` | The swappable feed fragment: the SSE sink (with the filtered `sse-connect` URL), status bar, column header, empty state, `<template x-for>`. Wraps the `broadcastFeed` Alpine controller so a filter re-render resets the event list and re-subscribes. |
-| `broadcast/_event_row.html` | Server-authored announcement row (time · agent · announcement text bound via `x-text` · phase · targets · claim details). No operation row and no drawer since #3762. |
+| `broadcast/feed.html` | Full-page view: header (who posts, where operations are recorded, Wall mode link), the Live / Last 24h / Overrides tabs, filter bar include, feed-fragment include. Loads the controller `<script src>` in the head-level `{% block component_scripts %}` so it executes before `alpine.min.js`. |
+| `broadcast/_filter_bar.html` | The toolbar of the Live tab: a search box and phase pills (All, Start, Update, Completed) that filter the rows in the browser, and the target / principal controls that `hx-get` `/ui/broadcast/feed`. The search text and the phase live in the Alpine store `broadcastFilters`, outside the `#broadcast-feed` element that a target or principal change replaces, so the toolbar and the rows stay in step after a replace and after a tab switch. No operation filter. |
+| `broadcast/_feed.html` | The swappable feed fragment: the preloaded rows as JSON in its `data-events` attribute, the SSE sink (with the filtered `sse-connect` URL), status bar, empty state, `<template x-for>`. Wraps the `broadcastFeed` Alpine controller (`useFilters: true` in the console, `false` on the wall). |
+| `broadcast/_event_row.html` | Announcement row, full width: phase badge, agent, target and ticket badges that link to the audit log, the exact UTC time, and the announcement text (bound via `x-text`, three lines until opened). "Details" opens the full text, the metadata, audit links and a "Copy text" button on every screen width. The button says "Copied" only after the clipboard write succeeds, and "Copy failed" when it fails. No operation row and no drawer. |
 | `broadcast/wall.html` | The no-chrome wall-monitor view (Task #869): a standalone document (not `extends base.html`) that drops the top bar / sidebar / filter bar and embeds `_feed.html` with `wall=True` (taller rows + auto-scroll). |
 | `broadcast/_history.html` | The Last-24h replay fragment (Task #869): seeds the shared `broadcastFeed` controller with the stored announcements the `/ui/broadcast/history` route read from the archive, so the rows render through `_event_row.html`. No kind switch since #3762. |
-| `static/src/app/broadcast-feed.js` | The `broadcastFeed` Alpine component (registered on `alpine:init`; loaded from the head-level `component_scripts` block — before `alpine.min.js`, or the registration is lost, #1692). External deferred script, not inline, to stay CSP-ready. Holds the parse + prepend + 1000-row trim, `visibleEvents` (announcements only), the timestamp / phase / targets / claim helpers, the `opts.seedFrom` data-island seed (for the history replay pane — reads + `JSON.parse`s a `<script type="application/json">` block rather than receiving events through the `x-data` attribute, closing B1's stored-XSS hole), and the `opts.autoScroll` wall-monitor behaviour. |
+| `static/src/app/broadcast-feed.js` | The `broadcastFilters` store and the `broadcastFeed` Alpine component (registered on `alpine:init`; loaded from the head-level `component_scripts` block — before `alpine.min.js`, or the registration is lost). External deferred script, not inline, to stay CSP-ready. Holds the seed from the `data-events` attribute (`JSON.parse`), the ordered insert and 1000-row trim, `visibleEvents` (announcements only, narrowed by the store when `opts.useFilters` is set), the timestamp / phase / targets / claim helpers, `copyText` (a promise that tells whether the write succeeded), and the `opts.autoScroll` wall-monitor behaviour. It adds no window listener. |
 
 ### Performance + empty state
 
 * **1000-row cap** — `IN_DOM_ROW_CAP` is passed into the page; the
-  controller `unshift`s each event and trims `events.length` to the cap
-  so a sustained stream keeps the DOM bounded (work item #9).
-* **Empty state** — shown while `events` is empty (or, in T2, when
-  filters match nothing): "No activity matching your filters…" (work
-  item #8).
+  controller inserts each event at its place and trims `events.length`
+  to the cap so a sustained stream keeps the DOM bounded.
+* **Order** — newest first, by `ts` and then by the row key. The preload
+  and the stream use the same order: a stream row goes to its place, not
+  always to the top, and a row that is already in the list is replaced by
+  the newer copy.
+* **Empty state** — shown while no row is visible: "No agent
+  announcements match your filters yet.", or, when the search or phase
+  hides every row, "No announcements match your search or phase filter."
+
+### Live preload
+
+`_fetch_live_seed` (`ui/routes/broadcast/feed.py`) reads the session
+tenant's announcements of the retention window
+(`BROADCAST_RETENTION_HOURS`) from the `agent_announcement` archive,
+newest first (`created_at`, then `id`). The Principal filter is part of
+the query; the Target filter runs on each row (an announcement names its
+targets in `target` and `targets`). Both run before the 50-row cut, so the
+rows of a rare target show too. A row that cannot be read is logged
+(`ui_broadcast_live_seed_row_unreadable`) and left out. A database error
+is logged (`ui_broadcast_live_seed_unavailable`) and gives an empty list;
+the page opens and the stream fills it.
+
+Before the rows, the preload gives a number to each row an older server
+stored without one (`number_unnumbered_rows`, the archive reader's own
+step), so such a row shows in the list and the stream does not send it a
+second time. Then it reads the tenant's stream position (the
+`seq` of the newest stored announcement, `archive_watermark`). The
+`sse-connect` address carries its watch checkpoint as `since`, also when
+no row matches the filters or a row read fails, so the stream replays
+every announcement stored after that read. Every row read of the preload
+takes only rows up to that position (`seq <= position`), so a row stored
+between two reads does not move the list; the stream sends it. When the
+position read fails, the address has no `since`; the stream then starts
+with its own recent rows. On a reconnect the browser's `Last-Event-Id` wins. The wall
+(`?wall=1`) uses the same Target and Principal filters for the preload
+and the stream.
+
+Each row names the agent that published first (`owner_sub`, else
+`principal_sub`). Only a hosted run records a person the agent acts for:
+on a row with `admission` `hosted_run` and a `principal_sub` that is not
+the agent, the row says "for" that person. A registered agent on its own
+login acts for no one, so its row has no "for". The agent's badge is no
+link: no Audit filter finds the rows of a hosted run's agent. Rows are ordered by the timestamp text with the seconds
+fraction padded to six digits (a JavaScript `Date` keeps only three), and
+by the row key only for equal times.
 
 ### Filters (Task #868, work item #3) — server-side three vs client-side op_id
 
@@ -2188,11 +2281,10 @@ audit-side).
 ### Performance + empty state
 
 * **1000-row cap** — `IN_DOM_ROW_CAP` is passed into the page; the
-  controller `unshift`s each event and trims `events.length` to the cap
-  so a sustained stream keeps the DOM bounded (work item #9).
-* **Empty state** — shown while `visibleEvents` is empty (no events
-  streamed yet, or the op_id client filter narrowed everything out):
-  "No activity matching your filters…" (work item #8).
+  controller inserts each event at its place, newest first, and trims
+  `events.length` to the cap so a sustained stream keeps the DOM bounded.
+* **Empty state** — shown while `visibleEvents` is empty (no rows yet,
+  or the search or phase filter hides every row).
 
 ### Wall-monitor mode (Task #869, work item #5) — `?wall=1`
 
@@ -2263,30 +2355,21 @@ nothing; the audit console and `query_audit` are the record of
 operations.
 
 The route passes the events as the `history_events` list, which the
-fragment renders through Jinja's `| tojson` filter into a
-`<script type="application/json" id="broadcast-history-data">` data
-island. The **same** `broadcastFeed` controller the live feed uses reads
-that island on `init` (`opts.seedFrom` → `seedFromIsland`) and
-`JSON.parse`s its `textContent`, so a history row renders through the
-same `_event_row.html` partial and opens the same T2 drawer on a click —
-a history row is byte-identical to a live row. The `init` op_id re-read
-is gated to `#broadcast-feed` (the live feed) so it never leaks the live
-filter onto the history pane, which keeps its own filter state. The
-history fetch is fail-soft: a database error returns an empty list
+fragment renders through Jinja's `| tojson` filter into the single-quoted
+`data-events` attribute of the pane. The **same** `broadcastFeed`
+controller the live feed uses reads that attribute on `init` and
+`JSON.parse`s it, so a history row renders through the same
+`_event_row.html` partial — a history row is byte-identical to a live
+row. The Live tab's search and phase do not apply to the history pane.
+The history fetch is fail-soft: a database error returns an empty list
 (the pane shows its empty state) rather than 500-ing the fragment.
 
-**Why a data island, not an `x-data` attribute (B1, PR #1044).** Event
-fields (`op_id`, `target_name`, `principal_sub`, payload values) are
-operator-controlled within a tenant. Interpolating the serialised array
-straight into the double-quoted `x-data="…"` attribute — even via
-`| tojson` — is a stored DOM-XSS: `tojson` escapes `<` `>` `&` `'` and
-U+2028/U+2029 but **not** `"`, so a double-quote in any event field
-breaks out of the attribute and injects live event handlers (and is a
-plain render-corruption bug for any legitimate `"`-bearing value).
-Emitting the JSON as inert `<script type="application/json">` text and
-parsing it client-side keeps the untrusted data out of every attribute
-context; `tojson`'s `<`/`>` escaping prevents a `</script>` in a field
-from closing the element early.
+**Why a single-quoted attribute.** Event fields (`activity`, `target`,
+`principal_sub`) are written by agents. `tojson` writes `<` `>` `&` `'`
+and U+2028/U+2029 as `\u` escapes but leaves `"` as is, so the JSON goes
+into a single-quoted attribute, where a `"` in a field is plain text and
+no field can end the attribute. No template variable sits inside a
+`<script>` element.
 
 **The `op_id` scalar sinks (follow-up to B1, same PR #1044).** Today the
 Broadcast page has no `op_id` filter (#3762). The live feed's `x-data`
@@ -2361,19 +2444,18 @@ sliding-session extension.
 The page works on a phone screen (about 390 px wide) and still looks the
 same on a laptop:
 
-* **Rows.** Below the `sm` width `broadcast/_event_row.html` uses a
-  6-column grid: time and agent on line one, the announcement text on
-  line two, the details button and the targets on line three. The phase
-  and claim cells and the column header show from `sm` up. Newest
-  announcements stay on top, as before.
+* **Rows.** `broadcast/_event_row.html` is a full-width row on every
+  screen width: the badges and the time wrap onto as many lines as they
+  need, and the announcement text wraps instead of being cut. Newest
+  announcements stay on top.
 * **Filters.** Below `md` the two filters fold away behind a "Filters"
   button (Alpine `filtersOpen` on the form), so the newest announcements sit at
   the top of the screen. Without JavaScript the fields stay visible.
-* **Details.** On a phone a tap on an announcement (or on its small
-  button, which carries `aria-expanded`) folds out a details
-  block under the row: the phase, the full text without cutting, the
-  targets and the claim metadata (`detailsOpen`, local to the row). From
-  `sm` up the columns show these, and the block stays hidden.
+* **Details.** A tap on the announcement text (or on its "Details"
+  button, which carries `aria-expanded`) folds out a details block under
+  the row on every screen width: the full text, the UTC time, "Agent",
+  "Acts for", targets, claim metadata and the audit links (`detailsOpen`,
+  local to the row).
 * **Sidebar.** `base.html` starts the sidebar closed on every page load
   below `lg`, so a phone shows the page and not the menu. Before, the
   saved open/closed choice (`meho.sidebar`, default open) opened the menu

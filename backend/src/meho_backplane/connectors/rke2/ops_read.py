@@ -93,6 +93,7 @@ __all__ = [
     "STATUS_ABSENT",
     "STATUS_PRESENT",
     "STATUS_UNKNOWN",
+    "Rke2ConfigReadError",
     "Rke2PostureProbeError",
     "Rke2ServiceStatusProbeError",
     "bound_read_config_path",
@@ -854,6 +855,28 @@ _READ_CONFIG_PATH: str = "/etc/rancher/rke2/config.yaml"
 _READ_CONFIG_DROPIN_PREFIX: str = "/etc/rancher/rke2/config.yaml.d/"
 
 
+class Rke2ConfigReadError(RuntimeError):
+    """``rke2.node.config.get`` could not read or parse the config file.
+
+    Raised when the ``cat`` fails (for example the login may not read the
+    file), the file is not valid YAML, or it is not a YAML mapping. The
+    dispatcher maps it to a ``connector_error`` result, so a failed read is
+    never served as an OK answer. The message never quotes a line of the
+    file: the file can hold the cluster's join token.
+    """
+
+
+def _yaml_error_line(exc: yaml.YAMLError) -> str:
+    """Return `` (line N)`` for a YAML parse error, or an empty string.
+
+    ``str(exc)`` of a PyYAML error quotes the bad line of the file, which can
+    hold the join token, so only the line number is used.
+    """
+    mark = getattr(exc, "problem_mark", None) or getattr(exc, "context_mark", None)
+    line = getattr(mark, "line", None)
+    return f" (line {line + 1})" if isinstance(line, int) else ""
+
+
 def bound_read_config_path(raw_path: Any) -> str:
     """Return the read-confined config path, or raise ``ConfigPathRejectedError``.
 
@@ -909,32 +932,39 @@ async def rke2_config_get(
     config only -- ``config.yaml`` or a ``config.yaml.d/*.yaml`` drop-in -- so a
     traversal attempt *and* a sibling file whose nested secrets this op cannot
     redact (the admin kubeconfig ``rke2.yaml``, ``registries.yaml``) are
-    rejected before any SSH round trip. Non-mapping or unparseable YAML surfaces
-    a structured ``error`` rather than crashing the dispatch. Never mutates the
-    node.
-    """
-    from meho_backplane.connectors.rke2.ops_write import Rke2WriteSafetyError
+    rejected before any SSH round trip. Never mutates the node.
 
-    try:
-        path = bound_read_config_path(params.get("path"))
-    except Rke2WriteSafetyError as exc:
-        return {"error": f"config.get path check: {exc}"}
+    A failure is never an OK answer: a rejected path raises
+    :class:`~meho_backplane.connectors.rke2.ops_write.ConfigPathRejectedError`,
+    and a failed read, invalid YAML or a file that is not a mapping raise
+    :class:`Rke2ConfigReadError`. The dispatcher maps both to a
+    ``connector_error`` result.
+    """
+    path = bound_read_config_path(params.get("path"))
 
     quoted_path = shlex.quote(path)
     read_cmd = f"if [ -e {quoted_path} ]; then cat -- {quoted_path}; fi"
     read_proc = await connector._run_command(target, read_cmd, operator=operator)
-    if getattr(read_proc, "exit_status", None) not in (0, None):
-        return {"path": path, "error": "failed to read the config file"}
+    exit_status = getattr(read_proc, "exit_status", None)
+    if exit_status not in (0, None):
+        stderr_raw = getattr(read_proc, "stderr", "")
+        stderr_txt = stderr_raw.strip()[:400] if isinstance(stderr_raw, str) else ""
+        raise Rke2ConfigReadError(
+            f"the login could not read the config file {path} (exit {exit_status}): "
+            f"{stderr_txt or 'no stderr'}"
+        )
 
     stdout_raw = read_proc.stdout if hasattr(read_proc, "stdout") else ""
     stdout = stdout_raw if isinstance(stdout_raw, str) else ""
     try:
         parsed = yaml.safe_load(stdout)
     except yaml.YAMLError as exc:
-        return {"path": path, "error": f"config file is not valid YAML: {exc}"}
+        raise Rke2ConfigReadError(
+            f"the config file {path} is not valid YAML{_yaml_error_line(exc)}"
+        ) from None
     content: dict[str, Any] = parsed if parsed is not None else {}
     if not isinstance(content, dict):
-        return {"path": path, "error": "config file is not a YAML mapping"}
+        raise Rke2ConfigReadError(f"the config file {path} is not a YAML mapping")
 
     redacted, redacted_keys = redact_config_content(content)
     return {"path": path, "content": redacted, "redacted_keys": redacted_keys}
@@ -958,8 +988,9 @@ _RKE2_CONFIG_GET_OP = Rke2Op(
         "``redacted_keys``. The path is confined to the server config "
         "``config.yaml`` + ``config.yaml.d/*.yaml`` drop-ins -- sibling files "
         "like ``rke2.yaml`` / ``registries.yaml`` and traversal are rejected "
-        "before any SSH; non-mapping / invalid YAML "
-        "returns a structured ``error``. safety_level=safe, "
+        "before any SSH. A rejected path, a failed read (for example no "
+        "right to read the file), invalid YAML or a file that is not a "
+        "mapping ends the call as an error. safety_level=safe, "
         "requires_approval=False, read-only."
     ),
     parameter_schema={
@@ -1033,8 +1064,9 @@ _RKE2_CONFIG_GET_OP = Rke2Op(
             "``***redacted***`` and ``datastore-endpoint`` userinfo masked; "
             "``redacted_keys`` lists exactly which keys were masked (empty "
             "when the file holds no secrets). A missing or empty file yields "
-            "``content: {}``. On a path-bound violation or unparseable YAML: "
-            "``{error}`` (plus ``path`` when the path was valid)."
+            "``content: {}``. A rejected path, a failed read, invalid YAML or "
+            "a file that is not a mapping ends the call as an error, not as "
+            "an answer."
         ),
     },
 )

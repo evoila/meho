@@ -130,6 +130,8 @@ _CONFIG_YAML_FIXTURE = (
     "node-taint:\n"
     "  - dedicated=infra:NoSchedule\n"
 )
+# A config.yaml.d drop-in the fake node refuses to `cat` (no right to read).
+_CONFIG_DENIED_DROPIN = "/etc/rancher/rke2/config.yaml.d/denied.yaml"
 
 
 # ---------------------------------------------------------------------------
@@ -162,6 +164,11 @@ async def _fake_shell_process_factory(process: Any) -> None:
     elif cmd.startswith("command -v systemctl"):
         # rke2.node.service.status -- the systemctl-show service probe (#2852).
         response = _SERVICE_STATUS_FIXTURE
+    elif cmd.startswith("if [ -e ") and _CONFIG_DENIED_DROPIN in cmd:
+        # rke2.node.config.get on a drop-in the login may not read.
+        process.stderr.write(f"cat: {_CONFIG_DENIED_DROPIN}: Permission denied\n")
+        process.exit(1)
+        return
     elif cmd.startswith("if [ -e "):
         # rke2.node.config.get -- the bounded `cat` of config.yaml (#2854).
         response = _CONFIG_YAML_FIXTURE
@@ -506,6 +513,27 @@ async def test_rke2_e2e_config_get_dispatches_ok_and_redacts(
     assert payload["redacted_keys"] == ["token"]
     # The planted join token never survives the dispatch (result view + audit).
     assert _CONFIG_TOKEN_CANARY not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_rke2_e2e_config_get_read_failure_is_an_error(
+    rke2_e2e: _Rke2E2EBundle,
+) -> None:
+    """A config file the login may not read ends the call as an error, not OK."""
+    result = await call_operation(
+        _OPERATOR,
+        {
+            "connector_id": _CONNECTOR_ID,
+            "op_id": "rke2.node.config.get",
+            "target": {"name": _TARGET_NAME},
+            "params": {"path": _CONFIG_DENIED_DROPIN},
+        },
+    )
+    assert result["status"] == "error", result
+    assert "connector_error" in result["error"]
+    message = result["extras"]["exception_message"]
+    assert "the login could not read the config file" in message
+    assert "Permission denied" in message
 
 
 @pytest.mark.asyncio

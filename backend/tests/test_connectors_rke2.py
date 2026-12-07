@@ -85,6 +85,7 @@ from meho_backplane.connectors.rke2.ops_read import (
     STATUS_ABSENT,
     STATUS_PRESENT,
     STATUS_UNKNOWN,
+    Rke2ConfigReadError,
     Rke2PostureProbeError,
     Rke2ServiceStatusProbeError,
     bound_read_config_path,
@@ -892,11 +893,12 @@ async def test_config_get_rejects_path_traversal_before_ssh() -> None:
         bound_config_path("../../etc/passwd")
 
     connector = Rke2SshConnector()
-    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
-        result = await connector.config_get(_TARGET, {"path": "../../etc/passwd"})
+    with (
+        patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd,
+        pytest.raises(ConfigPathRejectedError),
+    ):
+        await connector.config_get(_TARGET, {"path": "../../etc/passwd"})
     mock_cmd.assert_not_awaited()
-    assert "content" not in result
-    assert "path check" in result["error"]
 
 
 def test_bound_read_config_path_confines_to_server_config() -> None:
@@ -946,12 +948,11 @@ async def test_config_get_rejects_sibling_files_before_ssh() -> None:
             # Even if the file WOULD read back with a nested secret, the op must
             # refuse it before the `cat` ever runs.
             mock_cmd.return_value = _proc(stdout=fixture)
-            result = await connector.config_get(_TARGET, {"path": path})
+            with pytest.raises(ConfigPathRejectedError) as excinfo:
+                await connector.config_get(_TARGET, {"path": path})
         mock_cmd.assert_not_awaited()
-        assert "content" not in result
-        assert "path check" in result["error"]
-        assert "server config" in result["error"]
-        assert canary not in repr(result), f"{canary!r} leaked for {path}"
+        assert "server config" in str(excinfo.value)
+        assert canary not in str(excinfo.value), f"{canary!r} leaked for {path}"
 
 
 @pytest.mark.asyncio
@@ -971,26 +972,44 @@ async def test_config_get_accepts_config_yaml_d_dropin() -> None:
 
 
 @pytest.mark.asyncio
-async def test_config_get_non_mapping_yaml_returns_structured_error() -> None:
-    """AC: a YAML sequence/scalar (not a mapping) surfaces an error, not a crash."""
+async def test_config_get_non_mapping_yaml_raises() -> None:
+    """A YAML sequence/scalar (not a mapping) ends the call as an error."""
     connector = Rke2SshConnector()
     with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
         mock_cmd.return_value = _proc(stdout="- just\n- a\n- list\n")
-        result = await connector.config_get(_TARGET, {})
-    assert "content" not in result
-    assert result["error"] == "config file is not a YAML mapping"
-    assert result["path"] == "/etc/rancher/rke2/config.yaml"
+        with pytest.raises(Rke2ConfigReadError) as excinfo:
+            await connector.config_get(_TARGET, {})
+    assert str(excinfo.value) == (
+        "the config file /etc/rancher/rke2/config.yaml is not a YAML mapping"
+    )
 
 
 @pytest.mark.asyncio
-async def test_config_get_invalid_yaml_returns_structured_error() -> None:
-    """AC: unparseable YAML surfaces a structured error rather than crashing."""
+async def test_config_get_invalid_yaml_raises() -> None:
+    """Unparseable YAML ends the call as an error that names the line."""
     connector = Rke2SshConnector()
     with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
         mock_cmd.return_value = _proc(stdout="key: [unterminated\n")
-        result = await connector.config_get(_TARGET, {})
-    assert "content" not in result
-    assert "not valid YAML" in result["error"]
+        with pytest.raises(Rke2ConfigReadError) as excinfo:
+            await connector.config_get(_TARGET, {})
+    assert "is not valid YAML (line " in str(excinfo.value)
+
+
+@pytest.mark.asyncio
+async def test_config_get_invalid_yaml_error_quotes_no_file_line() -> None:
+    """The invalid-YAML error gives the line number only, never the token on it."""
+    # Built from parts at run time so no scanner sees a token-shaped literal.
+    token = "K10" + "made" + "up" + "joinvalue" + "::server:" + "zz9"
+    connector = Rke2SshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(stdout=f"tls-san: []\ntoken: [{token}\n")
+        with pytest.raises(Rke2ConfigReadError) as excinfo:
+            await connector.config_get(_TARGET, {})
+    message = str(excinfo.value)
+    assert "(line " in message
+    assert token not in message
+    assert token not in repr(excinfo.value)
+    assert excinfo.value.__cause__ is None
 
 
 @pytest.mark.asyncio
@@ -1005,14 +1024,28 @@ async def test_config_get_missing_or_empty_file_returns_empty_content() -> None:
 
 
 @pytest.mark.asyncio
-async def test_config_get_read_failure_returns_structured_error() -> None:
-    """A non-zero read exit surfaces a structured error, not a partial parse."""
+async def test_config_get_read_failure_raises() -> None:
+    """A non-zero read exit ends the call as an error that says the login could not read."""
     connector = Rke2SshConnector()
     with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
         mock_cmd.return_value = _proc(stdout="", stderr="cat: permission denied", exit_status=1)
-        result = await connector.config_get(_TARGET, {})
-    assert "content" not in result
-    assert result["error"] == "failed to read the config file"
+        with pytest.raises(Rke2ConfigReadError) as excinfo:
+            await connector.config_get(_TARGET, {})
+    message = str(excinfo.value)
+    assert "the login could not read the config file /etc/rancher/rke2/config.yaml" in message
+    assert "cat: permission denied" in message
+
+
+@pytest.mark.asyncio
+async def test_config_get_read_failure_cuts_long_stderr() -> None:
+    """The host's error line is cut short in the error message."""
+    connector = Rke2SshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(stderr="x" * 2000, exit_status=1)
+        with pytest.raises(Rke2ConfigReadError) as excinfo:
+            await connector.config_get(_TARGET, {})
+    assert "x" * 400 in str(excinfo.value)
+    assert "x" * 401 not in str(excinfo.value)
 
 
 @pytest.mark.asyncio

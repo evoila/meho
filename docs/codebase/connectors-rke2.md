@@ -44,8 +44,13 @@ A later read op (#2854) reads config **content** rather than modes:
   and its `config.yaml.d/*.yaml` drop-ins — so sibling files whose secrets live
   in nested keys the flat redaction set cannot mask (the admin kubeconfig
   `rke2.yaml`, `registries.yaml`) and traversal are both rejected before any SSH
-  round-trip; non-mapping / invalid YAML returns a
-  structured `error`. See [Redaction guarantee](#redaction-guarantee).
+  round-trip. A failure ends the call as an error, never as an OK answer: a
+  rejected path raises `ConfigPathRejectedError`; a failed read (for example
+  the login may not read the file), invalid YAML or a file that is not a
+  mapping raise `Rke2ConfigReadError`. The failed-read message adds the
+  host's error line, cut to 400 characters. The invalid-YAML message gives
+  the line number only and never quotes a line of the file, because the file
+  can hold the join token. See [Redaction guarantee](#redaction-guarantee).
 
 All three `safety_level="safe"` / `requires_approval=false`. `rke2.about` and
 `rke2.posture.show` take no params; `rke2.node.config.get` takes one optional

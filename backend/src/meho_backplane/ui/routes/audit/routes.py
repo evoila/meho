@@ -1007,13 +1007,10 @@ def _page_url(request: Request) -> str:
 
     The form fetches the ``/ui/audit/results`` fragment; the address bar
     gets the full page address, so a reload or a shared link opens the same
-    filtered view with the toolbar.
+    filtered view with the toolbar. Each value stays as the person sent it,
+    spaces too, so the page shows the same rows after a reload.
     """
-    params = [
-        (key, value)
-        for key in _PAGE_FILTERS
-        if (value := request.query_params.get(key, "").strip())
-    ]
+    params = [(key, value) for key in _PAGE_FILTERS if (value := request.query_params.get(key, ""))]
     return f"/ui/audit?{urlencode(params)}" if params else "/ui/audit"
 
 

@@ -1077,3 +1077,27 @@ def test_audit_time_buttons_follow_the_since_value() -> None:
     since_input = body.split('x-ref="sinceInput"', 1)[1].split("/>", 1)[0]
     assert 'x-on:input="since = $event.target.value"' in since_input
     assert 'value="24h"' in since_input
+
+
+def test_audit_address_keeps_a_filter_value_with_spaces() -> None:
+    """A reload of the pushed address shows the same rows as the filter answer."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_audit_row(
+        tenant_id=_TENANT_A, second=0, op_id="vsphere.vm.of.op.actor", operator_sub="op actor"
+    )
+    _seed_audit_row(
+        tenant_id=_TENANT_A, second=1, op_id="vsphere.vm.of.actor", operator_sub="actor"
+    )
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        fragment = client.get("/ui/audit/results", params={"principal": " actor"})
+        pushed = fragment.headers["HX-Push-Url"]
+        page = client.get(pushed)
+
+    assert fragment.status_code == 200, fragment.text
+    assert page.status_code == 200, page.text
+    assert pushed == "/ui/audit?principal=+actor"
+    for body in (fragment.text, page.text):
+        assert "vsphere.vm.of.op.actor" in body
+        assert "vsphere.vm.of.actor" not in body

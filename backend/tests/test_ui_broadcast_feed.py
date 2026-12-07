@@ -98,6 +98,10 @@ _BACKPLANE_URL = "https://meho.test"
 _TENANT_A = uuid.UUID("11111111-1111-1111-1111-111111111111")
 _TENANT_B = uuid.UUID("22222222-2222-2222-2222-222222222222")
 
+#: The ``since`` of the stream address in a tenant with no announcement: the
+#: watch checkpoint of stream position 0.
+_SINCE_EMPTY = "since=" + encode_watch_checkpoint(_TENANT_A, 0)
+
 
 @pytest.fixture(autouse=True)
 def _bff_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
@@ -286,7 +290,7 @@ def test_feed_page_wires_sse_extension_to_ui_bridge() -> None:
     assert 'hx-ext="sse"' in body
     # The page's tenant marker rides the stream URL (#5240): the browser's
     # EventSource can send no header.
-    assert f'sse-connect="/ui/broadcast/stream?meho_tenant={_TENANT_A}"' in body
+    assert f'sse-connect="/ui/broadcast/stream?{_SINCE_EMPTY}&amp;meho_tenant={_TENANT_A}"' in body
     assert 'sse-swap="broadcast"' in body
     # The surface JS that holds the Alpine controller is loaded.
     assert "/ui/static/src/app/broadcast-feed.js" in body

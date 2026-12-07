@@ -1082,7 +1082,8 @@ highlighted button follows the Since value (Alpine `since`), after a
 click and after a manual edit of the field. The form fetches the
 `/ui/audit/results` fragment; that answer sends the full page address
 (`/ui/audit?...` with the chosen filters) in `HX-Push-Url`, so a reload or
-a shared link opens the same view with the toolbar. "Load more"
+a shared link opens the same view with the toolbar. Each filter value
+stays as the person sent it, spaces too, so a reload shows the same rows. "Load more"
 (`partial=rows`) leaves the address as it is.
 
 Each list row (`audit/_results_rows.html`) shows the result as a colour
@@ -2162,17 +2163,22 @@ rows of a rare target show too. A row that cannot be read is logged
 is logged (`ui_broadcast_live_seed_unavailable`) and gives an empty list;
 the page opens and the stream fills it.
 
-The preload also keeps the highest `seq` it read. The `sse-connect`
-address carries its watch checkpoint as `since`, so the stream replays
-every announcement stored after the preload, and none is lost between the
-two reads. On a reconnect the browser's `Last-Event-Id` wins. The wall
+Before the rows, the preload reads the tenant's stream position (the
+`seq` of the newest stored announcement, `archive_watermark`). The
+`sse-connect` address carries its watch checkpoint as `since`, also when
+no row matches the filters, so the stream replays every announcement
+stored after that read, and none is lost between the two reads. A
+database error gives no `since`; the stream then starts with its own
+recent rows. On a reconnect the browser's `Last-Event-Id` wins. The wall
 (`?wall=1`) uses the same Target and Principal filters for the preload
 and the stream.
 
 Each row names the agent that published first (`owner_sub`, else
-`principal_sub`) and, when it acts for someone else, "for" that person
-(`principal_sub`). The agent's badge links to the Audit list filtered on
-the agent. Rows are ordered by the timestamp text with the seconds
+`principal_sub`). Only a hosted run records a person the agent acts for:
+on a row with `admission` `hosted_run` and a `principal_sub` that is not
+the agent, the row says "for" that person. A registered agent on its own
+login acts for no one, so its row has no "for". The agent's badge is no
+link: no Audit filter finds the rows of a hosted run's agent. Rows are ordered by the timestamp text with the seconds
 fraction padded to six digits (a JavaScript `Date` keeps only three), and
 by the row key only for equal times.
 
@@ -2441,8 +2447,8 @@ same on a laptop:
   the top of the screen. Without JavaScript the fields stay visible.
 * **Details.** A tap on the announcement text (or on its "Details"
   button, which carries `aria-expanded`) folds out a details block under
-  the row on every screen width: the full text, the UTC time, the agent,
-  owner, targets, claim metadata and the audit links (`detailsOpen`,
+  the row on every screen width: the full text, the UTC time, "Agent",
+  "Acts for", targets, claim metadata and the audit links (`detailsOpen`,
   local to the row).
 * **Sidebar.** `base.html` starts the sidebar closed on every page load
   below `lg`, so a phone shows the page and not the menu. Before, the

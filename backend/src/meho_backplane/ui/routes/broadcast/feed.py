@@ -66,6 +66,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.broadcast.archive_cursor import encode_watch_checkpoint
+from meho_backplane.broadcast.archive_sequence import archive_watermark
 from meho_backplane.broadcast.history import event_matches, row_to_announcement
 from meho_backplane.db.engine import get_raw_session
 from meho_backplane.db.models import AgentAnnouncement
@@ -129,9 +130,10 @@ def _stream_url(
     (a switch in another browser tab), on the first connect and on every
     reconnect. The stream route itself never reads the parameter.
 
-    *since* is the watch checkpoint of the newest row the preload read. The
-    stream replays every announcement stored after it, so a row stored
-    between the preload and the connect reaches the page. On a reconnect the
+    *since* is the watch checkpoint of the tenant's stream position, read
+    before the preload. The stream replays every announcement stored after
+    it, so a row stored between the preload and the connect reaches the
+    page. On a reconnect the
     browser's ``Last-Event-Id`` wins over it.
     """
     params = {
@@ -177,7 +179,7 @@ async def _target_names(db_session: AsyncSession, tenant_id: object) -> list[str
 
 
 class _LiveSeed(NamedTuple):
-    """The preloaded Live rows, and the stream position right after them."""
+    """The preloaded Live rows, and the tenant's stream position read before them."""
 
     events: list[dict[str, Any]]
     since: str | None
@@ -200,8 +202,11 @@ async def _fetch_live_seed(
     that cannot be read is logged and left out. A database error gives an
     empty list, so the page still opens.
 
-    The seed also carries the watch checkpoint of the highest sequence
-    number the preload read, so the live stream starts right after it.
+    Before the rows, it reads the tenant's stream position (the sequence
+    number of the newest stored announcement). The seed carries its watch
+    checkpoint, also when no row matches, so the live stream sends every
+    announcement stored after that read. A database error gives no
+    checkpoint; the stream then starts with its own recent rows.
     """
     since = datetime.now(UTC) - timedelta(hours=get_settings().broadcast_retention_hours)
     stmt = (
@@ -215,9 +220,9 @@ async def _fetch_live_seed(
     if principal:
         stmt = stmt.where(AgentAnnouncement.principal_sub == principal)
     events: list[dict[str, Any]] = []
-    newest_seq: int | None = None
     offset = 0
     try:
+        position = await archive_watermark(db_session, session_ctx.tenant_id)
         while len(events) < _LIVE_SEED_LIMIT:
             batch = list(
                 (await db_session.execute(stmt.offset(offset).limit(_LIVE_SEED_BATCH)))
@@ -225,10 +230,6 @@ async def _fetch_live_seed(
                 .all()
             )
             offset += len(batch)
-            seqs = [row.seq for row in batch if row.seq is not None]
-            if newest_seq is not None:
-                seqs.append(newest_seq)
-            newest_seq = max(seqs, default=None)
             events.extend(_matching_events(batch, target=target))
             if len(batch) < _LIVE_SEED_BATCH:
                 break
@@ -239,12 +240,10 @@ async def _fetch_live_seed(
             error_class=type(exc).__name__,
         )
         return _LiveSeed(events=[], since=None)
-    since_checkpoint = (
-        encode_watch_checkpoint(session_ctx.tenant_id, newest_seq)
-        if newest_seq is not None
-        else None
+    return _LiveSeed(
+        events=events[:_LIVE_SEED_LIMIT],
+        since=encode_watch_checkpoint(session_ctx.tenant_id, position),
     )
-    return _LiveSeed(events=events[:_LIVE_SEED_LIMIT], since=since_checkpoint)
 
 
 def _matching_events(rows: list[AgentAnnouncement], *, target: str) -> list[dict[str, Any]]:

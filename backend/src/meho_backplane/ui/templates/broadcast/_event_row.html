@@ -41,17 +41,16 @@
           x-text="phaseLabel(ev.phase)"
         ></span>
 
-        {# The agent that published, first; its link opens the agent's audit rows #}
-        <a
-          :href="auditUrlForPrincipal(publisherOf(ev))"
-          class="badge badge-outline badge-sm gap-1 font-mono text-xs hover:badge-primary"
-          :title="'Open the audit rows of agent ' + publisherOf(ev)"
+        {# The agent that published, first #}
+        <span
+          class="badge badge-outline badge-sm gap-1 font-mono text-xs"
+          :title="'Agent ' + publisherOf(ev)"
           data-broadcast-publisher
         >
           <span x-text="publisherOf(ev)"></span>
-        </a>
+        </span>
 
-        {# The person the agent acts for, when that is someone else #}
+        {# The person a hosted run acts for #}
         <template x-if="actingForOf(ev)">
           <span class="text-xs text-subtle" :title="'Acts for ' + actingForOf(ev)" data-broadcast-acting-for>
             for <span class="font-medium text-muted" x-text="actingForOf(ev)"></span>

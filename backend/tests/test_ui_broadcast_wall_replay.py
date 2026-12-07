@@ -36,6 +36,8 @@ from __future__ import annotations
 import asyncio
 import html
 import json
+import shutil
+import subprocess
 import time
 import uuid
 from collections.abc import Iterator
@@ -53,19 +55,26 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from structlog.testing import capture_logs
 
+from meho_backplane.agent.invoke import current_agent_run_id_var
 from meho_backplane.api.v1.feed import (
     AnnouncementFilter,
     StreamLiveness,
     announcement_feed_frames,
     resolve_feed_start,
 )
+from meho_backplane.auth.agent_admission import AgentAdmission, resolve_agent_admission
+from meho_backplane.auth.delegation import actor_delegation
 from meho_backplane.auth.jwt import clear_jwks_cache
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.broadcast import (
     get_broadcast_client,
     reset_broadcast_client_for_testing,
 )
-from meho_backplane.broadcast.archive_cursor import decode_watch_checkpoint
+from meho_backplane.broadcast.announcement_claims import build_trusted_announcement
+from meho_backplane.broadcast.archive_cursor import (
+    decode_watch_checkpoint,
+    encode_watch_checkpoint,
+)
 from meho_backplane.broadcast.archive_sequence import next_announcement_seq
 from meho_backplane.broadcast.publisher import _announcement_row
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
@@ -89,7 +98,12 @@ from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.routes.broadcast.feed import IN_DOM_ROW_CAP
 from meho_backplane.ui.templating import reset_templating_for_testing
-from tests.broadcast_admission_helpers import seed_announcement, trusted_event
+from tests.broadcast_admission_helpers import (
+    seed_agent_principal,
+    seed_agent_run,
+    seed_announcement,
+    trusted_event,
+)
 from tests.conftest import DEFAULT_AUDIENCE, DEFAULT_ISSUER
 
 from ._ui_role_helpers import allow_ui_operator_role
@@ -109,6 +123,10 @@ _BACKPLANE_URL = "https://meho.test"
 
 _TENANT_A = uuid.UUID("11111111-1111-1111-1111-111111111111")
 _TENANT_B = uuid.UUID("22222222-2222-2222-2222-222222222222")
+
+#: The ``since`` of the stream address in a tenant with no announcement: the
+#: watch checkpoint of stream position 0.
+_SINCE_EMPTY = "since=" + encode_watch_checkpoint(_TENANT_A, 0)
 
 
 @pytest.fixture(autouse=True)
@@ -254,7 +272,8 @@ class TestWallMode:
             response = client.get("/ui/broadcast?wall=1")
         body = response.text
         # The same SSE bridge wiring as the in-chrome feed (reused fragment).
-        assert f'sse-connect="/ui/broadcast/stream?meho_tenant={_TENANT_A}"' in body
+        stream = f'sse-connect="/ui/broadcast/stream?{_SINCE_EMPTY}&amp;meho_tenant={_TENANT_A}"'
+        assert stream in body
         # The standalone page carries the page tenant marker too (#5240).
         assert f'data-meho-tenant="{_TENANT_A}"' in body
         assert 'sse-swap="broadcast"' in body
@@ -651,28 +670,199 @@ class TestLivePreload:
         assert [ev["activity"] for ev in _live_events(response.text)] == ["row for target a"]
         assert _stream_params(response.text)["target"] == "target-a"
 
-    def test_a_row_names_the_agent_first_and_the_person_it_acts_for(self) -> None:
-        """An announcement from agent A for person P reads "A for P"; Audit opens A."""
-        _seed(
-            _TENANT_A,
-            activity="hosted run note",
-            owner_sub="agent:night-shift",
-            principal_sub="person-p",
-        )
+    def test_the_stream_sends_a_filtered_row_after_an_empty_preload(self) -> None:
+        """An empty filtered preload still gives the stream the tenant's position."""
+        _seed(_TENANT_A, activity="before the page", principal_sub="agent-a")
+        response = self._get("/ui/broadcast?principal=agent-b")
+
+        assert response.status_code == 200, response.text
+        assert _live_events(response.text) == []
+        since = _stream_params(response.text).get("since")
+        assert since is not None
+        _seed(_TENANT_A, activity="the one row of agent b", principal_sub="agent-b")
+        for index in range(50):
+            _seed(_TENANT_A, activity=f"other-{index:02d}", principal_sub="agent-a")
+
+        sent = _stream_text(since, AnnouncementFilter(principal="agent-b"))
+        assert "the one row of agent b" in sent
+        assert "before the page" not in sent
+        assert "other-" not in sent
+
+    def test_the_agent_badge_is_no_link(self) -> None:
+        """No Audit filter finds a hosted run's agent, so the badge links nowhere."""
+        _seed(_TENANT_A, activity="a row")
         response = self._get("/ui/broadcast")
 
         assert response.status_code == 200, response.text
-        [event] = _live_events(response.text)
-        assert (event["owner_sub"], event["principal_sub"]) == ("agent:night-shift", "person-p")
-        row = response.text.split("data-broadcast-publisher", 1)
-        publisher = row[0].rsplit("<a", 1)[1]
-        assert ':href="auditUrlForPrincipal(publisherOf(ev))"' in publisher
-        assert "'Open the audit rows of agent ' + publisherOf(ev)" in publisher
-        assert row[1].index('x-text="publisherOf(ev)"') < row[1].index("data-broadcast-acting-for")
-        acting_for = row[1].split("data-broadcast-acting-for", 1)[1].split("</template>", 1)[0]
-        assert 'for <span class="font-medium text-muted" x-text="actingForOf(ev)">' in acting_for
-        js = _FEED_JS.read_text()
-        publisher_of = js.split("publisherOf(ev) {", 1)[1].split("\n    },", 1)[0]
-        assert "ev.owner_sub || ev.principal_sub" in publisher_of
-        acting = js.split("actingForOf(ev) {", 1)[1].split("\n    },", 1)[0]
-        assert "principal !== publisher ? principal" in acting
+        before, after = response.text.split("data-broadcast-publisher", 1)
+        assert before.rsplit("<", 1)[1].startswith("span")
+        assert "href" not in before.rsplit("<", 1)[1]
+        assert after.index('x-text="publisherOf(ev)"') < after.index("data-broadcast-acting-for")
+        assert "auditUrlForPrincipal" not in _FEED_JS.read_text()
+
+
+# ---------------------------------------------------------------------------
+# Agent and "for" on a row: stored rows through the real script
+# ---------------------------------------------------------------------------
+
+_AGENT_CLIENT = "agent:night-shift"
+
+# Loads broadcast-feed.js with a fake Alpine, seeds the component from the
+# page's data-events attribute, adds each stream frame as the browser does,
+# and prints, per row, the agent and the person the row says it acts for.
+_ROW_DRIVER = r"""
+"use strict";
+const fs = require("fs");
+const vm = require("vm");
+const input = JSON.parse(fs.readFileSync(0, "utf8"));
+let onInit = null;
+const factories = {};
+const sandbox = {
+  document: { addEventListener: (name, fn) => { if (name === "alpine:init") onInit = fn; } },
+  Alpine: {
+    store: () => ({ q: "", phase: "all" }),
+    data: (name, factory) => { factories[name] = factory; },
+  },
+  window: {},
+};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(input.script, "utf8"), sandbox);
+onInit();
+function rows(feed) {
+  return feed.events.map((ev) => ({
+    activity: ev.activity,
+    agent: feed.publisherOf(ev),
+    actsFor: feed.actingForOf(ev),
+  }));
+}
+function component() {
+  const feed = factories.broadcastFeed({ cap: 1000 });
+  feed.$refs = {};
+  feed.$nextTick = (fn) => fn();
+  return feed;
+}
+const preload = component();
+preload.$el = { dataset: { events: input.events } };
+preload.init();
+const live = component();
+for (const data of input.frames) {
+  live.onSseMessage({ preventDefault: () => {}, detail: { data } });
+}
+process.stdout.write(JSON.stringify({ preload: rows(preload), live: rows(live) }));
+"""
+
+
+def _stream_text(since: str | None, flt: AnnouncementFilter) -> str:
+    """Everything the stream sends for one second from *since*."""
+    reader = Operator(
+        sub="op-test",
+        raw_jwt="<test-raw-jwt>",
+        tenant_id=_TENANT_A,
+        tenant_role=TenantRole.OPERATOR,
+    )
+
+    async def _collect() -> list[str]:
+        frames = announcement_feed_frames(
+            reader,
+            start=resolve_feed_start(reader, None, since),
+            flt=flt,
+            surface="ui",
+            liveness=StreamLiveness(ends_at=time.monotonic() + 1.0),
+        )
+        return [frame async for frame in frames]
+
+    return "".join(asyncio.run(_collect()))
+
+
+async def _store_announcement(admission: AgentAdmission, activity: str) -> None:
+    """Store an announcement with the identity the server stamps for *admission*."""
+    event = build_trusted_announcement(
+        admission,
+        tenant_id=_TENANT_A,
+        activity=activity,
+        target=None,
+        targets=[],
+        scope=None,
+        planned_op_class=None,
+        ttl_minutes=None,
+        work_ref=None,
+        run_id=None,
+        phase="start",
+        claim_id=None,
+        idempotency_key=None,
+        ts=datetime.now(UTC),
+    )
+    async with get_sessionmaker()() as session:
+        seq = await next_announcement_seq(session, _TENANT_A)
+        session.add(_announcement_row(event, None, seq))
+        await session.commit()
+
+
+async def _announce_from_a_hosted_run(activity: str) -> None:
+    """A hosted run of agent night-shift, started by person-p."""
+    run_id = await seed_agent_run(_TENANT_A, identity_sub="person-p")
+    person = Operator(
+        sub="person-p",
+        raw_jwt="x",
+        tenant_id=_TENANT_A,
+        tenant_role=TenantRole.OPERATOR,
+        principal_kind=PrincipalKind.USER,
+    )
+    token = current_agent_run_id_var.set(run_id)
+    try:
+        with actor_delegation(_AGENT_CLIENT):
+            admission = await resolve_agent_admission(person)
+    finally:
+        current_agent_run_id_var.reset(token)
+    await _store_announcement(admission, activity)
+
+
+async def _announce_from_a_registered_agent(activity: str) -> None:
+    """A registered agent on its own login: its token sub differs from its client id."""
+    await seed_agent_principal(_TENANT_A, "agent:triage")
+    agent = Operator(
+        sub="service-account-triage",
+        raw_jwt="x",
+        tenant_id=_TENANT_A,
+        tenant_role=TenantRole.OPERATOR,
+        principal_kind=PrincipalKind.AGENT,
+        client_id="agent:triage",
+    )
+    await _store_announcement(await resolve_agent_admission(agent), activity)
+
+
+class TestAgentAndActsFor:
+    """The row names the agent, and "for" a person only when a hosted run records one."""
+
+    def test_preloaded_and_streamed_rows_name_the_agent_and_who_it_acts_for(self) -> None:
+        asyncio.run(_announce_from_a_hosted_run("hosted run note"))
+        asyncio.run(_announce_from_a_registered_agent("registered agent note"))
+        session_id = _seed_session_sync(tenant_id=_TENANT_A)
+        with respx.mock(assert_all_called=False):
+            response = _authenticated_client(session_id).get("/ui/broadcast")
+        assert response.status_code == 200, response.text
+        events_attr = html.unescape(
+            response.text.split('id="broadcast-feed"', 1)[1].split("data-events='", 1)[1]
+        ).split("'", 1)[0]
+        sent = _stream_text(None, AnnouncementFilter())
+        frames = [
+            line.removeprefix("data: ") for line in sent.splitlines() if line.startswith("data: ")
+        ]
+        node = shutil.which("node")
+        assert node is not None, "these tests run the real script in node"
+        run = subprocess.run(
+            [node, "-e", _ROW_DRIVER],
+            input=json.dumps({"script": str(_FEED_JS), "events": events_attr, "frames": frames}),
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        shown = json.loads(run.stdout)
+
+        expected = [
+            {"activity": "registered agent note", "agent": "agent:triage", "actsFor": ""},
+            {"activity": "hosted run note", "agent": _AGENT_CLIENT, "actsFor": "person-p"},
+        ]
+        assert shown["preload"] == expected
+        assert shown["live"] == expected

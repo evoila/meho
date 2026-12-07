@@ -62,6 +62,7 @@ if TYPE_CHECKING:
     from meho_backplane.settings import Settings
 
 __all__ = [
+    "HIGH_RISK_SOURCE_DESCRIPTION",
     "MARK_KEYS",
     "SOURCE_ADMIN",
     "SOURCE_MEHO",
@@ -86,6 +87,16 @@ MehoOwnReason = Literal["secret_store", "login_system", "database"]
 
 SOURCE_MEHO: Final[HighRiskSource] = "meho"
 SOURCE_ADMIN: Final[HighRiskSource] = "admin"
+
+#: The text of the field ``high_risk_source`` in the REST schema and in
+#: ``list_targets``. Both places use this one text.
+HIGH_RISK_SOURCE_DESCRIPTION: Final = (
+    "Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set "
+    "the mark itself or applied a high-risk default: for one of MEHO's own "
+    "components, for a Keycloak target that no Platform Admin has lowered, or "
+    "for a target of a kind that MEHO counts as high risk while it cannot read "
+    "its own settings. null when there is no mark."
+)
 
 #: The names a target change may not set: not as fields, and not as keys of
 #: ``extras`` or ``extras_changes``.

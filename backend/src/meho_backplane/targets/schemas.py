@@ -64,7 +64,12 @@ from meho_backplane.connectors.schemas import AuthModel
 from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.targets.extras_limits import check_extras_size
 from meho_backplane.targets.field_rules import check_target_host, check_target_name
-from meho_backplane.targets.high_risk import HighRiskSource, high_risk_view, refuse_mark_keys
+from meho_backplane.targets.high_risk import (
+    HIGH_RISK_SOURCE_DESCRIPTION,
+    HighRiskSource,
+    high_risk_view,
+    refuse_mark_keys,
+)
 from meho_backplane.targets.keycloak_realm_warnings import shown_fingerprint
 from meho_backplane.targets.ssrf_guard import assert_public_destination
 
@@ -98,11 +103,6 @@ _HIGH_RISK_DESCRIPTION = (
     "True when the target is high risk: it has the stored mark, or it is one of "
     "MEHO's own components (its secret store, login system or database). A "
     "target change never sets or clears it."
-)
-_HIGH_RISK_SOURCE_DESCRIPTION = (
-    "Who set the high risk mark: `meho` or `admin`. `meho` means that the target "
-    "is one of MEHO's own components, or a Keycloak target that no Platform "
-    "Admin has lowered. null when there is no mark."
 )
 
 
@@ -254,7 +254,7 @@ class TargetSummary(BaseModel):
     flight_recorder_capture: bool | None = None
     high_risk: bool = Field(default=False, description=_HIGH_RISK_DESCRIPTION)
     high_risk_source: HighRiskSource | None = Field(
-        default=None, description=_HIGH_RISK_SOURCE_DESCRIPTION
+        default=None, description=HIGH_RISK_SOURCE_DESCRIPTION
     )
     created_at: datetime
     updated_at: datetime
@@ -395,7 +395,7 @@ class Target(BaseModel):
     flight_recorder_capture: bool | None = None
     high_risk: bool = Field(default=False, description=_HIGH_RISK_DESCRIPTION)
     high_risk_source: HighRiskSource | None = Field(
-        default=None, description=_HIGH_RISK_SOURCE_DESCRIPTION
+        default=None, description=HIGH_RISK_SOURCE_DESCRIPTION
     )
     created_at: datetime
     updated_at: datetime

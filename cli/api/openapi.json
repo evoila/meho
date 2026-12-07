@@ -48372,7 +48372,7 @@
             ],
             "nullable": true,
             "title": "High Risk Source",
-            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that the target is one of MEHO's own components, or a Keycloak target that no Platform Admin has lowered. null when there is no mark."
+            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark."
           },
           "created_at": {
             "type": "string",
@@ -48849,7 +48849,7 @@
             ],
             "nullable": true,
             "title": "High Risk Source",
-            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that the target is one of MEHO's own components, or a Keycloak target that no Platform Admin has lowered. null when there is no mark."
+            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark."
           },
           "created_at": {
             "type": "string",
@@ -49130,7 +49130,7 @@
             ],
             "nullable": true,
             "title": "High Risk Source",
-            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that the target is one of MEHO's own components, or a Keycloak target that no Platform Admin has lowered. null when there is no mark."
+            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark."
           },
           "created_at": {
             "type": "string",

@@ -141,7 +141,11 @@ from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.operations.meta_tools import UnknownConnectorError
 from meho_backplane.settings import get_settings
-from meho_backplane.targets.high_risk import agent_sees_mark, high_risk_view
+from meho_backplane.targets.high_risk import (
+    HIGH_RISK_SOURCE_DESCRIPTION,
+    agent_sees_mark,
+    high_risk_view,
+)
 from meho_backplane.topology.evidence import (
     FRESHNESS_COPY,
     OBSERVATION_NOTE,
@@ -1842,12 +1846,7 @@ register_mcp_tool(
                             "high_risk_source": {
                                 "type": ["string", "null"],
                                 "enum": ["meho", "admin", None],
-                                "description": (
-                                    "Who set the mark: `meho` or `admin`. `meho` "
-                                    "means that the target is one of MEHO's own "
-                                    "components, or a Keycloak target that no "
-                                    "Platform Admin has lowered."
-                                ),
+                                "description": HIGH_RISK_SOURCE_DESCRIPTION,
                             },
                         },
                         "required": ["id", "name", "aliases", "product", "host"],

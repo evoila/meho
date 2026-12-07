@@ -146,6 +146,9 @@ GUEST_OPS: tuple[HypervOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_call": (
                 "Call to find which guest OS each VM runs, or to match a Hyper-V "

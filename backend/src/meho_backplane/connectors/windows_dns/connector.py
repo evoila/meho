@@ -132,9 +132,8 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "Use for record-level reads and mutations inside a known zone: "
         "query records (``windns.record.get``), add an A / CNAME record "
         "(``windns.record.add``), or remove matching records "
-        "(``windns.record.remove``). ``add`` / ``remove`` are mutating "
-        "ops -- the future policy gate keys on their ``caution`` "
-        "safety_level. Transport: pwsh-over-SSH driving the DnsServer "
+        "(``windns.record.remove``). ``add`` (``caution``) and ``remove`` "
+        "(``destructive``) are mutating ops. Transport: pwsh-over-SSH driving the DnsServer "
         "cmdlets."
     ),
     "forwarder": (
@@ -471,7 +470,7 @@ class WindowsDnsConnector(SshConnector):
     async def windows_dns_zone_set(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for the ``windns.zone.set`` op (caution, approval)."""
+        """Bound-method shim for the ``windns.zone.set`` op (dangerous, approval)."""
         from meho_backplane.connectors.windows_dns.ops_zone_settings import (
             windows_dns_zone_set as _h,
         )
@@ -491,7 +490,7 @@ class WindowsDnsConnector(SshConnector):
     async def windows_dns_forwarder_set(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for the ``windns.forwarder.set`` op (caution, approval)."""
+        """Bound-method shim for the ``windns.forwarder.set`` op (dangerous, approval)."""
         from meho_backplane.connectors.windows_dns.ops_forwarder import (
             windows_dns_forwarder_set as _h,
         )
@@ -560,6 +559,8 @@ class WindowsDnsConnector(SshConnector):
                 runs_caller_code=op.runs_caller_code,
                 turns_off_safeguard=op.turns_off_safeguard,
                 interrupts_service=op.interrupts_service,
+                credential=op.credential,
+                caller_address=op.caller_address,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(

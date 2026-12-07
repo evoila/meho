@@ -4,8 +4,12 @@
 """The code's approval table is the checked-in table (docs/codebase/approvals.md).
 
 ``tests/snapshots/approval_table.json`` lists every built-in typed
-operation with its class, risk level, approval need and never-covered kind.
-A change of any of them must show up in the diff of that file. This test
+operation, one row each. A row holds the operation id and connector id, its
+class, risk level and approval need, the never-covered kind with the switch
+``CUSTOM_POLICY`` off and on, its role floor, its requester check, its
+``hard_to_undo`` mark and its nine facts (``tests/approval_table.py``,
+``build_rows``). A change of any of them must show up in the diff of that
+file. This test
 fails when the code and the file differ, names the rows, and prints the
 command that writes the file again.
 """
@@ -67,6 +71,9 @@ _FIELDS = {
     "risk_level",
     "needs_approval",
     "never_covered",
+    "never_covered_custom_policy",
+    "role_floor",
+    "requester_check",
     "effect",
     "deletes",
     "credential",
@@ -77,6 +84,8 @@ _FIELDS = {
     "runs_caller_code",
     "turns_off_safeguard",
     "interrupts_service",
+    "level_by_table",
+    "level_in_force",
 }
 
 

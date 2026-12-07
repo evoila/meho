@@ -181,7 +181,7 @@ async def _show(
 ) -> HTMLResponse:
     """The POST: one try to show the value. Its one audit row is written here, last.
 
-    The answer holds the value only when the written row says ``shown``.
+    The answer holds the value only when the written row says ``released``.
     """
     attempt = _Try()
 
@@ -203,7 +203,6 @@ async def _show(
             connector_id=row.connector_id if row else None,
             target_id=row.target_id if row else None,
             approval_request_id=request_id,
-            fields=attempt.fields,
             late_answer=_late,
         )
     return response if written == attempt.reason else _late()
@@ -247,7 +246,7 @@ async def _try_show(
         return _page(request, session, "secret_values/_value.html", context)
     try:
         with answer_scope() as mark:
-            result = await fetch_approved_reveal(operator, request_id)
+            result = await fetch_approved_reveal(operator, request_id, console_value_page=True)
     except (ApprovalNotFoundError, ResultAccessForbiddenError) as exc:
         attempt.reason = "not_found"
         raise _not_found() from exc

@@ -187,6 +187,9 @@ func buildEditBody(cmd *cobra.Command, opts editOptions) (api.SensorUpdate, bool
 		if raw == nil {
 			return body, false, fmt.Errorf("--assertion must be a JSON object")
 		}
+		if err := checkWhereValue(raw); err != nil {
+			return body, false, fmt.Errorf("--assertion is not a valid assertion spec: %w", err)
+		}
 		var assertion api.AssertionSpec
 		if err := json.Unmarshal(raw, &assertion); err != nil {
 			return body, false, fmt.Errorf("--assertion is not a valid assertion spec: %w", err)

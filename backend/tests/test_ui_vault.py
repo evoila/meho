@@ -37,10 +37,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import types
 import uuid
 import warnings
 from collections.abc import Iterator
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -62,6 +64,7 @@ from meho_backplane.connectors.vault.ops import register_vault_typed_operations
 from meho_backplane.connectors.vault.ops_sys import register_vault_sys_typed_operations
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationGroup, Tenant
+from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.no_store import mark_answer_holds_secret
 from meho_backplane.operations import reset_dispatcher_caches
@@ -306,6 +309,7 @@ def _client_with_role(
     operator_sub: str,
     role: TenantRole,
     second_sign_in_age: int | None = 0,
+    app: FastAPI | None = None,
 ) -> tuple[TestClient, respx.MockRouter]:
     """Return a TestClient + respx mock for the session-gated vault routes.
 
@@ -315,7 +319,8 @@ def _client_with_role(
 
     *second_sign_in_age* keeps the console's second sign-in, made that many
     seconds ago, on the session; ``None`` keeps none. A read that shows a
-    value needs one of at most 300 seconds.
+    value needs one of at most 300 seconds. *app* is the app under test; the
+    default is the small app of this module.
     """
     keypair, jwks = _make_keypair_and_jwks()
     access_token = _mint_token(
@@ -342,7 +347,7 @@ def _client_with_role(
         )
     mock = respx.mock(assert_all_called=False)
     _mock_discovery_and_jwks(mock, jwks)
-    client = TestClient(_build_app(), follow_redirects=False)
+    client = TestClient(app or _build_app(), follow_redirects=False)
     client.cookies.set(SESSION_COOKIE_NAME, str(session_id))
     return client, mock
 
@@ -596,8 +601,12 @@ def test_vault_ui_read_waits_for_approval_and_shows_no_value(
     # concern, not this BFF's.)
     for payload in _audit_visible_payloads():
         assert _SECRET_VALUE not in payload, "secret value leaked into a visible audit payload"
-    # The BFF itself wrote no audit row; the rows are the dispatcher's.
     assert _count_audit_rows() > audit_before
+    # The console's own row says the read waits for approval.
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [
+        ("failed", "run_awaiting_approval")
+    ]
 
 
 def _approve(request_id: str) -> None:
@@ -681,10 +690,10 @@ def test_vault_ui_read_shows_the_value_to_the_requester_after_approval(
         assert shown.headers["cache-control"] == "no-store"
         assert shown.headers["pragma"] == "no-cache"
         assert 'hx-history="false"' in shown.text
-        shown_rows = [row for row in _secret_value_rows() if row["outcome"] == "shown"]
-        assert len(shown_rows) == 1
-        assert shown_rows[0]["approval_request_id"] == request_id
-        assert shown_rows[0]["fields"] == ["data.password"]
+        released = [row for row in _secret_value_rows() if row["outcome"] == "released"]
+        assert len(released) == 1
+        assert released[0]["approval_request_id"] == request_id
+        assert "fields" not in released[0]
 
         again = _show_value(client, request_id)
         assert again.status_code == 200, again.text
@@ -805,7 +814,151 @@ def test_vault_ui_read_without_fresh_sign_in_runs_nothing(
     assert rows[0]["op_id"] == "vault.kv.read"
 
 
-#: The slow steps after the stored ``shown`` row: a correction row follows it.
+#: A made-up value, built at run time so no scanner reads it as a credential.
+_ODD_VALUE = "made-up-" + "value-7752"
+
+#: Results with no plain secret field, and whether the page has a place for
+#: the value. The row follows the mark of the dispatcher, not the shape of
+#: the result, so each gives the same row.
+_ODD_RESULTS: dict[str, tuple[Any, bool]] = {
+    "data-null": ({"data": None, "version": 2}, False),
+    "data-empty": ({"data": {}, "version": 2}, False),
+    "top-level-list": ([{"password": _ODD_VALUE}], False),
+    "key-with-a-dot": ({"data": {"db.password": _ODD_VALUE}, "version": 2}, True),
+}
+
+
+def _read_marked(
+    monkeypatch: pytest.MonkeyPatch, envelope: dict[str, Any], *, app: FastAPI | None = None
+) -> Any:
+    """Read once; the dispatcher stand-in marks the answer. Return the response."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_vault_descriptor()
+
+    async def _revealing_read(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        mark_answer_holds_secret()
+        return envelope
+
+    monkeypatch.setattr(vault_routes, "_dispatch", _revealing_read)
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=200,
+        app=app,
+    )
+    with mock:
+        return client.get(
+            "/ui/vault/read",
+            params={"mount": "secret", "path": _tenant_path(_TENANT_A, "app/db")},
+            headers={"HX-Request": "true"},
+        )
+
+
+@pytest.mark.parametrize(("result", "on_page"), list(_ODD_RESULTS.values()), ids=list(_ODD_RESULTS))
+def test_vault_ui_read_with_an_odd_result_writes_the_same_released_row(
+    monkeypatch: pytest.MonkeyPatch, result: Any, on_page: bool
+) -> None:
+    """A marked answer gives one ``released`` row, whatever shape its result has.
+
+    The page renders each shape. A result with no data fields, or one that
+    is not an object, shows the "no data fields" view.
+    """
+    envelope = {"status": "ok", "op_id": "vault.kv.read", "result": result}
+    response = _read_marked(monkeypatch, envelope)
+    assert response.status_code == 200, response.text
+    assert (_ODD_VALUE in response.text) is on_page
+    assert ('data-vault-secret="empty"' in response.text) is not on_page
+    assert response.headers["cache-control"] == "no-store"
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("released", None)]
+    assert "fields" not in rows[0]
+    assert rows[0]["op_id"] == "vault.kv.read"
+    assert _ODD_VALUE not in str(rows)
+
+
+def test_vault_ui_read_through_the_production_app_says_no_store_and_no_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One read through the real app, with the real order of its middlewares.
+
+    The value goes out with ``Cache-Control: no-store`` and
+    ``Pragma: no-cache``, and the one row says ``released``.
+    """
+    from meho_backplane.main import app as production_app
+
+    result = {"data": {"password": _ODD_VALUE}, "version": 2}
+    envelope = {"status": "ok", "op_id": "vault.kv.read", "result": result}
+    response = _read_marked(monkeypatch, envelope, app=production_app)
+    assert response.status_code == 200, response.text
+    assert _ODD_VALUE in response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["pragma"] == "no-cache"
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("released", None)]
+
+
+def test_vault_ui_marked_read_that_ended_with_an_error_writes_a_released_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row follows the mark: a marked answer of a failed read is ``released`` too."""
+    envelope = {
+        "status": "error",
+        "op_id": "vault.kv.read",
+        "result": None,
+        "error": {"code": "upstream_error", "message": "the store answered 500"},
+    }
+    response = _read_marked(monkeypatch, envelope)
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("released", None)]
+
+
+@pytest.mark.parametrize("status", ["error", "denied"])
+def test_vault_ui_error_view_of_a_marked_read_has_no_history(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """The error view of a marked answer says ``hx-history="false"``, as the good view does."""
+    envelope = {"status": status, "op_id": "vault.kv.read", "error": "the store failed"}
+    response = _read_marked(monkeypatch, envelope)
+    assert response.status_code == 200, response.text
+    assert f'data-vault-error="{status}"' in response.text
+    assert 'hx-history="false"' in response.text
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_vault_ui_error_view_of_an_unmarked_read_keeps_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An error answer without the mark keeps the usual view and headers."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_vault_descriptor()
+
+    async def _failed_read(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"status": "error", "op_id": "vault.kv.read", "error": "the store failed"}
+
+    monkeypatch.setattr(vault_routes, "_dispatch", _failed_read)
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=200,
+    )
+    with mock:
+        response = client.get(
+            "/ui/vault/read",
+            params={"mount": "secret", "path": _tenant_path(_TENANT_A, "app/db")},
+            headers={"HX-Request": "true"},
+        )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="error"' in response.text
+    assert 'hx-history="false"' not in response.text
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("failed", "run_error")]
+
+
+#: The slow steps after the stored ``released`` row: a correction row follows it.
 _AFTER_WRITE = ("audit-commit", "request-audit-write")
 
 
@@ -852,6 +1005,146 @@ def test_vault_ui_read_shows_nothing_when_the_sign_in_gets_too_old_during_the_re
     late = "sign_in_too_old_after_write" if slow in _AFTER_WRITE else "sign_in_too_old_during_read"
     assert [(row["outcome"], row["reason"]) for row in rows][-1] == ("refused", late)
     assert len(rows) == (2 if slow in _AFTER_WRITE else 1)
+
+
+#: A made-up value, joined at run time so no scanner reads it as a credential.
+_TABLE_VALUE_PARTS = ("made-up-", "table-", "value")
+_TABLE_VALUE = "".join(_TABLE_VALUE_PARTS)
+
+_TENANT_B = uuid.UUID("22222222-2222-2222-2222-222222222222")
+
+#: A target name that resolves in no tenant of the person.
+_HIDDEN_TARGET = "vault-hidden"
+
+#: Each try on the Vault page, and the one row it writes: (outcome, reason).
+_VAULT_ROW_TABLE: dict[str, tuple[str, str | None]] = {
+    "released": ("released", None),
+    "sign-in-too-old": ("refused", "sign_in_too_old"),
+    "sign-in-too-old-during-read": ("refused", "sign_in_too_old_during_read"),
+    "unknown-target": ("failed", "run_error"),
+    "target-of-another-tenant": ("failed", "run_error"),
+    "run-error": ("failed", "run_error"),
+    "run-denied": ("failed", "run_denied"),
+    "run-awaiting-approval": ("failed", "run_awaiting_approval"),
+    "ok-without-mark": ("failed", "run_ok_nothing_released"),
+}
+
+#: The run status of each stand-in read, and whether the dispatcher marked it.
+_VAULT_STAND_IN_RUNS: dict[str, tuple[str, bool]] = {
+    "released": ("ok", True),
+    "sign-in-too-old": ("ok", True),
+    "sign-in-too-old-during-read": ("ok", True),
+    "run-error": ("error", False),
+    "run-denied": ("denied", False),
+    "run-awaiting-approval": ("awaiting_approval", False),
+    "ok-without-mark": ("ok", False),
+}
+
+
+def _seed_vault_target(tenant_id: uuid.UUID, name: str) -> None:
+    """Seed a vault target row named *name* in *tenant_id*."""
+
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            session.add(
+                TargetORM(
+                    id=uuid.uuid4(),
+                    tenant_id=tenant_id,
+                    name=name,
+                    aliases=[],
+                    product="vault",
+                    version="1.x",
+                    host="vault.test",
+                    port=443,
+                    auth_model="shared_service_account",
+                    vpn_required=False,
+                    extras={},
+                )
+            )
+
+    asyncio.run(_do())
+
+
+def _stand_in_read(monkeypatch: pytest.MonkeyPatch, status: str, *, marked: bool) -> None:
+    """The read ends with *status*; the dispatcher marks the answer when *marked*."""
+
+    async def _read(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        if marked:
+            mark_answer_holds_secret()
+        return {
+            "status": status,
+            "op_id": "vault.kv.read",
+            "result": {"data": {"password": _TABLE_VALUE}},
+            "error": None if status == "ok" else "the read did not run",
+        }
+
+    monkeypatch.setattr(vault_routes, "_dispatch", _read)
+
+
+@pytest.mark.parametrize("case", list(_VAULT_ROW_TABLE))
+def test_vault_ui_read_with_reveal_writes_exactly_one_row(
+    monkeypatch: pytest.MonkeyPatch, _stub_embedding_service: AsyncMock, case: str
+) -> None:
+    """Every read with ``reveal_secret`` writes exactly one row with its outcome and reason.
+
+    A read that released nothing gets its reason from the run status only.
+    A target of another tenant gets the same answer and row as an unknown one.
+    The made-up value is in no row.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_vault_descriptor()
+    target = ""
+    if case in _VAULT_STAND_IN_RUNS:
+        status, marked = _VAULT_STAND_IN_RUNS[case]
+        _stand_in_read(monkeypatch, status, marked=marked)
+    else:
+        _register_vault(_stub_embedding_service)
+        install_fake_client(monkeypatch, secret={"password": _TABLE_VALUE}, kv_version=4)
+        target = _HIDDEN_TARGET
+        if case == "target-of-another-tenant":
+            _seed_tenant(_TENANT_B, "tenant-b")
+            _seed_vault_target(_TENANT_B, _HIDDEN_TARGET)
+    if case == "sign-in-too-old-during-read":
+        time_passes_during(monkeypatch, vault_routes, "_dispatch", 20)
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age={"sign-in-too-old": 301, "sign-in-too-old-during-read": 290}.get(
+            case, 200
+        ),
+    )
+    with mock:
+        response = client.get(
+            "/ui/vault/read",
+            params={"mount": "secret", "path": _tenant_path(_TENANT_A, "app/db"), "target": target},
+            headers={"HX-Request": "true"},
+        )
+    assert response.status_code == 200, response.text
+    if case == "released":
+        assert _TABLE_VALUE in response.text
+    if target:
+        assert f"no target matches &#39;{_HIDDEN_TARGET}&#39; in the tenant" in response.text
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [_VAULT_ROW_TABLE[case]]
+    assert rows[0]["op_id"] == "vault.kv.read"
+    assert rows[0]["target"] == (target or None)
+    assert _TABLE_VALUE not in str(rows)
+
+
+def test_no_constant_of_this_module_holds_the_made_up_value() -> None:
+    """The made-up value exists only at run time: no constant of the compiled module holds it."""
+    code = compile(Path(__file__).read_text(encoding="utf-8"), __file__, "exec")
+    constants: list[object] = []
+    todo = [code]
+    while todo:
+        for const in todo.pop().co_consts:
+            if isinstance(const, types.CodeType):
+                todo.append(const)
+            else:
+                constants.append(const)
+    assert constants
+    assert not [const for const in constants if _TABLE_VALUE in repr(const)]
 
 
 def test_vault_secret_value_does_not_break_out_of_x_data_attr() -> None:

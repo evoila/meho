@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import shlex
 import types
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -46,6 +47,7 @@ import meho_backplane.connectors.rke2  # noqa: F401 -- import for registry side-
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.registry import all_connectors_v2
 from meho_backplane.connectors.rke2 import Rke2SshConnector
+from meho_backplane.connectors.rke2._rke2_bin import RKE2_VERSION_SCRIPT
 from meho_backplane.connectors.rke2.ops_write import _ROTATED_TOKEN_MARKER
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Target as TargetORM
@@ -128,6 +130,21 @@ _CONFIG_YAML_FIXTURE = (
     "node-taint:\n"
     "  - dedicated=infra:NoSchedule\n"
 )
+# A config.yaml.d drop-in the fake node refuses to `cat` (no right to read).
+_CONFIG_DENIED_DROPIN = "/etc/rancher/rke2/config.yaml.d/denied.yaml"
+# A drop-in behind a folder the login may not enter: the read script cannot
+# tell whether it is there.
+_CONFIG_UNCHECKED_DROPIN = "/etc/rancher/rke2/config.yaml.d/unchecked.yaml"
+# A made-up join token, built from parts so no scanner sees a literal.
+_BAD_YAML_TOKEN = "K10" + "made" + "up" + "joinvalue" + "::server:" + "zz9"
+# A drop-in whose bytes are not UTF-8 text; it holds the made-up token too.
+_CONFIG_NOT_UTF8_DROPIN = "/etc/rancher/rke2/config.yaml.d/not-utf8.yaml"
+# Drop-ins whose YAML read step fails: a value that cannot be converted, and
+# text that does not parse. Both hold the made-up token.
+_CONFIG_BAD_YAML_DROPINS = {
+    "/etc/rancher/rke2/config.yaml.d/badint.yaml": f"token: !!int {_BAD_YAML_TOKEN}\n",
+    "/etc/rancher/rke2/config.yaml.d/broken.yaml": f"token: [{_BAD_YAML_TOKEN}\n",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -147,10 +164,12 @@ class _FakeShellSSHServer(asyncssh.SSHServer):
 
 async def _fake_shell_process_factory(process: Any) -> None:
     """Dispatch by command string (prefix-matched) to pre-recorded bytes."""
-    cmd: str = process.command or ""
+    raw: str = process.command or ""
+    # The connector sends every command as ``sh -c`` with the script as one word.
+    cmd = shlex.split(raw)[2] if raw.startswith("sh -c ") else raw
     if cmd == "cat /etc/os-release":
         response: str | None = _OS_RELEASE_FIXTURE
-    elif cmd.startswith("rke2 --version"):
+    elif cmd == RKE2_VERSION_SCRIPT:
         response = _RKE2_VERSION_FIXTURE
     elif cmd.startswith("command -v stat"):
         # rke2.posture.show -- the per-path stat probe (#2698).
@@ -158,27 +177,42 @@ async def _fake_shell_process_factory(process: Any) -> None:
     elif cmd.startswith("command -v systemctl"):
         # rke2.node.service.status -- the systemctl-show service probe (#2852).
         response = _SERVICE_STATUS_FIXTURE
+    elif cmd.startswith("if [ -e ") and _CONFIG_DENIED_DROPIN in cmd:
+        # rke2.node.config.get on a drop-in the login may not read.
+        process.stderr.write(f"cat: {_CONFIG_DENIED_DROPIN}: Permission denied\n")
+        process.exit(1)
+        return
+    elif cmd.startswith("if [ -e ") and _CONFIG_UNCHECKED_DROPIN in cmd:
+        # rke2.node.config.get behind a folder the login may not enter.
+        process.stderr.write(
+            "cannot check whether the file exists: no right to enter /etc/rancher/rke2\n"
+        )
+        process.exit(3)
+        return
+    elif cmd.startswith("if [ -e ") and _CONFIG_NOT_UTF8_DROPIN in cmd:
+        # rke2.node.config.get on a drop-in with a byte that is not UTF-8:
+        # send raw bytes, as `cat` would.
+        process.channel.set_encoding(None)
+        process.stdout.write(b"tls-san:\n  - node-\xff\ntoken: " + _BAD_YAML_TOKEN.encode() + b"\n")
+        process.exit(0)
+        return
+    elif cmd.startswith("if [ -e ") and any(p in cmd for p in _CONFIG_BAD_YAML_DROPINS):
+        # rke2.node.config.get on a drop-in whose YAML read step fails.
+        response = next(v for p, v in _CONFIG_BAD_YAML_DROPINS.items() if p in cmd)
     elif cmd.startswith("if [ -e "):
         # rke2.node.config.get -- the bounded `cat` of config.yaml (#2854).
         response = _CONFIG_YAML_FIXTURE
-    elif cmd.startswith("printf 'ACTIVE="):
-        # rke2.token.rotate fingerprint preflight: server node, active,
-        # patched version (1.29 is above the CVE-fix range).
-        response = (
-            "ACTIVE=active\nUNIT=rke2-server.service\n"
-            "VERSION=rke2 version v1.29.3+rke2r2 (a1b2c3d)\n"
-        )
-    elif cmd.startswith("/var/lib/rancher/rke2/bin/rke2 etcd-snapshot save"):
+    elif "etcd-snapshot save" in cmd:
         # rke2.etcd-snapshot.save -- run as root over plain SSH (no sudo argv).
         # rke2 logs the saved-snapshot line to stderr; stdout stays empty.
         process.stderr.write(_SNAPSHOT_SAVE_FIXTURE)
         process.exit(0)
         return
-    elif cmd.startswith("/var/lib/rancher/rke2/bin/rke2 etcd-snapshot list"):
+    elif "etcd-snapshot list" in cmd:
         # rke2.etcd-snapshot.list -- run as root over plain SSH (no sudo argv).
         # rke2 prints the snapshot table to stdout.
         response = _SNAPSHOT_LIST_FIXTURE
-    elif cmd.startswith("sh -c "):
+    elif cmd.startswith('if [ "$(id -u)" != 0 ]'):
         # etcd-snapshot precondition guard (plain, as root) -- report an
         # embedded-etcd server node.
         response = _SNAPSHOT_GUARD_FIXTURE
@@ -190,8 +224,18 @@ async def _fake_shell_process_factory(process: Any) -> None:
         # back behind the read-back marker on stdout (rke2's own chatter would
         # ride stderr). The handler stashes that value in Vault; the audit-row
         # assertions below prove it never lands on the row.
+        stdin = ""
         with contextlib.suppress(Exception):
-            await process.stdin.read()
+            stdin = await process.stdin.read()
+        if stdin.startswith("printf 'ACTIVE="):
+            # rke2.token.rotate check before the rotation, run as root: server
+            # node, active, rke2 found once, and a version that may rotate.
+            process.stdout.write(
+                "ACTIVE=active\nUNIT=rke2-server.service\nRKE2_BIN=/usr/local/bin/rke2\n"
+                "VERSION=rke2 version v1.29.3+rke2r2 (a1b2c3d)\n"
+            )
+            process.exit(0)
+            return
         process.stdout.write(f"{_ROTATED_TOKEN_MARKER}={_MINTED_TOKEN_CANARY}\n")
         process.exit(0)
         return
@@ -499,6 +543,92 @@ async def test_rke2_e2e_config_get_dispatches_ok_and_redacts(
     assert payload["redacted_keys"] == ["token"]
     # The planted join token never survives the dispatch (result view + audit).
     assert _CONFIG_TOKEN_CANARY not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_rke2_e2e_config_get_read_failure_is_an_error(
+    rke2_e2e: _Rke2E2EBundle,
+) -> None:
+    """A config file the login may not read ends the call as an error, not OK."""
+    result = await call_operation(
+        _OPERATOR,
+        {
+            "connector_id": _CONNECTOR_ID,
+            "op_id": "rke2.node.config.get",
+            "target": {"name": _TARGET_NAME},
+            "params": {"path": _CONFIG_DENIED_DROPIN},
+        },
+    )
+    assert result["status"] == "error", result
+    assert "connector_error" in result["error"]
+    message = result["extras"]["exception_message"]
+    assert "the login could not read the config file" in message
+    assert "Permission denied" in message
+
+
+@pytest.mark.asyncio
+async def test_rke2_e2e_config_get_cannot_check_is_an_error(
+    rke2_e2e: _Rke2E2EBundle,
+) -> None:
+    """A path the login cannot check ends the call as an error, not as an empty answer."""
+    result = await call_operation(
+        _OPERATOR,
+        {
+            "connector_id": _CONNECTOR_ID,
+            "op_id": "rke2.node.config.get",
+            "target": {"name": _TARGET_NAME},
+            "params": {"path": _CONFIG_UNCHECKED_DROPIN},
+        },
+    )
+    assert result["status"] == "error", result
+    assert "connector_error" in result["error"]
+    message = result["extras"]["exception_message"]
+    assert "the login cannot check whether the config file" in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", sorted(_CONFIG_BAD_YAML_DROPINS))
+async def test_rke2_e2e_config_get_yaml_error_holds_no_token(
+    rke2_e2e: _Rke2E2EBundle, path: str
+) -> None:
+    """A YAML read error ends as an error, and the token is in no part of the answer."""
+    result = await call_operation(
+        _OPERATOR,
+        {
+            "connector_id": _CONNECTOR_ID,
+            "op_id": "rke2.node.config.get",
+            "target": {"name": _TARGET_NAME},
+            "params": {"path": path},
+        },
+    )
+    assert result["status"] == "error", result
+    assert "is not valid YAML" in result["extras"]["exception_message"]
+    assert _BAD_YAML_TOKEN not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_rke2_e2e_config_get_not_utf8_is_invalid_yaml(
+    rke2_e2e: _Rke2E2EBundle,
+) -> None:
+    """Raw output that is not UTF-8 ends as "not valid YAML" with the path, and no file text."""
+    result = await call_operation(
+        _OPERATOR,
+        {
+            "connector_id": _CONNECTOR_ID,
+            "op_id": "rke2.node.config.get",
+            "target": {"name": _TARGET_NAME},
+            "params": {"path": _CONFIG_NOT_UTF8_DROPIN},
+        },
+    )
+    assert result["status"] == "error", result
+    assert "connector_error" in result["error"]
+    message = result["extras"]["exception_message"]
+    assert message == (
+        f"the config file {_CONFIG_NOT_UTF8_DROPIN} is not valid YAML: "
+        "it holds bytes that are not UTF-8 text"
+    )
+    assert _BAD_YAML_TOKEN not in repr(result)
+    assert "0xff" not in repr(result)
 
 
 @pytest.mark.asyncio

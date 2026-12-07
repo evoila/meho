@@ -313,7 +313,8 @@ async def test_project_create_waits_for_approval_then_audits_and_reads_back_priv
                 email=None,
                 raw_jwt="op.project.approve.jwt",
                 tenant_id=requester.tenant_id,
-                tenant_role=TenantRole.OPERATOR,
+                # The create is dangerous: only an admin approves another person's change.
+                tenant_role=TenantRole.TENANT_ADMIN,
             )
             async with get_sessionmaker()() as s:
                 approved = await approve_request(s, request_id, operator=approver, params=None)

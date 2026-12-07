@@ -22,10 +22,21 @@ lists every breaking change.
 ## Control flow
 
 1. A pull request to `main` opens, gets a new commit, gets or loses a label,
-   or gets new text. Each of these runs the job again.
+   or gets new text. Each of these runs the job again. A run that a new
+   commit starts cancels the run of the commit before it: both are in one
+   concurrency group (the group name ends in `-commit`). Every other run
+   (opened, reopened, a label, a text edit, a manual run) has a group of its
+   own, made from its run id. So it is never cancelled and never waits behind
+   another run. Several runs can work side by side: the job is short and has
+   a 10-minute time limit.
 2. The job checks out the merge commit. `HEAD^1` is the base branch.
 3. It installs `oasdiff` (pinned version, checked against its sha256).
-4. `scripts/ci/check_contract_compat.py --base HEAD^1` runs all checks:
+4. `scripts/ci/check_contract_compat.py --base HEAD^1 --check-only` runs
+   all checks. Exit 0: no breaking change. Exit 3: a breaking change was
+   found. Any other exit (2 for "could not run", or 1 when Python itself
+   crashes) fails the job as "the check could not run", with or without
+   the label. This step has no GitHub token, because it runs the script
+   from the pull request. The checks:
    - **REST API:** `oasdiff breaking --fail-on ERR --match-path '^/api/v1/'`.
      Only `oasdiff`'s definite breaking changes (`error` level) count. Its
      warnings are not shown and do not fail the job.
@@ -35,7 +46,18 @@ lists every breaking change.
      compared with the rules for an MCP input schema (below).
 5. No breaking change: the job passes. A breaking change: the job lists it.
    It passes only when the pull request has the `breaking-change` label and
-   a `## Breaking changes` section with text under the heading.
+   a `## Breaking changes` section with text under the heading. The job
+   reads the labels and the text from GitHub after all checks are done, not
+   from the event that started the run. Only this read step has the token
+   (`pull-requests: read`); it runs `curl` and no code from the pull
+   request. It saves the answer of the GitHub API to a file. Then a step
+   without a token runs `check_contract_compat.py --decide <file>`, which
+   uses the rule of the script (`allowed()`): exit 0 allowed, 1 not
+   allowed, 2 the file cannot be read. So each run judges the pull request
+   as it is at the end of the run, and the last change decides. When the
+   read fails, the job fails with a clear message; it never treats the pull
+   request as having no breaking change. A manual run has no pull request,
+   reads nothing and decides in one call (`--base`, no label).
 
 ### What counts as breaking for an MCP tool
 
@@ -93,6 +115,10 @@ read a file, when the base ref does not exist, or when the MCP snapshot is
 not valid JSON. When a snapshot file does not exist on the base yet, that
 part is skipped with a note. This happens only on the first pull request
 that adds the file.
+
+In a pull request run, the workflow fails on every exit of the check other
+than 0 and 3. So a crash of the script never counts as a found break, and
+the label cannot make it pass.
 
 ## How to fix a failed run
 

@@ -90,10 +90,13 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_typed_connectors_metadata.py",
     "tests/cross/test_destructive_builder_conformance.py",
     "tests/cross/test_credential_write_preview_conformance.py",
+    "tests/cross/test_blast_radius_preview_marks.py",
     "tests/cross/test_operations_jsonflux_conformance.py",
     "tests/cross/test_broadcast_classifier_coverage.py",
     # The checked-in table of class, risk level and approval of every typed operation.
     "tests/cross/test_approval_table_snapshot.py",
+    # Every text of every typed operation and group, read against its declared facts.
+    "tests/cross/test_op_texts_match_declared_attributes.py",
     # Every typed operation in the flight recorder.
     "tests/cross/test_flight_recorder_typed_spans.py",
     "tests/cross/test_flight_recorder_secret_field_guard.py",
@@ -141,6 +144,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_custom_policy_switch.py",
     # Imports of the new policy model, read from every module in the package.
     "tests/cross/test_policy_approvals_part.py",
+    # Calls of the level code, read from every module in the package.
+    "tests/cross/test_policy_level_callers.py",
     # Core inserts into the audit table, read from every module in the package.
     "tests/cross/test_audit_rows_are_orm_objects.py",
     # Kubeconfig loader calls of the Kubernetes library, read from every module in the package.
@@ -153,6 +158,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_light_tests.py",
     # The requests that every declared read of an HTTP connector sends.
     "tests/cross/test_declared_reads_send_no_change.py",
+    # Who may get secret values back, read from every module in the package.
+    "tests/cross/test_reveal_console_only_source.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

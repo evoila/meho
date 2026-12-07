@@ -142,6 +142,7 @@ __all__ = [
     "GcpSecretManagerReadError",
     "check_gsm_target_ref",
     "gsm_project_of",
+    "gsm_secret_place",
     "is_gsm_project_allowed",
 ]
 
@@ -275,6 +276,12 @@ def _parse_gsm_ref(store_ref: str, *, target_name: str) -> tuple[str, str, str, 
             "project, secret name, or version segment"
         )
     return project, secret, version, field
+
+
+def gsm_secret_place(store_ref: str, *, target_name: str) -> tuple[str, str, str]:
+    """The place of a ``gsm:`` secret: project, secret name, version (``latest`` if none)."""
+    project, secret, version, _field = _parse_gsm_ref(store_ref, target_name=target_name)
+    return project, secret, version
 
 
 def gsm_project_of(store_ref: str) -> str:

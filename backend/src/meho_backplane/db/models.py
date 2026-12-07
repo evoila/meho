@@ -2214,8 +2214,8 @@ class EndpointDescriptor(Base):
     # ``hard_to_undo`` is ``deletes``, ``stops`` or ``overwrites`` when a call
     # can do that and no later call of the same connector undoes it; NULL
     # means no. ``changes_rights`` is true when a call gives or takes rights,
-    # a login or an access policy in the target; NULL reads as no. Ingested
-    # ops leave both NULL. See ``docs/codebase/policy-classification.md``.
+    # a login or an access policy in the target; NULL means "not declared".
+    # Ingested ops leave both NULL. See ``docs/codebase/policy-classification.md``.
     hard_to_undo: Mapped[str | None] = mapped_column(Text, nullable=True)
     changes_rights: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
     # Two more facts from the op's own definition in code. ``effect`` is
@@ -2234,6 +2234,18 @@ class EndpointDescriptor(Base):
     runs_caller_code: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
     turns_off_safeguard: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
     interrupts_service: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    # Two more facts from the op's own definition in code: the kind of
+    # credential a call handles (``none``, ``read``, ``mint``, ``write`` or
+    # ``use``), and whether a parameter is an address that MEHO or the target
+    # connects to. NULL means "not declared". Imported ops leave both NULL:
+    # for them the op class and the parameter schema give these two facts.
+    credential: Mapped[str | None] = mapped_column(Text, nullable=True)
+    caller_address: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    # The import's own decision that an imported op deletes: the verb is
+    # ``DELETE``, or a delete name is in the ``operationId`` or the path. Each
+    # import writes it. NULL for a row written before the column existed, and
+    # for typed ops. Only the attribute suggestion reads it.
+    deletes_at_import: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -2292,6 +2304,10 @@ class EndpointDescriptor(Base):
         sa.CheckConstraint(
             "effect IN ('read', 'change')",
             name="ck_endpoint_descriptor_effect",
+        ),
+        sa.CheckConstraint(
+            "credential IN ('none', 'read', 'mint', 'write', 'use')",
+            name="ck_endpoint_descriptor_credential",
         ),
     )
 
@@ -10008,6 +10024,8 @@ _CHECK_DASHBOARD_ROLLUP_STATES: tuple[str, ...] = get_args(CheckState)
 #: ``skip`` / ``unknown`` are not severities a threshold is meaningful at.
 #: Only the two actionable states qualify.
 _CHECK_DASHBOARD_NOTIFY_MIN_STATES: tuple[str, ...] = ("degraded", "critical")
+#: What a member check without an answer counts as on a Dashboard.
+_CHECK_DASHBOARD_NO_ANSWER_STATES: tuple[str, ...] = ("degraded", "critical")
 
 
 class CheckDashboard(Base):
@@ -10063,6 +10081,15 @@ class CheckDashboard(Base):
         default="critical",
         server_default="critical",
     )
+    # What a member check without an answer counts as on this Dashboard:
+    # ``degraded`` (the default) or ``critical``. Read by the rollup
+    # (``checks.rollup.evaluate_member``).
+    no_answer_state: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="degraded",
+        server_default="degraded",
+    )
     # Operator-authored context appended to the investigator's briefing
     # (#2721), read by ``checks.investigate._build_briefing``. NULL means the
     # briefing is built exactly as it was pre-#2721. Length is bounded at the
@@ -10117,6 +10144,10 @@ class CheckDashboard(Base):
         sa.CheckConstraint(
             _ck_in("notify_min_state", _CHECK_DASHBOARD_NOTIFY_MIN_STATES),
             name="ck_check_dashboards_notify_min_state",
+        ),
+        sa.CheckConstraint(
+            _ck_in("no_answer_state", _CHECK_DASHBOARD_NO_ANSWER_STATES),
+            name="ck_check_dashboards_no_answer_state",
         ),
     )
 

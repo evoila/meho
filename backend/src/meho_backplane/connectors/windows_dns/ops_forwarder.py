@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.windows_dns.ops import SSH_TRANSPORT_NOTE, WindowsDnsOp
+from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -166,6 +167,9 @@ FORWARDER_OPS: tuple[WindowsDnsOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_call": (
                 "Call to check where the DNS server sends names it cannot answer itself. "
@@ -191,6 +195,7 @@ FORWARDER_OPS: tuple[WindowsDnsOp, ...] = (
             "type": "object",
             "properties": {
                 "ip_addresses": {
+                    CALLER_ADDRESS_MARKER: True,
                     "type": "array",
                     "items": {
                         "type": "string",
@@ -229,7 +234,7 @@ FORWARDER_OPS: tuple[WindowsDnsOp, ...] = (
         },
         group_key="forwarder",
         tags=("write", "forwarder", "settings"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=True,
@@ -237,6 +242,9 @@ FORWARDER_OPS: tuple[WindowsDnsOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=True,
         llm_instructions={
             "when_to_call": (
                 "Call while building a DNS server to set where it sends names it cannot "

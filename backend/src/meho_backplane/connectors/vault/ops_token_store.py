@@ -531,6 +531,8 @@ TOKEN_STORE_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "mint",
+        "caller_address": False,
         "handler": vault_token_create_and_store,
         "group_key": "token",
         "summary": "Make a Vault token from a token role and store it in Vault or a Secret.",

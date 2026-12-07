@@ -171,6 +171,9 @@ HOST_OPS: tuple[HypervOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call for the Hyper-V host's capacity facts — logical CPUs, "
@@ -206,6 +209,9 @@ HOST_OPS: tuple[HypervOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read the Hyper-V host's NUMA node topology. "
@@ -241,6 +247,9 @@ HOST_OPS: tuple[HypervOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate the Hyper-V host's virtual switches (the "

@@ -11,6 +11,9 @@ the shared schema fragments.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from meho_backplane.connectors.mssql.ops import (
     _BACKUP_PATH_PROP,
     _DATABASE_NAME_PROP,
@@ -19,6 +22,8 @@ from meho_backplane.connectors.mssql.ops import (
     MssqlOp,
     _write_response_schema,
 )
+from meho_backplane.connectors.mssql.session import quote_identifier
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 BACKUP_OPS: tuple[MssqlOp, ...] = (
     MssqlOp(
@@ -57,6 +62,9 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read a database's recent backup history (when was the "
@@ -78,13 +86,13 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
     MssqlOp(
         op_id="mssql.backup.database",
         handler_attr="backup_database",
-        summary="Back up a database to a disk device (caution).",
+        summary="Back up a database to a disk device.",
         description=(
             "Runs ``BACKUP DATABASE [<name>] TO DISK = <path> WITH INIT``. The "
             "database name is validated + bracket-escaped; the path binds as a "
-            "value. safety_level=caution — a recoverable write (creates a backup "
-            "file; overwrites the named device via WITH INIT), satellite-"
-            "executable only through the Stage-3 composed write gate."
+            "value. A write that cannot be undone by MEHO "
+            "(creates a backup file; overwrites the named device via WITH INIT). "
+            "A satellite runner never runs it."
         ),
         parameter_schema={
             "type": "object",
@@ -95,8 +103,8 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         response_schema=_write_response_schema("path"),
         group_key="backup",
         tags=("write", "backup", "mssql"),
-        safety_level="caution",
-        requires_approval=False,
+        safety_level="dangerous",
+        requires_approval=True,
         effect="change",
         deletes=True,
         # WITH INIT writes over an older backup at the same path; that backup is lost.
@@ -104,12 +112,14 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=True,
         llm_instructions={
             "when_to_use": (
                 "Back up a database to a disk device the SQL Server service "
                 "account can write. It overwrites an older backup at the same "
-                "path: that older backup is gone. "
-                "Recoverable; safety_level=caution. " + TDS_TRANSPORT_NOTE
+                "path: that older backup is gone. " + TDS_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "database": "Required. The database to back up.",
@@ -155,6 +165,8 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        caller_address=True,
         hard_to_undo="overwrites",
         changes_rights=True,
         llm_instructions={
@@ -174,3 +186,16 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         },
     ),
 )
+
+
+def _backup_sentence(params: Mapping[str, Any]) -> str:
+    database = quote_identifier(params.get("database"))
+    return (
+        "MEHO checks the database name. When a check fails, MEHO refuses the call and sends "
+        f"nothing. Otherwise it runs BACKUP DATABASE {database} TO DISK = @P1 WITH INIT on "
+        f"the SQL Server, with @P1 set to the path {params.get('path')}. "
+        "MEHO cannot undo this change."
+    )
+
+
+register_effect_sentence("mssql.backup.database", _backup_sentence)

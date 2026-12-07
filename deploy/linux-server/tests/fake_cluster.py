@@ -12,6 +12,8 @@ state is one JSON file, $MEHO_FAKE/cluster.json:
 - "configmaps": the ConfigMaps of namespace meho by name, each the decoded
   values of its "binaryData" and "data", as "kubectl apply" leaves them. A
   merge patch of a ConfigMap changes only the keys of its "data";
+- "configmap_owners": the Helm release and namespace that Helm wrote on a
+  ConfigMap it owns, by name. A ConfigMap without an entry has no Helm marks;
 - "deployment_restarts": how many times "rollout restart
   deployment/meho" ran;
 - "openbao": the one OpenBao pod: its "uid", whether it is "sealed", the
@@ -23,7 +25,7 @@ state is one JSON file, $MEHO_FAKE/cluster.json:
   at once, as when someone else unseals it. "stops_after_unseal": the server
   stops answering after an unseal call;
 - "fail": the calls that fail: "patch" (of a Secret or a ConfigMap),
-  "delete", "create", "apply" and "restart" (of OpenBao's StatefulSet and
+  "patch configmap" (of a ConfigMap only), "get configmap", "delete", "create", "apply" and "restart" (of OpenBao's StatefulSet and
   of the meho Deployment);
 - "down": true when RKE2 does not answer at all;
 - "key_inputs": every call that got the unseal key on standard input.
@@ -53,6 +55,7 @@ UNSEAL_SECRET = "meho-core-vault-unseal"
 UNSEAL_FIELD = "key"
 POD = "meho-vault-0"
 TLS_TEMPLATE_MARK = '{{"\\n#ca.crt\\n"}}'
+HELM_OWNER_MARK = '"meta.helm.sh/release-name"'
 UNSEAL_TEMPLATE_MARK = '{{"present\\n"}}'
 
 State = dict[str, Any]
@@ -98,6 +101,8 @@ def _get(state: State, words: list[str]) -> int:
         print(old["uid"] if old else state["openbao"]["uid"], end="")
         return 0
     template = next((word for word in words if word.startswith("go-template=")), "")
+    if kind == "configmap" and HELM_OWNER_MARK in template:
+        return _configmap_owner(state, name)
     if kind != "secret" or not template:
         return _error(f"the fake kubectl does not know: get {' '.join(words[1:])}")
     entry = state["objects"].get(name)
@@ -113,6 +118,17 @@ def _get(state: State, words: list[str]) -> int:
     return _error("the fake kubectl gives Secret content only to the templates of meho-host")
 
 
+def _configmap_owner(state: State, name: str) -> int:
+    """The answer to meho-host's owner template: "<release> <namespace>", or nothing."""
+    if "get configmap" in state["fail"]:
+        return _error("Internal error occurred: the ConfigMap could not be read")
+    if name not in state["configmaps"]:
+        return _error(f'configmaps "{name}" not found')
+    owner = state.get("configmap_owners", {}).get(name)
+    print(" ".join(owner) if owner else "", end="")
+    return 0
+
+
 def _patch(state: State, words: list[str], stdin: str) -> int:
     kind, name = words[1], words[2]
     merge_from_stdin = "--type=merge" in words and "--patch-file=/dev/stdin" in words
@@ -120,7 +136,7 @@ def _patch(state: State, words: list[str], stdin: str) -> int:
         return _error(
             "the fake kubectl takes only a merge patch of a Secret or a ConfigMap on standard input"
         )
-    if "patch" in state["fail"]:
+    if "patch" in state["fail"] or f"patch {kind}" in state["fail"]:
         return _error(f"Internal error occurred: the patch {stdin.strip()} was not saved")
     if kind == "configmap":
         values = state["configmaps"].get(name)

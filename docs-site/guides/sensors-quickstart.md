@@ -62,15 +62,12 @@ example `vmware-rest-8.0` for vCenter 8.0.x and `vmware-rest-9.0` for
 vCenter 9.0.x. MEHO checks the target's version each time the sensor
 runs. When the version is outside the connector's range, MEHO does not
 run the operation, and the sensor can read `unknown`. Its evidence has the
-reason `dispatch_not_ok`, and the field `dispatch_error` holds an error
-like this one:
+reason `dispatch_not_ok`, and the field `dispatch_error` holds
+`unqualified_target_version`. To see the full error, run the operation
+by hand:
+`meho operation call <connector_id> <op_id> --target <name>`.
 
-```text
-unqualified_target_version: this operation works only on target versions >=9.0,<10.0; the target runs version 8.0.3
-```
-
-The text after `unqualified_target_version:` can differ between
-connectors. For an operation from an API file, MEHO first looks for the
+For an operation from an API file, MEHO first looks for the
 same operation on the [connector version](../reference/words.md#connector-version) that matches the target, and
 runs it there when it exists and is turned on.
 
@@ -105,6 +102,37 @@ non-green when `value <op> bound` is true — here `degraded` as soon as
 any pod is off-phase (`> 0`), `critical` at three or more (`> 2`).
 The more severe band wins.
 
+### Count only the rows that match: every host is connected
+
+A `count` can keep only the rows where one field has, or has not, a
+given value. Add `where` to the `select`. This check counts the vCenter
+hosts that are not connected:
+
+```bash
+meho sensor create \
+  --name hosts-connected \
+  --connector-id vmware-rest-9.0 \
+  --op-id GET:/vcenter/host \
+  --target '{"name": "<vcenter-target>"}' \
+  --assertion '{"select": {"path": "$[*]", "aggregate": "count",
+                           "where": {"field": "connection_state", "op": "ne", "value": "CONNECTED"}},
+                "compare": {"type": "threshold", "op": "gt", "critical": 0}}' \
+  --cadence-kind interval --interval-seconds 300
+```
+
+- The host list is a plain list of rows, so the path is `$[*]`. Each
+  row has `name` and `connection_state` (`CONNECTED`,
+  `DISCONNECTED`, `NOT_RESPONDING`).
+- `op` is `eq` (keep the rows with the value) or `ne` (keep the rows
+  without it). A row that has no such field counts as `null`.
+- All hosts connected: the count is 0 and the check is `ok`. One host
+  stops answering: the count is 1 and the check is `critical`.
+- When the check fails, its result lists the matching rows (at most 5),
+  so you see which hosts. The result also says how many rows it checked
+  (`rows_checked`).
+- `where` works only with `"aggregate": "count"`. Each selected row must
+  be an object; otherwise the check is `unknown`.
+
 The other knobs:
 
 - `--cadence-kind interval --interval-seconds N` (5–86400) **or**
@@ -117,7 +145,11 @@ The other knobs:
 - `--for-seconds` is hold-time hysteresis: a failing state only
   counts toward the rollup after it has held that long (recovery is
   immediate). Our `120` means a single flapping pod won't page
-  anyone.
+  anyone. With a hold time, the dashboard page shows the new state when
+  the hold time ends. A mail, if the dashboard sends one (see Step 4),
+  goes out with the next result of a check of that dashboard. For a
+  dashboard of daily checks, that can be the next day. A hold time of 0
+  sends the mail with the result itself.
 
 Verify:
 
@@ -160,6 +192,29 @@ last probe, so it is always up to date:
 
 MEHO cannot check a sensor whose target has no known version yet. Probe
 the target, or set its version, and the list shows the result.
+
+### When the target has never answered
+
+A target can have a failed probe and no call to it that ever worked. A
+sensor on such a target may never get a good result. MEHO shows this in
+two places:
+
+- The **Targets** page (`/ui/connectors`) marks the target with
+  "never answered", and the target's own page shows the warning "This
+  target has never answered".
+- **`meho sensor create`** refuses a sensor on such a target, with 422
+  `sensor_target_never_answered`. Fix the target first, then probe it
+  again. If you want the sensor anyway, add `--force` (`force: true` in
+  REST and MCP). When the connector does not fit the target either, the
+  one `sensor_connector_mismatch` refusal names both warnings.
+- **`meho dashboard import`** refuses a file that puts a sensor on such a
+  target, also with `--dry-run`. `--force` imports it anyway.
+
+The warning goes away with the first good answer of the target: a probe
+that works, or a call to it that works. After a re-probe that works, the
+warning on the target's page goes away without a reload. A result that a
+remote runner sent does not count. A target that only a remote runner can
+reach keeps the warning. Create its sensors with `--force`.
 
 To change a sensor later, use `meho sensor edit` (see
 [Change a sensor or a dashboard](#change-a-sensor-or-a-dashboard)).
@@ -212,6 +267,13 @@ with these rules:
 - `skip` members are excluded from the fold; `unknown` members
   contribute as `degraded` — a sensor that cannot evaluate is a
   problem, not a pass.
+- A dashboard created or edited with `--no-answer-state critical`
+  counts a member as `critical` in two cases: its last confirmed result
+  is `unknown` (after its hold time), or MEHO paused it after refused
+  sign-ins (at once). A late member, a member that never ran, and a
+  member a person paused count as before. The page shows the state
+  each time it is read. The stored state and the mails change only when
+  a member check posts a result (see `--for-seconds` above).
 - Each member's contribution is capped at its `severity`.
 - A failing state inside its `for:` window contributes `ok` and shows
   as *pending* in the member breakdown.
@@ -251,6 +313,15 @@ Then watch the timeline unfold:
    off-phase pods and it crosses to `critical`.
 4. Fix the deployment. Recovery is immediate on the next evaluation —
    no hold-time on the way back to `ok`.
+
+The example dashboard changes only on the page. It sends no mail: it
+has no recipient, and its mail floor is `critical` by default. To get a
+mail at `degraded`, run
+`meho dashboard edit <dashboard_id> --notify-email <address> --notify-min-state degraded`;
+the server sends only to addresses its `MAIL_RECIPIENT_ALLOWLIST`
+allows. Then the mail goes out with the next evaluation of a sensor of
+that dashboard after the hold time, and an all-clear mail goes out when
+the dashboard turns green.
 
 Each evaluation stores its evidence on the sensor's projection
 (`last_value`, `last_evidence`, `last_evaluated_at`) — enough to see
@@ -347,7 +418,8 @@ It ends at the end time. It ends earlier when the sensor gets worse,
 for example from `degraded` to `critical`. Then the warnings come back:
 the advisory warns again, and when the sensor still fails at the end
 time, the dashboard's recipients get a mail that says the
-acknowledgement ended. MEHO writes an [audit row](../reference/words.md#audit-record) when you acknowledge,
+acknowledgement ended, if the sensor's state reaches the dashboard's
+mail floor (`--notify-min-state`). MEHO writes an [audit row](../reference/words.md#audit-record) when you acknowledge,
 and when it ends.
 
 You need the `operator` role or higher, or the approver right (a person
@@ -553,9 +625,11 @@ The quickstart above is the core loop. A few surfaces extend it:
 - **Threshold bands.** The assertion's `degraded` and `critical` bounds
   (Step 2) let one sensor carry two severities from a single evaluation
   — a soft warning and a hard alarm.
-- **Notifications on transition.** A dashboard can email its configured
-  recipients when its rollup crosses into a non-green state, so a red
-  estate reaches a person without anyone watching the console.
+- **Notifications on transition.** A dashboard with recipients
+  (`--notify-email`) mails them when its state changes and the old or
+  the new state reaches its mail floor (`--notify-min-state`, `critical`
+  by default). So a red estate reaches a person, and so does its
+  all-clear, without anyone watching the console.
 - **Which items breached.** When a sensor fails on an aggregate (a count
   over a threshold), its evidence carries a bounded **sample** of the
   offending rows — the specific objects or series that broke the check —
@@ -613,6 +687,7 @@ in the scheduler guide.
 | 422 `sensor_operation_not_found` | `(connector_id, op_id)` resolves to nothing — usually a bare product name as `connector_id`. | Use the `<impl_id>-<version>` form (`k8s-1.x`), and an [`op_id`](../reference/words.md#op_id) from `meho operation search`. |
 | 409 `sensor_name_conflict` | Sensor names are unique per tenant. | Rename or delete the old one. |
 | 422 `sensor_connector_mismatch`, or a warning in `meho sensor list` | The connector does not work with the target's product or version. The sensor would read `unknown`. | Use the connector the warning names. See [When the connector does not fit the target](#when-the-connector-does-not-fit-the-target). |
+| 422 `sensor_target_never_answered` | The target's last probe failed, and no call to it has worked yet. | Fix the address or the login of the target and probe it again. See [When the target has never answered](#when-the-target-has-never-answered). |
 | A plain 422 validation error *before* any of the codes above | Schema validation runs first: the comparator `type` must be one of `threshold` / `equals` / `in` / `bool` / `freshness` (not `gt`/`lt` — those are the threshold's `op`), the cadence must be exactly one of interval (5–86400 s) XOR cron, the assertion is capped at 8 KiB, and a `status` field in the body is rejected. | Fix the spec shape; the error names the field. |
 | Sensor stuck `unknown`, evidence says *"selection is not a scalar, found array"* | Your `select.path` points at a list (e.g. `$.rows`), not a scalar. | Select a scalar — `$.total` for list-shaped Kubernetes results — or add an `aggregate` (`count`, `max`, …) to the select. |
 | Target-bound sensor `unknown` forever, dispatch error names a credential read | No background credential identity on this deploy — the table above. | Work [Sensors and your credential backend](#sensors-and-your-credential-backend). |
@@ -620,7 +695,8 @@ in the scheduler guide.
 | Sensor `unknown` though it was green a minute ago | Staleness: no fresh evaluation past `next_fire_at` + 60 s grace — the runner is down, or the previous evaluation is still in flight, so the sensor stays due until it ends. | Check the runner's health. A *parked* sensor is a different symptom: it shows `paused` and rolls up `skip`, never `unknown`. |
 | Dashboard `unknown` with all members green | The dashboard has zero members — an empty member set rolls up `unknown` by rule. | Add members: `meho dashboard edit <dashboard_id> --add-sensor <uuid>`. |
 | A sensor reads `unknown` with the reason `op_not_safe_at_dispatch` | The pinned operation is not `safe` now. For example, a connector re-ingest changed its safety class (the ingest result names the affected sensors in `safety_changes`), or the operation connects to an address you give (`pfsense.diag.ping` since v0.45.0). Sensors never run an operation that is not `safe`. | Pin a safe operation instead. For a ping, use `net.ping`. |
-| A sensor reads `unknown`, reason `dispatch_not_ok`, and `dispatch_error` starts with `unqualified_target_version` | The target's version is outside the version range of the sensor's connector, for example `vmware-rest-9.0` on a vCenter 8.0.3 target. The error names the range and the target's version. If it says the target has no known version, MEHO does not know the target's version yet. | Delete the sensor and create it again on the connector that matches the target's version (`vmware-rest-8.0` for vCenter 8.0.x). For a target with no known version, run `meho targets probe <name>` or set its version. See [Pick the connector version that matches the target](#pick-the-connector-version-that-matches-the-target). |
+| A sensor reads `unknown`, reason `dispatch_not_ok`, and you need the full error | The check result keeps the error code and the error class, not the error text. | Run the operation by hand: `meho operation call <connector_id> <op_id> --target <name>`. |
+| A sensor reads `unknown`, reason `dispatch_not_ok`, and `dispatch_error` is `unqualified_target_version` | The target's version is outside the version range of the sensor's connector, for example `vmware-rest-9.0` on a vCenter 8.0.3 target, or MEHO does not know the target's version yet. | Run the operation by hand to see the full error. Then delete the sensor and create it again on the connector that matches the target's version (`vmware-rest-8.0` for vCenter 8.0.x). For a target with no known version, run `meho targets probe <name>` or set its version. See [Pick the connector version that matches the target](#pick-the-connector-version-that-matches-the-target). |
 
 **Where next:** compose sensors with the approvals workflow (a red
 dashboard, an investigator finding, a gated remediation) — the

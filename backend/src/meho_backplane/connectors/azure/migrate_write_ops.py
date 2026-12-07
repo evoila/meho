@@ -8,8 +8,10 @@ These operations belong to the ``migrate`` group, which
 adds :data:`WRITE_OPS` to its own table and :class:`MigrateWriteOps` to its own
 mixin, so the operations reach ``AzureConnector`` through it.
 
-Every operation here except the job list starts work on the customer's side:
-it is ``caution`` and waits for a person's approval. The bodies are in
+Every operation here except the job list starts work on the customer's side
+and waits for a person's approval. ``azure.migrate.assessment.create`` is
+``caution``; the import and the two group writes are ``dangerous``. The
+bodies are in
 :mod:`~meho_backplane.connectors.azure.migrate_import` (the CSV import) and
 :mod:`~meho_backplane.connectors.azure.migrate_writes` (groups and assessments).
 """
@@ -33,6 +35,7 @@ from meho_backplane.connectors.azure.migrate_write_schemas import (
     JOB_LIST_RESPONSE,
 )
 from meho_backplane.connectors.azure.session import AzureTargetLike
+from meho_backplane.operations.attribute_rules import Credential
 
 if TYPE_CHECKING:
     from meho_backplane.connectors.azure.connector import AzureConnector
@@ -230,8 +233,12 @@ def _write(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    credential: Credential | None = None,
+    caller_address: bool | None = None,
+    changes_rights: bool | None = None,
+    safety_level: Literal["caution", "dangerous"] = "caution",
 ) -> AzureTypedOp:
-    """One ``caution`` write of the ``migrate`` group. It waits for approval."""
+    """One write of the ``migrate`` group. It waits for approval."""
     return AzureTypedOp(
         op_id=op_id,
         handler_attr=handler_attr,
@@ -241,7 +248,7 @@ def _write(
         response_schema=response,
         group_key=_GROUP,
         tags=(*_WRITE_TAGS, *tags),
-        safety_level="caution",
+        safety_level=safety_level,
         requires_approval=True,
         effect=effect,
         deletes=deletes,
@@ -249,6 +256,9 @@ def _write(
         runs_caller_code=runs_caller_code,
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
+        credential=credential,
+        changes_rights=changes_rights,
+        caller_address=caller_address,
         llm_instructions=guidance,
     )
 
@@ -273,6 +283,10 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
+        safety_level="dangerous",
     ),
     AzureTypedOp(
         op_id="azure.migrate.job.list",
@@ -295,6 +309,9 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_JOB_LIST_GUIDANCE,
     ),
     _write(
@@ -313,6 +330,10 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
+        safety_level="dangerous",
     ),
     _write(
         "azure.migrate.group.update",
@@ -330,6 +351,10 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
+        safety_level="dangerous",
     ),
     _write(
         "azure.migrate.assessment.create",
@@ -349,6 +374,9 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
 )
 

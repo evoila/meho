@@ -41,7 +41,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationGroup
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
-from meho_backplane.operations.ingest.group_attributes import _imported_rows, confirm_group
+from meho_backplane.operations.ingest.group_attributes import confirm_group, imported_rows
 from meho_backplane.settings import get_settings
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
@@ -131,8 +131,12 @@ def _authed(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-async def _seed_rows(*, tenant_id: uuid.UUID | None) -> None:
-    """Seed one group with one imported op per verb of :data:`_METHODS`."""
+async def _seed_rows(*, tenant_id: uuid.UUID | None, earlier: bool = False) -> None:
+    """Seed one group with one imported op per verb of :data:`_METHODS`.
+
+    Each row holds the import's delete decision; *earlier* leaves it empty,
+    like a row imported before MEHO stored it.
+    """
     async with get_sessionmaker()() as session:
         group_id = uuid.uuid4()
         session.add(
@@ -166,6 +170,7 @@ async def _seed_rows(*, tenant_id: uuid.UUID | None) -> None:
                     safety_level="safe",
                     requires_approval=False,
                     is_enabled=False,
+                    deletes_at_import=None if earlier else method == "DELETE",
                 )
             )
         await session.commit()
@@ -254,6 +259,28 @@ async def test_confirm_as_suggested_stores_attributes_and_marks_the_group(
     assert audit.payload["operations_confirmed"] == 3
     assert audit.operator_sub == "op-tenant_admin"
     assert audit.event_class == "config_change"
+
+
+@pytest.mark.asyncio
+async def test_confirm_as_suggested_with_an_unknown_delete_decision_is_refused(
+    client: TestClient,
+) -> None:
+    tenant = uuid.uuid4()
+    key, token = _token(tenant_id=tenant)
+    await _seed_rows(tenant_id=tenant, earlier=True)
+
+    response = _post(client, key, token, _CONFIRM, {"as_suggested": True})
+
+    assert response.status_code == 400, response.text
+    detail = response.json()["detail"]
+    assert "GET:/items" in detail
+    assert "POST:/items" in detail
+    assert "DELETE:/items" not in detail
+    assert "Import the API file again" in detail
+    assert "explicit answers" in detail
+    assert all(row.effect is None for row in (await _rows()).values())
+    assert (await _group()).attributes_confirmed_by is None
+    assert await _audit_rows("meho_connector_confirm_group_attributes") == []
 
 
 @pytest.mark.asyncio
@@ -477,7 +504,7 @@ async def test_two_confirmations_of_one_group_never_mix() -> None:
         group_seen = (
             await second.execute(select(OperationGroup).where(OperationGroup.product == _PRODUCT))
         ).scalar_one()
-        rows_seen = await _imported_rows(second, group_seen)
+        rows_seen = await imported_rows(second, group_seen)
         assert not any(row.deletes for row in rows_seen)
         await second.commit()
 
@@ -536,6 +563,54 @@ async def test_confirm_needs_exactly_one_way(client: TestClient, body: dict[str,
     response = _post(client, key, token, _CONFIRM, body)
 
     assert response.status_code == 422
+
+
+async def _hide_delete_row() -> None:
+    """Give ``DELETE:/items`` the owner package of a package that is not installed."""
+    async with get_sessionmaker()() as session, session.begin():
+        row = (
+            await session.execute(
+                select(EndpointDescriptor).where(EndpointDescriptor.op_id == "DELETE:/items")
+            )
+        ).scalar_one()
+        row.owner_package = "meho-connector-not-installed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"as_suggested": True},
+        {"operations": [_answer("GET:/items", effect="read"), _answer("POST:/items")]},
+        {
+            "operations": [
+                _answer("GET:/items", effect="read"),
+                _answer("POST:/items"),
+                _answer("DELETE:/items", deletes=True),
+            ]
+        },
+    ],
+    ids=["as-suggested", "answers-for-the-shown-rows", "answers-for-every-row"],
+)
+async def test_confirm_of_a_group_with_a_row_of_a_missing_package_is_refused(
+    client: TestClient, body: dict[str, Any]
+) -> None:
+    tenant = uuid.uuid4()
+    key, token = _token(tenant_id=tenant)
+    await _seed_rows(tenant_id=tenant)
+    await _hide_delete_row()
+
+    response = _post(client, key, token, _CONFIRM, body)
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == (
+        f"group {_GROUP!r}: 1 operation of this group belongs to a connector package "
+        "that is not installed, so the group cannot be confirmed. "
+        "Install the missing package, or remove the import. Nothing was stored."
+    )
+    assert all(row.effect is None for row in (await _rows()).values())
+    assert (await _group()).attributes_confirmed_by is None
+    assert await _audit_rows("meho_connector_confirm_group_attributes") == []
 
 
 # ---------------------------------------------------------------------------

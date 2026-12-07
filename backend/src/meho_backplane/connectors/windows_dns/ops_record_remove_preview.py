@@ -183,7 +183,7 @@ def _register_windns_remove_preview_builder() -> None:
     Idempotent (``register_preview_builder`` overwrites), so a test reload is a
     no-op-equivalent — same contract as the bind9 / ArgoCD wirings.
     """
-    register_preview_builder(_REMOVE_OP_ID, _windns_record_remove_preview)
+    register_preview_builder(_REMOVE_OP_ID, _windns_record_remove_preview, blast_radius=True)
 
 
 _register_windns_remove_preview_builder()

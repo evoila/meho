@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ssl
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -43,10 +44,13 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import aiohttp
 import httpx
 import pytest
 import respx
 import structlog
+from aiohttp.client_reqrep import ConnectionKey
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
@@ -73,26 +77,38 @@ from meho_backplane.checks.service import (
 )
 from meho_backplane.connectors._shared import credential_backend
 from meho_backplane.connectors._shared.gsm_creds import GcpSecretManagerBackend
+from meho_backplane.connectors._shared.log_host import FIRST_REQUEST_URL_EXTENSION
 from meho_backplane.connectors._shared.vault_creds import load_basic_credentials
-from meho_backplane.connectors.base import Connector
+from meho_backplane.connectors.base import Connector, ConnectorResourceNotFoundError
+from meho_backplane.connectors.keycloak.managed_realm_check import ManagedRealmReadRefusedError
 from meho_backplane.connectors.net.allowlist import PROBE_ALLOWLIST_ENV
 from meho_backplane.connectors.net.ops import register_net_typed_operations
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.connectors.schemas import FingerprintResult, OperationResult, ProbeResult
+from meho_backplane.connectors.spaces.drift import _call_did_not_reach
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     EndpointDescriptor,
     Sensor,
     SensorCadenceKind,
+    SensorResult,
     SensorStatus,
     Tenant,
 )
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import register_typed_operation, reset_dispatcher_caches
+from meho_backplane.operations._errors import (
+    result_connector_http_403,
+    result_connector_not_found,
+    result_connector_redirect_on_change,
+    result_unqualified_target_version,
+)
 from meho_backplane.operations._lookup import parse_connector_id
+from meho_backplane.own_message import ConnectorOwnMessage
 from meho_backplane.scheduler.cron import next_fire_after
 from meho_backplane.scheduler.loop import _SCHEDULER_ADVISORY_LOCK_KEY
 from meho_backplane.settings import get_settings
+from meho_backplane.ui.routes.checks.views import failed_call_line
 from tests._time_limits import wallclock_limit
 
 _TENANT = uuid.UUID("cccccccc-cccc-cccc-cccc-cccccccccccc")
@@ -552,7 +568,189 @@ async def test_raising_dispatch_persists_unknown(
     assert row.last_state == "unknown"
     assert row.last_evidence is not None
     assert row.last_evidence["reason"] == "dispatch_error"
-    assert "connector blew up" in row.last_evidence["error"]
+    assert row.last_evidence["error"] == "RuntimeError"
+
+
+#: A made-up value, put together at run time.
+_MADE_UP_VALUE = "-".join(("plain", "lamp", "field"))
+
+
+class _OwnSentenceError(RuntimeError, ConnectorOwnMessage):
+    """An error with MEHO's own-message mark."""
+
+
+class _ShortForm(BaseModel):
+    """A form with one field of at most four characters."""
+
+    value: str = Field(max_length=4)
+
+
+def _validation_error() -> Exception:
+    try:
+        _ShortForm(value=_MADE_UP_VALUE)
+    except ValidationError as exc:
+        return exc
+    raise AssertionError("the form takes the long value")
+
+
+def _marked_error() -> Exception:
+    return _OwnSentenceError(_MADE_UP_VALUE)
+
+
+def _transport_error() -> Exception:
+    request = httpx.Request("GET", "https://k8s.test/api")
+    return httpx.ConnectError(_MADE_UP_VALUE, request=request)
+
+
+def _text_error() -> Exception:
+    return RuntimeError(_MADE_UP_VALUE)
+
+
+#: One raised error per case, with the class the check result keeps.
+_RAISED: dict[str, tuple[Callable[[], Exception], str]] = {
+    "a validation error": (_validation_error, "ValidationError"),
+    "an error with MEHO's mark": (_marked_error, "_OwnSentenceError"),
+    "a transport error": (_transport_error, "ConnectError"),
+    "a plain error": (_text_error, "RuntimeError"),
+}
+
+
+async def _stored_evidence() -> str:
+    """Every stored check result: the latest of each Sensor and every history row."""
+    async with get_sessionmaker()() as session:
+        latest = (await session.execute(select(Sensor.last_evidence))).scalars().all()
+        history = (await session.execute(select(SensorResult.evidence))).scalars().all()
+    assert history
+    return repr([*latest, *history])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", sorted(_RAISED))
+async def test_raised_error_stores_and_logs_only_its_class(
+    case: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A raised error stores its class only; the log line holds the Sensor id and the class."""
+    build, name = _RAISED[case]
+    error = build()
+    assert _MADE_UP_VALUE in str(error)
+
+    async def _raising_dispatch(**_kwargs: Any) -> OperationResult:
+        raise error
+
+    monkeypatch.setattr("meho_backplane.checks.runner.dispatch", _raising_dispatch)
+
+    sensor_id = await _create_interval_sensor(interval_seconds=300)
+    await _force_due(sensor_id, datetime.now(UTC) - timedelta(seconds=1))
+
+    with structlog.testing.capture_logs() as logs:
+        await run_one_sensor_tick()
+        await _drain_in_flight()
+
+    row = await _get_sensor(sensor_id)
+    assert row.last_evidence == {"reason": "dispatch_error", "error": name}
+    raised = [entry for entry in logs if entry["event"] == "sensor_evaluation_raised"]
+    assert raised == [
+        {
+            "event": "sensor_evaluation_raised",
+            "log_level": "warning",
+            "sensor_id": str(sensor_id),
+            "error_class": name,
+        }
+    ]
+    assert _MADE_UP_VALUE not in repr(logs)
+    assert _MADE_UP_VALUE not in await _stored_evidence()
+
+
+def _forbidden_by_realm() -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", f"https://kc.test/admin/realms/{_MADE_UP_VALUE}")
+    response = httpx.Response(403, request=request)
+    return ManagedRealmReadRefusedError(
+        httpx.HTTPStatusError("403", request=request, response=response)
+    )
+
+
+def _answer_307() -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://k8s.test/api")
+    response = httpx.Response(
+        307, headers={"Location": f"https://{_MADE_UP_VALUE}.example.test/api"}, request=request
+    )
+    return httpx.HTTPStatusError("307", request=request, response=response)
+
+
+#: One failed call per case: the ``dispatch_error`` the check result keeps, and
+#: a part of the error text that is stored nowhere.
+_FAILED: dict[str, tuple[Callable[[], OperationResult], str, str]] = {
+    "a handler's text under a known code": (
+        lambda: OperationResult(
+            status="error",
+            op_id=_FAILING_OP,
+            error=f"invalid_params: {_MADE_UP_VALUE}",
+            duration_ms=1.0,
+            extras={"error_code": "invalid_params"},
+        ),
+        "invalid_params",
+        _MADE_UP_VALUE,
+    ),
+    "a resource that is not found": (
+        lambda: result_connector_not_found(
+            _FAILING_OP, ConnectorResourceNotFoundError(["pod-1"], f"{_MADE_UP_VALUE} is gone"), 1.0
+        ),
+        "not_found",
+        _MADE_UP_VALUE,
+    ),
+    "a 403 with MEHO's mark": (
+        lambda: result_connector_http_403(_FAILING_OP, _forbidden_by_realm(), 1.0),
+        "connector_http_403",
+        "realm-management role",
+    ),
+    "an HTTP 307": (
+        lambda: result_connector_redirect_on_change(_FAILING_OP, _answer_307(), 1.0),
+        "connector_error: HTTPStatusError",
+        _MADE_UP_VALUE,
+    ),
+    "unqualified_target_version": (
+        lambda: result_unqualified_target_version(
+            _FAILING_OP,
+            reason=_MADE_UP_VALUE,
+            target_product="vcenter",
+            target_version=_MADE_UP_VALUE,
+            duration_ms=1.0,
+        ),
+        "unqualified_target_version",
+        _MADE_UP_VALUE,
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", sorted(_FAILED))
+async def test_failed_call_stores_and_logs_no_error_text(
+    case: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed call stores the error code, or the code and class, and no error text."""
+    build, kept, marker = _FAILED[case]
+    result = build()
+    assert marker in str(result.error)
+
+    async def _failing_dispatch(**_kwargs: Any) -> OperationResult:
+        return result
+
+    monkeypatch.setattr("meho_backplane.checks.runner.dispatch", _failing_dispatch)
+
+    sensor_id = await _create_interval_sensor(interval_seconds=300)
+    await _force_due(sensor_id, datetime.now(UTC) - timedelta(seconds=1))
+
+    with structlog.testing.capture_logs() as logs:
+        await run_one_sensor_tick()
+        await _drain_in_flight()
+
+    row = await _get_sensor(sensor_id)
+    assert row.last_evidence is not None
+    assert row.last_evidence["dispatch_error"] == kept
+    assert marker not in repr(logs)
+    assert marker not in await _stored_evidence()
 
 
 @pytest.mark.asyncio
@@ -1006,11 +1204,9 @@ async def test_netdiag_allowlist_refusal_persists_unknown_not_critical(
     assert row.last_evidence is not None
     assert row.last_evidence["reason"] == "dispatch_not_ok"
     assert row.last_evidence["dispatch_status"] == "error"
-    # The stored evidence names the allowlist, so the dashboard answers
+    # The stored evidence names the refused probe, so the dashboard answers
     # "why" in one glance instead of showing a phantom down host.
-    dispatch_error = row.last_evidence["dispatch_error"]
-    assert "connector_probe_refused" in dispatch_error
-    assert PROBE_ALLOWLIST_ENV in dispatch_error
+    assert row.last_evidence["dispatch_error"] == "connector_probe_refused: ProbeNotAllowedError"
 
 
 @pytest.mark.asyncio
@@ -1467,6 +1663,9 @@ async def test_unresolvable_target_name_yields_no_target_evidence(
     assert row.last_evidence is not None
     assert row.last_evidence["reason"] == "no_target"
     assert "no_connector" not in str(row.last_evidence)
+    assert row.last_evidence["dispatch_error"] == (
+        "no_target: no target matches 'ghost-cluster' in the tenant"
+    )
 
 
 @pytest.mark.asyncio
@@ -1837,3 +2036,332 @@ async def test_about_with_no_login_persists_the_cause_not_unreachable(
     assert row.last_evidence["reason"] == "dispatch_not_ok"
     assert "ConnectorLoginRequiredError" in row.last_evidence["dispatch_error"]
     assert "Unreachable" not in row.last_evidence["dispatch_error"]
+
+
+# --------------------------------------------------------------------------- #
+# A failed call: the stored result names the HTTP status, or the phase
+# --------------------------------------------------------------------------- #
+
+_FAILING_OP = f"{_K8S_MOULD_PRODUCT}.pod.failing"
+
+
+async def _tick_failing_op(
+    handler: Any,
+    embedding_service: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    details: bool = True,
+) -> dict[str, Any]:
+    """Run one tick of a target-bound sensor whose op runs *handler*; return its evidence.
+
+    *details* sets the switch ``CHECKS_FAILED_CALL_DETAILS``.
+    """
+    monkeypatch.setenv("CHECKS_FAILED_CALL_DETAILS", "true" if details else "false")
+    get_settings.cache_clear()
+    register_connector_v2(
+        product=_K8S_MOULD_PRODUCT, version="", impl_id="", cls=_K8sMouldConnector
+    )
+    await register_typed_operation(
+        product=_K8S_MOULD_PRODUCT,
+        version="1.x",
+        impl_id=_K8S_MOULD_PRODUCT,
+        op_id=_FAILING_OP,
+        handler=handler,
+        summary="Count pods on the cluster.",
+        description="Return the pod count for the resolved cluster target.",
+        parameter_schema={"type": "object"},
+        when_to_use=None,
+        embedding_service=embedding_service,
+    )
+    await _seed_target(name="k8s-prod")
+    sensor_id = await _create_target_bound_sensor(target={"name": "k8s-prod"}, op_id=_FAILING_OP)
+    await _force_due(sensor_id, datetime.now(UTC) - timedelta(seconds=1))
+
+    await run_one_sensor_tick()
+    await _drain_in_flight()
+
+    row = await _get_sensor(sensor_id)
+    assert row.last_state == "unknown"
+    assert row.last_evidence is not None
+    assert row.last_evidence["reason"] == "dispatch_not_ok"
+    return dict(row.last_evidence)
+
+
+async def _raise_404(operator: Operator, target: Any, params: dict[str, Any]) -> dict[str, Any]:
+    request = httpx.Request("GET", "https://k8s.test/api/v1/pods")
+    raise httpx.HTTPStatusError(
+        "not found", request=request, response=httpx.Response(404, request=request)
+    )
+
+
+#: A made-up query value, put together at run time.
+_QUERY_VALUE = "-".join(("blue", "river", "stone"))
+
+
+async def _raise_500_with_query(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    request = httpx.Request(
+        "GET", f"https://k8s.test/api/v1/pods?labelSelector=app%3Dweb&access_token={_QUERY_VALUE}"
+    )
+    raise httpx.HTTPStatusError(
+        "server error", request=request, response=httpx.Response(500, request=request)
+    )
+
+
+async def _raise_connect_error(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    raise httpx.ConnectError(
+        "connection refused", request=httpx.Request("GET", "https://k8s.test/api/v1/pods")
+    )
+
+
+async def _raise_kubernetes_client_connect_error(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    """The error the Kubernetes client (``aiohttp``) raises when it cannot connect."""
+    key = ConnectionKey("k8s.test", 443, True, True, None, None, None)
+    raise aiohttp.ClientConnectorError(key, ConnectionRefusedError("connection refused"))
+
+
+async def _raise_read_timeout(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    raise httpx.ReadTimeout("timed out", request=httpx.Request("GET", "https://k8s.test/x"))
+
+
+#: A made-up path chosen by the vendor for the hop of a followed redirect.
+_REDIRECT_PATH = "/" + "-".join(("green", "hill", "door"))
+
+
+async def _raise_404_after_a_followed_redirect(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    first = httpx.Request("GET", "https://k8s.test/api/v1/pods")
+    hop = httpx.Request("GET", f"https://k8s.test{_REDIRECT_PATH}")
+    response = httpx.Response(404, request=hop, extensions={FIRST_REQUEST_URL_EXTENSION: first.url})
+    raise httpx.HTTPStatusError("not found", request=hop, response=response)
+
+
+#: A made-up secret value, put together at run time.
+_ENCODED_SECRET = "-".join(("blue", "river", "stone"))
+
+
+async def _raise_404_on_an_encoded_secret(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    key = "pass" + "word"
+    request = httpx.Request("GET", f"https://k8s.test/api/queues/{key}%3D{_ENCODED_SECRET}")
+    raise httpx.HTTPStatusError(
+        "not found", request=request, response=httpx.Response(404, request=request)
+    )
+
+
+async def _raise_certificate_failure(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    request = httpx.Request("GET", "https://k8s.test/api/v1/pods")
+    raise httpx.ConnectError(
+        "certificate verify failed", request=request
+    ) from ssl.SSLCertVerificationError("certificate verify failed")
+
+
+@pytest.mark.asyncio
+async def test_http_404_stores_the_status_and_no_path(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call that gets HTTP 404 stores the status in the check's result, and no path."""
+    evidence = await _tick_failing_op(_raise_404, _embedding_stub, monkeypatch)
+
+    assert evidence["http_status"] == 404
+    assert "path" not in evidence
+    assert "phase" not in evidence
+    assert all("/api/v1/pods" not in str(value) for value in evidence.values())
+    assert failed_call_line(evidence) == "Call failed: HTTP 404"
+
+
+@pytest.mark.asyncio
+async def test_call_with_a_query_stores_nothing_of_the_path(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call whose path has a query string stores its status, and no part of the path."""
+    evidence = await _tick_failing_op(_raise_500_with_query, _embedding_stub, monkeypatch)
+
+    assert evidence["http_status"] == 500
+    assert "path" not in evidence
+    for part in ("/api/v1/pods", "labelSelector", "access_token", _QUERY_VALUE):
+        assert all(part not in str(value) for value in evidence.values())
+
+
+@pytest.mark.asyncio
+async def test_call_that_cannot_connect_stores_the_phase(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call that cannot connect stores the phase, and no status and no path."""
+    evidence = await _tick_failing_op(_raise_connect_error, _embedding_stub, monkeypatch)
+
+    assert evidence["phase"] == "connect"
+    assert "http_status" not in evidence
+    assert "path" not in evidence
+
+
+@pytest.mark.asyncio
+async def test_kubernetes_call_that_cannot_connect_stores_the_phase(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Kubernetes call that cannot connect stores the phase, and the page shows the line."""
+    evidence = await _tick_failing_op(
+        _raise_kubernetes_client_connect_error, _embedding_stub, monkeypatch
+    )
+
+    assert evidence["phase"] == "connect"
+    assert "http_status" not in evidence
+    assert failed_call_line(evidence) == "Call failed with no answer, at: connect"
+
+
+@pytest.mark.asyncio
+async def test_call_that_times_out_stores_the_timeout_phase(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call whose answer does not come in time stores the read timeout phase."""
+    evidence = await _tick_failing_op(_raise_read_timeout, _embedding_stub, monkeypatch)
+
+    assert evidence["phase"] == "read timeout"
+    assert "http_status" not in evidence
+
+
+@pytest.mark.asyncio
+async def test_switch_off_stores_no_call_details(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With ``CHECKS_FAILED_CALL_DETAILS`` off, the stored result is as before."""
+    evidence = await _tick_failing_op(_raise_404, _embedding_stub, monkeypatch, details=False)
+
+    assert set(evidence) == {"reason", "dispatch_status", "dispatch_error"}
+    assert evidence["dispatch_error"] == "connector_error: HTTPStatusError"
+
+
+@pytest.mark.asyncio
+async def test_error_after_a_followed_redirect_stores_the_status_only(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An answer after a followed redirect stores its status and no path."""
+    evidence = await _tick_failing_op(
+        _raise_404_after_a_followed_redirect, _embedding_stub, monkeypatch
+    )
+
+    assert evidence["http_status"] == 404
+    assert "path" not in evidence
+    assert all(_REDIRECT_PATH not in str(value) for value in evidence.values())
+    assert failed_call_line(evidence) == "Call failed: HTTP 404"
+
+
+@pytest.mark.asyncio
+async def test_secret_behind_an_encoded_sign_is_not_stored(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A secret in an encoded path segment is in no value of the stored result."""
+    evidence = await _tick_failing_op(_raise_404_on_an_encoded_secret, _embedding_stub, monkeypatch)
+
+    assert evidence["http_status"] == 404
+    assert "path" not in evidence
+    for part in (_ENCODED_SECRET, *_ENCODED_SECRET.split("-")):
+        assert all(part not in str(value) for value in evidence.values())
+
+
+@pytest.mark.asyncio
+async def test_certificate_failure_stores_the_phase(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call that fails on the certificate stores the phase, and the page shows the line."""
+    evidence = await _tick_failing_op(_raise_certificate_failure, _embedding_stub, monkeypatch)
+
+    assert evidence["phase"] == "connect"
+    assert "http_status" not in evidence
+    assert failed_call_line(evidence) == "Call failed with no answer, at: connect"
+
+
+#: A made-up path value, put together at run time.
+_PATH_VALUE = "-".join(("path", "value", "7f3a"))
+
+
+async def _forbidden_handler(
+    operator: Operator,
+    target: Any,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    """Raise a 403 whose body names the request path."""
+    request = httpx.Request("GET", f"https://k8s.test/api/{_PATH_VALUE}/pods")
+    response = httpx.Response(
+        403,
+        json={"message": f"Access denied to /api/{_PATH_VALUE}/pods"},
+        request=request,
+    )
+    raise httpx.HTTPStatusError("403 Forbidden", request=request, response=response)
+
+
+@pytest.mark.asyncio
+async def test_forbidden_answer_stores_no_text_from_the_target(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused call stores the error code only.
+
+    ``dispatch`` is not stubbed. The latest result and every history row
+    hold no word of the answer. The keys are the keys of any failed call:
+    no key is added.
+    """
+    evidence = await _tick_failing_op(_forbidden_handler, _embedding_stub, monkeypatch)
+
+    assert evidence == {
+        "reason": "dispatch_not_ok",
+        "dispatch_status": "error",
+        "dispatch_error": "connector_http_403",
+        "http_status": 403,
+    }
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        history = (await session.execute(select(SensorResult.evidence))).scalars().all()
+    assert history
+    for item in history:
+        assert _PATH_VALUE not in repr(item)
+        assert "Access denied" not in repr(item)
+
+
+async def _raise_connect_timeout(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    raise httpx.ConnectTimeout("timed out", request=httpx.Request("GET", "https://k8s.test/"))
+
+
+@pytest.mark.asyncio
+async def test_connect_timeout_reads_as_not_reached(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A connect timeout keeps its code and class, and the reach check reads it as not reached."""
+    evidence = await _tick_failing_op(_raise_connect_timeout, _embedding_stub, monkeypatch)
+
+    assert evidence["dispatch_error"] == "connector_timeout: ConnectTimeout"
+    assert _call_did_not_reach(evidence)

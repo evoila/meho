@@ -5,7 +5,7 @@
 
 * ``msad.user.password-expiry`` (safe) — when one account's password was last
   set and when it expires.
-* ``msad.user.set-password`` (caution, waits for approval) — set a new
+* ``msad.user.set-password`` (dangerous, waits for approval) — set a new
   password on one account from the secret store, and enable the account.
 
 The password-expiry read
@@ -298,7 +298,7 @@ async def msad_user_set_password(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``msad.user.set-password`` (caution, waits for approval).
+    """Handler for ``msad.user.set-password`` (dangerous, waits for approval).
 
     Runs only on the approved path. Reads the password from the secret store
     now, sends it on standard input, and returns the account state. The
@@ -438,6 +438,9 @@ PASSWORD_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to find out how old an AD account's password is and when it "
@@ -516,7 +519,7 @@ PASSWORD_OPS: tuple[MsadOp, ...] = (
         },
         group_key="users",
         tags=("write", "user", "password", "credential"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=False,
@@ -524,6 +527,8 @@ PASSWORD_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="write",
+        caller_address=False,
         hard_to_undo="overwrites",
         changes_rights=True,
         llm_instructions={

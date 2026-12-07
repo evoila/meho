@@ -293,7 +293,9 @@ async def test_refused_vault_write_says_whether_the_robot_was_deleted(
         )
         delete = mock.delete(_ROBOT_URL).respond(delete_status)
         request_id = await _park(_person("op-requester"))
-        result = await _approve_and_run(request_id, _person("op-approver"))
+        # Making a robot is dangerous: only an admin approves another person's change.
+        admin = _person("op-approver").model_copy(update={"tenant_role": TenantRole.TENANT_ADMIN})
+        result = await _approve_and_run(request_id, admin)
 
     assert delete.called
     assert result.status == "error"

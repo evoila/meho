@@ -373,6 +373,11 @@ certificate:
 kubectl -n meho get secret meho-core-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > meho-ca.crt
 ```
 
+This page installs chart 0.45.0, which keeps the CA only in that Secret.
+From chart 0.50.0 on, the CA is also in the ConfigMap `meho-core-ca`, and a
+person who may not read Secrets gets it with
+`kubectl -n meho get configmap meho-core-ca -o jsonpath='{.data.ca\.crt}' > meho-ca.crt`.
+
 Then add `meho-ca.crt` to the trust store of your laptop, as in
 [Tools for your laptop](laptop-tools.md#step-1-trust-the-sites-own-certificate-authority).
 This file is a public certificate, not a secret.
@@ -524,8 +529,9 @@ Then write `values.yaml`:
 ```yaml
 image:
   tag: v0.45.0
+# Only with no internet (Step 2). Otherwise leave out these four lines,
+# also the line "global:". An empty "global:" stops the install.
 global:
-  # Only with no internet (Step 2). Leave out these lines otherwise.
   imageRegistry: registry.example.com/meho
   imagePullSecrets:
     - name: registry-pull
@@ -829,14 +835,18 @@ kubectl -n meho delete pvc -l app.kubernetes.io/instance=meho
 kubectl -n meho delete secret -l meho.evoila.com/managed-by=core-bootstrap
 kubectl -n meho delete configmap,serviceaccount,role,rolebinding -l app.kubernetes.io/instance=meho
 kubectl -n meho get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings
+kubectl -n meho get secret -l meho.evoila.com/managed-by=core-bootstrap --no-headers
 ```
 
-You should see `release "meho" uninstalled`, then the two disks, 15
-Secrets and four other objects deleted. The last command shows only
-what the cluster admin made in Step 1 and Step 2: the installer account
-and its RoleBinding, the pull secret and the TLS Secret, plus the
-account `default` and the ConfigMap `kube-root-ca.crt` that every
-namespace has.
+You should see `release "meho" uninstalled`, then the two disks, the
+Secrets and four other objects deleted. Each command lists what it
+deletes. The number of Secrets depends on your settings.
+
+The fifth command shows only what the cluster admin made in Step 1 and
+Step 2: the installer account and its RoleBinding, the pull secret and
+the TLS Secret, plus the account `default` and the ConfigMap
+`kube-root-ca.crt` that every namespace has. The last command checks
+the Secrets of the setup Job: it must list no Secret.
 
 The cluster admin can check with `kubectl get pv` that no disk of the
 install is left.

@@ -13,21 +13,21 @@ the human approve-queue (G11.7-T1 #1401):
 op_id                               safety       Admin REST API
 ==================================  ===========  ===========================================
 ``keycloak.realm.create``           dangerous    ``POST /admin/realms``
-``keycloak.realm.update``           caution      ``PUT .../realms/{realm}``
+``keycloak.realm.update``           dangerous    ``PUT .../realms/{realm}``
 ``keycloak.client.create``          dangerous    ``POST .../realms/{realm}/clients``
 ``keycloak.client.update``          dangerous    ``PUT .../clients/{id}``
-``keycloak.client_scope.create``    caution      ``POST .../client-scopes``
+``keycloak.client_scope.create``    dangerous    ``POST .../client-scopes``
 ``keycloak.protocol_mapper.create`` dangerous    ``POST .../clients/{id}/protocol-mappers/models``
 ``keycloak.user.create``            dangerous    ``POST .../realms/{realm}/users``
 ``keycloak.user.reset_password``    dangerous    ``PUT .../users/{id}/reset-password``
 ``keycloak.role_mapping.assign``    dangerous    ``POST .../users/{id}/role-mappings/realm``
-``keycloak.user.logout``            caution      ``POST .../users/{id}/logout``
+``keycloak.user.logout``            dangerous    ``POST .../users/{id}/logout``
 ==================================  ===========  ===========================================
 
 Four more writes (client roles, user details and one stored credential) have
 their own modules: ``ops_write_client_role`` (``keycloak.role_mapping.client.assign``
 and ``.remove``, dangerous), ``ops_write_user_update`` (``keycloak.user.update``,
-caution) and ``ops_write_user_credential``
+dangerous) and ``ops_write_user_credential``
 (``keycloak.user.credential.delete``, dangerous). Their op rows are in
 ``ops_write_account_schemas``.
 

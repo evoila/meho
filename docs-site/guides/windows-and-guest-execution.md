@@ -24,7 +24,7 @@ says so plainly under [Honest limits](#honest-limits).
     - The ladder from [Run your first operations](first-operations.md).
       Every operation here is reached the same way; nothing below is a
       new tool.
-    - An **operator**-role session for reads and recoverable writes.
+    - An **operator**-role session for reads and writes.
       The destructive operations park for a human — approval is decided
       on the operator surfaces, never from an agent
       ([Approvals and break-glass](approvals-and-break-glass.md)).
@@ -50,14 +50,14 @@ disk / iSCSI-initiator storage, and the server's NTP time source. The
 reboot, shutdown, feature-removal, local-user-delete, time-source and
 iSCSI-connect (`winsrv.storage.iscsi.connect`) operations wait for a
 person to approve them; everything else is a read or
-a recoverable write.
+a write.
 
 **Active Directory (`msad`).** Domain, forest, and DC topology reads, AD
 replication metadata, plus guarded day-2 writes over users, groups,
 computers, and organizational units. The SSH target *is* the domain
 controller — the AD cmdlets contact the local directory. Object deletes
 (`user.delete`, `group.delete`, `computer.delete`) park; a computer
-"unjoin" is a recoverable disable, not a delete. For building a new domain
+"unjoin" is a disable, not a delete. For building a new domain
 there are a read of the password rules and the join limit, and changes that
 wait for a person to approve them: create a group, set the password rules,
 set the join limit, and let a group create computers in an OU (and undo it).
@@ -96,7 +96,9 @@ It reads a Hyper-V host's inventory, VM configuration (including the
 firmware generation and secure-boot state a target needs), virtual-disk
 format and differencing chains, and checkpoints — the inputs a migration
 plan is built from. It can also create a checkpoint, start or stop a VM,
-and run `Export-VM` to seed the migration (all `caution`). Reverting or
+and run `Export-VM` to seed the migration (all `caution`). A disk path or
+an export folder starts with a drive letter, a colon and a slash; any other
+path is refused. Reverting or
 deleting a checkpoint is `dangerous` and waits for a person to approve
 it.
 It manages the *source* estate so you can plan and stage the move; it does
@@ -218,7 +220,7 @@ target 5.1 explicitly — the cmdlet surface is stable across Windows Server
     answers `status: "unavailable"` — the expected result, not a failure.
 
     The governed tiers *are* previewable. Every operation that waits for
-    approval (also a `caution` one such as `winsrv.time.set`) and every
+    approval (for example `winsrv.time.set`) and every
     `destructive` operation returns a synthetic preview carrying the same
     redacted proposed-effect the approval park shows the approver —
     resolved with nothing sent, no park, and no audit row — so you can
@@ -258,7 +260,7 @@ ladder:
 | Tier | Behavior | Estate examples |
 |---|---|---|
 | `safe` | Read-class; executes under default-allow. | `winsrv.service.list`, `msad.user.get`, `wsfc.cluster.get`, `mssql.databases.list`, `hyperv.vms.list` |
-| `caution` | Recoverable write. Runs at once in the web interface; waits for approval when it comes with a token or from an agent. | `winsrv.service.restart`, `msad.ou.create`, `wsfc.groups.move`, `mssql.backup.database`, `hyperv.export.vm` |
+| `caution` | Write. Runs at once in the web interface, unless the operation requires approval; waits for approval when it comes with a token or from an agent. | `winsrv.service.start`, `msad.ou.create`, `windns.record.add`, `hyperv.export.vm` |
 | `dangerous` + approval | Disruptive or destructive; **parks for a human** before it runs. | `winsrv.power.reboot`, `winsrv.feature.remove`, `msad.user.delete`, `wsfc.nodes.evict`, `wsfc.groups.offline`, `mssql.databases.drop`, `mssql.backup.restore`, `hyperv.checkpoints.revert` |
 | `destructive` + approval | Permanent delete. You must preview it first and pass the preview hash to the call. The call then waits for approval, and the approval request shows what will be deleted. | `windns.record.remove` |
 

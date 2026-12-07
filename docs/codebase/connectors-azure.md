@@ -13,12 +13,12 @@ on the login, the cache, the retry budget, the paging helper and the polling
 helper described here. Eleven operations change something in Azure and wait
 for a person's approval:
 
-- `caution`: `azure.tag.update`, `azure.patching.assessment.start`,
-  `azure.migrate.import.start`, `azure.migrate.group.create`,
-  `azure.migrate.group.update` and `azure.migrate.assessment.create`.
-- `dangerous`: `azure.network.dns.recordset.upsert`,
-  `azure.storage.blob.link.create`, `azure.role.assignment.create` and
-  `azure.role.assignment.delete`.
+- `caution`: `azure.patching.assessment.start` and
+  `azure.migrate.assessment.create`.
+- `dangerous`: `azure.tag.update`, `azure.migrate.import.start`,
+  `azure.migrate.group.create`, `azure.migrate.group.update`,
+  `azure.network.dns.recordset.upsert`, `azure.storage.blob.link.create`,
+  `azure.role.assignment.create` and `azure.role.assignment.delete`.
 - `destructive`: `azure.network.dns.recordset.delete`.
 
 All the others are `safe` reads.
@@ -1739,7 +1739,7 @@ All in group `inventory`.
 | `azure.resource.list` | `safe` | `GET /subscriptions/{s}/resources`, or `.../resourceGroups/{rg}/resources` (2021-04-01) | `type`, `resource_group` |
 | `azure.tag.list` | `safe` | `GET /subscriptions/{s}/tagNames` (2021-04-01) | none |
 | `azure.lock.list` | `safe` | `GET /subscriptions/{s}/providers/Microsoft.Authorization/locks` (2020-05-01) | none |
-| `azure.tag.update` | `caution`, waits for approval | `GET` and `PATCH {resource ID}/providers/Microsoft.Resources/tags/default` (2021-04-01) | `resource_id`, `mode`, `tags` |
+| `azure.tag.update` | `dangerous`, waits for approval | `GET` and `PATCH {resource ID}/providers/Microsoft.Resources/tags/default` (2021-04-01) | `resource_id`, `mode`, `tags` |
 | `azure.graph.query` | `safe` | `POST /providers/Microsoft.ResourceGraph/resources` (2024-04-01) | `query`, `subscriptions`, `page_size` |
 | `azure.inventory.summary` | `safe` | the same, with MEHO's query | `subscriptions` |
 | `azure.inventory.vm.list` | `safe` | the same, with MEHO's query | `subscriptions` |
@@ -1926,12 +1926,14 @@ meho targets import subscriptions.yaml
 The `migrate` group reads what Azure Migrate knows about the servers a team
 plans to move to Azure, and can add servers and plan their move. It has 11
 operations. Seven are reads (`safe`, no approval). Four change something in
-Azure (`caution`): `azure.migrate.import.start`, `azure.migrate.group.create`,
-`azure.migrate.group.update` and `azure.migrate.assessment.create`. For each of
+Azure: `azure.migrate.import.start`, `azure.migrate.group.create` and
+`azure.migrate.group.update` are `dangerous`, `azure.migrate.assessment.create`
+is `caution`. For each of
 them: The call waits for a person's approval. A service login runs it at once when a
 standing grant or an approved run covers it. A platform admin can turn approval
 off for this operation for the whole install, with a reason and a fresh
-sign-in. A person in the web console then runs it at once. Calls by token, by a
+sign-in. A person in the web console then runs the `caution` one at once; a
+`dangerous` one waits by its level. Calls by token, by a
 service login without a grant and by an agent still wait. They are described in "Writes: CSV import, groups and
 assessments" below.
 
@@ -2072,10 +2074,12 @@ subscription; when they are not, the call fails with
 ### Writes: CSV import, groups and assessments (Task #5094)
 
 Five operations of the group start or follow work. Four start work on the
-customer's side and are `caution`. For each of them: The call waits for a person's approval. A service login runs it at once when a
+customer's side: the import and the two group writes are `dangerous`, the
+assessment create is `caution`. For each of them: The call waits for a person's approval. A service login runs it at once when a
 standing grant or an approved run covers it. A platform admin can turn approval
 off for this operation for the whole install, with a reason and a fresh
-sign-in. A person in the web console then runs it at once. Calls by token, by a
+sign-in. A person in the web console then runs the `caution` one at once; a
+`dangerous` one waits by its level. Calls by token, by a
 service login without a grant and by an agent still wait. The fifth,
 `azure.migrate.job.list`, is a `safe` read. The login needs the
 "Azure Migrate Decide and Plan Expert" role on the project's resource

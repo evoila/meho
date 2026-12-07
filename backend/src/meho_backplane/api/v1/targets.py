@@ -179,11 +179,14 @@ from meho_backplane.auth.store_errors import (
     logs_without_store_text,
     store_text_for_log,
 )
-from meho_backplane.connectors._shared.credential_backend import split_credential_ref
+from meho_backplane.connectors._shared.credential_backend import (
+    SecretReadFailure,
+    split_credential_ref,
+)
 from meho_backplane.connectors._shared.fingerprint import (
-    SECRET_READ_CAUGHT_MESSAGE,
     CaughtSecretReadError,
     fingerprint_or_unreachable,
+    secret_read_answer,
 )
 from meho_backplane.connectors._shared.gsm_creds import (
     ALLOWED_PROJECTS_SETTING,
@@ -223,7 +226,13 @@ from meho_backplane.operations._handler_resolve import (
 )
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.extras_changes import extras_change_keys, merge_extras_changes
-from meho_backplane.targets.high_risk import high_risk_view, mark_after_write, mark_meho_own
+from meho_backplane.targets.high_risk import (
+    drop_lowering_if_moved,
+    high_risk_view,
+    lowering_address,
+    mark_after_write,
+    mark_meho_own,
+)
 from meho_backplane.targets.keycloak_realm_warnings import keycloak_realm_warnings
 from meho_backplane.targets.required_extras import check_keycloak_managed_realm
 from meho_backplane.targets.resolver import (
@@ -1526,8 +1535,9 @@ def _raise_fingerprint_failed(
     dispatcher's ``connector_error`` envelope). The log line has the class
     of the exception and a fixed reason, never the exception's text or its
     stacktrace: a connector's error text can hold a credential. A secret
-    store error is logged once more as ``vault_request_failed``, with the
-    cleaned detail.
+    store error is logged once more as ``vault_request_failed``. During a
+    probe that line holds no text of the store's error: its ``store_text``
+    field is empty.
     """
     detail = _build_fingerprint_failed_detail(exc=exc, cls=cls, target_name=t.name)
     if isinstance(exc, CaughtSecretReadError):
@@ -1707,24 +1717,34 @@ async def probe_and_store_fingerprint(
         # Connectors whose fingerprint does not touch Vault ignore it.
         # #3711: a mis-mapped secret_field_map fails here with a 422 naming
         # the missing source fields, not later in the middle of a dispatch.
-        await check_secret_field_map_sources(t, operator)
+        # The check reads the secret too, so it runs under the probe's watch.
         # An error of the target ends as a ``reachable=False`` result.
         # Only MEHO's own failure raises here (see the helper).
         caught: list[Exception] = []
-        fp = await fingerprint_or_unreachable(cls(), t, operator, target_errors=caught)
+        failed_reads: list[SecretReadFailure] = []
+        answer: Exception | None = None
+        try:
+            fp = await fingerprint_or_unreachable(
+                cls(),
+                t,
+                operator,
+                target_errors=caught,
+                failed_reads=failed_reads,
+                check_first=lambda: check_secret_field_map_sources(t, operator),
+            )
+        except Exception as exc:
+            # A failed read at the store: the answer is built from its record.
+            answer = secret_read_answer(exc, failed_reads)
+            if answer is None:
+                raise
+        if answer is not None:
+            raise answer  # outside the handler, so it has no link to the store's error
     except HTTPException:
         raise
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as exc:
         # Logged here once, inside the probe's log guard, so the line has no store text.
         log_store_error(exc, op_id="targets.probe")
         raise
-    except CaughtSecretReadError as exc:
-        if exc.status_code is not None:
-            # The store raised an HTTP error: its status stays, its text does not.
-            raise HTTPException(
-                status_code=exc.status_code, detail=SECRET_READ_CAUGHT_MESSAGE
-            ) from None
-        _raise_fingerprint_failed(exc, cls=cls, t=t, operator=operator)
     except Exception as exc:
         _raise_fingerprint_failed(exc, cls=cls, t=t, operator=operator)
     if caught and not store_target_errors:
@@ -2139,8 +2159,10 @@ async def apply_target_update(
         _bind_extras_changes_audit(extras_changes)
     # A row from before the mark keeps MEHO's mark when its address changes.
     mark_meho_own(t)
+    address_before = lowering_address(t)
     for k, v in updates.items():
         setattr(t, k, v)
+    drop_lowering_if_moved(t, address_before)
     if "extras" in updates:
         # Python counts 1 == True == 1.0, so without this a change of only
         # the JSON type of a value (1 to true) would not be written.

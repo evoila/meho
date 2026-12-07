@@ -146,13 +146,18 @@ public keys, uploaded at creation.
 
 | Op ID | Google call | Risk level |
 |---|---|---|
-| `gcloud.iam.workload_identity_pools.create` | `POST .../locations/global/workloadIdentityPools?workloadIdentityPoolId=<id>` | caution (a person must approve) |
+| `gcloud.iam.workload_identity_pools.create` | `POST .../locations/global/workloadIdentityPools?workloadIdentityPoolId=<id>` | dangerous (a person must approve) |
 | `gcloud.iam.workload_identity_pools.providers.create` | `POST .../workloadIdentityPools/<pool>/providers?workloadIdentityPoolProviderId=<id>` | dangerous (a person must approve) |
 | `gcloud.iam.workload_identity_pools.providers.update_keys` | `GET`, then `PATCH .../providers/<id>?updateMask=oidc.jwksJson` | dangerous (a person must approve) |
 | `gcloud.iam.service_accounts.binding.add` | `getIamPolicy`, add one member, `setIamPolicy` with the read `etag` | dangerous (a person must approve) |
 
 Every op that is not `safe` must have `requires_approval: true` (the
 operation contract check), so the pool create waits for approval too.
+
+For `gcloud.iam.workload_identity_pools.providers.create`, `issuer_uri` is an
+address from the caller: Google fetches the signing keys there when `jwks` is
+left out. So a standing grant does not cover the call, and a person approves
+each call.
 
 Source: metadata in `ops_workload_identity_write.py`
 (`WORKLOAD_IDENTITY_WRITE_OPS`, appended to `GCLOUD_OPS`); handlers in
@@ -223,10 +228,10 @@ with `gcloud`, which left no MEHO approval and no audit row.
 | Op ID | Google call | Risk level |
 |---|---|---|
 | `gcloud.storage.buckets.create` | `POST /storage/v1/b?project=<id>` | caution (a person must approve) |
-| `gcloud.storage.buckets.update_settings` | `GET`, then `PATCH /storage/v1/b/<bucket>?ifMetagenerationMatch=<n>` | caution (a person must approve) |
+| `gcloud.storage.buckets.update_settings` | `GET`, then `PATCH /storage/v1/b/<bucket>?ifMetagenerationMatch=<n>` | dangerous (a person must approve) |
 | `gcloud.storage.buckets.read` | `GET /b/<bucket>` and `GET /b/<bucket>/iam` | safe |
 | `gcloud.storage.buckets.access.add` | `GET /b/<bucket>`, `GET .../iam`, add one member, `PUT .../iam` with the read `etag` | dangerous (a person must approve) |
-| `gcloud.iam.service_accounts.create` | `POST /v1/projects/<id>/serviceAccounts` | caution (a person must approve) |
+| `gcloud.iam.service_accounts.create` | `POST /v1/projects/<id>/serviceAccounts` | dangerous (a person must approve) |
 
 Source: metadata in `ops_backup_bucket.py` (`BACKUP_BUCKET_OPS`, appended
 to `GCLOUD_OPS`; the bucket ops are in the new `storage` group, the service

@@ -176,11 +176,11 @@ def _secret_with(data: dict[str, str]) -> MagicMock:
 # ---------------------------------------------------------------------------
 
 
-def test_registered_with_caution_and_approval() -> None:
+def test_registered_with_dangerous_and_approval() -> None:
     by_id = {op.op_id: op for op in KUBERNETES_OPS}
     assert "k8s.secret.read_to_ref" in by_id, "op not registered in KUBERNETES_OPS"
     op = by_id["k8s.secret.read_to_ref"]
-    assert op.safety_level == "caution"
+    assert op.safety_level == "dangerous"
     assert op.requires_approval is True
 
 
@@ -388,3 +388,52 @@ async def test_invalid_base64_raises_and_writes_nothing(
                 },
             )
     assert fake.secrets.kv.v2.put_calls == []
+
+
+_RELEASED_DESCRIPTION = (
+    "Reads ``data[data_key]`` (default 'value') from the named Secret "
+    "on a k8s / vSphere-Supervisor target, decodes it, and writes it to "
+    "a Vault ``secret_ref`` derived for the caller's tenant "
+    "(tenants/<tenant_id>/<register_as>) via the ``vault.kv.put`` "
+    "handler (which enforces the tenant-scope guard). Returns ONLY the "
+    "secret_ref + provenance (SHA-256, byte length) — the value never "
+    "enters the result, so a guest-cluster kubeconfig can be registered "
+    "as a second k8s target without the kubeconfig ever reaching an "
+    "agent transcript. Purpose-built for extracting a VKS guest "
+    "cluster's '<cluster>-kubeconfig' Secret from the Supervisor "
+    "namespace. Classified credential_read (audit + broadcast collapse "
+    "to aggregate-only) and requires approval."
+)
+_RELEASED_TAGS = ("read", "secret", "credential", "kubeconfig", "caution")
+
+
+async def test_the_registered_row_is_destructive_on_a_high_risk_target() -> None:
+    """MEHO's register path stores a credential write and the released text an agent searches."""
+    from sqlalchemy import select
+
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import EndpointDescriptor
+    from meho_backplane.operations import typed_register as tr_module
+    from meho_backplane.operations._preview import has_blast_radius_preview
+    from meho_backplane.operations.attribute_rules import facts_of
+    from meho_backplane.policy.level import level_in_force
+
+    op_id = "k8s.secret.read_to_ref"
+    with patch.object(tr_module, "encode_endpoint_text", AsyncMock(return_value=[0.1] * 384)):
+        await KubernetesConnector.register_operations()
+    async with get_sessionmaker()() as session:
+        row = (
+            await session.execute(
+                select(EndpointDescriptor).where(
+                    EndpointDescriptor.op_id == op_id, EndpointDescriptor.tenant_id.is_(None)
+                )
+            )
+        ).scalar_one()
+    assert facts_of(row).credential == "write"
+    assert (row.description, row.tags) == (_RELEASED_DESCRIPTION, list(_RELEASED_TAGS))
+    assert (row.safety_level, row.requires_approval) == ("dangerous", True)
+    has_preview = has_blast_radius_preview(op_id)
+    normal = level_in_force(row, high_risk=False, has_preview=has_preview)
+    high = level_in_force(row, high_risk=True, has_preview=has_preview)
+    assert (normal.level, normal.always_waits) == ("dangerous", True)
+    assert (high.level, high.reasons[-1]) == ("destructive", "high_risk_target")

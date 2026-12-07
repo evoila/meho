@@ -224,6 +224,7 @@ PolicyEditErrorCode = Literal[
     "reason_looks_like_secret",
     "approval_off_needs_fresh_sign_in",
     "approval_required_for_install",
+    "policy_holds_for_every_copy",
 ]
 
 

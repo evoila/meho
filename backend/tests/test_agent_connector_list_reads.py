@@ -59,6 +59,7 @@ from tests._reveal_fetch_helpers import (
     READ_OP,
     SECRET_VALUE,
     approved_reveal,
+    fetch_on_value_page,
     register_vault_read,
 )
 from tests.mcp_test_fixtures import (
@@ -329,12 +330,12 @@ def _assert_not_allowed(answer: dict[str, Any], *, outside: str) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("vault")
-async def test_reveal_fetch_of_an_allowed_connector_runs() -> None:
+async def test_reveal_fetch_of_an_allowed_connector_passes_the_list_and_is_refused() -> None:
     request_id = await approved_reveal(_PERSON)
     with connector_limit(_ONLY_VAULT):
         answer = await _fetch(request_id)
-    assert answer["status"] == "ok", answer
-    assert answer["result"]["data"]["password"] == SECRET_VALUE
+    assert answer["extras"]["error_code"] == "reveal_console_only", answer
+    assert SECRET_VALUE not in str(answer)
 
 
 @pytest.mark.asyncio
@@ -348,8 +349,8 @@ async def test_reveal_fetch_of_a_connector_outside_the_list_is_refused(
         answer = await _fetch(request_id)
     _assert_not_allowed(answer, outside=CONNECTOR_ID)
     assert await _reveal_audit_outcomes(request_id) == [CONNECTOR_NOT_ALLOWED]
-    # Nothing ran: the person still gets the value without the list.
-    assert (await _fetch(request_id))["status"] == "ok"
+    # Nothing ran: the person still gets the value on the value page.
+    assert (await fetch_on_value_page(_PERSON, request_id)).status == "ok"
 
 
 @pytest.mark.asyncio

@@ -42,6 +42,9 @@ INSTANCE_OPS: tuple[MssqlOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call first to identify a SQL Server instance (edition / "
@@ -77,6 +80,9 @@ INSTANCE_OPS: tuple[MssqlOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call for the verbatim ``@@VERSION`` string (build number, OS, "
@@ -107,6 +113,9 @@ INSTANCE_OPS: tuple[MssqlOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read effective instance configuration (max server "
@@ -142,6 +151,9 @@ INSTANCE_OPS: tuple[MssqlOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate server logins (which accounts can connect, "

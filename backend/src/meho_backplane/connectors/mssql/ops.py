@@ -7,9 +7,9 @@ The connector manages **Microsoft SQL Server 2022** over a direct TDS
 connection (port 1433) via the pure-Python ``python-tds`` driver — the
 postgres / mongodb direct-protocol mold (#2236 / #2237), not the
 PowerShell-over-SSH estate seam. 14 ops across four groups; the safety tier per
-op follows the Initiative #3259 satellite table — reads ``safe``, a recoverable
-write ``caution``, destructive / data-overwriting writes ``dangerous`` +
-``requires_approval``:
+op follows the Initiative #3259 satellite table — reads ``safe``, a write
+``caution`` or ``dangerous`` by its declared facts, destructive /
+data-overwriting writes ``dangerous`` + ``requires_approval``:
 
 * ``mssql.instance.about``         [safe]       SERVERPROPERTY identity (version/edition/HA).
 * ``mssql.instance.version``       [safe]       ``@@VERSION`` banner + parsed product version.
@@ -23,7 +23,7 @@ write ``caution``, destructive / data-overwriting writes ``dangerous`` +
 * ``mssql.ha.fci``                 [safe]       FCI cluster nodes + clustering flags.
 * ``mssql.ha.sync-health``         [safe]       per-database AG sync health (list → JSONFlux).
 * ``mssql.backup.history``         [safe]       ``msdb.dbo.backupset`` (list → JSONFlux).
-* ``mssql.backup.database``        [caution]    ``BACKUP DATABASE ... TO DISK``.
+* ``mssql.backup.database``        [dangerous]    ``BACKUP DATABASE ... TO DISK``.
 * ``mssql.backup.restore``         [danger+appr] ``RESTORE DATABASE ... FROM DISK`` (overwrites).
 
 **No freeform ``query`` op is shipped** — the narrow-waist doctrine (CLAUDE.md
@@ -41,6 +41,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Literal
+
+from meho_backplane.operations.attribute_rules import Credential
+from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 
 __all__ = [
     "MSSQL_OPS",
@@ -100,7 +103,7 @@ MSSQL_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "Use to read backup history and (governed) back up / restore a "
         "database: recent backup history newest-first "
         "(``mssql.backup.history``, read-only), ``mssql.backup.database`` "
-        "(``caution`` -- creates a backup file, recoverable), and "
+        "(creates a backup file), and "
         "``mssql.backup.restore`` (``dangerous`` + ``requires_approval`` -- "
         "OVERWRITES the target database, so a dispatch parks for approval). "
         "Backup/restore is the migration data-movement primitive."
@@ -132,13 +135,15 @@ class MssqlOp:
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool = False
+    changes_rights: bool | None = None
     effect: Literal["read", "change"] | None = None
     deletes: bool | None = None
     cannot_be_undone: bool | None = None
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -175,6 +180,7 @@ _BACKUP_PATH_PROP: dict[str, Any] = {
         "The backup device path as the SQL Server service account sees it "
         "(e.g. a local path or a UNC share the instance can reach)."
     ),
+    CALLER_ADDRESS_MARKER: True,
 }
 
 

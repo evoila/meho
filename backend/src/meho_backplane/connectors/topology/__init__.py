@@ -24,19 +24,21 @@ Why these ops exist as dispatchable descriptors at all: routing the MCP
 write fronts (``meho_topology_annotate`` / ``.create_node`` /
 ``.unannotate``) through :func:`~meho_backplane.operations.dispatch`
 puts them behind :func:`~meho_backplane.operations._validate.policy_gate`
-— the single seam where an AGENT principal's ``caution``-level write
+— the single seam where every caller's ``dangerous``-level write
 parks as a durable :class:`~meho_backplane.db.models.ApprovalRequest`
-(propose-then-approve) while a human ``tenant_admin`` keeps the
-default-allow immediate path. The REST and UI fronts are human-only
+(propose-then-approve), unless a standing grant or a run approval
+covers it. The REST and UI fronts are human-only
 surfaces and keep calling the service primitives directly.
 """
 
 from meho_backplane.connectors.topology.ops import register_topology_graph_operations
+from meho_backplane.connectors.topology.ops_sentences import register_topology_effect_sentences
 from meho_backplane.operations.typed_register import register_typed_op_registrar
 
 # Queue the topology.* typed-op upserts onto the lifespan-driven
 # registrar list (run after the connector eager-import pass).
 register_typed_op_registrar(register_topology_graph_operations)
+register_topology_effect_sentences()
 
 __all__ = [
     "register_topology_graph_operations",

@@ -23,8 +23,13 @@ HTTP status codes:
 * 409 -- the fetch is refused and nothing ran: the request is not a reveal,
   is not approved, was already fetched, its time passed, or its stored params
   no longer match. ``detail`` is ``reveal_<code>: <message>``.
+* 503 -- the fetch is refused, but MEHO could not save the audit record of
+  the refusal. Nothing ran and nothing is used up. ``detail`` is the whole
+  answer: ``extras.error_code`` is ``audit_commit_failed``,
+  ``extras.execution_outcome`` is ``not_started`` and ``extras.retry`` is
+  ``true``.
 
-The 403, 404 and 409 answers carry no value, so they keep the usual headers.
+The 403, 404, 409 and 503 answers carry no value, so they keep the usual headers.
 """
 
 from __future__ import annotations
@@ -98,6 +103,12 @@ async def reveal_approved_request(
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT, detail=f"reveal_{exc.code}: {exc.message}"
         ) from exc
+    if result.extras.get("execution_outcome") == "not_started":
+        # The refusal's audit row could not be saved: nothing ran.
+        raise HTTPException(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=result.model_dump(mode="json"),
+        )
     # The answer is marked when it holds the value (a read or a new credential).
     if mark.holds_secret:
         set_no_store(response)

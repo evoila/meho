@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Caution-class single-call write ops for :class:`KubernetesConnector`.
+"""Single-call write ops for :class:`KubernetesConnector`.
 
 G3.14-T1 (#1403) of Initiative #1398. The connector shipped read-only;
 this module lands the lower-blast-radius write surface (everything that
@@ -22,8 +22,7 @@ is reversible or idempotent):
   ``metadata.annotations`` / ``metadata.labels`` over a kind→method
   dispatch table. A ``null`` value removes the key (kubectl's
   ``key-`` syntax). Relabeling a Service's selector-matched workload
-  can change traffic routing -- the op stays ``caution`` for that
-  reason, documented in the llm_instructions.
+  can change traffic routing, as the llm_instructions say.
 * ``k8s.cordon`` -- toggle a Node's ``spec.unschedulable`` flag via
   ``CoreV1Api.patch_node``. Reversible (``uncordon=true`` flips it
   back). No eviction -- that is ``k8s.drain``, deferred.
@@ -32,7 +31,7 @@ All ops are ``requires_approval=True``; once #1401's human-queue routing
 is live a human caller's dispatch is parked for approval rather than
 denied. The dangerous-class writes (apply / delete / secret.create /
 job.create) live in :mod:`ops_write_dangerous`. This module holds only
-the caution-class handlers + their kind dispatch table; the declarative
+the handlers of the writes above + their kind dispatch table; the declarative
 op-registration rows + JSON-Schema parameter shapes for *all* write ops
 live in :mod:`ops_write_meta` (split out to keep each file under the
 600-line code-quality cap and to read the operator-facing surface in one
@@ -330,7 +329,7 @@ async def k8s_label(
 
     Relabeling a workload that a Service selects on (or a Deployment's
     own selector-matched pods) can silently re-route traffic or orphan
-    pods -- the op stays ``caution`` for that reason.
+    pods.
     """
     return await _patch_metadata_map(connector, target, operator, params, field="labels")
 

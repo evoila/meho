@@ -34,6 +34,38 @@ per line: the Secrets this Job makes, then the ones the realm stage (#4043:
 {{- end }}
 
 {{/*
+"true" when the chart makes the TLS Secret `<release>-core-tls` itself: the
+Ingress has TLS on and `ingress.tls.secretName` is empty or that name.
+*/}}
+{{- define "meho.core.makesTls" -}}
+{{- if and .Values.ingress.enabled .Values.ingress.tls.enabled (or (not .Values.ingress.tls.secretName) (eq .Values.ingress.tls.secretName (printf "%s-core-tls" .Release.Name))) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+"true" when the install publishes the CA of the made TLS Secret: a built-in
+part is on and the chart makes `<release>-core-tls`. The CA ConfigMap
+(core-ca-configmap.yaml), its publish Job (core-ca-publish-job.yaml) and the
+Role's rule for it render only then.
+*/}}
+{{- define "meho.core.publishesCa" -}}
+{{- if and (include "meho.core.enabled" .) (include "meho.core.makesTls" .) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Name of the ConfigMap with the CA certificate (`ca.crt`) of the made TLS
+Secret. A CA certificate is public, so a person reads it without rights on
+Secrets. The chart makes the ConfigMap with no `data`; the `ca-publish` Job
+fills it.
+*/}}
+{{- define "meho.core.caConfigMap" -}}
+{{- printf "%s-core-ca" .Release.Name -}}
+{{- end }}
+
+{{/*
 The Job's plan as JSON: `make` lists the core Secrets to make when missing,
 `check` lists Secrets the operator named in values instead, with the keys
 MEHO reads from them. A values key that is empty, or that holds the
@@ -72,8 +104,7 @@ the install.
 {{- if and .Values.broadcast.enabled .Values.broadcast.auth.enabled -}}
 {{- $want = append $want (dict "kind" "broadcast-auth" "named" .Values.broadcast.auth.existingSecret "valuesKey" "broadcast.auth.existingSecret" "keys" (list .Values.broadcast.auth.existingSecretPasswordKey)) -}}
 {{- end -}}
-{{- $tlsName := printf "%s-core-tls" $rel -}}
-{{- if and .Values.ingress.enabled .Values.ingress.tls.enabled (or (not .Values.ingress.tls.secretName) (eq .Values.ingress.tls.secretName $tlsName)) -}}
+{{- if include "meho.core.makesTls" . -}}
 {{- $want = append $want (dict "kind" "tls" "host" .Values.ingress.host) -}}
 {{- end -}}
 {{- $make := list -}}

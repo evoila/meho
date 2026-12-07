@@ -301,7 +301,7 @@ def test_every_write_is_covered_here() -> None:
 def test_every_write_is_a_change_that_waits_for_approval() -> None:
     assert len(ACCESS_WRITE_OPS) == 11
     for op in ACCESS_WRITE_OPS:
-        assert op.safety_level == "caution", op.op_id
+        assert op.safety_level == "dangerous", op.op_id
         assert op.requires_approval is True, op.op_id
         assert "write" in op.tags and "read-only" not in op.tags, op.op_id
 
@@ -564,7 +564,7 @@ async def test_a_change_waits_for_approval_before_any_call(
     assert calls == []
     assert login.call_count == 0
     effect = await _proposed_effect(result)
-    assert effect["safety_level"] == "caution"
+    assert effect["safety_level"] == "dangerous"
     assert effect["params_echo"] == params
 
 
@@ -588,7 +588,7 @@ async def test_disabling_allow_all_waits_and_lists_the_other_enabled_rules(
         }
     ]
     effect = await _proposed_effect(result)
-    assert effect["safety_level"] == "caution"
+    assert effect["safety_level"] == "dangerous"
     preview = effect["preview"]
     assert preview["rule"] == name
     assert preview["other_enabled_rules"] == [HBAC_RULE, "ops-sudo"]
@@ -716,7 +716,7 @@ async def test_policy_change_waits_and_says_when_it_is_the_global_policy(
     assert calls == []
     assert login.call_count == 0
     effect = await _proposed_effect(result)
-    assert effect["safety_level"] == "caution"
+    assert effect["safety_level"] == "dangerous"
     assert effect["preview"] == preview
 
 

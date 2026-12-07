@@ -199,8 +199,10 @@ PREVIEW_OPERATION_SHORT: Final = ShortText(
         '`method="COMPOSITE"` with the redacted params and a `preview_hash`. An '
         "ingested credential write previews with text under a secret name (like "
         "`password`) in the query or body shown as `***REDACTED***`; the path "
-        'shows as built. A typed one stays `status="unavailable"`, unless it is '
-        "destructive: then it shows the redacted params and a `preview_hash`."
+        "shows as built. A typed one that writes, makes, reads or uses a "
+        'credential stays `status="unavailable"`, unless it is destructive: then '
+        "it shows the redacted params and a `preview_hash`. `targets.register` "
+        'at its built-in risk level stays `status="unavailable"` too.'
     ),
     inputs={
         "op_id": "Operation id from `search_operations`.",

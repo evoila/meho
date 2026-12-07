@@ -45,6 +45,7 @@ __all__ = [
     "INSUFFICIENT_ROLE",
     "POLICY_DENIED",
     "READ_SCOPE_DENIED",
+    "REVEAL_CONSOLE_ONLY",
     "ROLE_INSUFFICIENT",
     "deny_reason_code",
     "is_agent_no_grant",
@@ -58,6 +59,8 @@ INSUFFICIENT_ROLE: Final[str] = "insufficient_role"
 READ_SCOPE_DENIED: Final[str] = "read_scope_denied"
 CONNECTOR_NOT_ALLOWED: Final[str] = "connector_not_allowed"
 AGENT_REVEAL_REFUSED: Final[str] = "agent_reveal_refused"
+#: A ``reveal_secret: true`` call that does not come from a console value page.
+REVEAL_CONSOLE_ONLY: Final[str] = "reveal_console_only"
 POLICY_DENIED: Final[str] = "policy_denied"
 
 #: The agent grant resolver (``auth/permissions.py``) starts its text with

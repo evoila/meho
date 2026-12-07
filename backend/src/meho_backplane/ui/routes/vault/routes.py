@@ -60,7 +60,9 @@ is at most 5 minutes old
 (:mod:`~meho_backplane.ui.routes.secret_values.sign_in`). Without it the
 read does not run: the partial shows a link to sign in again, and one
 ``secret_value.web_console`` audit row records the refused try. A read
-that shows the value writes that row too, with ``outcome: "shown"``.
+that releases the value writes that row too, with ``outcome: "released"``.
+A read that ran and released no value, for example one that waits for
+approval, writes that row with ``outcome: "failed"`` and the reason.
 * ``GET /ui/vault/versions`` -- the HTMX version-history partial.
   Dispatches ``vault.kv.versions`` and renders the per-version metadata
   table (created / deleted / destroyed). Never returns secret values.
@@ -128,6 +130,7 @@ form carries no tenant field for a caller to spoof.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, Final
 
 import structlog
@@ -149,8 +152,9 @@ from meho_backplane.ui.auth.refresh import (
     verify_access_token_with_refresh,
 )
 from meho_backplane.ui.routes.secret_values.audit import (
+    FAILED,
     SIGN_IN_TOO_OLD,
-    shown_field_names,
+    unmarked_run_reason,
     write_secret_value_row,
 )
 from meho_backplane.ui.routes.secret_values.sign_in import (
@@ -423,10 +427,12 @@ async def _render_read(
     """Dispatch ``vault.kv.read`` in-process and render the secret reveal-gated.
 
     The read runs only with a fresh second sign-in; without it the partial
-    shows the link to sign in again and nothing runs. A page that shows the
-    value says ``Cache-Control: no-store`` (:mod:`meho_backplane.no_store`)
-    and writes one ``secret_value.web_console`` audit row; a read that waits
-    for approval does neither.
+    shows the link to sign in again and nothing runs. Every read writes one
+    ``secret_value.web_console`` audit row. A read whose answer has no
+    released value gets a ``failed`` row with the reason from the run status
+    (:func:`~meho_backplane.ui.routes.secret_values.audit.unmarked_run_reason`),
+    for example a read that waits for approval. A page that releases the value
+    says ``Cache-Control: no-store`` (:mod:`meho_backplane.no_store`).
     """
     operator = await _resolve_operator(session)
     connector_id = await _vault_connector_id(operator)
@@ -443,15 +449,16 @@ async def _render_read(
         "target": target.strip(),
         "sign_in_url": None,
     }
+    audit_row = partial(
+        write_secret_value_row,
+        operator,
+        session_id=session.session_id,
+        op_id=_OP_READ,
+        connector_id=connector_id,
+        target=target.strip() or None,
+    )
     if not await has_fresh_secret_sign_in(operator, session.session_id):
-        await write_secret_value_row(
-            operator,
-            reason=SIGN_IN_TOO_OLD,
-            session_id=session.session_id,
-            op_id=_OP_READ,
-            connector_id=connector_id,
-            target=target.strip() or None,
-        )
+        await audit_row(reason=SIGN_IN_TOO_OLD)
         context["sign_in_url"] = secret_sign_in_link("/ui/vault")
         return get_templates().TemplateResponse(request, "vault/_secret.html", context)
     with answer_scope() as mark:
@@ -459,6 +466,8 @@ async def _render_read(
             operator, connector_id, _OP_READ, target, mount, path, reveal_secret=True
         )
     if not mark.holds_secret:
+        # The read ran and MEHO put no value back: the row says why, from the status.
+        await audit_row(reason=unmarked_run_reason(envelope.get("status")), outcome=FAILED)
         context["envelope"] = envelope
         return get_templates().TemplateResponse(request, "vault/_secret.html", context)
 
@@ -468,21 +477,13 @@ async def _render_read(
         late_context["sign_in_url"] = secret_sign_in_link("/ui/vault")
         return get_templates().TemplateResponse(request, "vault/_secret.html", late_context)
 
-    # The shown row and the last sign-in check are one act; the value goes
-    # out only when the written row says ``shown``.
-    written = await write_secret_value_row(
-        operator,
-        reason=None,
-        session_id=session.session_id,
-        op_id=_OP_READ,
-        connector_id=connector_id,
-        target=target.strip() or None,
-        fields=shown_field_names(_OP_READ, envelope.get("result")),
-        late_answer=_late,
-    )
+    # The released row and the last sign-in check are one act; the value
+    # goes out only when the written row says ``released``.
+    written = await audit_row(reason=None, late_answer=_late)
     if written is not None:
         return _late()
     context["envelope"] = envelope
+    context["holds_secret"] = True
     response = get_templates().TemplateResponse(request, "vault/_secret.html", context)
     return set_no_store(response)
 
@@ -567,7 +568,14 @@ async def _dispatch(
         "target": target.strip() or None,
         "params": params,
     }
-    envelope = await call_operation(operator, arguments)
+    # The Vault page's value read is a console value page: a read with
+    # ``reveal_secret`` gets the values here
+    # (:mod:`meho_backplane.operations.reveal_console_only`). The other reads,
+    # also those of the connector pages, send no mark.
+    if reveal_secret:
+        envelope = await call_operation(operator, arguments, console_value_page=True)
+    else:
+        envelope = await call_operation(operator, arguments)
     # Log ONLY non-secret fields. NEVER log ``envelope["result"]`` -- for
     # ``vault.kv.read`` that is the secret material the redaction invariant
     # keeps off logs/audit/telemetry.

@@ -6,7 +6,8 @@
 Natural key ``(product="spaces", version="1.x", impl_id="spaces-records")``,
 so the wire connector id is ``spaces-records-1.x``.
 
-Risk levels: the five writes are ``caution`` and need approval; the overview
+Risk levels: ``spaces.assign`` is ``caution`` and the four other writes are
+``dangerous``; all five need approval; the overview
 is ``safe``. The five writes have a ``tenant_admin`` role floor
 (``operations/role_floors.py``): a person below it is refused on every path,
 and only a ``tenant_admin`` can approve a waiting call. An agent's call runs
@@ -31,6 +32,7 @@ from meho_backplane.connectors.spaces.writes import (
     spaces_unassign,
 )
 from meho_backplane.operations._preview import register_preview_builder
+from meho_backplane.operations.attribute_rules import Credential
 from meho_backplane.operations.role_floors import register_role_floor
 from meho_backplane.operations.typed_register import register_typed_operation
 
@@ -48,7 +50,7 @@ _Spec = tuple[
     dict[str, Any],  # response
     dict[str, Any],  # guidance
     list[str],  # tags
-    Literal["safe", "caution"],  # safety level
+    Literal["safe", "caution", "dangerous", "destructive"],  # safety level
     Literal["deletes", "stops", "overwrites"] | None,  # hard to undo
     bool,  # changes rights
     Literal["read", "change"],  # effect
@@ -57,6 +59,8 @@ _Spec = tuple[
     bool,  # runs caller code
     bool,  # turns off a safeguard
     bool,  # interrupts service
+    Credential,  # credential
+    bool,  # address from the caller
 ]
 
 _WRITE_TAGS = ["spaces", "write", "ownership"]
@@ -81,6 +85,8 @@ _SPECS: tuple[_Spec, ...] = (
         False,
         False,
         False,
+        "none",
+        False,
     ),
     (
         "spaces.unassign",
@@ -92,7 +98,7 @@ _SPECS: tuple[_Spec, ...] = (
         s.UNASSIGN_RESPONSE,
         s.UNASSIGN_GUIDANCE,
         _WRITE_TAGS,
-        "caution",
+        "dangerous",
         None,
         False,
         "change",
@@ -100,6 +106,8 @@ _SPECS: tuple[_Spec, ...] = (
         False,
         False,
         False,
+        False,
+        "none",
         False,
     ),
     (
@@ -112,7 +120,7 @@ _SPECS: tuple[_Spec, ...] = (
         s.REASSIGN_RESPONSE,
         s.REASSIGN_GUIDANCE,
         _WRITE_TAGS,
-        "caution",
+        "dangerous",
         None,
         False,
         "change",
@@ -121,26 +129,32 @@ _SPECS: tuple[_Spec, ...] = (
         False,
         False,
         False,
+        "none",
+        False,
     ),
     (
         "spaces.member.disable",
         spaces_member_disable,
         "End one person's membership in one space (leave a lab).",
-        "Ends the membership and lists the assignments that wait for a new "
-        "owner. Deletes nothing. Never changes the person's company account. "
+        "Ends the membership: the person stays listed in the space with state "
+        "disabled, and the ended row stays as history. When no active owner is "
+        "left, lists the assignments that wait for a new owner. Never changes "
+        "the person's company account. "
         "Needs the tenant_admin role.",
         s.DISABLE_PARAMETERS,
         s.DISABLE_RESPONSE,
         s.DISABLE_GUIDANCE,
         _WRITE_TAGS,
-        "caution",
-        "stops",
+        "dangerous",
+        "deletes",
         False,
         "change",
         True,
         True,
         False,
         False,
+        False,
+        "none",
         False,
     ),
     (
@@ -155,7 +169,7 @@ _SPECS: tuple[_Spec, ...] = (
         import_op.IMPORT_RESPONSE,
         import_op.IMPORT_GUIDANCE,
         _WRITE_TAGS,
-        "caution",
+        "dangerous",
         "overwrites",
         False,
         "change",
@@ -163,6 +177,8 @@ _SPECS: tuple[_Spec, ...] = (
         True,
         False,
         False,
+        False,
+        "none",
         False,
     ),
     (
@@ -184,6 +200,8 @@ _SPECS: tuple[_Spec, ...] = (
         False,
         False,
         False,
+        False,
+        "none",
         False,
     ),
     (
@@ -207,11 +225,15 @@ _SPECS: tuple[_Spec, ...] = (
         False,
         False,
         False,
+        "none",
+        False,
     ),
 )
 
+# Every change of a Space needs the tenant_admin role from a person, at any
+# risk level. The role hangs on what the operation does, never on its level.
 for _spec in _SPECS:
-    if _spec[8] == "caution":
+    if _spec[11] == "change":
         register_role_floor(_spec[0], TenantRole.TENANT_ADMIN)
 
 register_preview_builder(import_op.IMPORT_OP_ID, import_op.build_import_preview)
@@ -240,6 +262,8 @@ async def register_spaces_operations(
         runs_caller_code,
         turns_off_safeguard,
         interrupts_service,
+        credential,
+        caller_address,
     ) in _SPECS:
         await register_typed_operation(
             product="spaces",
@@ -264,6 +288,8 @@ async def register_spaces_operations(
             runs_caller_code=runs_caller_code,
             turns_off_safeguard=turns_off_safeguard,
             interrupts_service=interrupts_service,
+            credential=credential,
+            caller_address=caller_address,
             llm_instructions=guidance,
             embedding_service=embedding_service,
         )

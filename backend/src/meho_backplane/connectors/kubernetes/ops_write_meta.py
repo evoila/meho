@@ -6,10 +6,10 @@
 Holds the JSON-Schema parameter shapes, the LLM-instruction blocks, and
 the two :class:`~meho_backplane.connectors.kubernetes.ops.KubernetesOp`
 registration tuples for every single-call write op. Split out of the
-handler modules (:mod:`ops_write` caution / :mod:`ops_write_dangerous`
-dangerous) so each handler file stays under the 600-line code-quality
-cap and so the declarative surface (what the operator/agent sees) reads
-in one place, independent of the imperative handlers.
+handler modules (:mod:`ops_write` / :mod:`ops_write_dangerous`) so each
+handler file stays under the 600-line code-quality cap and so the
+declarative surface (what the operator/agent sees) reads in one place,
+independent of the imperative handlers.
 
 The op rows reference handlers by ``handler_attr`` (a string resolved
 against :class:`KubernetesConnector` at registration time), so there is
@@ -42,7 +42,7 @@ _NAMESPACE_PROP: dict[str, Any] = {
 
 
 # ---------------------------------------------------------------------------
-# Caution-class schemas + LLM instructions
+# Schemas + LLM instructions of the :mod:`ops_write` writes
 # ---------------------------------------------------------------------------
 
 
@@ -239,7 +239,7 @@ WRITE_CAUTION_OPS: tuple[KubernetesOp, ...] = (
         response_schema=None,
         group_key="workload",
         tags=("write", "deployment", "scale"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=True,
@@ -247,6 +247,9 @@ WRITE_CAUTION_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_SCALE_LLM,
     ),
     KubernetesOp(
@@ -264,7 +267,7 @@ WRITE_CAUTION_OPS: tuple[KubernetesOp, ...] = (
         response_schema=None,
         group_key="workload",
         tags=("write", "deployment", "rollout"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=True,
@@ -272,6 +275,9 @@ WRITE_CAUTION_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_ROLLOUT_RESTART_LLM,
     ),
     KubernetesOp(
@@ -296,6 +302,9 @@ WRITE_CAUTION_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_NAMESPACE_CREATE_LLM,
     ),
     KubernetesOp(
@@ -312,7 +321,7 @@ WRITE_CAUTION_OPS: tuple[KubernetesOp, ...] = (
         response_schema=None,
         group_key="workload",
         tags=("write", "metadata", "annotate"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=True,
@@ -320,6 +329,9 @@ WRITE_CAUTION_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_ANNOTATE_LLM,
     ),
     KubernetesOp(
@@ -330,13 +342,13 @@ WRITE_CAUTION_OPS: tuple[KubernetesOp, ...] = (
             "Strategic-merge patches ``metadata.labels`` over the same "
             "kind→method dispatch table as ``k8s.annotate``. A null value "
             "removes the key. NOTE: relabeling a Service-selected workload "
-            "can re-route traffic, hence caution. Requires approval."
+            "can re-route traffic. Requires approval."
         ),
         parameter_schema=_LABEL_SCHEMA,
         response_schema=None,
         group_key="workload",
         tags=("write", "metadata", "label"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=True,
@@ -344,6 +356,9 @@ WRITE_CAUTION_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="none",
+        changes_rights=True,
+        caller_address=False,
         llm_instructions=_LABEL_LLM,
     ),
     KubernetesOp(
@@ -360,7 +375,7 @@ WRITE_CAUTION_OPS: tuple[KubernetesOp, ...] = (
         response_schema=None,
         group_key="inventory",
         tags=("write", "node", "cordon"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=False,
@@ -368,6 +383,9 @@ WRITE_CAUTION_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_CORDON_LLM,
     ),
 )
@@ -658,6 +676,8 @@ WRITE_DANGEROUS_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=True,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="write",
+        caller_address=False,
         changes_rights=True,
         llm_instructions=_APPLY_LLM,
     ),
@@ -684,6 +704,9 @@ WRITE_DANGEROUS_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         hard_to_undo="deletes",
         llm_instructions=_DELETE_LLM,
     ),
@@ -715,6 +738,8 @@ WRITE_DANGEROUS_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="write",
+        caller_address=False,
         changes_rights=True,
         llm_instructions=_SECRET_CREATE_LLM,
     ),
@@ -740,6 +765,9 @@ WRITE_DANGEROUS_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=True,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="write",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_JOB_CREATE_LLM,
     ),
 )

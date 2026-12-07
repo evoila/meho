@@ -3,7 +3,7 @@
 
 """The msad group membership writes wait for a person to approve them.
 
-``msad.group.add-member`` and ``msad.group.remove-member`` are ``caution`` and
+``msad.group.add-member`` and ``msad.group.remove-member`` are ``dangerous`` and
 ``requires_approval``. Every test goes through ``dispatch()`` with the real
 stored operations:
 

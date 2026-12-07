@@ -115,7 +115,7 @@ async def test_a_runner_assignment_refusal_names_field_and_kind() -> None:
     assert "(list_type)" in str(caught.value)
 
 
-async def test_a_central_check_assertion_refusal_names_field_and_kind(
+async def test_a_central_check_assertion_refusal_keeps_its_kind_and_class(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     made = _made()
@@ -155,11 +155,10 @@ async def test_a_central_check_assertion_refusal_names_field_and_kind(
     error = str(outcome.evidence["error"])
     assert outcome.evidence["reason"] == "assertion_evaluation_error"
     assert made not in json.dumps(outcome.evidence, default=str)
-    assert "select: " in error
-    assert "(model_type)" in error
+    assert error == "model_type: ValidationError"
 
 
-def test_a_runner_check_assertion_refusal_names_field_and_kind() -> None:
+def test_a_runner_check_assertion_refusal_keeps_its_kind_and_class() -> None:
     made = _made()
     sensor: Any = types.SimpleNamespace(assertion={"select": made, "compare": made})
     item = RunnerResult(
@@ -171,8 +170,7 @@ def test_a_runner_check_assertion_refusal_names_field_and_kind() -> None:
     error = str(outcome.evidence["error"])
     assert outcome.evidence["reason"] == "assertion_evaluation_error"
     assert made not in json.dumps(outcome.evidence, default=str)
-    assert "select: " in error
-    assert "(model_type)" in error
+    assert error == "model_type: ValidationError"
 
 
 async def test_a_hosted_agent_operation_argument_refusal_names_field_and_kind() -> None:

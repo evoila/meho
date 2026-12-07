@@ -279,13 +279,13 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "(delete one gateway by name, refused fail-closed while any static "
         "route / gateway group / default-gateway setting / filter rule / "
         "interface binding still uses it). The "
-        "two ``add`` ops are ``caution`` / no-approval and idempotent (re-adding "
+        "``gateway.add`` is ``caution`` and ``route.static.add`` is ``dangerous`` "
+        "with approval; both are idempotent (re-adding "
         "an existing gateway name or route network is a reported no-op); the "
         "two teardown ops are GOVERNED DESTRUCTIVE deletes (``destructive``, "
         "mandatory human approval, preview-hash binding, blast-radius "
         "statement, read-back verify). All are surgical (they touch only the "
-        "gateway / static-route config, never interfaces), so they are safe "
-        "against a perimeter firewall carrying the operator's own access path. "
+        "gateway / static-route config, never interfaces). "
         "Read the current state first with ``pfsense.gateway.list`` / "
         "``pfsense.route.static.list``. Both ``add`` ops take an optional "
         "one-line ``descr``. To prove that a new route carries traffic, ping "
@@ -296,8 +296,8 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "``pfsense.diag.ping`` sends a few pings from one of the firewall's own "
         "addresses (for example its VPN-side address) to a host, and returns "
         "sent, received and loss. Use it after a route or gateway change to "
-        "prove that the path works. It is a ``safe`` read: no approval, no "
-        "change on the firewall."
+        "prove that the path works. It changes nothing on the firewall, but it "
+        "is ``dangerous`` and a person must approve each call."
     ),
     "openvpn": (
         "Use for OpenVPN sessions on the firewall. ``pfsense.openvpn.clients`` "
@@ -1159,7 +1159,7 @@ class PfSenseConnector(SshConnector):
 
         Delegates to
         :func:`~meho_backplane.connectors.pfsense.ops_write.pfsense_route_static_add`.
-        Guarded + idempotent additive config write (``safety_level=caution``).
+        Guarded + idempotent additive config write (``safety_level=dangerous``).
         """
         from meho_backplane.connectors.pfsense.ops_write import (
             pfsense_route_static_add as _pfsense_route_static_add,
@@ -1371,6 +1371,8 @@ class PfSenseConnector(SshConnector):
                 runs_caller_code=op.runs_caller_code,
                 turns_off_safeguard=op.turns_off_safeguard,
                 interrupts_service=op.interrupts_service,
+                credential=op.credential,
+                caller_address=op.caller_address,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(

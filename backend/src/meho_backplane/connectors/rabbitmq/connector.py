@@ -3,7 +3,7 @@
 
 """RabbitMqConnector — hand-rolled HttpConnector subclass for RabbitMQ (#2233).
 
-A **read-only** connector over the RabbitMQ Management HTTP API
+A GET/HEAD-only connector over the RabbitMQ Management HTTP API
 (``/api``, port 15672 for HTTP / 15671 for HTTPS). It gives an agent a
 policy-gated, audited window into a broker's cluster health, messaging
 topology, live connectivity, and — the reason it exists — the cross-site
@@ -16,10 +16,11 @@ upserted at lifespan startup via the queued registrar.
 
 Key contracts:
 
-* **Read-only by construction** — beyond registering only
-  ``safety_level="safe"`` GET ops, :func:`_assert_read_method` refuses any
-  verb other than ``GET`` / ``HEAD`` **before** the request is issued, so
-  the ``rabbitmq.request`` passthrough can never mutate the broker.
+* **GET/HEAD only** — :func:`_assert_read_method` refuses any verb other
+  than ``GET`` / ``HEAD`` **before** the request is issued. A GET can still
+  change the broker (on RabbitMQ 3.x the aliveness test declares a queue
+  and sends a message), so the ``rabbitmq.request`` passthrough is
+  declared as a change, not a read.
 * **Auth** — the Management plugin uses HTTP Basic. The connector reads a
   ``username`` / ``password`` pair from the target's ``secret_ref`` (a
   KV-v2 path) via the injectable :class:`RabbitMqCredentialsLoader`,
@@ -114,8 +115,7 @@ def _assert_read_method(method: str) -> str:
     normalized = method.strip().upper()
     if normalized not in _READ_METHODS:
         raise RabbitMqMethodNotAllowedError(
-            f"RabbitMqConnector is read-only: only {sorted(_READ_METHODS)} are "
-            f"permitted; got {method!r}"
+            f"RabbitMqConnector permits only {sorted(_READ_METHODS)}; got {method!r}"
         )
     return normalized
 
@@ -586,6 +586,9 @@ class RabbitMqConnector(HttpConnector):
                 runs_caller_code=op.runs_caller_code,
                 turns_off_safeguard=op.turns_off_safeguard,
                 interrupts_service=op.interrupts_service,
+                credential=op.credential,
+                changes_rights=op.changes_rights,
+                caller_address=op.caller_address,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(

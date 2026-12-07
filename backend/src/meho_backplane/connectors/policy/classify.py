@@ -381,6 +381,8 @@ async def register_policy_classify_operation(
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         handler=policy_classify,
         group_key=GROUP_KEY,
         when_to_use=GROUP_WHEN_TO_USE,

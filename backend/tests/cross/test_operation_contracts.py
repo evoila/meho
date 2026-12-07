@@ -165,7 +165,6 @@ SAFE_WRITES_ON_PURPOSE: Final[Mapping[str, str]] = {
     "gh.composite.issue_create": _TICKET_WRITES_DECISION,
     "gh.composite.issue_comment": _TICKET_WRITES_DECISION,
     "gh.composite.sub_issue_add": _TICKET_WRITES_DECISION,
-    "gh.composite.sub_issue_move": _TICKET_WRITES_DECISION,
     "gh.composite.project_item_add": _TICKET_WRITES_DECISION,
     "gh.composite.project_item_set_field": _TICKET_WRITES_DECISION,
 }

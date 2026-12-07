@@ -3,11 +3,13 @@
 
 """msad user ops — ``list`` / ``get`` / ``search`` (safe) + guarded writes.
 
-``create`` / ``set`` / ``enable`` / ``disable`` are ``caution`` (recoverable);
-``delete`` is ``dangerous`` + ``requires_approval`` (the rke2 approval-parked
-mold). Driven by the ``ActiveDirectory`` module cmdlets (``Get-ADUser`` /
-``New-ADUser`` / ``Set-ADUser`` / ``*-ADAccount`` / ``Remove-ADUser``) over the
-shared PowerShell-over-SSH transport.
+``set`` is ``caution``; ``create`` / ``enable`` / ``disable`` are ``dangerous``. ``disable``
+declares ``cannot_be_undone``: a call can disable the account MEHO signs in
+with, and then MEHO cannot enable it again. ``delete`` is ``dangerous`` +
+``requires_approval`` (the rke2 approval-parked mold). Driven by the
+``ActiveDirectory`` module cmdlets (``Get-ADUser`` / ``New-ADUser`` /
+``Set-ADUser`` / ``*-ADAccount`` / ``Remove-ADUser``) over the shared
+PowerShell-over-SSH transport.
 
 **No plaintext password on the wire (deliberate).** The shared transport's
 safety contract forbids credential material in the ``-EncodedCommand`` script
@@ -27,6 +29,7 @@ https://learn.microsoft.com/en-us/powershell/module/activedirectory/
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
@@ -36,6 +39,8 @@ from meho_backplane.connectors.msad.ops import (
     ad_list_read,
     validate_limit,
 )
+from meho_backplane.operations.attribute_rules import Credential
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -133,7 +138,7 @@ async def msad_user_create(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``msad.user.create`` (caution) — ``New-ADUser`` (disabled, no password).
+    """Handler for ``msad.user.create`` (dangerous) — ``New-ADUser`` (disabled, no password).
 
     Creates the account WITHOUT a password, so it is created disabled (see the
     module docstring). Optional UPN / names / OU path / description / email.
@@ -205,7 +210,7 @@ async def msad_user_enable(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``msad.user.enable`` (caution) — ``Enable-ADAccount``.
+    """Handler for ``msad.user.enable`` (dangerous) — ``Enable-ADAccount``.
 
     Enabling requires a password to already be set on the account (see the
     module docstring); on a passwordless account this surfaces as a real
@@ -222,7 +227,7 @@ async def msad_user_disable(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``msad.user.disable`` (caution) — ``Disable-ADAccount``."""
+    """Handler for ``msad.user.disable`` (dangerous) — ``Disable-ADAccount``."""
     return await _account_action(
         connector, target, params["identity"], "Disable-ADAccount", "disable", operator
     )
@@ -338,21 +343,23 @@ def _account_action_op(
     safety_level: str,
     requires_approval: bool,
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None,
-    changes_rights: bool = False,
+    changes_rights: bool | None = None,
     effect: Literal["read", "change"],
     deletes: bool,
     cannot_be_undone: bool,
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    credential: Credential | None = None,
+    caller_address: bool | None = None,
 ) -> MsadOp:
     """Build one identity-only user write op (enable / disable / delete)."""
     note = (
         "Irreversible; approval-gated — parks for a human decision first."
-        if requires_approval
-        else "Recoverable."
+        if deletes
+        else ("MEHO cannot always undo this change." if cannot_be_undone else "Recoverable.")
     )
-    confirm = " -Confirm:$false" if requires_approval else ""
+    confirm = " -Confirm:$false" if deletes else ""
     return MsadOp(
         op_id=op_id,
         handler_attr=handler_attr,
@@ -377,6 +384,8 @@ def _account_action_op(
         runs_caller_code=runs_caller_code,
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
+        credential=credential,
+        caller_address=caller_address,
         hard_to_undo=hard_to_undo,
         changes_rights=changes_rights,
         llm_instructions={
@@ -414,6 +423,9 @@ USER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate AD user accounts (bounded by ``limit``). "
@@ -458,6 +470,9 @@ USER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read one AD user's attributes and enabled state by "
@@ -502,6 +517,9 @@ USER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to find AD users whose name or SAM account name contains "
@@ -517,12 +535,12 @@ USER_OPS: tuple[MsadOp, ...] = (
     MsadOp(
         op_id="msad.user.create",
         handler_attr="msad_user_create",
-        summary="Create an AD user via ``New-ADUser`` (disabled, no password) (caution).",
+        summary="Create an AD user via ``New-ADUser`` (disabled, no password).",
         description=(
             "Runs ``New-ADUser -Name <name> -SamAccountName <sam>`` with optional "
             "UPN / display name / given / surname / OU path / description / email. "
             "Created WITHOUT a password, so it is **disabled** until a password is "
-            "set out of band (see the connector doc). safety_level=caution."
+            "set out of band (see the connector doc)."
         ),
         parameter_schema={
             "type": "object",
@@ -553,7 +571,7 @@ USER_OPS: tuple[MsadOp, ...] = (
         response_schema=_WRITE_RESPONSE_SCHEMA,
         group_key="users",
         tags=("write", "user", "create"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=False,
         effect="change",
         deletes=False,
@@ -561,12 +579,13 @@ USER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         changes_rights=True,
         llm_instructions={
             "when_to_use": (
                 "Create an AD user account (created disabled + passwordless — set "
-                "the password out of band, then enable). Recoverable; "
-                "safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "the password out of band, then enable). Recoverable. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "name": "Required. The account name / CN.",
@@ -609,6 +628,9 @@ USER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Update an AD user's display name / description / email / given / "
@@ -624,7 +646,7 @@ USER_OPS: tuple[MsadOp, ...] = (
         "msad_user_enable",
         "enable",
         "Enable-ADAccount",
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=False,
         changes_rights=True,
         effect="change",
@@ -633,14 +655,16 @@ USER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     _account_action_op(
         "msad.user.disable",
         "msad_user_disable",
         "disable",
         "Disable-ADAccount",
-        safety_level="caution",
-        requires_approval=False,
+        safety_level="dangerous",
+        requires_approval=True,
         changes_rights=True,
         effect="change",
         deletes=False,
@@ -648,6 +672,8 @@ USER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     _account_action_op(
         "msad.user.delete",
@@ -664,5 +690,18 @@ USER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
 )
+
+
+def _user_disable_sentence(params: Mapping[str, Any]) -> str:
+    identity = ps_single_quote(str(params.get("identity")))
+    return (
+        f"Runs Disable-ADAccount -Identity {identity} on the domain "
+        "controller. MEHO cannot undo this change."
+    )
+
+
+register_effect_sentence("msad.user.disable", _user_disable_sentence)

@@ -7,7 +7,7 @@ A cluster *group* is a clustered role (a SQL Server FCI instance is one group).
 Driven by ``Get-ClusterGroup`` / ``Move-ClusterGroup`` / ``Stop-ClusterGroup`` /
 ``Start-ClusterGroup`` over the shared PowerShell-over-SSH transport.
 
-* ``move`` (``Move-ClusterGroup``) is ``caution`` — a recoverable planned
+* ``move`` (``Move-ClusterGroup``) is ``dangerous`` — a recoverable planned
   failover of a role to another node (the governed failover the acceptance
   criteria want proven on the lab cluster).
 * ``offline`` (``Stop-ClusterGroup``) and ``online`` (``Start-ClusterGroup``)
@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.wsfc.ops import SSH_TRANSPORT_NOTE, WsfcOp, normalise_json_rows
+from meho_backplane.operations.attribute_rules import Credential
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -104,10 +105,10 @@ async def wsfc_group_move(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``wsfc.groups.move`` (caution) — ``Move-ClusterGroup``.
+    """Handler for ``wsfc.groups.move`` (dangerous) — ``Move-ClusterGroup``.
 
     Fails a role over to another node. Optional ``node`` names the destination
-    (omit to let the cluster pick). safety_level=caution — a recoverable
+    (omit to let the cluster pick). safety_level=dangerous — a recoverable
     planned failover.
     """
     name: str = params["name"]
@@ -222,6 +223,9 @@ def _power_op(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    credential: Credential | None = None,
+    caller_address: bool | None = None,
+    changes_rights: bool | None = None,
 ) -> WsfcOp:
     """Build one dangerous+approval group power op (offline / online)."""
     return WsfcOp(
@@ -234,7 +238,7 @@ def _power_op(
             "state change is an outage / data-risk event (offline is a service "
             "outage; forcing online can cause split-brain), so a dispatch parks "
             "for a human decision. For a planned node-to-node failover use the "
-            "``caution`` ``wsfc.groups.move`` instead."
+            "``wsfc.groups.move`` instead."
         ),
         parameter_schema={
             "type": "object",
@@ -253,6 +257,9 @@ def _power_op(
         runs_caller_code=runs_caller_code,
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
+        credential=credential,
+        changes_rights=changes_rights,
+        caller_address=caller_address,
         llm_instructions={
             "when_to_use": (
                 f"Take a clustered role {verb}. Destructive to the running "
@@ -287,6 +294,9 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate the cluster's roles and their Online/Offline "
@@ -333,6 +343,9 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read one named role's state and owner (e.g. is the "
@@ -346,13 +359,13 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
     WsfcOp(
         op_id="wsfc.groups.move",
         handler_attr="wsfc_group_move",
-        summary="Fail a clustered role over to another node via ``Move-ClusterGroup`` (caution).",
+        summary="Fail a clustered role over to another node via ``Move-ClusterGroup``.",
         description=(
             "Runs ``Move-ClusterGroup -Name <name>`` (optionally ``-Node "
             "<target>``) to fail a role over to another node, then reads back "
-            "the resulting state + owner. safety_level=caution — a recoverable "
-            "planned failover (the governed failover path). For a hard "
-            "offline/online use the dangerous ``wsfc.groups.offline`` / "
+            "the resulting state + owner. A recoverable planned failover (the "
+            "governed failover path). For a hard offline/online use "
+            "the dangerous ``wsfc.groups.offline`` / "
             "``wsfc.groups.online``."
         ),
         parameter_schema={
@@ -381,7 +394,7 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
         },
         group_key="groups",
         tags=("write", "group", "move"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=False,
         effect="change",
         deletes=False,
@@ -389,10 +402,13 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Fail a clustered role over to another node (planned "
-                "failover / rebalance). Recoverable; safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "failover / rebalance). Recoverable. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "name": "Required. The role / group to move.",
@@ -412,6 +428,9 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     _power_op(
         "wsfc.groups.online",
@@ -424,5 +443,8 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
 )

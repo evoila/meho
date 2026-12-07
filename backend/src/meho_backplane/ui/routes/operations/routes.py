@@ -236,8 +236,9 @@ from meho_backplane.ui.routes.operations.run_view import (
     run_view,
 )
 from meho_backplane.ui.routes.secret_values.audit import (
+    FAILED,
     SIGN_IN_TOO_OLD,
-    shown_field_names,
+    unmarked_run_reason,
     write_secret_value_row,
 )
 from meho_backplane.ui.routes.secret_values.sign_in import (
@@ -1037,9 +1038,10 @@ async def _render_call_result(
     A ``reveal_secret: true`` in ``params`` runs only when the person's
     second sign-in is at most 5 minutes old
     (:mod:`~meho_backplane.ui.routes.secret_values.sign_in`); without it
-    nothing runs and the result shows the link to sign in again. Either way
-    one ``secret_value.web_console`` audit row is written when the page
-    refuses or shows a value. A page that shows the values says
+    nothing runs and the result shows the link to sign in again. Each such
+    call writes one ``secret_value.web_console`` audit row: refused, released,
+    or, when the answer has no released value, ``failed`` with the reason from
+    the run status (also for a target that does not resolve). A page that releases the values says
     ``Cache-Control: no-store`` and ``Pragma: no-cache``
     (:mod:`meho_backplane.no_store`), so no browser or proxy keeps them.
     Other pages keep the usual headers.
@@ -1074,26 +1076,63 @@ async def _render_call_result(
 
     # A call that shows secret values runs only with a fresh second sign-in.
     form_target = _form_target(target)
+    audit_row = partial(
+        write_secret_value_row,
+        operator,
+        session_id=session.session_id,
+        op_id=op_id,
+        connector_id=connector_id,
+        target=form_target,
+    )
     if not await has_fresh_secret_sign_in(operator, session.session_id):
-        await write_secret_value_row(
-            operator,
-            reason=SIGN_IN_TOO_OLD,
-            session_id=session.session_id,
-            op_id=op_id,
-            connector_id=connector_id,
-            target=form_target,
-        )
+        await audit_row(reason=SIGN_IN_TOO_OLD)
         return _render_sign_in_needed(request, connector_id, op_id, form_target)
     # A call that shows secret values cannot run in the background: its
     # answer would be stored on the run. It runs here and answers when it ends.
     with answer_scope() as mark:
-        envelope = await call_operation(operator, arguments)
+        envelope = await call_operation(operator, arguments, console_value_page=True)
+    if mark.holds_secret:
+        # The released row and the last sign-in check are one act, at every
+        # exit of a marked answer; the answer goes out only when the written
+        # row says ``released``.
+        late = partial(
+            _render_sign_in_needed, request, connector_id, op_id, form_target, during_read=True
+        )
+        written = await audit_row(reason=None, late_answer=late)
+        if written is not None:
+            return late()
+    else:
+        # The run ended and MEHO put no value back: the row says why, from
+        # the status. A target that does not resolve is a run ``error`` here.
+        await audit_row(reason=unmarked_run_reason(envelope.get("status")), outcome=FAILED)
+    response = await _render_call_envelope(
+        request, operator, connector_id, op_id, envelope, holds_secret=mark.holds_secret
+    )
+    return set_no_store(response) if mark.holds_secret else response
+
+
+async def _render_call_envelope(
+    request: Request,
+    operator: Operator,
+    connector_id: str,
+    op_id: str,
+    envelope: dict[str, Any],
+    *,
+    holds_secret: bool,
+) -> HTMLResponse:
+    """The result region of an inline call: the envelope, or the form error.
+
+    *holds_secret* marks every view with ``hx-history="false"``, so htmx
+    keeps no page-history copy of it.
+    """
     # #136: target-resolution failures ride the envelope (``target_required`` /
     # ``no_target``) instead of raising; render them as the inline form error,
     # preserving the pre-#136 UX. Every other envelope status renders normally.
     resolution_error = _target_resolution_error_message(envelope)
     if resolution_error is not None:
-        return _render_call_form_error(request, connector_id, op_id, resolution_error)
+        return _render_call_form_error(
+            request, connector_id, op_id, resolution_error, holds_secret=holds_secret
+        )
 
     context: dict[str, Any] = {
         "envelope": envelope,
@@ -1105,29 +1144,9 @@ async def _render_call_result(
         # the ticket's oldest-first view.
         "chain": await parked_request_chain(operator.tenant_id, envelope),
         # A result with a value: htmx keeps no page-history copy of it.
-        "holds_secret": mark.holds_secret,
+        "holds_secret": holds_secret,
     }
-    response = get_templates().TemplateResponse(request, "operations/_result.html", context)
-    if not mark.holds_secret:
-        return response
-    # The shown row and the last sign-in check are one act; the value goes
-    # out only when the written row says ``shown``.
-    late = partial(
-        _render_sign_in_needed, request, connector_id, op_id, form_target, during_read=True
-    )
-    written = await write_secret_value_row(
-        operator,
-        reason=None,
-        session_id=session.session_id,
-        op_id=op_id,
-        connector_id=connector_id,
-        target=form_target,
-        fields=shown_field_names(op_id, envelope.get("result")),
-        late_answer=late,
-    )
-    if written is not None:
-        return late()
-    return set_no_store(response)
+    return get_templates().TemplateResponse(request, "operations/_result.html", context)
 
 
 def _render_sign_in_needed(
@@ -1218,6 +1237,8 @@ def _render_call_form_error(
     connector_id: str,
     op_id: str,
     message: str,
+    *,
+    holds_secret: bool = False,
 ) -> HTMLResponse:
     """Render the result fragment with an inline form error (HTTP 400).
 
@@ -1233,6 +1254,7 @@ def _render_call_form_error(
         "connector_id": connector_id,
         "op_id": op_id,
         "chain": None,
+        "holds_secret": holds_secret,
     }
     return get_templates().TemplateResponse(
         request,

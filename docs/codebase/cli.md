@@ -39,7 +39,7 @@ names.
   (`groups`, `search`, `call`, `preview`, `result-query`, `subops`).
 - `meho connector ...` — spec-ingestion + review
   workflow (`ingest`, `ingest-status`, `list`, `catalog`, `review`,
-  `edit-group`, `edit-op`, `confirm-group`, `overrides`, `remove-override`,
+  `groups`, `edit-group`, `edit-op`, `confirm-group`, `overrides`, `remove-override`,
   `enable`, `enable-reads` (always refused), `disable`, `delete`,
   `tenant-setting`).
 - `meho audit ...` (G8.1-T3 #467) — audit-log query surface
@@ -289,6 +289,7 @@ cli/
     │   │   ├── remove_override.go # `meho connector remove-override <id> <op> [--tenant <uuid>] [--reason <text>]` (DELETE /api/v1/connectors/{id}/operation-overrides/{op_id}, #4711) — removes one tenant's or the install-wide change; ending approval needs platform_admin, a reason and a fresh sign-in.
     │   │   ├── enable.go         # `meho connector enable <id>`  + shared transition factory + `disable` + `delete`.
     │   │   ├── confirm_group.go  # `meho connector confirm-group <id> <group> (--as-suggested | --file <answers.json>)` (POST /{id}/groups/{group}/confirm-attributes, #7327) — a person confirms the nine attributes of every imported operation of the group; a file's answers go out as they are, so the backplane refuses a missing one.
+    │   │   ├── groups.go        # `meho connector groups [connector_id] [--unconfirmed] [--json]` (GET /api/v1/connectors/imported-groups) — lists every group with imported operations: who confirmed it and when, the counts of imported, switched-on and empty-facts operations, and the product (it tells apart a tenant's old copy under a former product name); below the table, the imported operations in no group per connector.
     │   │   ├── enable_reads.go   # `meho connector enable-reads <id>` — refused by the CLI itself; it sends no request (an older backplane would still switch on the reads), shows the refusal text and exits non-zero.
     │   │   ├── disable.go        # `meho connector disable <id>` (constructor only; logic in enable.go).
     │   │   ├── delete.go         # `meho connector delete <id>` (DELETE /api/v1/connectors/{id}, #4889) — removes the connector's operations and groups from the operator's own tenant; the built-in copy stays. Constructor only; logic in enable.go. The verb the list `next_step` and the `connector_legacy_tenant_copy` message name.
@@ -1995,9 +1996,9 @@ narrow-waist contract.
   MCP-only. Whenever the op resolved, the human output also prints one
   plain line with the risk level and what MEHO would do with this call
   for this caller and target (#3973 / #4923) — for example "Risk level:
-  dangerous. This call waits for approval. A second person must approve
-  it." The line says a second person must approve only for `dangerous`
-  and `destructive`, where that is always true (#4963). `--json` carries
+  dangerous. This call waits for approval." The line names no approver:
+  an admin may approve the own call and an Operator may not, and the
+  preview answer does not say which. `--json` carries
   `safety_level`, `requires_approval`, `policy_verdict` and
   `policy_reason`. The verb exits 1 on a non-ok
   envelope (`status="error"` for input faults, `status="unavailable"` for
@@ -2163,7 +2164,7 @@ A vendor verb can run the same two steps itself. The shared
 delete`) use them: without
 `--preview-hash` the verb only previews and prints the hash (nothing is
 deleted, nothing waits for approval); run again with `--preview-hash <hash>`
-and the request waits until a second person approves it.
+and the request waits for approval.
 
 `Connector.PreviewAndCall` does both steps in one run: it previews, then
 sends the call with the hash. If the preview is not `status=ok` with a

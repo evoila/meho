@@ -125,6 +125,9 @@ HARDWARE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_call": (
                 "Call for the size and identity of a Windows Server machine: how "

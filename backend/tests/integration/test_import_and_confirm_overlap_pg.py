@@ -16,7 +16,14 @@ database error, and the import must see the confirmation it waited for:
 * the grouping step reads the mark under the same lock before it gives the
   group the pack's mark;
 * the step that puts an operation into a group locks the groups first, so
-  it waits for an import that holds them.
+  it waits for an import that holds them;
+* the console step that confirms many groups locks their operations before
+  it checks them, so an edit of an operation that comes in during the step
+  waits, and then sees the confirmed group;
+* the console step that confirms the operations in no group takes the lock
+  of the connector that the import takes, also when the connector has no
+  group, so the import reads the facts that step stored, also when its
+  session already holds the operation.
 """
 
 from __future__ import annotations
@@ -38,15 +45,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationGroup
+from meho_backplane.operations.ingest import bulk_confirm as bulk_confirm_module
 from meho_backplane.operations.ingest import register_ingested as register_ingested_module
+from meho_backplane.operations.ingest._internals import ConnectorScope
 from meho_backplane.operations.ingest._llm_grouping_internals import (
     ASSIGN_OPS_SYSTEM_PROMPT,
     PROPOSE_GROUPS_SYSTEM_PROMPT,
 )
 from meho_backplane.operations.ingest._upsert import build_upsert_context, upsert_one_operation
+from meho_backplane.operations.ingest.bulk_confirm import (
+    confirm_groups_as_suggested,
+    waiting_groups,
+)
 from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
 from meho_backplane.operations.ingest.group_attributes import (
     OP_IMPORT_CHANGED_CONFIRMED_ANSWERS,
+    ImportNeedsOperatorError,
     confirm_group,
     lock_connector_groups,
     refresh_group_marks,
@@ -56,6 +70,11 @@ from meho_backplane.operations.ingest.llm_groups import run_llm_grouping
 from meho_backplane.operations.ingest.openapi import parse_openapi
 from meho_backplane.operations.ingest.register_ingested import register_ingested_operations
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
+from meho_backplane.operations.ingest.ungrouped_confirm import (
+    confirm_ungrouped_as_suggested,
+    ungrouped_operations,
+    waiting_ungrouped,
+)
 
 from .conftest import pg_engine  # noqa: F401 — pytest-discovered fixture
 
@@ -684,3 +703,217 @@ async def test_confirmation_does_not_wait_for_the_grouping_model(
     assert result.operations_assigned == 0
     group = await _group(product)
     assert group.attributes_confirmed_by == "person-b"
+
+
+@pytest.mark.usefixtures("pg_engine")
+async def test_an_edit_during_the_bulk_confirm_waits_and_sees_the_confirmed_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bulk step checks the group, then an edit switches on one of its operations.
+
+    The step is held after its checks, before its first write, until the
+    edit waits for a lock. The edit waits for the step's lock on the
+    operation row, and writes after the step commits: the group holds the
+    step's mark, and the operation holds the stored answer and the edit.
+    """
+    product = f"example-{uuid.uuid4().hex[:8]}"
+    await _seed(product, confirmed_by=None)
+    scope = ConnectorScope(product=product, version=_VERSION, impl_id=_IMPL_ID, tenant_id=None)
+    async with get_sessionmaker()() as session:
+        [waiting] = await waiting_groups(session, scope)
+
+    async def switch_on_the_list(session: AsyncSession) -> None:
+        row = await session.scalar(
+            select(EndpointDescriptor).where(
+                EndpointDescriptor.product == product, EndpointDescriptor.op_id == _LIST
+            )
+        )
+        assert row is not None
+        row.is_enabled = True
+
+    edits: list[asyncio.Task[Any]] = []
+    real_confirm_group = bulk_confirm_module.confirm_group
+
+    async def held_confirm_group(*args: Any, **kwargs: Any) -> int:
+        if not edits:
+            edits.append(asyncio.create_task(_in_session(switch_on_the_list)))
+            await _wait_until_a_request_waits_for_a_lock()
+        return await real_confirm_group(*args, **kwargs)
+
+    monkeypatch.setattr(bulk_confirm_module, "confirm_group", held_confirm_group)
+
+    try:
+        async with get_sessionmaker()() as confirmer:
+            confirmed = await confirm_groups_as_suggested(
+                confirmer,
+                scope,
+                checks={waiting.group_key: waiting.check},
+                confirmed_by="person-b",
+                now=datetime(2026, 1, 2, tzinfo=UTC),
+            )
+            await confirmer.commit()
+    finally:
+        for edit in edits:
+            await edit
+
+    assert confirmed == {"items": 2}
+    assert (await _group(product)).attributes_confirmed_by == "person-b"
+    async with get_sessionmaker()() as session:
+        listed = await session.scalar(
+            select(EndpointDescriptor).where(
+                EndpointDescriptor.product == product, EndpointDescriptor.op_id == _LIST
+            )
+        )
+    assert listed is not None
+    assert (listed.is_enabled, listed.effect) == (True, "read")
+
+
+def _action_spec(operation_id: str) -> list[EndpointDescriptorProto]:
+    """A small API whose action operation has the name *operation_id*."""
+    content = (
+        "openapi: 3.0.3\n"
+        'info: {title: Items, version: "1.0"}\n'
+        "paths:\n"
+        "  /items/{id}/action:\n"
+        "    post:\n"
+        f"      operationId: {operation_id}\n"
+        "      summary: Run an action on an item\n"
+        "      parameters:\n"
+        "        - {name: id, in: path, required: true, schema: {type: string}}\n"
+        '      responses: {"204": {description: Done.}}\n'
+    )
+    return parse_openapi(_SOURCE, spec_source=_SOURCE, content=content)
+
+
+@pytest.mark.usefixtures("pg_engine")
+async def test_import_reads_the_facts_of_a_confirm_in_no_group_it_waited_for() -> None:
+    """The console confirms "does not delete" while the import runs on a connector with no group.
+
+    The import waits for the confirmation, reads the facts it stored, turns
+    the operation into a delete, empties its facts and writes an audit row
+    that names it. The operation is on the review list again.
+    """
+    product = f"example-{uuid.uuid4().hex[:8]}"
+    action = "POST:/items/{id}/action"
+    scope = ConnectorScope(product=product, version=_VERSION, impl_id=_IMPL_ID, tenant_id=None)
+
+    async def run_import(spec: list[EndpointDescriptorProto]) -> None:
+        async def work(session: AsyncSession) -> None:
+            await register_ingested_operations(
+                product=product,
+                version=_VERSION,
+                impl_id=_IMPL_ID,
+                spec_source=_SOURCE,
+                operations=spec,
+                session=session,
+                embedding_service=_embedding(),
+                register_shim=False,
+                operator=_operator(),
+            )
+
+        await _in_session(work)
+
+    await run_import(_action_spec("runItem"))
+    waiting = await _in_session(lambda session: waiting_ungrouped(session, scope))
+    assert waiting is not None
+
+    async with get_sessionmaker()() as confirmer:
+        stored = await confirm_ungrouped_as_suggested(confirmer, scope, check=waiting.check)
+        assert stored == 1
+        importing = asyncio.create_task(run_import(_action_spec("DeleteItem")))
+        try:
+            await _wait_until_a_request_waits_for_a_lock()
+            await confirmer.commit()
+        finally:
+            await importing
+
+    after = await _in_session(lambda session: waiting_ungrouped(session, scope))
+    assert after is not None
+    assert after.undeclared_op_count == 1
+    listed = await _in_session(lambda session: ungrouped_operations(session, scope))
+    assert [(op.op_id, op.undeclared) for op in listed] == [(action, True)]
+    [audit] = [row for row in await _import_audit_rows() if row.payload.get("facts_emptied")]
+    assert audit.payload["group_id"] is None
+    assert [change["op_id"] for change in audit.payload["changes"]] == [action]
+
+
+@pytest.mark.usefixtures("pg_engine")
+@pytest.mark.parametrize("with_operator", [True, False], ids=["operator", "no-operator"])
+async def test_import_session_that_holds_the_operation_reads_the_confirm_in_no_group(
+    with_operator: bool,
+) -> None:
+    """The import's session loads the operation, the console confirms it, then the import runs.
+
+    The import reads the facts from the database, not from its session: it
+    turns the operation into a delete, empties its facts and writes an
+    audit row that names it. Without an operator it is refused, and the
+    confirmed facts stay.
+    """
+    product = f"example-{uuid.uuid4().hex[:8]}"
+    action = "POST:/items/{id}/action"
+    scope = ConnectorScope(product=product, version=_VERSION, impl_id=_IMPL_ID, tenant_id=None)
+
+    async def first_import(session: AsyncSession) -> None:
+        await register_ingested_operations(
+            product=product,
+            version=_VERSION,
+            impl_id=_IMPL_ID,
+            spec_source=_SOURCE,
+            operations=_action_spec("runItem"),
+            session=session,
+            embedding_service=_embedding(),
+            register_shim=False,
+            operator=_operator(),
+        )
+
+    await _in_session(first_import)
+
+    async with get_sessionmaker()() as importer:
+        held = (
+            await importer.execute(
+                select(EndpointDescriptor).where(
+                    EndpointDescriptor.product == product, EndpointDescriptor.op_id == action
+                )
+            )
+        ).scalar_one()
+        assert held.deletes is None
+
+        async with get_sessionmaker()() as confirmer:
+            waiting = await waiting_ungrouped(confirmer, scope)
+            assert waiting is not None
+            assert await confirm_ungrouped_as_suggested(confirmer, scope, check=waiting.check) == 1
+            await confirmer.commit()
+
+        run = register_ingested_operations(
+            product=product,
+            version=_VERSION,
+            impl_id=_IMPL_ID,
+            spec_source=_SOURCE,
+            operations=_action_spec("DeleteItem"),
+            session=importer,
+            embedding_service=_embedding(),
+            register_shim=False,
+            operator=_operator() if with_operator else None,
+        )
+        if with_operator:
+            await run
+            await importer.commit()
+        else:
+            with pytest.raises(ImportNeedsOperatorError, match="operations in no group"):
+                await run
+            await importer.rollback()
+
+    after = await _in_session(lambda session: waiting_ungrouped(session, scope))
+    audit = [row for row in await _import_audit_rows() if row.payload.get("facts_emptied")]
+    if not with_operator:
+        assert after is None
+        assert audit == []
+        return
+    assert after is not None
+    assert after.undeclared_op_count == 1
+    listed = await _in_session(lambda session: ungrouped_operations(session, scope))
+    assert [(op.op_id, op.undeclared) for op in listed] == [(action, True)]
+    [row] = audit
+    assert row.operator_sub == _operator().sub
+    assert row.payload["group_id"] is None
+    assert [change["op_id"] for change in row.payload["changes"]] == [action]

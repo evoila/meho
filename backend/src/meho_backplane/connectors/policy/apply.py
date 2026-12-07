@@ -304,15 +304,15 @@ async def import_refusal(
     """Why the import of *params* with this approval card cannot run now, or ``None``.
 
     The one answer to "can this import run?", with what the run checks before
-    its first change. Four callers: the run (first), the dispatcher before
-    the import waits, every approve click, and ``preview_operation``
-    (``register_nobody_approves``). The switch, the ``CUSTOM_POLICY`` value
-    and a stored policy that changed after the plan depend on the moment:
-    they can still turn up at the run. First the named checks
-    (:func:`import_named_refusal`), then, for a *stored* card (the click), the
-    plan made now must equal the card's plan. The run calls the named checks
-    itself and compares the one plan it saves, under the policy lock
-    (``apply_policy``'s *check_plan*).
+    its first change. Three callers: the dispatcher before the import waits,
+    every approve click, and ``preview_operation``
+    (``register_nobody_approves``). The run does not call it: it calls
+    :func:`import_named_refusal` first, then ``apply_policy`` compares the
+    one plan it saves with the card, under the policy lock (*check_plan*).
+    The switch, the ``CUSTOM_POLICY`` value and a stored policy that changed
+    after the plan depend on the moment: they can still turn up at the run.
+    First the named checks (:func:`import_named_refusal`), then, for a
+    *stored* card (the click), the plan made now must equal the card's plan.
     """
     refusal = await import_named_refusal(card, params, tenant_id)
     if refusal is not None or not stored:
@@ -348,8 +348,12 @@ async def import_named_refusal(
         now = await stored_policy_sha256(session, scope, tenant_id if scope == "tenant" else None)
         if params.get("based_on") != now:
             return POLICY_CHANGED
-        install = card.get(PLANNED_WITH_INSTALL_KEY)
-        if custom_policy and install and install != await install_limits_sha256(session):
+        # The key decides, not its value: an empty hash differs from the install's.
+        if (
+            custom_policy
+            and PLANNED_WITH_INSTALL_KEY in card
+            and card[PLANNED_WITH_INSTALL_KEY] != await install_limits_sha256(session)
+        ):
             return INSTALL_POLICY_CHANGED
     return None
 
@@ -509,6 +513,8 @@ async def register_policy_apply_operation(
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         handler=policy_apply,
         group_key=_GROUP_KEY,
         when_to_use=_GROUP_WHEN_TO_USE,

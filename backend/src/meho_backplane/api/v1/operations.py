@@ -474,7 +474,9 @@ async def _run_approved_call(
 
     :func:`~meho_backplane.operations.approved_reveal.run_approved_call_for_requester`.
     A refusal answers ``status="denied"`` with ``extras.error_code``;
-    nothing ran. The answer says ``Cache-Control: no-store``.
+    nothing ran. A body with ``reveal_secret: true`` in its params is
+    refused (``reveal_console_only``) and uses up nothing. The answer says
+    ``Cache-Control: no-store``.
     """
     request_id = body.run_approved_request
     assert request_id is not None
@@ -489,7 +491,11 @@ async def _run_approved_call(
     try:
         with answer_scope() as mark:
             result = await run_approved_call_for_requester(
-                operator, request_id, connector_id=body.connector_id, op_id=body.op_id
+                operator,
+                request_id,
+                connector_id=body.connector_id,
+                op_id=body.op_id,
+                reveal_secret=asks_reveal(body.params),
             )
     except ApprovalNotFoundError:
         return refused_approved_call(body.op_id, request_id, "approval_request_not_found")

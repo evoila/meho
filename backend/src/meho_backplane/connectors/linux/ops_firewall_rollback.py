@@ -640,7 +640,7 @@ _FIREWALL_CONFIRM_OP = LinuxOp(
     },
     group_key="firewall",
     tags=("write", "firewall", "linux"),
-    safety_level="caution",
+    safety_level="dangerous",
     requires_approval=True,
     hard_to_undo="overwrites",
     changes_rights=True,
@@ -678,6 +678,8 @@ _FIREWALL_CONFIRM_OP = LinuxOp(
     runs_caller_code=False,
     turns_off_safeguard=True,
     interrupts_service=False,
+    credential="none",
+    caller_address=False,
 )
 
 

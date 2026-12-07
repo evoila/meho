@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""winsrv local-user ops — ``list`` (safe) + ``create`` / ``set`` (caution) + ``delete``.
+"""winsrv local-user ops — ``list`` (safe) + ``create`` / ``set`` (dangerous) + ``delete``.
 
 Local accounts are driven by the ``Microsoft.PowerShell.LocalAccounts``
 cmdlets (``Get-LocalUser`` / ``New-LocalUser`` / ``Set-LocalUser`` /
 ``Enable-LocalUser`` / ``Disable-LocalUser`` / ``Remove-LocalUser``) over the
 shared PowerShell-over-SSH transport. ``delete`` is ``dangerous`` +
 ``requires_approval`` (the rke2 mold — irreversible account removal parks for
-a human decision); ``create`` / ``set`` are ``caution``.
+a human decision); ``create`` / ``set`` are ``dangerous``.
 
 No plaintext password on the wire (deliberate)
 ----------------------------------------------
@@ -43,11 +43,13 @@ References
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.winsrv.ops import SSH_TRANSPORT_NOTE, WinsrvOp, normalise_json_rows
 from meho_backplane.operations import register_plain_fields
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -105,7 +107,7 @@ async def winsrv_localuser_create(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``winsrv.localuser.create`` (caution) — ``New-LocalUser -NoPassword``.
+    """Handler for ``winsrv.localuser.create`` (dangerous) — ``New-LocalUser -NoPassword``.
 
     Creates a local account with no password (see the module docstring — a
     plaintext password can't ride the pwsh transport). Optional ``full_name``
@@ -143,7 +145,7 @@ async def winsrv_localuser_set(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``winsrv.localuser.set`` (caution) — ``Set-LocalUser`` + enable/disable.
+    """Handler for ``winsrv.localuser.set`` (dangerous) — ``Set-LocalUser`` + enable/disable.
 
     Applies the supplied account attributes (``full_name`` / ``description``
     / ``password_never_expires``) via ``Set-LocalUser`` and, when ``enabled``
@@ -259,6 +261,9 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate local user accounts, their enabled state, and "
@@ -275,14 +280,14 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
     WinsrvOp(
         op_id="winsrv.localuser.create",
         handler_attr="winsrv_localuser_create",
-        summary="Create a local user via ``New-LocalUser -NoPassword`` (caution).",
+        summary="Create a local user via ``New-LocalUser -NoPassword``.",
         description=(
             "Runs ``New-LocalUser -Name <name> -NoPassword`` with optional "
             "``full_name`` / ``description`` and disabled / never-expires / "
             "may-not-change-password toggles. The account is created WITHOUT "
             "a password — a plaintext password cannot ride the pwsh transport "
             "(see the connector doc); provision it out of band or via the "
-            "domain (msad). safety_level=caution."
+            "domain (msad)."
         ),
         parameter_schema={
             "type": "object",
@@ -309,7 +314,7 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
         response_schema=_USER_WRITE_RESPONSE_SCHEMA,
         group_key="localusers",
         tags=("write", "localuser", "create"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=False,
         effect="change",
         deletes=False,
@@ -317,11 +322,13 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         changes_rights=True,
         llm_instructions={
             "when_to_use": (
                 "Create a local user account (no password — set it out of "
-                "band). Recoverable; safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "band). Recoverable. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "name": "Required. The local account name.",
@@ -336,13 +343,13 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
     WinsrvOp(
         op_id="winsrv.localuser.set",
         handler_attr="winsrv_localuser_set",
-        summary="Update a local user's attributes / enabled state (caution).",
+        summary="Update a local user's attributes / enabled state.",
         description=(
             "Applies ``full_name`` / ``description`` / "
             "``password_never_expires`` via ``Set-LocalUser`` and toggles the "
             "account via ``Enable-LocalUser`` / ``Disable-LocalUser`` when "
             "``enabled`` is supplied. Never touches the password. At least "
-            "one attribute is required. safety_level=caution."
+            "one attribute is required."
         ),
         parameter_schema={
             "type": "object",
@@ -365,20 +372,22 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
         response_schema=_USER_WRITE_RESPONSE_SCHEMA,
         group_key="localusers",
         tags=("write", "localuser", "set"),
-        safety_level="caution",
-        requires_approval=False,
+        safety_level="dangerous",
+        requires_approval=True,
         effect="change",
         deletes=False,
         cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         changes_rights=True,
         llm_instructions={
             "when_to_use": (
                 "Update a local account's display name, description, "
                 "password-never-expires flag, or enabled state. Never touches "
-                "the password. Recoverable; safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "the password. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "name": "Required. The local account name.",
@@ -425,6 +434,8 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         hard_to_undo="deletes",
         changes_rights=True,
         llm_instructions={
@@ -441,3 +452,39 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
 
 # ISO dates about each user's password, never the password.
 register_plain_fields("winsrv.localuser.list", ("PasswordLastSet", "PasswordExpires"))
+
+
+def _localuser_set_commands(params: Mapping[str, Any]) -> list[str]:
+    name = ps_single_quote(str(params.get("name")))
+    values: list[str] = []
+    if params.get("full_name") is not None:
+        values.append(f"-FullName {ps_single_quote(str(params['full_name']))}")
+    if params.get("description") is not None:
+        values.append(f"-Description {ps_single_quote(str(params['description']))}")
+    if params.get("password_never_expires") is not None:
+        flag = "$true" if params["password_never_expires"] else "$false"
+        values.append(f"-PasswordNeverExpires {flag}")
+    commands = [f"Set-LocalUser -Name {name} {' '.join(values)}"] if values else []
+    if params.get("enabled") is True:
+        commands.append(f"Enable-LocalUser -Name {name}")
+    elif params.get("enabled") is False:
+        commands.append(f"Disable-LocalUser -Name {name}")
+    return commands
+
+
+def _localuser_set_sentence(params: Mapping[str, Any]) -> str:
+    commands = _localuser_set_commands(params)
+    if not commands:
+        return (
+            "MEHO refuses this call and sends nothing: it needs at least one of full_name, "
+            "description, password_never_expires or enabled. MEHO cannot undo this change."
+        )
+    return (
+        "MEHO checks that the call sets at least one of full_name, description, "
+        "password_never_expires or enabled. When a check fails, MEHO refuses the call and "
+        f"sends nothing. Otherwise it runs {'; '.join(commands)} on the Windows server. "
+        "MEHO cannot undo this change."
+    )
+
+
+register_effect_sentence("winsrv.localuser.set", _localuser_set_sentence)

@@ -172,7 +172,8 @@ async def test_copy_waits_for_approval_runs_once_audits_and_reads_back(
     assert harbor.copies == []
 
     # 2) A different person approves once; the copy runs once, by digest.
-    approver = _operator("op-approver")
+    # The copy is dangerous: only an admin approves another person's change.
+    approver = _operator("op-approver").model_copy(update={"tenant_role": TenantRole.TENANT_ADMIN})
     async with get_sessionmaker()() as s:
         approved = await approve_request(s, request_id, operator=approver, params=None)
         await s.commit()

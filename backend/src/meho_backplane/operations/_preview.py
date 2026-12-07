@@ -126,6 +126,7 @@ __all__ = [
     "describe_preview_provenance",
     "grant_preview",
     "grant_preview_var",
+    "has_blast_radius_preview",
     "has_permission_preflight",
     "has_preview_builder",
     "preview_failure_reason",
@@ -515,6 +516,11 @@ _CARD_WARNINGS: dict[str, CardWarnings] = {}
 #: ``op_id`` -> registered preview builder. Opt-in: absence ⇒ no preview.
 _PREVIEW_BUILDERS: dict[str, PreviewBuilder] = {}
 
+#: The op ids whose registered builder gives the "what else is affected"
+#: block (:data:`BLAST_RADIUS_KEY`). Set only by
+#: :func:`register_preview_builder`, never by a call.
+_BLAST_RADIUS_PREVIEWS: set[str] = set()
+
 #: ``op_id`` -> the step that runs on the builder's preview (:func:`register_preview_last_step`).
 _PREVIEW_LAST_STEPS: dict[str, PreviewLastStep] = {}
 
@@ -555,13 +561,36 @@ _PERMISSION_PREFLIGHTS: dict[str, PermissionPreflight] = {}
 _CARD_PARAM_ECHOES: dict[str, dict[str, Callable[[PreviewContext], Any]]] = {}
 
 
-def register_preview_builder(op_id: str, builder: PreviewBuilder) -> None:
+def register_preview_builder(
+    op_id: str, builder: PreviewBuilder, *, blast_radius: bool = False
+) -> None:
     """Register *builder* as the preview computation for *op_id*.
 
-    Idempotent re-registration overwrites -- registration happens at
-    import time so a re-import (test reload) is a no-op-equivalent.
+    *blast_radius* is true when *builder* gives the "what else is affected"
+    block (:data:`BLAST_RADIUS_KEY`) that MEHO needs before a
+    ``destructive`` call may wait for approval. The level code reads it
+    (:func:`has_blast_radius_preview`). A builder that fails for one call
+    does not change it.
+
+    Idempotent re-registration overwrites the builder and the mark --
+    registration happens at import time so a re-import (test reload) is a
+    no-op-equivalent.
     """
     _PREVIEW_BUILDERS[op_id] = builder
+    if blast_radius:
+        _BLAST_RADIUS_PREVIEWS.add(op_id)
+    else:
+        _BLAST_RADIUS_PREVIEWS.discard(op_id)
+
+
+def has_blast_radius_preview(op_id: str) -> bool:
+    """True when the registered builder of *op_id* gives the "what else is affected" block.
+
+    The code that registers the builder says so
+    (``register_preview_builder(..., blast_radius=True)``). The input of a
+    call never changes the answer.
+    """
+    return op_id in _BLAST_RADIUS_PREVIEWS
 
 
 def register_card_param_echo(op_id: str, param: str, echo: Callable[[PreviewContext], Any]) -> None:

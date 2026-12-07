@@ -128,12 +128,15 @@ async def _insert_run(
         return run.id
 
 
-@pytest.mark.usefixtures("person_token_writes_run_at_once")
 @pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)
 async def test_async_call_returns_pending_then_the_stored_result(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
-    """Start a real governed write in async mode, then read its result by run_id."""
+    """Start a real governed write in async mode, then read its result by run_id.
+
+    The write has the approval mark, so the run ends with the stored
+    waiting answer: the call waits for approval.
+    """
     client, _op = client_with_operator
     base = {"connector_id": _CONNECTOR, "op_id": _OP}
     started = _structured(
@@ -155,7 +158,8 @@ async def test_async_call_returns_pending_then_the_stored_result(
             break
         await asyncio.sleep(0.05)
 
-    assert final["status"] == "ok", final
+    assert final["status"] == "awaiting_approval", final
+    assert uuid.UUID(final["extras"]["approval_request_id"])
     assert uuid.UUID(final["audit_id"])
     assert final["extras"]["run_id"] == run_id
     assert final["extras"]["run_status"] == OperationRunStatus.SUCCEEDED.value
@@ -348,13 +352,15 @@ def test_async_controls_are_declared_on_the_input_schema() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("person_token_writes_run_at_once")
 @pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)
 def test_one_waiting_check_gets_the_result_of_a_run_that_ends_during_the_wait(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Start a real governed write, then one check with ``wait_seconds`` gets its result."""
+    """Start a real governed write, then one check with ``wait_seconds`` gets its result.
+
+    The write has the approval mark, so the result is the stored waiting answer.
+    """
     # A large recheck interval: only the end of the local task can wake the wait.
     monkeypatch.setattr(OperationRunService, "wait_recheck_seconds", 30.0)
     client, _op = client_with_operator
@@ -369,7 +375,8 @@ def test_one_waiting_check_gets_the_result_of_a_run_that_ends_during_the_wait(
     before = time.monotonic()
     final = _structured(_call(client, {**base, "run_id": run_id, "wait_seconds": 20}, req_id=2))
 
-    assert final["status"] == "ok", final
+    assert final["status"] == "awaiting_approval", final
+    assert uuid.UUID(final["extras"]["approval_request_id"])
     assert uuid.UUID(final["audit_id"])
     assert final["extras"]["run_status"] == OperationRunStatus.SUCCEEDED.value
     assert time.monotonic() - before < coverage_time_limit(15)

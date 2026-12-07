@@ -435,9 +435,7 @@ async def test_a_change_follows_no_redirect_to_another_path(
         assert message == "HTTP 303 redirect after PUT 127.0.0.1"
         assert "another resource at 127.0.0.1." in (result.error or "")
     else:
-        assert message == "Redirect response 303 from 127.0.0.1 to <unparseable-location>, " + (
-            "not followed."
-        )
+        assert message == "Redirect response 303 from 127.0.0.1 to 127.0.0.1, not followed."
     [event] = _refusals(events)
     assert event["event"] == "connector_redirect_not_followed_on_change"
     assert (event["from_url"], event["location"]) == ("127.0.0.1", "127.0.0.1")

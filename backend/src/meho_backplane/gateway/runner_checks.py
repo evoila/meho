@@ -89,6 +89,7 @@ from meho_backplane.checks.investigate import (
 )
 from meho_backplane.checks.park_notify import ParkNotice, schedule_sensor_parked_notification
 from meho_backplane.checks.repository import accelerate_sensor_next_fire, record_sensor_result
+from meho_backplane.checks.runner import UNNAMED_ERROR, is_error_name, rule_error_text
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     RunnerAssignmentRow,
@@ -98,9 +99,7 @@ from meho_backplane.db.models import (
     SensorStatus,
 )
 from meho_backplane.gateway.repository import ingest_new_results, lock_assignment_row
-from meho_backplane.input_refusal import error_text
 from meho_backplane.metrics import RUNNER_CHECK_RESULTS_TOTAL
-from meho_backplane.operations._errors import _sanitize_free_text
 from meho_backplane.runner.result_clean import clean_result
 from meho_backplane.runner.wire import (
     SET_ASIDE_NOTICES_MAX,
@@ -119,6 +118,7 @@ __all__ = [
     "ScreenedBatch",
     "SetAsideNotSavedError",
     "after_commit",
+    "error_class_only",
     "ingest_and_count",
     "mark_left_off_sensors",
     "mark_runner_sensors_unknown",
@@ -227,6 +227,20 @@ def _answer_bytes(result: RunnerResult) -> int:
     return len(json.dumps(result.result, separators=(",", ":"), default=str).encode("utf-8"))
 
 
+def error_class_only(item: RunnerResult) -> RunnerResult:
+    """*item* with its error text cut to the leading error class name.
+
+    A text that does not start with ``<name>:``, where ``<name>`` is an error
+    name (:func:`~meho_backplane.checks.runner.is_error_name`), gives
+    :data:`UNNAMED_ERROR`.
+    """
+    if not item.error:
+        return item
+    head, colon, _ = item.error.partition(":")
+    kept = head if colon and is_error_name(head) else UNNAMED_ERROR
+    return item.model_copy(update={"error": kept})
+
+
 def screen_batch(
     results: list[RunnerResult],
     received_at: datetime,
@@ -304,7 +318,7 @@ def _outcome_for(
         spec = AssertionSpec.model_validate(sensor.assertion)
         return evaluate_assertion(spec, item.result, now=received_at)
     except Exception as exc:
-        return _unknown("assertion_evaluation_error", error=_sanitize_free_text(error_text(exc)))
+        return _unknown("assertion_evaluation_error", error=rule_error_text(exc))
 
 
 def _cleaned(item: RunnerResult, sensor: Sensor | None, tenant_id: uuid.UUID) -> RunnerResult:

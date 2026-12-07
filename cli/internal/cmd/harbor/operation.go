@@ -119,8 +119,7 @@ func newOperationCallCmd() *cobra.Command {
 			"dedicated alias yet.\n\n" +
 			"A destructive op needs --preview-hash: run `meho operation preview\n" +
 			"harbor-rest-2.x <op_id>` with the same --target and --params first, then\n" +
-			"pass its preview_hash here. The call then waits until a second\n" +
-			"person approves it.\n\n" +
+			"pass its preview_hash here. The call then waits for approval.\n\n" +
 			"Exit codes mirror meho operation call.",
 		Example: "  meho harbor operation call harbor.about --target prod-harbor\n" +
 			"  meho harbor operation call harbor.project.list --target prod-harbor --json",

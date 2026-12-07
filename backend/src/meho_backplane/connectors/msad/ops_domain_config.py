@@ -7,10 +7,10 @@
   (``Get-ADDefaultDomainPasswordPolicy``) and the join limit: how many
   computers a normal user may join to the domain (the
   ``ms-DS-MachineAccountQuota`` attribute of the domain object).
-* ``msad.domain.password-policy.set`` (caution, approval) --
+* ``msad.domain.password-policy.set`` (dangerous, approval) --
   ``Set-ADDefaultDomainPasswordPolicy`` with the values the caller gives.
   Reversible encryption is deliberately not offered.
-* ``msad.domain.machine-account-quota.set`` (caution, approval) --
+* ``msad.domain.machine-account-quota.set`` (dangerous, approval) --
   ``Set-ADDomain -Replace @{'ms-DS-MachineAccountQuota' = <n>}``.
 
 Both changes read the settings back and return them. The same values give the
@@ -142,7 +142,7 @@ async def msad_domain_password_policy_set(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``msad.domain.password-policy.set`` (caution, approval)."""
+    """Handler for ``msad.domain.password-policy.set`` (dangerous, approval)."""
     arguments = password_policy_arguments(params)
     script = (
         "$ErrorActionPreference = 'Stop'; "
@@ -159,7 +159,7 @@ async def msad_domain_machine_account_quota_set(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``msad.domain.machine-account-quota.set`` (caution, approval)."""
+    """Handler for ``msad.domain.machine-account-quota.set`` (dangerous, approval)."""
     quota = _bounded_int("quota", params.get("quota"), 0, MAX_MACHINE_ACCOUNT_QUOTA)
     script = (
         "$ErrorActionPreference = 'Stop'; "
@@ -268,6 +268,9 @@ DOMAIN_CONFIG_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_call": (
                 "Call to check the domain-wide settings of a new or existing domain in "
@@ -311,7 +314,7 @@ DOMAIN_CONFIG_OPS: tuple[MsadOp, ...] = (
         response_schema=_WRITE_RESPONSE_SCHEMA,
         group_key="domain-config",
         tags=("write", "domain", "password-policy"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=False,
@@ -319,6 +322,8 @@ DOMAIN_CONFIG_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         changes_rights=True,
         llm_instructions={
             "when_to_call": (
@@ -367,7 +372,7 @@ DOMAIN_CONFIG_OPS: tuple[MsadOp, ...] = (
         response_schema=_WRITE_RESPONSE_SCHEMA,
         group_key="domain-config",
         tags=("write", "domain", "join-limit"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=False,
@@ -375,6 +380,8 @@ DOMAIN_CONFIG_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         changes_rights=True,
         llm_instructions={
             "when_to_call": (

@@ -112,7 +112,7 @@ trust-auth TDS path.
 ## Op surface (14 ops across four groups)
 
 Safety tier per op follows the Initiative #3259 satellite table — reads
-`safe`, a recoverable write `caution`, destructive / data-overwriting writes
+`safe`, a write `caution`, destructive / data-overwriting writes
 `dangerous` + `requires_approval` (satellite-excluded; a dispatch parks for a
 human decision).
 
@@ -130,7 +130,7 @@ human decision).
 | `mssql.ha.fci` | ha | safe | `sys.dm_os_cluster_nodes` + `SERVERPROPERTY('IsClustered')` |
 | `mssql.ha.sync-health` | ha | safe | `sys.dm_hadr_database_replica_states` |
 | `mssql.backup.history` | backup | safe | `msdb.dbo.backupset` |
-| `mssql.backup.database` | backup | **caution** | `BACKUP DATABASE ... TO DISK`. It overwrites an older backup at the same path: that older backup is gone. |
+| `mssql.backup.database` | backup | **dangerous** | `BACKUP DATABASE ... TO DISK`. It overwrites an older backup at the same path: that older backup is gone. |
 | `mssql.backup.restore` | backup | **dangerous + approval** | `RESTORE DATABASE ... FROM DISK` (overwrites) |
 
 The `ha` group is the migration-validation surface: an operator confirms an
@@ -141,9 +141,14 @@ Note the two deliberate tier choices, per the issue text: **`create` is
 `dangerous`+approval** (not `caution`) — a database create is a schema-level
 mutation on a governed instance that consumes resources and can collide with
 existing state, so policy treats it as dangerous alongside `drop`; **`restore`
-is `dangerous`+approval** because it overwrites the target database, while
-`backup` is only `caution` (it produces a file and is recoverable). It
-overwrites an older backup at the same path: that older backup is gone.
+is `dangerous`+approval** because it overwrites the target database, and
+`backup` is `dangerous`+approval too (it produces a file). It overwrites an older
+backup at the same path: that older backup is gone, so `backup` declares
+`cannot_be_undone`.
+
+For `mssql.backup.database` and `mssql.backup.restore`, `path` is an address
+from the caller: it can be a network share that SQL Server connects to. So a
+standing grant does not cover them, and a person approves each call.
 
 Every list op returns the `{rows, total}` envelope the JSONFlux reducer keys
 on (it detects the single `rows` collection and materialises it into a result

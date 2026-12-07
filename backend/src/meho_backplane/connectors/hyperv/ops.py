@@ -16,7 +16,8 @@ JSONFlux envelope for list reads, and the ``rke2`` approval-parked-write mold
 for its destructive ops (checkpoint revert / delete).
 
 Op surface (19 ops across six groups; safety tier per the Initiative #3259
-satellite table — reads ``safe``, recoverable writes ``caution``, destructive
+satellite table — reads ``safe``, recoverable writes ``caution`` (``power.stop``
+is ``dangerous`` + ``requires_approval`` by its facts), destructive
 ``dangerous`` + ``requires_approval``):
 
 * ``hyperv.about``              [safe]   identity canary (OS + Hyper-V module + hypervisor).
@@ -37,7 +38,7 @@ satellite table — reads ``safe``, recoverable writes ``caution``, destructive
 * ``hyperv.checkpoints.delete`` [dangerous+approval]   Remove-VMSnapshot.
 * ``hyperv.export.vm``          [caution]              Export-VM (the migration seed; long-running).
 * ``hyperv.power.start``        [caution]              Start-VM (source-side cutover verb).
-* ``hyperv.power.stop``         [caution]              Stop-VM (graceful / turn-off / save).
+* ``hyperv.power.stop``         [dangerous]              Stop-VM (graceful / turn-off / save).
 
 **Explicit non-goals in this increment** (named so the scoping is on record):
 VM create / delete on Hyper-V (we manage the source, we do not build on it),
@@ -52,20 +53,25 @@ and :mod:`~meho_backplane.connectors.msad.ops`; the composition pattern
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from meho_backplane.connectors._shared.pwsh import pwsh_run
+from meho_backplane.operations.attribute_rules import Credential
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
     from meho_backplane.connectors.hyperv.connector import HypervConnector
 
 __all__ = [
+    "DRIVE_LETTER_PATH_PATTERN",
     "HYPERV_OPS",
     "HYPERV_WHEN_TO_USE_BY_GROUP",
     "SSH_TRANSPORT_NOTE",
     "HypervOp",
+    "drive_letter_path",
+    "has_drive_letter",
     "hyperv_list_read",
     "normalise_json_rows",
 ]
@@ -129,7 +135,8 @@ HYPERV_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "Use for the source-side cutover verbs: start a VM "
         "(``hyperv.power.start``) and stop one (``hyperv.power.stop`` — graceful "
         "guest shutdown by default, ``turnoff`` for a hard power-off, or "
-        "``save`` to suspend). Both ``caution`` — recoverable (a stopped VM can "
+        "``save`` to suspend). Start is ``caution`` and stop is ``dangerous`` "
+        "with approval; both are recoverable (a stopped VM can "
         "be started again). Stop the source VM as the final cutover step once "
         "the target VMware VM is validated."
     ),
@@ -145,6 +152,32 @@ SSH_TRANSPORT_NOTE: str = (
     "through asyncssh) driving the Windows PowerShell 5.1 Hyper-V module "
     "cmdlets on the Hyper-V host."
 )
+
+
+#: A path that starts with a drive letter, a colon and a slash (C:\VMs or
+#: C:/VMs). It is the ``pattern`` of every caller ``path`` input of this
+#: connector, and the handlers check it again.
+DRIVE_LETTER_PATH_PATTERN: Final[str] = r"^[A-Za-z]:[\\/]"
+
+_DRIVE_LETTER_PATH: Final[re.Pattern[str]] = re.compile(DRIVE_LETTER_PATH_PATTERN)
+
+
+def has_drive_letter(path: object) -> bool:
+    """Whether *path* starts with a drive letter, a colon and a slash.
+
+    The rule is :data:`DRIVE_LETTER_PATH_PATTERN`.
+    """
+    return isinstance(path, str) and _DRIVE_LETTER_PATH.match(path) is not None
+
+
+def drive_letter_path(path: object) -> str:
+    """Return *path* when it starts with a drive letter, a colon and a slash.
+
+    Any other *path* raises ``ValueError``.
+    """
+    if not has_drive_letter(path):
+        raise ValueError(f"path must start with a drive letter, a colon and a slash; got {path!r}")
+    return str(path)
 
 
 @dataclass(frozen=True)
@@ -173,13 +206,15 @@ class HypervOp:
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool = False
+    changes_rights: bool | None = None
     effect: Literal["read", "change"] | None = None
     deletes: bool | None = None
     cannot_be_undone: bool | None = None
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
 
 
 def normalise_json_rows(payload: Any) -> list[dict[str, Any]]:
@@ -282,6 +317,9 @@ _HYPERV_ABOUT_OP = HypervOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator wants to identify the Hyper-V host behind a "

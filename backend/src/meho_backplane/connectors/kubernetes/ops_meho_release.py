@@ -41,7 +41,7 @@ trace (``redaction.py``, ``_wire_span.py``).
 
 ``host`` is an address the caller gives. It carries
 ``x-meho-caller-address: true``, so MEHO runs the op at risk level
-``caution`` and waits for approval (``operations/caller_address.py``). The
+``dangerous`` and waits for approval (``operations/caller_address.py``). The
 op still changes nothing. ``host`` is dialed through the address-pinning
 transport, so the same address check as for a target applies
 (``MEHO_TARGET_SSRF_ALLOWLIST``).
@@ -577,9 +577,10 @@ MEHO_RELEASE_OPS: tuple[KubernetesOp, ...] = (
         response_schema=K8S_MEHO_RELEASE_INFO_RESPONSE_SCHEMA,
         group_key="cluster",
         tags=("read-only", "release", "helm", "meho"),
-        # ``host`` is an address the caller gives, so MEHO applies the floor
+        # ``host`` is an address the caller gives, so the operation registers
+        # at ``dangerous`` with approval. MEHO also applies the floor
         # (caution + approval, ``operations/caller_address.py``) either way.
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="read",
         deletes=False,
@@ -587,6 +588,9 @@ MEHO_RELEASE_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=True,
         llm_instructions=K8S_MEHO_RELEASE_INFO_LLM_INSTRUCTIONS,
     ),
 )

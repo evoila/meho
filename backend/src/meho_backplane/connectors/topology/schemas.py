@@ -435,8 +435,7 @@ BULK_IMPORT_TOOL_INPUT_SCHEMA: dict[str, Any] = {
                 "create/update/conflict plan without writing anything "
                 "and without parking — the free, read-shaped propose "
                 "step. When false, applies the whole batch atomically "
-                "(all-or-nothing): a human tenant_admin executes "
-                "immediately, an agent principal parks the batch as one "
+                "(all-or-nothing): an agent principal parks the batch as one "
                 "`ApprovalRequest` for a human to approve."
             ),
         },

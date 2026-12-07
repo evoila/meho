@@ -20,6 +20,10 @@ resources that make up a running backplane:
 - Service — ClusterIP front-door for the Deployment, target port `http`.
 - Ingress — TLS-enabled external entry. The chart adds no cert-manager
   annotation itself; put one in `ingress.annotations` when you use it.
+  With `ingress.className: traefik` and TLS on, the chart adds
+  `traefik.ingress.kubernetes.io/router.entrypoints: websecure` (HTTPS
+  entry point only). A value that is not empty, set for the same key in
+  `ingress.annotations`, wins; an empty value counts as not set.
 - ConfigMap — non-secret env (Keycloak URLs, Vault address, pool sizes,
   `FORWARDED_ALLOW_IPS` for the uvicorn proxy-header trust list, and
   `MEHO_TARGET_SSRF_ALLOWLIST` — the operator-scoped opt-out for the
@@ -2539,6 +2543,43 @@ middleware on purpose:
 - `_app_with_middleware` in `tests/test_work_ref_rule.py` wraps a bare app for
   the header refusal tests, and the file reads no audit row.
 
+### The embedding model in a unit run (#7718)
+
+Every test that starts the app loads the embedding model
+(`_preload_embedding_model` in `main.py`). Each test worker keeps the model
+in its own folder (`_shared_model_cache_dir` in `backend/tests/conftest.py`),
+so the workers never write into one folder at the same time.
+
+In CI the step "Embedding-model drift guard" fills `.fastembed-cache` before
+pytest starts. These jobs set `MEHO_TEST_MODEL_CACHE_SEED` to that folder in
+their pytest step:
+
+- the unit shards,
+- the coverage shards,
+- `python-outside-backend` (#7734): its test list holds
+  `test_operations_meta_tools.py`, which loads the real model.
+
+Each worker then starts with a copy of the folder (about 65 MB), and
+fastembed loads the model from disk with no network call. Before this, each worker downloaded the model from HuggingFace
+in the setup of its first app test. On busy runners that download took 3 to
+6 minutes, and the test ran past its 180 second limit.
+
+When `MEHO_TEST_MODEL_CACHE_SEED` is set but the folder holds no model file
+(`*.onnx`), the tests fail with a clear message. The
+`python-outside-backend` step also sets `HF_HUB_OFFLINE=1`, because none of
+its tests download anything.
+
+The other jobs do not load the real model today: the integration shards,
+the timing tests and the light tests. A job whose tests start to load it
+needs the same two steps (the model cache and the drift guard) and the
+seed in its pytest step. On your own machine leave it unset (each worker downloads
+the model once), or fill a folder once and point it there:
+
+```bash
+MEHO_WARM_CACHE_DIR=/tmp/meho-model uv run python -m meho_backplane.retrieval.warm
+MEHO_TEST_MODEL_CACHE_SEED=/tmp/meho-model uv run pytest tests/test_mcp_tools_topology.py
+```
+
 ### Sharded integration lane (#5384)
 
 The integration tests ran as one serial job. By October 2026 its pytest
@@ -3207,6 +3248,14 @@ misses can install them. When neither is true, the check fails. It only
 checks: it installs nothing and changes no apt file. The setting
 `MEHO_CI_I18N_DIR` gives another folder than `/usr/share/i18n`; the tests
 use it for their fake locale files.
+
+The check asks the archive for a file, not for a folder:
+`dists/<release>/InRelease`, which every release has. The archive can
+answer 403 for a folder while its files answer 200. `<release>` is the
+release name of the runner image (for example `noble`), from
+`UBUNTU_CODENAME` or else `VERSION_CODENAME` in `/etc/os-release`. Without
+a release name the check fails. The setting `MEHO_CI_OS_RELEASE` gives
+another file than `/etc/os-release`; the tests use it.
 
 In the worst case that still passes, the five hosts and the archive take 11
 minutes (two tries of 30 seconds, two pauses and a third try of 30 seconds
@@ -4224,7 +4273,7 @@ their isolation posture:
 | `ci.yml` | yes (build/test/lint) | fork guard on every job that can use an own pool (skip on fork PR). Six jobs run on a fork PR (#4835): `changes`, `python-lint`, `go-lint-test`, `cli-api-snapshot-freshness`, `helm-lint-template` and the fan-in `python-unit-lane`. They use hosted runners on a pull request and read no secret. The fan-in says in its step summary that the unit shards did not run. `CONTRIBUTING.md`, "Pull requests from forks", has the maintainer steps |
 | `image.yml` | yes (Docker build) | fork guard (skip on fork PR) on the `build` job, which runs on GitHub-hosted `ubuntu-latest` for pull requests and on `meho-runners-ci` only for `main` and tag pushes |
 | `chart.yml` | yes (helm template) | fork guard on the `validate` job, which runs on GitHub-hosted `ubuntu-latest`; publish/verify jobs are `push`-only |
-| `pr-smoke.yml` | yes (`pull_request_target`) | fork guard + `environment: rke2-ci` + PR-head-SHA checkout + isolated `pr-smoke` cache scope |
+| `pr-smoke.yml` | yes (`pull_request_target`), but turned off for now: only `workflow_dispatch` (see "Turned off for now") | fork guard + `environment: rke2-ci` + PR-head-SHA checkout + isolated `pr-smoke` cache scope |
 | `migration-compat.yml` | yes (runs `check_migration_compat.py`) | **route**: fork PR → disposable GitHub-hosted runner |
 | `migration-heads.yml` | yes (runs `check_migration_heads.py`) | **hosted runner** for every event, also the merge queue (#6350); the `recheck-open-prs` job is `push`-only, runs on `ubuntu-latest` from a checkout of `main`, and only reads PR migration files (never runs PR code) |
 | `dependency-license-check.yml` | yes (`pip install -e ./backend` runs the build backend) | **route**, all 3 jobs (#6325); the jobs are skipped in the merge queue (#6350) |
@@ -4352,6 +4401,10 @@ Own pools have no `gh` program: a job that needs it installs it in a step.
 
 Every workflow that runs on `pull_request` also has `concurrency` with
 `cancel-in-progress`, so a new push cancels the run of the old commit.
+In `compat-gates.yml` only the runs for new commits share a group, so a
+new commit cancels the run of the old one. A run for a label or a text change has a group of its own
+(made from its run id), so it is never cancelled; see
+`docs/codebase/compat-gates.md`.
 For `merge_group` it is always off, because a cancelled queue check
 fails the merge. `test_pull_request_workflows_cancel_old_runs_but_not_merge_group`
 checks this.
@@ -4411,11 +4464,42 @@ MEHO.X's failure mode — every code path that ships through G2.0–G2.6
 closes the real-target feedback loop on a real Kubernetes API before
 merge, not against mocks.
 
+### Turned off for now
+
+The smoke test is off. No pull request starts it, so no pull request
+shows a `pr-smoke` check.
+
+- **Why.** The smoke job never ran: the cluster sign-in and the GitHub
+  environment `rke2-ci` are not ready, so every run was skipped. Since
+  2 December 2026, GitHub did not start the workflow at all. Every run
+  ended with "startup_failure", and every pull request showed one
+  failed check that meant nothing.
+- **How it is off.** The only trigger is `workflow_dispatch` (start by
+  hand). A run started by hand is skipped: the event has no pull
+  request, so the job-level gate below is false.
+- **What turns it on.** All of these:
+  1. The cluster sign-in and RBAC are ready
+     ([`docs/cross-repo/ci-cluster-coordination.md`](../cross-repo/ci-cluster-coordination.md)).
+  2. The GitHub environment `rke2-ci` exists, with required reviewers
+     (see "`pull_request_target` environment approval" above).
+  3. The sign-in values are set: the secret `RKE2_CA_CERT`, the variable
+     `RKE2_API_SERVER` and the secret `RKE2_OIDC_AUDIENCE` (Option A), or
+     the smoke cluster's kubeconfig secret (Option B). The audience is
+     read as a secret, like the other internal names (see "Internal
+     names come from repository secrets").
+  4. The repository variable `RKE2_SMOKE_ENABLED` is `true`.
+  5. A pull request puts the `pull_request_target` trigger below back in
+     place of `workflow_dispatch`. The comment at `on:` in the workflow
+     has the exact lines. `test_ci_pr_smoke_off.py` and the `pr-smoke.yml`
+     case in `test_ci_fork_runner_isolation.py` then need the same change.
+
+The rest of this section describes the workflow as it runs when it is on.
+
 ### Trigger and concurrency
 
 | Property | Value |
 | --- | --- |
-| Event | `pull_request_target` against `main` (`opened`, `synchronize`, `reopened`) |
+| Event (when on) | `pull_request_target` against `main` (`opened`, `synchronize`, `reopened`); today only `workflow_dispatch` |
 | Runner | `meho-runners-ci` (self-hosted) |
 | Concurrency group | `pr-smoke-${{ github.event.pull_request.number }}` with `cancel-in-progress: true` |
 | Permissions | `contents: read`, `packages: write`, `id-token: write`, `pull-requests: write` |
@@ -4450,10 +4534,8 @@ consumer's own repo, not in this repo — see
 for the full contract (Section 1: auth options; Section 2: RBAC verb
 set; Verification: end-to-end check).
 
-The workflow ships now and **fails-skip** (skipped at job level, not
-red) while the consumer side is still being provisioned. Once auth
-lands, the gate flips on automatically — no workflow edit required.
-The gate is:
+When the trigger is on, the job is **skipped** at job level (not red)
+while the consumer side is still being provisioned. The gate is:
 
 ```yaml
 if: |

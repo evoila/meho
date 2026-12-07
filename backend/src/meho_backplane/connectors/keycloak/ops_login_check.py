@@ -30,12 +30,13 @@ user with 400 ``invalid_grant``; both are ``refused``. Any other answer (for
 example 400 ``unauthorized_client`` when the client has no direct access
 grants, or a 5xx) is ``error``.
 
-Why ``caution`` with approval
-=============================
+Why ``dangerous`` with approval
+===============================
 
 The op reads nothing secret back, but it writes a login event in Keycloak,
 and a refused try raises the user's failed-login count. So it is not
-``safe``, and every op that is not ``safe`` needs approval.
+``safe``, and every op that is not ``safe`` needs approval. It sends a
+password, so the rule table gives ``dangerous`` (rule ``credential``).
 
 The op id is pinned in
 :data:`~meho_backplane.broadcast.events._CREDENTIAL_WRITE_OPS`: the token
@@ -196,7 +197,7 @@ LOGIN_CHECK_OPS: tuple[KeycloakOp, ...] = (
         response_schema=_RESPONSE_SCHEMA,
         group_key="user_login_check",
         tags=("user", "login", "keycloak"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         llm_instructions={
             "when_to_call": (
@@ -232,6 +233,9 @@ LOGIN_CHECK_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="write",
+        changes_rights=False,
+        caller_address=False,
     ),
 )
 

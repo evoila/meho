@@ -238,7 +238,7 @@ class MssqlConnector(Connector):
     async def backup_database(
         self, operator: Operator, target: Target, params: dict[str, Any]
     ) -> dict[str, Any]:
-        """``mssql.backup.database`` (caution) -- ``BACKUP DATABASE ... TO DISK``."""
+        """``mssql.backup.database`` (dangerous) -- ``BACKUP DATABASE ... TO DISK``."""
         return await queries.backup_database(target, operator, params["database"], params["path"])
 
     async def backup_restore(
@@ -402,6 +402,8 @@ class MssqlConnector(Connector):
                 runs_caller_code=op.runs_caller_code,
                 turns_off_safeguard=op.turns_off_safeguard,
                 interrupts_service=op.interrupts_service,
+                credential=op.credential,
+                caller_address=op.caller_address,
                 hard_to_undo=op.hard_to_undo,
                 changes_rights=op.changes_rights,
                 llm_instructions=op.llm_instructions,

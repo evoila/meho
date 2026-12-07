@@ -139,7 +139,7 @@ APPROVAL_FLOW_OPS: tuple[KeycloakOp, ...] = (
         response_schema=_RESPONSE_SCHEMA,
         group_key="authflow_write",
         tags=("login-flow", "client", "keycloak"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         changes_rights=True,
         llm_instructions={
@@ -178,5 +178,7 @@ APPROVAL_FLOW_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
 )

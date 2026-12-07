@@ -28,7 +28,7 @@ optional `aliases`, `version`, `port`, `fqdn`, `secret_ref`,
 is refused.
 
 **Making a target always waits for a person**, like changing one
-(`targets.update`). `targets.register` is `caution` with
+(`targets.update`). `targets.register` is `dangerous` with
 `requires_approval`, and its `host` and `fqdn` carry the address marker
 (`x-meho-caller-address: true`). So every call waits until a person with
 `tenant_admin` approves it: an agent's call (also with an agent grant), a
@@ -319,6 +319,35 @@ The code is in `targets/high_risk.py`. No decision reads the mark yet.
   `host` or `hostaddr` query parameter (`?host=db1:5432&host=db2:5432`,
   or `?host=db1,db2`). A socket path is no host.
 
+**Every Keycloak target is high risk until a Platform Admin lowers it.**
+A target with the product `keycloak` counts as high risk, also when its
+address is not MEHO's login address. A second name or address of MEHO's
+own Keycloak (an IP, a second DNS name) then is high risk from the
+start. MEHO decides this from the stored product only and reads nothing
+from the target over the network.
+
+- The read surfaces show this default with the source `meho`. It is
+  never stored, and never copied to a target at the same address.
+- "Lowered" is stored as `high_risk=false` with `high_risk_source='admin'`
+  (`is_lowered`). A lowered Keycloak target is not high risk.
+- MEHO's own login address wins: a lowered target at that address is
+  high risk.
+- `apply_target_update` takes the lowering away when the `product`,
+  `host`, `port`, `fqdn`, `tls_server_name` or `extras.scheme` changes
+  (`drop_lowering_if_moved`, inside the row lock of the change), and the
+  product is `keycloak` before or after the change. The stored source
+  goes back to empty, so the target is high risk again. A `scheme` key
+  that is added or removed, or a value of another JSON type, is a change
+  too: `"scheme": null` is not the same as no `scheme`.
+- A change of other fields, for example the notes, keeps the lowering.
+  A high-risk target at the same `host` or `fqdn` does not take it away
+  either: `mark_after_write` copies no peer mark to a lowered Keycloak
+  target.
+- A target of another product keeps its stored pair on an address
+  change.
+- A write that does not go through `apply_target_update` (a direct
+  database update) keeps the lowering.
+
 Addresses are compared in lower case, without a trailing dot and
 without a port. A name is never resolved to an IP, or an IP to a name.
 When MEHO cannot read its settings, every Keycloak target counts as its
@@ -340,15 +369,17 @@ its `meho` mark when its address changes.
 - A fail-closed answer is not stored: a stored `meho` mark never goes
   away, and the reader gives the fail-closed answer by itself.
 
-**A target change never sets or clears the mark.** `high_risk` and
+**A target change never sets or clears the mark by a sent value.** It
+only takes a lowering away when the address changes (see above). `high_risk` and
 `high_risk_source` are not fields of `TargetCreate` or `TargetUpdate`,
 so a body that sends them gets 422. The two names are refused as keys
 of `extras` and `extras_changes` too (`refuse_mark_keys`).
 
 **Reading the mark.** `is_high_risk(target)` says yes when the stored
-mark is yes, or when `meho_own_reason` says yes now. The read surfaces
-show `high_risk_view(target)`: the same answer, and its source (`meho`
-for a component of MEHO that has no stored mark yet). They are
+mark is yes, when `meho_own_reason` says yes now, or when the target is
+a Keycloak target that is not lowered. The read surfaces show
+`high_risk_view(target)`: the same answer, and its source (`meho` for a
+target that is high risk by MEHO's default and has no stored mark). They are
 `GET /api/v1/targets`, `GET /api/v1/targets/{name}`, MCP
 `list_targets`, `meho targets list` (column `HIGH RISK`),
 `meho targets describe` (line `high_risk:`) and the console target
@@ -365,6 +396,39 @@ off, these answers are as before.
 `vault` row, a `postgres` row at the host of the database it runs on,
 and a `keycloak` row at the host of the Keycloak addresses in its
 environment.
+
+## A target that has never answered
+
+`meho_backplane.targets.never_answered` finds a target that has never
+answered. Both must be true:
+
+- its last probe failed: the stored `fingerprint` says `reachable: false`
+  (a target that was never probed does not count);
+- no call that MEHO sent to it came back with success.
+
+A call that came back with success is an audit row of a run operation on
+the target in its tenant: `method` `DISPATCH` and
+`payload["result_status"]` `ok`. The class is `operation_execution`, or
+`legacy_request` for rows written before migration `0106`. A change that
+stays inside MEHO, such as an annotation on the map, writes another
+`method` and does not count. A request row (`GET`, `POST`, ...) does not
+count either. A result that a remote runner sent does not count. A target
+that only a remote runner can reach keeps the warning. Create its checks
+with `force` (`--force` in the CLI).
+
+`never_answered_ids(session, tenant_id, targets)` looks up only the
+targets whose last probe failed, with one query of the audit log for
+them. The console target
+list shows a "never answered" badge next to the name. The target's own page
+shows the warning "This target has never answered". After a re-probe swaps
+the fingerprint card, the warning reads itself again from the page, so a
+probe that works removes it without a reload. Every way that makes a check
+on such a target refuses it unless it sets `force`: a sensor create (422
+`sensor_target_never_answered`, also named in a `sensor_connector_mismatch`
+refusal) and a dashboard file import (`dashboard_import_target_never_answered`)
+(`docs/codebase/sensor.md`). A sensor edit cannot change the target. Nothing
+blocks a call to the target. The warning goes away with the first good
+answer: a probe that works, or a call that works.
 
 ## Control flow — listing targets
 
@@ -830,20 +894,55 @@ A probe that cannot detect the system stores `reachable: false` and a
     message. No answer, card, stored result or log line holds any text of
     the store's error, which can hold a secret. A missing secret and one
     the store refuses keep MEHO's own answer for them. A `reachable: true` result is
-    stored as usual, because the system answered. A read that works later
-    in the same probe (a retry) empties the noted errors
-    (`note_secret_read_success`): the earlier failed read is then not the
-    cause, and the probe's result is the target's. A cancel passes too.
+    stored as usual, because the system answered. A read of the same
+    secret that works later in the same probe (a retry) removes the noted
+    errors of that secret (`note_secret_read_success`). The same secret
+    means the same store kind and parsed place, under any name: for Vault
+    the mount and the path, for Google the project, the secret name and the
+    version (`latest` when none is written). So `targets/x` and
+    `vault:targets/x` are one secret, and so are `gsm:p/s` and
+    `gsm:p/s/versions/latest`. The earlier failed
+    read is then not the cause, and the probe's result is the target's. A
+    good read of another secret removes nothing. A cancel passes too.
   - **The "Test connection" card** says "MEHO could not read the secret
     of the target from the secret store" for every error of that read,
     also one the store raised as an HTTP error (the card watches the
     secret reads of its probe itself), not a text about the system. A
     secret that is missing or that the store refuses keeps its own text.
+    When MEHO did not call the store at all, the card says so: the target
+    has no secret path, or its path is in a wrong form (a kind of store
+    that MEHO does not have, or a Vault path that starts with
+    `secret/data/`, or a Google path with no secret name). A Google project
+    that is not on MEHO's list of allowed projects gets its own text, which
+    names the project setting. Each failed read is noted once, as a
+    `SecretReadFailure` record: the store kind and the parsed place, and the
+    reason, set at the step where the read failed. The card shows the text
+    for the reason of the read that ended the probe: the newest failed read
+    that no good read cleared. The answer carries that reason.
+  - **The REST probe, `targets.probe` and the console re-probe** read the
+    same records: `fingerprint_or_unreachable` gives them to its caller.
+    The read of the target's field map (`check_secret_field_map_sources`)
+    runs first, under the same watch, for every kind, also for the Vault
+    and OpenBao kinds. When a probe ends with an error and a failed read at
+    the store is on record, one function (`secret_read_answer`) builds the
+    answer from the newest such record, whatever error the connector
+    raises (also its own error that repeats the store's text), never from
+    an error's text: the store's HTTP status (`store_error_status`, for
+    FastAPI's and Starlette's `HTTPException`) and the fixed message; else
+    MEHO's usual `fingerprint_failed` 500 with the class of the store's
+    error and the fixed message. The `targets.probe` error starts with the
+    store's status. A connector's own message is used only when no failed
+    read at the store is on record. Before MEHO's answer replaces the
+    store's error, that error is logged once as `vault_request_failed`,
+    with the store's request ID and, during a probe, no store text.
   - **The answer with the switch off.** An error that v0.49.0 answered as
     an error (one the connector lets out, and one of a catch this change
     added, such as the Kubernetes fingerprint's) is that error again: the
     REST probe and `targets.probe` answer the `fingerprint_failed` error of
-    v0.49.0, nothing is stored, and the stored result stays. With the
+    v0.49.0, nothing is stored, and the stored result stays. One answer
+    differs from v0.49.0 on purpose: a secret store error that the
+    connector lets out keeps the status and error class of v0.49.0, with
+    MEHO's fixed message in place of the store's text. With the
     switch off no REST or operation answer holds `reason` or `refusal`.
     With the switch on, both store such a result with its `reason` and
     answer it. A result that a connector's own catch of v0.49.0 returns for
@@ -996,7 +1095,7 @@ with a token becomes a call of this op.
 - **Role.** The role floor is `tenant_admin`, like `PATCH`. A person with
   the `operator` role is refused on every path, also through
   `call_operation`; the audit row says `denied`.
-- **Risk level.** `caution` with `requires_approval`: every call waits
+- **Risk level.** `dangerous` with `requires_approval`: every call waits
   until a person with `tenant_admin` approves it. `host` and `fqdn` are
   marked as addresses MEHO connects to (`x-meho-caller-address: true`), and
   the call can change `secret_ref` and `extras` (a connector can read rules

@@ -92,7 +92,7 @@ import contextlib
 import functools
 import ipaddress
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any, Concatenate
 
 import structlog
@@ -102,6 +102,7 @@ from meho_backplane.auth.principal_block_run import cleanup_without_block_check
 from meho_backplane.connectors.pfsense.ops import PfSenseOp
 from meho_backplane.connectors.pfsense.ops_read import parse_gateways_xml
 from meho_backplane.connectors.pfsense.refusal import PfSenseRefusedError
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -820,25 +821,6 @@ def _route_script_token(network: str) -> str:
 # Op metadata
 # ---------------------------------------------------------------------------
 
-#: Curated ``when_to_use`` for the ``routing`` group -- the operator-facing
-#: prose ``list_operation_groups`` surfaces. Mirrored into
-#: ``_WHEN_TO_USE_BY_GROUP`` in ``connector.py`` (the authoritative copy the
-#: registration walk reads).
-_WHEN_TO_USE_ROUTING = (
-    "Use for pfSense routing-plane provisioning writes: appending a named "
-    "gateway (``pfsense.gateway.add``) or a static route "
-    "(``pfsense.route.static.add``) to ``config.xml``. Call "
-    "``pfsense.gateway.add`` to define a next-hop -- including a pre-staged "
-    "one (``monitor_disable``) whose upstream device does not exist yet -- "
-    "then ``pfsense.route.static.add`` to point a CIDR at it. Both are "
-    "idempotent: re-adding an existing gateway name or route network is a "
-    "reported no-op, never a duplicate. Both are surgical -- they touch only "
-    "the gateway / static-route config and never re-enumerate interfaces, so "
-    "they are safe to run against a perimeter firewall that carries the "
-    "operator's own access path. Read the current state first with "
-    "``pfsense.gateway.list`` / ``pfsense.config.show``."
-)
-
 _GATEWAY_ADD_PARAMETER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -1036,7 +1018,7 @@ _ROUTE_ADD_LLM_INSTRUCTIONS: dict[str, Any] = {
         "already present rather than appending a duplicate. A route for the "
         "same network with another gateway fails with ``conflict`` and "
         "nothing changes. WARNING: this changes "
-        "the live routing table for the whole firewall. safety_level=caution. "
+        "the live routing table for the whole firewall. "
         "Surgical -- it touches only the static-route config, never "
         "interfaces."
     ),
@@ -1063,10 +1045,10 @@ _ROUTE_ADD_LLM_INSTRUCTIONS: dict[str, Any] = {
 }
 
 #: The write ops :class:`PfSenseConnector` registers alongside the read
-#: surface. Both are additive config mutations classified
-#: ``safety_level='caution'`` / ``requires_approval=False`` -- the same
-#: posture ``bind9.record.add`` / ``windns.record.add`` carry for an
-#: additive, recoverable, idempotent write.
+#: surface. Each op declares its own attributes: ``pfsense.gateway.add``
+#: can be undone. ``pfsense.route.static.add`` declares
+#: ``cannot_be_undone``: a route works at once, so it can send MEHO's own SSH
+#: answers away, and then MEHO cannot remove it.
 WRITE_OPS: tuple[PfSenseOp, ...] = (
     PfSenseOp(
         op_id="pfsense.gateway.add",
@@ -1101,6 +1083,9 @@ WRITE_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     PfSenseOp(
         op_id="pfsense.route.static.add",
@@ -1118,14 +1103,14 @@ WRITE_OPS: tuple[PfSenseOp, ...] = (
             "duplicate; with another gateway the call fails with ``conflict``. "
             "Surgical: touches only ``staticroutes/route``. The "
             "CIDR is parsed and canonicalised, the gateway name allowlisted, "
-            "before any SSH round-trip. safety_level=caution."
+            "before any SSH round-trip."
         ),
         parameter_schema=_ROUTE_ADD_PARAMETER_SCHEMA,
         response_schema=_ROUTE_ADD_RESPONSE_SCHEMA,
         group_key="routing",
         tags=("write", "routing", "static-route", "pfsense"),
-        safety_level="caution",
-        requires_approval=False,
+        safety_level="dangerous",
+        requires_approval=True,
         llm_instructions=_ROUTE_ADD_LLM_INSTRUCTIONS,
         effect="change",
         deletes=False,
@@ -1133,5 +1118,35 @@ WRITE_OPS: tuple[PfSenseOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
+)
+
+
+def _route_static_add_defaults(params: Mapping[str, Any]) -> dict[str, Any]:
+    try:
+        network = _validate_network_cidr(params.get("network"))
+    except ValueError:
+        network = str(params.get("network"))
+    return {"descr": f"meho: static route {network}"}
+
+
+def _route_static_add_sentence(params: Mapping[str, Any]) -> str:
+    network, gateway = params.get("network"), params.get("gateway")
+    return (
+        "MEHO checks the network, the gateway name and the description. When a check fails, "
+        "MEHO refuses the call and sends nothing. Otherwise it reads config.xml on the "
+        f"firewall. MEHO refuses the call when the gateway {gateway} "
+        f"is not in it, or when a route to {network} uses another gateway. When a route to "
+        f"{network} through {gateway} is there, it sends nothing more. Else it runs a "
+        f"pfSsh.php script that adds the route to {network} through the gateway {gateway} "
+        f"with the description '{params.get('descr')}', saves the config (write_config) and "
+        "applies the routes (system_routing_configure). MEHO cannot undo this change."
+    )
+
+
+register_effect_sentence(
+    "pfsense.route.static.add", _route_static_add_sentence, defaults=_route_static_add_defaults
 )

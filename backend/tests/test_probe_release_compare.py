@@ -9,12 +9,14 @@ connector kind of the core registry. On the release it records the answers
 ``tests/fixtures/probe_release_v0_49_0.json``. On this tree, with the switch
 ``TARGETS_PROBE_REASON`` off, the REST answer and the ``targets.probe``
 answer must equal the release's for every kind and case, and the stored
-record may differ only by the closed list :data:`_ALLOWED`. One case differs
-on purpose: when MEHO's read of the target's secret fails and the kind
+record may differ only by the closed list :data:`_ALLOWED`. Two cases differ
+on purpose. When MEHO's read of the target's secret fails and the kind
 catches that error itself, the release stored the kind's "not reachable";
 this tree answers what the release gave when the error left the probe, with
 a fixed message in place of the error's text, and keeps the record
-(:func:`_let_out`).
+(:func:`_let_out`). When the kind lets an error of that read at the store
+out of the probe, the status and the error class are the release's, and
+only the message differs: the fixed message in place of the store's text.
 
 The faults go in at the transport, through each kind's real read:
 
@@ -778,9 +780,16 @@ def _assert_secret_read_case(
     assert product not in _READS_NO_SECRET, key
     kept = (release["stored_after_rest"] or {}).get("probe_method") == "an earlier probe"
     if kept and key not in _CAUGHT_WITH_A_MARK:
-        # The release let the error out (500) and kept the record: exactly that.
-        assert observed == release, key
-        return
+        # Differs on purpose, and only here: the connector let an error of a
+        # secret read at the store out of the probe. The release answered it
+        # with the store's text. The status and the error class stay those of
+        # the release; only the message differs: MEHO's fixed message in place
+        # of the store's text (_with_fixed_message changes nothing else).
+        assert observed["rest"]["status"] == release["rest"]["status"], key
+        assert (
+            observed["rest"]["body"]["detail"]["exception_class"]
+            == (release["rest"]["body"]["detail"]["exception_class"])
+        ), key
     # A case of the table: the recorded answer, with the fixed message as the
     # error's message. Else the kind's catch returns its own result: the
     # expected answer is the kind's let-out answer (:func:`_let_out`), with the
@@ -1010,7 +1019,7 @@ _HEALTHY_PFSENSE_LINES = (
 
 def _bind9_fingerprint(banner: str) -> dict[str, Any]:
     """The version and build the BIND probe stores for *banner* (``named -v``)."""
-    from unittest.mock import MagicMock
+    from unittest.mock import MagicMock, patch
 
     from meho_backplane.connectors.bind9.connector import Bind9Connector
 
@@ -1036,12 +1045,10 @@ def _bind9_fingerprint(banner: str) -> dict[str, Any]:
         auth_model="shared_service_account",
         extras={},
     )
-    original = Bind9Connector._run_command
-    Bind9Connector._run_command = _run  # type: ignore[method-assign]
-    try:
+    # patch.object removes the attribute again: the class inherits _run_command
+    # from SshConnector, and a copy left on Bind9Connector hides later patches.
+    with patch.object(Bind9Connector, "_run_command", _run):
         fp = asyncio.run(connector.fingerprint(target))
-    finally:
-        Bind9Connector._run_command = original  # type: ignore[method-assign]
     return {"version": fp.version, "build": fp.build}
 
 
@@ -1065,6 +1072,16 @@ def test_a_healthy_version_line_gives_the_release_version() -> None:
         return
     for key, value in observed.items():
         assert _plain(value) == _RELEASE[key], key
+
+
+def test_the_bind9_probe_helper_leaves_no_method_on_the_connector_class() -> None:
+    """The helper's patch is gone after it runs, so a patch on SshConnector reaches Bind9."""
+    from meho_backplane.connectors.bind9.connector import Bind9Connector
+
+    assert "_run_command" not in Bind9Connector.__dict__
+    _bind9_fingerprint(_HEALTHY_BIND_BANNERS[0])
+    assert "_run_command" not in Bind9Connector.__dict__
+    assert Bind9Connector._run_command is SshConnector._run_command
 
 
 def test_the_release_answers_pass_the_new_response_schema() -> None:

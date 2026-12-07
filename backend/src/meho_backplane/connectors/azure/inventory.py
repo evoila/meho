@@ -8,7 +8,7 @@
   ``azure.subscription.list`` lists every subscription the target's login can
   see.
 * ``azure.tag.update`` merges or removes tags on one resource group or resource
-  of the target's subscription. It is ``caution`` and waits for approval.
+  of the target's subscription. It is ``dangerous`` and waits for approval.
 * Resource Graph reads that can cover other subscriptions too:
   ``azure.graph.query`` (the caller's KQL), ``azure.inventory.summary`` and the
   fixed lists of VMs, AKS node pools and network resources. Their
@@ -120,6 +120,9 @@ def _read(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=guidance,
     )
 
@@ -302,7 +305,7 @@ _TAG_UPDATE = AzureTypedOp(
     response_schema=schemas.TAG_UPDATE_RESPONSE,
     group_key=GROUP_INVENTORY,
     tags=(*_TAGS, "tag", "write"),
-    safety_level="caution",
+    safety_level="dangerous",
     requires_approval=True,
     effect="change",
     deletes=True,
@@ -310,6 +313,9 @@ _TAG_UPDATE = AzureTypedOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_call": (
             "Call to add, change or remove tags on one resource or resource group of "

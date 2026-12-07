@@ -155,8 +155,13 @@ async def _seed_tenants() -> None:
         await session.commit()
 
 
-async def _seed_target(name: str, tenant_id: uuid.UUID, *, probed: str = "9.0.2") -> None:
+async def _seed_target(
+    name: str, tenant_id: uuid.UUID, *, probed: str = "9.0.2", reachable: bool | None = None
+) -> None:
     now = datetime.now(UTC)
+    fingerprint: dict[str, Any] = {"version": probed}
+    if reachable is not None:
+        fingerprint["reachable"] = reachable
     async with get_sessionmaker()() as session, session.begin():
         session.add(
             TargetORM(
@@ -166,7 +171,7 @@ async def _seed_target(name: str, tenant_id: uuid.UUID, *, probed: str = "9.0.2"
                 aliases=[],
                 product=_PRODUCT,
                 version=None,
-                fingerprint={"version": probed},
+                fingerprint=fingerprint,
                 host="appliance.example.test",
                 port=443,
                 fqdn=None,
@@ -486,6 +491,44 @@ async def test_import_updates_changed_sensor_and_drops_extra_member(
     assert dash["notify_email"] == "site-b@example.com"  # the site's own mail setting stays
 
 
+def _with_host_rule(exported: dict[str, Any], value: object) -> dict[str, Any]:
+    """*exported* with a rule on ``items-a`` that counts the rows whose ``on`` is *value*."""
+    rule = {
+        "select": {
+            "path": "$[*]",
+            "aggregate": "count",
+            "where": {"field": "on", "op": "eq", "value": value},
+        },
+        "compare": {"type": "threshold", "op": "gt", "critical": 0},
+    }
+    changed = dict(exported)
+    changed["sensors"] = [
+        {**s, "assertion": rule} if s["name"] == "items-a" else s for s in exported["sensors"]
+    ]
+    return changed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("old", "new", "action"), [(1, True, "update"), (1, 1, "unchanged")])
+async def test_import_of_only_the_type_of_a_filter_value_is_an_update(
+    client: TestClient, key: Any, old: object, new: object, action: str
+) -> None:
+    exported = await _setup(client, key)
+    headers_b = _headers(key, tenant_id=_TENANT_B)
+    for value in (old, new):
+        resp = client.post(
+            _IMPORT,
+            json={"file": _with_host_rule(exported, value), "target_map": _MAP_B},
+            headers=headers_b,
+        )
+        assert resp.status_code == 200, resp.text
+    by_name = {s["name"]: s for s in resp.json()["sensors"]}
+    assert by_name["items-a"]["action"] == action
+    assert by_name["items-a"]["changed_fields"] == (["assertion"] if action == "update" else [])
+    stored = (await _sensors(_TENANT_B))["items-a"].assertion["select"]["where"]["value"]
+    assert (stored, type(stored)) == (new, type(new))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("reason", "status_after"),
@@ -620,6 +663,51 @@ async def test_connector_that_does_not_fit_needs_force(client: TestClient, key: 
     assert (await _sensors(_TENANT_B))["items-a"].target == {"name": "old-appliance"}
 
 
+@pytest.mark.asyncio
+async def test_target_that_never_answered_needs_force(client: TestClient, key: Any) -> None:
+    """A new or moved Sensor on a target that has never answered is refused.
+
+    The dry run says the same. With force the import saves it, and a Sensor
+    that stays on its target is not refused again.
+    """
+    exported = await _setup(client, key)
+    await _seed_target("silent", _TENANT_B, reachable=False)
+    target_map = {**_MAP_B, "site-a-one": "silent"}
+    headers_b = _headers(key, tenant_id=_TENANT_B)
+    for dry_run in (True, False):
+        refused = client.post(
+            _IMPORT,
+            json={"file": exported, "target_map": target_map, "dry_run": dry_run},
+            headers=headers_b,
+        )
+        problems = _problems(refused)
+        assert [kind for kind, _ in problems] == ["dashboard_import_target_never_answered"]
+        assert "items-a" in problems[0][1]
+        assert "This target has never answered." in problems[0][1]
+        assert "Set force to import it anyway." in problems[0][1]
+    assert await _sensors(_TENANT_B) == {}
+
+    forced = client.post(
+        _IMPORT,
+        json={"file": exported, "target_map": target_map, "force": True},
+        headers=headers_b,
+    )
+    assert forced.status_code == 200, forced.text
+    assert (await _sensors(_TENANT_B))["items-a"].target == {"name": "silent"}
+    again = client.post(
+        _IMPORT, json={"file": exported, "target_map": target_map}, headers=headers_b
+    )
+    assert again.status_code == 200, again.text
+
+    moved = client.post(
+        _IMPORT,
+        json={"file": exported, "target_map": {**_MAP_B, "site-a-two": "silent"}},
+        headers=headers_b,
+    )
+    assert [kind for kind, _ in _problems(moved)] == ["dashboard_import_target_never_answered"]
+    assert "items-b" in _problems(moved)[0][1]
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -698,3 +786,35 @@ async def test_import_writes_an_audit_row(client: TestClient, key: Any) -> None:
         "items-c": "create",
     }
     assert rows[0].tenant_id == _TENANT_B
+
+
+#: The Dashboard fields of a file that the last release reads. Its importer
+#: refuses any other field, so an export at the defaults must hold only these.
+_LAST_RELEASE_DASHBOARD_FIELDS = {"name", "description", "notify_min_state", "investigator_prompt"}
+
+
+@pytest.mark.asyncio
+async def test_no_answer_state_goes_through_the_file(client: TestClient, key: Any) -> None:
+    exported = await _setup(client, key)
+    # At the default the export leaves the setting out: the last release imports it.
+    assert set(exported["dashboard"]) == _LAST_RELEASE_DASHBOARD_FIELDS
+    headers_a, headers_b = _headers(key, tenant_id=_TENANT_A), _headers(key, tenant_id=_TENANT_B)
+    listed = client.get("/api/v1/checks/dashboards", headers=headers_a).json()["items"]
+    url_a = f"/api/v1/checks/dashboards/{listed[0]['id']}"
+    resp = client.patch(url_a, json={"no_answer_state": "critical"}, headers=headers_a)
+    assert resp.status_code == 200, resp.text
+
+    red = client.get(_EXPORT, params={"name": "estate"}, headers=headers_a).json()
+    assert red["dashboard"]["no_answer_state"] == "critical"
+    resp = client.post(_IMPORT, json={"file": red, "target_map": _MAP_B}, headers=headers_b)
+    assert resp.status_code == 200, resp.text
+    url_b = f"/api/v1/checks/dashboards/{resp.json()['dashboard_id']}"
+    assert client.get(url_b, headers=headers_b).json()["no_answer_state"] == "critical"
+    again = client.post(_IMPORT, json={"file": red, "target_map": _MAP_B}, headers=headers_b)
+    assert again.json()["dashboard_action"] == "unchanged"
+
+    # A file without the field sets the default again.
+    resp = client.post(_IMPORT, json={"file": exported, "target_map": _MAP_B}, headers=headers_b)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["dashboard_action"] == "update"
+    assert client.get(url_b, headers=headers_b).json()["no_answer_state"] == "degraded"

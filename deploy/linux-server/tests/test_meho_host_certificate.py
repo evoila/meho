@@ -6,7 +6,9 @@ go into the console's TLS Secret only when every check passes, the key is
 never on a command line or in the output, and the certificate line of the
 check is printed at the end. The CA of the new certificate goes to the CA
 file that install.sh writes, and to the ConfigMap that the meho pod mounts,
-and the meho pod restarts, so the first-start list trusts it (#6698)."""
+and the meho pod restarts, so the first-start list trusts it (#6698). The
+chart's CA ConfigMap, which names the CA of the install's own certificate,
+is emptied, only when Helm made it for this release, and never filled."""
 
 from __future__ import annotations
 
@@ -36,6 +38,19 @@ CA_FILE = "/var/lib/meho/console-ca.crt"
 # What install.sh wrote to the CA file: the CA of the install's certificate.
 INSTALL_CA = "-----BEGIN CERTIFICATE-----\nMIIBfakeInstallCA\n-----END CERTIFICATE-----\n"
 TRUST_CONFIGMAP = "meho-console-trust"
+CORE_CA_CONFIGMAP = "meho-core-ca"
+CORE_CA_FILLED = {
+    "ca.crt": INSTALL_CA,
+    "status": "published: the CA of the certificate for meho.example.com",
+}
+CORE_CA_EMPTIED = {
+    "ca.crt": "",
+    "status": (
+        "not published: the certificate is your own. Its CA is in the file "
+        f"{CA_FILE} on the server. The next update publishes your CA here when it signed the "
+        "server certificate directly."
+    ),
+}
 TRUSTED = (
     "[ok]   MEHO restarts and then trusts your CA in its first-start list. The console is "
     "away for about a minute.\n"
@@ -113,7 +128,7 @@ class CertificateTests(CertificateTestCase):
         )
         self.assertEqual(CORE_LABELS, secret["labels"])
         self.assertEqual("kubernetes.io/tls", secret["type"])
-        patch = self.kubectl_calls(" patch ")
+        patch = self.kubectl_calls(" patch secret ")
         self.assertEqual(1, len(patch), patch)
         self.assertIn(
             "-n meho patch secret meho-core-tls --type=merge --patch-file=/dev/stdin", patch[0]
@@ -230,6 +245,96 @@ class CertificateTests(CertificateTestCase):
         self.assertNotIn(TRUSTED, result.stdout)
         self.assertEqual({"ca.crt": self.root}, self.host.configmap(TRUST_CONFIGMAP))
         self.assertEqual(0, self.host.deployment_restarts())
+
+    def with_core_ca(self, owner: list[str] | None = None) -> None:
+        """A ConfigMap meho-core-ca with the install's CA; by default Helm's, of release meho."""
+        state = self.host.state()
+        state["configmaps"][CORE_CA_CONFIGMAP] = dict(CORE_CA_FILLED)
+        if owner != []:
+            state.setdefault("configmap_owners", {})[CORE_CA_CONFIGMAP] = owner or ["meho", "meho"]
+        self.host.save(state)
+
+    def test_the_chart_ca_configmap_is_emptied_and_never_filled(self) -> None:
+        """The ConfigMap must not keep naming the CA of the install's certificate."""
+        self.with_core_ca()
+
+        result = self.install(self.chain + self.root, self.key)
+
+        self.assertEqual(0, result.returncode, self.output(result))
+        self.assertEqual(INSTALLED + GREEN_LINE + "\n", result.stdout)
+        self.assertEqual("", result.stderr)
+        self.assertEqual(CORE_CA_EMPTIED, self.host.configmap(CORE_CA_CONFIGMAP))
+        (patch,) = self.kubectl_calls(" patch configmap ")
+        self.assertIn(
+            "-n meho patch configmap meho-core-ca --type=merge --patch-file=/dev/stdin", patch
+        )
+        calls = self.host.calls().splitlines()
+        secret = next(i for i, line in enumerate(calls) if " patch secret " in line)
+        emptied = next(i for i, line in enumerate(calls) if " patch configmap " in line)
+        self.assertLess(secret, emptied)
+
+    def test_without_the_chart_ca_configmap_nothing_is_said(self) -> None:
+        """An older install has no such ConfigMap: "not found" is fine."""
+        result = self.install(self.chain + self.root, self.key)
+
+        self.assertEqual(0, result.returncode, self.output(result))
+        self.assertEqual(INSTALLED + GREEN_LINE + "\n", result.stdout)
+        self.assertEqual("", result.stderr)
+        self.assertIsNone(self.host.configmap(CORE_CA_CONFIGMAP))
+        self.assertEqual([], self.kubectl_calls(" patch configmap "))
+
+    def assert_kept_with_one_warning(self, owner: list[str]) -> None:
+        self.with_core_ca(owner)
+
+        result = self.install(self.chain + self.root, self.key)
+
+        self.assertEqual(0, result.returncode, self.output(result))
+        self.assertEqual(
+            f"[WARN] the ConfigMap {CORE_CA_CONFIGMAP} does not belong to the install, "
+            "so it was not changed.\n",
+            result.stderr,
+        )
+        self.assertEqual(INSTALLED + GREEN_LINE + "\n", result.stdout)
+        self.assertEqual(CORE_CA_FILLED, self.host.configmap(CORE_CA_CONFIGMAP))
+        self.assertEqual([], self.kubectl_calls(" patch configmap "))
+
+    def test_a_configmap_of_that_name_without_helm_marks_keeps_its_data(self) -> None:
+        self.assert_kept_with_one_warning([])
+
+    def test_a_configmap_of_that_name_of_another_release_keeps_its_data(self) -> None:
+        self.assert_kept_with_one_warning(["other", "meho"])
+
+    def test_a_failing_read_of_the_chart_ca_configmap_only_warns(self) -> None:
+        self.with_core_ca()
+        self.host.fail("get configmap")
+
+        result = self.install(self.chain + self.root, self.key)
+
+        self.assertEqual(0, result.returncode, self.output(result))
+        self.assertEqual(
+            f"[WARN] the ConfigMap {CORE_CA_CONFIGMAP} could not be read, so it may still hold "
+            "the CA of the install. Run the command again.\n",
+            result.stderr,
+        )
+        self.assertEqual(CORE_CA_FILLED, self.host.configmap(CORE_CA_CONFIGMAP))
+
+    def test_a_failing_patch_of_the_chart_ca_configmap_only_warns(self) -> None:
+        self.with_core_ca()
+        self.host.fail("patch configmap")
+
+        result = self.install(self.chain + self.root, self.key)
+
+        self.assertEqual(0, result.returncode, self.output(result))
+        self.assertEqual(
+            f"[WARN] the ConfigMap {CORE_CA_CONFIGMAP} could not be emptied, so it may still "
+            "hold the CA of the install. Run the command again.\n",
+            result.stderr,
+        )
+        self.assertEqual(INSTALLED + GREEN_LINE + "\n", result.stdout)
+        self.assertNotIn("was not saved", self.output(result))
+        secret = self.host.secret(TLS_SECRET)
+        assert secret is not None
+        self.assertEqual(self.root, secret["data"]["ca.crt"])
 
     def test_other_text_and_windows_line_ends_are_left_out_of_tls_crt(self) -> None:
         dirty = "subject=CN = meho.example.com\n" + self.chain + self.key + self.root

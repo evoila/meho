@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+#
+# An example stand-in file for scripts/acceptance/policy_plan_e2e.py.
+# Every name here is made up. Copy it, and fill in the operations, targets
+# and logins of your own test install. The file holds no secret: each login
+# names the environment variable that holds its token.
+#
+# How to write it and how to run the test: docs/acceptance/policy-plan-e2e.md.
+
+# The test install. The runner refuses an install that is not a test install.
+# It must be https://; plain http:// only for localhost or the loopback address.
+install: https://meho.example.test
+
+# Optional: the install uses a CA of its own. Put the path of that CA's
+# PEM file here. The runner then trusts only that CA, so the token address
+# under renew must have a certificate from the same CA.
+# The meho command line (cli) gets it in SSL_CERT_FILE.
+# ca_file: /etc/ssl/meho-test-ca.pem
+
+# The tenant to test in, by name or ID. Leave it out, and the runner takes
+# the tenant of the admin login. It fixes the tenant's ID at the start, and
+# every REST and MCP call and the command line use that ID.
+# A login that cannot work in it stops the run before any call.
+tenant: lab-test
+
+# The meho command line, signed in (meho login) to this install as an Admin.
+# Leave it out, and the "explain" lines are "not covered".
+cli: meho
+
+# Optional: how a login gets a new token during the run. Needed only when
+# a login names refresh_token_env. token_url: the token address of the
+# install's sign-in. client_id: the client name the tokens were made for.
+# Without a refresh token, the whole run must be shorter than a token's life.
+renew:
+  token_url: https://sso.example.test/realms/meho/protocol/openid-connect/token
+  client_id: meho-cli
+
+# The logins. kind: person, agent or service. role: Reader, Operator, Admin
+# or Platform Admin. refresh_token_env (optional): the variable that holds
+# the login's refresh token; the runner then renews the token during the run. The runner uses REST and MCP. The console way is
+# Task #7715: the console lines of the person column are "not covered".
+# The agent-rule cases and the standing-grant cases are Task #7732: they
+# are "not covered" too.
+logins:
+  admin:
+    kind: person
+    role: Admin
+    token_env: PPE_ADMIN_TOKEN
+    # refresh_token_env: PPE_ADMIN_REFRESH
+  operator:
+    kind: person
+    role: Operator
+    token_env: PPE_OPERATOR_TOKEN
+  reader:
+    kind: person
+    role: Reader
+    token_env: PPE_READER_TOKEN
+  platform-admin:
+    kind: person
+    role: Platform Admin
+    token_env: PPE_PLATFORM_ADMIN_TOKEN
+  demo-agent:
+    kind: agent
+    role: Operator
+    token_env: PPE_AGENT_TOKEN
+  lone-agent:
+    kind: agent
+    role: Operator
+    token_env: PPE_LONE_AGENT_TOKEN
+
+# The login that reads the health answer, the audit rows and the requests,
+# and rejects the requests of the run at the end. An Admin or a Platform Admin.
+admin: admin
+
+# Which login makes the calls of each kind of caller. A person's token is a
+# personal agent; only the web console makes a person.
+callers:
+  person: operator
+  personal_agent: operator
+  service_agent: demo-agent
+
+# Who approves: the login of each role. Each reads the requests of the run.
+roles:
+  Reader: reader
+  Operator: operator
+  Admin: admin
+  Platform Admin: platform-admin
+
+# Optional: how an approver is related to the request of an agent or
+# service login. Only you know whether MEHO knows the people behind a
+# login. any_agent: a login with known people behind it (who set it up,
+# for example). unknown_requester: a login with nobody known behind it.
+# The runner checks that the request says the same. Without a login
+# here, those "who approves" cells are not covered.
+requesters:
+  any_agent: demo-agent
+  unknown_requester: lone-agent
+
+# One operation of each risk level. The runner sends a real call only for an
+# operation marked may_run: true, on every way in. Pick for each level an
+# operation that does no harm on this install, for example one that acts
+# on a throw-away test item, and mark it may_run: true. A level whose
+# operation has no may_run: true gets no real call: its cells are not covered.
+# meho policy explain cannot send params: the explain lines of an operation
+# with params are not covered.
+levels:
+  safe:
+    connector: demo-rest-1.0
+    op_id: demo.item.list
+    target: demo-lab-a
+    params: {}
+    may_run: true
+  caution:
+    connector: demo-rest-1.0
+    op_id: demo.item.label
+    target: demo-lab-a
+    params: {item: test-item-1, label: e2e}
+    may_run: true
+  dangerous:
+    connector: demo-rest-1.0
+    op_id: demo.item.restart
+    target: demo-lab-a
+    params: {item: test-item-1}
+    may_run: true
+  destructive:
+    connector: demo-rest-1.0
+    op_id: demo.item.wipe
+    target: demo-lab-a
+    params: {item: test-item-1}
+    may_run: true
+
+# One operation for each rule of the rule table. The runner only asks for
+# its risk level (a preview); it never calls it.
+rules:
+  read:
+    connector: demo-rest-1.0
+    op_id: demo.item.list
+    target: demo-lab-a
+  change:
+    connector: demo-rest-1.0
+    op_id: demo.item.label
+    target: demo-lab-a
+  deletes:
+    connector: demo-rest-1.0
+    op_id: demo.item.delete
+    target: demo-lab-a
+  cannot_be_undone:
+    connector: demo-rest-1.0
+    op_id: demo.item.wipe
+    target: demo-lab-a

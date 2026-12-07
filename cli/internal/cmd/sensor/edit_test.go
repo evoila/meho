@@ -105,6 +105,8 @@ func TestRunEditRejectsBadInputLocally(t *testing.T) {
 		{stubSensorID, "--interval-seconds", "0"},
 		{stubSensorID, "--params", "null"},
 		{stubSensorID, "--assertion", "[1]"},
+		{stubSensorID, "--assertion", whereAssertionPrefix +
+			`{"field":"state","op":"eq"}},"compare":{"type":"threshold","op":"gt","critical":0}}`},
 		{stubSensorID, "--name", "x", "--tenant", "nope"},
 	}
 	for _, args := range cases {

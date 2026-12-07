@@ -910,6 +910,11 @@ def _person_park_reason(operator: Operator, descriptor: EndpointDescriptor) -> s
     )
 
 
+#: Why a call to an operation set to always wait for approval waits. It
+#: names no approver: who may approve is the approve rule's answer.
+REQUIRES_APPROVAL_REASON = "the operation is set to always wait for approval"
+
+
 def _non_agent_park_reason(
     operator: Operator,
     descriptor: EndpointDescriptor,
@@ -947,7 +952,7 @@ def _non_agent_park_reason(
             reason += _sandbox_delete_grant_note(decide_only=decide_only)
         return reason
     if descriptor.requires_approval:
-        return "requires_approval is True; routed to the approval queue (G11.7-T1)"
+        return REQUIRES_APPROVAL_REASON
     if is_service:
         return _service_safety_gate_reason(descriptor)
     return _person_park_reason(operator, descriptor)

@@ -303,6 +303,11 @@ from meho_backplane.operations.ingest.group_attributes import AttributesNotConfi
 from meho_backplane.operations.ingest.list_connectors import (
     next_step_for_registered_connector,
 )
+from meho_backplane.operations.ingest.source_replacement import (
+    ConflictingReplacesError,
+    ensure_one_decision_per_source,
+    ensure_person_may_replace,
+)
 from meho_backplane.operations.meta_tools import ConnectorNotIngestedError
 from meho_backplane.operations.op_policy import OpPolicyEditError, OverrideNotFoundError
 from meho_backplane.policy.switches import custom_policy_on
@@ -496,13 +501,12 @@ async def ingest_endpoint(
     ``docs/codebase/spec-ingestion.md`` and
     ``docs/codebase/api-shape-conventions.md`` §1.
 
-    ``dry_run=true`` parses every spec but writes nothing and is
-    always synchronous (the parse-only path is the fast leg per
-    RDC #771 Finding 21 -- 30 s for the same spec, but with no DB
-    or LLM hops and steady event-loop yields, well clear of the
-    probe deadline in practice). ``async`` is ignored on the dry-run
-    path; the response carries the parser's ``inserted_count``
-    projection and ``grouping=None``.
+    ``dry_run=true`` runs the register phase in a rolled-back session,
+    writes nothing and is always synchronous (it computes no embedding
+    and runs no LLM grouping, so it stays well clear of the probe
+    deadline in practice). ``async`` is ignored on the dry-run
+    path; the response carries the refusal or the counts the real
+    import would give, and ``grouping=None``.
 
     The body accepts two mutually-exclusive request shapes (see
     :class:`IngestRequest`):
@@ -547,6 +551,7 @@ async def ingest_endpoint(
         llm_client_factory=llm_client_factory,
     )
     _authorize_write_scope_or_403(service, resolved.tenant_id)
+    _authorize_source_replacement_or_403(operator, resolved.specs)
     if body.dry_run or not body.async_:
         return await _run_sync_ingest(
             service=service,
@@ -608,6 +613,22 @@ def _authorize_write_scope_or_403(
         raise HTTPException(http_status.HTTP_403_FORBIDDEN, str(exc)) from exc
 
 
+def _authorize_source_replacement_or_403(operator: Operator, specs: list[SpecSource]) -> None:
+    """Check ``replaces`` before either branch: 403 for a login that is not a person.
+
+    Two specs with the same address and different ``replaces`` get 422.
+    Like :func:`_authorize_write_scope_or_403`: the async branch would
+    otherwise answer 202 and fail the job. The service re-checks both.
+    """
+    try:
+        ensure_person_may_replace(operator, specs)
+        ensure_one_decision_per_source(specs)
+    except PermissionError as exc:
+        raise HTTPException(http_status.HTTP_403_FORBIDDEN, str(exc)) from exc
+    except ConflictingReplacesError as exc:
+        raise HTTPException(http_status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+
+
 async def _run_sync_ingest(
     *,
     service: IngestionPipelineService,
@@ -617,13 +638,13 @@ async def _run_sync_ingest(
 ) -> JSONResponse:
     """Run the pipeline inline and return the legacy 200 + IngestResponse.
 
-    Used for ``dry_run=true`` (parse-only fast path) and for explicit
+    Used for ``dry_run=true`` (the rolled-back fast path) and for explicit
     ``async=false`` requests (small-spec callers that want the
     blocking shape). The dry-run + sync paths share the inline
     response: the route maps domain errors onto HTTPException at
     the request boundary so the v0.8.x error contract carries
     forward to clients that haven't migrated to the async polling
-    shape. ``dry_run`` ignores ``async`` because the parse-only leg
+    shape. ``dry_run`` ignores ``async`` because the dry-run leg
     is the fast path that never trips the liveness deadline;
     honouring async there would force a polling round-trip on
     operators who just want a quick spec validation.
@@ -1647,11 +1668,16 @@ async def apply_op_edit(
     operator: Operator,
     *,
     person_present: bool,
+    prefer: ConnectorScopePreference | None = None,
+    one_copy_only: bool = False,
 ) -> EditOpResponse:
     """Run one per-op edit and map service errors to HTTP errors.
 
     Shared by the REST route and the console (which calls it in-process
     with ``person_present=True``: the web session is the person, #4711).
+    The console names the copy the person picked with *prefer*, as on the
+    review read, and sets *one_copy_only*: an edit that names no copy of an
+    id stored in more than one copy is refused with ``409``.
     """
     service = ReviewService(operator)
     # Forward custom_description only when the operator supplied one. The
@@ -1666,6 +1692,8 @@ async def apply_op_edit(
         "is_enabled": body.is_enabled,
         "reason": body.reason,
         "person_present": person_present,
+        "prefer": prefer,
+        "one_copy_only": one_copy_only,
     }
     if body.custom_description is not None:
         edit_op_overrides["custom_description"] = body.custom_description
@@ -1687,6 +1715,11 @@ async def apply_op_edit(
         ) from exc
     except LegacyTenantConnectorCopyError as exc:
         raise _legacy_tenant_copy_409(exc) from exc
+    except AmbiguousConnectorScopeError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail=build_connector_scope_ambiguous_detail(exc),
+        ) from exc
     except ConnectorNotFoundError as exc:
         raise HTTPException(
             status_code=http_status.HTTP_404_NOT_FOUND,

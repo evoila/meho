@@ -672,6 +672,9 @@ ZONE_OPS: tuple[Bind9Op, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     Bind9Op(
         op_id="bind9.zone.read",
@@ -707,5 +710,8 @@ ZONE_OPS: tuple[Bind9Op, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
 )

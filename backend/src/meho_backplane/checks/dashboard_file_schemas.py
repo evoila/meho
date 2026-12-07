@@ -17,7 +17,7 @@ own site (``target_map``).
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Final, Literal
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -26,6 +26,7 @@ from meho_backplane.checks.dashboard_schemas import (
     _DESCRIPTION_MAX_LENGTH,
     _INVESTIGATOR_PROMPT_MAX_LENGTH,
     _MAX_MEMBERS,
+    NoAnswerState,
     NotifyMinState,
 )
 from meho_backplane.checks.dashboard_schemas import _NAME_MAX_LENGTH as _DASHBOARD_NAME_MAX
@@ -73,6 +74,7 @@ class DashboardFileSettings(BaseModel):
     name: str = Field(min_length=1, max_length=_DASHBOARD_NAME_MAX)
     description: str | None = Field(default=None, max_length=_DESCRIPTION_MAX_LENGTH)
     notify_min_state: NotifyMinState = "critical"
+    no_answer_state: NoAnswerState = "degraded"
     investigator_prompt: str | None = Field(
         default=None, max_length=_INVESTIGATOR_PROMPT_MAX_LENGTH
     )
@@ -150,6 +152,19 @@ class DashboardFile(BaseModel):
         """Every target placeholder the Sensors use, sorted."""
         return sorted({s.target for s in self.sensors if s.target is not None})
 
+    def to_json(self) -> dict[str, Any]:
+        """The file as the export writes it.
+
+        ``dashboard.no_answer_state`` is left out when it is ``degraded``
+        (the default), so the file still imports on a site whose importer
+        does not know the field. The import reads a missing field as
+        ``degraded``.
+        """
+        exclude: dict[str, Any] = {}
+        if self.dashboard.no_answer_state == "degraded":
+            exclude = {"dashboard": {"no_answer_state"}}
+        return self.model_dump(mode="json", exclude=exclude)
+
 
 class DashboardImportRequest(BaseModel):
     """Request body for ``POST /api/v1/checks/dashboard-files/import``.
@@ -158,7 +173,8 @@ class DashboardImportRequest(BaseModel):
       placeholder in the file needs an entry.
     * ``dry_run`` -- say what would change, and change nothing.
     * ``force`` -- import a Sensor even when its connector does not fit the
-      mapped target's product and version (as ``force`` on a Sensor create).
+      mapped target's product and version, or the target has never answered
+      (as ``force`` on a Sensor create).
     * ``tenant_id`` -- a platform admin may import into another tenant.
     """
 

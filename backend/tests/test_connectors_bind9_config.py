@@ -1012,7 +1012,7 @@ class TestT4OpsRegistration:
             ("bind9.config.apply_views", "dangerous", True),
             # caution ops stay default-allow for humans (auto-execute).
             ("bind9.config.backup", "caution", False),
-            ("bind9.config.reload", "caution", False),
+            ("bind9.config.reload", "dangerous", True),
         ],
     )
     def test_safety_levels_pin_to_spec(

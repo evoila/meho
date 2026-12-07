@@ -537,6 +537,9 @@ async def register_vault_kv_folder_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         handler=vault_kv_folder_delete,
         summary="Soft-delete the listed KV v2 secrets under one folder, with one approval.",
         description=(

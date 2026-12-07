@@ -162,6 +162,9 @@ ZONE_OPS: tuple[WindowsDnsOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=WINDOWS_DNS_ZONE_LIST_LLM_INSTRUCTIONS,
     ),
 )

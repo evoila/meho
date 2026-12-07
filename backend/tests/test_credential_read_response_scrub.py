@@ -14,8 +14,8 @@ These tests pin the contract:
 
 * the caller-bound answer of ``vault.kv.read`` hides every value under
   ``data`` by default and keeps the key names and ``version``;
-* ``params.reveal_secret=true`` from a person waits for another person's
-  approval. The approve runs nothing; the read runs once when the person
+* ``params.reveal_secret=true`` from a person in the web console waits for
+  another person's approval. The approve runs nothing; the read runs once when the person
   who asked fetches the value, within the fetch window. That answer holds
   the raw value, the request row never does, and the choice is stamped on
   the audit row (queryable), while ``reveal_secret``
@@ -121,8 +121,11 @@ def stub_embedding_service() -> AsyncMock:
     return service
 
 
-def _make_operator(*, principal_kind: PrincipalKind = PrincipalKind.USER) -> Operator:
+def _make_operator(
+    *, principal_kind: PrincipalKind = PrincipalKind.USER, web_session: bool = False
+) -> Operator:
     return Operator(
+        web_session=web_session,
         sub="op-2467-test",
         name="Test Operator",
         email=None,
@@ -225,17 +228,28 @@ _REVIEWER = _make_operator().model_copy(update={"sub": "reviewer-2467"})
 
 
 async def _parked_reveal(op_id: str = "vault.kv.read", secret: str = _PASSWORD_SECRET) -> UUID:
-    """A person's call of *op_id* with ``reveal_secret`` waits for approval."""
+    """A person's call of *op_id* with ``reveal_secret`` in the console waits for approval."""
     parked = await dispatch(
-        operator=_make_operator(),
+        operator=_make_operator(web_session=True),
         connector_id="vault-1.x",
         op_id=op_id,
         target=None,
         params={"path": "app/db", "reveal_secret": True},
+        console_value_page=True,
     )
     assert parked.status == "awaiting_approval", parked.error
     assert secret not in parked.model_dump_json()
     return UUID(parked.extras["approval_request_id"])
+
+
+async def _on_value_page(operator: Operator, request_id: UUID, **kwargs: Any) -> OperationResult:
+    """*operator* fetches the approved reveal *request_id* on the console's value page."""
+    return await fetch_approved_reveal(
+        operator.model_copy(update={"web_session": True}),
+        request_id,
+        console_value_page=True,
+        **kwargs,
+    )
 
 
 async def _approved_reveal() -> UUID:
@@ -255,7 +269,7 @@ async def _approved_reveal() -> UUID:
 
 async def _reveal_after_approval() -> OperationResult:
     """The approved reveal runs once, when the person who asked fetches the value."""
-    return await fetch_approved_reveal(_make_operator(), await _approved_reveal())
+    return await _on_value_page(_make_operator(), await _approved_reveal())
 
 
 async def _request_row(request_id: UUID) -> ApprovalRequest:
@@ -380,7 +394,7 @@ async def test_after_the_fetch_the_request_row_holds_no_secret_value(
     await _register_vault_read(stub_embedding_service)
 
     request_id = await _approved_reveal()
-    result = await fetch_approved_reveal(_make_operator(), request_id)
+    result = await _on_value_page(_make_operator(), request_id)
     assert result.status == "ok", result.error
     assert result.result["data"]["password"] == _PASSWORD_SECRET
 
@@ -409,7 +423,7 @@ async def test_a_large_reveal_is_not_kept_in_the_result_cache(
     await _register_vault_read(stub_embedding_service, _module_vault_read_many_handler)
 
     request_id = await _approved_reveal()
-    result = await fetch_approved_reveal(_make_operator(), request_id)
+    result = await _on_value_page(_make_operator(), request_id)
     assert result.status == "ok", result.error
     assert result.handle is None
     assert len(result.result["data"]) == _MANY_ROWS
@@ -430,11 +444,11 @@ async def test_a_second_fetch_is_refused(
     await _register_vault_read(stub_embedding_service)
 
     request_id = await _approved_reveal()
-    first = await fetch_approved_reveal(_make_operator(), request_id)
+    first = await _on_value_page(_make_operator(), request_id)
     assert first.status == "ok", first.error
 
     with pytest.raises(RevealFetchRefusedError) as refused:
-        await fetch_approved_reveal(_make_operator(), request_id)
+        await _on_value_page(_make_operator(), request_id)
     assert refused.value.code == "already_used"
     assert "already fetched" in refused.value.message
     assert len(await _ok_rows("vault.kv.read")) == 1
@@ -449,13 +463,13 @@ async def test_a_fetch_after_the_time_limit_is_refused(
     request_id = await _approved_reveal()
     late = datetime.now(UTC) + reveal_fetch_window() + timedelta(seconds=1)
     with pytest.raises(RevealFetchRefusedError) as refused:
-        await fetch_approved_reveal(_make_operator(), request_id, now=late)
+        await _on_value_page(_make_operator(), request_id, now=late)
     assert refused.value.code == "window_passed"
     assert await _ok_rows("vault.kv.read") == []
 
     # Within the window the same request still works.
     soon = datetime.now(UTC) + reveal_fetch_window() - timedelta(seconds=30)
-    result = await fetch_approved_reveal(_make_operator(), request_id, now=soon)
+    result = await _on_value_page(_make_operator(), request_id, now=soon)
     assert result.status == "ok", result.error
 
 
@@ -465,14 +479,15 @@ async def test_a_fetch_before_the_approval_is_refused(
     """A waiting request gives no value; the fetch says it is not approved yet."""
     await _register_vault_read(stub_embedding_service)
     parked = await dispatch(
-        operator=_make_operator(),
+        operator=_make_operator(web_session=True),
         connector_id="vault-1.x",
         op_id="vault.kv.read",
         target=None,
         params={"path": "app/db", "reveal_secret": True},
+        console_value_page=True,
     )
     with pytest.raises(RevealFetchRefusedError) as refused:
-        await fetch_approved_reveal(_make_operator(), UUID(parked.extras["approval_request_id"]))
+        await _on_value_page(_make_operator(), UUID(parked.extras["approval_request_id"]))
     assert refused.value.code == "not_approved"
     assert await _ok_rows("vault.kv.read") == []
 
@@ -485,16 +500,16 @@ async def test_another_person_or_tenant_cannot_fetch(
 
     request_id = await _approved_reveal()
     with pytest.raises(ResultAccessForbiddenError):
-        await fetch_approved_reveal(_REVIEWER, request_id)
+        await _on_value_page(_REVIEWER, request_id)
     other_tenant = _make_operator().model_copy(
         update={"tenant_id": UUID("00000000-0000-0000-0000-000000009999")}
     )
     with pytest.raises(ApprovalNotFoundError):
-        await fetch_approved_reveal(other_tenant, request_id)
+        await _on_value_page(other_tenant, request_id)
     assert await _ok_rows("vault.kv.read") == []
 
     # The permission is still there for the person who asked.
-    result = await fetch_approved_reveal(_make_operator(), request_id)
+    result = await _on_value_page(_make_operator(), request_id)
     assert result.status == "ok", result.error
 
 
@@ -513,7 +528,7 @@ async def test_a_fetch_with_changed_params_is_refused(
         )
         await session.commit()
     with pytest.raises(RevealFetchRefusedError) as refused:
-        await fetch_approved_reveal(_make_operator(), request_id)
+        await _on_value_page(_make_operator(), request_id)
     assert refused.value.code == "params_changed"
     assert await _ok_rows("vault.kv.read") == []
 
@@ -525,9 +540,9 @@ async def test_each_fetch_is_audited_and_the_read_stores_fingerprints(
     await _register_vault_read(stub_embedding_service)
 
     request_id = await _approved_reveal()
-    await fetch_approved_reveal(_make_operator(), request_id)
+    await _on_value_page(_make_operator(), request_id)
     with pytest.raises(RevealFetchRefusedError):
-        await fetch_approved_reveal(_make_operator(), request_id)
+        await _on_value_page(_make_operator(), request_id)
 
     async with get_sessionmaker()() as fresh:
         rows = (
@@ -546,10 +561,10 @@ async def test_each_fetch_is_audited_and_the_read_stores_fingerprints(
 async def test_preview_of_a_reveal_reports_the_wait_of_the_real_call(
     stub_embedding_service: AsyncMock,
 ) -> None:
-    """Preview and the real call agree: a reveal waits, a hidden read runs at once."""
+    """Preview and the console's real call agree: a reveal waits, a hidden read runs at once."""
     await _register_vault_read(stub_embedding_service)
     call = {
-        "operator": _make_operator(),
+        "operator": _make_operator(web_session=True),
         "connector_id": "vault-1.x",
         "op_id": "vault.kv.read",
         "target": None,
@@ -564,7 +579,9 @@ async def test_preview_of_a_reveal_reports_the_wait_of_the_real_call(
     assert revealed["policy_verdict"] == "needs-approval"
     assert revealed["status"] != "error", revealed
 
-    parked = await dispatch(**call, params={"path": "app/db", "reveal_secret": True})
+    parked = await dispatch(
+        **call, params={"path": "app/db", "reveal_secret": True}, console_value_page=True
+    )
     assert parked.status == "awaiting_approval", parked.error
 
 
@@ -737,11 +754,12 @@ async def test_read_op_reveal_by_a_person_returns_the_field_and_stamps_audit(
     await _register_metadata_read(stub_embedding_service)
 
     result = await dispatch(
-        operator=_make_operator(),
+        operator=_make_operator(web_session=True),
         connector_id="vault-1.x",
         op_id="vault.kv.versions",
         target=None,
         params={"path": "app/db", "reveal_secret": True},
+        console_value_page=True,
     )
     assert result.status == "ok", result.error
     assert result.result["password"] == _PASSWORD_SECRET
@@ -939,10 +957,10 @@ async def test_read_op_http_error_body_hides_the_value_of_a_pair_with_an_escaped
     assert _REDACTED in json.dumps(row.payload["error"])
 
 
-async def test_rest_reveal_route_gives_the_value_once_to_the_person_who_asked(
+async def test_rest_reveal_route_gives_the_link_and_uses_up_nothing(
     stub_embedding_service: AsyncMock,
 ) -> None:
-    """``POST /api/v1/approvals/{id}/reveal``: 200 once, then 409; 403 and 404 for others."""
+    """``POST /api/v1/approvals/{id}/reveal``: 409 for the asker; 403 and 404 for others."""
     await _register_vault_read(stub_embedding_service)
     request_id = await _approved_reveal()
 
@@ -953,15 +971,16 @@ async def test_rest_reveal_route_gives_the_value_once_to_the_person_who_asked(
         await reveal_approved_request(uuid4(), Response(), operator=_make_operator())
     assert missing.value.status_code == 404
 
-    body = await reveal_approved_request(request_id, Response(), operator=_make_operator())
-    assert body.status == "ok", body.error
-    assert body.result is not None
-    assert body.result["data"]["password"] == _PASSWORD_SECRET
+    for _ in range(2):
+        with pytest.raises(HTTPException) as link:
+            await reveal_approved_request(request_id, Response(), operator=_make_operator())
+        assert link.value.status_code == 409
+        assert str(link.value.detail).startswith("reveal_console_only: ")
+        assert _PASSWORD_SECRET not in str(link.value.detail)
 
-    with pytest.raises(HTTPException) as again:
-        await reveal_approved_request(request_id, Response(), operator=_make_operator())
-    assert again.value.status_code == 409
-    assert str(again.value.detail).startswith("reveal_already_used:")
+    result = await _on_value_page(_make_operator(), request_id)
+    assert result.result is not None
+    assert result.result["data"]["password"] == _PASSWORD_SECRET
 
 
 # ---------------------------------------------------------------------------
@@ -1030,7 +1049,7 @@ async def test_http_approve_of_a_read_reveal_holds_no_value(
     assert await _ok_rows("vault.kv.read") == []
     assert _PASSWORD_SECRET not in _whole_row(await _request_row(request_id))
 
-    result = await fetch_approved_reveal(_make_operator(), request_id)
+    result = await _on_value_page(_make_operator(), request_id)
     assert result.result["data"]["password"] == _PASSWORD_SECRET
 
 
@@ -1096,8 +1115,8 @@ async def test_approving_a_credential_create_with_a_reveal_runs_it_only_for_the_
     assert _MINTED_SECRET_ID not in _whole_row(await _request_row(request_id))
 
     with pytest.raises(ResultAccessForbiddenError):
-        await fetch_approved_reveal(_REVIEWER, request_id)
-    result = await fetch_approved_reveal(_make_operator(), request_id)
+        await _on_value_page(_REVIEWER, request_id)
+    result = await _on_value_page(_make_operator(), request_id)
     assert result.status == "ok", result.error
     # The answer of an operation that makes a credential is never revealed.
     assert _MINTED_SECRET_ID not in str(result.model_dump())
@@ -1105,7 +1124,7 @@ async def test_approving_a_credential_create_with_a_reveal_runs_it_only_for_the_
     assert _mint_runs == [1]
 
     with pytest.raises(RevealFetchRefusedError) as refused:
-        await fetch_approved_reveal(_make_operator(), request_id)
+        await _on_value_page(_make_operator(), request_id)
     assert refused.value.code == "already_used"
     assert _mint_runs == [1]
     assert _MINTED_SECRET_ID not in _whole_row(await _request_row(request_id))

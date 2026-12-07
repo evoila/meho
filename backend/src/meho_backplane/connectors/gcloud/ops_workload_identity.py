@@ -166,6 +166,9 @@ _POOL_LIST_OP = GcloudOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_call": (
             "Call to see which workload identity pools exist, for example before "
@@ -273,6 +276,9 @@ _PROVIDER_LIST_OP = GcloudOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_call": (
             "Call to see which outside issuer one pool trusts and on which condition, "
@@ -295,12 +301,12 @@ _PROVIDER_LIST_OP = GcloudOp(
 _POOL_DELETE_OP = GcloudOp(
     op_id="gcloud.iam.workload_identity_pools.delete",
     handler_attr="gcloud_wif_pool_delete",
-    summary="Mark one workload identity pool deleted; it can be restored for 30 days.",
+    summary="Mark one workload identity pool deleted; Google keeps it for 30 days.",
     description=(
         "Sends DELETE .../workloadIdentityPools/<pool> and waits a short time for "
         "Google's operation to finish. Google only marks the pool deleted: it stops "
-        "working at once, can be restored for 30 days, and its ID cannot be used again "
-        "in that time. Waits for approval."
+        "working at once, Google keeps it for 30 days, and its ID cannot be used again "
+        "in that time. MEHO has no operation to restore it. Waits for approval."
     ),
     parameter_schema={
         "type": "object",
@@ -362,6 +368,8 @@ _POOL_DELETE_OP = GcloudOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    caller_address=False,
     llm_instructions={
         "when_to_call": (
             "Call to remove an old workload identity pool, so that no outside system "
@@ -379,7 +387,7 @@ _POOL_DELETE_OP = GcloudOp(
             "finished, or DELETE_PENDING when its operation was still running after a "
             "short wait; then check with gcloud.iam.workload_identity_pools.list "
             "(show_deleted=true). The pool is only marked deleted: Google keeps it for "
-            "30 days and it can be restored (undelete) in that time."
+            "30 days. MEHO has no operation to restore it."
         ),
         "next_step": (
             "Remove the service-account bindings that name the pool with "
@@ -426,6 +434,9 @@ _SA_POLICY_READ_OP = GcloudOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_call": (
             "Call to see who may act as or use one service account, for example which "
@@ -517,6 +528,8 @@ _SA_BINDING_REMOVE_OP = GcloudOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    caller_address=False,
     llm_instructions={
         "when_to_call": (
             "Call to take away one member's role on one service account, for example "

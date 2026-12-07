@@ -44,6 +44,7 @@ from meho_backplane.operations.approval_queue import (
     ApprovalResultState,
     result_state_of_envelope,
 )
+from meho_backplane.operations.failed_call import FailedCallCapture, failed_call_capture_var
 from meho_backplane.settings import get_settings
 from tests.test_operations_connector_auth_failed import (
     _FakeTarget,
@@ -145,6 +146,29 @@ class _HookRecoversConnector(_HookConnector):
 class _HookNeverRecoversConnector(_HookConnector):
     impl_id = "vcfops-rest-hook-never"
     failing_calls: ClassVar[int | None] = None
+
+
+class _HookOtherStatusAfterSignInConnector(_HookConnector):
+    """The first call gets 403, the repeat after the fresh sign-in gets 440.
+
+    Both answers carry the product's "session ended" body.
+    """
+
+    impl_id = "vcfops-rest-hook-other-status"
+    failing_calls: ClassVar[int | None] = None
+
+    def _next(self) -> dict[str, Any]:
+        if self.calls >= 1:
+            self.calls += 1
+            raise _make_http_status_error(
+                headers={"Content-Type": "application/json"},
+                json_body=self.first_body,
+                status_code=440,
+            )
+        return super()._next()
+
+    def is_session_expired(self, response: httpx.Response) -> bool:
+        return response.json().get("code") == "SESSION_GONE"
 
 
 class _HookLoginRefusedConnector(_HookConnector):
@@ -375,6 +399,33 @@ async def test_hook_yes_and_same_answer_again_stops_with_a_clear_error(
     assert rows[0].payload["session_relogin"] is True
     assert rows[0].payload["session_resent"] is True
     assert rows[0].payload["result_unknown"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cls", "final_status"),
+    [(_HookNeverRecoversConnector, 403), (_HookOtherStatusAfterSignInConnector, 440)],
+)
+async def test_same_answer_after_sign_in_gives_the_check_the_final_status(
+    cls: type[_NoHook403Connector],
+    final_status: int,
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+) -> None:
+    """A check whose repeat after a fresh sign-in ends the same way gets the repeat's status."""
+    capture = FailedCallCapture()
+    token = failed_call_capture_var.set(capture)
+    try:
+        result, connector = await _run(cls, stub_embedding_service, session)
+    finally:
+        failed_call_capture_var.reset(token)
+
+    assert result.status == "error"
+    assert result.extras["cause"].endswith("_after_relogin")
+    assert connector.calls == 2
+    assert capture.call is not None
+    assert capture.call.http_status == final_status
+    assert capture.call.phase is None
 
 
 @pytest.mark.asyncio

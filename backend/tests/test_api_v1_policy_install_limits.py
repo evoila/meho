@@ -419,6 +419,18 @@ _CANNOT_RUN: dict[str, tuple[Any, Any, dict[str, str], str]] = {
         {},
         INSTALL_POLICY_CHANGED,
     ),
+    "install hash empty": (
+        None,
+        lambda c: {**c, PLANNED_WITH_INSTALL_KEY: ""},
+        {},
+        INSTALL_POLICY_CHANGED,
+    ),
+    "install hash null": (
+        None,
+        lambda c: {**c, PLANNED_WITH_INSTALL_KEY: None},
+        {},
+        INSTALL_POLICY_CHANGED,
+    ),
     "import off": (None, dict, {}, SWITCH_OFF_IMPORT),
     "new operation": (None, dict, {}, PLAN_NOT_THE_SAME),
 }
@@ -783,8 +795,9 @@ async def test_with_no_limits_part_the_limit_is_safe_and_the_table_is_the_same(
         get_settings.cache_clear()
     table = Path(__file__).parent / "snapshots" / "approval_table.json"
     expected = json.loads(table.read_text(encoding="utf-8"))
-    # With the switch on, an operation that is hard to undo has a delete sign;
-    # the snapshot is made with the switch off.
+    # The table holds both answers of "no grant can cover it": ``never_covered``
+    # with the switch off and ``never_covered_custom_policy`` with it on. With
+    # the switch on, an operation that is hard to undo has a delete sign.
     hard_to_undo = {
         (d.op_id, connector_id_of(d))
         for d in descriptors
@@ -792,8 +805,10 @@ async def test_with_no_limits_part_the_limit_is_safe_and_the_table_is_the_same(
     }
     assert hard_to_undo
     for row in expected:
-        if (row["op_id"], row["connector_id"]) in hard_to_undo and row["never_covered"] is None:
-            row["never_covered"] = "delete_shaped"
+        switch_on = row["never_covered"]
+        if (row["op_id"], row["connector_id"]) in hard_to_undo and switch_on is None:
+            switch_on = "delete_shaped"
+        assert row["never_covered_custom_policy"] == switch_on, row["op_id"]
     # The risk level / approval edit operations exist only with the switch on.
     only_with_switch = {POLICY_OP_EDIT_OP_ID, POLICY_OP_REMOVE_OVERRIDE_OP_ID}
     assert {row["op_id"] for row in rows} >= only_with_switch

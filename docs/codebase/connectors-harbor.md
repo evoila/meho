@@ -216,7 +216,7 @@ The connector declares this class in `op_classes.py` with
 `declare_op_classes`, and `classify_op` in `broadcast/events.py` reads it
 first. The broadcast collapses to aggregate-only so the minted secret never
 appears in the SSE stream, and the audit row's raw copy has the `secret`
-value replaced. It registers `safety_level="caution"`, tagged
+value replaced. It registers `safety_level="dangerous"`, tagged
 `write`/`credential-mint`, with `requires_approval=True`: minting a robot
 credential gives out new access, so a human `tenant_admin` dispatch waits at
 `awaiting_approval` until a second person approves it. `op_classes.py` also
@@ -414,8 +414,8 @@ not one of the 9.
 | `harbor.artifact.vulnerabilities` *(standalone typed read, #2857)* | `harbor-artifacts` | `GET …/artifacts/{reference}/additions/vulnerabilities` |
 | `harbor.project.summary` *(standalone typed read, #2858)* | `harbor-projects` | `GET /api/v2.0/projects/{project_name_or_id}/summary` |
 | `harbor.quota.list` *(standalone typed read, #2858)* | `harbor-projects` | `GET /api/v2.0/quotas?reference=project` |
-| `harbor.project.create` *(typed write, `caution` + approval)* | `harbor-projects` | `POST /api/v2.0/projects` |
-| `harbor.artifact.copy` *(typed write, `caution` + approval)* | `harbor-artifacts` | `POST …/artifacts?from=` |
+| `harbor.project.create` *(typed write, `dangerous` + approval)* | `harbor-projects` | `POST /api/v2.0/projects` |
+| `harbor.artifact.copy` *(typed write, `dangerous` + approval)* | `harbor-artifacts` | `POST …/artifacts?from=` |
 
 `harbor.project.create` (`ops_project_create.py`) creates a project from
 `project_name`, `public` (default `false`, so private) and an optional
@@ -493,7 +493,7 @@ already set. These verbs are for operators only; they are not MCP tools.
 All verbs take `--target`, `--json`, and `--backplane`.
 `robot create` defaults `--duration` to `-1` (never expires).
 `robot delete` asks for a preview first and sends its hash, so the request
-waits until a second person approves. `operation call` takes `--params`
+waits for approval. `operation call` takes `--params`
 (inline JSON or `@<file>`) and `--preview-hash`. The three standalone reads
 (the artifact CVE read, `harbor.project.summary` and
 `harbor.quota.list`) have no own verb; use `meho harbor operation call`.

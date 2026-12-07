@@ -186,9 +186,9 @@ def _fake_batch(batch_cls: MagicMock, cronjob: V1CronJob | Exception) -> MagicMo
 # ---------------------------------------------------------------------------
 
 
-def test_cronjob_run_is_registered_caution_with_approval() -> None:
+def test_cronjob_run_is_registered_dangerous_with_approval() -> None:
     op = next(o for o in KUBERNETES_OPS if o.op_id == "k8s.cronjob.run")
-    assert op.safety_level == "caution"
+    assert op.safety_level == "dangerous"
     assert op.requires_approval is True
     assert op.group_key == "workload"
     assert op.handler_attr == "k8s_cronjob_run"

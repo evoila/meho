@@ -48,12 +48,16 @@ from uuid import UUID
 import pytest
 from fastapi.testclient import TestClient
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import DocCollection, Tenant
 from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE, clear_registries
+from meho_backplane.operations.approval_queue import (
+    approve_request,
+    resume_dispatch_after_approval,
+)
 from meho_backplane.settings import get_settings
 
 __all__ = [
@@ -496,3 +500,29 @@ def post_mcp(
     the shared helper.
     """
     return client.post("/mcp", json=body, headers=headers)
+
+
+async def approve_and_run(payload: dict[str, Any]) -> Any:
+    """Check that a write waits for approval, approve it, and run it.
+
+    ``payload`` is the tool answer of a call that must wait. A second
+    tenant admin approves the stored request, as in the console. The
+    function returns the result of the approved run.
+    """
+    assert payload["status"] == "awaiting_approval", payload
+    approver = Operator(
+        sub="second-person",
+        name=None,
+        email=None,
+        raw_jwt="fixture-jwt-not-real",
+        tenant_id=OPERATOR_TENANT_ID,
+        tenant_role=TenantRole.TENANT_ADMIN,
+        principal_kind=PrincipalKind.USER,
+        web_session=True,
+    )
+    async with get_sessionmaker()() as session:
+        approved = await approve_request(
+            session, UUID(payload["approval_request_id"]), operator=approver
+        )
+        await session.commit()
+    return await resume_dispatch_after_approval(operator=approver, request=approved)

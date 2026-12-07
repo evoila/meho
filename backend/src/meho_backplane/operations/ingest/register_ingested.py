@@ -109,23 +109,23 @@ Two consequences of the single-commit boundary, both deliberate:
   all-or-nothing spec, no retry-blocking debris) is worth the
   longer-held transaction; ingest is an operator-driven, low-
   concurrency path, not a hot request.
-* The process-local :class:`GenericRestConnector` auto-shim is
-  registered **before** the loop and is not part of the DB
-  transaction, so it survives a rollback. It is a zero-op stub and
-  idempotent on re-register, so a retried ingest simply re-registers
-  it harmlessly.
+* The process-local :class:`GenericRestConnector` auto-shim is not part
+  of the DB transaction. A helper-owned session registers it only after
+  the commit, so a refused import leaves no new class. With a
+  caller-owned session it is registered before the loop, as the caller
+  commits.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import UUID
 
 import structlog
 from sqlalchemy import ColumnElement, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.log_host import spec_source_for_log
@@ -134,12 +134,15 @@ from meho_backplane.db.models import Sensor
 from meho_backplane.operations.ingest._llm_grouping_internals import build_connector_id
 from meho_backplane.operations.ingest._upsert import (
     SafetyLevelChange,
+    UpsertContext,
     build_upsert_context,
+    source_identity,
     upsert_one_operation,
 )
 from meho_backplane.operations.ingest.api_schemas import LoginSetupOutcome
 from meho_backplane.operations.ingest.connector_op_classes import lock_connector_op_classes
 from meho_backplane.operations.ingest.connector_registration import (
+    check_product_round_trips,
     check_version_covered_by_registered_class,
     ensure_connector_class_registered,
 )
@@ -150,10 +153,18 @@ from meho_backplane.operations.ingest.group_attributes import (
     lock_connector_groups,
     pack_confirmer,
     person_marks,
+    record_emptied_ungrouped_facts,
 )
 from meho_backplane.operations.ingest.op_allowlist import DroppedOp, apply_op_allowlist
 from meho_backplane.operations.ingest.safety_floors import apply_safety_floor
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
+from meho_backplane.operations.ingest.source_replacement import (
+    ConnectorCoordinates,
+    SourceClaim,
+    forget_unused_sources,
+    record_source,
+    sources_replaced_by,
+)
 from meho_backplane.operations.ingest.spec_corrections import apply_spec_corrections
 from meho_backplane.retrieval.embedding import EmbeddingService
 
@@ -166,7 +177,12 @@ __all__ = [
     "RefusedOp",
     "SafetyChange",
     "register_ingested_operations",
+    "register_ingested_specs",
 ]
+
+
+#: The most op ids in one query of the sensor lookup (:func:`_collect_safety_changes`).
+_SENSOR_BATCH = 1000
 
 
 @dataclass(frozen=True, slots=True)
@@ -375,20 +391,50 @@ def _build_ingestion_result(
 
 @dataclass(frozen=True, slots=True)
 class _BatchCoordinates:
-    """Connector coordinates + spec source threaded through the batch loop."""
+    """Connector coordinates threaded through the batch loop.
+
+    ``claims`` holds one :class:`SourceClaim` per batch, in batch order, or
+    is empty (:mod:`~meho_backplane.operations.ingest.source_replacement`).
+    """
 
     tenant_id: UUID | None
     product: str
     version: str
     impl_id: str
-    spec_source: str
+    claims: Sequence[SourceClaim] = ()
+
+    @property
+    def scope(self) -> ConnectorCoordinates:
+        return ConnectorCoordinates(
+            tenant_id=self.tenant_id,
+            product=self.product,
+            version=self.version,
+            impl_id=self.impl_id,
+        )
+
+
+@dataclass(slots=True)
+class _Tally:
+    """What the batch loop collects while it writes the operations."""
+
+    counts: dict[str, int] = field(
+        default_factory=lambda: {"inserted": 0, "updated": 0, "skipped": 0}
+    )
+    shifts: list[SafetyLevelChange] = field(default_factory=list)
+    refused: list[RefusedOp] = field(default_factory=list)
+    answer_changes: list[AnswerChange] = field(default_factory=list)
+    marks_cleared: dict[UUID, str] = field(default_factory=dict)
+    #: ``op_id`` -> the address of the file of this import that wrote it;
+    #: an operation the import refused is not in it.
+    written_by: dict[str, str] = field(default_factory=dict)
 
 
 async def _run_upsert_loop(
     *,
     session: AsyncSession | None,
+    sessionmaker: async_sessionmaker[AsyncSession] | None,
     coords: _BatchCoordinates,
-    operations: Sequence[EndpointDescriptorProto],
+    batches: Sequence[tuple[str, Sequence[EndpointDescriptorProto]]],
     embedding_service: EmbeddingService | None,
     operator: Operator | None,
 ) -> tuple[dict[str, int], tuple[SafetyChange, ...], tuple[RefusedOp, ...]]:
@@ -396,26 +442,26 @@ async def _run_upsert_loop(
 
     When *session* is provided, run the loop against it and defer
     commit decisions to the caller. When *session* is ``None``, open
-    a helper-owned session via :func:`get_sessionmaker`, run the loop,
-    commit **once** after the whole batch, and close on context exit
-    (an exception mid-batch rolls back, leaving zero rows).
+    a helper-owned session (from *sessionmaker*, else
+    :func:`get_sessionmaker`), run the loop over every batch, commit
+    **once** after the last batch, and close on context exit (an
+    exception mid-batch rolls back, leaving zero rows).
     """
     if session is not None:
         return await _register_in_session(
             session,
             coords=coords,
-            operations=operations,
+            batches=batches,
             embedding_service=embedding_service,
             operator=operator,
             commit=False,
         )
 
-    sessionmaker = get_sessionmaker()
-    async with sessionmaker() as owned_session:
+    async with (sessionmaker or get_sessionmaker())() as owned_session:
         return await _register_in_session(
             owned_session,
             coords=coords,
-            operations=operations,
+            batches=batches,
             embedding_service=embedding_service,
             operator=operator,
             commit=True,
@@ -476,7 +522,8 @@ async def register_ingested_operations(
         operator: The person or login that runs the import. When the
             import changes a stored answer or an operation of a group a
             person confirmed, the group loses its mark, and the audit row
-            of that change names this operator. Without an operator such
+            of that change names this operator. The same holds when the
+            import empties the facts of an operation in no group. Without an operator such
             an import stops with an error and writes nothing. The ingest
             pipeline always passes it.
 
@@ -496,58 +543,117 @@ async def register_ingested_operations(
             per-row in :func:`_upsert.upsert_one_operation`); the
             exception names both colliding specs.
         ImportNeedsOperatorError: The import would clear the mark of a
-            group a person confirmed, and *operator* is ``None``. A
+            group a person confirmed, or empty the confirmed facts of an
+            operation in no group, and *operator* is ``None``. A
             helper-owned session is rolled back; a caller-owned session
             must be rolled back by the caller.
     """
-    # Security floor (T3-F01): drop any parsed op outside the product's
-    # declared ingest allowlist BEFORE persistence, so it is never staged and
-    # a later ``enable_connector`` cascade cannot reach it. Absence of an
-    # allowlist keeps every op (the common case). Runs on every register call,
-    # so a re-ingest with a wider spec is bounded the same way.
-    allowlist_result = apply_op_allowlist(product=product, version=version, operations=operations)
-    if allowlist_result.dropped:
-        _log.info(
-            "ingest_op_allowlist_dropped",
-            product=product,
-            version=version,
-            impl_id=impl_id,
-            spec_source=spec_source_for_log(spec_source),
-            dropped_count=len(allowlist_result.dropped),
-            dropped_ops=[f"{op.method} {op.path}" for op in allowlist_result.dropped],
-        )
-    floored_operations = _prepare_ingested_operations(
-        allowlist_result.kept,
+    return await register_ingested_specs(
+        [(spec_source, operations)],
         product=product,
         version=version,
         impl_id=impl_id,
+        base_url=base_url,
+        tenant_id=tenant_id,
+        session=session,
+        embedding_service=embedding_service,
+        register_shim=register_shim,
+        operator=operator,
     )
+
+
+async def register_ingested_specs(
+    specs: Sequence[tuple[str, Sequence[EndpointDescriptorProto]]],
+    *,
+    product: str,
+    version: str,
+    impl_id: str,
+    base_url: str | None,
+    tenant_id: UUID | None,
+    session: AsyncSession | None = None,
+    sessionmaker: async_sessionmaker[AsyncSession] | None = None,
+    embedding_service: EmbeddingService | None,
+    register_shim: bool,
+    operator: Operator | None,
+    claims: Sequence[SourceClaim] = (),
+) -> IngestionResult:
+    """Register the operations of every spec of one import as one whole.
+
+    *claims* holds one :class:`SourceClaim` per spec, in the same order, or
+    is empty. With claims, the import stores each file's checksum and decides
+    which earlier source a file replaces in the same transaction, under the
+    connector lock (:mod:`~meho_backplane.operations.ingest.source_replacement`).
+    A file that brings an operation an earlier file of the same import wrote
+    under another address is refused as a clash.
+
+    *specs* holds ``(spec_source, operations)`` per spec. The rows of all
+    specs are written in one transaction that commits once. The import
+    collects the changed answers of all specs and clears each group's mark
+    once, with one audit row per group, right before that commit. Without a
+    caller's *session*, the connector class is registered only after the
+    commit. So a refused spec leaves no row, no cleared mark, no audit row
+    and no new class.
+    """
+    if register_shim:
+        # The registry refuses such a shim at registration; refuse it here,
+        # before the first write, so the refusal stores nothing.
+        check_product_round_trips(product=product, version=version, impl_id=impl_id)
+    dropped: list[DroppedOp] = []
+    batches: list[tuple[str, Sequence[EndpointDescriptorProto]]] = []
+    for spec_source, operations in specs:
+        # Security floor (T3-F01): drop any parsed op outside the product's
+        # declared ingest allowlist BEFORE persistence, so it is never staged
+        # and a later ``enable_connector`` cascade cannot reach it.
+        allowlist_result = apply_op_allowlist(
+            product=product, version=version, operations=operations
+        )
+        if allowlist_result.dropped:
+            _log.info(
+                "ingest_op_allowlist_dropped",
+                product=product,
+                version=version,
+                impl_id=impl_id,
+                spec_source=spec_source_for_log(spec_source),
+                dropped_count=len(allowlist_result.dropped),
+                dropped_ops=[f"{op.method} {op.path}" for op in allowlist_result.dropped],
+            )
+        dropped.extend(allowlist_result.dropped)
+        floored = _prepare_ingested_operations(
+            allowlist_result.kept, product=product, version=version, impl_id=impl_id
+        )
+        batches.append((spec_source, floored))
+    # A caller's session commits later, so its class is registered now.
     connector_registered = _preflight_and_register_class(
         product=product,
         version=version,
         impl_id=impl_id,
         base_url=base_url,
-        register_shim=register_shim,
-    )
-    coords = _BatchCoordinates(
-        tenant_id=tenant_id,
-        product=product,
-        version=version,
-        impl_id=impl_id,
-        spec_source=spec_source,
+        register_shim=register_shim and session is not None,
     )
     counts, safety_changes, refused = await _run_upsert_loop(
         session=session,
-        coords=coords,
-        operations=floored_operations,
+        sessionmaker=sessionmaker,
+        coords=_BatchCoordinates(
+            tenant_id=tenant_id,
+            product=product,
+            version=version,
+            impl_id=impl_id,
+            claims=claims,
+        ),
+        batches=batches,
         embedding_service=embedding_service,
         operator=operator,
     )
+    if session is None and register_shim:
+        # After the commit: a refused import registers no class.
+        connector_registered = ensure_connector_class_registered(
+            product=product, version=version, impl_id=impl_id, base_url=base_url
+        )
     return _build_ingestion_result(
         counts,
         connector_registered=connector_registered,
         safety_changes=safety_changes,
-        dropped=allowlist_result.dropped,
+        dropped=tuple(dropped),
         refused=refused,
     )
 
@@ -616,7 +722,8 @@ async def _collect_safety_changes(
 ) -> tuple[SafetyChange, ...]:
     """Join per-op safety diffs against pinned Sensors + warn per change (#2702).
 
-    One batched ``IN`` query for every reclassified ``op_id`` under the
+    Batched ``IN`` queries (at most :data:`_SENSOR_BATCH` op ids each) for
+    every reclassified ``op_id`` under the
     operator-facing ``connector_id`` (the inverse of
     :func:`~meho_backplane.operations.ingest.parser.parse_connector_id`,
     rendered by :func:`build_connector_id`). Tenant scoping follows the
@@ -636,22 +743,28 @@ async def _collect_safety_changes(
     if not shifts:
         return ()
     connector_id = build_connector_id(coords.product, coords.version, coords.impl_id)
-    conditions: list[ColumnElement[bool]] = [
-        Sensor.connector_id == connector_id,
-        Sensor.op_id.in_([shift.op_id for shift in shifts]),
-    ]
-    if coords.tenant_id is not None:
-        conditions.append(Sensor.tenant_id == coords.tenant_id)
-    stmt = (
-        select(Sensor.id, Sensor.name, Sensor.tenant_id, Sensor.op_id)
-        .where(*conditions)
-        .order_by(Sensor.name, Sensor.id)
-    )
+    # An op can change level more than once in one import; look it up once.
+    op_ids = list(dict.fromkeys(shift.op_id for shift in shifts))
     sensors_by_op: dict[str, list[AffectedSensor]] = {}
-    for sensor_id, name, tenant_id, op_id in (await session.execute(stmt)).all():
-        sensors_by_op.setdefault(op_id, []).append(
-            AffectedSensor(id=sensor_id, name=name, tenant_id=tenant_id)
+    # At most _SENSOR_BATCH op ids per query, so any number of changes fits
+    # the driver's limit of values in one query. One op id is in one batch,
+    # so each op keeps the order of one query.
+    for start in range(0, len(op_ids), _SENSOR_BATCH):
+        conditions: list[ColumnElement[bool]] = [
+            Sensor.connector_id == connector_id,
+            Sensor.op_id.in_(op_ids[start : start + _SENSOR_BATCH]),
+        ]
+        if coords.tenant_id is not None:
+            conditions.append(Sensor.tenant_id == coords.tenant_id)
+        stmt = (
+            select(Sensor.id, Sensor.name, Sensor.tenant_id, Sensor.op_id)
+            .where(*conditions)
+            .order_by(Sensor.name, Sensor.id)
         )
+        for sensor_id, name, tenant_id, op_id in (await session.execute(stmt)).all():
+            sensors_by_op.setdefault(op_id, []).append(
+                AffectedSensor(id=sensor_id, name=name, tenant_id=tenant_id)
+            )
 
     changes: list[SafetyChange] = []
     for shift in shifts:
@@ -679,12 +792,18 @@ async def _register_in_session(
     session: AsyncSession,
     *,
     coords: _BatchCoordinates,
-    operations: Sequence[EndpointDescriptorProto],
+    batches: Sequence[tuple[str, Sequence[EndpointDescriptorProto]]],
     embedding_service: EmbeddingService | None,
     operator: Operator | None,
     commit: bool,
 ) -> tuple[dict[str, int], tuple[SafetyChange, ...], tuple[RefusedOp, ...]]:
-    """Upsert every op in *operations* against *session*.
+    """Upsert every op of every ``(spec_source, operations)`` batch against *session*.
+
+    The changed answers of all batches are collected, and the marks they
+    clear get one audit row per group (:func:`clear_marks_of_changed_answers`),
+    after the last batch and before the commit. The operations in no group
+    whose facts the import emptied get one audit row together
+    (:func:`record_emptied_ungrouped_facts`).
 
     Returns ``(action_counts, safety_changes, refused)``: the per-action
     tally, the sensor-enriched ``safety_level`` diffs the batch produced
@@ -697,12 +816,7 @@ async def _register_in_session(
     ``commit=False`` defers transaction boundaries to the caller.
     """
     log = structlog.get_logger(__name__)
-    now = datetime.now(UTC)
-    counts: dict[str, int] = {"inserted": 0, "updated": 0, "skipped": 0}
-    shifts: list[SafetyLevelChange] = []
-    refused: list[RefusedOp] = []
-    answer_changes: list[AnswerChange] = []
-    marks_cleared: dict[UUID, str] = {}
+    tally = _Tally()
     # The start step stores marked classes under this lock, so the two
     # never run at the same time (one lock, taken before any other).
     await lock_connector_op_classes(session, product=coords.product, impl_id=coords.impl_id)
@@ -721,71 +835,69 @@ async def _register_in_session(
         tenant_id=coords.tenant_id,
     )
 
-    for proto in operations:
-        ctx = build_upsert_context(
-            tenant_id=coords.tenant_id,
-            product=coords.product,
-            version=coords.version,
-            impl_id=coords.impl_id,
-            spec_source=coords.spec_source,
-            proto=proto,
-            now=now,
-        )
-        action, safety_shift, changed, cleared_mark = await upsert_one_operation(
-            session,
-            ctx,
-            embedding_service=embedding_service,
-        )
-        answer_changes.extend(changed)
-        if cleared_mark is not None:
-            marks_cleared.setdefault(*cleared_mark)
-        if action == "refused":
-            refused.append(RefusedOp(op_id=proto.op_id, reason=_refusal_reason(proto.op_id)))
-            log.warning(
-                "ingested_operation_refused_typed_row",
+    now = datetime.now(UTC)
+    replaced: set[str] = set()
+    for index, (spec_source, operations) in enumerate(batches):
+        claim = coords.claims[index] if coords.claims else None
+        replaces = frozenset[str]()
+        if claim is not None:
+            replaces = await sources_replaced_by(session, coords.scope, claim)
+        replaced |= replaces
+        for proto in operations:
+            _refuse_clash_within_import(tally, coords, spec_source, proto.op_id)
+            ctx = build_upsert_context(
+                tenant_id=coords.tenant_id,
                 product=coords.product,
                 version=coords.version,
                 impl_id=coords.impl_id,
-                op_id=proto.op_id,
-                spec_source=spec_source_for_log(coords.spec_source),
+                spec_source=spec_source,
+                proto=proto,
+                now=now,
+                replaces=replaces,
             )
-            continue
-        counts[action] += 1
-        if safety_shift is not None:
-            shifts.append(safety_shift)
-        log.debug(
-            "ingested_operation_upserted",
-            action=action,
-            product=coords.product,
-            version=coords.version,
-            impl_id=coords.impl_id,
-            op_id=proto.op_id,
-            spec_source=spec_source_for_log(coords.spec_source),
-        )
+            await _upsert_and_tally(session, ctx, tally, embedding_service=embedding_service)
+        if claim is not None:
+            await record_source(
+                session,
+                coords.scope,
+                claim,
+                operator_sub=None if operator is None else operator.sub,
+            )
+    await forget_unused_sources(session, coords.scope, replaced)
 
     safety_changes = await _collect_safety_changes(
         session,
         coords=coords,
-        shifts=shifts,
+        shifts=tally.shifts,
         log=log,
     )
+    connector_id = build_connector_id(coords.product, coords.version, coords.impl_id)
+    operator_sub = None if operator is None else operator.sub
+    operator_tenant_id = None if operator is None else operator.tenant_id
     await clear_marks_of_changed_answers(
         session,
-        answer_changes,
+        tally.answer_changes,
         marks_before=marks_before,
-        marks_cleared=marks_cleared,
+        marks_cleared=tally.marks_cleared,
         pack_confirmer_id=pack_confirmer(coords.product, coords.version),
-        connector_id=build_connector_id(coords.product, coords.version, coords.impl_id),
-        operator_sub=None if operator is None else operator.sub,
-        operator_tenant_id=None if operator is None else operator.tenant_id,
+        connector_id=connector_id,
+        operator_sub=operator_sub,
+        operator_tenant_id=operator_tenant_id,
+    )
+    await record_emptied_ungrouped_facts(
+        session,
+        tally.answer_changes,
+        connector_id=connector_id,
+        operator_sub=operator_sub,
+        operator_tenant_id=operator_tenant_id,
     )
     await session.flush()
 
     if commit:
-        # One commit per register call (= per spec): the batch is a single
-        # unit of work. A crash mid-loop rolls the helper-owned session back
-        # on context exit, so a failed ingest leaves zero descriptor rows for
-        # the spec instead of stranding the already-upserted ops as
+        # One commit per register call (= per import, all its specs): the
+        # batches are a single unit of work. A crash mid-loop rolls the
+        # helper-owned session back on context exit, so a failed ingest leaves
+        # zero descriptor rows instead of stranding the already-upserted ops as
         # retry-blocking debris (#2273). The per-op upserts above only flush.
         await session.commit()
 
@@ -794,12 +906,71 @@ async def _register_in_session(
         product=coords.product,
         version=coords.version,
         impl_id=coords.impl_id,
-        spec_source=spec_source_for_log(coords.spec_source),
+        spec_count=len(batches),
         safety_change_count=len(safety_changes),
-        refused_count=len(refused),
-        **counts,
+        refused_count=len(tally.refused),
+        **tally.counts,
     )
-    return counts, safety_changes, tuple(refused)
+    return tally.counts, safety_changes, tuple(tally.refused)
+
+
+def _refuse_clash_within_import(
+    tally: _Tally, coords: _BatchCoordinates, spec_source: str, op_id: str
+) -> None:
+    """Refuse an operation an earlier file of this import wrote under another address.
+
+    Without this check, a later file that replaces the earlier source (by
+    its checksum or by ``replaces``) would overwrite what the earlier file
+    of the same import just wrote. The refusal names both files: the way
+    out is to remove the overlap, not to name a replaced source.
+    """
+    earlier = tally.written_by.get(op_id)
+    if earlier is not None and source_identity(earlier) != source_identity(spec_source):
+        raise OpIdCollision(
+            op_ids=[op_id],
+            product=coords.product,
+            version=coords.version,
+            impl_id=coords.impl_id,
+            existing_spec_source=earlier,
+            incoming_spec_source=spec_source,
+            same_import=True,
+        )
+
+
+async def _upsert_and_tally(
+    session: AsyncSession,
+    ctx: UpsertContext,
+    tally: _Tally,
+    *,
+    embedding_service: EmbeddingService | None,
+) -> None:
+    """Write one operation and add its outcome to *tally*."""
+    log = structlog.get_logger(__name__)
+    op_id = ctx.proto.op_id
+    where = {
+        "product": ctx.product,
+        "version": ctx.version,
+        "impl_id": ctx.impl_id,
+        "op_id": op_id,
+        "spec_source": spec_source_for_log(ctx.spec_source),
+    }
+    action, safety_shift, changed, cleared_mark = await upsert_one_operation(
+        session,
+        ctx,
+        embedding_service=embedding_service,
+    )
+    tally.answer_changes.extend(changed)
+    if cleared_mark is not None:
+        tally.marks_cleared.setdefault(*cleared_mark)
+    if action == "refused":
+        tally.refused.append(RefusedOp(op_id=op_id, reason=_refusal_reason(op_id)))
+        log.warning("ingested_operation_refused_typed_row", **where)
+        return
+    tally.written_by.setdefault(op_id, ctx.spec_source)
+    tally.counts[action] += 1
+    if safety_shift is not None:
+        tally.shifts.append(safety_shift)
+    log.debug("ingested_operation_upserted", action=action, **where)
 
 
 # Public surface intentionally limited to register_ingested_operations

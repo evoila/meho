@@ -245,6 +245,12 @@ _MARKED_TYPES = {
     "ManagedRealmReadRefusedError",
     # vault.auth.userpass.write: the login name and the KV place; no value, no Vault text.
     "PasswordStoredNotSetError",
+    # bind9.record.add: fixed sentences about a refused zone edit; no zone data, no value.
+    "ZoneEditRefusedError",
+    # Vault: a fixed sentence about a redirect it did not follow; no address.
+    "VaultRedirectError",
+    # wsfc.witness.set: a fixed sentence with a reason code; no cluster text.
+    "WitnessChangeRefusedError",
 }
 
 

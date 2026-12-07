@@ -9,14 +9,40 @@ setting. No decision of MEHO calls it in this version.
 The order:
 
 1. The code level of the row. For an operation imported from an API file
-   (``source_kind == "ingested"``) it is the level of the rule table on the
-   stored facts (:func:`~meho_backplane.operations.attribute_rules.lowest_level`);
-   the stored level, which comes from the HTTP verb, is never read. An
-   empty ``changes_rights`` of such a row counts as not declared.
+   (``source_kind == "ingested"``) it is the higher of two levels: the level
+   of the rule table on the stored facts
+   (:func:`~meho_backplane.operations.attribute_rules.lowest_level`), and the
+   stored level of the row. So the stored facts can raise the level, never
+   lower it. An empty ``changes_rights`` of such a row counts as not
+   declared. A stored level that is not one of the four counts as
+   ``destructive``, for every row.
+
+   A typed or multi-step row (every other ``source_kind``) that is stored
+   below ``destructive`` and declares ``cannot_be_undone=True`` is
+   ``destructive`` (``cannot_be_undone``).
+
+   The stored level is a floor. Such a row, or an imported operation whose
+   stored level is below ``destructive`` and whose facts raise it to
+   ``destructive``, is ``dangerous`` instead when it has no preview that
+   gives the "what else is affected" block (*has_preview* false), and every
+   call of it waits for a person (:attr:`LevelInForce.always_waits`). The
+   reason is ``imported_no_preview`` for an imported row and
+   ``no_blast_radius_preview`` for the others. MEHO refuses a
+   ``destructive`` call with no such block, so the call would never run.
+   With the block it stays ``destructive``. A row stored as ``destructive``
+   stays ``destructive``, with or without the block. The fact comes from the
+   code that registers the preview
+   (:func:`~meho_backplane.operations._preview.has_blast_radius_preview`),
+   never from the input of a call.
 2. Each raise of the install and of the tenant. A raise never lowers. An
    override that turns approval off changes nothing.
 3. For a multi-step operation, the level in force of each declared step,
-   worked out with the same *high_risk*.
+   worked out with the high-risk mark of the target the step runs on
+   (:attr:`Step.high_risk`) and the step's own preview fact
+   (:attr:`Step.has_preview`). Each call of a step is a step of its own,
+   also when the operation calls the same operation more than once: each
+   call has the mark of its own target. When every call of a step waits for
+   a person, every call of the operation waits too (``step_always_waits``).
 4. The highest level wins. A level that is not one of the four counts as
    ``destructive``, and so does a declared step with no stored row.
 5. The high-risk raise. On a high-risk target (*high_risk*), and for every
@@ -24,8 +50,11 @@ The order:
    :data:`~meho_backplane.policy.meho_itself.MEHO_OWN_CONNECTORS`), an
    operation that changes rights, or that stores or makes a credential
    (``credential`` is ``write`` or ``mint``), is ``destructive``. A
-   ``changes_rights`` that is not declared counts as yes. Every other
-   operation keeps its level, and the raise never lowers.
+   ``changes_rights`` that is not declared counts as yes. A ``credential``
+   that is not declared comes from the op class of the row, as for an
+   imported operation: a typed or multi-step row that declares nothing gets
+   the raise its op class gives. Every other operation
+   keeps its level, and the raise never lowers.
 
 Two other parts of the policy read ``changes_rights`` too: the fixed rules
 (``fixed_rules.py``, with the switch ``CUSTOM_POLICY`` on) and the rules for
@@ -35,11 +64,16 @@ personal agents (``agent_rules.py``). This function reads it as well, with
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Protocol
 
-from meho_backplane.operations.attribute_rules import LEVELS, facts_of, lowest_level
+from meho_backplane.operations.attribute_rules import (
+    LEVELS,
+    class_credential,
+    facts_of,
+    lowest_level,
+)
 from meho_backplane.operations.ingest.schemas import SafetyLevel
 from meho_backplane.policy.meho_itself import MEHO_OWN_CONNECTORS
 
@@ -65,21 +99,33 @@ class Override(Protocol):
 class Step:
     """One declared step of a multi-step operation.
 
-    Its row, its overrides, and its own declared steps, in the same form as
-    the *steps* argument of :func:`level_in_force`.
+    Its row, the high-risk mark of the target it runs on, its overrides, and
+    its own declared steps, in the same form as the *steps* argument of
+    :func:`level_in_force`. *high_risk* has no default: whoever builds the
+    step passes the mark of its target, and for a step on the parent's target
+    that is the parent's mark. *has_preview* is the *has_preview* argument
+    for the step's own row.
     """
 
     row: EndpointDescriptor
+    high_risk: bool
     overrides: Sequence[Override] = ()
-    steps: Mapping[str, Step | None] | None = None
+    steps: Sequence[tuple[str, Step | None]] | None = None
+    has_preview: bool = True
 
 
 @dataclass(frozen=True)
 class LevelInForce:
-    """The level in force, and the short ids of the rules that set it."""
+    """The level in force, and the short ids of the rules that set it.
+
+    *always_waits* is true when every call waits for a person, also when a
+    cell or a cover would let it run (``imported_no_preview``,
+    ``no_blast_radius_preview``, ``step_always_waits``).
+    """
 
     level: SafetyLevel
     reasons: tuple[str, ...]
+    always_waits: bool = False
 
 
 def _known(level: str | None) -> SafetyLevel | None:
@@ -87,13 +133,18 @@ def _known(level: str | None) -> SafetyLevel | None:
 
 
 def _code_level(row: EndpointDescriptor) -> tuple[SafetyLevel, str]:
-    if row.source_kind == "ingested":
-        facts = replace(facts_of(row), changes_rights=row.changes_rights)
-        return lowest_level(facts).level, "imported_by_table"
-    level = _known(row.safety_level)
-    if level is None:
+    stored = _known(row.safety_level)
+    if stored is None:
         return "destructive", "unknown_is_destructive"
-    return level, "code_level"
+    if row.source_kind != "ingested":
+        if stored != "destructive" and row.cannot_be_undone is True:
+            return "destructive", "cannot_be_undone"
+        return stored, "code_level"
+    facts = replace(facts_of(row), changes_rights=row.changes_rights)
+    by_table = lowest_level(facts).level
+    if LEVELS.index(stored) > LEVELS.index(by_table):
+        return stored, "imported_stored_level"
+    return by_table, "imported_by_table"
 
 
 def _high_risk_reason(row: EndpointDescriptor, *, high_risk: bool) -> str | None:
@@ -104,28 +155,15 @@ def _high_risk_reason(row: EndpointDescriptor, *, high_risk: bool) -> str | None
         reason = "high_risk_target"
     else:
         return None
-    if row.changes_rights is not False or facts_of(row).credential in ("write", "mint"):
+    if row.changes_rights is not False or _credential(row) in ("write", "mint"):
         return reason
     return None
 
 
-def level_in_force(
-    row: EndpointDescriptor,
-    *,
-    high_risk: bool,
-    overrides: Sequence[Override] = (),
-    steps: Mapping[str, Step | None] | None = None,
-) -> LevelInForce:
-    """The level in force of *row*, with its overrides and its declared steps.
-
-    *high_risk* is true when the call runs on a high-risk target. It has no
-    default: every caller must say it. *overrides* are the stored overrides
-    that reach the row (``tenant_id`` ``None`` is the install's). *steps*
-    maps each declared step's op id to its row in the tenant, or to ``None``
-    when the tenant has no row for it.
-    """
-    level, reason = _code_level(row)
-    reasons = [reason]
+def _raised_by_overrides(
+    level: SafetyLevel, reasons: list[str], overrides: Sequence[Override]
+) -> SafetyLevel:
+    """*level* after each raise of *overrides*; adds the reason of each raise to *reasons*."""
     for override in overrides:
         raised = override.safety_level
         if raised is None:
@@ -138,22 +176,98 @@ def level_in_force(
             raised_to = known
             name = "raised_by_install" if override.tenant_id is None else "raised_by_tenant"
         if LEVELS.index(raised_to) > LEVELS.index(level):
-            level, reasons = raised_to, [*reasons, name]
-    for op_id, step in sorted((steps or {}).items()):
-        step_level = (
-            "destructive"
+            level = raised_to
+            reasons.append(name)
+    return level
+
+
+def _credential(row: EndpointDescriptor) -> str:
+    """The declared credential kind of *row*; its op class gives it when not declared."""
+    declared = facts_of(row).credential
+    return class_credential(row) if declared is None else declared
+
+
+def level_in_force(
+    row: EndpointDescriptor,
+    *,
+    high_risk: bool,
+    overrides: Sequence[Override] = (),
+    steps: Sequence[tuple[str, Step | None]] | None = None,
+    has_preview: bool = True,
+) -> LevelInForce:
+    """The level in force of *row*, with its overrides and its declared steps.
+
+    *high_risk* is true when the call runs on a high-risk target. It has no
+    default: every caller must say it. *overrides* are the stored overrides
+    that reach the row (``tenant_id`` ``None`` is the install's). *steps*
+    holds one pair for each declared call of a step: its op id, and its
+    :class:`Step`, or ``None`` when the tenant has no row for it. An op id
+    that is called twice is in it twice. *has_preview* is false when *row* has
+    no preview that gives the "what else is affected" block; it counts only
+    for a row whose stored level is below ``destructive`` and that the code
+    level raised to ``destructive``. A step uses its own
+    :attr:`Step.has_preview` and the mark of its own target
+    (:attr:`Step.high_risk`). The answer is the same in every order of
+    *steps*.
+    """
+    return _answer(row, high_risk, overrides, steps, has_preview)
+
+
+def _step_answers(
+    steps: Sequence[tuple[str, Step | None]],
+) -> list[tuple[str, Step | None, LevelInForce]]:
+    """The answer of each step, by op id and highest first: the order of *steps* never counts."""
+    answers = [
+        (
+            op_id,
+            step,
+            LevelInForce("destructive", ("unknown_is_destructive",))
             if step is None
-            else level_in_force(
-                step.row, high_risk=high_risk, overrides=step.overrides, steps=step.steps
-            ).level
+            else _answer(step.row, step.high_risk, step.overrides, step.steps, step.has_preview),
         )
-        if LEVELS.index(step_level) > LEVELS.index(level):
-            level = step_level
+        for op_id, step in steps
+    ]
+    return sorted(
+        answers,
+        key=lambda item: (
+            item[0],
+            -LEVELS.index(item[2].level),
+            not item[2].always_waits,
+            item[1] is not None,
+        ),
+    )
+
+
+def _answer(
+    row: EndpointDescriptor,
+    high_risk: bool,
+    overrides: Sequence[Override],
+    steps: Sequence[tuple[str, Step | None]] | None,
+    has_preview: bool,
+) -> LevelInForce:
+    level, reason = _code_level(row)
+    reasons = [reason]
+    always_waits = False
+    raised_by_code = reason == "cannot_be_undone" or (
+        reason == "imported_by_table" and row.safety_level != "destructive"
+    )
+    if level == "destructive" and raised_by_code and not has_preview:
+        level, always_waits = "dangerous", True
+        reasons.append(
+            "imported_no_preview" if row.source_kind == "ingested" else "no_blast_radius_preview"
+        )
+    level = _raised_by_overrides(level, reasons, overrides)
+    for op_id, step, step_answer in _step_answers(steps or ()):
+        if LEVELS.index(step_answer.level) > LEVELS.index(level):
+            level = step_answer.level
             reasons.append(f"highest_step:{op_id}")
             if step is None:
                 reasons.append("unknown_is_destructive")
+        if step_answer.always_waits and not always_waits:
+            always_waits = True
+            reasons.append(f"step_always_waits:{op_id}")
     raised_by = _high_risk_reason(row, high_risk=high_risk)
     if raised_by is not None and level != "destructive":
         level = "destructive"
         reasons.append(raised_by)
-    return LevelInForce(level, tuple(reasons))
+    return LevelInForce(level, tuple(reasons), always_waits)

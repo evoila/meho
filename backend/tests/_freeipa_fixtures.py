@@ -132,7 +132,7 @@ def fake_ipa(answers: Answers, calls: list[dict[str, Any]]) -> Callable[..., htt
 
     def _handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        calls.append({"body": body, "headers": dict(request.headers)})
+        calls.append({"body": body, "headers": dict(request.headers), "url_host": request.url.host})
         answer = answers.get(body["method"])
         if answer is None:
             return error_answer("CommandError", 905, f"unknown command '{body['method']}'")

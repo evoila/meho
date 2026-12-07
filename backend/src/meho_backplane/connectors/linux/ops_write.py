@@ -19,9 +19,10 @@ Tier table:
   config file. Its ``content`` may carry secrets, so it is pinned
   ``credential_write`` in the broadcast clamp and previews only at park time
   via its bespoke builder (never the content).
-* ``linux.service.control`` -- ``caution``, no approval (group ``service``).
-  One op with an ``action`` enum for a named unit. Recoverable, so it follows
-  the estate service.* precedent: it runs immediately, not parked.
+* ``linux.service.control`` -- ``dangerous``, approval (group ``service``).
+  One op with an ``action`` enum for a named unit. It declares
+  ``cannot_be_undone``: stopping the SSH service cuts MEHO's own way into the
+  host.
 * ``linux.script.run`` -- ``dangerous`` + approval (group ``exec``). The
   intentional arbitrary-code surface: upload an operator-declared script to a
   ``umask 077`` temp path and execute it (optionally under sudo), capturing
@@ -65,6 +66,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import shlex
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -96,6 +98,7 @@ from meho_backplane.connectors.linux.script_preview import (
     script_preview_fields,
     script_too_large_message,
 )
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 from meho_backplane.redaction.command_line import is_secret_shaped_name
 
 if TYPE_CHECKING:
@@ -173,8 +176,9 @@ LINUX_WRITE_ROOTS: tuple[str, ...] = (
     "/usr/local",
 )
 
-#: The recoverable systemd actions ``linux.service.control`` accepts. No
-#: destructive verb (no ``mask`` / ``kill``); every action here is reversible.
+#: The systemd actions ``linux.service.control`` accepts. No ``mask`` and no
+#: ``kill``. A stop of the SSH service cannot be undone by MEHO (see the op's
+#: attributes).
 SERVICE_ACTIONS: tuple[str, ...] = (
     "start",
     "stop",
@@ -582,8 +586,8 @@ async def linux_service_control(
 ) -> dict[str, Any]:
     """Handler for ``linux.service.control`` -- start/stop/restart/... a unit.
 
-    ``caution`` tier (no approval): a recoverable service action runs
-    immediately. Re-validates the action + unit name before any SSH, runs the
+    ``dangerous`` tier, with ``requires_approval``.
+    Re-validates the action + unit name before any SSH, runs the
     ``systemctl`` verb under sudo, and reports the exit status.
     """
     action = bound_service_action(params["action"])
@@ -1446,21 +1450,21 @@ _FILE_WRITE_OP = LinuxOp(
     runs_caller_code=True,
     turns_off_safeguard=True,
     interrupts_service=True,
+    credential="write",
+    caller_address=False,
 )
 
 
 _SERVICE_CONTROL_OP = LinuxOp(
     op_id="linux.service.control",
     handler_attr="service_control",
-    summary="Start/stop/restart/reload/enable/disable a systemd unit (recoverable).",
+    summary="Start/stop/restart/reload/enable/disable a systemd unit.",
     description=(
-        "Runs one recoverable systemd action (start / stop / restart / reload / "
+        "Runs one systemd action (start / stop / restart / reload / "
         "enable / disable) for a named unit, optionally preceded by a "
         "daemon-reload. The action is enum-validated and the unit name is "
-        "charset-validated + quoted before any SSH. safety_level=caution, "
-        "requires_approval=false: a recoverable service action runs immediately "
-        "(the estate service.* precedent), it does NOT park. Returns {unit, "
-        "action, daemon_reload, ok}."
+        "charset-validated + quoted before any SSH. MEHO cannot always undo this change. Returns "
+        "{unit, action, daemon_reload, ok}."
     ),
     parameter_schema={
         "type": "object",
@@ -1497,14 +1501,13 @@ _SERVICE_CONTROL_OP = LinuxOp(
     },
     group_key="service",
     tags=("write", "service", "linux"),
-    safety_level="caution",
-    requires_approval=False,
+    safety_level="dangerous",
+    requires_approval=True,
     llm_instructions={
         "when_to_use": (
             "Call to control a systemd unit -- restart a dead service, enable a "
-            "unit the first-boot run left disabled. Recoverable, so it runs "
-            "immediately without an approval park (unlike the other write "
-            "verbs). " + SSH_TRANSPORT_NOTE
+            "unit the first-boot run left disabled. MEHO cannot always undo this change. "
+            + SSH_TRANSPORT_NOTE
         ),
         "parameter_hints": {
             "action": "One of start/stop/restart/reload/enable/disable.",
@@ -1519,6 +1522,9 @@ _SERVICE_CONTROL_OP = LinuxOp(
     runs_caller_code=False,
     turns_off_safeguard=True,
     interrupts_service=True,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
 )
 
 
@@ -1695,6 +1701,8 @@ _SCRIPT_RUN_OP = LinuxOp(
     runs_caller_code=True,
     turns_off_safeguard=True,
     interrupts_service=True,
+    credential="write",
+    caller_address=False,
 )
 
 
@@ -1766,6 +1774,8 @@ _SYSCTL_WRITE_OP = LinuxOp(
     runs_caller_code=True,
     turns_off_safeguard=True,
     interrupts_service=True,
+    credential="none",
+    caller_address=False,
 )
 
 
@@ -1860,6 +1870,8 @@ _FIREWALL_LOAD_OP = LinuxOp(
     runs_caller_code=True,
     turns_off_safeguard=True,
     interrupts_service=False,
+    credential="none",
+    caller_address=False,
 )
 
 
@@ -1875,3 +1887,20 @@ WRITE_OPS: tuple[LinuxOp, ...] = (
 
 
 register_linux_write_previews()
+
+
+def _service_control_sentence(params: Mapping[str, Any]) -> str:
+    first = "systemctl daemon-reload, then " if params.get("daemon_reload") is True else ""
+    unit = shlex.quote(str(params.get("unit")))
+    return (
+        "MEHO checks the action and the unit name. When a check fails, MEHO refuses the "
+        f"call and sends nothing. Otherwise it runs {first}systemctl {params.get('action')} "
+        f"{unit} on the host, over SSH with sudo. MEHO cannot undo this change."
+    )
+
+
+register_effect_sentence(
+    "linux.service.control",
+    _service_control_sentence,
+    defaults=lambda _params: {"daemon_reload": False},
+)

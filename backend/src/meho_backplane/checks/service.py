@@ -49,6 +49,9 @@ Error contract
 * :class:`SensorConnectorMismatchError` -- the connector does not fit the
   target's product and version, and the create did not set ``force``.
   Mapped to 422.
+* :class:`SensorTargetNeverAnsweredError` -- the target's last probe failed
+  and no call to it has worked yet, and the create did not set ``force``.
+  Mapped to 422.
 * List / get / delete signal *absence* via ``None`` / ``False`` rather
   than an exception, so the 404-vs-existence-leak collapse stays trivial
   at the boundary.
@@ -67,7 +70,11 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meho_backplane.checks.connector_fit import connector_fit_for_target, with_connector_fit
+from meho_backplane.checks.connector_fit import (
+    connector_fit_for_target,
+    target_never_answered,
+    with_connector_fit,
+)
 from meho_backplane.checks.repository import create_sensor, list_sensor_results
 from meho_backplane.checks.runner_binding import bind_sensor_to_runner, require_runner_can_run
 from meho_backplane.checks.schemas import (
@@ -87,6 +94,7 @@ from meho_backplane.operations._lookup import (
     parse_connector_id,
     visible_scope_clause,
 )
+from meho_backplane.targets.never_answered import NEVER_ANSWERED_TEXT
 
 __all__ = [
     "SensorAdminService",
@@ -98,6 +106,7 @@ __all__ = [
     "SensorRequiresReadOperationError",
     "SensorRequiresSafeOperationError",
     "SensorResultsCursorError",
+    "SensorTargetNeverAnsweredError",
 ]
 
 
@@ -244,10 +253,31 @@ class SensorConnectorMismatchError(Exception):
     #: Machine-readable error code surfaced on every transport.
     error_code = "sensor_connector_mismatch"
 
-    def __init__(self, warning: str, matching_connector_id: str | None) -> None:
+    def __init__(
+        self, warning: str, matching_connector_id: str | None, *, never_answered: bool = False
+    ) -> None:
         self.warning = warning
         self.matching_connector_id = matching_connector_id
-        super().__init__(f"{warning} Set force to create the Sensor anyway.")
+        self.never_answered = never_answered
+        # A target that has never answered is named in the same refusal, so a
+        # retry with force does not hide it.
+        extra = f" {NEVER_ANSWERED_TEXT}" if never_answered else ""
+        super().__init__(f"{warning}{extra} Set force to create the Sensor anyway.")
+
+
+class SensorTargetNeverAnsweredError(Exception):
+    """Raised when a new Sensor's target has never answered.
+
+    The target's last probe failed and no call to it has worked yet, so the
+    Sensor may never get a good result. The create is refused unless it sets
+    ``force``. The boundary maps it to 422 ``sensor_target_never_answered``.
+    """
+
+    #: Machine-readable error code surfaced on every transport.
+    error_code = "sensor_target_never_answered"
+
+    def __init__(self) -> None:
+        super().__init__(f"{NEVER_ANSWERED_TEXT} Set force to create the Sensor anyway.")
 
 
 class SensorIdentitySubForbiddenError(Exception):
@@ -462,7 +492,9 @@ async def _precheck_create(
 
     Refuses a foreign ``identity_sub`` (#2699, a pure in-memory ownership
     check, so it runs first), an unknown or non-safe op, and a connector that
-    does not fit the target unless ``force`` is set. Returns the connector fit.
+    does not fit the target unless ``force`` is set, and a target that has
+    never answered unless ``force`` is set. When both are true, the mismatch
+    refusal names the never-answered warning too. Returns the connector fit.
     """
     _require_owned_identity_sub(payload.identity_sub, created_by_sub)
     product, version, impl_id = parse_connector_id(payload.connector_id)
@@ -479,8 +511,15 @@ async def _precheck_create(
     if payload.runner_name is not None:
         require_runner_can_run(descriptor, payload.op_id, payload.params)
     fit = await connector_fit_for_target(tenant_id, payload.connector_id, payload.target)
-    if fit is not None and fit.warning is not None and not payload.force:
-        raise SensorConnectorMismatchError(fit.warning, fit.matching_connector_id)
+    if payload.force:
+        return fit
+    never_answered = await target_never_answered(tenant_id, payload.target)
+    if fit is not None and fit.warning is not None:
+        raise SensorConnectorMismatchError(
+            fit.warning, fit.matching_connector_id, never_answered=never_answered
+        )
+    if never_answered:
+        raise SensorTargetNeverAnsweredError()
     return fit
 
 
@@ -528,6 +567,10 @@ class SensorAdminService:
             The connector does not fit the target's product and version and
             ``payload.force`` is not set. The boundary maps this to 422
             ``sensor_connector_mismatch``.
+        SensorTargetNeverAnsweredError
+            The target's last probe failed, no call to it has worked yet and
+            ``payload.force`` is not set. The boundary maps this to 422
+            ``sensor_target_never_answered``.
         SensorNameConflictError
             The ``(tenant_id, name)`` pair is already taken. The boundary
             maps this to 409 ``sensor_name_conflict``.

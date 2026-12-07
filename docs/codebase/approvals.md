@@ -533,10 +533,20 @@ Two kinds of rows carry a keyed hash of a call's params:
     (`cli/internal/cmd/approvals/reveal.go`). Tests:
     `tests/test_approval_surfaces_reveal_secret.py`,
     `cli/internal/cmd/approvals/reveal_test.go`.
-  - A service principal's `reveal_secret: true` always waits for a
-    person's approval, also on a call the policy gate would run at once
-    (`dispatcher._reveal_waits_for_approval`). So the request reaches
-    these surfaces before any value is returned.
+  - Only a call from a value page of the web console can make a request
+    with `reveal_secret: true`. Every other such call is refused before
+    the policy gate and makes no request
+    (`operations/reveal_console_only.py`). The approved request runs only
+    from the console's value page: a fetch over
+    `POST /api/v1/approvals/{id}/reveal` or MCP is refused
+    (`reveal_console_only`) and uses up nothing. A call with
+    `run_approved_request` that also sends `reveal_secret: true` is
+    refused the same way, and so is a re-run of a failed request whose
+    params send it. Each refusal answers only after its audit row is
+    saved; when the row cannot be saved, the answer is
+    `audit_commit_failed` with `execution_outcome: "not_started"` and
+    `retry: true`. The REST fetch and the REST re-run send that answer
+    with HTTP 503, as the whole `detail`.
 - **Audit rows** (`payload.params_hash` on dispatch, MCP and hosted-agent
   tool rows, and `operation_run.params_hash`) store the hash, not the params.
   They use the same keyed hash, but each secret-named value (`password`,
@@ -1800,8 +1810,10 @@ An operation with no registered check takes the same path as without the
 hook.
 
 `policy.apply` registers `import_refusal`, the one answer to "can this
-import run?". Its run calls it first, so nothing the run refuses can pass
-the other three. It refuses, in this order: the import switch is off; the
+import run?". Its run does not call it: the run calls the same named checks
+(`import_named_refusal`) first, then `apply_policy` compares the plan with
+the card (see below). So nothing the run refuses can pass the store, the
+preview or the click. It refuses, in this order: the import switch is off; the
 card has no plan; the plan has mistakes (it names them); the file does not
 match the call's `file_sha256`; the card was planned with the other
 `CUSTOM_POLICY` value; the stored policy changed after the plan (the call's
@@ -1840,7 +1852,10 @@ answers a refused click on Approve or Reject with a page, often with HTTP
 200. The one audit row of the click has `outcome: refused` in its payload
 and the kind of reason in `error`: `exception_class` (for example
 `RightsChangeApprovalError`), or `error_code` `fresh_sign_in_required`
-when the sign-in of the session cannot approve.
+when the sign-in of the session cannot approve. `error_code` always holds
+a code, never a sentence. It is a known code (`REFUSAL_CODES`:
+`fresh_sign_in_required`, `fresh_sign_in_already_used`) when the text
+starts with that code and a colon. Every other text gets `approval_refused`.
 
 Run approvals (`RunApprovalService.approve`): a list with a rights-change
 operation is refused for everyone (`rights_change_required`): a run
@@ -2967,10 +2982,10 @@ for the person who asked, not a run. The code is in
   on the session row, checked with `has_fresh_sign_in(...,
   max_age_seconds=300)`. A missing `auth_time` fails. MEHO checks it in
   the `POST` that shows the value, not when the page opens: once ahead of
-  the read, once more in the same act as the `shown` audit row, and last
+  the read, once more in the same act as the `released` audit row, and last
   in the audit middleware, as the very last step before the answer is
   sent.
-  The answer holds the value only when the stored row says `shown`. A
+  The answer holds the value only when the stored row says `released`. A
   sign-in that got too old after the row was stored adds a second row for
   the same try, `sign_in_too_old_after_write`, and shows nothing.
   One fresh
@@ -2979,14 +2994,14 @@ for the person who asked, not a run. The code is in
   `/ui/auth/approval-sign-in?return_to=<the page>`. The same check runs
   before the console's own direct runs with `reveal_secret`: the Vault
   read and the Operations page. Without it, nothing runs.
-- **One audit row for each value the console shows.** Each try writes
+- **One audit row for each try on a value in the console.** Each try writes
   one `secret_value.web_console` row (`ui/routes/secret_values/audit.py`,
   class `security_event`). Its payload says `shown_in: "web_console"`,
   with or without `AUDIT_CLIENT_IDENTITY`, and names `op_id`,
   `connector_id`, the target, `approval_request_id` (`null` for a direct
-  run) and `fields`: the names of the fields shown, never a value.
-  `outcome` is `shown`, `refused` or `failed`, and `reason` says why no
-  value was shown; the list of reasons is in [`ui.md`](ui.md). On the
+  run). It never holds a value or a field name.
+  `outcome` is `released`, `refused` or `failed`. `released` means that MEHO built the answer with the secret values put back and let it go to the browser; the row is written before the answer leaves, so it does not say that the browser got it.
+  `reason` says why no value was released; the list of reasons is in [`ui.md`](ui.md). On the
   value page each try writes exactly one row, after the outcome is known
   (plus that one correction row).
   The fetch and the run keep their own rows. Tests:
@@ -4561,7 +4576,7 @@ asks for the touch level; nothing in the backplane reads it yet.
   (`core/keycloak_flows.py`) does not make a flow whose steps need
   settings, and binds no client to it. A running realm gets the flow
   through `keycloak.authflow.ensure_approval_touch`
-  (`connectors/keycloak/ops_authflow_touch.py`, risk level `caution`,
+  (`connectors/keycloak/ops_authflow_touch.py`, risk level `dangerous`,
   waits for approval). A customer's own Keycloak gets it from
   `meho admin keycloak bootstrap-clients`
   (`cli/internal/cmd/admin/keycloak/touchflow.go`). The three keep the
@@ -4689,7 +4704,7 @@ removes them (used rows stay for good). The rows hold only hashes.
 The per-op preview hook is opt-in, so before #1855 a parked op with no
 registered builder carried only `{op_id, connector_id, target_id}` — a
 reviewer could not tell a `dangerous` op (e.g. `keycloak.realm.create`)
-from a `caution` op (e.g. `keycloak.realm.update`) on the row alone.
+from a `caution` op (e.g. `k8s.namespace.create`) on the row alone.
 
 `dispatcher._build_proposed_effect` now stamps the catalog
 `descriptor.safety_level` onto **every** parked op's `proposed_effect`,
@@ -6512,7 +6527,8 @@ of the steps each run went through (`operations/composite_steps.py`):
     that hides its values) is `run_again` only when both hold:
     - the read is on the short list of reads that only read, and change and
       store nothing on any system (`_READS_SAFE_TO_SEND_AGAIN`:
-      `vault.kv.read`, `vault.kv.list`, `vault.kv.compare`);
+      `vault.kv.read`, `vault.kv.list`, `vault.kv.compare`,
+      `vault.kv.read_hidden`);
     - its policy let it go ahead with no person: the verdict was "go
       ahead", and no person's approval cleared it (its own, or the approval
       of the run). For a `dispatch_child` read the dispatcher tells the
@@ -7034,9 +7050,13 @@ Details: [`service-principal-grants.md`](service-principal-grants.md#sandbox-mod
 
 The table holds, for every operation of the core: its class, its risk
 level, whether it needs approval, and why no grant can cover it (the kind
-from `never_covered_reason`, or `null`). It also holds ten facts that the
-operation declares in its code (see "What a call does" in
-[policy-classification.md](policy-classification.md)):
+from `never_covered_reason`, or `null`). That answer has two columns:
+
+- `never_covered`: the answer with the policy switch `CUSTOM_POLICY` off.
+- `never_covered_custom_policy`: the answer with the switch on.
+
+It also holds ten facts that the operation declares in its code (see
+"What a call does" in [policy-classification.md](policy-classification.md)):
 
 - `effect`: `read`, `change` or `null` (not declared).
 - `deletes`: `true`, `false` or `null` (not declared).
@@ -7050,6 +7070,19 @@ operation declares in its code (see "What a call does" in
 - `hard_to_undo`: `deletes`, `stops`, `overwrites` or `null`.
 - `cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard` and
   `interrupts_service`: each `true`, `false` or `null` (not declared).
+
+Two columns show the levels of the new policy model. No decision reads them
+yet:
+
+- `level_by_table`: the level the rule table gives for the declared facts
+  (`lowest_level`, see "The rule table" in
+  [policy-classification.md](policy-classification.md)).
+- `level_in_force`: the level in force (`level_in_force` in
+  `policy/level.py`), with the operation's preview mark
+  (`has_blast_radius_preview`) and the declared steps of a multi-step
+  operation. `normal` is the level for a normal target, `high_risk` the
+  level for a high-risk target, and `every_call_waits` is `true` when every
+  call waits for a person.
 
 A change of one of these shows in the diff of this file. The file is
 `backend/tests/snapshots/approval_table.json`. A row is one typed operation
@@ -7083,6 +7116,12 @@ repository, no operation made from an API file at run time.
   can cover it"; moves from `credential_read`, `credential_write`,
   `credential_mint` or `credential_use` to another class; or is removed. A new row passes, and
   so does a change to more approval or a higher level.
+- **The levels of the model.** A lower `level_by_table`
+  (`lowered_level_by_table`), a lower `level_in_force` for a normal or a
+  high-risk target (`lowered_level_in_force`), and an `every_call_waits`
+  that goes from `true` to `false` (`lost_every_call_waits`) fail. A head row
+  without the column counts as lower. A column that the base row does not
+  have is not compared.
 - **A caller that runs more (`runs_more`).** A row may hold `answer`: each
   caller column (`person`, `personal_agent`, `service_agent`) with `run`,
   `wait` or `refuse`, and `rule`: each caller column with the id of the rule
@@ -7098,7 +7137,9 @@ repository, no operation made from an API file at run time.
 - **List a wanted change.** Add one entry for each change, with a one-line
   reason, to `backend/tests/snapshots/approval_table_approved.yaml`:
   `op_id`, `connector_id`, `change` (`lowered_level`, `lost_approval`,
-  `lost_never`, `left_credential`, `removed` or `lost_answer`) and `reason`. A `runs_more`
+  `lost_never`, `left_credential`, `lowered_level_by_table`,
+  `lowered_level_in_force`, `lost_every_call_waits`, `removed` or
+  `lost_answer`) and `reason`. A `runs_more`
   entry has `change: runs_more`, `rule` (the rule id) and `reason`, and no
   `op_id`: one entry approves every `runs_more` change whose head row names
   that rule for that caller column. One `lost_answer` entry covers every

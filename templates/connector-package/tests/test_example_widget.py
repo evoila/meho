@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 import respx
+from meho_connector_kit import VaultCredentialsReadError
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.example_widget import CONNECTOR_ID, ExampleWidgetConnector
@@ -189,6 +190,24 @@ async def test_fingerprint_lets_a_failed_secret_read_out(
             return_value=respx.MockResponse(200, json={"version": "1.4.2"})
         )
         with pytest.raises(_StoreDownError):
+            await widgets.fingerprint(await _target(), _OPERATOR)
+    assert not route.called
+
+
+async def test_fingerprint_lets_a_secret_without_a_token_out(
+    widgets: ExampleWidgetConnector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A secret with no ``token`` field is an error of MEHO's read, not "not reachable"."""
+
+    async def _load(target: Any, operator: Operator, **_: Any) -> dict[str, object]:
+        return {"user": "made-up-user"}
+
+    monkeypatch.setattr(widget_connector, "load_vault_secret_data", _load)
+    with _fake_api() as mock:
+        route = mock.get("/api/v1/version").mock(
+            return_value=respx.MockResponse(200, json={"version": "1.4.2"})
+        )
+        with pytest.raises(VaultCredentialsReadError, match="no 'token' field"):
             await widgets.fingerprint(await _target(), _OPERATOR)
     assert not route.called
 

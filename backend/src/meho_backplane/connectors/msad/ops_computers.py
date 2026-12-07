@@ -5,7 +5,7 @@
 
 ``join-prestage`` (create a computer account so a machine can join the domain)
 and ``unjoin`` (disable a computer account so it can no longer authenticate,
-while the object is retained) are ``caution`` / recoverable; ``delete`` is
+while the object is retained) are ``dangerous``; ``delete`` is
 ``dangerous`` + ``requires_approval``. Computers are driven by the
 ``ActiveDirectory`` module cmdlets (``Get-ADComputer`` / ``New-ADComputer`` /
 ``Disable-ADAccount`` / ``Remove-ADComputer``) over the shared
@@ -14,12 +14,13 @@ PowerShell-over-SSH transport.
 Why ``unjoin`` disables rather than removes
 -------------------------------------------
 
-The recoverable inverse of a live domain join, from the directory side, is
+The inverse of a live domain join, from the directory side, is
 ``Disable-ADAccount`` — the computer can no longer authenticate to the domain,
 but its account object is retained and re-enabling it restores the trust. A full
-object removal is the separate ``dangerous`` ``msad.computer.delete`` op. This
-mirrors the winsrv tier doctrine (recoverable = ``caution``, destructive =
-``dangerous`` + approval).
+object removal is the separate ``dangerous`` ``msad.computer.delete`` op.
+``unjoin`` still declares ``cannot_be_undone``: any identity is accepted, so a
+call can disable the account MEHO signs in with, and then MEHO cannot enable it
+again.
 
 PowerShell injection safety
 ---------------------------
@@ -39,6 +40,7 @@ References
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
@@ -48,6 +50,7 @@ from meho_backplane.connectors.msad.ops import (
     ad_list_read,
     validate_limit,
 )
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -114,7 +117,7 @@ async def msad_computer_join_prestage(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``msad.computer.join-prestage`` (caution) — ``New-ADComputer``.
+    """Handler for ``msad.computer.join-prestage`` (dangerous) — ``New-ADComputer``.
 
     Prestages a computer account (optionally in an OU, optionally with an
     explicit sAMAccountName / DNS host name) so the target machine can bind to
@@ -158,7 +161,7 @@ async def msad_computer_unjoin(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``msad.computer.unjoin`` (caution) — ``Disable-ADAccount`` (recoverable).
+    """Handler for ``msad.computer.unjoin`` (dangerous) — ``Disable-ADAccount``.
 
     Disables the computer account so the machine can no longer authenticate to
     the domain while the object is retained (re-enable to restore trust). A full
@@ -271,6 +274,9 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate AD computer accounts (bounded by ``limit``). "
@@ -309,6 +315,9 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read one AD computer account's OS / DNS host / enabled "
@@ -321,12 +330,12 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
     MsadOp(
         op_id="msad.computer.join-prestage",
         handler_attr="msad_computer_join_prestage",
-        summary="Prestage an AD computer account via ``New-ADComputer`` (caution).",
+        summary="Prestage an AD computer account via ``New-ADComputer``.",
         description=(
             "Runs ``New-ADComputer -Name <name>`` with optional sAMAccountName "
             "/ DNS host name / OU path, creating a computer account so a "
             "machine can join the domain against it. Recoverable (via "
-            "``unjoin`` / ``delete``). safety_level=caution."
+            "``unjoin`` / ``delete``)."
         ),
         parameter_schema={
             "type": "object",
@@ -360,7 +369,7 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         },
         group_key="computers",
         tags=("write", "computer", "join-prestage"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=False,
         effect="change",
         deletes=False,
@@ -368,11 +377,13 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         changes_rights=True,
         llm_instructions={
             "when_to_use": (
                 "Prestage a computer account so a machine can join the domain "
-                "into a chosen OU. Recoverable; safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "into a chosen OU. Recoverable. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "name": "Required. The computer account name.",
@@ -387,13 +398,12 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
     MsadOp(
         op_id="msad.computer.unjoin",
         handler_attr="msad_computer_unjoin",
-        summary="Disable an AD computer account via ``Disable-ADAccount`` (caution, recoverable).",
+        summary="Disable an AD computer account via ``Disable-ADAccount``.",
         description=(
             "Runs ``Disable-ADAccount -Identity <computer>`` — the machine can "
             "no longer authenticate to the domain, but the account object is "
-            "retained (re-enable to restore trust). Recoverable; the "
-            "destructive object removal is ``msad.computer.delete``. "
-            "safety_level=caution."
+            "retained (re-enable to restore trust). The object removal is "
+            "``msad.computer.delete``."
         ),
         parameter_schema={
             "type": "object",
@@ -404,21 +414,23 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         response_schema=_ACTION_RESPONSE_SCHEMA,
         group_key="computers",
         tags=("write", "computer", "unjoin"),
-        safety_level="caution",
-        requires_approval=False,
+        safety_level="dangerous",
+        requires_approval=True,
         effect="change",
         deletes=False,
         cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         changes_rights=True,
         llm_instructions={
             "when_to_use": (
-                "Disable a computer account so the machine leaves the domain's "
-                "trust while the object is retained (recoverable). For "
-                "irreversible removal use ``msad.computer.delete``. "
-                "safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "Disable a computer account so the machine can no longer sign in "
+                "to the domain while the object is retained; the machine is not "
+                "taken out of the domain. MEHO cannot always undo this change. For "
+                "irreversible removal use ``msad.computer.delete``. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {"identity": "Required. The computer identity."},
             "output_shape": "{'identity', 'action': 'unjoin', 'op_class': 'write'}.",
@@ -451,6 +463,8 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         hard_to_undo="deletes",
         changes_rights=True,
         llm_instructions={
@@ -463,3 +477,14 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         },
     ),
 )
+
+
+def _unjoin_sentence(params: Mapping[str, Any]) -> str:
+    identity = ps_single_quote(str(params.get("identity")))
+    return (
+        f"Runs Disable-ADAccount -Identity {identity} on the domain "
+        "controller. MEHO cannot undo this change."
+    )
+
+
+register_effect_sentence("msad.computer.unjoin", _unjoin_sentence)

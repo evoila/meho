@@ -55,6 +55,7 @@ from meho_backplane.operations._preview import (
     _PREVIEW_BUILDERS,
     PreviewContext,
     blast_radius_missing_reason,
+    has_preview_builder,
     register_preview_builder,
 )
 from meho_backplane.operations._request_preview import preview_dispatch
@@ -67,6 +68,8 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
+from meho_backplane.policy.level import LevelInForce, level_in_force
+from meho_backplane.policy.switches import custom_policy_on
 from meho_backplane.settings import get_settings
 from tests._people_behind_helpers import give_known_person
 
@@ -215,8 +218,13 @@ def _register_recording_connector() -> _RecordingHttpConnector:
     return connector
 
 
-async def _insert_destructive_descriptor(*, embedding: list[float]) -> None:
+async def _insert_destructive_descriptor(
+    *, embedding: list[float], safety_level: str = "destructive"
+) -> EndpointDescriptor:
     """Seed one enabled, ``destructive``, ``requires_approval`` ingested delete op.
+
+    *safety_level* is its stored level. The row declares no facts, so its
+    facts give ``destructive`` (an attribute that is not declared).
 
     ``requires_approval=True`` makes a ``USER`` dispatch park (reach the
     approval queue) deterministically, so the destructive-tier gate in
@@ -243,7 +251,7 @@ async def _insert_destructive_descriptor(*, embedding: list[float]) -> None:
         },
         response_schema=None,
         llm_instructions=None,
-        safety_level="destructive",
+        safety_level=safety_level,
         requires_approval=True,
         is_enabled=True,
         embedding=embedding,
@@ -255,6 +263,9 @@ async def _insert_destructive_descriptor(*, embedding: list[float]) -> None:
     async with get_sessionmaker()() as s:
         s.add(descriptor)
         await s.commit()
+        await s.refresh(descriptor)
+        s.expunge(descriptor)
+    return descriptor
 
 
 async def _blast_radius_builder(ctx: PreviewContext) -> dict[str, Any]:
@@ -433,6 +444,72 @@ async def test_dispatch_refuses_park_without_preview_hash(embedding: list[float]
     assert result.extras["error_code"] == "preview_binding_required"
     assert connector.calls == []
     assert await _approval_row_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_an_imported_delete_stored_as_destructive_with_no_preview_is_refused(
+    embedding: list[float],
+) -> None:
+    """The stored level is a floor: with no preview the level stays ``destructive``.
+
+    So the call of an imported delete that the import stored as
+    ``destructive`` is refused without a preview. It does not wait for a person.
+    """
+    connector = _register_recording_connector()
+    row = await _insert_destructive_descriptor(embedding=embedding)
+    assert not has_preview_builder(_OP_ID)
+
+    answer = level_in_force(row, high_risk=False, has_preview=False)
+    assert answer == LevelInForce("destructive", ("imported_by_table",))
+
+    result = await dispatch(
+        operator=_operator(),
+        connector_id=_CONNECTOR_ID,
+        op_id=_OP_ID,
+        target=_FakeTarget(),
+        params=_PARAMS,
+    )
+    assert result.status == "denied"
+    assert result.extras["error_code"] == "preview_binding_required"
+    assert connector.calls == []
+    assert await _approval_row_count() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "status", "approval_rows"),
+    [("destructive", "denied", 0), ("dangerous", "awaiting_approval", 1)],
+)
+async def test_with_the_switch_off_both_imported_rows_get_the_answer_of_main(
+    embedding: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    stored: str,
+    status: str,
+    approval_rows: int,
+) -> None:
+    """``CUSTOM_POLICY`` off, no preview: the call path answers as on main.
+
+    Stored ``destructive``: refused. Stored ``dangerous`` (its facts give
+    ``destructive``): waits for a person.
+    """
+    monkeypatch.setenv("CUSTOM_POLICY", "false")
+    get_settings.cache_clear()
+    assert not custom_policy_on(get_settings())
+    connector = _register_recording_connector()
+    await _insert_destructive_descriptor(embedding=embedding, safety_level=stored)
+
+    result = await dispatch(
+        operator=_operator(),
+        connector_id=_CONNECTOR_ID,
+        op_id=_OP_ID,
+        target=_FakeTarget(),
+        params=_PARAMS,
+    )
+    assert result.status == status, result
+    if status == "denied":
+        assert result.extras["error_code"] == "preview_binding_required"
+    assert connector.calls == []
+    assert await _approval_row_count() == approval_rows
 
 
 @pytest.mark.asyncio

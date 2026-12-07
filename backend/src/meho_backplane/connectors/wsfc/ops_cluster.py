@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""wsfc cluster ops — ``get`` / ``quorum`` / ``validation-report`` (safe) + ``test`` (caution).
+"""wsfc cluster ops — ``get`` / ``quorum`` / ``validation-report`` (safe) + ``test`` (dangerous).
 
 The cluster group is driven by ``Get-Cluster`` / ``Get-ClusterNode`` /
 ``Get-ClusterGroup`` / ``Get-ClusterResource`` / ``Get-ClusterQuorum`` and the
@@ -16,7 +16,7 @@ long-running ``Test-Cluster`` over the shared PowerShell-over-SSH transport.
   ``Test-Cluster`` has written (list-shaped → JSONFlux). Reading a specific
   report's per-test pass/fail is a follow-up (the report is an ``.mht`` on
   disk); this op lists what is available and when it was run.
-* ``wsfc.cluster.test`` — RUN ``Test-Cluster`` (``caution``). See the
+* ``wsfc.cluster.test`` — RUN ``Test-Cluster`` (``dangerous``). See the
   duration note below.
 
 Duration semantics for ``wsfc.cluster.test``
@@ -27,7 +27,7 @@ real cluster, so the handler forwards a raised ``timeout`` (:data:`_TEST_TIMEOUT
 to :func:`~meho_backplane.connectors._shared.pwsh.pwsh_run` — far above the
 transport's 30 s default. On a running cluster the disruptive storage tests
 (which need the disks offline) are skipped automatically for online disks;
-scope the run with ``include`` to keep it short. The op is ``caution``, not
+scope the run with ``include`` to keep it short. The op is ``dangerous``, not
 ``safe``, precisely because it is a real, resource-touching validation run (and
 because a full run is long enough to be worth an explicit operator decision).
 
@@ -205,7 +205,7 @@ async def wsfc_cluster_test(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``wsfc.cluster.test`` (caution) — RUN ``Test-Cluster``.
+    """Handler for ``wsfc.cluster.test`` (dangerous) — RUN ``Test-Cluster``.
 
     Long-running (minutes); the handler forwards a raised
     :data:`_TEST_TIMEOUT`. Optional ``include`` scopes the run to named test
@@ -310,6 +310,9 @@ CLUSTER_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call for a one-shot cluster health snapshot — how many nodes "
@@ -354,6 +357,9 @@ CLUSTER_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read the cluster's quorum configuration — which "
@@ -390,6 +396,9 @@ CLUSTER_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to see which cluster validation reports exist and when "
@@ -402,10 +411,10 @@ CLUSTER_OPS: tuple[WsfcOp, ...] = (
     WsfcOp(
         op_id="wsfc.cluster.test",
         handler_attr="wsfc_cluster_test",
-        summary="Run cluster validation via ``Test-Cluster`` (caution; LONG-running).",
+        summary="Run cluster validation via ``Test-Cluster`` (LONG-running).",
         description=(
             "Runs ``Test-Cluster`` against the current cluster and returns the "
-            "generated report path. safety_level=caution — this is a real "
+            "generated report path. This is a real "
             "validation RUN, and it is LONG-running (minutes): the handler "
             "raises the transport timeout to 15 minutes. On a running cluster "
             "the disruptive storage tests (which need the disks offline) are "
@@ -448,7 +457,7 @@ CLUSTER_OPS: tuple[WsfcOp, ...] = (
         },
         group_key="cluster",
         tags=("write", "cluster", "validation", "long-running"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=False,
         effect="change",
         deletes=False,
@@ -456,10 +465,13 @@ CLUSTER_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Run cluster validation (e.g. before adding a node or after a "
-                "config change). LONG-running (minutes); safety_level=caution. "
+                "config change). LONG-running (minutes). "
                 "Scope with ``include`` to shorten it. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {

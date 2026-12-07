@@ -37,7 +37,8 @@ The table has one more line for the imported operations of the connector
 that are in no group, while one of them waits
 (:mod:`~meho_backplane.operations.ingest.ungrouped_confirm`). Its tick box
 sends its check value as ``ungrouped``. Opening the line loads its
-operations (:func:`render_ungrouped_operations`).
+operations (:func:`render_ungrouped_operations`). When none of them waits,
+the section still has a link that opens that list.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ from fastapi.responses import HTMLResponse
 
 from meho_backplane.api.v1.connectors_ingest import _legacy_tenant_copy_409
 from meho_backplane.auth.operator import Operator
+from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations.ingest import (
     AmbiguousConnectorScopeError,
     build_connector_scope_ambiguous_detail,
@@ -66,7 +68,10 @@ from meho_backplane.operations.ingest.group_attributes import (
     ConfirmNeedsTenantAdminError,
 )
 from meho_backplane.operations.ingest.service import ReviewService
-from meho_backplane.operations.ingest.ungrouped_confirm import BulkConfirmed
+from meho_backplane.operations.ingest.ungrouped_confirm import (
+    BulkConfirmed,
+    ungrouped_operations,
+)
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import mint_csrf_token
 from meho_backplane.ui.routes.approvals.sign_in import (
@@ -87,10 +92,7 @@ from meho_backplane.ui.routes.connectors.review_drawer import (
     _set_csrf_cookie,
     _validate_connector_id,
 )
-from meho_backplane.ui.routes.connectors.review_switches import (
-    can_switch_ungrouped,
-    render_ungrouped_list,
-)
+from meho_backplane.ui.routes.connectors.review_ungrouped_rows import render_ungrouped_list
 from meho_backplane.ui.templating import get_templates
 
 __all__ = [
@@ -179,7 +181,9 @@ async def render_waiting_groups(
     (:meth:`~meho_backplane.operations.ingest.service.ReviewService.waiting_groups`).
 
     *confirmed* is the result of a bulk confirmation that just stored; the
-    table then says what it stored. *prefer* is the copy the person picked
+    table then says what it stored. When no operation in no group waits,
+    the table still opens the list "Operations in no group" while the copy
+    has one, so a person can switch such an operation. *prefer* is the copy the person picked
     in the drawer; the tick boxes and URLs come from the copy the read
     loaded, and a copy under a former product name has no tick boxes,
     because MEHO never calls it. A request that names no copy of an id
@@ -202,6 +206,10 @@ async def render_waiting_groups(
     scope, waiting, ungrouped = found
     if scope.tenant_id is not None or not operator.platform_admin:
         _require_operator_role(operator)
+    in_no_group = 0
+    if ungrouped is None:
+        async with get_sessionmaker()() as session:
+            in_no_group = len(await ungrouped_operations(session, scope))
     stored = confirmed or BulkConfirmed(groups={})
     loaded = picked_copy(prefer, connector_id, scope.tenant_id, scope.product)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
@@ -209,6 +217,7 @@ async def render_waiting_groups(
         "connector_id": connector_id,
         "waiting": waiting,
         "ungrouped": ungrouped,
+        "in_no_group": in_no_group,
         "unconfirmable": sum(1 for group in waiting if not group.confirmable),
         "can_confirm": can_confirm and loaded != "legacy",
         "copy_query": copy_query(loaded),
@@ -257,11 +266,13 @@ async def render_ungrouped_operations(
     scope, operations = found
     if scope.tenant_id is not None or not operator.platform_admin:
         _require_operator_role(operator)
-    return render_ungrouped_list(
+    return await render_ungrouped_list(
         request,
         connector_id=connector_id,
+        scope=scope,
         operations=operations,
-        can_switch=can_switch_ungrouped(operator, install_wide=scope.tenant_id is None),
+        operator=operator,
+        prefer=prefer,
     )
 
 

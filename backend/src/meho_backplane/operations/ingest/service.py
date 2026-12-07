@@ -76,7 +76,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal, NoReturn
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, TypedDict, Unpack
 from uuid import UUID
 
 import structlog
@@ -213,7 +213,7 @@ if TYPE_CHECKING:
     from meho_backplane.db.models import EndpointDescriptor
     from meho_backplane.operations.ingest.api_schemas import ConnectorAuthoringKind
 
-__all__ = ["ReviewService"]
+__all__ = ["ConsoleWriteArgs", "ReviewService"]
 
 _log = structlog.get_logger(__name__)
 
@@ -387,6 +387,22 @@ def _ingested_login_setup_outcome(
         old = login_type_of(planned.previous) if planned.previous is not None else None
         return planned.outcome, old
     return "unchanged", None
+
+
+class ConsoleWriteArgs(TypedDict, total=False):
+    """How a console edit of one operation picks its copy and its row.
+
+    :meth:`ReviewService.edit_op` takes them as keywords.
+
+    *prefer* names the copy; *one_copy_only* refuses a write that names no
+    copy of an id with several copies (:meth:`ReviewService._resolve_writable_scope`);
+    *in_no_group_only* refuses an operation that is in a group at the moment
+    of the write (:meth:`ReviewService._write_op_edit`).
+    """
+
+    prefer: CopyName | None
+    one_copy_only: bool
+    in_no_group_only: bool
 
 
 class ReviewService:
@@ -1224,8 +1240,7 @@ class ReviewService:
         tighten_only: bool = False,
         policy_scope_tenant_id: UUID | _UnsetType | None = _UNSET,
         card_check: Callable[[PolicyEditResult, UUID | None, UUID | None], None] | None = None,
-        prefer: CopyName | None = None,
-        one_copy_only: bool = False,
+        **console: Unpack[ConsoleWriteArgs],
     ) -> list[EditOpWarning]:
         """Update operator-controlled overrides on one :class:`EndpointDescriptor`.
 
@@ -1300,8 +1315,7 @@ class ReviewService:
             tighten_only=tighten_only,
             policy_scope_tenant_id=policy_scope_tenant_id,
             card_check=card_check,
-            prefer=prefer,
-            one_copy_only=one_copy_only,
+            **console,
         )
         # Probe only after the write landed: a 404/400 path above must
         # never emit an advisory for an edit that didn't happen.
@@ -1327,6 +1341,7 @@ class ReviewService:
         card_check: Callable[[PolicyEditResult, UUID | None, UUID | None], None] | None,
         prefer: CopyName | None = None,
         one_copy_only: bool = False,
+        in_no_group_only: bool = False,
     ) -> ConnectorScope:
         """Apply one :meth:`edit_op` and its audit row in one transaction; return the scope.
 
@@ -1334,6 +1349,7 @@ class ReviewService:
         the scope of the override, the tenant of the row) in this transaction,
         before the commit; an error it raises writes nothing. *prefer* and
         *one_copy_only* name the copy (:meth:`_resolve_writable_scope`).
+        *in_no_group_only* refuses a row in a group, read after that lock.
         """
         row_edit = custom_description is not _UNSET or is_enabled is not None
         row_edit = row_edit or llm_instructions is not None
@@ -1349,7 +1365,7 @@ class ReviewService:
                 prefer=prefer,
                 one_copy_only=one_copy_only,
             )
-            op_row = await load_op(session, scope, connector_id, op_id)
+            op_row = await load_op(session, scope, connector_id, op_id, no_group=in_no_group_only)
             if isinstance(policy_scope_tenant_id, _UnsetType):
                 policy_scope_tenant_id = self._policy_scope_tenant_id(scope)
             policy = await self._apply_policy_edit(

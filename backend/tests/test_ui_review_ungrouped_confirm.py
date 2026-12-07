@@ -204,7 +204,10 @@ def test_the_table_has_a_line_for_the_operations_in_no_group() -> None:
     assert 'data-ops="2"' in row
     assert "Stores the facts of 2 operations with empty facts." in row
     assert "Leaves 0 operations as they are." in row
-    cells = [c.strip() for c in re.findall(r'<td class="text-right[^"]*">([^<]*)</td>', row)]
+    cells = [
+        c.strip()
+        for c in re.findall(r'<td class="text-right[^"]*">(?:<span id="[^"]+">)?([^<]*)<', row)
+    ]
     assert cells == ["2", "1", "1", "1", "0", "0", "0"]
     assert f'hx-get="/ui/connectors/registry/{_CONNECTOR_ID}/review/ungrouped"' in row
     assert _line_check(table)

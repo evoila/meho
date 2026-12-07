@@ -1885,10 +1885,18 @@ the operation.
   stored facts for an operation whose facts are kept.
   Each opened operation has a switch:
   `PATCH .../review/ungrouped/{op_id}` calls the per-op edit
-  (`apply_op_edit`, `is_enabled` only) and renders the switch again from
-  a new read of the operations in no group. It shows only to a person who
-  may write: an Admin of the tenant, and for an install-wide import also a
-  platform admin. Switching on asks first.
+  (`apply_op_edit`, `is_enabled` only, with `in_no_group_only`) on the
+  picked copy and renders the row again from a new read of the
+  operations in no group, with the warnings of the edit. The edit reads
+  the group of the row after the lock of a console write, which an import
+  takes too, and refuses an operation that is in a group by then: nothing
+  is stored. The answer also sends the number "Switched on" and the tick
+  box of the line again (`hx-swap-oob`), with the new check value, so a
+  confirm of the line in the same drawer works; a ticked box stays
+  ticked. The switch shows only to a person who may write: an Admin of
+  the tenant, and for an install-wide import also a platform admin.
+  Switching on asks first. When no operation in no group waits, the
+  table has no such line, and a link below it opens the list.
   `confirm_ungrouped_as_suggested` runs in the same transaction as the
   ticked groups, after the same person and role checks: it locks every
   group of the connector, then these rows in the order of the row id,
@@ -2157,16 +2165,22 @@ itself only. Other tenants keep the install default.
   `meho connector review` prints a `ten` column next to `en`. The
   console review drawer shows "Install default: on. This tenant: off."
   on an op the tenant set.
-- **Switches in the console (#7931).** In the review drawer of a
-  built-in connector, an Admin of the tenant sees three switches on each
-  operation row and at the top of each group: on for this tenant, off for
-  this tenant, use the install default. They call `set_operation_setting`
-  and `set_group_setting` for the person's own tenant
-  (`ui/routes/connectors/review_switches.py`), so they write the same
-  audit row. The row or the group body renders again after the click. A
-  switch that can turn an operation on asks first, like the "disabled"
-  button of a row. The routes need the Admin role of the tenant, like the
-  per-op edit; there is no new REST route or MCP tool.
+- **Switches in the console.** In the review drawer of a built-in
+  connector, an Admin of the tenant sees three switches on each operation
+  row, at the top of each group, and on each row of the list "Operations
+  in no group": on for this tenant, off for this tenant, use the install
+  default. They call `set_operation_setting` and `set_group_setting` for
+  the person's own tenant (`ui/routes/connectors/review_switches.py`), so
+  they write the same audit row. The write is for the product, version
+  and implementation of the copy the drawer's read resolves, the same
+  connector the drawer shows, also when the version has a hyphen in it.
+  Every switch sends the copy the person picked; a request that names no
+  copy of an id with more than one copy stores nothing and answers with
+  the dialog "Pick a copy". The row or the group body renders again after
+  the click. A switch that can turn an operation on asks first, like the
+  "disabled" button of a row. The routes need the Admin role of the
+  tenant, like the per-op edit. They are console routes, left out of the
+  API schema; there is no new REST route or MCP tool.
 - **Tenant copies.** A connector the tenant imported for itself keeps
   its own rows (#3870); a tenant setting would have no effect there, so
   the write is refused with 409 `tenant_owns_connector`.

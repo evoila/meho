@@ -27,13 +27,17 @@
   The line says how many operations it stores (empty facts) and how many it
   leaves as they are. The form keeps its save prompt (``hx-confirm``) to
   itself (``hx-disinherit``), so opening the line sends its read with no
-  prompt.
+  prompt. The number "Switched on" and the tick box of the line have an
+  id: the answer of a switch of one of its operations sends them again.
+  When none of these operations waits, a link below the table still opens
+  their list, so a person can switch one of them.
 
   Context contract:
     * ``connector_id``      -- str: the ``<impl_id>-<version>`` key.
     * ``waiting``           -- list[WaitingGroup]: the groups that still wait.
     * ``ungrouped``         -- WaitingUngrouped | None: the line of the
                                operations in no group; ``None`` when none waits.
+    * ``in_no_group``       -- int: operations in no group when none waits (0 otherwise).
     * ``unconfirmable``     -- int: groups of ``waiting`` with no tick box.
     * ``can_confirm``       -- bool: shows the tick boxes and the button.
     * ``confirmed_groups``  -- int: groups the last step stored (0: none).
@@ -146,14 +150,7 @@
               <tr data-waiting-ungrouped
                   {% if ungrouped.needs_care %}data-needs-care{% endif %}>
                 {% if can_confirm %}
-                  <td>
-                    {% if ungrouped.confirmable %}
-                      <input type="checkbox" class="checkbox checkbox-xs" name="ungrouped"
-                             value="{{ ungrouped.check }}"
-                             data-ops="{{ ungrouped.undeclared_op_count }}"
-                             aria-label="Confirm the operations in no group">
-                    {% endif %}
-                  </td>
+                  <td>{% include "connectors/_review_ungrouped_check.html" %}</td>
                 {% endif %}
                 <td>
                   <details
@@ -179,7 +176,7 @@
                   {% endif %}
                 </td>
                 <td class="text-right">{{ ungrouped.imported_op_count }}</td>
-                <td class="text-right">{{ ungrouped.enabled_op_count }}</td>
+                <td class="text-right"><span id="review-ungrouped-enabled-count">{{ ungrouped.enabled_op_count }}</span></td>
                 <td class="text-right">{{ ungrouped.stores.read }}</td>
                 <td class="text-right">{{ ungrouped.stores.change }}</td>
                 <td class="text-right{% if ungrouped.stores.deletes %} text-warning font-semibold{% endif %}">{{ ungrouped.stores.deletes }}</td>
@@ -202,5 +199,20 @@
       {% endif %}
       <div data-bulk-confirm-result></div>
     </form>
+  {% endif %}
+  {% if not ungrouped and in_no_group %}
+    <details
+      class="mt-2 text-sm"
+      data-ungrouped-details
+      hx-get="/ui/connectors/registry/{{ connector_id }}/review/ungrouped{{ copy_query }}"
+      hx-trigger="toggle[this.open]"
+      hx-target="find [data-ungrouped-body]"
+      hx-swap="innerHTML"
+    >
+      <summary class="cursor-pointer">Operations in no group ({{ in_no_group }})</summary>
+      <div data-ungrouped-body>
+        <p class="text-xs text-subtle">Loading operations&hellip;</p>
+      </div>
+    </details>
   {% endif %}
 </section>

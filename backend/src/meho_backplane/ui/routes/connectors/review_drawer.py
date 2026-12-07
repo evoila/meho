@@ -511,8 +511,8 @@ def render_op_row(
     ``unreplaced_auto_shim`` enable-time advisory) so the row surfaces the
     dispatch dead end inline -- the edit still landed (warnings never
     block), the operator just learns the consequence here.
-    ``tenant_settable`` shows the switches of the tenant's own setting
-    (#7931): an Admin of the tenant, on an install-wide connector.
+    ``tenant_settable`` shows the switches of the tenant's own setting:
+    an Admin of the tenant, on an install-wide connector.
     *op_policy_shared* shows the risk level and approval read-only.
     """
     response = get_templates().TemplateResponse(

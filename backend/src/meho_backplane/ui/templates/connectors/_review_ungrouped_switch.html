@@ -2,32 +2,53 @@
   SPDX-License-Identifier: Apache-2.0
   Copyright (c) 2026 evoila Group
 
-  Whether one imported operation in no group is switched on, and its switch
-  (#7931). Included in each row of ``_review_ungrouped_ops.html``, and
-  returned alone by ``PATCH .../review/ungrouped/{op_id}`` after a click,
-  so the row shows the stored state.
+  Whether one imported operation in no group is switched on, and its
+  switches. Included in each row of ``_review_ungrouped_ops.html``, and
+  returned alone after a click, so the row shows the stored state.
 
-  The switch is a button, not a form: the list sits inside the form of the
-  "not confirmed" table. ``hx-params`` sends only ``is_enabled``. Switching
-  on asks first, with the prompt of the "disabled" button of an operation
-  row; switching off does not. A refused switch answers with a panel in
-  ``data-ungrouped-op-result``.
+  * The install switch (``can_switch``) PATCHes
+    ``.../review/ungrouped/{op_id}``. Switching on asks first, with the
+    prompt of the "disabled" button of an operation row; switching off
+    does not. The answer shows the warnings of the edit, and carries the
+    number "Switched on" and the tick box of the line "Operations in no
+    group" (``hx-swap-oob``), with the new check value.
+  * On an install-wide import, an Admin of the tenant (``tenant_settable``)
+    sees the tenant's own setting and three switches: on for this tenant,
+    off for this tenant, use the install default. Each PUTs
+    ``.../review/tenant-setting/operations/{op_id}`` with ``row=ungrouped``.
+    A switch that can turn the operation on for the tenant asks first.
+
+  The switches are buttons, not forms: the list sits inside the form of
+  the "not confirmed" table. ``hx-params`` sends only the switch's own
+  values, and the install switch also sends the tick box ``ungrouped`` of
+  that form, so the box stays ticked. Every URL names the picked copy. A
+  refused switch answers with a panel in ``data-ungrouped-op-result``.
 
   Context contract:
-    * ``connector_id`` -- str: the ``<impl_id>-<version>`` key.
-    * ``op``           -- UngroupedOperation: reads ``op_id`` and ``is_enabled``.
-    * ``can_switch``   -- bool: show the switch (the person may write).
-    * ``csrf_token``   -- str: the minted double-submit token.
+    * ``connector_id``    -- str: the ``<impl_id>-<version>`` key.
+    * ``op``              -- UngroupedOperation: reads ``op_id`` and ``is_enabled``.
+    * ``can_switch``      -- bool: show the install switch.
+    * ``tenant_settable`` -- bool: show the tenant's own setting and its switches.
+    * ``tenant_settings`` -- dict[str, bool]: the tenant's own setting per op id.
+    * ``copy_query``      -- str: ``?prefer=<copy>`` of the picked copy, or empty.
+    * ``csrf_token``      -- str: the minted double-submit token.
+    * ``warnings``        -- list[dict] (default empty): the warnings of the edit.
+    * ``line``            -- WaitingUngrouped | None (default none): send the
+                             number "Switched on" and the tick box of the line.
+    * ``ticked``          -- bool (default false): the tick box was ticked.
 -#}
+{%- set copy_query = copy_query | default("") -%}
+{%- set tenant_enabled = (tenant_settings | default({})).get(op.op_id) -%}
+{%- set tenant_state = "default" if tenant_enabled is none else ("on" if tenant_enabled else "off") -%}
 <span data-ungrouped-op-switch="{{ 'on' if op.is_enabled else 'off' }}">
   {{ "Switched on" if op.is_enabled else "Switched off" }}
   {% if can_switch %}
     <button
       type="button"
       class="btn btn-xs {{ 'btn-ghost' if op.is_enabled else 'btn-outline' }}"
-      hx-patch="/ui/connectors/registry/{{ connector_id }}/review/ungrouped/{{ op.op_id }}"
+      hx-patch="/ui/connectors/registry/{{ connector_id }}/review/ungrouped/{{ op.op_id }}{{ copy_query }}"
       hx-vals='{"is_enabled": "{{ "false" if op.is_enabled else "true" }}"}'
-      hx-params="is_enabled"
+      hx-params="is_enabled,ungrouped"
       hx-target="closest [data-ungrouped-op-switch]"
       hx-swap="outerHTML"
       hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
@@ -36,6 +57,47 @@
       {% endif %}
       data-control="ungrouped_is_enabled"
     >{{ "Switch off" if op.is_enabled else "Switch on" }}</button>
+  {% endif %}
+  {% if tenant_settable | default(false) %}
+    {%- set effective = op.is_enabled if tenant_enabled is none else tenant_enabled -%}
+    <span class="block" data-op-tenant-setting="{{ tenant_state }}" data-op-tenant-controls>
+      This tenant: {{ "uses the install default" if tenant_state == "default" else tenant_state }}.
+      {% for value, label, turns_on in [
+        ("on", "On for this tenant", true),
+        ("off", "Off for this tenant", false),
+        ("default", "Use the install default", op.is_enabled),
+      ] %}
+        <button
+          type="button"
+          class="btn btn-xs {{ 'btn-active' if value == tenant_state else 'btn-ghost' }}"
+          hx-put="/ui/connectors/registry/{{ connector_id }}/review/tenant-setting/operations/{{ op.op_id }}{{ copy_query }}"
+          hx-vals='{"enabled": "{{ value }}", "row": "ungrouped"}'
+          hx-params="enabled,row"
+          hx-target="closest [data-ungrouped-op-switch]"
+          hx-swap="outerHTML"
+          hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+          {% if turns_on and not effective %}
+            hx-confirm="Enable {{ op.op_id }} for dispatch in this tenant? This makes it callable by agents."
+          {% endif %}
+          data-control="tenant_setting"
+          data-value="{{ value }}"
+          {% if value == tenant_state %}disabled aria-pressed="true"{% endif %}
+        >{{ label }}</button>
+      {% endfor %}
+    </span>
+  {% elif tenant_enabled is not none %}
+    <span class="block" data-op-tenant-setting="{{ tenant_state }}">This tenant: {{ tenant_state }}.</span>
+  {% endif %}
+  {% for warning in warnings | default([]) %}
+    <span role="alert" class="block text-warning" data-op-warning="{{ warning.code }}">
+      <span class="font-semibold">Heads up:</span> {{ warning.message }}
+    </span>
+  {% endfor %}
+  {% if can_switch or tenant_settable | default(false) %}
     <span class="empty:hidden" data-ungrouped-op-result aria-live="polite"></span>
   {% endif %}
 </span>
+{%- if line | default(none) %}
+<span id="review-ungrouped-enabled-count" hx-swap-oob="true">{{ line.enabled_op_count }}</span>
+{% with ungrouped=line, oob=true %}{% include "connectors/_review_ungrouped_check.html" %}{% endwith %}
+{%- endif %}

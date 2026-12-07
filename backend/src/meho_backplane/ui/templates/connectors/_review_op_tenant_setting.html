@@ -7,7 +7,7 @@
 
   For an Admin of the tenant on an install-wide connector
   (``tenant_settable``) the row shows the install default, the tenant's
-  setting and three switches (#7931): on for this tenant, off for this
+  setting and three switches: on for this tenant, off for this
   tenant, use the install default. Each PUTs
   ``.../review/tenant-setting/operations/{op_id}`` and the row renders again.
   "Use the install default" removes the tenant's setting. A switch that can
@@ -25,10 +25,11 @@
                              ``tenant_enabled`` (``None``: no setting).
     * ``tenant_settable`` -- bool (default false): show the switches.
     * ``csrf_token``      -- str: the minted double-submit token.
+    * ``copy_query``      -- str: ``?prefer=<copy>`` of the picked copy, or empty.
 -#}
 {%- set tenant_state = "default" if op.tenant_enabled is none else ("on" if op.tenant_enabled else "off") -%}
 {% if tenant_settable | default(false) %}
-  {%- set tenant_url = "/ui/connectors/registry/" ~ connector_id ~ "/review/tenant-setting/operations/" ~ op.op_id -%}
+  {%- set tenant_url = "/ui/connectors/registry/" ~ connector_id ~ "/review/tenant-setting/operations/" ~ op.op_id ~ (copy_query | default("")) -%}
   {%- set effective = op.is_enabled if op.tenant_enabled is none else op.tenant_enabled -%}
   <div class="flex flex-wrap items-center gap-1 text-xs" data-op-tenant-setting="{{ tenant_state }}" data-op-tenant-controls>
     <span class="text-muted mr-1">

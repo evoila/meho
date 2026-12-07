@@ -151,9 +151,14 @@ async def _resolve_builtin_connector(
     *,
     tenant_id: uuid.UUID,
     connector_id: str,
+    connector: tuple[str, str, str] | None = None,
 ) -> tuple[str, str, str]:
-    """Return the connector triple; refuse a tenant copy or a missing built-in."""
-    product, version, impl_id = parse_connector_id(connector_id)
+    """Return the connector triple; refuse a tenant copy or a missing built-in.
+
+    *connector* is ``(product, version, impl_id)`` as a caller already
+    resolved it (the console review drawer); without it the id is parsed.
+    """
+    product, version, impl_id = connector or parse_connector_id(connector_id)
     same_connector = (
         EndpointDescriptor.product == product,
         EndpointDescriptor.version == version,
@@ -279,17 +284,19 @@ async def set_operation_setting(
     connector_id: str,
     op_id: str,
     enabled: bool | None,
+    connector: tuple[str, str, str] | None = None,
 ) -> TenantOperationSettingItem:
     """Set *tenant_id*'s own setting for one built-in operation.
 
     ``enabled=None`` removes the setting, so the tenant uses the install
     default again. The caller has already checked that *operator* may act
-    on *tenant_id*. Returns the operation with both values.
+    on *tenant_id*. Returns the operation with both values. *connector* is
+    the ``(product, version, impl_id)`` the caller resolved, if any.
     """
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
         triple = await _resolve_builtin_connector(
-            session, tenant_id=tenant_id, connector_id=connector_id
+            session, tenant_id=tenant_id, connector_id=connector_id, connector=connector
         )
         ops = await _load_builtin_ops(
             session, product=triple[0], version=triple[1], impl_id=triple[2], op_ids=[op_id]
@@ -329,6 +336,7 @@ async def set_group_setting(
     connector_id: str,
     group_key: str,
     enabled: bool | None,
+    connector: tuple[str, str, str] | None = None,
 ) -> list[TenantOperationSettingItem]:
     """Set *tenant_id*'s own setting for every built-in operation in one group.
 
@@ -336,11 +344,12 @@ async def set_group_setting(
     operation in the group, the way the install-default group enable
     cascades onto each operation. ``enabled=None`` removes the settings.
     One audit row covers the whole group. Returns the group's operations.
+    *connector* is the ``(product, version, impl_id)`` the caller resolved, if any.
     """
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
         product, version, impl_id = await _resolve_builtin_connector(
-            session, tenant_id=tenant_id, connector_id=connector_id
+            session, tenant_id=tenant_id, connector_id=connector_id, connector=connector
         )
         group_id = (
             await session.execute(

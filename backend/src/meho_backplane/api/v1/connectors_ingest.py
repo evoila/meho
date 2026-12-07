@@ -1670,6 +1670,7 @@ async def apply_op_edit(
     person_present: bool,
     prefer: ConnectorScopePreference | None = None,
     one_copy_only: bool = False,
+    in_no_group_only: bool = False,
 ) -> EditOpResponse:
     """Run one per-op edit and map service errors to HTTP errors.
 
@@ -1677,7 +1678,9 @@ async def apply_op_edit(
     with ``person_present=True``: the web session is the person, #4711).
     The console names the copy the person picked with *prefer*, as on the
     review read, and sets *one_copy_only*: an edit that names no copy of an
-    id stored in more than one copy is refused with ``409``.
+    id stored in more than one copy is refused with ``409``. The switch of
+    an operation in no group sets *in_no_group_only*: an operation that is
+    in a group at the moment of the write is refused with ``400``.
     """
     service = ReviewService(operator)
     # Forward custom_description only when the operator supplied one. The
@@ -1694,6 +1697,7 @@ async def apply_op_edit(
         "person_present": person_present,
         "prefer": prefer,
         "one_copy_only": one_copy_only,
+        "in_no_group_only": in_no_group_only,
     }
     if body.custom_description is not None:
         edit_op_overrides["custom_description"] = body.custom_description

@@ -6,7 +6,7 @@
   the top of the group body of the review drawer (``_review_group_body.html``).
 
   Shown to an Admin of the tenant on an install-wide connector
-  (``tenant_settable``, #7931). Each switch PUTs
+  (``tenant_settable``). Each switch PUTs
   ``.../review/tenant-setting/groups/{group_key}``; the group body renders
   again, so each row shows its new setting. "Use the install default"
   removes the tenant's setting of every operation in the group. "On for
@@ -19,9 +19,10 @@
     * ``group_key``       -- str: the group.
     * ``tenant_settable`` -- bool (default false): show the switches.
     * ``csrf_token``      -- str: the minted double-submit token.
+    * ``copy_query``      -- str: ``?prefer=<copy>`` of the picked copy, or empty.
 -#}
 {% if tenant_settable | default(false) %}
-  {%- set group_url = "/ui/connectors/registry/" ~ connector_id ~ "/review/tenant-setting/groups/" ~ group_key -%}
+  {%- set group_url = "/ui/connectors/registry/" ~ connector_id ~ "/review/tenant-setting/groups/" ~ group_key ~ (copy_query | default("")) -%}
   <div class="flex flex-wrap items-center gap-1 text-xs mb-2" data-group-tenant-controls="{{ group_key }}">
     <span class="text-muted mr-1">Every operation of this group, for this tenant:</span>
     {% for value, label, confirm in [

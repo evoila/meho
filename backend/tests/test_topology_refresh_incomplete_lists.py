@@ -10,7 +10,8 @@ the error, and the nodes of the good refresh stay live:
   ``alias`` and no ``internalId`` (``[{}]``), and a server that ignores
   ``first`` and ``max`` (the same page twice);
 * Proxmox: ``{"data": [null]}``, a ``node`` resource with no name, and a
-  resource with no type or a type that is not a string.
+  resource with no type, a type that is not a string, or a type with
+  spaces (``" qemu "``).
 
 With ``TOPOLOGY_ESTATE_GRAPH`` off, a refresh or a scope repair of a
 Keycloak or Proxmox target makes no call to it, and the refresh keeps the
@@ -222,8 +223,12 @@ async def test_proxmox_refresh_with_a_null_entry_fails_and_keeps_the_graph(
         ({"type": "node"}, "'node' entry without any of node, name"),
         ({"vmid": 102, "name": "web-vm", "node": "pve02"}, "an entry without a valid type"),
         ({"type": None, "vmid": 103, "node": "pve02"}, "an entry without a valid type"),
+        (
+            {"type": " qemu ", "vmid": 104, "name": "app-vm", "node": "pve02"},
+            "without a valid type",
+        ),
     ],
-    ids=["nameless-node", "missing-type", "null-type"],
+    ids=["nameless-node", "missing-type", "null-type", "spaced-type"],
 )
 @pytest.mark.asyncio
 async def test_proxmox_refresh_with_a_nameless_or_untyped_entry_fails_and_keeps_the_graph(

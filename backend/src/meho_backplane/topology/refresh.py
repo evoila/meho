@@ -1112,6 +1112,7 @@ async def _apply_reconcile(
         link_counts = await reconcile_links(
             session,
             tenant_id=tenant_id,
+            target_id=target_id,
             discovered_by=discovered_by,
             links=hints.links,
             live_node_key_to_id=live_key_to_id,

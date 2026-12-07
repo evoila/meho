@@ -8,7 +8,9 @@ Each source can stop reporting the edge on its own; the edge stays live
 while the other source still reports it. A repeated refresh with nothing
 changed writes no history row.
 
-The stitcher reads its node ids and identity values in batches.
+The stitcher reads its node ids and identity values in batches. Each link
+edge carries the target that owns it: two targets of one product that
+share a node never mark each other's edges as gone.
 """
 
 from __future__ import annotations
@@ -24,7 +26,13 @@ import pytest
 from sqlalchemy import func, select
 
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.connectors.schemas import IdentityHint, LinkHint, NodeHint, TopologyHints
+from meho_backplane.connectors.schemas import (
+    EdgeHint,
+    IdentityHint,
+    LinkHint,
+    NodeHint,
+    TopologyHints,
+)
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import GraphEdge, GraphEdgeHistory, Target, Tenant
 from meho_backplane.settings import get_settings
@@ -245,3 +253,187 @@ async def test_stitch_lookups_run_in_batches(monkeypatch: pytest.MonkeyPatch) ->
     assert batch_sizes
     assert set(batch_sizes) == {1}
     assert len(batch_sizes) > 4
+
+
+@pytest.mark.parametrize("switch", ["false", "true"])
+@pytest.mark.asyncio
+async def test_a_target_keeps_the_edges_another_target_of_its_product_reports(
+    monkeypatch: pytest.MonkeyPatch, switch: str
+) -> None:
+    """Two targets of one product share a node; one never marks the other's edges gone."""
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", switch)
+    get_settings.cache_clear()
+    tenant_id = uuid.uuid4()
+    op = _op(tenant_id)
+    first = _target(tenant_id, "dns-07a", "dns")
+    second = _target(tenant_id, "dns-07b", "dns")
+    vc_target = _target(tenant_id, "vc-07", "vmware")
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug=f"share-{tenant_id.hex[:8]}", name="Shared"))
+        session.add_all([first, second, vc_target])
+    with _connector_returning(
+        TopologyHints(
+            nodes=(NodeHint(kind="vm", name="app-vm-07"),),
+            edges=(),
+            discovered_at=datetime.now(UTC),
+        )
+    ):
+        await refresh_target_topology(vc_target, op)
+
+    shared = NodeHint(kind="dns-record", name="app.example.com", properties={})
+    with _connector_returning(
+        TopologyHints(
+            nodes=(shared, NodeHint(kind="network", name="zone-07a", properties={})),
+            edges=(
+                EdgeHint(
+                    from_kind="dns-record",
+                    from_name="app.example.com",
+                    to_kind="network",
+                    to_name="zone-07a",
+                    kind="belongs-to",
+                ),
+            ),
+            links=(
+                LinkHint(
+                    from_kind="dns-record",
+                    from_name="app.example.com",
+                    to_kinds=("vm",),
+                    match_names=("app-vm-07",),
+                ),
+            ),
+            discovered_at=datetime.now(UTC),
+        )
+    ):
+        await refresh_target_topology(first, op)
+    with _connector_returning(
+        TopologyHints(nodes=(shared,), edges=(), discovered_at=datetime.now(UTC))
+    ):
+        second_result = await refresh_target_topology(second, op)
+
+    async with get_sessionmaker()() as session:
+        edges = (
+            await session.execute(select(GraphEdge).where(GraphEdge.tenant_id == tenant_id))
+        ).scalars()
+        live = {edge.kind: edge.last_seen is not None for edge in edges}
+    assert live == {"belongs-to": True, "resolves-to": True}
+    assert second_result.removed_edges == 0
+
+
+@pytest.mark.asyncio
+async def test_a_second_target_reporting_the_same_link_leaves_the_edge_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A, then B, then A report one link: the owner stays A and no history row is added."""
+    from meho_backplane.mcp.tools.topology import _query_topology_handler
+
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
+    tenant_id = uuid.uuid4()
+    op = _op(tenant_id)
+    first = _target(tenant_id, "dns-08a", "dns")
+    second = _target(tenant_id, "dns-08b", "dns")
+    vc_target = _target(tenant_id, "vc-08", "vmware")
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug=f"same-{tenant_id.hex[:8]}", name="Same link"))
+        session.add_all([first, second, vc_target])
+    with _connector_returning(
+        TopologyHints(
+            nodes=(NodeHint(kind="vm", name="app-vm-08"),),
+            edges=(),
+            discovered_at=datetime.now(UTC),
+        )
+    ):
+        await refresh_target_topology(vc_target, op)
+
+    record = NodeHint(kind="dns-record", name="app.example.com", properties={})
+    link = LinkHint(
+        from_kind="dns-record",
+        from_name="app.example.com",
+        to_kinds=("vm",),
+        match_names=("app-vm-08",),
+        properties={"record_type": "A"},
+    )
+
+    async def refresh(target: Target, *, with_link: bool) -> None:
+        hints = TopologyHints(
+            nodes=(record,),
+            edges=(),
+            links=(link,) if with_link else (),
+            discovered_at=datetime.now(UTC),
+        )
+        with _connector_returning(hints):
+            await refresh_target_topology(target, op)
+
+    async def link_edge() -> GraphEdge:
+        async with get_sessionmaker()() as session:
+            return (
+                await session.execute(
+                    select(GraphEdge).where(
+                        GraphEdge.tenant_id == tenant_id, GraphEdge.kind == "resolves-to"
+                    )
+                )
+            ).scalar_one()
+
+    await refresh(first, with_link=True)
+    edge = await link_edge()
+    history = await _history_count(edge.id)
+    await refresh(second, with_link=True)
+    await refresh(first, with_link=True)
+
+    edge = await link_edge()
+    assert await _history_count(edge.id) == history
+    assert edge.properties["link_owner_target_id"] == str(first.id)
+    answer = await _query_topology_handler(
+        op,
+        {
+            "kind": "history",
+            "target": "app.example.com",
+            "node_kind": "dns-record",
+            "include_edges": True,
+        },
+    )
+    # The same rows the release gives for these three refreshes.
+    edge_rows = [row for row in answer["rows"] if row["source"] == "edge"]
+    assert [row["change_kind"] for row in edge_rows] == ["created"]
+    assert edge_rows[0]["snapshot"]["after"]["properties"] == {"record_type": "A"}
+
+    # A stops reporting the link and marks the edge gone; B brings it back as its owner.
+    await refresh(first, with_link=False)
+    assert (await link_edge()).last_seen is None
+    await refresh(second, with_link=True)
+    edge = await link_edge()
+    assert edge.last_seen is not None
+    assert edge.properties["link_owner_target_id"] == str(second.id)
+
+
+@pytest.mark.asyncio
+async def test_switch_off_history_shows_the_row_where_a_link_takes_over_a_stitched_edge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from meho_backplane.mcp.tools.topology import _query_topology_handler
+
+    tenant_id = uuid.uuid4()
+    op = _op(tenant_id)
+    vc_target = _target(tenant_id, "vc-09", "vmware")
+    k8s_target = _target(tenant_id, "k8s-09", "kubernetes")
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug=f"take-{tenant_id.hex[:8]}", name="Takeover"))
+        session.add_all([vc_target, k8s_target])
+    with _connector_returning(_vm_hints()):
+        await refresh_target_topology(vc_target, op)
+    # The stitcher makes the edge; then the link reports it and takes it over.
+    for link in (False, True):
+        with _connector_returning(_worker_hints(identity=True, link=link)):
+            await refresh_target_topology(k8s_target, op)
+    assert (await _runs_on_edge(tenant_id)).discovered_by == "kubernetes"
+
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
+    history = await _query_topology_handler(
+        op, {"kind": "history", "target": "worker-01", "node_kind": "node", "include_edges": True}
+    )
+    edge_rows = [row for row in history["rows"] if row["source"] == "edge"]
+    # The stitcher's own row stays hidden; the row the link owns shows.
+    assert len(edge_rows) == 1
+    assert edge_rows[0]["snapshot"]["after"]["discovered_by"] == "kubernetes"
+    assert "stitched_by" not in str(edge_rows)

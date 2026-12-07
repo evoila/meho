@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import importlib
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -1123,6 +1124,94 @@ async def test_preview_operation_topology_impact_respects_switch(
             prev_limited = await preview_operation(op, args)
         assert prev_limited["status"] == "ok"
         assert "topology_impact" not in prev_limited
+
+
+@pytest.mark.parametrize(
+    ("scope_pattern", "shown"), [("other-system", False), ("vault-scope-*", True)]
+)
+@pytest.mark.asyncio
+async def test_preview_topology_note_needs_the_read_scope_whatever_the_verdict(
+    monkeypatch: pytest.MonkeyPatch, scope_pattern: str, shown: bool
+) -> None:
+    """A service login gets the note only for a target its read scope covers."""
+    from meho_backplane.auth.operator import PrincipalKind
+    from meho_backplane.db.models import ServicePrincipalReadScope
+    from meho_backplane.operations.meta_tools import preview_operation
+
+    importlib.import_module("meho_backplane.connectors.vault")
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    tenant_id = uuid.uuid4()
+    target_id = uuid.uuid4()
+    op = _op(tenant_id).model_copy(
+        update={"sub": "svc-scoped", "principal_kind": PrincipalKind.SERVICE}
+    )
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug=f"scope-{tenant_id.hex[:8]}", name="Scope"))
+        session.add(
+            Target(
+                id=target_id,
+                tenant_id=tenant_id,
+                name="vault-scope-01",
+                product="vault",
+                version="1.18.0",
+                host="vault-scope.example.test",
+                port=8200,
+                secret_ref="vault:secret/data/vault-scope",
+                auth_model="shared_service_account",
+            )
+        )
+        session.add(
+            ServicePrincipalReadScope(
+                tenant_id=tenant_id,
+                principal_sub="svc-scoped",
+                entries=[{"target_name_pattern": scope_pattern}],
+                set_by_sub="person-admin",
+                set_at=datetime.now(UTC),
+            )
+        )
+        await session.flush()
+        await upsert_observed_topology(
+            session,
+            tenant_id=tenant_id,
+            target_id=target_id,
+            discovered_by="vault",
+            target_host="vault-scope.example.test",
+            audit_id=uuid.uuid4(),
+            hints=TopologyHints(
+                nodes=(
+                    NodeHint(kind="target", name="vault-scope-01"),
+                    NodeHint(kind="vm", name="vm-scope-01"),
+                ),
+                edges=(
+                    EdgeHint(
+                        from_kind="vm",
+                        from_name="vm-scope-01",
+                        to_kind="target",
+                        to_name="vault-scope-01",
+                        kind="belongs-to",
+                    ),
+                ),
+                discovered_at=datetime.now(UTC),
+            ),
+        )
+
+    # A write preview that waits for approval: the gate does not check the read scope.
+    with patch(
+        "meho_backplane.operations.meta_tools.preview_dispatch",
+        new=AsyncMock(return_value={"status": "ok", "policy_verdict": "needs-approval"}),
+    ):
+        preview = await preview_operation(
+            op,
+            {
+                "connector_id": "vault-1.x",
+                "op_id": "vault.sys.mounts.delete",
+                "params": {},
+                "target": "vault-scope-01",
+            },
+        )
+    assert preview["policy_verdict"] == "needs-approval"
+    assert ("topology_impact" in preview) is shown
 
 
 @pytest.mark.asyncio

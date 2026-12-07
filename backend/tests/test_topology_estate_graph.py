@@ -832,6 +832,7 @@ async def test_reconcile_links_custom_kind_idempotent_and_soft_deletes() -> None
         a1, u1, r1 = await reconcile_links(
             session,
             tenant_id=tenant_id,
+            target_id=t1_id,
             discovered_by="kubernetes",
             links=(hint,),
             live_node_key_to_id=key_map,
@@ -846,6 +847,7 @@ async def test_reconcile_links_custom_kind_idempotent_and_soft_deletes() -> None
         a2, u2, r2 = await reconcile_links(
             session,
             tenant_id=tenant_id,
+            target_id=t1_id,
             discovered_by="kubernetes",
             links=(hint,),
             live_node_key_to_id=key_map,
@@ -860,6 +862,7 @@ async def test_reconcile_links_custom_kind_idempotent_and_soft_deletes() -> None
         a3, u3, r3 = await reconcile_links(
             session,
             tenant_id=tenant_id,
+            target_id=t1_id,
             discovered_by="kubernetes",
             links=(),
             live_node_key_to_id=key_map,
@@ -885,6 +888,7 @@ async def test_reconcile_links_custom_kind_idempotent_and_soft_deletes() -> None
         a4, u4, r4 = await reconcile_links(
             session,
             tenant_id=tenant_id,
+            target_id=t1_id,
             discovered_by="kubernetes",
             links=(hint,),
             live_node_key_to_id=key_map,

@@ -720,10 +720,19 @@ transaction, and adds its counts to the edge counts.
   never creates a node.
 - **Key.** Link edges are keyed by node ids, not names: the far node may
   share its `(kind, name)` with a node in another scope.
-- **Owner.** The refreshing target owns the `resolves-to` edges from its
-  nodes to nodes it does not own. A later refresh that no longer sends
-  the link, or no longer finds the far node, marks the edge as gone
-  (`last_seen = NULL`, history row). A curated edge is never marked as
+- **Owner.** Every link edge carries an owner record in its properties,
+  `link_owner_target_id`: the id of the target whose refresh wrote it,
+  with `TOPOLOGY_ESTATE_GRAPH` on and off. Answers show the record only
+  while the switch is on. A later refresh of that target that no longer
+  sends the link, or no longer finds the far node, marks the edge as gone
+  (`last_seen = NULL`, history row). A refresh never marks as gone an
+  edge that another target owns, also when two targets of one product
+  share a node. A second target that reports the same live edge leaves
+  it as it is, with no history row. An edge marked as gone comes back
+  with the next target that reports it as its owner. An edge with no owner record (written by a release)
+  counts as a link edge only when it is a `resolves-to` edge, as in the
+  release. When the link reports such an edge again and the owner record
+  is the only change, the refresh adds it with no history row. A curated edge is never marked as
   gone; a refresh that finds it again only records the time. The plain
   edge pass never sees these edges, because the far node is not in its
   key map.
@@ -2259,8 +2268,9 @@ behaviour is gated behind `Settings.topology_estate_graph`
   no statement goes over the PostgreSQL limit of bind parameters.
 - **Link edges (`topology/refresh_links.py`):** The `source_link_hint`
   ownership mark is written only while the switch is on. With the switch
-  off, a link edge carries the link's own properties, and a refresh of an
-  unchanged link records no update.
+  off, a link edge carries the link's own properties and its owner record
+  (see "Owner" above), and a refresh of an unchanged link records no
+  update.
 - **Answers with the switch off (`topology/query.py`):** The edges the
   stitcher owns (`discovered_by = 'stitcher'`) and the `source_link_hint`
   mark stay out of `query_topology` answers, also when a refresh stored
@@ -2268,7 +2278,10 @@ behaviour is gated behind `Settings.topology_estate_graph`
   stays in, as in the release. Walk, path, edges, history, timeline and
   diff use this one owner rule. The history, timeline and diff statements
   each hold it as a literal in SQL, so a page holds only rows the answer
-  shows. A node row of a walk or a path returns its stored properties.
+  shows. A history row counts by the owner it records: its `after` state,
+  or its `before` state for a removal. A row where a connector or a link
+  takes over a stitched edge shows, without its `before` state. A node
+  row of a walk or a path returns its stored properties.
 - **Passive harvesting (`operations/dispatcher.py`, `topology/observe.py`):**
   Runs only when `TOPOLOGY_ESTATE_GRAPH=true`, `secret_view == "hidden"`,
   and `descriptor_op_class(descriptor)` is not a credential class, with
@@ -2306,19 +2319,25 @@ behaviour is gated behind `Settings.topology_estate_graph`
   `preview_operation` omits `topology_impact` whenever a hosted agent
   connector allow-list or a restricted MCP tool profile applies, and never
   carries sensor rows. A preview with `policy_verdict` `deny` carries no
-  `topology_impact`. The note counts each high-risk dependent node once,
-  by its id, and each example names its target (`app-01 on vc-prod`).
+  `topology_impact`. A service login gets the note only for a target its
+  read scope covers, whatever the verdict is (the gate does not check the
+  read scope of a call that waits for approval). The note counts each
+  high-risk dependent node once, by its id, and each example names its
+  target (`app-01 on vc-prod`).
   The approval review window always
   sets `allow_param_anchor=False` so agent params cannot steer what the
   approver sees.
 - **New populators (`keycloak`, `proxmox`):** Marked
   `topology_requires_estate_graph_switch = True`. While the switch is off,
   a refresh or a scope repair of such a target makes no call to it, and the
-  refresh changes nothing in the saved graph and records no removal. A
+  refresh changes nothing in the saved graph and records no removal. The
+  scope repair uses the target's live stored nodes and the edges between
+  them as its answer, so the plan keeps them in the target's scope: they
+  are not set aside as not found again, and the cut-over goes through. A
   discovery that cannot read a complete, correct list fails the refresh
   and the graph keeps what it has: a redirected read, an entry that is not
-  an object, a Proxmox resource with no type or with a type that is not a
-  string, a Proxmox resource with no field that names it (a `node`
+  an object, a Proxmox resource with no type, a type that is not a
+  string, or a type with spaces (`" qemu "`), a Proxmox resource with no field that names it (a `node`
   without `node` or `name`, for example), a Keycloak identity provider
   with no `alias` and no `internalId`, or a Keycloak page that repeats the
   previous page.

@@ -3,9 +3,11 @@
 
 """With ``TOPOLOGY_ESTATE_GRAPH`` off, topology answers keep the released shape.
 
-* A DNS link refresh writes the link's own properties; a second refresh of
-  the unchanged link records no update, and ``query_topology`` edges and
-  history hold only the released keys and rows.
+* A DNS link refresh writes the link's own properties and its owner
+  record; a second refresh of the unchanged link records no update, and
+  ``query_topology`` edges and history hold only the released keys and
+  rows. A link edge a release wrote (no owner record) gets the record
+  with no history row, and only a ``resolves-to`` edge is marked gone.
 * The link owner mark a refresh stored while the switch was on stays out
   of the answers after the switch is turned off. A node row returns its
   stored properties, as in the released version.
@@ -184,7 +186,8 @@ async def test_switch_off_dns_refresh_twice_keeps_released_edges_and_history() -
     assert (second.added_edges, second.updated_edges, second.removed_edges) == (0, 0, 0)
 
     edge = await _link_edge(tenant_id)
-    assert edge.properties == _LINK_PROPERTIES
+    # The stored edge carries its owner record; no answer shows it.
+    assert edge.properties == {**_LINK_PROPERTIES, "link_owner_target_id": str(dns_target.id)}
     assert await _edge_history_kinds(edge.id) == ["created"]
 
     answer = await _query_topology_handler(op, {"kind": "edges"})
@@ -204,6 +207,71 @@ async def test_switch_off_dns_refresh_twice_keeps_released_edges_and_history() -
     edge_rows = [row for row in history["rows"] if row["source"] == "edge"]
     assert [row["change_kind"] for row in edge_rows] == ["created"]
     assert edge_rows[0]["snapshot"]["after"]["properties"] == _LINK_PROPERTIES
+
+
+@pytest.mark.asyncio
+async def test_switch_off_link_edges_with_no_owner_record_behave_as_released() -> None:
+    """Edges a release wrote carry no owner record: only ``resolves-to`` counts as a link."""
+    tenant_id = uuid.uuid4()
+    op = _op(tenant_id)
+    dns_target = await _seed_dns_estate(tenant_id)
+    with _connector_returning(
+        TopologyHints(nodes=_dns_hints().nodes, edges=(), discovered_at=datetime.now(UTC))
+    ):
+        await refresh_target_topology(dns_target, op)
+    now = datetime.now(UTC)
+    async with get_sessionmaker()() as session, session.begin():
+        record_id, vm_id = (
+            (
+                await session.execute(
+                    select(GraphNode.id)
+                    .where(GraphNode.tenant_id == tenant_id)
+                    .order_by(GraphNode.kind)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        released = [
+            GraphEdge(
+                id=uuid.uuid4(),
+                tenant_id=tenant_id,
+                from_node_id=record_id,
+                to_node_id=vm_id,
+                kind=kind,
+                source="auto",
+                properties=properties,
+                discovered_by="dns",
+                first_seen=now,
+                last_seen=now,
+            )
+            for kind, properties in (("resolves-to", _LINK_PROPERTIES), ("depends-on", {}))
+        ]
+        session.add_all(released)
+    resolves_to = released[0]
+
+    # The link is reported again: only the owner record is added, with no history row.
+    with _connector_returning(_dns_hints()):
+        again = await refresh_target_topology(dns_target, op)
+    assert (again.added_edges, again.updated_edges, again.removed_edges) == (0, 0, 0)
+    assert await _edge_history_kinds(resolves_to.id) == []
+    answer = await _query_topology_handler(op, {"kind": "edges", "kind_filter": "resolves-to"})
+    assert [edge["properties"] for edge in answer["edges"]] == [_LINK_PROPERTIES]
+
+    # The link goes away: the resolves-to edge is marked gone, the other edge stays.
+    with _connector_returning(
+        TopologyHints(nodes=_dns_hints().nodes, edges=(), discovered_at=datetime.now(UTC))
+    ):
+        gone = await refresh_target_topology(dns_target, op)
+    assert gone.removed_edges == 1
+    async with get_sessionmaker()() as session:
+        live = {
+            edge.kind: edge.last_seen is not None
+            for edge in (
+                await session.execute(select(GraphEdge).where(GraphEdge.tenant_id == tenant_id))
+            ).scalars()
+        }
+    assert live == {"resolves-to": False, "depends-on": True}
 
 
 @pytest.mark.asyncio
@@ -235,7 +303,11 @@ async def test_switch_off_hides_data_a_refresh_stored_while_the_switch_was_on(
     with _connector_returning(hints):
         await refresh_target_topology(dns_target, op)
     edge = await _link_edge(tenant_id)
-    assert edge.properties == {**_LINK_PROPERTIES, "source_link_hint": True}
+    assert edge.properties == {
+        **_LINK_PROPERTIES,
+        "source_link_hint": True,
+        "link_owner_target_id": str(dns_target.id),
+    }
     on_answer = await _query_topology_handler(op, {"kind": "edges"})
     assert on_answer["edges"][0]["properties"]["source_link_hint"] is True
 
@@ -457,9 +529,8 @@ def _hide_rule(statement: TextClause) -> str:
 def test_edge_history_statements_hold_one_owner_rule() -> None:
     rules = {_hide_rule(sql) for sql in (_TIMELINE_EDGE_SQL, _HISTORY_EDGE_SQL, _DIFF_EDGE_SQL)}
     assert rules == {
-        "AND ( CAST(:show_stitched_marker AS text) IS NOT NULL OR NOT ( ("
-        " COALESCE(h.snapshot->'before'->>'source', '') = 'auto'"
-        " AND COALESCE(h.snapshot->'before'->>'discovered_by', '') = 'stitcher' ) OR ("
-        " COALESCE(h.snapshot->'after'->>'source', '') = 'auto'"
-        " AND COALESCE(h.snapshot->'after'->>'discovered_by', '') = 'stitcher' ) ) )"
+        "AND ( CAST(:show_stitched_marker AS text) IS NOT NULL OR NOT ("
+        " COALESCE(h.snapshot->'after'->>'source', h.snapshot->'before'->>'source', '')"
+        " = 'auto' AND COALESCE( h.snapshot->'after'->>'discovered_by',"
+        " h.snapshot->'before'->>'discovered_by', '' ) = 'stitcher' ) )"
     }

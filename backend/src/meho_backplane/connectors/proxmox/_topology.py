@@ -209,7 +209,8 @@ def _check_identity_fields(resource: Mapping[str, Any]) -> None:
     then mark the hosts and VMs MEHO knows as removed.
     """
     raw_type = resource.get("type")
-    if not isinstance(raw_type, str) or not raw_type.strip():
+    # The type is used as sent: an empty value or one with spaces (" qemu ") is invalid.
+    if not isinstance(raw_type, str) or not raw_type or any(ch.isspace() for ch in raw_type):
         raise RuntimeError(
             "Proxmox /api2/json/cluster/resources listed an entry without a valid type"
         )

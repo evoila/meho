@@ -38,6 +38,9 @@ Coverage:
 * **Old edge to another target** -- when a target stops reporting a
   shared row, its old edge to that row is deleted with a tombstone, so
   no path joins the two targets.
+* **Switch off** -- a target whose discovery needs
+  ``TOPOLOGY_ESTATE_GRAPH`` is not asked; its stored nodes and edges stay
+  in its scope and the cut-over goes through.
 """
 
 from __future__ import annotations
@@ -66,6 +69,7 @@ from meho_backplane.db.models import (
     Target,
 )
 from meho_backplane.operations._handler_resolve import reset_connector_instance_cache
+from meho_backplane.settings import get_settings
 from meho_backplane.topology.nodes import create_or_get_node
 from meho_backplane.topology.query import (
     AmbiguousNodeError,
@@ -686,3 +690,44 @@ async def test_old_edge_to_a_target_that_stopped_reporting_the_row_is_removed(
         assert await find_path(_operator(), src, dst, from_kind="target", to_kind="target") is None
     closure = await find_dependents(_operator(), "cluster-b", kind="target")
     assert {n.name for n in closure} == {"cluster-b", "only-b"}
+
+
+class _SwitchedCluster(_FakeCluster):
+    """A populator that needs ``TOPOLOGY_ESTATE_GRAPH``, like Keycloak and Proxmox."""
+
+    product = "fakeswitched"
+    topology_requires_estate_graph_switch = True
+
+
+async def test_switch_off_cutover_keeps_the_stored_nodes_of_a_switched_target(
+    scope_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    register_connector_v2(product="fakeswitched", version="", impl_id="", cls=_SwitchedCluster)
+    target = Target(
+        id=uuid.uuid4(),
+        tenant_id=TENANT,
+        name="switched-a",
+        aliases=[],
+        product="fakeswitched",
+        host="switched-a.example.test",
+    )
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(target)
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    await _refresh(target, _cluster("switched-a", "realm-users"))
+
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
+    # With the switch off the target is never asked.
+    _FakeCluster.answers[target.id] = RuntimeError("discovery must not run")
+    manifest = await stage_scope_repair()
+    assert manifest.status == "staged"
+    result = await cut_over(manifest.id)
+
+    assert result.nodes.get("legacy", 0) == 0
+    nodes = {(n.source_scope, n.kind, n.name): n for n in await _nodes()}
+    kept = nodes[(f"target:{target.id}", "namespace", "realm-users")]
+    assert kept.last_seen is not None
+    closure = await find_dependents(_operator(), "switched-a", kind="target")
+    assert {n.name for n in closure} == {"switched-a", "realm-users"}

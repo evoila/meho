@@ -88,7 +88,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, WithJsonSchema
 from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy import func, select
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup, PermissionVerdict
 from meho_backplane.operations._audit import work_ref_var
@@ -2156,6 +2156,9 @@ async def preview_operation(
         params=params,
     )
     # A call the policy refuses gets no topology note: no dependent names, no health.
+    # The note needs read access to the target, whatever the verdict is: a call
+    # that waits for approval does not meet the gate's check of a service login's
+    # read scope.
     if (
         envelope.get("status") == "ok"
         and envelope.get("policy_verdict") != PermissionVerdict.DENY
@@ -2164,10 +2167,16 @@ async def preview_operation(
         and allowed_connectors_var.get() is None
     ):
         from meho_backplane.mcp.profiles import profile_admits, profile_connectors
+        from meho_backplane.operations.service_read_scopes import read_scope_denial
         from meho_backplane.topology.advisory import build_operation_topology_advisory
 
-        if profile_connectors(operator.mcp_tool_profile) is None and profile_admits(
-            operator.mcp_tool_profile, "query_topology"
+        if (
+            profile_connectors(operator.mcp_tool_profile) is None
+            and profile_admits(operator.mcp_tool_profile, "query_topology")
+            and (
+                operator.principal_kind is not PrincipalKind.SERVICE
+                or await read_scope_denial(operator=operator, target=resolved_target) is None
+            )
         ):
             advisory = await build_operation_topology_advisory(
                 operator.tenant_id,

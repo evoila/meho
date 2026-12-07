@@ -224,8 +224,10 @@ _DEFAULT_DEPTH = 16
 _DEFAULT_MAX_HOPS = 8
 
 
-#: Edge properties a refresh writes only while ``TOPOLOGY_ESTATE_GRAPH`` is on.
-_ESTATE_GRAPH_EDGE_PROPERTIES: Final[frozenset[str]] = frozenset({"source_link_hint"})
+#: Edge properties an answer shows only while ``TOPOLOGY_ESTATE_GRAPH`` is on.
+_ESTATE_GRAPH_EDGE_PROPERTIES: Final[frozenset[str]] = frozenset(
+    {"source_link_hint", "link_owner_target_id"}
+)
 
 
 def released_edge_properties(properties: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -248,9 +250,12 @@ def _is_stitched_edge_row(source: str, discovered_by: str | None) -> bool:
 # The three edge history reads (timeline, history, diff) each hold the same
 # literal rule. It keeps the history rows of stitched edges out while
 # ``:show_stitched_marker`` is NULL (``TOPOLOGY_ESTATE_GRAPH`` off), in the
-# ``WHERE`` clause that the ``LIMIT`` counts. A history row is hidden when its
-# ``before`` or its ``after`` snapshot is an auto edge that the stitcher owns
-# (``discovered_by`` is ``stitcher``), the same owner rule as the live reads.
+# ``WHERE`` clause that the ``LIMIT`` counts. A history row is hidden when the
+# owner the row records is the stitcher: its ``after`` snapshot, or its
+# ``before`` snapshot for a removal, is an auto edge with ``discovered_by``
+# ``stitcher``. That is the same owner rule as the live reads. A row where a
+# connector or a link takes over a stitched edge counts as theirs; its
+# ``before`` snapshot is left out of the answer (see :func:`_released_snapshot`).
 
 
 def _show_stitched_marker() -> str | None:
@@ -2965,14 +2970,13 @@ _TIMELINE_EDGE_SQL = text(
       AND (
           CAST(:show_stitched_marker AS text) IS NOT NULL
           OR NOT (
-              (
-                  COALESCE(h.snapshot->'before'->>'source', '') = 'auto'
-                  AND COALESCE(h.snapshot->'before'->>'discovered_by', '') = 'stitcher'
-              )
-              OR (
-                  COALESCE(h.snapshot->'after'->>'source', '') = 'auto'
-                  AND COALESCE(h.snapshot->'after'->>'discovered_by', '') = 'stitcher'
-              )
+              COALESCE(h.snapshot->'after'->>'source', h.snapshot->'before'->>'source', '')
+                  = 'auto'
+              AND COALESCE(
+                  h.snapshot->'after'->>'discovered_by',
+                  h.snapshot->'before'->>'discovered_by',
+                  ''
+              ) = 'stitcher'
           )
       )
       AND (
@@ -3377,14 +3381,13 @@ _HISTORY_EDGE_SQL = text(
       AND (
           CAST(:show_stitched_marker AS text) IS NOT NULL
           OR NOT (
-              (
-                  COALESCE(h.snapshot->'before'->>'source', '') = 'auto'
-                  AND COALESCE(h.snapshot->'before'->>'discovered_by', '') = 'stitcher'
-              )
-              OR (
-                  COALESCE(h.snapshot->'after'->>'source', '') = 'auto'
-                  AND COALESCE(h.snapshot->'after'->>'discovered_by', '') = 'stitcher'
-              )
+              COALESCE(h.snapshot->'after'->>'source', h.snapshot->'before'->>'source', '')
+                  = 'auto'
+              AND COALESCE(
+                  h.snapshot->'after'->>'discovered_by',
+                  h.snapshot->'before'->>'discovered_by',
+                  ''
+              ) = 'stitcher'
           )
       )
       AND h.edge_id IN (
@@ -3407,10 +3410,18 @@ _HISTORY_EDGE_SQL = text(
 
 
 def _released_snapshot(source: str, snapshot: dict[str, Any] | None) -> dict[str, Any] | None:
-    """*snapshot* of an edge without the switch-only properties in ``before`` and ``after``."""
+    """*snapshot* of an edge without the switch-only properties in ``before`` and ``after``.
+
+    A ``before`` state that the stitcher owns is left out (``None``).
+    """
     if snapshot is None or source != "edge" or _estate_graph_enabled():
         return snapshot
     out = dict(snapshot)
+    before = out.get("before")
+    if isinstance(before, dict) and _is_stitched_edge_row(
+        str(before.get("source")), before.get("discovered_by")
+    ):
+        out["before"] = None
     for side in ("before", "after"):
         state = out.get(side)
         if not isinstance(state, dict) or not isinstance(state.get("properties"), dict):
@@ -3794,14 +3805,13 @@ _DIFF_EDGE_SQL = text(
           AND (
               CAST(:show_stitched_marker AS text) IS NOT NULL
               OR NOT (
-                  (
-                      COALESCE(h.snapshot->'before'->>'source', '') = 'auto'
-                      AND COALESCE(h.snapshot->'before'->>'discovered_by', '') = 'stitcher'
-                  )
-                  OR (
-                      COALESCE(h.snapshot->'after'->>'source', '') = 'auto'
-                      AND COALESCE(h.snapshot->'after'->>'discovered_by', '') = 'stitcher'
-                  )
+                  COALESCE(h.snapshot->'after'->>'source', h.snapshot->'before'->>'source', '')
+                      = 'auto'
+                  AND COALESCE(
+                      h.snapshot->'after'->>'discovered_by',
+                      h.snapshot->'before'->>'discovered_by',
+                      ''
+                  ) = 'stitcher'
               )
           )
     ),

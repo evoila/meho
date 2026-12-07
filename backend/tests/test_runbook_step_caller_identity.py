@@ -15,6 +15,7 @@ So:
   console: for a person only a ``safe`` check runs at once, a ``caution``
   or higher check waits for approval;
 * a ``credential_read`` check never runs at once;
+* a check that sends ``reveal_secret`` is refused and does not run;
 * the audit row and the approval request of the check name the real
   caller;
 * the audit row of the check names the real kind and the agent's name;
@@ -51,6 +52,10 @@ from meho_backplane.db.models import (
     Tenant,
 )
 from meho_backplane.operations import reset_dispatcher_caches
+from meho_backplane.operations.reveal_console_only import (
+    AGENT_REVEAL_REFUSED_TEXT,
+    reveal_refusal_text,
+)
 from meho_backplane.operations.service_read_scope_schemas import (
     ReadScopeEntry,
     ServiceReadScopeSet,
@@ -701,3 +706,45 @@ async def test_failed_step_message_keeps_the_reason(
     message = await service.get_failed_step_message(_TENANT, run_id)
     assert message == str(raised.value)
     assert "check call did not run: denied" in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["person", "person-in-console", "agent", "service"])
+async def test_check_that_sends_reveal_secret_is_refused_and_does_not_run(
+    db_session: AsyncSession,
+    stub_embedding_service: AsyncMock,
+    kind: str,
+) -> None:
+    """A check with ``reveal_secret`` is refused: no run, no approval request, no value."""
+    callers = {
+        "person": _person(),
+        "person-in-console": _person(web_session=True),
+        "agent": _agent(),
+        "service": _service(),
+    }
+    caller = callers[kind]
+    await _seed_op(stub_embedding_service)
+    await _seed_tenant_and_target()
+    step = _op_call_step("call-it")
+    check = step.verify.model_copy(update={"params": {"reveal_secret": True}})
+    body = _template().model_copy(update={"steps": [step.model_copy(update={"verify": check})]})
+    await _seed_published_template(_TENANT, "check", body=body)
+    service = RunbookRunService()
+    start = await service.start_run(
+        _TENANT,
+        caller.sub,
+        StartRunRequest(template_slug="check", target=_TARGET, params={}),
+    )
+    assert isinstance(start, CurrentStepResponse)
+
+    with pytest.raises(PreviousStepFailedError, match="check call did not run: denied") as raised:
+        await _advance(service, caller, start.run_id)
+
+    text = AGENT_REVEAL_REFUSED_TEXT if kind == "agent" else reveal_refusal_text()
+    assert text in str(raised.value)
+    assert _HANDLER_CALLS == []
+    assert (await _step_state(db_session, start.run_id)).state == "failed"
+    assert list((await db_session.scalars(select(ApprovalRequest))).all()) == []
+    (row,) = await _step_audit_rows(db_session)
+    assert row.payload["result_status"] == "denied"
+    assert row.payload["reveal_secret"] is True

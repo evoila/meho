@@ -16,7 +16,7 @@
   ``topology/_drawer.html``): the machine-readable ISO instant lives in
   the ``datetime`` attribute, the visible text is
   ``YYYY-MM-DD HH:MM UTC`` (#336). Every instant reaching this template
-  has already passed through ``coerce_utc_aware`` in the handler, so the
+  has already passed through ``as_utc`` in the handler, so the
   "UTC" suffix is accurate on both the PostgreSQL (tz-aware) and SQLite
   (naive round-trip) paths.
 -#}

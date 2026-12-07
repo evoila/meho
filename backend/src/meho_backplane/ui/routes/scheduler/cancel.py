@@ -40,11 +40,11 @@ from fastapi import HTTPException, Request, status
 from fastapi.responses import HTMLResponse
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.db.timestamps import as_utc
 from meho_backplane.scheduler.schemas import ScheduledTriggerRead
 from meho_backplane.scheduler.service import SchedulerAdminService
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
-from meho_backplane.ui.routes.scheduler.views import coerce_utc_aware
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["render_cancel_modal", "submit_cancel"]
@@ -69,7 +69,7 @@ def _schedule_summary(trigger: ScheduledTriggerRead) -> str:
     if trigger.cron_expr is not None:
         return f"cron: {trigger.cron_expr} ({trigger.timezone})"
     if trigger.fire_at is not None:
-        coerced = coerce_utc_aware(trigger.fire_at)
+        coerced = as_utc(trigger.fire_at)
         assert coerced is not None
         return f"one-off: {coerced.isoformat()}"
     return "event-driven"

@@ -20,7 +20,6 @@ tz-aware UTC before it reaches a template.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import UTC, datetime
 from typing import Final
 
 from meho_backplane.checks.dashboard_schemas import (
@@ -28,9 +27,9 @@ from meho_backplane.checks.dashboard_schemas import (
     DashboardMemberView,
     DashboardRead,
 )
+from meho_backplane.db.timestamps import as_utc
 
 __all__ = [
-    "coerce_utc_aware",
     "failed_call_line",
     "project_dashboard_to_row",
     "project_detail",
@@ -51,21 +50,6 @@ _STATE_BADGE: Final[dict[str, str]] = {
     "unknown": "badge-ghost",
     "skip": "badge-outline",
 }
-
-
-def coerce_utc_aware(ts: datetime | None) -> datetime | None:
-    """Normalise *ts* to a tz-aware UTC :class:`datetime` (``None`` passes through).
-
-    The SQLite test driver hands back naive datetimes for the
-    ``DateTime(timezone=True)`` columns; the templates do timedelta
-    arithmetic against a tz-aware "now", so a naive value would raise
-    ``TypeError`` mid-render.
-    """
-    if ts is None:
-        return None
-    if ts.tzinfo is None:
-        return ts.replace(tzinfo=UTC)
-    return ts
 
 
 def state_badge_class(state: str) -> str:
@@ -99,7 +83,7 @@ def project_dashboard_to_row(dashboard: DashboardRead) -> dict[str, object]:
         "member_count": dashboard.member_count,
         "state": dashboard.state,
         "state_badge": state_badge_class(dashboard.state),
-        "updated_at": coerce_utc_aware(dashboard.updated_at),
+        "updated_at": as_utc(dashboard.updated_at),
     }
 
 
@@ -119,12 +103,12 @@ def _project_member(member: DashboardMemberView) -> dict[str, object]:
         "severity": member.severity.value,
         "for_seconds": member.for_seconds,
         "status": member.status.value,
-        "state_since": coerce_utc_aware(member.state_since),
+        "state_since": as_utc(member.state_since),
         "last_value": member.last_value,
         "last_evidence": member.last_evidence,
         "failed_call": failed_call_line(member.last_evidence),
-        "last_evaluated_at": coerce_utc_aware(member.last_evaluated_at),
-        "next_fire_at": coerce_utc_aware(member.next_fire_at),
+        "last_evaluated_at": as_utc(member.last_evaluated_at),
+        "next_fire_at": as_utc(member.next_fire_at),
         "acknowledgement": _project_acknowledgement(member),
     }
 
@@ -144,7 +128,7 @@ def _project_acknowledgement(member: DashboardMemberView) -> dict[str, object] |
         return None
     return {
         "by": ack.created_by_sub,
-        "until": coerce_utc_aware(ack.expires_at),
+        "until": as_utc(ack.expires_at),
         "reason": _ACK_REASON_LABEL.get(ack.reason, ack.reason),
         "note": ack.note,
     }
@@ -159,11 +143,11 @@ def project_detail(detail: DashboardDetail) -> dict[str, object]:
         "member_count": detail.member_count,
         "state": detail.state,
         "state_badge": state_badge_class(detail.state),
-        "last_mail_at": coerce_utc_aware(detail.last_mail_at),
+        "last_mail_at": as_utc(detail.last_mail_at),
         "last_mail_sent": detail.last_mail_sent,
         "last_mail_reason": detail.last_mail_reason,
         "created_by_sub": detail.created_by_sub,
-        "created_at": coerce_utc_aware(detail.created_at),
-        "updated_at": coerce_utc_aware(detail.updated_at),
+        "created_at": as_utc(detail.created_at),
+        "updated_at": as_utc(detail.updated_at),
         "members": [_project_member(m) for m in detail.members],
     }

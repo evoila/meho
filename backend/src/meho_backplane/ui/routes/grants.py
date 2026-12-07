@@ -30,6 +30,7 @@ from meho_backplane.agents.grants import AgentGrantService
 from meho_backplane.agents.grants import GrantValidationError as AgentGrantValidationError
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.timestamps import as_utc
 from meho_backplane.operations.service_grant_schemas import (
     ServiceGrantCreate,
     ServiceGrantRead,
@@ -197,9 +198,7 @@ async def _service_row(grant: ServiceGrantRead, tenant_id: UUID) -> dict[str, ob
     effect = "active"
     # SQLite returns a naive datetime for a timezone-aware column; treat it
     # as UTC so the expiry comparison works on every database.
-    expires_at = grant.expires_at
-    if expires_at is not None and expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=UTC)
+    expires_at = as_utc(grant.expires_at)
     if grant.revoked_at is not None:
         effect = "revoked"
     elif expires_at is not None and expires_at <= datetime.now(UTC):

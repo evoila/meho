@@ -62,6 +62,7 @@ if TYPE_CHECKING:
     from meho_backplane.settings import Settings
 
 __all__ = [
+    "HIGH_RISK_DESCRIPTION",
     "HIGH_RISK_SOURCE_DESCRIPTION",
     "MARK_KEYS",
     "SOURCE_ADMIN",
@@ -87,6 +88,12 @@ MehoOwnReason = Literal["secret_store", "login_system", "database"]
 
 SOURCE_MEHO: Final[HighRiskSource] = "meho"
 SOURCE_ADMIN: Final[HighRiskSource] = "admin"
+
+#: The first sentence of the field ``high_risk`` in the REST schema and in
+#: ``list_targets``. Both places start with this one sentence.
+HIGH_RISK_DESCRIPTION: Final = (
+    "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default."
+)
 
 #: The text of the field ``high_risk_source`` in the REST schema and in
 #: ``list_targets``. Both places use this one text.

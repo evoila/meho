@@ -65,6 +65,7 @@ from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.targets.extras_limits import check_extras_size
 from meho_backplane.targets.field_rules import check_target_host, check_target_name
 from meho_backplane.targets.high_risk import (
+    HIGH_RISK_DESCRIPTION,
     HIGH_RISK_SOURCE_DESCRIPTION,
     HighRiskSource,
     high_risk_view,
@@ -99,11 +100,7 @@ __all__ = [
 NO_DESTINATION_SCREEN = "no_destination_screen"
 
 
-_HIGH_RISK_DESCRIPTION = (
-    "True when the target is high risk: it has the stored mark, or it is one of "
-    "MEHO's own components (its secret store, login system or database). A "
-    "target change never sets or clears it."
-)
+_HIGH_RISK_DESCRIPTION = f"{HIGH_RISK_DESCRIPTION} A target change never sets or clears it."
 
 
 def _null_refused(schema: dict[str, Any]) -> None:

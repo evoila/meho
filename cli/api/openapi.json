@@ -48361,7 +48361,7 @@
           "high_risk": {
             "type": "boolean",
             "title": "High Risk",
-            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default. A target change never sets or clears it.",
             "default": false
           },
           "high_risk_source": {
@@ -48838,7 +48838,7 @@
           "high_risk": {
             "type": "boolean",
             "title": "High Risk",
-            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default. A target change never sets or clears it.",
             "default": false
           },
           "high_risk_source": {
@@ -49119,7 +49119,7 @@
           "high_risk": {
             "type": "boolean",
             "title": "High Risk",
-            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default. A target change never sets or clears it.",
             "default": false
           },
           "high_risk_source": {

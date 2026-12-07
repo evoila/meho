@@ -194,3 +194,28 @@ def test_rest_schema_and_list_targets_describe_the_source_with_one_sentence(
     assert "a Keycloak target that no Platform Admin has lowered" in mcp_text
     assert "while it cannot read its own settings" in mcp_text
     assert "that the target is one of MEHO's own components" not in mcp_text
+
+
+def test_rest_schema_and_list_targets_describe_high_risk_with_one_sentence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _switch(monkeypatch, on=True)
+    registered = get_tool("list_targets")
+    assert registered is not None
+    definition = tool_for_settings(registered[0], build_operator(TenantRole.OPERATOR))
+    assert definition.outputSchema is not None
+    row = definition.outputSchema["properties"]["targets"]["items"]["properties"]
+    mcp_text = row["high_risk"]["description"]
+    rest_texts = [
+        model.model_json_schema()["properties"]["high_risk"]["description"]
+        for model in (TargetSummary, Target)
+    ]
+
+    sentence = (
+        "True when the target is high risk: it has the mark, or MEHO counts it as "
+        "high risk by default."
+    )
+    assert mcp_text.startswith(sentence)
+    assert all(text.startswith(sentence) for text in rest_texts)
+    assert "MEHO's own components" not in mcp_text
+    assert not any("MEHO's own components" in text for text in rest_texts)

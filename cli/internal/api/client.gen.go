@@ -12580,10 +12580,10 @@ type Target struct {
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
 
-	// HighRisk True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.
+	// HighRisk True when the target is high risk: it has the mark, or MEHO counts it as high risk by default.
 	HighRisk *bool `json:"high_risk,omitempty"`
 
-	// HighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+	// HighRiskSource Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark.
 	HighRiskSource  *TargetHighRiskSource `json:"high_risk_source"`
 	Host            string                `json:"host"`
 	Id              openapi_types.UUID    `json:"id"`
@@ -12606,7 +12606,7 @@ type Target struct {
 	VpnRequired      bool               `json:"vpn_required"`
 }
 
-// TargetHighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+// TargetHighRiskSource Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark.
 type TargetHighRiskSource string
 
 // TargetCreate POST /api/v1/targets body.
@@ -12766,10 +12766,10 @@ type TargetSummary struct {
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
 
-	// HighRisk True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.
+	// HighRisk True when the target is high risk: it has the mark, or MEHO counts it as high risk by default.
 	HighRisk *bool `json:"high_risk,omitempty"`
 
-	// HighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+	// HighRiskSource Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark.
 	HighRiskSource  *TargetSummaryHighRiskSource `json:"high_risk_source"`
 	Host            string                       `json:"host"`
 	Id              openapi_types.UUID           `json:"id"`
@@ -12791,7 +12791,7 @@ type TargetSummary struct {
 	VpnRequired      bool               `json:"vpn_required"`
 }
 
-// TargetSummaryHighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+// TargetSummaryHighRiskSource Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark.
 type TargetSummaryHighRiskSource string
 
 // TargetUpdate PATCH /api/v1/targets/{name} body.
@@ -12878,10 +12878,10 @@ type TargetWriteResult struct {
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
 
-	// HighRisk True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.
+	// HighRisk True when the target is high risk: it has the mark, or MEHO counts it as high risk by default.
 	HighRisk *bool `json:"high_risk,omitempty"`
 
-	// HighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+	// HighRiskSource Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark.
 	HighRiskSource  *TargetWriteResultHighRiskSource `json:"high_risk_source"`
 	Host            string                           `json:"host"`
 	Id              openapi_types.UUID               `json:"id"`
@@ -12907,7 +12907,7 @@ type TargetWriteResult struct {
 	Warnings *[]string `json:"warnings,omitempty"`
 }
 
-// TargetWriteResultHighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+// TargetWriteResultHighRiskSource Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark.
 type TargetWriteResultHighRiskSource string
 
 // TargetsDiscoverResult Aggregated discover output across every connector for a product.

@@ -48376,7 +48376,7 @@
           "high_risk": {
             "type": "boolean",
             "title": "High Risk",
-            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default.",
             "default": false
           },
           "high_risk_source": {
@@ -48387,7 +48387,7 @@
             ],
             "nullable": true,
             "title": "High Risk Source",
-            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
+            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark."
           },
           "created_at": {
             "type": "string",
@@ -48853,7 +48853,7 @@
           "high_risk": {
             "type": "boolean",
             "title": "High Risk",
-            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default.",
             "default": false
           },
           "high_risk_source": {
@@ -48864,7 +48864,7 @@
             ],
             "nullable": true,
             "title": "High Risk Source",
-            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
+            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark."
           },
           "created_at": {
             "type": "string",
@@ -49134,7 +49134,7 @@
           "high_risk": {
             "type": "boolean",
             "title": "High Risk",
-            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default.",
             "default": false
           },
           "high_risk_source": {
@@ -49145,7 +49145,7 @@
             ],
             "nullable": true,
             "title": "High Risk Source",
-            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
+            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark."
           },
           "created_at": {
             "type": "string",

@@ -1488,7 +1488,7 @@ meho connector ingest [flags]
 - `--auth-secret-field` — manual mode: override a secret-field NAME the --auth-scheme reads at dispatch (never the value — that stays in the target's secret_ref); repeat for multiple. Omit for the per-scheme defaults. Requires --auth-scheme
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--catalog` — catalog mode: ingest the curated entry for <product>/<version> (e.g. vmware/9.0); mutually exclusive with --product/--version/--impl/--spec
-- `--dry-run` — parse and plan without writing to the DB; the response carries an IngestionResult with counts but no GroupingResult
+- `--dry-run` — run the register step of the import and roll it back, so nothing is written to the DB; the response carries an IngestionResult with the counts or the refusal of the real import, but no GroupingResult
 - `--impl` — impl identifier (e.g. vmware-rest, k8s-go); manual mode
 - `--json` — emit machine-readable JSON to stdout instead of the human summary
 - `--no-wait` — on an async 202 answer, exit 0 with the job handle (job_id + poll URL) instead of polling the job to completion; no effect when the backplane answers synchronously (HTTP 200)

@@ -124,7 +124,7 @@
           OK. Those steps leave the step numbers above, so without this the
           row after a refused step reads as step 1 and says nothing. -#}
       {% if req.chain_blocked %}
-        <span class="badge badge-sm badge-warning shrink-0" data-approval-chain-blocked="{{ req.chain_blocked | length }}">Earlier step did not run</span>
+        <span class="badge badge-sm badge-warning shrink-0" data-approval-chain-blocked="{{ req.chain_blocked | length }}">{{ req.chain_blocked_headline }}</span>
       {% endif %}
     </div>
     <p class="text-xs text-subtle [overflow-wrap:anywhere] sm:truncate">

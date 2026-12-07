@@ -317,13 +317,14 @@ def build_run_watch_router() -> APIRouter:
         request_id: uuid.UUID,
         session: UISessionContext = _require_session,
     ) -> HTMLResponse:
-        """One row of the approvals list, as it is now.
-
-        The row carries its chain step and its blocked earlier steps, like
-        the row the list rendered: this answer replaces that row, so
-        leaving them out would take the step badge and the warning off a
-        chain row every time the list refreshed itself.
-        """
+        """One row of the approvals list, as it is now."""
+        # FastAPI publishes this docstring as the route description, and
+        # ``cli/api/openapi.json`` is a checked-in snapshot of it, so the
+        # explanation lives here instead of in the docstring: the row
+        # carries its chain step and its blocked earlier steps, like the
+        # row the list rendered. This answer replaces that row, so leaving
+        # them out would take the step badge and the warning off a chain
+        # row every time the list refreshed itself.
         row, live = await _live_for(session.tenant_id, request_id)
         operations = await operations_for(
             get_sessionmaker(), tenant_id=session.tenant_id, rows=[row]

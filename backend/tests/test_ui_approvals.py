@@ -53,6 +53,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
+from urllib.parse import quote
 
 import pytest
 import respx
@@ -208,6 +209,7 @@ def _seed_request(
     preview_hash: str | None = None,
     policy_rule: dict[str, object] | None = None,
     policy_version: int | None = None,
+    reveal_secret: bool = False,
 ) -> uuid.UUID:
     """Insert one ``approval_request`` row; return its id."""
     rid = request_id or uuid.uuid4()
@@ -254,6 +256,7 @@ def _seed_request(
                     preview_hash=preview_hash,
                     policy_rule=policy_rule,
                     policy_version=policy_version,
+                    reveal_secret=reveal_secret,
                 ),
             )
         return rid
@@ -4345,6 +4348,112 @@ def test_a_healthy_chain_says_nothing_about_a_broken_step() -> None:
     assert "data-approval-chain-blocked" not in page
     assert "data-approval-chain-blocked" not in panel
     assert "Earlier step did not run" not in page
+
+
+def test_the_row_does_not_claim_a_failed_step_never_ran() -> None:
+    """A run that failed may have changed something before it failed.
+
+    "Earlier step did not run" there tells the approver the change is
+    still to make, and the obvious next move is to make it again.
+    """
+    _seed_broken_chain(
+        status_value=ApprovalRequestStatus.APPROVED.value,
+        resumed_at=datetime(2026, 6, 1, 9, 0, tzinfo=UTC),
+        resume_result={"status": "error", "error": "connect failed"},
+    )
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        page = client.get("/ui/approvals").text
+        panel = client.get("/ui/approvals", headers=_HX_HEADERS).text
+
+    for body in (page, panel):
+        assert "Check earlier step" in body
+        assert "Earlier step did not run" not in body
+
+
+def test_the_row_still_says_a_refused_step_never_ran() -> None:
+    """The other half: a refusal really does mean it never ran."""
+    _seed_broken_chain()
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        page = client.get("/ui/approvals").text
+
+    assert "Earlier step did not run" in page
+    assert "Check earlier step" not in page
+
+
+def test_a_reveal_request_is_not_told_it_runs_at_once() -> None:
+    """Approving a reveal does not run it: the requester fetching does.
+
+    The warning and the extra confirm both describe what the click does,
+    so both have to carry the real timing or the approver is told the
+    wrong consequence.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    base = datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
+    _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="chain.writesecret",
+        work_ref=_CHAIN_REF,
+        status_value=ApprovalRequestStatus.REJECTED.value,
+        reviewed_by=_REVIEWER_SUB,
+        created_at=base,
+    )
+    reveal = _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="vault.kv.get",
+        work_ref=_CHAIN_REF,
+        reveal_secret=True,
+        created_at=base + timedelta(minutes=1),
+    )
+
+    body = _render_chain_modal(reveal)
+
+    blocked = body.split('data-approval-chain-blocked="rejected"')[1].split("</p>")[0]
+    assert "runs at once" not in blocked
+    assert "when the requester gets the values" in blocked
+
+
+def test_the_dialog_opened_from_the_filtered_list_still_warns() -> None:
+    """One ticket stored in two forms is one chain on both surfaces.
+
+    The filtered list matches the text as typed; the dialog looks the
+    ticket up by the text on its own row. If those disagreed, an approver
+    could follow the warning into a dialog offering the ordinary confirm.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    base = datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
+    _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="chain.writesecret",
+        work_ref=f" {_CHAIN_REF} ",
+        status_value=ApprovalRequestStatus.REJECTED.value,
+        reviewed_by=_REVIEWER_SUB,
+        created_at=base,
+    )
+    dependant = _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="chain.readsecret",
+        work_ref=_CHAIN_REF,
+        created_at=base + timedelta(minutes=1),
+    )
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        listed = client.get(
+            f"/ui/approvals/list?tab=pending&work_ref={quote(f' {_CHAIN_REF} ')}",
+            headers=_HX_HEADERS,
+        ).text
+
+    assert "data-approval-chain-blocked" in listed, "the filtered list lost the warning"
+    assert "data-approval-chain-blocked" in _render_chain_modal(dependant), (
+        "the warning on the list does not survive opening the request"
+    )
 
 
 def test_another_tenants_refused_step_does_not_warn() -> None:

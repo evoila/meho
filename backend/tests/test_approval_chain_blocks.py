@@ -29,6 +29,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.operations.approval_chain_blocks import (
     ChainBlockReason,
+    chain_block_headline,
     chain_block_message,
     pending_chain_blocks,
 )
@@ -69,6 +70,7 @@ def _row(
     tenant_id: uuid.UUID = _TENANT,
     resume_result: dict[str, Any] | None = None,
     resumed_at: datetime | None = None,
+    reviewed_by: str | None = None,
 ) -> ApprovalRequest:
     return ApprovalRequest(
         id=uuid.uuid4(),
@@ -86,6 +88,7 @@ def _row(
         created_at=_BASE + timedelta(minutes=minute),
         resume_result=resume_result,
         resumed_at=resumed_at,
+        reviewed_by=reviewed_by,
     )
 
 
@@ -414,3 +417,219 @@ def test_every_reason_has_a_sentence() -> None:
 
     assert set(CHAIN_BLOCK_REASON_TEXT) == set(ChainBlockReason)
     assert all(text.strip() for text in CHAIN_BLOCK_REASON_TEXT.values())
+
+
+# ---------------------------------------------------------------------------
+# Saying the right thing about what already happened
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_expired_step_that_was_approved_first_does_not_read_as_undecided(
+    session: AsyncSession,
+) -> None:
+    """``expired`` does not always mean "nobody decided it".
+
+    The sweep that ends an approved request nobody started in time moves
+    it to ``expired`` and leaves its reviewer on the row. Telling the next
+    approver it "expired without a decision" says nobody decided a request
+    that someone approved.
+    """
+    await _add(
+        session,
+        _row(
+            minute=1,
+            status=ApprovalRequestStatus.EXPIRED.value,
+            reviewed_by="someone@example.test",
+        ),
+    )
+    (after,) = await _add(session, _row(minute=2))
+
+    blocked = await pending_chain_blocks(session, tenant_id=_TENANT)
+
+    assert _reasons(blocked[after]) == [ChainBlockReason.EXPIRED_AFTER_APPROVAL]
+    message = chain_block_message(blocked[after][0])
+    assert "without a decision" not in message
+    assert "nobody started it in time" in message
+
+
+@pytest.mark.asyncio
+async def test_an_expired_step_nobody_decided_still_says_so(session: AsyncSession) -> None:
+    """The other half of the split, so the fix did not swap one error for another."""
+    await _add(session, _row(minute=1, status=ApprovalRequestStatus.EXPIRED.value))
+    (after,) = await _add(session, _row(minute=2))
+
+    blocked = await pending_chain_blocks(session, tenant_id=_TENANT)
+
+    assert _reasons(blocked[after]) == [ChainBlockReason.EXPIRED]
+    assert "without a decision" in chain_block_message(blocked[after][0])
+
+
+@pytest.mark.asyncio
+async def test_a_step_parked_on_a_further_approval_is_not_a_failed_run(
+    session: AsyncSession,
+) -> None:
+    """A run that asked for its own approval has not failed.
+
+    Its stored result is not ``ok``, so the shared run-state rule calls it
+    ``failed``. The in-order run reads that case on its own and names the
+    request being waited for; the plain list has to do the same, or the
+    approver is told a run broke when it is simply waiting.
+    """
+    waiting_for = uuid.uuid4()
+    await _add(
+        session,
+        _row(
+            minute=1,
+            status=ApprovalRequestStatus.APPROVED.value,
+            resumed_at=_BASE,
+            resume_result={
+                "status": "awaiting_approval",
+                "extras": {"approval_request_id": str(waiting_for)},
+            },
+        ),
+    )
+    (after,) = await _add(session, _row(minute=2))
+
+    blocked = await pending_chain_blocks(session, tenant_id=_TENANT)
+
+    assert _reasons(blocked[after]) == [ChainBlockReason.WAITS_FOR_APPROVAL]
+    assert blocked[after][0].waits_for == waiting_for
+    message = chain_block_message(blocked[after][0])
+    assert "did not end OK" not in message
+    assert str(waiting_for) in message
+
+
+@pytest.mark.asyncio
+async def test_a_parked_step_with_no_named_request_still_says_where_to_look(
+    session: AsyncSession,
+) -> None:
+    """The run did not say which request it made, so the message says so."""
+    await _add(
+        session,
+        _row(
+            minute=1,
+            status=ApprovalRequestStatus.APPROVED.value,
+            resumed_at=_BASE,
+            resume_result={"status": "awaiting_approval"},
+        ),
+    )
+    (after,) = await _add(session, _row(minute=2))
+
+    blocked = await pending_chain_blocks(session, tenant_id=_TENANT)
+
+    assert blocked[after][0].waits_for is None
+    assert "list of all requests" in chain_block_message(blocked[after][0])
+
+
+@pytest.mark.parametrize(
+    ("status", "resume_result", "resumed_at", "headline"),
+    [
+        # Certainly never ran.
+        (ApprovalRequestStatus.REJECTED.value, None, None, "Earlier step did not run"),
+        (ApprovalRequestStatus.WITHDRAWN.value, None, None, "Earlier step did not run"),
+        (ApprovalRequestStatus.APPROVED.value, None, None, "Earlier step did not run"),
+        # May already have changed something.
+        (ApprovalRequestStatus.APPROVED.value, _ERROR, _BASE, "Check earlier step"),
+        (ApprovalRequestStatus.APPROVED.value, _UNCERTAIN, _BASE, "Check earlier step"),
+        (ApprovalRequestStatus.APPROVED.value, None, _BASE, "Check earlier step"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_badge_never_says_a_step_did_not_run_when_it_may_have(
+    session: AsyncSession,
+    status: str,
+    resume_result: dict[str, Any] | None,
+    resumed_at: datetime | None,
+    headline: str,
+) -> None:
+    """A run that failed, is unknown, or stored nothing may have taken effect.
+
+    "Earlier step did not run" on one of those sends the approver to make
+    the change a second time, which is the duplicate this whole area is
+    about.
+    """
+    await _add(
+        session,
+        _row(minute=1, status=status, resume_result=resume_result, resumed_at=resumed_at),
+    )
+    (after,) = await _add(session, _row(minute=2))
+
+    blocked = await pending_chain_blocks(session, tenant_id=_TENANT)
+
+    assert chain_block_headline(blocked[after]) == headline
+
+
+@pytest.mark.asyncio
+async def test_one_step_that_may_have_run_decides_the_badge(session: AsyncSession) -> None:
+    """Mixed reasons take the careful headline, not the first one."""
+    await _add(
+        session,
+        _row(minute=1, status=ApprovalRequestStatus.REJECTED.value),
+        _row(
+            minute=2,
+            status=ApprovalRequestStatus.APPROVED.value,
+            resume_result=_UNCERTAIN,
+            resumed_at=_BASE,
+        ),
+    )
+    (third,) = await _add(session, _row(minute=3))
+
+    blocked = await pending_chain_blocks(session, tenant_id=_TENANT)
+
+    assert chain_block_headline(blocked[third]) == "Check earlier step"
+
+
+# ---------------------------------------------------------------------------
+# One ticket, whichever way it was stored
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_two_stored_forms_are_one_chain_without_a_filter(
+    session: AsyncSession,
+) -> None:
+    """The bell panel and the unfiltered list read every ticket at once.
+
+    They have no filter text to match both forms with, so grouping on the
+    stored text would make the two forms two chains -- and the warning the
+    filtered list shows would not be there.
+    """
+    await _add(
+        session,
+        _row(
+            minute=1,
+            work_ref=f" {_TICKET} ",
+            status=ApprovalRequestStatus.REJECTED.value,
+        ),
+    )
+    (after,) = await _add(session, _row(minute=2, work_ref=_TICKET))
+
+    blocked = await pending_chain_blocks(session, tenant_id=_TENANT)
+
+    assert _reasons(blocked[after]) == [ChainBlockReason.REJECTED]
+
+
+@pytest.mark.asyncio
+async def test_the_dialogs_lookup_by_one_stored_form_finds_the_other(
+    session: AsyncSession,
+) -> None:
+    """A request's own dialog looks its ticket up by the text on its row.
+
+    If that read missed the rows stored in the other form, the approver
+    could follow the warning from the filtered list into a dialog that
+    offers the ordinary confirm.
+    """
+    await _add(
+        session,
+        _row(
+            minute=1,
+            work_ref=f" {_TICKET} ",
+            status=ApprovalRequestStatus.REJECTED.value,
+        ),
+    )
+    (after,) = await _add(session, _row(minute=2, work_ref=_TICKET))
+
+    blocked = await pending_chain_blocks(session, tenant_id=_TENANT, work_ref=_TICKET)
+
+    assert _reasons(blocked[after]) == [ChainBlockReason.REJECTED]

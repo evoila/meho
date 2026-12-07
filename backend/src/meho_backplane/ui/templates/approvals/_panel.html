@@ -21,7 +21,10 @@
                 chain is {work_ref, step, total} or None (#3596)
                 chain_blocked is the earlier steps of the same change
                 ticket that are finished and did not run OK, oldest
-                first; empty when there are none
+                first; empty when there are none.
+                chain_blocked_headline is the short badge for them (it
+                says "check" rather than "did not run" when one of them
+                may already have changed something), None when empty
                 who_can_approve is the approver-routing line or None
 
   Phone layout (#6000): below the ``sm`` width the dialog opens as a sheet
@@ -69,7 +72,7 @@
                   so here and not only in the modal. -#}
               {% for blocked in req.chain_blocked %}
                 <p class="text-xs [overflow-wrap:anywhere]" data-approval-chain-blocked="{{ blocked.reason }}">
-                  {{ badge("Earlier step did not run", variant="warning") }}
+                  {{ badge(req.chain_blocked_headline, variant="warning") }}
                   <span class="text-subtle">{{ blocked.message }}</span>
                 </p>
               {% endfor %}

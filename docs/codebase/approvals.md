@@ -5825,14 +5825,24 @@ the approver the same advice about the same chain:
 | The earlier request is | `ChainBlockReason` |
 |---|---|
 | `rejected` | `rejected` |
-| `expired` | `expired` |
+| `expired`, no reviewer on the row | `expired` |
+| `expired` with a reviewer (approved, then nobody started the run in time) | `expired_after_approval` |
 | `withdrawn` (#4987) | `withdrawn` |
+| `approved`, stored result `awaiting_approval` | `waits_for_approval` |
 | `approved`, run `failed` | `failed` |
 | `approved`, run `uncertain` (#5025) | `uncertain` |
 | `approved`, run `started` (claimed, no stored result) | `not_ended` |
 | `approved`, run `not_started` | `not_run_yet` |
 | `approved`, run `executed` | *(none -- it ran)* |
 | `pending` | *(none -- the step numbers cover it)* |
+
+Two of those rows are why the run state alone is not enough. An
+`expired` row carries its reviewer when
+`expire_unclaimed_approved_requests` ended it, so it *was* decided and
+must not read as "nobody decided it". And a stored result of
+`awaiting_approval` is not an error: a step of that run asked for its own
+approval, so the message says so and names the new request when the run
+recorded its id -- the same reading the in-order run does.
 
 `CHAIN_BLOCK_REASON_TEXT` holds one sentence per reason, and
 `chain_block_message` builds the line each surface prints, so the panel,
@@ -5841,17 +5851,31 @@ on `request.chain_blocked` (`{id, op_id, reason, message}`, oldest
 first, empty when there are none).
 
 - **Bell panel and list row.** A pending row whose ticket has such a step
-  carries a warning badge ("Earlier step did not run"); the panel also
-  prints the sentence. The row the live refresh re-renders
+  carries a warning badge; the panel also prints the sentence. The badge
+  has two forms, from `chain_block_headline`: "Earlier step did not run"
+  when every earlier step certainly never ran, and "Check earlier step"
+  when any of them is in `MAY_HAVE_RUN` (`failed`, `uncertain`,
+  `not_ended`) -- those may already have changed something, and telling an
+  approver such a step "did not run" is what sends them to make the change
+  a second time. The row the live refresh re-renders
   (`GET /ui/approvals/{id}/row`) carries the step number and the warning
   too, so a refresh does not take them off the screen.
+- **One ticket, two stored forms.** Rows are grouped by the cleaned ticket
+  id and selected on the trimmed stored text, so a ticket whose rows were
+  stored with and without surrounding spaces is one chain on every
+  surface. Otherwise the filtered list would warn about a step that the
+  bell panel and the request's own dialog -- which look the ticket up by
+  one stored text -- would not.
 - **Detail modal.** The consequence banner names each earlier step and
   what happened to it, and the Approve armer opens the same extra confirm
   the out-of-order step opens (`data-approval-confirm="blocked-step"`
   beside `data-approval-confirm="out-of-order"`; both arm `approve-early`,
   so one gate covers both and neither can be clicked past). The button
   then reads "Approve step k anyway", or "Approve anyway" when the ticket
-  has no step numbers to quote.
+  has no step numbers to quote. Both the banner and the confirm take the
+  timing from the request: a `reveal_secret` request does not run when it
+  is approved -- it runs when the requester fetches the values -- so they
+  say that instead of "runs at once".
 - **Still a console prompt, not a server rule.** Nothing is refused, no
   permission is added and no order is stored. A change ticket groups the
   parks one ticket authorised; it is not proof that the steps depend on

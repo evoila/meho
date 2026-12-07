@@ -1059,6 +1059,10 @@
         this flag the approve confirm would be the plain one. -#}
     {% set blocked_steps = request.chain_blocked %}
     {% set approve_needs_care = out_of_order or blocked_steps %}
+    {#- A reveal request does not run when it is approved: the operation
+        runs when the requester fetches the values. Saying "runs at once"
+        here would tell the approver the wrong consequence of the click. -#}
+    {% set runs_on_approve = not request.reveal_secret %}
     <div
       role="alert"
       class="alert {{ 'alert-error' if safety in ('dangerous', 'destructive') else 'alert-warning' }} mt-5 items-start"
@@ -1091,7 +1095,11 @@
         {% for blocked in blocked_steps %}
           <p class="mt-1 text-xs font-semibold [overflow-wrap:anywhere]" data-approval-chain-blocked="{{ blocked.reason }}">
             {{ blocked.message }}
-            If this step needs it, approving now runs this step without it.
+            {% if runs_on_approve %}
+              If this step needs it, approving now runs this step without it.
+            {% else %}
+              If this step needs it, it runs without it when the requester gets the values.
+            {% endif %}
           </p>
         {% endfor %}
         {% if safety %}
@@ -1211,14 +1219,22 @@
         {% if out_of_order %}
           <p class="text-xs font-semibold text-error [overflow-wrap:anywhere]" data-approval-confirm="out-of-order">
             You are approving step {{ request.chain.step }} of {{ request.chain.total }}
-            before the earlier steps. This runs at once and cannot be un-approved.
+            before the earlier steps.
+            {% if runs_on_approve %}This runs at once and cannot be un-approved.
+            {% else %}This runs when the requester gets the values, and cannot be un-approved.
+            {% endif %}
             If this step needs an earlier step, it may fail.
           </p>
         {% endif %}
         {% for blocked in blocked_steps %}
           <p class="text-xs font-semibold text-error [overflow-wrap:anywhere]" data-approval-confirm="blocked-step">
             {{ blocked.message }}
-            Approving this step runs it at once and cannot be un-approved.
+            {% if runs_on_approve %}
+              Approving this step runs it at once and cannot be un-approved.
+            {% else %}
+              Approving lets the requester get the values; this step runs then, not
+              now, and cannot be un-approved.
+            {% endif %}
             If it needs that earlier step, it may fail or change the wrong thing.
           </p>
         {% endfor %}

@@ -26,6 +26,7 @@ from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.operations._preview import stored_requester_record
 from meho_backplane.operations.approval_chain_blocks import (
     ChainBlock,
+    chain_block_headline,
     chain_block_message,
     pending_chain_blocks,
 )
@@ -558,9 +559,17 @@ def _project_chain_keys(
     copy in
     :data:`~meho_backplane.operations.approval_chain_blocks.CHAIN_BLOCK_REASON_TEXT`,
     so the panel, the list row and the modal cannot drift apart.
+
+    ``chain_blocked_headline`` is the short badge for the row, and is
+    ``None`` when nothing is blocked. It is read from the reasons rather
+    than fixed in the template, because a step whose run may already have
+    changed something must not be announced as one that did not run.
     """
     return {
         "chain": _chain_position(chain),
+        # One badge for the whole row: the strongest thing true of every
+        # blocked step. ``chain_blocked`` carries the sentences.
+        "chain_blocked_headline": chain_block_headline(blocks) if blocks else None,
         "chain_blocked": [
             {
                 "id": str(block.request_id),

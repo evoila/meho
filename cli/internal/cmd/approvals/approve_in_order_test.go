@@ -456,8 +456,9 @@ func TestInOrderSecretReadWaitingForRequesterGoesOn(t *testing.T) {
 	if !res.Completed || res.Steps[0].Outcome != stepApproved || res.Steps[1].Outcome != stepApproved {
 		t.Errorf("result: got %+v", res)
 	}
-	if !strings.Contains(res.Steps[0].Detail, "/api/v1/approvals/"+inOrderID(1)+"/reveal") ||
+	if !strings.Contains(res.Steps[0].Detail, "/ui/secret-values/"+inOrderID(1)) ||
 		strings.Contains(res.Steps[0].Detail, "send it again") ||
+		strings.Contains(res.Steps[0].Detail, "/api/v1/") ||
 		strings.Contains(res.Steps[0].Detail, "meho secret") {
 		t.Errorf("step 1 must name how the person who asked gets the value: %q", res.Steps[0].Detail)
 	}
@@ -476,7 +477,7 @@ func TestInOrderStopsAtAWaitingRevealThatChangesSomething(t *testing.T) {
 	if len(rec.decided) != 1 || rec.decided[0] != inOrderID(1) {
 		t.Fatalf("decided: got %v want only step 1", rec.decided)
 	}
-	for _, want := range []string{"/api/v1/approvals/" + inOrderID(1) + "/reveal", "The steps after it wait"} {
+	for _, want := range []string{"/ui/secret-values/" + inOrderID(1), "The steps after it wait"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout missing %q:\n%s", want, stdout)
 		}
@@ -498,7 +499,7 @@ func TestInOrderRerunStopsAtAnUnfetchedSecretRead(t *testing.T) {
 	if len(rec.decided) != 0 {
 		t.Fatalf("decided: got %v want none", rec.decided)
 	}
-	for _, want := range []string{"/api/v1/approvals/" + inOrderID(1) + "/reveal", "approve the later steps by id"} {
+	for _, want := range []string{"/ui/secret-values/" + inOrderID(1), "approve the later steps by id"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout missing %q:\n%s", want, stdout)
 		}

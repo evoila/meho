@@ -36,23 +36,12 @@ func viewWaitsForRequester(d *api.ApprovalRequestView) bool {
 		d.ResultState != nil && *d.ResultState == api.ApprovalResultStateNotStarted
 }
 
-// consoleRevealOp is the one operation whose value the console button
-// fetches. Every other reveal is fetched on the REST route.
-const consoleRevealOp = "vault.kv.read"
-
-// revealWays names the ways that give the value of the approved reveal id.
-// d is the request. The REST route works for every operation; the console
-// button gives only the value of vault.kv.read, so for another operation
-// it is named with that limit.
-func revealWays(id string, d *api.ApprovalRequestView) string {
-	safe := output.SafeText(id)
-	if d != nil && d.OpId == consoleRevealOp {
-		return fmt.Sprintf("POST /api/v1/approvals/%s/reveal "+
-			"or the \"Show value\" button in the console", safe)
-	}
-	return fmt.Sprintf("POST /api/v1/approvals/%s/reveal (only for a %s request also "+
-		"the \"Show value\" button in the console)",
-		safe, consoleRevealOp)
+// revealWay names the one way that gives the value of the approved reveal
+// id: the value page of the web console. MEHO returns a secret value only
+// there, for every operation. The command line does not know the address
+// of the console, so it names the path of the page.
+func revealWay(id string) string {
+	return fmt.Sprintf("on the value page of the web console, /ui/secret-values/%s", output.SafeText(id))
 }
 
 // requesterFetchNote says what happens after the approve of such a request.
@@ -67,8 +56,8 @@ func requesterFetchNote(id string, d *api.ApprovalRequestView) string {
 			"run_approved_request in POST /api/v1/operations/call. Only they get the answer.", safe)
 	}
 	return fmt.Sprintf("Approved. The operation did not run. It runs once, when the person who asked "+
-		"gets the value, within the time limit (15 minutes by default): %s. After the "+
-		"time limit, they must ask again.", revealWays(id, d))
+		"gets the value, within the time limit (15 minutes by default), %s. After the "+
+		"time limit, they must ask again.", revealWay(id))
 }
 
 // approvedStep is the next step after the approve of such a request: the

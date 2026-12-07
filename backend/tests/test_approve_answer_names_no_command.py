@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The approve answer of a secret reveal names no command of the command line.
+"""The approve answer of a secret reveal names only the value page of the web console.
 
-The command line has no command that writes a secret value. So the next
-step after the approve of a request with ``reveal_secret``, and the refusal
-of ``run_approved_request`` on such a request, name only ways that MEHO has.
+MEHO returns a secret value only on a value page of the web console, and the
+command line has no command that writes one. So the next step after the
+approve of a request with ``reveal_secret``, and the refusal of
+``run_approved_request`` on such a request, name the value page of that
+request and no other way.
 """
 
 from __future__ import annotations
@@ -40,10 +42,19 @@ def _reveal_request(op_id: str) -> Any:
 
 @pytest.mark.parametrize("op_id", ["vault.kv.read", "secret.handoff.export"])
 @pytest.mark.parametrize("mcp_fetch", [False, True])
-def test_texts_of_an_approved_reveal_name_no_command(
-    monkeypatch: pytest.MonkeyPatch, op_id: str, mcp_fetch: bool
+@pytest.mark.parametrize(
+    ("backplane_url", "console"),
+    [("https://meho.example.test/", "https://meho.example.test/ui/"), ("", "/ui/")],
+)
+def test_texts_of_an_approved_reveal_name_only_the_value_page(
+    monkeypatch: pytest.MonkeyPatch,
+    op_id: str,
+    mcp_fetch: bool,
+    backplane_url: str,
+    console: str,
 ) -> None:
     monkeypatch.setenv("MCP_REVEAL_FETCH", "true" if mcp_fetch else "false")
+    monkeypatch.setenv("BACKPLANE_URL", backplane_url)
     get_settings.cache_clear()
     request = _reveal_request(op_id)
 
@@ -51,8 +62,14 @@ def test_texts_of_an_approved_reveal_name_no_command(
     refusal = _is_a_reveal_text(request)
 
     for text in (step, refusal):
-        assert "meho secret" not in text
+        assert text.endswith(
+            f"on the value page of the web console: {console}secret-values/{request.id}"
+        )
         assert "meho " not in text
-        assert f"`POST /api/v1/approvals/{request.id}/reveal`" in text
-        assert ("the 'Show value' button in the console" in text) == (op_id == "vault.kv.read")
-        assert (f"`approval_request_id: {request.id}` on MCP" in text) == mcp_fetch
+        assert "/api/v1/" not in text
+        assert "POST" not in text
+        assert "approval_request_id" not in text
+        assert "call_operation" not in text
+        assert "button" not in text
+    assert step.startswith("Approved. The operation did not run. It runs once, ")
+    assert "`run_approved_request`. Nothing ran and the approval is still usable." in refusal

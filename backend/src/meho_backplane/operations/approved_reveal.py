@@ -261,7 +261,7 @@ def result_waiting_for_requester(request: ApprovalRequest) -> OperationResult:
 def _reveal_next_step(request: ApprovalRequest, minutes: int) -> str:
     return (
         f"Approved. The operation did not run. It runs once, when the person "
-        f"who asked gets the value, within {minutes} minutes: {_reveal_ways(request)}."
+        f"who asked gets the value, within {minutes} minutes, {_on_value_page(request)}"
     )
 
 
@@ -681,24 +681,19 @@ def _claim_outcome(result: OperationResult) -> str:
     return "run"
 
 
-#: The one operation whose value the console button fetches.
-_CONSOLE_BUTTON_OP: Final[str] = "vault.kv.read"
+def _on_value_page(request: ApprovalRequest) -> str:
+    """Where the person who asked gets the answer of *request*, stored with ``reveal_secret``.
 
-
-def _reveal_ways(request: ApprovalRequest) -> str:
-    """The ways that give the answer of *request*, a request stored with ``reveal_secret``.
-
-    The REST route for every operation, the MCP input while
-    ``MCP_REVEAL_FETCH`` is on, and the console button for
-    ``vault.kv.read`` only. The answer of an approve and the refusal of
-    ``run_approved_request`` both name these ways.
+    It is the value page of the web console, for every operation: MEHO
+    returns secret values only there
+    (:mod:`meho_backplane.operations.reveal_console_only`). The answer of an
+    approve and the refusal of ``run_approved_request`` both end with this
+    text. The address is the last word, with no full stop after it, so a
+    copied address is whole.
     """
-    ways = [f"`POST /api/v1/approvals/{request.id}/reveal`"]
-    if get_settings().mcp_reveal_fetch:
-        ways.append(f"`call_operation` with `approval_request_id: {request.id}` on MCP")
-    if request.op_id == _CONSOLE_BUTTON_OP:
-        ways.append("the 'Show value' button in the console")
-    return ways[0] if len(ways) == 1 else ", ".join(ways[:-1]) + ", or " + ways[-1]
+    from meho_backplane.operations.reveal_console_only import console_address
+
+    return f"on the value page of the web console: {console_address()}secret-values/{request.id}"
 
 
 def _is_a_reveal_text(request: ApprovalRequest) -> str:
@@ -708,7 +703,7 @@ def _is_a_reveal_text(request: ApprovalRequest) -> str:
         "This approval is for a secret value; it is not run with "
         "`run_approved_request`. Nothing ran and the approval is still usable. "
         f"It runs once, when the person who asked gets the value, within "
-        f"{minutes} minutes: {_reveal_ways(request)}."
+        f"{minutes} minutes, {_on_value_page(request)}"
     )
 
 

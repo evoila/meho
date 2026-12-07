@@ -3063,12 +3063,12 @@ for the person who asked, not a run. The code is in
     send is refused with `already_used`; another login gets
     `not_request_owner`; another tenant and an unknown id get
     `approval_request_not_found`. A request stored with `reveal_secret` is
-    refused with `is_a_reveal`; nothing is used up. Its text names only the
-    ways that give the answer of this operation: `POST
-    /api/v1/approvals/{id}/reveal` for every operation, MCP
-    `call_operation` with `approval_request_id` while `MCP_REVEAL_FETCH`
-    is on, and the console button only for `vault.kv.read`. The command
-    line has no command that shows a secret value.
+    refused with `is_a_reveal`; nothing is used up. Its text names the
+    one way that gives the answer, for every operation: the value page of
+    the web console for this request (`/ui/secret-values/{id}`, with the
+    console address in front). MEHO returns a secret value only there, so
+    the text names no REST route, no MCP input and no command of the
+    command line.
   - **Size limit.** The answer of the run goes through the response size
     limit of every `call_operation` answer
     (`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`), on REST and on MCP. Over
@@ -3100,8 +3100,10 @@ for the person who asked, not a run. The code is in
     call ... --approval <id>` as the step. The approve and decide answers
     on REST carry the step in `dispatch_next_step`, and the command line
     prints that step. For a request stored with `reveal_secret`, the step
-    names the same ways as the `is_a_reveal` refusal above (one function,
-    `_reveal_ways`).
+    names the same value page as the `is_a_reveal` refusal above (one
+    function, `_on_value_page`). The command line prints the same page
+    when the server sent no step (`revealWay` in
+    `cli/internal/cmd/approvals/reveal.go`).
   - **Audit.** Each try writes one `approval.requester_run` audit row that
     names the request and the outcome; the run writes its own audit row.
     A try by another login of the same tenant writes a row with the

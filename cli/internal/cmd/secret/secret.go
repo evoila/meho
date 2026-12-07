@@ -70,7 +70,10 @@ var conn = dispatch.New(ConnectorID)
 // that is no sub-command gets cobra's "unknown command" error and a
 // non-zero exit code. Without a RunE, cobra prints the help on stdout
 // and exits 0 for such a word, and a script would read the help text as
-// the answer.
+// the answer. The same error is the answer when such a word comes with
+// --help, or after `meho help secret`: the root command sees to that for
+// every group with an argument check (installUsageErrors in
+// cli/internal/cmd/usage_errors.go).
 func NewRootCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "secret",

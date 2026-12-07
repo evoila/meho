@@ -82,28 +82,28 @@ command_import() {
 
 command_first_login() {
     (($# == 1)) || usage
-    local address=$1 waited=0 rc failed
+    local address=$1 rc failed deadline
+    # The real time: each try can take its own ten seconds or more.
+    deadline=$((SECONDS + FIRST_LOGIN_WAIT))
     # Until first start has made the admin account, SSH lets nobody in.
     while :; do
         rc=0
         "$HERE/first-login.exp" "$address" "$MEHO_TEST_SSH_KEY_FILE" "$MEHO_TEST_KNOWN_HOSTS" || rc=$?
         ((rc == 0)) && break
         ((rc == 1)) || fail "the first login as admin was refused; the line above says why."
-        ((waited < FIRST_LOGIN_WAIT)) ||
-            fail "admin could not log in over SSH within $((FIRST_LOGIN_WAIT / 60)) minutes. Open the VM console in vCenter and read the first start's [FAIL] line."
+        ((SECONDS < deadline)) ||
+            fail "admin could not log in over SSH within $((FIRST_LOGIN_WAIT / 60)) minutes. Open the VM console in vCenter and read the first start's [FAIL] line. No [FAIL] line: check that the admin network holds the address this machine's SSH comes from."
         sleep "$POLL"
-        ((waited += POLL))
     done
     ok "the first login changed the expired wizard password"
-    waited=0
+    deadline=$((SECONDS + FIRST_START_WAIT))
     # /var/lib/meho is for root only, so both files are read through sudo.
     until command_root "$address" test -e "$DONE_FILE"; do
         if failed=$(command_root "$address" cat "$FAILED_FILE" 2>/dev/null) && [[ -n $failed ]]; then
             fail "first start stopped: $failed"
         fi
-        ((waited < FIRST_START_WAIT)) || fail "first start was not done within $((FIRST_START_WAIT / 60)) minutes."
+        ((SECONDS < deadline)) || fail "first start was not done within $((FIRST_START_WAIT / 60)) minutes."
         sleep "$POLL"
-        ((waited += POLL))
     done
     ok "first start is done"
 }

@@ -256,6 +256,7 @@ jobs:
       MEHO_BUILD_DNS: ${{ secrets.MEHO_BUILD_DNS }}
       MEHO_TEST_ADDRESS_A: ${{ secrets.MEHO_TEST_ADDRESS_A }}
       MEHO_TEST_ADDRESS_B: ${{ secrets.MEHO_TEST_ADDRESS_B }}
+      MEHO_TEST_ADMIN_NETWORK: ${{ secrets.MEHO_TEST_ADMIN_NETWORK }}
 
   publish:
     name: Sign and publish the appliance release files

@@ -290,11 +290,18 @@ are in `deploy/appliance/tests/release/`:
 
 Each appliance gets a made-up host name under `.test`. The runner reaches
 it at its address (the Keycloak script pins the name to the address), so
-no DNS entry is needed. The admin network is the runner's own address.
+no DNS entry is needed. The admin network is the secret
+`MEHO_TEST_ADMIN_NETWORK`: the range the runners' SSH comes from, as the
+appliance sees it. A guess from the runner's own address does not work
+when the runners reach the lab through address translation.
 Appliance B then gets `meho-host admin-network 192.0.2.1`, a documentation
 address, so the port scan sees it as a machine outside the admin network
 does. meho-host asks "Type yes" for that change, because it leaves out the
-runner; `release-test.sh admin-network` answers it. The test VMs are deleted in a step with `if: always()`.
+runner; `release-test.sh admin-network` answers it. The test VMs are
+deleted when the test passed or was stopped. After a failure they stay
+for a look at the console, and the job log names them for deletion by
+hand. `first-login` counts its wait limits in real time (`$SECONDS`): each
+SSH try can take ten seconds itself.
 
 The first login asks for email, first and last name too: the realm keeps
 Keycloak's default user profile, and the first admin is made without

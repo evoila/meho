@@ -309,7 +309,7 @@ class WorkflowMaskTests(unittest.TestCase):
         # text and leave the real value in the log.
         workflow = (APPLIANCE.parent.parent / ".github" / "workflows" / "release-test-appliance.yml").read_text()
         masks = re.findall(r"::add-mask::(\S+?)\"", workflow)
-        self.assertEqual(6, len(masks))
+        self.assertEqual(5, len(masks))
         for mask in masks:
             self.assertRegex(mask, r"^\$\{\w+//\\%/%25\}$")
         value = "Ab1%25x%"
@@ -488,11 +488,12 @@ class ReleaseTestScriptTests(unittest.TestCase):
 
     # --- first-login and root -------------------------------------------------
 
-    def stub_login(self, exits: list[int], *, done_after: int = 0, failed: str = "") -> None:
+    def stub_login(self, exits: list[int], *, done_after: int = 0, failed: str = "", try_seconds: int = 0) -> None:
         counter = self.tmp / "exp-count"
         counter.write_text("0")
         write_program(self.release / "first-login.exp", f"""\
             n=$(( $(<{counter}) + 1 )); echo $n > {counter}
+            sleep {try_seconds}
             echo "exp $* old=$MEHO_ADMIN_OLD_PASSWORD" >> "$LOG.secret"
             codes=({" ".join(map(str, exits))})
             exit "${{codes[n-1]:-0}}"
@@ -547,6 +548,17 @@ class ReleaseTestScriptTests(unittest.TestCase):
         result = self.run_script("first-login", "192.0.2.10")
         self.assertEqual(1, result.returncode)
         self.assertIn("could not log in over SSH within 0 minutes", result.stderr)
+
+    def test_the_wait_counts_the_time_of_each_try(self) -> None:
+        # Each try takes 2 seconds, as an SSH try that times out takes 10.
+        # With 4 seconds to wait and 1 between tries, the second try ends
+        # after about 5 seconds: no third try.
+        self.stub_login([1] * 10, try_seconds=2)
+        self.env["MEHO_TEST_FIRST_LOGIN_WAIT"] = "4"
+        result = self.run_script("first-login", "192.0.2.10")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("could not log in over SSH", result.stderr)
+        self.assertEqual("2", (self.tmp / "exp-count").read_text().strip())
 
     def test_a_failed_first_start_stops_with_its_line(self) -> None:
         self.stub_login([0], done_after=99, failed="[FAIL] The clock did not synchronise.")

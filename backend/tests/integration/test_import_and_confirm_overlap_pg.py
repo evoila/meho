@@ -785,9 +785,8 @@ def _action_spec(operation_id: str) -> list[EndpointDescriptorProto]:
     return parse_openapi(_SOURCE, spec_source=_SOURCE, content=content)
 
 
-async def test_import_reads_the_facts_of_a_confirm_in_no_group_it_waited_for(
-    pg_engine: None,  # noqa: F811 — fixture
-) -> None:
+@pytest.mark.usefixtures("pg_engine")
+async def test_import_reads_the_facts_of_a_confirm_in_no_group_it_waited_for() -> None:
     """The console confirms "does not delete" while the import runs on a connector with no group.
 
     The import waits for the confirmation, reads the facts it stored, turns
@@ -838,9 +837,9 @@ async def test_import_reads_the_facts_of_a_confirm_in_no_group_it_waited_for(
     assert [change["op_id"] for change in audit.payload["changes"]] == [action]
 
 
+@pytest.mark.usefixtures("pg_engine")
 @pytest.mark.parametrize("with_operator", [True, False], ids=["operator", "no-operator"])
 async def test_import_session_that_holds_the_operation_reads_the_confirm_in_no_group(
-    pg_engine: None,  # noqa: F811 — fixture
     with_operator: bool,
 ) -> None:
     """The import's session loads the operation, the console confirms it, then the import runs.

@@ -74,11 +74,13 @@ RUNS_AT_ONCE = re.compile(
     re.IGNORECASE,
 )
 
-#: A promise that a change can be undone. "Reversing" is a hit; "reverse" is
-#: not, because "a reverse lookup zone" promises nothing.
+#: A promise that a change can be undone. "Reversing either" is a hit as a
+#: whole phrase. "Reversing" alone is not, because "MEHO has no way of
+#: reversing this change" is a true warning. "Reverse" is not, because "a
+#: reverse lookup zone" promises nothing.
 CAN_BE_UNDONE = re.compile(
     r"(?<!\bnot )(?<!\bnon-)\b(?:can be undone|reversible|recoverable|can be restored"
-    r"|(?:turns?|turn) it on again|reversing|re-enable to restore)\b",
+    r"|(?:turns?|turn) it on again|reversing either|re-enable to restore)\b",
     re.IGNORECASE,
 )
 
@@ -319,6 +321,7 @@ def test_the_patterns_match_phrases_not_words() -> None:
         "unrecoverable",
         "not reversible",
         "a reverse lookup zone",
+        "MEHO has no way of reversing this change.",
     ):
         assert not CAN_BE_UNDONE.search(text), text
     assert LEVEL_FIELD.findall("not destructive; safety_level=caution") == ["caution"]

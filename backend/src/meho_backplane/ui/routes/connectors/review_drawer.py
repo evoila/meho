@@ -432,7 +432,8 @@ async def render_group_body(
     id stored in more than one copy gets the ``409`` dialog that lists the
     copies. When the id has a tenant copy and an install-wide copy, the rows
     show the risk level and the approval setting read-only: they hold for
-    both copies of the operation.
+    both copies of the operation, and the switches of the tenant's own
+    setting are not shown: the tenant's own copy is the one MEHO calls.
     """
     _validate_connector_id(connector_id)
     _validate_group_key(group_key)
@@ -468,6 +469,7 @@ async def render_group_body(
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     loaded = picked_copy(prefer, connector_id, payload.tenant_id, payload.product)
     writable = loaded != "legacy"
+    shared = await op_policy_shared(connector_id, operator)
     context: dict[str, Any] = {
         **_copy_context(loaded),
         "connector_id": payload.connector_id,
@@ -478,9 +480,11 @@ async def render_group_body(
         ],
         "attributes": attributes,
         "is_tenant_admin": is_tenant_admin and writable,
-        "tenant_settable": is_tenant_admin and writable and payload.tenant_id is None,
+        "tenant_settable": (
+            is_tenant_admin and writable and payload.tenant_id is None and not shared
+        ),
         "can_confirm": writable and (is_tenant_admin or operator.platform_admin),
-        "op_policy_shared": await op_policy_shared(connector_id, operator),
+        "op_policy_shared": shared,
         "csrf_token": csrf_token,
     }
     response = get_templates().TemplateResponse(
@@ -501,6 +505,7 @@ def render_op_row(
     csrf_token: str,
     warnings: list[dict[str, Any]] | None = None,
     tenant_settable: bool = False,
+    group_key: str | None = None,
     prefer: CopyName | None = None,
     op_policy_shared: bool = False,
 ) -> HTMLResponse:
@@ -512,7 +517,8 @@ def render_op_row(
     dispatch dead end inline -- the edit still landed (warnings never
     block), the operator just learns the consequence here.
     ``tenant_settable`` shows the switches of the tenant's own setting:
-    an Admin of the tenant, on an install-wide connector.
+    an Admin of the tenant, on an install-wide connector the tenant has no
+    copy of. They send ``group_key``, the group of the row.
     *op_policy_shared* shows the risk level and approval read-only.
     """
     response = get_templates().TemplateResponse(
@@ -524,6 +530,7 @@ def render_op_row(
             "op": _op_context(op),
             "is_tenant_admin": is_tenant_admin,
             "tenant_settable": tenant_settable,
+            "group_key": group_key,
             "op_policy_shared": op_policy_shared,
             "csrf_token": csrf_token,
             "warnings": warnings or [],
@@ -713,6 +720,7 @@ async def _render_edited_row(
             status_code=404,
         )
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
+    shared = await op_policy_shared(connector_id, operator)
     response = render_op_row(
         request,
         connector_id=connector_id,
@@ -720,9 +728,10 @@ async def _render_edited_row(
         is_tenant_admin=True,
         csrf_token=csrf_token,
         warnings=warnings,
-        tenant_settable=payload.tenant_id is None,
+        tenant_settable=payload.tenant_id is None and not shared,
+        group_key=next(group.group_key for group in payload.groups if edited in group.ops),
         prefer=picked_copy(prefer, connector_id, payload.tenant_id, payload.product),
-        op_policy_shared=await op_policy_shared(connector_id, operator),
+        op_policy_shared=shared,
     )
     _set_csrf_cookie(response, csrf_token)
     return response

@@ -17,8 +17,8 @@
   Context contract:
     * ``operations`` -- list[UngroupedOperation]: by op id.
     * ``connector_id``, ``can_switch``, ``tenant_settable``, ``tenant_settings``,
-      ``copy_query``, ``csrf_token`` -- the switches of each row
-      (``_review_ungrouped_switch.html``).
+      ``copy_query``, ``csrf_token``, ``switched_op_id``, ``warnings`` -- the
+      switches of each row (``_review_ungrouped_switch.html``).
 -#}
 {% if operations %}
   <ul class="divide-y divide-base-300 text-xs" role="list" data-ungrouped-ops>

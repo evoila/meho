@@ -22,7 +22,7 @@
     * ``copy_query``      -- str: ``?prefer=<copy>`` of the picked copy, or empty.
 -#}
 {% if tenant_settable | default(false) %}
-  {%- set group_url = "/ui/connectors/registry/" ~ connector_id ~ "/review/tenant-setting/groups/" ~ group_key ~ (copy_query | default("")) -%}
+  {%- set group_url = "/ui/connectors/registry/" ~ connector_id ~ "/review/tenant-setting/groups/" ~ (group_key | urlencode) ~ (copy_query | default("")) -%}
   <div class="flex flex-wrap items-center gap-1 text-xs mb-2" data-group-tenant-controls="{{ group_key }}">
     <span class="text-muted mr-1">Every operation of this group, for this tenant:</span>
     {% for value, label, confirm in [

@@ -1886,17 +1886,21 @@ the operation.
   Each opened operation has a switch:
   `PATCH .../review/ungrouped/{op_id}` calls the per-op edit
   (`apply_op_edit`, `is_enabled` only, with `in_no_group_only`) on the
-  picked copy and renders the row again from a new read of the
-  operations in no group, with the warnings of the edit. The edit reads
-  the group of the row after the lock of a console write, which an import
-  takes too, and refuses an operation that is in a group by then: nothing
-  is stored. The answer also sends the number "Switched on" and the tick
-  box of the line again (`hx-swap-oob`), with the new check value, so a
-  confirm of the line in the same drawer works; a ticked box stays
-  ticked. The switch shows only to a person who may write: an Admin of
-  the tenant, and for an install-wide import also a platform admin.
-  Switching on asks first. When no operation in no group waits, the
-  table has no such line, and a link below it opens the list.
+  picked copy. The edit takes the lock of a console write, which an
+  import takes too. In the same transaction it checks that the operation
+  is a row of this list at that moment (`require_row_as_shown` in
+  `operations/ingest/shown_rows.py`): in no group, imported, and of a
+  connector package that is installed. If not, nothing is stored. The
+  answer of a stored switch is the whole "not confirmed" table again,
+  with the list open. The list and the check value of the line come from
+  one read of the rows (`ungrouped_line_and_operations`), the tick box of
+  the line is not ticked, and the row of the operation shows the warnings
+  of the edit. So a person ticks the line after they saw the list it
+  covers, and a confirm with an old check value is refused. The switch
+  shows only to a person who may write: an Admin of the tenant, and for
+  an install-wide import also a platform admin. Switching on asks first.
+  When no operation in no group waits, the table has no such line, and a
+  link below it opens the list.
   `confirm_ungrouped_as_suggested` runs in the same transaction as the
   ticked groups, after the same person and role checks: it locks every
   group of the connector, then these rows in the order of the row id,
@@ -2171,16 +2175,26 @@ itself only. Other tenants keep the install default.
   in no group": on for this tenant, off for this tenant, use the install
   default. They call `set_operation_setting` and `set_group_setting` for
   the person's own tenant (`ui/routes/connectors/review_switches.py`), so
-  they write the same audit row. The write is for the product, version
-  and implementation of the copy the drawer's read resolves, the same
-  connector the drawer shows, also when the version has a hyphen in it.
-  Every switch sends the copy the person picked; a request that names no
-  copy of an id with more than one copy stores nothing and answers with
-  the dialog "Pick a copy". The row or the group body renders again after
-  the click. A switch that can turn an operation on asks first, like the
-  "disabled" button of a row. The routes need the Admin role of the
-  tenant, like the per-op edit. They are console routes, left out of the
-  API schema; there is no new REST route or MCP tool.
+  they write the same audit row. Each click is one step
+  (`ReviewService.set_shown_tenant_setting`): one transaction takes the
+  lock of an import of the connector, finds the copy, checks the row, and
+  stores the setting with its audit row. The copy is the one the person
+  picked, else the only copy of the id; a request that names no copy of
+  an id with more than one copy stores nothing and answers with the
+  dialog "Pick a copy". The write is for the product, version and
+  implementation of that copy, also when the version has a hyphen in it.
+  The form of an operation says where the page showed the row
+  (`group=<group key>` or `row=ungrouped`), and the write is refused when
+  the operation is not there at that moment (`require_row_as_shown`): no
+  setting and no audit row are stored. The switches do not show on the
+  install-wide copy while the tenant holds its own copy of the connector,
+  and such a request is refused. Each address has the op id in encoded
+  form, so an op id with a `?` in it reaches that operation. The row or
+  the group body renders again after the click. A switch that can turn
+  an operation on asks first, like the "disabled" button of a row. The
+  routes need the Admin role of the tenant, like the per-op edit. They
+  are console routes, left out of the API schema; there is no new REST
+  route or MCP tool.
 - **Tenant copies.** A connector the tenant imported for itself keeps
   its own rows (#3870); a tenant setting would have no effect there, so
   the write is refused with 409 `tenant_owns_connector`.

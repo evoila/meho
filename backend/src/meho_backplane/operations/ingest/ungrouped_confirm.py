@@ -61,6 +61,7 @@ __all__ = [
     "UngroupedOperation",
     "WaitingUngrouped",
     "confirm_ungrouped_as_suggested",
+    "ungrouped_line_and_operations",
     "ungrouped_operations",
     "waiting_ungrouped",
 ]
@@ -212,16 +213,8 @@ def _ungrouped_check(scope: ConnectorScope, rows: Sequence[EndpointDescriptor]) 
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-async def waiting_ungrouped(
-    session: AsyncSession, scope: ConnectorScope
-) -> WaitingUngrouped | None:
-    """The line of the imported operations of *scope* in no group; ``None`` when none waits.
-
-    One of these operations waits while one of its stored facts is empty.
-    Only the rows stored under the scope's product count, the same as for
-    :func:`waiting_groups`.
-    """
-    rows = list((await session.execute(_ungrouped_stmt(scope))).scalars())
+def _line(scope: ConnectorScope, rows: Sequence[EndpointDescriptor]) -> WaitingUngrouped | None:
+    """The line of *rows*; ``None`` when none of them has an empty stored fact."""
     to_store = [row for row in rows if _undeclared(row)]
     if not to_store:
         return None
@@ -236,11 +229,8 @@ async def waiting_ungrouped(
     )
 
 
-async def ungrouped_operations(
-    session: AsyncSession, scope: ConnectorScope
-) -> list[UngroupedOperation]:
-    """The imported operations of *scope* in no group, by op id, with their suggestion."""
-    rows = (await session.execute(_ungrouped_stmt(scope))).scalars()
+def _operations(rows: Sequence[EndpointDescriptor]) -> list[UngroupedOperation]:
+    """*rows* as the opened line shows them, by op id."""
     return [
         UngroupedOperation(
             op_id=row.op_id,
@@ -252,6 +242,35 @@ async def ungrouped_operations(
         )
         for row in sorted(rows, key=lambda r: r.op_id)
     ]
+
+
+async def ungrouped_line_and_operations(
+    session: AsyncSession, scope: ConnectorScope
+) -> tuple[WaitingUngrouped | None, list[UngroupedOperation]]:
+    """The line of the imported operations of *scope* in no group, and the operations.
+
+    Both come from one read of the rows, so the check value of the line
+    covers exactly the operations of the list. The line is ``None`` when
+    none of them waits: one of these operations waits while one of its
+    stored facts is empty. Only the rows stored under the scope's product
+    count, the same as for :func:`waiting_groups`.
+    """
+    rows = list((await session.execute(_ungrouped_stmt(scope))).scalars())
+    return _line(scope, rows), _operations(rows)
+
+
+async def waiting_ungrouped(
+    session: AsyncSession, scope: ConnectorScope
+) -> WaitingUngrouped | None:
+    """The line of the imported operations of *scope* in no group; ``None`` when none waits."""
+    return (await ungrouped_line_and_operations(session, scope))[0]
+
+
+async def ungrouped_operations(
+    session: AsyncSession, scope: ConnectorScope
+) -> list[UngroupedOperation]:
+    """The imported operations of *scope* in no group, by op id, with their suggestion."""
+    return (await ungrouped_line_and_operations(session, scope))[1]
 
 
 def _refuse_unknown_ungrouped(suggested: Sequence[tuple[str, OperationFacts]]) -> None:

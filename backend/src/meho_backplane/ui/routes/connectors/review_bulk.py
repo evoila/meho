@@ -39,11 +39,16 @@ that are in no group, while one of them waits
 sends its check value as ``ungrouped``. Opening the line loads its
 operations (:func:`render_ungrouped_operations`). When none of them waits,
 the section still has a link that opens that list.
+
+A stored switch of an operation in no group answers with this table again
+(:func:`render_waiting_groups` with *switched*): the list is open and comes
+from the same read as the check value of the line, and no box is ticked.
 """
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -51,7 +56,6 @@ from fastapi.responses import HTMLResponse
 
 from meho_backplane.api.v1.connectors_ingest import _legacy_tenant_copy_409
 from meho_backplane.auth.operator import Operator
-from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations.ingest import (
     AmbiguousConnectorScopeError,
     build_connector_scope_ambiguous_detail,
@@ -68,10 +72,7 @@ from meho_backplane.operations.ingest.group_attributes import (
     ConfirmNeedsTenantAdminError,
 )
 from meho_backplane.operations.ingest.service import ReviewService
-from meho_backplane.operations.ingest.ungrouped_confirm import (
-    BulkConfirmed,
-    ungrouped_operations,
-)
+from meho_backplane.operations.ingest.ungrouped_confirm import BulkConfirmed
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import mint_csrf_token
 from meho_backplane.ui.routes.approvals.sign_in import (
@@ -92,12 +93,16 @@ from meho_backplane.ui.routes.connectors.review_drawer import (
     _set_csrf_cookie,
     _validate_connector_id,
 )
-from meho_backplane.ui.routes.connectors.review_ungrouped_rows import render_ungrouped_list
+from meho_backplane.ui.routes.connectors.review_ungrouped_rows import (
+    render_ungrouped_list,
+    ungrouped_rows_context,
+)
 from meho_backplane.ui.templating import get_templates
 
 __all__ = [
     "GROUPS_CONFIRMED_EVENT",
     "GROUP_CONFIRMED_EVENT",
+    "SwitchedInNoGroup",
     "render_ungrouped_operations",
     "render_waiting_groups",
     "submit_bulk_confirm",
@@ -126,6 +131,14 @@ _CONNECTOR_REFUSALS = (
     LegacyTenantConnectorCopyError,
     ConnectorNotFoundError,
 )
+
+
+@dataclass(frozen=True)
+class SwitchedInNoGroup:
+    """A stored switch of one operation in no group: the operation and the warnings of the edit."""
+
+    op_id: str
+    warnings: list[dict[str, Any]] = field(default_factory=list)
 
 
 async def _read_or_panel[T](
@@ -173,12 +186,18 @@ async def render_waiting_groups(
     can_confirm: bool,
     confirmed: BulkConfirmed | None = None,
     prefer: CopyName | None = None,
+    switched: SwitchedInNoGroup | None = None,
 ) -> HTMLResponse:
     """Render the table of the groups of *connector_id* that still wait.
 
-    The read role is checked as the drawer checks it. The scope, the groups
-    and the line of the operations in no group come from one session
-    (:meth:`~meho_backplane.operations.ingest.service.ReviewService.waiting_groups`).
+    The read role is checked as the drawer checks it. The scope, the groups,
+    the line of the operations in no group and these operations come from
+    one session
+    (:meth:`~meho_backplane.operations.ingest.service.ReviewService.waiting_table`).
+    *switched* is a switch of an operation in no group that just stored:
+    the list "Operations in no group" is then open, with the operations the
+    check value of the line covers, and the row of the operation shows the
+    warnings of the edit.
 
     *confirmed* is the result of a bulk confirmation that just stored; the
     table then says what it stored. When no operation in no group waits,
@@ -197,19 +216,15 @@ async def render_waiting_groups(
         request,
         connector_id=connector_id,
         operator=operator,
-        read=lambda: ReviewService(operator).waiting_groups(
+        read=lambda: ReviewService(operator).waiting_table(
             connector_id, operator.tenant_id, prefer=prefer
         ),
     )
     if isinstance(found, HTMLResponse):
         return found
-    scope, waiting, ungrouped = found
+    scope, waiting, ungrouped, operations = found
     if scope.tenant_id is not None or not operator.platform_admin:
         _require_operator_role(operator)
-    in_no_group = 0
-    if ungrouped is None:
-        async with get_sessionmaker()() as session:
-            in_no_group = len(await ungrouped_operations(session, scope))
     stored = confirmed or BulkConfirmed(groups={})
     loaded = picked_copy(prefer, connector_id, scope.tenant_id, scope.product)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
@@ -217,7 +232,8 @@ async def render_waiting_groups(
         "connector_id": connector_id,
         "waiting": waiting,
         "ungrouped": ungrouped,
-        "in_no_group": in_no_group,
+        "in_no_group": len(operations),
+        "list_open": False,
         "unconfirmable": sum(1 for group in waiting if not group.confirmable),
         "can_confirm": can_confirm and loaded != "legacy",
         "copy_query": copy_query(loaded),
@@ -226,6 +242,14 @@ async def render_waiting_groups(
         "confirmed_ungrouped": stored.ungrouped,
         "csrf_token": csrf_token,
     }
+    if switched is not None:
+        context.update(
+            await ungrouped_rows_context(connector_id, scope, operator, prefer, csrf_token),
+            list_open=True,
+            operations=operations,
+            switched_op_id=switched.op_id,
+            warnings=switched.warnings,
+        )
     response = get_templates().TemplateResponse(
         request, "connectors/_review_bulk_confirm.html", context
     )

@@ -8,18 +8,12 @@ operations in the web console:
 
 * **A tenant's own setting for one operation** of an install-wide
   connector: on for this tenant, off for this tenant, or back to the
-  install default. The write is
-  :func:`~meho_backplane.operations.tenant_operation_settings.set_operation_setting`.
-  The row of the operation renders again: its row in a group, or its row
-  in the list "Operations in no group" when the form says ``row=ungrouped``.
-* **The same for a group**:
-  :func:`~meho_backplane.operations.tenant_operation_settings.set_group_setting`;
-  the group body renders again.
+  install default. The row of the operation renders again: its row in a
+  group, or its row in the list "Operations in no group".
+* **The same for a group**; the group body renders again.
 * **One imported operation in no group**, switched on or off with the
   existing edit of an operation
-  (:func:`~meho_backplane.api.v1.connectors_ingest.apply_op_edit`); its
-  row in the list "Operations in no group" renders again, with the
-  warnings of the edit.
+  (:func:`~meho_backplane.api.v1.connectors_ingest.apply_op_edit`).
 
 Route inventory::
 
@@ -33,25 +27,35 @@ Each route asks for what the "enabled / disabled" button of an operation
 row asks for: a console session, the CSRF token, and the Admin role of the
 tenant (:func:`~meho_backplane.ui.routes.connectors.operator.resolve_operator_or_403`).
 The write it calls checks the rest and writes its own audit row: a tenant
-setting only for an install-wide connector, and an edit of an install-wide
-operation only by a platform admin. The console builds no second write.
+setting only for an install-wide connector the tenant has no copy of, and
+an edit of an install-wide operation only by a platform admin. The console
+builds no second write.
 
-**The picked copy.** Each route takes the ``prefer`` value of the copy the
-drawer loaded (:mod:`~meho_backplane.ui.routes.connectors.review_copy`). A
-request that names no copy of an id stored in more than one copy stores
-nothing and answers with the dialog "Pick a copy". The switch in no group
-names the copy to the edit, which checks the copies in its own
-transaction. The tenant settings write for the product, version and
-implementation of the copy the review read resolves, the same connector
-the drawer shows.
+**Each write is one step.** One transaction takes the lock of an import of
+the connector, and then:
 
-**A switch in no group** is refused, before anything is stored, when the
-operation is in a group at the moment of the write: the edit reads the
-row's group after it takes the lock of a console write, which an import
-takes too. After a stored switch, the answer also carries the number
-"Switched on" and the tick box of the line "Operations in no group"
-(``hx-swap-oob``), with the new check value, so a confirm of the line in
-the same drawer works. The tick box stays ticked when it was ticked.
+* finds the copy: the one the ``prefer`` value of the drawer names
+  (:mod:`~meho_backplane.ui.routes.connectors.review_copy`), else the only
+  copy of the id. A request that names no copy of an id stored in more than
+  one copy answers with the dialog "Pick a copy".
+* checks that the row is as the page showed it
+  (:func:`~meho_backplane.operations.ingest.shown_rows.require_row_as_shown`).
+  A row of the list "Operations in no group" must be an operation that list
+  shows; a row of a group must be in that group. The form of a tenant
+  setting says where the row was: ``row=ungrouped`` or ``group=<group key>``.
+* stores the setting and its audit row.
+
+A click that fails one of these steps gets a panel that says why, and
+nothing is stored: no setting and no audit row.
+
+**After a switch in no group** the answer is the whole "not confirmed"
+table again
+(:func:`~meho_backplane.ui.routes.connectors.review_bulk.render_waiting_groups`),
+with the list "Operations in no group" open. The list and the check value
+of the line come from one read, the tick box of the line is not ticked, and
+the row of the operation shows the warnings of the edit. So a person ticks
+the line after they saw the list it covers, and a confirm with an old
+check value is refused.
 
 A tenant setting form sends ``enabled`` as ``on``, ``off`` or ``default``;
 the switch in no group sends ``is_enabled`` as ``true`` or ``false``. Any
@@ -68,19 +72,26 @@ from fastapi.responses import HTMLResponse
 
 from meho_backplane.api.v1.connectors_ingest import apply_op_edit
 from meho_backplane.auth.operator import Operator
-from meho_backplane.operations.ingest._internals import ConnectorScope
+from meho_backplane.operations.ingest import AmbiguousConnectorScopeError
 from meho_backplane.operations.ingest.api_schemas import EditOpBody
 from meho_backplane.operations.ingest.connector_copies import CopyName
+from meho_backplane.operations.ingest.exceptions import (
+    ConnectorNotFoundError,
+    LegacyTenantConnectorCopyError,
+)
 from meho_backplane.operations.ingest.service import ReviewService
+from meho_backplane.operations.ingest.shown_rows import RowNotAsShownError
 from meho_backplane.operations.tenant_operation_settings import (
     TenantOperationSettingNotFoundError,
     TenantOwnsConnectorError,
-    set_group_setting,
-    set_operation_setting,
 )
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
 from meho_backplane.ui.routes.connectors.review_attributes import confirm_panel
+from meho_backplane.ui.routes.connectors.review_bulk import (
+    SwitchedInNoGroup,
+    render_waiting_groups,
+)
 from meho_backplane.ui.routes.connectors.review_copy import (
     names_several_copies,
     render_pick_copy,
@@ -93,10 +104,7 @@ from meho_backplane.ui.routes.connectors.review_drawer import (
     _validate_op_id,
     render_group_body,
 )
-from meho_backplane.ui.routes.connectors.review_ungrouped_rows import (
-    READ_REFUSALS,
-    render_ungrouped_row,
-)
+from meho_backplane.ui.routes.connectors.review_ungrouped_rows import render_ungrouped_row
 
 __all__ = ["build_review_switch_router"]
 
@@ -115,11 +123,14 @@ _GROUP_RESULT_SLOT: Final[str] = "next [data-group-tenant-setting-result]"
 #: Where the panel of a switch in no group that stored nothing goes.
 _UNGROUPED_RESULT_SLOT: Final[str] = "next [data-ungrouped-op-result]"
 
-#: The refusals of a tenant setting, and of the read before it; nothing is stored.
+#: The refusals of a tenant setting; nothing is stored.
 _SETTING_REFUSALS: Final = (
     TenantOwnsConnectorError,
     TenantOperationSettingNotFoundError,
-    *READ_REFUSALS,
+    RowNotAsShownError,
+    AmbiguousConnectorScopeError,
+    ConnectorNotFoundError,
+    LegacyTenantConnectorCopyError,
 )
 
 _require_operator_dep = Depends(require_ui_operator)
@@ -149,13 +160,20 @@ def _parse_is_enabled(value: str | None) -> bool:
     )
 
 
-def _parse_row(value: str | None) -> bool:
-    """Whether the tenant setting came from a row in no group; refuse any other text."""
-    if value is None:
-        return False
-    if value == "ungrouped":
-        return True
-    raise HTTPException(status_code=422, detail=f"row must be 'ungrouped', got {value!r}")
+def _parse_shown_group(row: str | None, group: str | None) -> str | None:
+    """Where the page showed the row of a tenant setting: its group key, or ``None`` for no group.
+
+    The form sends ``row=ungrouped`` or ``group=<group key>``; anything
+    else is a hand-made request.
+    """
+    if row == "ungrouped" and group is None:
+        return None
+    if row is None and group:
+        _validate_group_key(group)
+        return group
+    raise HTTPException(
+        status_code=422, detail="send row='ungrouped' or group='<group key>', and only one of them"
+    )
 
 
 def _message(exc: Exception) -> str:
@@ -164,25 +182,18 @@ def _message(exc: Exception) -> str:
     return message if isinstance(message, str) else str(exc)
 
 
-async def _picked_scope(
-    request: Request, *, connector_id: str, operator: Operator, prefer: CopyName | None
-) -> ConnectorScope | HTMLResponse:
-    """The copy a tenant setting is for, resolved as the drawer's read resolves it.
-
-    A request that names no copy of an id stored in more than one copy gets
-    the dialog "Pick a copy", and nothing is stored. A refused read raises
-    one of :data:`~meho_backplane.ui.routes.connectors.review_ungrouped_rows.READ_REFUSALS`.
-    """
-    if prefer is None:
-        pick = await render_pick_copy(
-            request, connector_id=connector_id, operator=operator, refused=True
-        )
-        if pick is not None:
-            return pick
-    scope, _operations = await ReviewService(operator).ungrouped_operations(
-        connector_id, operator.tenant_id, prefer=prefer
+async def _setting_refused(
+    request: Request, exc: Exception, *, connector_id: str, operator: Operator
+) -> HTMLResponse | str:
+    """The dialog "Pick a copy" for a write that named no copy of several; else the text."""
+    if not isinstance(exc, AmbiguousConnectorScopeError):
+        return _message(exc)
+    pick = await render_pick_copy(
+        request, connector_id=connector_id, operator=operator, refused=True
     )
-    return scope
+    if pick is not None:
+        return pick
+    return "This connector id is stored in more than one copy. Open the drawer again."
 
 
 async def submit_op_tenant_setting(
@@ -191,7 +202,7 @@ async def submit_op_tenant_setting(
     connector_id: str,
     op_id: str,
     enabled: bool | None,
-    in_no_group: bool,
+    shown_group: str | None,
     session_ctx: UISessionContext,
     operator: Operator,
     prefer: CopyName | None,
@@ -199,33 +210,29 @@ async def submit_op_tenant_setting(
     """Write the tenant's own setting for one operation, then render its row again.
 
     ``enabled=None`` removes the setting, so the tenant uses the install
-    default. *in_no_group* renders the row of the list "Operations in no
-    group"; else the row in its group. A tenant with its own copy of the
-    connector, or an unknown operation, gets a panel in the row, and
-    nothing is stored.
+    default. *shown_group* is the group the page showed the row in;
+    ``None`` is a row of the list "Operations in no group". The write is
+    one step
+    (:meth:`~meho_backplane.operations.ingest.service.ReviewService.set_shown_tenant_setting`).
+    A refusal (a tenant with its own copy of the connector, an operation
+    that is not where the page showed it, an unknown operation) is a panel
+    in the row, and nothing is stored.
     """
     _validate_connector_id(connector_id)
     _validate_op_id(op_id)
     try:
-        scope = await _picked_scope(
-            request, connector_id=connector_id, operator=operator, prefer=prefer
-        )
-        if isinstance(scope, HTMLResponse):
-            return scope
-        await set_operation_setting(
-            operator,
-            tenant_id=operator.tenant_id,
-            connector_id=connector_id,
-            op_id=op_id,
-            enabled=enabled,
-            connector=(scope.product, scope.version, scope.impl_id),
+        await ReviewService(operator).set_shown_tenant_setting(
+            connector_id, op_id=op_id, group_key=shown_group, enabled=enabled, prefer=prefer
         )
     except _SETTING_REFUSALS as exc:
-        if in_no_group:
+        refused = await _setting_refused(request, exc, connector_id=connector_id, operator=operator)
+        if isinstance(refused, HTMLResponse):
+            return refused
+        if shown_group is None:
             return confirm_panel(
-                request, title="Not switched", message=_message(exc), target=_UNGROUPED_RESULT_SLOT
+                request, title="Not switched", message=refused, target=_UNGROUPED_RESULT_SLOT
             )
-        return _render_edit_rejected(request, message=_message(exc), status_code=400)
+        return _render_edit_rejected(request, message=refused, status_code=400)
     _log.info(
         "ui_connector_review_tenant_setting_set",
         connector_id=connector_id,
@@ -234,7 +241,7 @@ async def submit_op_tenant_setting(
         tenant_id=str(operator.tenant_id),
         operator_sub=operator.sub,
     )
-    if in_no_group:
+    if shown_group is None:
         return await render_ungrouped_row(
             request,
             connector_id=connector_id,
@@ -242,8 +249,6 @@ async def submit_op_tenant_setting(
             operator=operator,
             session_ctx=session_ctx,
             prefer=prefer,
-            warnings=[],
-            ticked=None,
         )
     return await _render_edited_row(
         request,
@@ -268,27 +273,22 @@ async def submit_group_tenant_setting(
 ) -> HTMLResponse:
     """Write the tenant's own setting for every operation of a group, then render the body again.
 
+    The write is one step
+    (:meth:`~meho_backplane.operations.ingest.service.ReviewService.set_shown_tenant_setting`).
     A refusal is a panel next to the group's switches, and nothing is stored.
     """
     _validate_connector_id(connector_id)
     _validate_group_key(group_key)
     try:
-        scope = await _picked_scope(
-            request, connector_id=connector_id, operator=operator, prefer=prefer
-        )
-        if isinstance(scope, HTMLResponse):
-            return scope
-        await set_group_setting(
-            operator,
-            tenant_id=operator.tenant_id,
-            connector_id=connector_id,
-            group_key=group_key,
-            enabled=enabled,
-            connector=(scope.product, scope.version, scope.impl_id),
+        await ReviewService(operator).set_shown_tenant_setting(
+            connector_id, group_key=group_key, enabled=enabled, prefer=prefer
         )
     except _SETTING_REFUSALS as exc:
+        refused = await _setting_refused(request, exc, connector_id=connector_id, operator=operator)
+        if isinstance(refused, HTMLResponse):
+            return refused
         return confirm_panel(
-            request, title="Not switched", message=_message(exc), target=_GROUP_RESULT_SLOT
+            request, title="Not switched", message=refused, target=_GROUP_RESULT_SLOT
         )
     _log.info(
         "ui_connector_review_group_tenant_setting_set",
@@ -315,21 +315,21 @@ async def submit_ungrouped_switch(
     connector_id: str,
     op_id: str,
     is_enabled: bool,
-    ticked: bool,
     session_ctx: UISessionContext,
     operator: Operator,
     prefer: CopyName | None,
 ) -> HTMLResponse:
-    """Switch one imported operation in no group on or off, then render its row again.
+    """Switch one imported operation in no group on or off, then render the table again.
 
     The write is the edit of an operation (:func:`apply_op_edit`) on the
     picked copy, with its checks and its audit row; it refuses an
-    operation that is in a group at the moment of the write. A write that
-    names no copy of an id stored in more than one copy gets the dialog
-    "Pick a copy". Any other refusal but a missing role is a panel next to
-    the switch, and nothing is stored; a missing role (an install-wide
-    import without a platform admin) answers ``403``. *ticked* is whether
-    the tick box of the line "Operations in no group" was ticked.
+    operation that is not a row of the list "Operations in no group" at
+    the moment of the write. A write that names no copy of an id stored in
+    more than one copy gets the dialog "Pick a copy". Any other refusal
+    but a missing role is a panel next to the switch, and nothing is
+    stored; a missing role (an install-wide import without a platform
+    admin) answers ``403``. The answer of a stored switch is the "not
+    confirmed" table with the list open and no box ticked.
     """
     _validate_connector_id(connector_id)
     _validate_op_id(op_id)
@@ -368,15 +368,16 @@ async def submit_ungrouped_switch(
         operator_sub=operator.sub,
         warning_count=len(result.warnings),
     )
-    return await render_ungrouped_row(
+    return await render_waiting_groups(
         request,
         connector_id=connector_id,
-        op_id=op_id,
-        operator=operator,
         session_ctx=session_ctx,
+        operator=operator,
+        can_confirm=True,
         prefer=prefer,
-        warnings=[warning.model_dump() for warning in result.warnings],
-        ticked=ticked,
+        switched=SwitchedInNoGroup(
+            op_id=op_id, warnings=[warning.model_dump() for warning in result.warnings]
+        ),
     )
 
 
@@ -396,6 +397,7 @@ async def _op_tenant_setting_handler(
     op_id: str,
     enabled: str | None = Form(default=None),
     row: str | None = Form(default=None),
+    group: str | None = Form(default=None),
     prefer: CopyName | None = _prefer_query,
     session_ctx: UISessionContext = _require_operator_dep,
     operator: Operator = _require_admin_dep,
@@ -406,7 +408,7 @@ async def _op_tenant_setting_handler(
         connector_id=connector_id,
         op_id=op_id,
         enabled=_parse_tenant_setting(enabled),
-        in_no_group=_parse_row(row),
+        shown_group=_parse_shown_group(row, group),
         session_ctx=session_ctx,
         operator=operator,
         prefer=prefer,
@@ -439,7 +441,6 @@ async def _ungrouped_switch_handler(
     connector_id: str,
     op_id: str,
     is_enabled: str | None = Form(default=None),
-    ungrouped: str | None = Form(default=None),
     prefer: CopyName | None = _prefer_query,
     session_ctx: UISessionContext = _require_operator_dep,
     operator: Operator = _require_admin_dep,
@@ -450,7 +451,6 @@ async def _ungrouped_switch_handler(
         connector_id=connector_id,
         op_id=op_id,
         is_enabled=_parse_is_enabled(is_enabled),
-        ticked=bool(ungrouped),
         session_ctx=session_ctx,
         operator=operator,
         prefer=prefer,

@@ -4,14 +4,15 @@
 
   Whether one imported operation in no group is switched on, and its
   switches. Included in each row of ``_review_ungrouped_ops.html``, and
-  returned alone after a click, so the row shows the stored state.
+  returned alone after a tenant setting, so the row shows the stored state.
 
   * The install switch (``can_switch``) PATCHes
     ``.../review/ungrouped/{op_id}``. Switching on asks first, with the
     prompt of the "disabled" button of an operation row; switching off
-    does not. The answer shows the warnings of the edit, and carries the
-    number "Switched on" and the tick box of the line "Operations in no
-    group" (``hx-swap-oob``), with the new check value.
+    does not. The answer is the whole "not confirmed" section
+    (``_review_bulk_confirm.html``) with this list open: the line has its
+    new count and check value, its tick box is not ticked, and the row of
+    the operation shows the warnings of the edit.
   * On an install-wide import, an Admin of the tenant (``tenant_settable``)
     sees the tenant's own setting and three switches: on for this tenant,
     off for this tenant, use the install default. Each PUTs
@@ -20,8 +21,7 @@
 
   The switches are buttons, not forms: the list sits inside the form of
   the "not confirmed" table. ``hx-params`` sends only the switch's own
-  values, and the install switch also sends the tick box ``ungrouped`` of
-  that form, so the box stays ticked. Every URL names the picked copy. A
+  values. Every URL has the op id in encoded form, then the picked copy. A
   refused switch answers with a panel in ``data-ungrouped-op-result``.
 
   Context contract:
@@ -32,10 +32,8 @@
     * ``tenant_settings`` -- dict[str, bool]: the tenant's own setting per op id.
     * ``copy_query``      -- str: ``?prefer=<copy>`` of the picked copy, or empty.
     * ``csrf_token``      -- str: the minted double-submit token.
-    * ``warnings``        -- list[dict] (default empty): the warnings of the edit.
-    * ``line``            -- WaitingUngrouped | None (default none): send the
-                             number "Switched on" and the tick box of the line.
-    * ``ticked``          -- bool (default false): the tick box was ticked.
+    * ``switched_op_id``  -- str (default none): the operation a switch just stored.
+    * ``warnings``        -- list[dict] (default empty): the warnings of that edit.
 -#}
 {%- set copy_query = copy_query | default("") -%}
 {%- set tenant_enabled = (tenant_settings | default({})).get(op.op_id) -%}
@@ -46,10 +44,10 @@
     <button
       type="button"
       class="btn btn-xs {{ 'btn-ghost' if op.is_enabled else 'btn-outline' }}"
-      hx-patch="/ui/connectors/registry/{{ connector_id }}/review/ungrouped/{{ op.op_id }}{{ copy_query }}"
+      hx-patch="/ui/connectors/registry/{{ connector_id }}/review/ungrouped/{{ op.op_id | urlencode }}{{ copy_query }}"
       hx-vals='{"is_enabled": "{{ "false" if op.is_enabled else "true" }}"}'
-      hx-params="is_enabled,ungrouped"
-      hx-target="closest [data-ungrouped-op-switch]"
+      hx-params="is_enabled"
+      hx-target="closest [data-bulk-confirm-section]"
       hx-swap="outerHTML"
       hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
       {% if not op.is_enabled %}
@@ -70,7 +68,7 @@
         <button
           type="button"
           class="btn btn-xs {{ 'btn-active' if value == tenant_state else 'btn-ghost' }}"
-          hx-put="/ui/connectors/registry/{{ connector_id }}/review/tenant-setting/operations/{{ op.op_id }}{{ copy_query }}"
+          hx-put="/ui/connectors/registry/{{ connector_id }}/review/tenant-setting/operations/{{ op.op_id | urlencode }}{{ copy_query }}"
           hx-vals='{"enabled": "{{ value }}", "row": "ungrouped"}'
           hx-params="enabled,row"
           hx-target="closest [data-ungrouped-op-switch]"
@@ -88,16 +86,14 @@
   {% elif tenant_enabled is not none %}
     <span class="block" data-op-tenant-setting="{{ tenant_state }}">This tenant: {{ tenant_state }}.</span>
   {% endif %}
-  {% for warning in warnings | default([]) %}
-    <span role="alert" class="block text-warning" data-op-warning="{{ warning.code }}">
-      <span class="font-semibold">Heads up:</span> {{ warning.message }}
-    </span>
-  {% endfor %}
+  {% if switched_op_id | default(none) == op.op_id %}
+    {% for warning in warnings | default([]) %}
+      <span role="alert" class="block text-warning" data-op-warning="{{ warning.code }}">
+        <span class="font-semibold">Heads up:</span> {{ warning.message }}
+      </span>
+    {% endfor %}
+  {% endif %}
   {% if can_switch or tenant_settable | default(false) %}
     <span class="empty:hidden" data-ungrouped-op-result aria-live="polite"></span>
   {% endif %}
 </span>
-{%- if line | default(none) %}
-<span id="review-ungrouped-enabled-count" hx-swap-oob="true">{{ line.enabled_op_count }}</span>
-{% with ungrouped=line, oob=true %}{% include "connectors/_review_ungrouped_check.html" %}{% endwith %}
-{%- endif %}

@@ -357,14 +357,8 @@ async def load_op(
     scope: ConnectorScope,
     connector_id: str,
     op_id: str,
-    *,
-    no_group: bool = False,
 ) -> EndpointDescriptor:
-    """Return a single :class:`EndpointDescriptor` for ``op_id``.
-
-    *no_group* refuses an operation that is in a group with
-    :class:`ValueError`: the console switch of an operation in no group.
-    """
+    """Return a single :class:`EndpointDescriptor` for ``op_id``."""
     stmt = select(EndpointDescriptor).where(
         EndpointDescriptor.product == scope.product,
         EndpointDescriptor.version == scope.version,
@@ -382,8 +376,6 @@ async def load_op(
             connector_id=connector_id,
             tenant_id=scope.tenant_id,
         )
-    if no_group and op.group_id is not None:
-        raise ValueError(f"operation {op_id!r} is in a group now; open the drawer again to see it")
     return op
 
 

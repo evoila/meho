@@ -81,9 +81,22 @@
      ``<dialog class="modal">`` via ``showModal()`` on swap (#1803). #}
   <div id="connectors-modal-container"></div>
 
-  {# ---------- Filter bar ---------- #}
+  {# ---------- Filter & quick-search toolbar ---------- #}
   <form
-    class="card bg-base-100 border-base-300 border shadow-sm"
+    class="rounded-box border border-base-300 bg-base-100 p-3 shadow-sm"
+    x-data="{
+      q: '',
+      filterRows() {
+        const needle = (this.q || '').trim().toLowerCase();
+        const tbody = document.getElementById('connectors-table-body');
+        if (!tbody) return;
+        for (const tr of tbody.querySelectorAll('tr[data-target-name]')) {
+          const text = (tr.textContent || '').toLowerCase();
+          tr.classList.toggle('hidden', needle.length > 0 && text.indexOf(needle) === -1);
+        }
+      }
+    }"
+    x-on:htmx:after-swap.window="filterRows()"
     hx-get="/ui/connectors"
     hx-target="#connectors-table-body"
     hx-swap="outerHTML"
@@ -94,12 +107,24 @@
     aria-label="Filter targets"
     onsubmit="return false;"
   >
-    <div class="card-body grid gap-3 md:grid-cols-3">
-      <label class="form-control">
-        <span class="label-text">Product</span>
+    <div class="grid gap-3 md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+      <label class="flex flex-col gap-1">
+        <span class="text-xs font-medium text-muted">Search targets</span>
+        <input
+          type="search"
+          x-model="q"
+          x-on:input="filterRows()"
+          placeholder="Filter by name, host, product, or alias…"
+          class="input input-bordered input-sm w-full"
+          aria-label="Search targets by name, host, or product"
+          autocomplete="off"
+        />
+      </label>
+      <label class="flex flex-col gap-1">
+        <span class="text-xs font-medium text-muted">Product</span>
         <select
           name="product"
-          class="select select-bordered select-sm"
+          class="select select-bordered select-sm w-full"
           aria-label="Filter by product"
         >
           <option value="">All products</option>
@@ -110,12 +135,6 @@
           {% endfor %}
         </select>
       </label>
-      {# Hidden inputs carry the active sort + direction across filter
-         submits so the next HTMX swap preserves them on top of the
-         filter change. Without them ``hx-include="closest form"`` +
-         ``hx-push-url="true"`` would drop ``?sort=`` / ``?dir=``
-         from the URL on the first filter change, snapping the sort
-         back to the default. #}
       <input type="hidden" name="sort" value="{{ sort.value }}" />
       <input type="hidden" name="dir" value="{{ direction.value }}" />
     </div>

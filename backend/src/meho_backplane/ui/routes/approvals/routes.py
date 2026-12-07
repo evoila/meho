@@ -908,14 +908,12 @@ async def _build_history_context(
             order=resolved_order,
             outcome_unknown=tab == _OUTCOME_UNKNOWN_TAB,
         )
-    # The "outcome unknown" rows name the target to check (#5026); the
-    # other tabs show the target in the modal only.
-    target_names: dict[uuid.UUID, str] = {}
-    if tab == _OUTCOME_UNKNOWN_TAB:
-        async with sessionmaker() as db_session:
-            target_names = await resolve_target_names(
-                db_session, tenant_id=session.tenant_id, requests=rows
-            )
+    # Every row names its target; an "outcome unknown" row names the
+    # target to check.
+    async with sessionmaker() as db_session:
+        target_names = await resolve_target_names(
+            db_session, tenant_id=session.tenant_id, requests=rows
+        )
     # What each operation does, for the whole page in one statement. An op
     # with no descriptor row is simply absent: the row then says the name is
     # not known rather than showing the id as if it were one.

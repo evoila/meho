@@ -946,6 +946,18 @@
         </div>
       {% endif %}
 
+      {#- Prominent proposed effect summary & blast radius when provided. -#}
+      {% if effect.get("summary") %}
+        <div class="mt-2 rounded-box border border-base-300 bg-base-200/40 p-3 text-sm" data-approval-effect-summary>
+          <p class="font-medium text-base-content [overflow-wrap:anywhere]">{{ effect.get("summary") }}</p>
+          {% if effect.get("blast_radius") %}
+            <p class="mt-1 text-xs text-muted [overflow-wrap:anywhere]">
+              <span class="font-semibold">Blast radius:</span> {{ effect.get("blast_radius") }}
+            </p>
+          {% endif %}
+        </div>
+      {% endif %}
+
       {#- The operation-specific fields: a bespoke ``preview`` when a builder
           computed one, else the generic redaction-safe ``params_echo``. Render
           the fields WITHIN that sub-dict as a table -- scalars inline, nested
@@ -1085,7 +1097,6 @@
         {% if safety %}
           <div class="mt-2 flex flex-wrap items-center gap-2">
             {{ proposed_effect_safety_badge(safety) }}
-            <span class="text-xs text-muted">safety level: <span class="font-semibold">{{ safety }}</span></span>
           </div>
         {% endif %}
       </div>
@@ -1098,7 +1109,7 @@
         no modal-in-modal. The Confirm form carries the CSRF header echo, pulls
         the shared reason via ``hx-include``, and disables itself during dispatch
         exactly as the single-click form did before (#1693 / #1754). -#}
-    <label class="mt-4 flex w-full max-w-md flex-col gap-1">
+    <label class="mt-4 flex w-full flex-col gap-1">
       <span class="text-xs">Reason <span class="text-subtle">(optional)</span></span>
       {# Single shared reason field; each confirm form pulls it via
          hx-include so the operator types it once. A textarea, not a text

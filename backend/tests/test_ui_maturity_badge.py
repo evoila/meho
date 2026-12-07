@@ -174,3 +174,21 @@ def test_area_landing_headers_pull_the_shared_include() -> None:
     for name in _AREA_LANDING_TEMPLATES:
         src = (tdir / name).read_text()
         assert _INCLUDE_TAG in src, f"{name}: maturity badge include missing"
+
+
+def test_sidebar_and_dashboard_links_start_with_a_fixed_console_path() -> None:
+    """Each link starts with ``/ui/`` written in the template; the variable fills the rest."""
+    from meho_backplane.ui.routes.dashboard import _SURFACE_TILES
+
+    src = (templates_dir() / "base.html").read_text()
+    bodies = re.findall(r"\{% set nav_surfaces = (.*?) %}", src, re.S)
+    hrefs = [href for body in bodies for href in re.findall(r'\(\s*"[a-z-]+",\s*"([^"]+)"', body)]
+    assert hrefs
+    assert all(href.startswith("/ui/") for href in hrefs)
+    assert all(tile["href"].startswith("/ui/") for tile in _SURFACE_TILES)
+    for name in ("base.html", "dashboard.html"):
+        page = (templates_dir() / name).read_text()
+        assert 'href="{{' not in page, name
+    assert src.count('href="/ui/{{ href[4:] }}"') == 3
+    dashboard = (templates_dir() / "dashboard.html").read_text()
+    assert 'href="/ui/{{ tile.href[4:] }}"' in dashboard

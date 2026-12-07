@@ -2955,7 +2955,7 @@ for the person who asked, not a run. The code is in
 - **The person who asked fetches the value.** `POST
   /api/v1/approvals/{id}/reveal` (`api/v1/approval_reveal.py`), the
   console's value page (`POST /ui/secret-values/{id}`, see the next
-  point), `meho secret read --approval <id>` and, with `MCP_REVEAL_FETCH` on,
+  point) and, with `MCP_REVEAL_FETCH` on,
   `call_operation` with `approval_request_id` on MCP
   ([mcp.md](mcp.md#getting-an-approved-secret-value-on-mcp-mcp_reveal_fetch-off-by-default))
   call `fetch_approved_reveal`. It runs the
@@ -3067,8 +3067,8 @@ for the person who asked, not a run. The code is in
     ways that give the answer of this operation: `POST
     /api/v1/approvals/{id}/reveal` for every operation, MCP
     `call_operation` with `approval_request_id` while `MCP_REVEAL_FETCH`
-    is on, and `meho secret read --approval` and the console button only
-    for `vault.kv.read`.
+    is on, and the console button only for `vault.kv.read`. The command
+    line has no command that shows a secret value.
   - **Size limit.** The answer of the run goes through the response size
     limit of every `call_operation` answer
     (`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`), on REST and on MCP. Over

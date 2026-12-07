@@ -2007,18 +2007,24 @@ func TestRequesterNoteForACallSentAgain(t *testing.T) {
 
 // TestApprovedStepNamesOnlyWaysThatGiveTheValue — after the approve of a
 // reveal, the CLI prints the server's step when the answer has one. Its
-// own text names the REST route for every operation, and `meho secret read`
-// and the console button as ways only for vault.kv.read.
+// own text names the REST route for every operation, and the console button
+// as a way only for vault.kv.read. It names no command of the command line.
 func TestApprovedStepNamesOnlyWaysThatGiveTheValue(t *testing.T) {
 	yes := true
 	export := &api.ApprovalRequestView{RevealSecret: &yes, OpId: "secret.handoff.export"}
 	note := approvedStep(nil, stubID, export)
 	if !strings.Contains(note, ": POST /api/v1/approvals/"+stubID+"/reveal (only for a vault.kv.read request also") {
-		t.Errorf("an export must name the REST route, and the command line only for vault.kv.read; got %q", note)
+		t.Errorf("an export must name the REST route, and the console button only for vault.kv.read; got %q", note)
 	}
 	read := &api.ApprovalRequestView{RevealSecret: &yes, OpId: "vault.kv.read"}
-	if note := approvedStep(nil, stubID, read); !strings.Contains(note, "meho secret read --approval "+stubID) {
-		t.Errorf("vault.kv.read must name `meho secret read`; got %q", note)
+	readNote := approvedStep(nil, stubID, read)
+	if !strings.Contains(readNote, ": POST /api/v1/approvals/"+stubID+"/reveal or the \"Show value\" button in the console.") {
+		t.Errorf("vault.kv.read must name the REST route and the console button; got %q", readNote)
+	}
+	for _, text := range []string{note, readNote} {
+		if strings.Contains(text, "meho secret") || strings.Contains(text, "--approval") {
+			t.Errorf("the step must name no command of the command line; got %q", text)
+		}
 	}
 	server := "Approved. The operation did not run. It runs once: `POST /api/v1/approvals/x/reveal`."
 	if note := approvedStep(&server, stubID, export); note != server {

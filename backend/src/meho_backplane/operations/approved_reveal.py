@@ -15,8 +15,8 @@ person who asked:
   which answers with :func:`result_waiting_for_requester` for such a request.
   So the answer to the approving person holds no secret value.
 * The operation runs when the person who asked fetches the value
-  (:func:`fetch_approved_reveal`): ``POST /api/v1/approvals/{id}/reveal``,
-  ``meho secret read --approval <id>``, or, with ``MCP_REVEAL_FETCH`` on,
+  (:func:`fetch_approved_reveal`): ``POST /api/v1/approvals/{id}/reveal``
+  or, with ``MCP_REVEAL_FETCH`` on,
   ``call_operation`` with ``approval_request_id`` on MCP
   (:mod:`meho_backplane.mcp.tools._call_operation_reveal`). The console's
   value page (``/ui/secret-values/{id}``) fetches it for every operation,
@@ -681,24 +681,22 @@ def _claim_outcome(result: OperationResult) -> str:
     return "run"
 
 
-#: The one operation whose value the command line and the console fetch.
-_CLI_CONSOLE_OP: Final[str] = "vault.kv.read"
+#: The one operation whose value the console button fetches.
+_CONSOLE_BUTTON_OP: Final[str] = "vault.kv.read"
 
 
 def _reveal_ways(request: ApprovalRequest) -> str:
     """The ways that give the answer of *request*, a request stored with ``reveal_secret``.
 
     The REST route for every operation, the MCP input while
-    ``MCP_REVEAL_FETCH`` is on, and the command line and the console button
-    for ``vault.kv.read`` only. The answer of an approve and the refusal of
+    ``MCP_REVEAL_FETCH`` is on, and the console button for
+    ``vault.kv.read`` only. The answer of an approve and the refusal of
     ``run_approved_request`` both name these ways.
     """
     ways = [f"`POST /api/v1/approvals/{request.id}/reveal`"]
-    if request.op_id == _CLI_CONSOLE_OP:
-        ways.append(f"`meho secret read --approval {request.id}`")
     if get_settings().mcp_reveal_fetch:
         ways.append(f"`call_operation` with `approval_request_id: {request.id}` on MCP")
-    if request.op_id == _CLI_CONSOLE_OP:
+    if request.op_id == _CONSOLE_BUTTON_OP:
         ways.append("the 'Show value' button in the console")
     return ways[0] if len(ways) == 1 else ", ".join(ways[:-1]) + ", or " + ways[-1]
 

@@ -36,23 +36,23 @@ func viewWaitsForRequester(d *api.ApprovalRequestView) bool {
 		d.ResultState != nil && *d.ResultState == api.ApprovalResultStateNotStarted
 }
 
-// cliRevealOp is the one operation whose value `meho secret read` and the
-// console button fetch. Every other reveal is fetched on the REST route.
-const cliRevealOp = "vault.kv.read"
+// consoleRevealOp is the one operation whose value the console button
+// fetches. Every other reveal is fetched on the REST route.
+const consoleRevealOp = "vault.kv.read"
 
 // revealWays names the ways that give the value of the approved reveal id.
-// d is the request. The REST route works for every operation; the command
-// line and the console button give only the value of vault.kv.read, so for
-// another operation they are named with that limit.
+// d is the request. The REST route works for every operation; the console
+// button gives only the value of vault.kv.read, so for another operation
+// it is named with that limit.
 func revealWays(id string, d *api.ApprovalRequestView) string {
 	safe := output.SafeText(id)
-	if d != nil && d.OpId == cliRevealOp {
-		return fmt.Sprintf("`meho secret read --approval %s`, POST /api/v1/approvals/%s/reveal, "+
-			"or the \"Show value\" button in the console", safe, safe)
+	if d != nil && d.OpId == consoleRevealOp {
+		return fmt.Sprintf("POST /api/v1/approvals/%s/reveal "+
+			"or the \"Show value\" button in the console", safe)
 	}
 	return fmt.Sprintf("POST /api/v1/approvals/%s/reveal (only for a %s request also "+
-		"`meho secret read --approval %s` or the \"Show value\" button in the console)",
-		safe, cliRevealOp, safe)
+		"the \"Show value\" button in the console)",
+		safe, consoleRevealOp)
 }
 
 // requesterFetchNote says what happens after the approve of such a request.

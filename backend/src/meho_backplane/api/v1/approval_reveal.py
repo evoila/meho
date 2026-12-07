@@ -6,8 +6,7 @@
 An approved secret reveal runs only here, once, for the person who sent the
 request, and only within the fetch window after the approval
 (:mod:`meho_backplane.operations.approved_reveal`). The answer holds the
-value; MEHO stores the run result without it. ``meho secret read --approval
-<id>`` calls this route.
+value; MEHO stores the run result without it.
 
 HTTP status codes:
 

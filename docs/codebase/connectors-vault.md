@@ -745,8 +745,7 @@ All eleven register into operation group `kv`.
 once with no approval. A call with the flag is at least `caution` and
 waits for a second person's approval (`operations/credential_read.py`).
 Approving runs nothing. After the approval, the person who asked gets the
-value with "Show value" in the console or
-`meho secret read --approval <id> --field <name>`: the read runs then,
+value with "Show value" in the console: the read runs then,
 once, within 15 minutes of the approval, and MEHO stores no value
 ([approvals.md](approvals.md#an-approved-secret-reveal-runs-when-the-person-who-asked-fetches-it)).
 `vault.kv.list`, `vault.kv.compare` and `vault.kv.read_hidden` return

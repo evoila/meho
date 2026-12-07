@@ -1101,6 +1101,18 @@ not count as a setting. `usage_errors_test.go` walks every command and
 checks that an unknown flag prints a message that names the flag. Missing
 required flags (`MarkFlagRequired`) are not covered by this path yet.
 
+`meho secret` has one sub-command, `move`. The group has `Args:
+cobra.NoArgs` and a `RunE` that prints its help, so cobra checks its
+arguments. A word that is no sub-command, for example the removed
+`read`, gets the same `usage_error`, exit code 1, and nothing on stdout:
+
+```text
+meho: usage_error: unknown command "read" for "meho secret" (run 'meho secret --help' for usage)
+```
+
+When flags of the removed command follow, the error names the first
+unknown flag instead. `secret_read_removed_test.go` checks both.
+
 ### Server text on the terminal
 
 Text that comes from the server can hold characters a terminal does not
@@ -1222,8 +1234,8 @@ versions:
   touched, so `meho status --json` stays one JSON document.
 
 A status the CLI does not know in an `OperationResult` gets the same
-treatment: `dispatch.UnknownStatusError` (used by `dispatch.Render`,
-`meho operation call`, and `meho secret read`) says the backplane is
+treatment: `dispatch.UnknownStatusError` (used by `dispatch.Render`
+and `meho operation call`) says the backplane is
 probably newer than the CLI, that the operation may have run or be
 waiting for approval, and points at `meho status`. The exit code stays
 `4` (`unexpected_response`) because the CLI cannot tell whether the

@@ -71,9 +71,11 @@ class ChainBlockReason(StrEnum):
       (:func:`~meho_backplane.operations.approval_stored_values.expire_unclaimed_approved_requests`).
       Someone did decide it, so it must not read as "no decision".
     * :attr:`WITHDRAWN` -- the sender took it back (#4987); it never ran.
-    * :attr:`WAITS_FOR_APPROVAL` -- it was approved and a step of its own
-      run asked for its own approval, so it is parked rather than failed.
-      Nothing went wrong, and the new request can be named.
+    * :attr:`WAITS_FOR_APPROVAL` -- it was approved, its run started, and a
+      step of that run asked for its own approval, so it is parked rather
+      than failed. Nothing went wrong, and the new request can be named.
+      The run did begin, so whatever it did before parking may already
+      have taken effect.
     * :attr:`FAILED` -- it was approved and its run ended with an error.
     * :attr:`UNCERTAIN` -- it was approved and MEHO does not know whether
       the change happened (#5025). Nobody may assume it did.
@@ -106,7 +108,7 @@ CHAIN_BLOCK_REASON_TEXT: Final[dict[ChainBlockReason, str]] = {
     ),
     ChainBlockReason.WITHDRAWN: "was withdrawn by the sender, so it never ran",
     ChainBlockReason.WAITS_FOR_APPROVAL: (
-        "was approved, and a step of its own run is waiting for its own approval"
+        "was approved and started, and a step of its own run is waiting for its own approval"
     ),
     ChainBlockReason.FAILED: "was approved, but its run did not end OK",
     ChainBlockReason.UNCERTAIN: (
@@ -119,12 +121,19 @@ CHAIN_BLOCK_REASON_TEXT: Final[dict[ChainBlockReason, str]] = {
     ChainBlockReason.NOT_RUN_YET: "was approved, but it has not run yet",
 }
 
-#: The reasons where the earlier step may already have changed something:
-#: its run ended with an error, its outcome is not known, or it was started
-#: and stored no result. "Did not run" would be a false statement for these,
+#: The reasons where the earlier step's run started, so it may already have
+#: changed something: it ended with an error, its outcome is not known, it
+#: stored no result, or it ran far enough for one of its own steps to ask
+#: for its own approval. "Did not run" would be a false statement for these,
 #: and an approver who reads it can repeat a write that already took effect.
+#:
+#: The reasons left out are the ones where nothing ran at all: the request
+#: was refused, withdrawn, or expired, or it was approved and no resumer has
+#: claimed it (including the approved request the unclaimed sweep ended,
+#: which it only picks up while ``resumed_at`` is empty).
 MAY_HAVE_RUN: Final[frozenset[ChainBlockReason]] = frozenset(
     {
+        ChainBlockReason.WAITS_FOR_APPROVAL,
         ChainBlockReason.FAILED,
         ChainBlockReason.UNCERTAIN,
         ChainBlockReason.NOT_ENDED,
@@ -238,6 +247,32 @@ def block_reason(row: ApprovalRequest) -> ChainBlockReason | None:
     return ChainBlockReason.NOT_RUN_YET
 
 
+async def _tickets_to_read(
+    session: AsyncSession, *, tenant_id: uuid.UUID, work_ref: str | None
+) -> tuple[str, ...]:
+    """The cleaned ticket ids whose rows are worth reading.
+
+    One given ticket, or every ticket of the tenant that still has a
+    pending request. Finished requests never leave the queue, so reading
+    them all would grow with every decision the tenant has ever made, and
+    only a pending request can be reported.
+    """
+    if work_ref is not None:
+        return (_ticket_key(work_ref),)
+    pending_refs = await session.execute(
+        select(ApprovalRequest.work_ref)
+        .where(
+            ApprovalRequest.tenant_id == tenant_id,
+            ApprovalRequest.status == ApprovalRequestStatus.PENDING.value,
+            ApprovalRequest.work_ref.is_not(None),
+        )
+        .distinct()
+    )
+    return tuple(
+        dict.fromkeys(_ticket_key(ref) for ref in pending_refs.scalars() if ref is not None)
+    )
+
+
 async def pending_chain_blocks(
     session: AsyncSession,
     *,
@@ -276,21 +311,7 @@ async def pending_chain_blocks(
     # Only a pending request can be reported, so only a ticket that has one
     # is worth reading -- and that keeps the read bounded by the open work
     # rather than by every decision the tenant has ever made.
-    if work_ref is not None:
-        keys: tuple[str, ...] = (_ticket_key(work_ref),)
-    else:
-        pending_refs = await session.execute(
-            select(ApprovalRequest.work_ref)
-            .where(
-                ApprovalRequest.tenant_id == tenant_id,
-                ApprovalRequest.status == ApprovalRequestStatus.PENDING.value,
-                ApprovalRequest.work_ref.is_not(None),
-            )
-            .distinct()
-        )
-        keys = tuple(
-            dict.fromkeys(_ticket_key(ref) for ref in pending_refs.scalars() if ref is not None)
-        )
+    keys = await _tickets_to_read(session, tenant_id=tenant_id, work_ref=work_ref)
     if not keys:
         return {}
     # Match on the trimmed stored text, so the two forms of one ticket --

@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.operations.approval_chain_blocks import (
+    MAY_HAVE_RUN,
     ChainBlockReason,
     chain_block_headline,
     chain_block_message,
@@ -40,9 +41,13 @@ _OTHER_TENANT = uuid.UUID("00000000-0000-0000-0000-00000000b481")
 _BASE = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
 _TICKET = "gh:evoila/meho#1"
 
+_NEVER_RAN = "Earlier step did not run"
+_CHECK = "Check earlier step"
+
 _OK = {"status": "ok"}
 _ERROR = {"status": "error", "error": "connect failed"}
 _UNCERTAIN = {"status": "error", "extras": {"execution_outcome": "uncertain"}}
+_PARKED = {"status": "awaiting_approval"}
 
 
 @pytest.fixture(autouse=True)
@@ -419,6 +424,32 @@ def test_every_reason_has_a_sentence() -> None:
     assert all(text.strip() for text in CHAIN_BLOCK_REASON_TEXT.values())
 
 
+#: The reasons where no run was ever claimed, so "did not run" is true.
+#: Kept here rather than in the module so the two lists are written by
+#: different hands and a new reason cannot satisfy both at once.
+_NEVER_RAN_REASONS = frozenset(
+    {
+        ChainBlockReason.REJECTED,
+        ChainBlockReason.EXPIRED,
+        ChainBlockReason.EXPIRED_AFTER_APPROVAL,
+        ChainBlockReason.WITHDRAWN,
+        ChainBlockReason.NOT_RUN_YET,
+    }
+)
+
+
+def test_every_reason_says_whether_the_step_ran() -> None:
+    """A new reason must be put on one side of the badge or the other.
+
+    The badge claims a fact about the earlier step. A reason that is in
+    neither list silently takes "Earlier step did not run", which is how a
+    parked run -- one that had started -- came to be announced as a step
+    that never ran. Adding a reason now fails here until it is classified.
+    """
+    assert set(ChainBlockReason) == MAY_HAVE_RUN | _NEVER_RAN_REASONS
+    assert not (MAY_HAVE_RUN & _NEVER_RAN_REASONS)
+
+
 # ---------------------------------------------------------------------------
 # Saying the right thing about what already happened
 # ---------------------------------------------------------------------------
@@ -523,16 +554,21 @@ async def test_a_parked_step_with_no_named_request_still_says_where_to_look(
 
 
 @pytest.mark.parametrize(
-    ("status", "resume_result", "resumed_at", "headline"),
+    ("status", "resume_result", "resumed_at", "reviewed_by", "headline"),
     [
-        # Certainly never ran.
-        (ApprovalRequestStatus.REJECTED.value, None, None, "Earlier step did not run"),
-        (ApprovalRequestStatus.WITHDRAWN.value, None, None, "Earlier step did not run"),
-        (ApprovalRequestStatus.APPROVED.value, None, None, "Earlier step did not run"),
-        # May already have changed something.
-        (ApprovalRequestStatus.APPROVED.value, _ERROR, _BASE, "Check earlier step"),
-        (ApprovalRequestStatus.APPROVED.value, _UNCERTAIN, _BASE, "Check earlier step"),
-        (ApprovalRequestStatus.APPROVED.value, None, _BASE, "Check earlier step"),
+        # Certainly never ran: no run was ever claimed.
+        (ApprovalRequestStatus.REJECTED.value, None, None, None, _NEVER_RAN),
+        (ApprovalRequestStatus.WITHDRAWN.value, None, None, None, _NEVER_RAN),
+        (ApprovalRequestStatus.EXPIRED.value, None, None, None, _NEVER_RAN),
+        (ApprovalRequestStatus.EXPIRED.value, None, None, "sam@example.test", _NEVER_RAN),
+        (ApprovalRequestStatus.APPROVED.value, None, None, None, _NEVER_RAN),
+        # The run started, so it may already have changed something.
+        (ApprovalRequestStatus.APPROVED.value, _ERROR, _BASE, None, _CHECK),
+        (ApprovalRequestStatus.APPROVED.value, _UNCERTAIN, _BASE, None, _CHECK),
+        (ApprovalRequestStatus.APPROVED.value, None, _BASE, None, _CHECK),
+        # Parked on a further approval: it ran far enough for one of its
+        # own steps to ask for one, so whatever it did before may stand.
+        (ApprovalRequestStatus.APPROVED.value, _PARKED, _BASE, None, _CHECK),
     ],
 )
 @pytest.mark.asyncio
@@ -541,6 +577,7 @@ async def test_the_badge_never_says_a_step_did_not_run_when_it_may_have(
     status: str,
     resume_result: dict[str, Any] | None,
     resumed_at: datetime | None,
+    reviewed_by: str | None,
     headline: str,
 ) -> None:
     """A run that failed, is unknown, or stored nothing may have taken effect.
@@ -551,7 +588,13 @@ async def test_the_badge_never_says_a_step_did_not_run_when_it_may_have(
     """
     await _add(
         session,
-        _row(minute=1, status=status, resume_result=resume_result, resumed_at=resumed_at),
+        _row(
+            minute=1,
+            status=status,
+            resume_result=resume_result,
+            resumed_at=resumed_at,
+            reviewed_by=reviewed_by,
+        ),
     )
     (after,) = await _add(session, _row(minute=2))
 

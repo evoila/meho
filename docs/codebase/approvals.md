@@ -5855,9 +5855,14 @@ first, empty when there are none).
   has two forms, from `chain_block_headline`: "Earlier step did not run"
   when every earlier step certainly never ran, and "Check earlier step"
   when any of them is in `MAY_HAVE_RUN` (`failed`, `uncertain`,
-  `not_ended`) -- those may already have changed something, and telling an
-  approver such a step "did not run" is what sends them to make the change
-  a second time. The row the live refresh re-renders
+  `not_ended`, `waits_for_approval`) -- in all four the run started, so it
+  may already have changed something, and telling an approver such a step
+  "did not run" is what sends them to make the change a second time. A
+  parked run counts: it ran far enough for one of its own steps to ask for
+  an approval. The reasons left out are the ones where no run was ever
+  claimed -- refused, withdrawn, expired (either kind), and approved with
+  nothing claimed yet. Every reason belongs to exactly one of the two
+  sides, and a test fails when a new one belongs to neither. The row the live refresh re-renders
   (`GET /ui/approvals/{id}/row`) carries the step number and the warning
   too, so a refresh does not take them off the screen.
 - **One ticket, two stored forms.** Rows are grouped by the cleaned ticket

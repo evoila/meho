@@ -78,6 +78,7 @@ from meho_backplane.connectors.rke2.connector import (
     parse_rke2_version,
 )
 from meho_backplane.connectors.rke2.ops_read import (
+    _CONFIG_CANNOT_CHECK_EXIT,
     POSTURE_CONFIG_PATHS,
     REDACTED_SENTINEL,
     RKE2_TOKEN_PATH,
@@ -1146,13 +1147,52 @@ async def test_config_get_read_failure_with_no_exit_status_raises() -> None:
 
 
 @pytest.mark.asyncio
-async def test_config_get_content_with_no_exit_status_is_ok() -> None:
-    """Output with no error line and no exit status is a complete read."""
+async def test_config_get_content_with_no_exit_status_raises() -> None:
+    """Output with no exit status is not known to be complete, so it is an error."""
+    token = _made_up_token()
     connector = Rke2SshConnector()
     with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
-        mock_cmd.return_value = _proc(stdout="tls-san: []\n", exit_status=None)
-        result = await connector.config_get(_TARGET, {})
-    assert result["content"] == {"tls-san": []}
+        mock_cmd.return_value = _proc(stdout=f"tls-san: []\ntoken: {token}\n", exit_status=None)
+        with pytest.raises(Rke2ConfigReadError) as excinfo:
+            await connector.config_get(_TARGET, {})
+    assert "(exit None)" in str(excinfo.value)
+    assert token not in repr(excinfo.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_status", [None, 0], ids=["no-exit-status", "exit-0"])
+async def test_config_get_partial_read_with_error_output_raises(exit_status: int | None) -> None:
+    """Some output next to an error line from the host is a failed read, not an OK answer."""
+    token = _made_up_token()
+    connector = Rke2SshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(
+            stdout=f"tls-san: []\ntoken: {token}\n",
+            stderr="cat: config.yaml: Input/output error\n",
+            exit_status=exit_status,
+        )
+        with pytest.raises(Rke2ConfigReadError) as excinfo:
+            await connector.config_get(_TARGET, {})
+    message = str(excinfo.value)
+    assert "the login could not read the config file /etc/rancher/rke2/config.yaml" in message
+    assert "Input/output error" in message
+    assert token not in repr(excinfo.value)
+
+
+@pytest.mark.asyncio
+async def test_config_get_nul_byte_is_invalid_yaml() -> None:
+    """A file with a byte the YAML reader refuses ends as "not valid YAML", with no file text."""
+    token = _made_up_token()
+    connector = Rke2SshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(stdout=f"token: {token}\x00\n")
+        with pytest.raises(Rke2ConfigReadError) as excinfo:
+            await connector.config_get(_TARGET, {})
+    message = str(excinfo.value)
+    assert message.startswith("the config file /etc/rancher/rke2/config.yaml is not valid YAML")
+    assert token not in message
+    assert token not in repr(excinfo.value)
+    assert excinfo.value.__cause__ is None
 
 
 def _run_config_read_script(path: Path) -> subprocess.CompletedProcess[str]:
@@ -1182,6 +1222,61 @@ def test_config_read_script_missing_file_gives_empty_output(tmp_path: Path, rela
     """A missing file (also behind a missing folder) gives exit 0 and no output."""
     proc = _run_config_read_script(tmp_path / relative)
     assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
+
+
+def test_config_read_script_link_into_closed_folder_cannot_check(tmp_path: Path) -> None:
+    """A link to a file in a folder the login may not enter is "cannot check", not missing."""
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    (closed / "real.yaml").write_text("tls-san: []\n")
+    config = tmp_path / "config.yaml"
+    config.symlink_to(closed / "real.yaml")
+    closed.chmod(0)
+    try:
+        proc = _run_config_read_script(config)
+    finally:
+        closed.chmod(0o700)
+    assert proc.returncode == _CONFIG_CANNOT_CHECK_EXIT
+    assert proc.stdout == ""
+    assert "a link whose target the login cannot reach" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "target", ["gone.yaml", "plain-file/real.yaml"], ids=["gone", "not-a-folder"]
+)
+def test_config_read_script_link_with_no_reachable_target_cannot_check(
+    tmp_path: Path, target: str
+) -> None:
+    """A link whose target cannot be reached is "cannot check", not a missing file."""
+    (tmp_path / "plain-file").write_text("")
+    config = tmp_path / "config.yaml"
+    config.symlink_to(tmp_path / target)
+    proc = _run_config_read_script(config)
+    assert proc.returncode == _CONFIG_CANNOT_CHECK_EXIT
+    assert proc.stdout == ""
+
+
+@pytest.mark.parametrize("mode", [0o300, 0o600], ids=["no-read", "no-enter"])
+def test_config_read_script_folder_not_listable_cannot_check(tmp_path: Path, mode: int) -> None:
+    """A folder the login may not list (read and enter) gives "cannot check"."""
+    folder = tmp_path / "rke2"
+    folder.mkdir()
+    folder.chmod(mode)
+    try:
+        proc = _run_config_read_script(folder / "config.yaml")
+    finally:
+        folder.chmod(0o700)
+    assert proc.returncode == _CONFIG_CANNOT_CHECK_EXIT
+    assert proc.stdout == ""
+    assert "no right to list" in proc.stderr
+
+
+def test_config_read_script_file_in_path_cannot_check(tmp_path: Path) -> None:
+    """A part of the path that is a file, not a folder, gives "cannot check"."""
+    (tmp_path / "config.yaml.d").write_text("")
+    proc = _run_config_read_script(tmp_path / "config.yaml.d" / "99-custom.yaml")
+    assert proc.returncode == _CONFIG_CANNOT_CHECK_EXIT
+    assert "is not a folder" in proc.stderr
 
 
 @pytest.mark.asyncio

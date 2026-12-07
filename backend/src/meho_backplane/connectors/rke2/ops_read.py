@@ -878,22 +878,32 @@ def _config_read_command(path: str) -> str:
     """Return the ``sh`` script that reads *path*, or tells why it cannot.
 
     * The file is there: ``cat`` it (a ``cat`` failure exits non-zero).
-    * The file is missing: print nothing and exit 0. The script walks up to
-      the nearest folder the login can see; the file is missing for sure only
-      when the login may enter that folder.
-    * The login may not enter that folder: write an error line and exit
-      :data:`_CONFIG_CANNOT_CHECK_EXIT`, because ``[ -e ]`` is false for a
-      file behind such a folder even when the file is there.
+    * The file is missing for sure: print nothing and exit 0. That needs a
+      positive sign: the path is not a file and not a link, and the nearest
+      folder on the path is one the login may list (read and enter). Every
+      part of the path between them is missing too, not a file or a link.
+    * Anything else -- a link whose target the login cannot reach, a folder
+      the login may not list, a part of the path that is a file or a link --
+      writes an error line and exits :data:`_CONFIG_CANNOT_CHECK_EXIT`,
+      because ``[ -e ]`` is false there even when the file may be there.
     """
     quoted_path = shlex.quote(path)
     quoted_dir = shlex.quote(posixpath.dirname(path))
+    code = _CONFIG_CANNOT_CHECK_EXIT
     return (
-        f"if [ -e {quoted_path} ]; then cat -- {quoted_path}; else "
-        f"d={quoted_dir}; "
-        'while [ ! -d "$d" ]; do d="${d%/*}"; [ -n "$d" ] || d=/; done; '
-        'if [ ! -x "$d" ]; then '
-        'echo "cannot check whether the file exists: no right to enter $d" >&2; '
-        f"exit {_CONFIG_CANNOT_CHECK_EXIT}; fi; fi"
+        f"if [ -e {quoted_path} ]; then cat -- {quoted_path}; "
+        f"elif [ -L {quoted_path} ]; then "
+        'echo "cannot check whether the file exists: it is a link whose target '
+        f'the login cannot reach" >&2; exit {code}; '
+        f"else d={quoted_dir}; "
+        'while [ ! -d "$d" ]; do '
+        'if [ -e "$d" ] || [ -L "$d" ]; then '
+        'echo "cannot check whether the file exists: $d is not a folder" >&2; '
+        f"exit {code}; fi; "
+        'd="${d%/*}"; [ -n "$d" ] || d=/; done; '
+        'if [ ! -r "$d" ] || [ ! -x "$d" ]; then '
+        'echo "cannot check whether the file exists: no right to list $d" >&2; '
+        f"exit {code}; fi; fi"
     )
 
 
@@ -901,24 +911,34 @@ def _parse_config_yaml(stdout: str, path: str) -> dict[str, Any]:
     """Parse the config file text into a mapping, or raise ``Rke2ConfigReadError``.
 
     Text with no YAML document (empty, or only comments) is the empty
-    mapping. Every error of the YAML read step -- a parse error or a value
-    that cannot be converted (``token: !!int ...``) -- becomes one message
-    that names the line when the parser has one. The parser's own message is
-    never used: it can quote a value of the file, and the file can hold the
-    cluster's join token.
+    mapping. Every error of the YAML read step -- the reader refusing a byte
+    (a NUL), a parse error or a value that cannot be converted
+    (``token: !!int ...``) -- becomes one message that names the line when the
+    parser has one. The parser's own message is never used: it can quote a
+    value of the file, and the file can hold the cluster's join token.
     """
-    loader = yaml.SafeLoader(stdout)
     try:
-        node = loader.get_single_node()
-        parsed = {} if node is None else loader.construct_document(node)
+        has_document, parsed = _load_single_yaml_document(stdout)
     except Exception as exc:
         line = _yaml_error_line(exc) if isinstance(exc, yaml.YAMLError) else ""
         raise Rke2ConfigReadError(f"the config file {path} is not valid YAML{line}") from None
-    finally:
-        loader.dispose()
+    if not has_document:
+        return {}
     if not isinstance(parsed, dict):
         raise Rke2ConfigReadError(f"the config file {path} is not a YAML mapping")
     return parsed
+
+
+def _load_single_yaml_document(text: str) -> tuple[bool, Any]:
+    """Load *text* with the safe loader: ``(False, None)`` when it holds no document."""
+    loader = yaml.SafeLoader(text)
+    try:
+        node = loader.get_single_node()
+        if node is None:
+            return False, None
+        return True, loader.construct_document(node)
+    finally:
+        loader.dispose()
 
 
 def _yaml_error_line(exc: yaml.YAMLError) -> str:
@@ -993,7 +1013,8 @@ async def rke2_config_get(
     :class:`~meho_backplane.connectors.rke2.ops_write.ConfigPathRejectedError`,
     and a failed read, a path the login cannot check, invalid YAML or a file
     that is not a mapping raise :class:`Rke2ConfigReadError`. A missing file
-    and an empty file yield ``content: {}``. The dispatcher maps both errors
+    and an empty file yield ``content: {}``; any other read outcome than
+    exit status 0 with no error output is an error. The dispatcher maps both errors
     to a
     ``connector_error`` result.
     """
@@ -1010,9 +1031,10 @@ async def rke2_config_get(
             f"the login cannot check whether the config file {path} exists: "
             f"{stderr_txt or 'no stderr'}"
         )
-    # With no exit status from the SSH server, an empty output with an error
-    # line from the host is a failed read too.
-    if exit_status not in (0, None) or (exit_status is None and not stdout and stderr_txt):
+    # Only a known-good read is served: exit status 0 and no error output.
+    # No exit status, or any error line (also next to some output), is a
+    # failed or partial read.
+    if exit_status != 0 or stderr_txt:
         raise Rke2ConfigReadError(
             f"the login could not read the config file {path} (exit {exit_status}): "
             f"{stderr_txt or 'no stderr'}"

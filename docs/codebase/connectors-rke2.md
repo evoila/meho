@@ -48,15 +48,19 @@ A later read op (#2854) reads config **content** rather than modes:
   rejected path raises `ConfigPathRejectedError`; a failed read (for example
   the login may not read the file), invalid YAML or a file that is not a
   mapping raise `Rke2ConfigReadError`. The failed-read message adds the
-  host's error line, cut to 400 characters. A failed read is also an empty
-  output with an error line when the SSH server sends no exit status.
-  A missing file and an empty file give `content: {}`. The read script tells
-  a missing file from a path the login cannot check: when the login may not
-  enter the nearest folder it can see on the path, the call ends as an error
-  that says so. A file that holds only a YAML null is not a mapping. The
-  invalid-YAML message (a parse error, or a value that cannot be converted,
-  such as `!!int` on text) gives the line number only, when the parser has
-  one. It never quotes the parser's message or a line of the file, because
+  host's error line, cut to 400 characters. The call answers with content
+  only when the read reported exit status 0, wrote no error output and the
+  text is a YAML mapping. No exit status from the SSH server, or any error
+  line (also next to some output), ends the call as an error.
+  A missing file and an empty file give `content: {}`. The read script says
+  "missing" only on a positive sign: the path is not a file and not a link,
+  and the nearest folder on the path is one the login may list (read and
+  enter). A link whose target the login cannot reach, a folder it may not
+  list, or a part of the path that is a file ends the call as an error that
+  says the login cannot check. A file that holds only a YAML null is not a
+  mapping. The invalid-YAML message (a byte the reader refuses such as NUL,
+  a parse error, or a value that cannot be converted, such as `!!int` on
+  text) gives the line number only, when the parser has one. It never quotes the parser's message or a line of the file, because
   the file can hold the join token. See [Redaction guarantee](#redaction-guarantee).
 
 All three `safety_level="safe"` / `requires_approval=false`. `rke2.about` and

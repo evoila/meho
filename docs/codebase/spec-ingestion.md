@@ -1656,6 +1656,20 @@ the operation.
   operation or a missing attribute refuses the whole request (400 with the
   op id; for a missing attribute also its name, never a value the caller
   sent); nothing is written.
+- **A missing connector package.** A group that holds an imported
+  operation of a connector package that is not installed is refused, as
+  suggested and with explicit answers alike. The list of imported groups
+  and the "not confirmed" table of the review drawer leave that operation
+  out (`listed_imported_row_clauses`). The REST route answers 400, the CLI
+  reports it, and the console shows the refusal beside the button. The
+  text names the group and how many of its operations belong to a
+  connector package that is not installed, and says what to do: install
+  the missing package, or remove the import. Nothing is stored, also not
+  on that operation. `confirm_group` in `ingest/group_attributes.py`
+  checks this for the single step and for the bulk step, with the same
+  text (`refuse_hidden_rows`), as the first check. In the bulk table
+  such a group has no tick box, and its row gives this text first, also
+  when another operation of the group has no delete answer.
 - **Who.** The role is checked against the group's scope after MEHO finds
   the group: an Admin of the tenant for a tenant import, a platform admin
   for an install import (whatever their role in the current tenant, also a
@@ -1895,19 +1909,20 @@ whose imported operations are all named counts as confirmed by
 file first. Then it writes the rows of all files in one transaction, which
 commits once after the last file (the pipeline's register phase). So a
 refusal of any file rolls back every file: no row, no cleared mark, and no
-audit row of a cleared mark. The provenance of each file is written after
-that commit. A refusal names its true cause: the import checks that no
-other file owns the op id (`OpIdCollision`) before it checks the overlay
-entry of the row (`attributes_not_confirmable`).
+audit row of a cleared mark. The checksum row (provenance) of each file is
+written in the same transaction. A refusal names its true cause: the
+import checks that no other file owns the op id (`OpIdCollision`) before
+it checks the overlay entry of the row (`attributes_not_confirmable`).
 
 The import first collects, then acts once (`register_ingested_specs` in
 `ingest/register_ingested.py`). While it writes the rows of all files,
 nothing happens outside the transaction. It collects the changed answers
 of all files, and right before the commit it clears each group's mark
 once, with one audit row per group that names every changed operation of
-the whole import. Only after the commit does it register the connector
-class in memory, write the provenance of each file, set up the login
-type, and start the grouping step.
+the whole import. The checksum row of each file is written in the same
+transaction, right after that file's rows. Only after the commit does it
+register the connector class in memory, set up the login type, and start
+the grouping step.
 
 **A new import.** A row whose method, path and parameter schema did not
 change keeps its stored attributes. Any other existing row gets empty
@@ -3298,16 +3313,18 @@ the REST/MCP/CLI entry points:
   `uri="spec:<resource>"`, #1975).
 - `content` set under any other label → `inline` (an operator upload).
 
-The register phase (`IngestionPipeline._run_register_phase`) upserts one
-`spec_provenance` row per accepted spec after the descriptor rows of all
-specs commit — each in its **own** transaction, because provenance is record-and-surface
-metadata and must not roll back the operations it describes. The row is
+The register phase (`IngestionPipeline._run_register_phase`) stores one
+`spec_provenance` row (the checksum row) per accepted spec in the import's
+own transaction, under the connector lock, right after the spec's
+descriptor rows (`record_source` in `ingest/source_replacement.py`). A
+refused import rolls back its checksum rows with its operations, and the
+next import reads the checksums the last one stored. The row is
 keyed on `(tenant_id, product, version, impl_id, uri)` (two partial
 unique indexes, `tenant_id IS NULL` = global, mirroring the descriptor
 scope split), so re-ingesting the same spec updates the row in place
 (new `sha256` + `ingested_at`, no duplicate) and different content under
-the same label changes the stored digest. `upsert_spec_provenance` /
-`load_spec_provenance` live in `ingest/spec_provenance.py`; the
+the same label changes the stored digest. `load_spec_provenance` lives in
+`ingest/spec_provenance.py`; the
 `SpecProvenance` model is in `db/models.py` (Alembic `0056`).
 
 The review service reads the rows back via `load_spec_provenance` and
@@ -3319,6 +3336,90 @@ rows; the surfaces render that as "unknown (pre-provenance)" rather than
 fabricating a record. This is a spec-level table by design: a single
 spec fans out to hundreds of descriptor rows, so per-descriptor
 provenance columns would be the wrong shape.
+
+### Import a file again from a new address
+
+Each imported operation keeps the address of its file as its last tag
+(`spec:<address>`). A second import that brings the same operation from
+another address is refused with `OpIdCollision`, because two different
+files of one connector must not write over each other's operations. An
+address goes stale easily (a path on the machine that ran the CLI, a
+temp folder), so `ingest/source_replacement.py` lets a spec take over
+the operations of an earlier source in two cases:
+
+1. **The same file.** `sources_replaced_by` reads the stored
+   `spec_provenance` rows of the connector. The newest row of an earlier
+   source with the same `sha256` as the new spec, under another address,
+   marks an earlier source of the same file. This works for every
+   caller, agents too.
+2. **A person names it.** `SpecSource.replaces` holds the earlier
+   address: `meho connector ingest --replaces <address>` (manual mode,
+   one `--spec`), or the field "Replaces an earlier source" in the
+   console's import form (explicit mode, one spec URL). It is for a
+   changed file, or a connector imported before MEHO kept a checksum.
+   `ensure_person_may_replace` refuses it for an agent, service or
+   runner login (`PermissionError`, HTTP 403 at the REST route, before
+   the async job starts). The MCP tool `meho_connector_ingest` has no
+   such argument.
+
+The decision belongs to one file. The register phase passes one
+`SourceClaim` per spec (address, `sha256`, origin, `replaces`) to
+`register_ingested_specs` (`claims`). Two specs of one import with the
+same address and a different `replaces` are refused before any write
+(`ensure_one_decision_per_source`, `ConflictingReplacesError`, HTTP 422
+at the REST route).
+
+The check and the write see the same state. `_register_in_session` takes
+the connector lock first. Then, file by file, it reads the checksums
+(`sources_replaced_by`), writes the file's operations, and stores the
+file's checksum (`record_source`), all in the one transaction of the
+import. So the next file of the same import, and an import that waits
+for the lock, see the new checksum. A file that brings an operation an
+earlier file of the same import wrote under another address is refused
+as a clash (`_refuse_clash_within_import`), also when it names that
+address in `replaces`. An operation counts as written by a file only
+when the import took it: an operation the import refuses (one a typed
+connector owns) is listed in `refused_ops`, and two files that both hold
+it import their other operations. The refusal of a clash between two
+files of one import names both files and says to remove the overlap or
+to import only the file that is meant (`OpIdCollision.same_import`).
+
+One source has one name: `a.yaml` and `spec:a.yaml` are the same source
+(`source_identity`). `record_source` keeps one checksum row per source and
+removes the rows of the other spelling. For rows stored earlier under
+both spellings, `sources_replaced_by` reads the newest one.
+
+`_check_cross_source_collision` lets the rows of a replaced source
+through. The update then runs the code of every second import, from the
+same address too: the group, the texts, the on/off state and the
+confirmed answers stay, and the row stores the new address. When a row
+comes from a replaced source, the stored risk level and approval flag
+of the row only go up: the stricter of the stored value and the new
+file's value is kept (`_takes_over` in `_keeps_stored_policy`). This
+holds for every row of an import that replaces an earlier source, so a
+repeat of the same replacement, which finds the rows under the new
+address already, keeps the stricter values too. A risk
+level or an approval that a person raised is an
+`operation_policy_override` row; it is keyed on the operation's name,
+so every import keeps it. A
+third source that defines the same operation still clashes. Before the
+commit, `forget_unused_sources` deletes the `spec_provenance` row of each
+replaced source that no operation still uses (an operation that the new
+file no longer has keeps the old address, and its row stays).
+
+The refusal of a cross-source clash starts with a short lead (import
+with `--replaces` and this earlier address), then the earlier address on
+a line of its own, then the way out in words. It holds no command to
+paste: the person adds `--replaces` with the earlier address to their
+own import command, so its scope (`--tenant-id`) and other options stay.
+For an inline upload (the file's content in the request), the caller
+sends the same content once more with `replaces` set to that address.
+For a catalog import (an address that starts with `spec:`), the words
+say that `--replaces` works only in manual mode with one `--spec`. The
+address shows a line break or other control character as an escape
+(`\n`), so a stored label stays on its one line and cannot add a line
+that looks like MEHO's own text. A background job keeps only the start
+of a long message, so the lead and the address come first.
 
 ## Security: fetch address and local-file guard
 

@@ -155,8 +155,12 @@ from meho_backplane.operations.ingest.register_ingested import (
 from meho_backplane.operations.ingest.safety_floors import apply_safety_floor
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
 from meho_backplane.operations.ingest.service import ReviewService
+from meho_backplane.operations.ingest.source_replacement import (
+    SourceClaim,
+    ensure_one_decision_per_source,
+    ensure_person_may_replace,
+)
 from meho_backplane.operations.ingest.spec_corrections import apply_spec_corrections
-from meho_backplane.operations.ingest.spec_provenance import upsert_spec_provenance
 from meho_backplane.retrieval.embedding import EmbeddingService
 
 __all__ = [
@@ -784,6 +788,8 @@ class IngestionPipelineService:
         registers nothing).
         """
         self.authorize_scope(tenant_id)
+        ensure_person_may_replace(self._operator, specs)
+        ensure_one_decision_per_source(specs)
         # Round-trip guard runs first — before the spec-vs-label
         # cross-check (which fetches each spec's ``info.version``) and
         # before either dispatch path — so a divergent product is
@@ -1147,13 +1153,17 @@ class IngestionPipelineService:
         declared attribute, an op id another spec owns) rolls back every
         spec: no row, no cleared mark, no audit row of the import. Each
         :func:`register_ingested_operations` call attaches its own
-        ``spec:<uri>`` tag to the row. After the commit, each spec's durable
-        provenance (#2291) — sha256 over the raw bytes, ``fetched`` /
-        ``inline`` / ``shipped`` origin, operator, timestamp — is upserted
-        via :func:`upsert_spec_provenance` in its own transaction, keyed on
-        ``(triple, uri, scope)`` so a re-ingest updates the row rather than
-        duplicating it. The aggregated counts roll up every spec's
-        individual result. ``connector_registered`` is ``True`` when ANY
+        ``spec:<uri>`` tag to the row. In the same transaction, under the
+        connector lock, each spec's durable provenance — sha256 over
+        the raw bytes, ``fetched`` / ``inline`` / ``shipped`` origin,
+        operator, timestamp — is stored, keyed on ``(triple, uri, scope)`` so
+        a re-ingest updates the row rather than duplicating it. A spec whose
+        file is the same as an earlier source's (same sha256), or that names
+        the earlier source it replaces, updates that source's rows and
+        stores its new address
+        (:mod:`~meho_backplane.operations.ingest.source_replacement`).
+        The aggregated counts roll up every spec's individual result.
+        ``connector_registered`` is ``True`` when ANY
         spec triggered the auto-shim registration — on a fresh connector
         the first spec flips it, subsequent specs see it already there.
 
@@ -1182,19 +1192,16 @@ class IngestionPipelineService:
             embedding_service=self._embedding_service,
             register_shim=register_shim,
             operator=self._operator,
+            claims=[
+                SourceClaim(
+                    uri=provenance.uri,
+                    sha256=provenance.sha256,
+                    origin=provenance.origin,
+                    replaces=spec.replaces,
+                )
+                for spec, (_protos, provenance) in zip(specs, parsed, strict=True)
+            ],
         )
-        for _protos, provenance in parsed:
-            await upsert_spec_provenance(
-                sessionmaker,
-                tenant_id=tenant_id,
-                product=product,
-                version=version,
-                impl_id=impl_id,
-                uri=provenance.uri,
-                sha256=provenance.sha256,
-                origin=provenance.origin,
-                operator_sub=self._operator.sub,
-            )
         login_setup: LoginSetupOutcome | None = None
         connector_registered = registered.connector_registered
 

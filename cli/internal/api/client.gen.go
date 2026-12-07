@@ -3857,6 +3857,7 @@ type BodyUiConnectorsRegistryIngestSubmitUiConnectorsRegistryIngestPost struct {
 	ImplId       *string `json:"impl_id,omitempty"`
 	Mode         *string `json:"mode,omitempty"`
 	Product      *string `json:"product,omitempty"`
+	Replaces     *string `json:"replaces,omitempty"`
 	Scope        *string `json:"scope,omitempty"`
 
 	// SessionCtx Per-request session identity exposed on ``request.state``.
@@ -12355,7 +12356,10 @@ type SkippedConnector struct {
 // instead of being silently dropped.
 type SpecSource struct {
 	Content *string `json:"content"`
-	Uri     string  `json:"uri"`
+
+	// Replaces The address of an earlier source of this connector that this spec replaces. The import then updates that source's operations instead of refusing them as a clash. Only a person may set it: a call with an agent or service login is refused.
+	Replaces *string `json:"replaces,omitempty"`
+	Uri      string  `json:"uri"`
 }
 
 // StartRunRequest Request body for “meho_runbook_start“ -- begin a new run on a template.

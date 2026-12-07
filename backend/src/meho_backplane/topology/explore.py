@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from typing import Any, Final
 
 from sqlalchemy import Select, and_, or_, select
@@ -30,7 +30,11 @@ from meho_backplane.topology.health import (
     load_tenant_node_health,
 )
 from meho_backplane.topology.identity import normalize_identity
-from meho_backplane.topology.resolvers import AmbiguousNodeError, NodeNotFoundError, resolve_node
+from meho_backplane.topology.resolvers import (
+    AmbiguousNodeError,
+    NodeNotFoundError,
+    pick_unique_node,
+)
 
 __all__ = [
     "analyze_impact",
@@ -308,15 +312,17 @@ async def _search_candidates(
 ) -> tuple[list[GraphNode], set[uuid.UUID], set[uuid.UUID]]:
     """``(nodes, exact identity IDs, substring identity IDs)`` for a search.
 
-    An exact identity match (one IP, MAC, FQDN, BIOS UUID ...) loads only
-    the matching nodes; otherwise *stmt* selects the candidates.
+    An exact identity match (one IP, MAC, FQDN, BIOS UUID ...) that passes
+    the target and live-node filters of *stmt* loads only the matching
+    nodes; otherwise *stmt* selects the candidates.
     """
     exact_ids = await _exact_identity_node_ids(session, tenant_id, q_clean) if q_clean else set()
-    if exact_ids:
-        nodes: list[GraphNode] = []
-        for chunk in _chunked_ids(exact_ids):
-            nodes.extend((await session.execute(stmt.where(GraphNode.id.in_(chunk)))).scalars())
-        return nodes, exact_ids, set()
+    nodes: list[GraphNode] = []
+    for chunk in _chunked_ids(exact_ids):
+        nodes.extend((await session.execute(stmt.where(GraphNode.id.in_(chunk)))).scalars())
+    if nodes:
+        return nodes, {n.id for n in nodes}, set()
+    exact_ids = set()
     nodes = list((await session.execute(stmt)).scalars().all())
     sub_ids = (
         await _substring_identity_node_ids(session, tenant_id, q_clean)
@@ -484,12 +490,18 @@ async def _resolve_live_name(
     kind: str | None,
     include_stale: bool,
 ) -> GraphNode | None:
-    """The node *name* resolves to, under the same live-node rule as the other lookups."""
-    try:
-        node = await resolve_node(session, tenant_id, name, kind=kind)
-    except NodeNotFoundError:
-        return None
-    return node if include_stale or node.last_seen is not None else None
+    """The node *name* resolves to, under the same live-node rule as the other lookups.
+
+    Retired rows leave the candidates before the check that the name is unique.
+    """
+    stmt = _live_scoped(
+        select(GraphNode).where(GraphNode.tenant_id == tenant_id, GraphNode.name == name),
+        include_stale=include_stale,
+        target_id=None,
+        kind=kind,
+    )
+    rows = list((await session.execute(stmt)).scalars().all())
+    return pick_unique_node(rows, name, kind) if rows else None
 
 
 async def _resolve_node_or_identity(
@@ -771,9 +783,13 @@ def _dependent_rows(
     dep_hits: list[tuple[uuid.UUID, int, str]],
     node_row_map: dict[uuid.UUID, GraphNode],
     health_map: dict[uuid.UUID, NodeHealth],
-    high_risk_target_ids: set[uuid.UUID],
+    high_risk_targets: Mapping[uuid.UUID, str],
 ) -> tuple[list[dict[str, Any]], Counter[str], list[str]]:
-    """``(rows, count by kind, high-risk names)`` of the dependents, in walk order."""
+    """``(rows, count by kind, high-risk examples)`` of the dependents, in walk order.
+
+    Each high-risk dependent node counts once by its id, and its example
+    names its target: ``<node name> on <target name>``.
+    """
     by_kind: Counter[str] = Counter()
     rows: list[dict[str, Any]] = []
     high_risk: list[str] = []
@@ -782,9 +798,10 @@ def _dependent_rows(
         if orm_row is None:
             continue
         by_kind[orm_row.kind] += 1
-        is_hr = orm_row.target_id in high_risk_target_ids
-        if is_hr and orm_row.name not in high_risk:
-            high_risk.append(orm_row.name)
+        hr_target = high_risk_targets.get(orm_row.target_id) if orm_row.target_id else None
+        is_hr = hr_target is not None
+        if is_hr:
+            high_risk.append(f"{orm_row.name} on {hr_target}")
         rows.append(
             {
                 "id": str(nid),
@@ -843,23 +860,20 @@ async def analyze_impact(
         )
         health_map = await compute_estate_health(session, tenant_id)
 
-        high_risk_target_ids = set(
-            (
-                await session.execute(
-                    select(Target.id).where(
-                        Target.tenant_id == tenant_id,
-                        Target.high_risk.is_(True),
-                        Target.deleted_at.is_(None),
-                    )
+        high_risk_targets = {
+            row.id: row.name
+            for row in await session.execute(
+                select(Target.id, Target.name).where(
+                    Target.tenant_id == tenant_id,
+                    Target.high_risk.is_(True),
+                    Target.deleted_at.is_(None),
                 )
             )
-            .scalars()
-            .all()
-        )
+        }
 
     node_row_map = {n.id: n for n in node_rows}
     impacted_rows, by_kind, high_risk_impacted = _dependent_rows(
-        dep_hits, node_row_map, health_map, high_risk_target_ids
+        dep_hits, node_row_map, health_map, high_risk_targets
     )
     unhealthy_dependents = [
         row for row in impacted_rows if row["health"]["effective_state"] in ("critical", "warning")

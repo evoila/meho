@@ -7,6 +7,8 @@ An identity match and a link ``runs-on`` edge name the same pair of nodes.
 Each source can stop reporting the edge on its own; the edge stays live
 while the other source still reports it. A repeated refresh with nothing
 changed writes no history row.
+
+The stitcher reads its node ids and identity values in batches.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -207,3 +210,38 @@ async def test_identity_match_and_link_edge_on_one_pair_keep_the_edge_live() -> 
     await refresh_worker(identity=False, link=False)
     edge = await _runs_on_edge(tenant_id)
     assert edge.last_seen is None
+
+
+@pytest.mark.asyncio
+async def test_stitch_lookups_run_in_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    from meho_backplane.topology import stitch
+
+    batch_sizes: list[int] = []
+    real_batches = stitch._batches
+
+    def _recorded_batches(values: set[Any]) -> list[list[Any]]:
+        batches = real_batches(values)
+        batch_sizes.extend(len(batch) for batch in batches)
+        return batches
+
+    monkeypatch.setattr(stitch, "_BATCH_SIZE", 1)
+    monkeypatch.setattr(stitch, "_batches", _recorded_batches)
+    tenant_id = uuid.uuid4()
+    op = _op(tenant_id)
+    vc_target = _target(tenant_id, "vc-06", "vmware")
+    k8s_target = _target(tenant_id, "k8s-06", "kubernetes")
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug=f"batch-{tenant_id.hex[:8]}", name="Batches"))
+        session.add_all([vc_target, k8s_target])
+
+    with _connector_returning(_vm_hints()):
+        await refresh_target_topology(vc_target, op)
+    with _connector_returning(_worker_hints(identity=True, link=False)):
+        await refresh_target_topology(k8s_target, op)
+
+    edge = await _runs_on_edge(tenant_id)
+    assert edge.discovered_by == "stitcher"
+    assert edge.last_seen is not None
+    assert batch_sizes
+    assert set(batch_sizes) == {1}
+    assert len(batch_sizes) > 4

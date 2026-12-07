@@ -1013,7 +1013,7 @@ async def test_query_topology_edges_hides_stitched_edges_when_switch_off(
     assert ("vm-sw-1", "runs-on", "host-sw-1") in off_kinds
     assert ("vm-sw-1", "depends-on", "nsx-host-sw-1") in off_kinds
 
-    # Verify PG SQL default statements also filter stitched edges
+    # Verify PG SQL default statements also filter the edges the stitcher owns
     for sql_stmt in (
         query_mod._LIST_EDGES_SQL,
         query_mod._TRAVERSAL_SQL_REVERSE,
@@ -1022,8 +1022,9 @@ async def test_query_topology_edges_hides_stitched_edges_when_switch_off(
         query_mod._CLOSURE_STEP_SQL_FORWARD,
         query_mod._PATH_SQL,
     ):
-        assert "same-as" in sql_stmt.text
-        assert "stitch_key" in sql_stmt.text
+        # One owner rule: the stitcher's own edges, not every same-as edge.
+        assert "discovered_by, '') <> 'stitcher'" in sql_stmt.text
+        assert "same-as" not in sql_stmt.text
 
 
 @pytest.mark.asyncio

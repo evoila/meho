@@ -9,7 +9,8 @@ the error, and the nodes of the good refresh stay live:
 * Keycloak: a redirected identity provider list, a provider with no
   ``alias`` and no ``internalId`` (``[{}]``), and a server that ignores
   ``first`` and ``max`` (the same page twice);
-* Proxmox: ``{"data": [null]}`` and a ``node`` resource with no name.
+* Proxmox: ``{"data": [null]}``, a ``node`` resource with no name, and a
+  resource with no type or a type that is not a string.
 
 With ``TOPOLOGY_ESTATE_GRAPH`` off, a refresh or a scope repair of a
 Keycloak or Proxmox target makes no call to it, and the refresh keeps the
@@ -215,9 +216,18 @@ async def test_proxmox_refresh_with_a_null_entry_fails_and_keeps_the_graph(
     assert await _live_nodes(tenant_id) == good
 
 
+@pytest.mark.parametrize(
+    ("bad_entry", "error"),
+    [
+        ({"type": "node"}, "'node' entry without any of node, name"),
+        ({"vmid": 102, "name": "web-vm", "node": "pve02"}, "an entry without a valid type"),
+        ({"type": None, "vmid": 103, "node": "pve02"}, "an entry without a valid type"),
+    ],
+    ids=["nameless-node", "missing-type", "null-type"],
+)
 @pytest.mark.asyncio
-async def test_proxmox_refresh_with_a_nameless_node_fails_and_keeps_the_graph(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_proxmox_refresh_with_a_nameless_or_untyped_entry_fails_and_keeps_the_graph(
+    monkeypatch: pytest.MonkeyPatch, bad_entry: dict[str, Any], error: str
 ) -> None:
     tenant_id = uuid.uuid4()
     op = _op(tenant_id)
@@ -232,7 +242,7 @@ async def test_proxmox_refresh_with_a_nameless_node_fails_and_keeps_the_graph(
                 {"type": "qemu", "vmid": 101, "name": "db-vm", "node": "pve02"},
             ]
         },
-        {"data": [{"type": "node"}]},
+        {"data": [{"type": "node", "node": "pve02", "status": "online"}, bad_entry]},
     ]
 
     async def fake_get_json(_target: Any, path: str, **_kwargs: Any) -> dict[str, Any]:
@@ -245,7 +255,7 @@ async def test_proxmox_refresh_with_a_nameless_node_fails_and_keeps_the_graph(
             await refresh_target_topology(target, op)
             good = await _live_nodes(tenant_id)
             assert {("host", "pve02"), ("vm", "db-vm (101)")} <= good
-            with pytest.raises(RuntimeError, match="'node' entry without any of node, name"):
+            with pytest.raises(RuntimeError, match=error):
                 await refresh_target_topology(target, op)
     finally:
         await connector.aclose()

@@ -19,6 +19,8 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import structlog
+from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.checks.schemas import SensorCreate
@@ -330,6 +332,66 @@ async def test_meho_topology_refresh_mcp_tool(monkeypatch: pytest.MonkeyPatch) -
         pytest.raises(McpPermissionDeniedError),
     ):
         await _refresh_handler(op, {"target": "vc-refresh-01"})
+
+
+@pytest.mark.asyncio
+async def test_meho_topology_refresh_audit_row_carries_the_mcp_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from meho_backplane.db.models import AuditLog
+
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    tenant_id = uuid.uuid4()
+    op = _op(tenant_id)
+    target = Target(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        name="vc-session-01",
+        product="vmware",
+        host="vc-session.example.test",
+        port=443,
+        secret_ref="vault:secret/data/vc-session",
+        auth_model="shared_service_account",
+    )
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug=f"sess-{tenant_id.hex[:8]}", name="Session"))
+        session.add(target)
+
+    class _Connector:
+        topology_requires_estate_graph_switch = False
+
+        async def discover_topology(self, _target: object) -> TopologyHints:
+            return TopologyHints(
+                nodes=(NodeHint(kind="vm", name="vm-session-01"),),
+                edges=(),
+                discovered_at=datetime.now(UTC),
+            )
+
+    mcp_session_id = uuid.uuid4()
+    # The MCP server binds the session of the call like this.
+    structlog.contextvars.bind_contextvars(mcp_session_id=str(mcp_session_id))
+    try:
+        with (
+            patch("meho_backplane.topology.refresh.resolve_connector", return_value=_Connector),
+            patch(
+                "meho_backplane.topology.refresh.get_or_create_connector_instance",
+                return_value=_Connector(),
+            ),
+            patch("meho_backplane.topology.refresh.ensure_refresh_in_read_scope", new=AsyncMock()),
+            patch("meho_backplane.topology.refresh.forget_target_if_changed", new=AsyncMock()),
+        ):
+            out = await _refresh_handler(op, {"target": "vc-session-01"})
+    finally:
+        structlog.contextvars.unbind_contextvars("mcp_session_id")
+    assert out["added_nodes"] == 1
+
+    async with get_sessionmaker()() as session:
+        (row,) = (
+            await session.execute(select(AuditLog).where(AuditLog.tenant_id == tenant_id))
+        ).scalars()
+    assert row.path == "topology.refresh"
+    assert row.agent_session_id == mcp_session_id
 
 
 def test_build_elements_stamps_group_label_from_target_nodes() -> None:
@@ -1028,6 +1090,7 @@ async def test_preview_operation_topology_impact_respects_switch(
                 "status": "ok",
                 "method": "DELETE",
                 "resolved_path": "/v1/sys/mounts/ds-prev-01",
+                "policy_verdict": "auto-execute",
             }
         ),
     ):
@@ -1042,6 +1105,15 @@ async def test_preview_operation_topology_impact_respects_switch(
         assert "topology_impact" in prev_on
         assert prev_on["topology_impact"]["anchor"]["name"] == "ds-prev-01"
         assert prev_on["topology_impact"]["dependent_count"] == 1
+
+        # A call the policy refuses gets no dependent names and no health.
+        with patch(
+            "meho_backplane.operations.meta_tools.preview_dispatch",
+            new=AsyncMock(return_value={"status": "ok", "policy_verdict": "deny"}),
+        ):
+            prev_denied = await preview_operation(op, args)
+        assert prev_denied["policy_verdict"] == "deny"
+        assert "topology_impact" not in prev_denied
 
         # Hosted agent connector-list limit + AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST=true
         # must omit topology_impact completely so restricted assets never leak.

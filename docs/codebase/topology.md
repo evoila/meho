@@ -685,7 +685,9 @@ separately via `resolve_node`.
    is logged and skipped — never inserted as a dangling FK.
 6. `_write_audit` adds **one `audit_log` row to the same
    session** — `method="REFRESH"`, `path="topology.refresh"`,
-   `payload={op_id, op_class:"read", target_id, <six counts>}`. Because
+   `payload={op_id, op_class:"read", target_id, <six counts>}`, and
+   `agent_session_id` set to the session of the call (the MCP session of
+   `meho_topology_refresh`, an agent run, or the CLI login session). Because
    the audit row is in the reconcile transaction, the spec's "no
    success without a committed audit row" invariant holds: an audit
    failure rolls the whole refresh back. No Broadcast event is
@@ -2253,16 +2255,20 @@ behaviour is gated behind `Settings.topology_estate_graph`
   its owner, properties and history, and stays live while that source
   reports it. A link that reports a stitched edge becomes its owner. The
   stitcher takes over an edge only after its owner stopped reporting it.
+  It reads node ids and identity values in batches of at most 10,000, so
+  no statement goes over the PostgreSQL limit of bind parameters.
 - **Link edges (`topology/refresh_links.py`):** The `source_link_hint`
   ownership mark is written only while the switch is on. With the switch
   off, a link edge carries the link's own properties, and a refresh of an
   unchanged link records no update.
-- **Answers with the switch off (`topology/query.py`):** Stitched edges
-  and the `source_link_hint` mark stay out of `query_topology` answers,
-  also when a refresh stored them while the switch was on. The history,
-  timeline and diff queries leave out the history rows of stitched edges
-  in SQL, so a page holds only rows the answer shows. A node row returns
-  its stored properties.
+- **Answers with the switch off (`topology/query.py`):** The edges the
+  stitcher owns (`discovered_by = 'stitcher'`) and the `source_link_hint`
+  mark stay out of `query_topology` answers, also when a refresh stored
+  them while the switch was on. A `same-as` edge that a connector reports
+  stays in, as in the release. Walk, path, edges, history, timeline and
+  diff use this one owner rule. The history, timeline and diff statements
+  each hold it as a literal in SQL, so a page holds only rows the answer
+  shows. A node row of a walk or a path returns its stored properties.
 - **Passive harvesting (`operations/dispatcher.py`, `topology/observe.py`):**
   Runs only when `TOPOLOGY_ESTATE_GRAPH=true`, `secret_view == "hidden"`,
   and `descriptor_op_class(descriptor)` is not a credential class, with
@@ -2283,9 +2289,11 @@ behaviour is gated behind `Settings.topology_estate_graph`
   UUID and by identity (`ip`, `fqdn`, `mac`, `bios-uuid`, `serial`,
   `cloud-id`, `moid`, `nsx-id`). A sensor without a graph node counts on
   the target the sensor runner calls: the `name` of its stored target,
-  found by name first and then by alias. An exact identity match makes `search` load only the
-  matching nodes. `inspect` and `impact` refuse a missing or blank
-  `target`. When another dependent lies past `depth`, `impact` reports
+  found by name first and then by alias. The target and live-node filters
+  come first; an exact identity match that passes them makes `search`
+  load only the matching nodes. Retired rows leave the candidates before
+  `inspect` and `impact` check that a name is unique. `inspect` and
+  `impact` refuse a missing or blank `target`. When another dependent lies past `depth`, `impact` reports
   `completeness.state = incomplete` with `hop_limit`, and the preview and
   approval note say the count is up to that depth.
   `meho_topology_refresh` (requires `TOPOLOGY_ESTATE_GRAPH=true`), and
@@ -2297,7 +2305,10 @@ behaviour is gated behind `Settings.topology_estate_graph`
   `topology_impact` runs only while `TOPOLOGY_ESTATE_GRAPH=true`.
   `preview_operation` omits `topology_impact` whenever a hosted agent
   connector allow-list or a restricted MCP tool profile applies, and never
-  carries sensor rows. The approval review window always
+  carries sensor rows. A preview with `policy_verdict` `deny` carries no
+  `topology_impact`. The note counts each high-risk dependent node once,
+  by its id, and each example names its target (`app-01 on vc-prod`).
+  The approval review window always
   sets `allow_param_anchor=False` so agent params cannot steer what the
   approver sees.
 - **New populators (`keycloak`, `proxmox`):** Marked
@@ -2306,7 +2317,8 @@ behaviour is gated behind `Settings.topology_estate_graph`
   refresh changes nothing in the saved graph and records no removal. A
   discovery that cannot read a complete, correct list fails the refresh
   and the graph keeps what it has: a redirected read, an entry that is not
-  an object, a Proxmox resource with no field that names it (a `node`
+  an object, a Proxmox resource with no type or with a type that is not a
+  string, a Proxmox resource with no field that names it (a `node`
   without `node` or `name`, for example), a Keycloak identity provider
   with no `alias` and no `internalId`, or a Keycloak page that repeats the
   previous page.

@@ -9,8 +9,9 @@
 * The link owner mark a refresh stored while the switch was on stays out
   of the answers after the switch is turned off. A node row returns its
   stored properties, as in the released version.
-* History, timeline and diff read with the switch off hold no row of a
-  stitched edge.
+* History, timeline and diff read with the switch off hold no row of an
+  edge the stitcher owns; the three statements hold one literal rule. A
+  ``same-as`` edge that a connector reports stays in the answers.
 * A sensor whose target is named by an alias counts in the health totals,
   and a stored target counts on the target the sensor runner calls.
 """
@@ -20,14 +21,15 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import TextClause, select
 
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.connectors.schemas import LinkHint, NodeHint, TopologyHints
+from meho_backplane.connectors.schemas import EdgeHint, LinkHint, NodeHint, TopologyHints
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     GraphEdge,
@@ -39,6 +41,7 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.mcp.tools.topology import _query_topology_handler
 from meho_backplane.settings import get_settings
+from meho_backplane.topology.query import _DIFF_EDGE_SQL, _HISTORY_EDGE_SQL, _TIMELINE_EDGE_SQL
 from meho_backplane.topology.refresh import refresh_target_topology
 
 _LINK_PROPERTIES = {"record_type": "A", "values": ["192.0.2.80"]}
@@ -307,16 +310,12 @@ async def test_sensor_named_by_target_alias_counts_in_inspect_health(
     assert answer["health"]["state"] == "critical"
 
 
-@pytest.mark.asyncio
-async def test_switch_off_history_holds_no_row_of_a_stitched_edge(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    tenant_id = uuid.uuid4()
-    op = _op(tenant_id)
-    outer = _target(tenant_id, "vc-outer", "vmware")
-    inner = _target(tenant_id, "vc-inner", "vmware")
+async def _stitch_two_targets(monkeypatch: pytest.MonkeyPatch, op: Operator) -> None:
+    """With the switch on, two refreshes stitch a VM of one target to a host of another."""
+    outer = _target(op.tenant_id, "vc-outer", "vmware")
+    inner = _target(op.tenant_id, "vc-inner", "vmware")
     async with get_sessionmaker()() as session, session.begin():
-        session.add(Tenant(id=tenant_id, slug=f"stitch-{tenant_id.hex[:8]}", name="Stitch"))
+        session.add(Tenant(id=op.tenant_id, slug=f"stitch-{op.tenant_id.hex[:8]}", name="Stitch"))
         session.add_all([outer, inner])
 
     def _one_node(kind: str, name: str) -> TopologyHints:
@@ -332,6 +331,23 @@ async def test_switch_off_history_holds_no_row_of_a_stitched_edge(
         await refresh_target_topology(outer, op)
     with _connector_returning(_one_node("host", "esxi-01.example.com")):
         await refresh_target_topology(inner, op)
+
+
+def _switch_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
+
+
+def _edge_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [row for row in rows if row["source"] == "edge"]
+
+
+@pytest.mark.asyncio
+async def test_switch_off_history_holds_no_row_of_a_stitched_edge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    op = _op(uuid.uuid4())
+    await _stitch_two_targets(monkeypatch, op)
     history_args = {
         "kind": "history",
         "target": "nested-esxi-vm",
@@ -341,14 +357,109 @@ async def test_switch_off_history_holds_no_row_of_a_stitched_edge(
     on_rows = (await _query_topology_handler(op, history_args))["rows"]
     stitched = [
         row
-        for row in on_rows
-        if row["source"] == "edge" and row["snapshot"]["after"]["properties"].get("stitched_by")
+        for row in _edge_rows(on_rows)
+        if row["snapshot"]["after"]["properties"].get("stitched_by")
     ]
     assert stitched, "the switch-on refresh stitches the two nodes"
 
-    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
-    get_settings.cache_clear()
+    _switch_off(monkeypatch)
     off_rows = (await _query_topology_handler(op, history_args))["rows"]
-    assert [row for row in off_rows if row["source"] == "edge"] == []
+    assert _edge_rows(off_rows) == []
     assert "stitched_by" not in str(off_rows)
     assert "matched_value" not in str(off_rows)
+
+
+@pytest.mark.asyncio
+async def test_switch_off_timeline_holds_no_row_of_a_stitched_edge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    op = _op(uuid.uuid4())
+    await _stitch_two_targets(monkeypatch, op)
+    on_rows = (await _query_topology_handler(op, {"kind": "timeline"}))["rows"]
+    assert _edge_rows(on_rows), "the switch-on timeline shows the stitched edge"
+
+    _switch_off(monkeypatch)
+    off_rows = (await _query_topology_handler(op, {"kind": "timeline"}))["rows"]
+    assert _edge_rows(off_rows) == []
+    assert {row["source"] for row in off_rows} == {"node"}
+
+
+@pytest.mark.asyncio
+async def test_switch_off_diff_holds_no_entry_of_a_stitched_edge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    op = _op(uuid.uuid4())
+    before = datetime.now(UTC) - timedelta(minutes=1)
+    await _stitch_two_targets(monkeypatch, op)
+    window = {
+        "kind": "diff",
+        "ts1": before.isoformat(),
+        "ts2": (datetime.now(UTC) + timedelta(minutes=1)).isoformat(),
+    }
+    on_entries = (await _query_topology_handler(op, window))["entries"]
+    assert _edge_rows(on_entries), "the switch-on diff shows the stitched edge"
+
+    _switch_off(monkeypatch)
+    off_entries = (await _query_topology_handler(op, window))["entries"]
+    assert _edge_rows(off_entries) == []
+    assert {entry["source"] for entry in off_entries} == {"node"}
+
+
+@pytest.mark.asyncio
+async def test_switch_off_shows_a_same_as_edge_that_a_connector_reports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the stitcher's own edges are hidden; a reported same-as edge stays, as released."""
+    op = _op(uuid.uuid4())
+    vc_target = _target(op.tenant_id, "vc-same", "vmware")
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=op.tenant_id, slug=f"same-{op.tenant_id.hex[:8]}", name="Same"))
+        session.add(vc_target)
+    hints = TopologyHints(
+        nodes=(NodeHint(kind="vm", name="vm-same"), NodeHint(kind="host", name="host-same")),
+        edges=(
+            EdgeHint(
+                from_kind="vm",
+                from_name="vm-same",
+                to_kind="host",
+                to_name="host-same",
+                kind="same-as",
+            ),
+        ),
+        discovered_at=datetime.now(UTC),
+    )
+    _switch_off(monkeypatch)
+    with _connector_returning(hints):
+        await refresh_target_topology(vc_target, op)
+
+    (edge,) = (await _query_topology_handler(op, {"kind": "edges"}))["edges"]
+    assert edge["kind"] == "same-as"
+    history = await _query_topology_handler(
+        op, {"kind": "history", "target": "vm-same", "node_kind": "vm", "include_edges": True}
+    )
+    assert [row["change_kind"] for row in _edge_rows(history["rows"])] == ["created"]
+    timeline = await _query_topology_handler(op, {"kind": "timeline"})
+    assert len(_edge_rows(timeline["rows"])) == 1
+
+
+def _hide_rule(statement: TextClause) -> str:
+    """The stitched-edge hide rule of one edge history statement, on one line."""
+    sql = " ".join(statement.text.split())
+    start = sql.index("AND ( CAST(:show_stitched_marker AS text) IS NOT NULL")
+    depth = 0
+    for pos in range(start + len("AND "), len(sql)):
+        depth += {"(": 1, ")": -1}.get(sql[pos], 0)
+        if depth == 0:
+            return sql[start : pos + 1]
+    raise AssertionError("the hide rule has no closing parenthesis")
+
+
+def test_edge_history_statements_hold_one_owner_rule() -> None:
+    rules = {_hide_rule(sql) for sql in (_TIMELINE_EDGE_SQL, _HISTORY_EDGE_SQL, _DIFF_EDGE_SQL)}
+    assert rules == {
+        "AND ( CAST(:show_stitched_marker AS text) IS NOT NULL OR NOT ( ("
+        " COALESCE(h.snapshot->'before'->>'source', '') = 'auto'"
+        " AND COALESCE(h.snapshot->'before'->>'discovered_by', '') = 'stitcher' ) OR ("
+        " COALESCE(h.snapshot->'after'->>'source', '') = 'auto'"
+        " AND COALESCE(h.snapshot->'after'->>'discovered_by', '') = 'stitcher' ) ) )"
+    }

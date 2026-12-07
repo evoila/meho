@@ -2155,8 +2155,10 @@ async def preview_operation(
         target=resolved_target,
         params=params,
     )
+    # A call the policy refuses gets no topology note: no dependent names, no health.
     if (
         envelope.get("status") == "ok"
+        and envelope.get("policy_verdict") != PermissionVerdict.DENY
         and resolved_target is not None
         and get_settings().topology_estate_graph
         and allowed_connectors_var.get() is None

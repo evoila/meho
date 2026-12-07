@@ -4,7 +4,8 @@
 """Estate graph lookups, health and approval counts with the switch on.
 
 * Passive harvesting takes the target root's identity from the stored
-  target row: a one-call ``fqdn`` override leaves no identity and no edge.
+  target row: a one-call ``fqdn`` override, also through ``call_operation``,
+  leaves no identity and no edge.
 * A stored target object counts on the target the sensor runner calls.
 * The approval note counts the full walk; its lists hold examples.
 * With ``include_stale=false`` a retired node is refused by name, by UUID
@@ -214,6 +215,114 @@ async def test_fqdn_override_of_one_call_leaves_no_identity_and_no_edge() -> Non
     assert stitched == []
 
 
+async def _node_list_handler(
+    operator: Operator, target: object, params: dict[str, object]
+) -> dict[str, object]:
+    del operator, target, params
+    return {"rows": [{"name": "worker-01", "internal_ip": "192.0.2.31"}]}
+
+
+@pytest.mark.asyncio
+async def test_fqdn_override_through_call_operation_leaves_no_identity_and_no_edge() -> None:
+    from unittest.mock import AsyncMock
+
+    from meho_backplane.connectors.base import Connector
+    from meho_backplane.connectors.registry import _REGISTRY_V2, register_connector_v2
+    from meho_backplane.operations._handler_resolve import _CONNECTOR_INSTANCE_CACHE
+    from meho_backplane.operations.meta_tools import call_operation
+    from meho_backplane.operations.typed_register import register_typed_operation
+    from meho_backplane.topology import declarative
+
+    product_slug = f"nodes{uuid.uuid4().hex[:8]}"
+    product = product_slug
+    op_id = f"{product}.node.list"
+
+    class _NodeListConnector(Connector):
+        product = product_slug
+        impl_id = product_slug
+        version = "1.0"
+        supported_version_range = ">=1.0"
+
+        async def fingerprint(self, target: Target, operator: Operator | None = None) -> Any:
+            raise NotImplementedError
+
+        async def probe(self, target: Target) -> Any:
+            raise NotImplementedError
+
+    register_connector_v2(product=product, version="1.0", impl_id=product, cls=_NodeListConnector)
+    rule = _K8S_NODE_LIST_RULE.model_copy(update={"product": product, "op_id_prefix": op_id})
+    register_declarative_rule(rule)
+    embed = AsyncMock()
+    embed.encode_one = AsyncMock(return_value=[0.0] * 384)
+    embed.encode_many = AsyncMock(return_value=[[0.0] * 384])
+
+    tenant_id = uuid.uuid4()
+    op = _op(tenant_id)
+    cluster = _target(tenant_id, "k8s-02", product, version="1.0")
+    db = _target(tenant_id, "db-02", "postgres")
+    await _add_tenant(tenant_id, cluster, db)
+    try:
+        await register_typed_operation(
+            product=product,
+            version="1.0",
+            impl_id=product,
+            op_id=op_id,
+            handler=_node_list_handler,
+            summary="List cluster nodes.",
+            description="Safe read for the address override test.",
+            parameter_schema={"type": "object", "properties": {}, "additionalProperties": False},
+            when_to_use=None,
+            safety_level="safe",
+            embedding_service=embed,
+        )
+        async with get_sessionmaker()() as session, session.begin():
+            await upsert_observed_topology(
+                session,
+                tenant_id=tenant_id,
+                target_id=db.id,
+                discovered_by="postgres",
+                target_host="db-02.example.com",
+                audit_id=uuid.uuid4(),
+                hints=TopologyHints(
+                    nodes=(NodeHint(kind="target", name="db-02", properties={}),),
+                    edges=(),
+                    discovered_at=datetime.now(UTC),
+                ),
+            )
+
+        # The call names the registered target and overrides its address once.
+        result = await call_operation(
+            op,
+            {
+                "connector_id": f"{product}-1.0",
+                "op_id": op_id,
+                "target": {"name": "k8s-02", "fqdn": "db-02.example.com"},
+                "params": {},
+            },
+        )
+    finally:
+        _CONNECTOR_INSTANCE_CACHE.pop(_NodeListConnector, None)
+        _REGISTRY_V2.pop((product, "1.0", product), None)
+        declarative._DECLARATIVE_RULES.remove(rule)
+    assert result["status"] == "ok"
+
+    root = await _query_topology_handler(
+        op, {"kind": "inspect", "target": "k8s-02", "node_kind": "target"}
+    )
+    assert root["identities"] == [{"key_type": "fqdn", "key_value": "k8s-02.example.com"}]
+    worker = await _query_topology_handler(op, {"kind": "inspect", "target": "worker-01"})
+    assert worker["node"]["name"] == "worker-01"
+    async with get_sessionmaker()() as session:
+        stitched = (
+            await session.execute(
+                select(GraphEdge).where(
+                    GraphEdge.tenant_id == tenant_id, GraphEdge.discovered_by == "stitcher"
+                )
+            )
+        ).all()
+    assert stitched == []
+
+
 @pytest.mark.asyncio
 async def test_health_counts_a_stored_target_on_the_target_the_runner_calls() -> None:
     tenant_id = uuid.uuid4()
@@ -271,9 +380,43 @@ async def test_approval_note_counts_before_it_cuts_and_names_what_it_counts() ->
     assert advisory is not None
     assert len(advisory["high_risk_dependents"]) == 10
     assert (
-        "51 high-risk dependents (prod-vm-000, prod-vm-001, prod-vm-002)" in (advisory["summary"])
-    )
+        "51 high-risk dependents "
+        "(prod-vm-000 on vc-prod, prod-vm-001 on vc-prod, prod-vm-002 on vc-prod)"
+    ) in advisory["summary"]
     assert "2 unhealthy upstream nodes" in advisory["summary"]
+
+
+@pytest.mark.asyncio
+async def test_approval_note_counts_same_named_dependents_of_two_systems_apart() -> None:
+    tenant_id = uuid.uuid4()
+    ops_target = _target(tenant_id, "vc-ops", "vmware")
+    prod_a = _target(tenant_id, "vc-prod-a", "vmware", high_risk=True)
+    prod_b = _target(tenant_id, "vc-prod-b", "vmware", high_risk=True)
+    root = _node(tenant_id, "vc-ops", kind="target", target_id=ops_target.id)
+    on_a = _node(tenant_id, "app-01", kind="vm", target_id=prod_a.id)
+    on_b = _node(tenant_id, "app-01", kind="host", target_id=prod_b.id)
+    await _add_tenant(
+        tenant_id,
+        ops_target,
+        prod_a,
+        prod_b,
+        root,
+        on_a,
+        on_b,
+        _edge(tenant_id, on_a.id, root.id),
+        _edge(tenant_id, on_b.id, root.id),
+    )
+
+    advisory = await build_operation_topology_advisory(tenant_id, target_id=ops_target.id)
+
+    assert advisory is not None
+    assert sorted(advisory["high_risk_dependents"]) == [
+        "app-01 on vc-prod-a",
+        "app-01 on vc-prod-b",
+    ]
+    assert (
+        "2 high-risk dependents (app-01 on vc-prod-a, app-01 on vc-prod-b)" in (advisory["summary"])
+    )
 
 
 @pytest.mark.asyncio
@@ -302,6 +445,54 @@ async def test_retired_node_is_refused_by_name_uuid_and_identity() -> None:
             op, {"kind": "inspect", "target": lookup, "include_stale": True}
         )
         assert stale["node"]["id"] == str(retired.id)
+
+
+@pytest.mark.asyncio
+async def test_a_retired_node_of_the_same_name_leaves_inspect_and_impact_unambiguous() -> None:
+    tenant_id = uuid.uuid4()
+    op = _op(tenant_id)
+    live = _node(tenant_id, "dup-01", kind="vm")
+    retired = _node(tenant_id, "dup-01", kind="host", live=False)
+    await _add_tenant(tenant_id, live, retired)
+
+    opened = await _query_topology_handler(op, {"kind": "inspect", "target": "dup-01"})
+    assert opened["node"]["id"] == str(live.id)
+    impact = await _query_topology_handler(op, {"kind": "impact", "target": "dup-01"})
+    assert impact["root"]["id"] == str(live.id)
+    with pytest.raises(McpInvalidParamsError, match="ambiguous"):
+        await _query_topology_handler(
+            op, {"kind": "inspect", "target": "dup-01", "include_stale": True}
+        )
+
+
+@pytest.mark.asyncio
+async def test_search_filters_an_identity_match_before_it_wins() -> None:
+    tenant_id = uuid.uuid4()
+    op = _op(tenant_id)
+    lab = _target(tenant_id, "vc-lab", "vmware")
+    live = _node(tenant_id, "gw-192.0.2.45", kind="vm", target_id=lab.id)
+    retired = _node(tenant_id, "old-host-01", kind="host", target_id=lab.id, live=False)
+    await _add_tenant(
+        tenant_id,
+        lab,
+        live,
+        retired,
+        GraphNodeIdentity(
+            id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            node_id=retired.id,
+            key_type="ip",
+            key_value="192.0.2.45",
+            last_seen=None,
+        ),
+    )
+
+    found = await _query_topology_handler(op, {"kind": "search", "q": "192.0.2.45"})
+    assert [row["id"] for row in found["nodes"]] == [str(live.id)]
+    stale = await _query_topology_handler(
+        op, {"kind": "search", "q": "192.0.2.45", "include_stale": True}
+    )
+    assert [row["id"] for row in stale["nodes"]] == [str(retired.id)]
 
 
 @pytest.mark.asyncio

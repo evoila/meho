@@ -203,12 +203,17 @@ _IDENTITY_FIELDS: dict[str, tuple[str, ...]] = {
 
 
 def _check_identity_fields(resource: Mapping[str, Any]) -> None:
-    """Fail the refresh when a supported resource carries no field that names it.
+    """Fail the refresh when a resource has no type, or no field that names it.
 
-    A nameless entry would drop out of the snapshot, and the refresh would
+    Such an entry would drop out of the snapshot, and the refresh would
     then mark the hosts and VMs MEHO knows as removed.
     """
-    rtype = str(resource.get("type") or "").lower()
+    raw_type = resource.get("type")
+    if not isinstance(raw_type, str) or not raw_type.strip():
+        raise RuntimeError(
+            "Proxmox /api2/json/cluster/resources listed an entry without a valid type"
+        )
+    rtype = raw_type.lower()
     fields = _IDENTITY_FIELDS.get(rtype)
     if fields is None:
         return

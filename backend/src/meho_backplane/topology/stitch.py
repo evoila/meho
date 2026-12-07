@@ -84,6 +84,17 @@ _KEY_PRIORITY: Final[dict[str, int]] = {
 
 _STITCH_KEY_TYPES: Final[tuple[str, ...]] = tuple(_KEY_PRIORITY.keys())
 
+#: Node ids or identity values per lookup. A statement lists them at most
+#: twice, so it stays under the 32,767 bind parameters of a PostgreSQL statement.
+_BATCH_SIZE: Final[int] = 10_000
+
+
+def _batches[T](values: set[T]) -> list[list[T]]:
+    """*values* in a fixed order, in batches of at most :data:`_BATCH_SIZE`."""
+    ordered = sorted(values, key=str)
+    return [ordered[i : i + _BATCH_SIZE] for i in range(0, len(ordered), _BATCH_SIZE)]
+
+
 #: Kinds representing virtual guests / logical nodes that can run on a VM.
 _GUEST_ON_VM_KINDS: Final[frozenset[str]] = frozenset(
     {"host", "node", "edge-node", "target", "gateway", "appliance"}
@@ -200,35 +211,35 @@ async def _matching_identity_groups(
     updated_node_ids: set[uuid.UUID],
 ) -> dict[tuple[str, str], set[uuid.UUID]]:
     """Node IDs of the tenant by each stitchable identity the updated nodes carry."""
-    updated_identities = (
-        await session.execute(
-            select(GraphNodeIdentity).where(
-                GraphNodeIdentity.tenant_id == tenant_id,
-                GraphNodeIdentity.node_id.in_(updated_node_ids),
-                GraphNodeIdentity.key_type.in_(_STITCH_KEY_TYPES),
-            )
-        )
-    ).scalars()
     key_values_by_type: dict[str, set[str]] = defaultdict(set)
-    for ident_row in updated_identities:
-        key_values_by_type[ident_row.key_type].add(ident_row.key_value)
+    for batch in _batches(updated_node_ids):
+        updated_identities = (
+            await session.execute(
+                select(GraphNodeIdentity).where(
+                    GraphNodeIdentity.tenant_id == tenant_id,
+                    GraphNodeIdentity.node_id.in_(batch),
+                    GraphNodeIdentity.key_type.in_(_STITCH_KEY_TYPES),
+                )
+            )
+        ).scalars()
+        for ident_row in updated_identities:
+            key_values_by_type[ident_row.key_type].add(ident_row.key_value)
     if not key_values_by_type:
         return {}
-    conditions = [
-        (GraphNodeIdentity.key_type == kt) & (GraphNodeIdentity.key_value.in_(vals))
-        for kt, vals in key_values_by_type.items()
-    ]
-    matching = (
-        await session.execute(
-            select(GraphNodeIdentity).where(
-                GraphNodeIdentity.tenant_id == tenant_id,
-                or_(*conditions),
-            )
-        )
-    ).scalars()
     nodes_by_key: dict[tuple[str, str], set[uuid.UUID]] = defaultdict(set)
-    for ident in matching:
-        nodes_by_key[(ident.key_type, ident.key_value)].add(ident.node_id)
+    for kt, vals in key_values_by_type.items():
+        for value_batch in _batches(vals):
+            matching = (
+                await session.execute(
+                    select(GraphNodeIdentity).where(
+                        GraphNodeIdentity.tenant_id == tenant_id,
+                        GraphNodeIdentity.key_type == kt,
+                        GraphNodeIdentity.key_value.in_(value_batch),
+                    )
+                )
+            ).scalars()
+            for ident in matching:
+                nodes_by_key[(ident.key_type, ident.key_value)].add(ident.node_id)
     return nodes_by_key
 
 
@@ -238,20 +249,23 @@ async def _live_candidate_nodes(
     node_ids: set[uuid.UUID],
 ) -> dict[uuid.UUID, GraphNode]:
     """Live, non-``legacy:`` nodes of *node_ids*."""
-    rows = (
-        await session.execute(
-            select(GraphNode).where(
-                GraphNode.tenant_id == tenant_id,
-                GraphNode.id.in_(node_ids),
-                GraphNode.last_seen.is_not(None),
-                or_(
-                    GraphNode.source_scope.is_(None),
-                    GraphNode.source_scope.not_like("legacy:%"),
-                ),
+    nodes: dict[uuid.UUID, GraphNode] = {}
+    for batch in _batches(node_ids):
+        rows = (
+            await session.execute(
+                select(GraphNode).where(
+                    GraphNode.tenant_id == tenant_id,
+                    GraphNode.id.in_(batch),
+                    GraphNode.last_seen.is_not(None),
+                    or_(
+                        GraphNode.source_scope.is_(None),
+                        GraphNode.source_scope.not_like("legacy:%"),
+                    ),
+                )
             )
-        )
-    ).scalars()
-    return {n.id: n for n in rows}
+        ).scalars()
+        nodes.update((n.id, n) for n in rows)
+    return nodes
 
 
 def _may_stitch(a: GraphNode, b: GraphNode, updated_node_ids: set[uuid.UUID]) -> bool:
@@ -300,18 +314,21 @@ async def _existing_edges(
     updated_node_ids: set[uuid.UUID],
 ) -> dict[_EdgeKey, GraphEdge]:
     """Edges touching *updated_node_ids*, by ``(from_id, to_id, kind)``."""
-    rows = (
-        await session.execute(
-            select(GraphEdge).where(
-                GraphEdge.tenant_id == tenant_id,
-                or_(
-                    GraphEdge.from_node_id.in_(updated_node_ids),
-                    GraphEdge.to_node_id.in_(updated_node_ids),
-                ),
+    edges: dict[_EdgeKey, GraphEdge] = {}
+    for batch in _batches(updated_node_ids):
+        rows = (
+            await session.execute(
+                select(GraphEdge).where(
+                    GraphEdge.tenant_id == tenant_id,
+                    or_(
+                        GraphEdge.from_node_id.in_(batch),
+                        GraphEdge.to_node_id.in_(batch),
+                    ),
+                )
             )
-        )
-    ).scalars()
-    return {(e.from_node_id, e.to_node_id, e.kind): e for e in rows}
+        ).scalars()
+        edges.update(((e.from_node_id, e.to_node_id, e.kind), e) for e in rows)
+    return edges
 
 
 def _add_stitched_edge(

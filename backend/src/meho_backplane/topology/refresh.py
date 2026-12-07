@@ -74,6 +74,7 @@ from meho_backplane.db.models import (
     GraphHistoryChangeKind,
     GraphNode,
 )
+from meho_backplane.operations._audit import resolve_audit_session_id
 from meho_backplane.operations._handler_resolve import (
     forget_target_if_changed,
     get_or_create_connector_instance,
@@ -1010,7 +1011,8 @@ async def _write_audit(
     The audit row is added to the **same** session as the reconcile so
     the spec's "no success without a committed audit row" invariant
     holds: if the audit insert fails the whole refresh rolls back. No
-    Broadcast event is published (#3758).
+    Broadcast event is published (#3758). The row carries the session of
+    the call: the MCP session, the agent run, or the CLI login session.
     """
     counts = {
         "added_nodes": result.added_nodes,
@@ -1026,6 +1028,7 @@ async def _write_audit(
             event_class=AuditEventClass.OPERATION_EXECUTION,
             occurred_at=datetime.now(UTC),
             operator_sub=operator.sub,
+            agent_session_id=resolve_audit_session_id(),
             tenant_id=operator.tenant_id,
             target_id=target_id,
             method=_AUDIT_METHOD,

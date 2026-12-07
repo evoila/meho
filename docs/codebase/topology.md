@@ -2249,7 +2249,7 @@ shape.
 
 ## Estate-graph switch (`TOPOLOGY_ESTATE_GRAPH`, default `false`)
 
-Migration `0204` adds `graph_node_identity` and nullable
+Migration `0205` adds `graph_node_identity` and nullable
 `sensor.graph_node_id`. All agent-facing and cross-target estate-graph
 behaviour is gated behind `Settings.topology_estate_graph`
 (`TOPOLOGY_ESTATE_GRAPH`, `AGENT_FACING`, default `false`):

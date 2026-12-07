@@ -4730,13 +4730,17 @@ Templates: `approvals/_touch.html` (the card), `approvals/touch.html`
    where to add one (the account page of Keycloak), and uses "Approve
    without a passkey". That button is the normal approve.
 
-**Routes.**
+**Routes.** The two touch routes need the `operator` role
+(`require_ui_operator`), and so does the way back. A `read_only` session
+gets `403` before MEHO reads the request or makes a challenge. No login
+group gives a `read_only` person the right to approve, so nobody who can
+approve is refused.
 
 | Route | What it does |
 | --- | --- |
 | `GET /ui/approvals/{id}/touch` (htmx, from the approval window) | Makes the touch challenge (`start_touch`, channel `web`) and renders the card. A person who cannot approve the request now (may not approve, sign-in too old, request decided, not one of the two levels, setting off) gets the normal approval window and no challenge. |
 | `GET /ui/approvals/{id}/touch` (a page load) | The result page: where the request is now, and one sentence about the touch. Makes no challenge. |
-| `POST /ui/approvals/{id}/touch/start` | Session and CSRF checked like every console POST (`ui/csrf.py`). Takes the `challenge_id` of the card. Sends the browser to Keycloak with the console client: `acr_values=meho-touch`, `nonce` = the binding hash, PKCE. It does not send `max_age=0` (that asks for the password again). A challenge that can no longer be used gets a new card with a new match code. |
+| `POST /ui/approvals/{id}/touch/start` | Session, role and CSRF checked like every console POST that changes something (`ui/csrf.py`). Takes the `challenge_id` of the card. Sends the browser to Keycloak with the console client: `acr_values=meho-touch`, `nonce` = the binding hash, PKCE. It does not send `max_age=0` (that asks for the password again). A challenge that can no longer be used gets a new card with a new match code. |
 | `GET /ui/auth/callback` | The way back. It is the one return address the console client has in Keycloak, so the login and the touch share it. The server-side flow of the `state` says which one it is (`PendingFlow.touch`); a touch goes to `handle_touch_callback`. |
 
 **The way back** (`handle_touch_callback`), in this order:
@@ -4748,10 +4752,12 @@ Templates: `approvals/_touch.html` (the card), `approvals/touch.html`
    when Keycloak sends it back. An ended session goes to the login. A
    callback that carries the cookie of another console session is a
    `403`. Nothing is approved in either case.
-3. Swap the code for tokens and keep only the ID token. The other
+3. Check the role of that session. A session that is `read_only` now
+   is a `403`. MEHO asks Keycloak for nothing and approves nothing.
+4. Swap the code for tokens and keep only the ID token. The other
    tokens are dropped. The callback never makes or replaces a console
    session and stores no token.
-4. Check the ID token: the signature against the realm keys, the
+5. Check the ID token: the signature against the realm keys, the
    issuer, the audience (the console client) and the end time
    (`read_touch_id_token`). Then, each with its own reason
    (`check_touch_claims`): `sub` is the console person; `nonce` is the
@@ -4759,11 +4765,11 @@ Templates: `approvals/_touch.html` (the card), `approvals/touch.html`
    token clock leeway `KEYCLOAK_JWT_LEEWAY_SECONDS` applies); `acr` is
    `meho-touch`; `amr` has `hwk`. The level, the `nonce` and the time
    decide; `amr` alone never does.
-5. Approve with the sign-in check of today (`_commit_decision`). In the
+6. Approve with the sign-in check of today (`_commit_decision`). In the
    same transaction, a good touch marks its challenge used (`use_touch`:
    unused, not ended, the request unchanged). When the approve is
    refused, the transaction rolls back and the challenge stays unused.
-6. Send the browser to the result page.
+7. Send the browser to the result page.
 
 **What is recorded.** The `approval_auth` block of the
 `approval.decision` audit row gets

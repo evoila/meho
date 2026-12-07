@@ -35,6 +35,10 @@ token of the touch. It acts for the console session that started the
 touch: the flow keeps that session's id, because a browser leaves the
 ``SameSite=Strict`` session cookie out when Keycloak sends it back. A
 callback that carries the cookie of another console session is refused.
+
+Both routes and the way back need the ``operator`` role
+(:func:`~meho_backplane.ui.auth.middleware.require_ui_operator`). A
+``read_only`` session gets ``403`` before anything is read or made.
 """
 
 from __future__ import annotations
@@ -46,7 +50,7 @@ from urllib.parse import urlencode
 
 import httpx
 import structlog
-from fastapi import APIRouter, Form, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -78,7 +82,7 @@ from meho_backplane.ui.auth.flow import (
     build_authorization_request,
     get_verifier_store,
 )
-from meho_backplane.ui.auth.middleware import UISessionContext
+from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.auth.refresh import load_fresh_session
 from meho_backplane.ui.auth.routes import (
     AUTHORIZATION_STATE_EXPIRED_DETAIL,
@@ -108,6 +112,9 @@ from meho_backplane.ui.templating import get_templates
 __all__ = ["TOUCH_RESULT_TEXT", "build_touch_router", "handle_touch_callback", "touch_page"]
 
 log = structlog.get_logger(__name__)
+
+#: The role check of every touch route: ``read_only`` gets ``403``.
+_require_operator = Depends(require_ui_operator)
 
 #: What kind of session started a touch in the console (the challenge row's ``session_kind``).
 _SESSION_KIND: Final[str] = "console"
@@ -339,7 +346,7 @@ def build_touch_router() -> APIRouter:
     async def approval_touch(
         request: Request,
         request_id: uuid.UUID,
-        session: UISessionContext = _routes._require_session,
+        session: UISessionContext = _require_operator,
         reason: Annotated[str, Query(max_length=MAX_REASON_LENGTH)] = "",
         touch: Annotated[str, Query(max_length=40)] = "",
         refused: Annotated[str, Query(max_length=3)] = "",
@@ -354,7 +361,7 @@ def build_touch_router() -> APIRouter:
         request: Request,
         request_id: uuid.UUID,
         challenge_id: Annotated[uuid.UUID, Form()],
-        session: UISessionContext = _routes._require_session,
+        session: UISessionContext = _require_operator,
         reason: Annotated[str, Form(max_length=MAX_REASON_LENGTH)] = "",
     ) -> Response:
         """Send the browser to Keycloak for the passkey touch (delegates below)."""
@@ -461,11 +468,13 @@ async def handle_touch_callback(
     2. Find the console session that started the touch. An ended session
        goes to the login; the cookie of another session is a ``403``.
        Nothing is approved in either case.
-    3. Check the touch. The result is ``ok`` or a reason.
-    4. Approve with the sign-in check of today, in one transaction with
+    3. Check the role of that session, as the touch routes do. A
+       ``read_only`` session is a ``403`` and nothing is approved.
+    4. Check the touch. The result is ``ok`` or a reason.
+    5. Approve with the sign-in check of today, in one transaction with
        the mark on the challenge. The result of the touch goes on the audit
        row. A failed touch does not stop the approve.
-    5. Send the browser to the result page.
+    6. Send the browser to the result page.
     """
     pending = await _flow_of(request, state)
     touch = pending.touch
@@ -475,6 +484,7 @@ async def handle_touch_callback(
         return RedirectResponse(
             url=login_location(touch_page(touch.request_id)), status_code=status.HTTP_302_FOUND
         )
+    await require_ui_operator(request, session)
     operator = await _routes._resolve_operator(session)
     result, nonce = await _touch_result(
         request, pending=pending, state=state, idp_error=idp_error, operator=operator

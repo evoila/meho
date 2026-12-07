@@ -19,6 +19,8 @@ import asyncio
 import re
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -72,6 +74,8 @@ from tests.test_ui_auth_flow import _AUTHORIZATION_ENDPOINT, _mock_oidc_metadata
 __all__ = ["_bff_env", "console_app_guard"]
 
 _CALLBACK_URI = "https://meho.test/ui/auth/callback"
+#: The token check behind the role check of a console route.
+_VERIFY_TOKEN = "meho_backplane.ui.auth.refresh.verify_access_token_with_refresh"
 _PENDING = ApprovalRequestStatus.PENDING.value
 _APPROVED = ApprovalRequestStatus.APPROVED.value
 
@@ -179,10 +183,23 @@ class _Touch:
         self.resume = AsyncMock(return_value=_dispatch_result())
         self.query: dict[str, list[str]] = {}
 
+    @contextmanager
+    def signed_in(self) -> Iterator[None]:
+        """Sign the console session in as ``self.operator``, also for the role check."""
+
+        async def _verify(decrypted: Any, **_kwargs: Any) -> tuple[Any, Operator]:
+            return decrypted, self.operator
+
+        with (
+            patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=self.operator),
+            patch(_VERIFY_TOKEN, new=_verify),
+        ):
+            yield
+
     def card(self, reason: str = "") -> Any:
         with (
             respx.mock(assert_all_called=False),
-            patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=self.operator),
+            self.signed_in(),
         ):
             return self.client.get(
                 f"/ui/approvals/{self.rid}/touch", params={"reason": reason}, headers=_HX_HEADERS
@@ -194,7 +211,7 @@ class _Touch:
             headers[CSRF_HEADER_NAME] = self.csrf
         with (
             respx.mock(assert_all_called=False) as router,
-            patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=self.operator),
+            self.signed_in(),
         ):
             _mock_oidc_metadata(router, jwks=public_jwks(self.key))
             response = self.client.post(
@@ -251,7 +268,7 @@ class _Touch:
         state = self.query["state"][0]
         with (
             respx.mock(assert_all_called=False) as router,
-            patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=self.operator),
+            self.signed_in(),
             patch(_RESUME_DISPATCH, self.resume),
         ):
             _mock_oidc_metadata(router, jwks=public_jwks(self.key))
@@ -288,7 +305,7 @@ def _match_code(html: str) -> str:
 def _modal(touch: _Touch) -> str:
     with (
         respx.mock(assert_all_called=False),
-        patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=touch.operator),
+        touch.signed_in(),
     ):
         response = touch.client.get(f"/ui/approvals/{touch.rid}", headers=_HX_HEADERS)
     assert response.status_code == 200, response.text
@@ -353,7 +370,7 @@ def test_a_person_with_no_passkey_reads_how_to_add_one_and_approves_as_today() -
     assert "Approve without a passkey" in card.text
     with (
         respx.mock(assert_all_called=False),
-        patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=touch.operator),
+        touch.signed_in(),
         patch(_RESUME_DISPATCH, touch.resume),
     ):
         response = touch.client.post(
@@ -404,6 +421,77 @@ def test_the_card_of_a_decided_request_is_the_normal_window() -> None:
 
 
 # ---------------------------------------------------------------------------
+# A read-only session: refused on every touch route
+# ---------------------------------------------------------------------------
+
+
+def _reader() -> Operator:
+    return _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB, role=TenantRole.READ_ONLY)
+
+
+def test_a_read_only_session_is_refused_on_the_card_and_the_result_page() -> None:
+    touch = _Touch()
+    touch.operator = _reader()
+    card = touch.card()
+    assert card.status_code == 403, card.text
+    assert card.json() == {"detail": "operator_required"}
+    with respx.mock(assert_all_called=False), touch.signed_in():
+        page = touch.client.get(f"/ui/approvals/{touch.rid}/touch?touch=ok")
+    assert page.status_code == 403, page.text
+    assert page.json() == {"detail": "operator_required"}
+    assert _challenges() == []
+
+
+def test_a_read_only_session_is_refused_on_the_touch_routes_of_an_unknown_request() -> None:
+    """The role is checked before the request is read: 403, not 404."""
+    touch = _Touch()
+    touch.operator = _reader()
+    touch.rid = uuid.uuid4()
+    assert touch.card().status_code == 403
+    assert touch.start(uuid.uuid4()).status_code == 403
+
+
+def test_a_read_only_session_cannot_start_the_touch() -> None:
+    touch = _Touch()
+    touch.card()
+    (challenge,) = _challenges()
+    touch.operator = _reader()
+    response = touch.start(challenge.id)
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"] == "insufficient_role"
+    assert "HX-Redirect" not in response.headers
+    assert "set-cookie" not in response.headers
+
+
+def test_a_callback_of_a_session_that_is_read_only_now_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The person lost the operator role after the start: nothing is checked or approved."""
+    touch = _Touch()
+    challenge = touch.begin()
+    touch.operator = _reader()
+    response = touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
+    assert response.status_code == 403, response.text
+    assert response.json() == {"detail": "operator_required"}
+    assert touch.calls == []
+    assert _request_status(touch.rid) == _PENDING
+    touch.resume.assert_not_awaited()
+    (row,) = _challenges()
+    assert row.used_at is None
+
+
+@pytest.mark.parametrize("role", [TenantRole.OPERATOR, TenantRole.TENANT_ADMIN])
+def test_an_operator_and_an_admin_pass_the_role_check_of_the_touch_routes(
+    role: TenantRole,
+) -> None:
+    touch = _Touch()
+    touch.operator = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB, role=role)
+    assert touch.card().status_code == 200
+    with respx.mock(assert_all_called=False), touch.signed_in():
+        assert touch.client.get(f"/ui/approvals/{touch.rid}/touch").status_code == 200
+
+
+# ---------------------------------------------------------------------------
 # The start: the request to Keycloak
 # ---------------------------------------------------------------------------
 
@@ -437,7 +525,7 @@ def test_the_start_without_htmx_answers_with_a_redirect() -> None:
     (challenge,) = _challenges()
     with (
         respx.mock(assert_all_called=False) as router,
-        patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=touch.operator),
+        touch.signed_in(),
     ):
         _mock_oidc_metadata(router, jwks=public_jwks(touch.key))
         response = touch.client.post(
@@ -502,7 +590,7 @@ def test_the_start_when_keycloak_cannot_be_reached_keeps_the_way_to_approve() ->
     (challenge,) = _challenges()
     with (
         respx.mock(assert_all_called=False) as router,
-        patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=touch.operator),
+        touch.signed_in(),
     ):
         router.get(url__regex=r".*openid-configuration").respond(503)
         response = touch.client.post(
@@ -690,7 +778,7 @@ def test_realm_keys_that_cannot_be_loaded_are_recorded_and_do_not_block(
     state = touch.query["state"][0]
     with (
         respx.mock(assert_all_called=False) as router,
-        patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=touch.operator),
+        touch.signed_in(),
         patch(_RESUME_DISPATCH, touch.resume),
     ):
         _mock_oidc_metadata(router)
@@ -901,7 +989,7 @@ def test_a_normal_console_login_still_makes_a_session(monkeypatch: pytest.Monkey
 
 
 def _page(touch: _Touch, query: str) -> str:
-    with respx.mock(assert_all_called=False):
+    with respx.mock(assert_all_called=False), touch.signed_in():
         response = touch.client.get(f"/ui/approvals/{touch.rid}/touch{query}")
     assert response.status_code == 200, response.text
     return str(response.text)
@@ -928,7 +1016,7 @@ def test_the_result_page_of_another_tenants_request_is_404() -> None:
     touch = _Touch()
     _seed_tenant(_TENANT_B, "tenant-b")
     touch.rid = _seed_touch_request(tenant_id=_TENANT_B)
-    with respx.mock(assert_all_called=False):
+    with respx.mock(assert_all_called=False), touch.signed_in():
         assert touch.client.get(f"/ui/approvals/{touch.rid}/touch").status_code == 404
 
 

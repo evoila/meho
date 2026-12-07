@@ -1451,12 +1451,16 @@ With `APPROVAL_PRESENCE_TOUCH=observe`, the approve of a `dangerous` or
 (`ui/routes/approvals/touch.py`). The full description is in
 [`approvals.md`](approvals.md), "Passkey touch in the console".
 
+Both routes need the `operator` role (`require_ui_operator`). A
+`read_only` session gets `403`, as on every console page that is not a
+read page for that role. The way back checks the role too.
+
 - `GET /ui/approvals/{id}/touch`: as an htmx request from the approval
   window it makes a touch challenge and renders the touch card
   (`approvals/_touch.html`) into the window. As a page load it renders
   the result page (`approvals/touch.html`) and makes no challenge.
-- `POST /ui/approvals/{id}/touch/start`: checks the session and the CSRF
-  token like every other console POST, then sends the browser to
+- `POST /ui/approvals/{id}/touch/start`: checks the session, the role and
+  the CSRF token like every other console POST that changes something, then sends the browser to
   Keycloak. For an htmx request the answer is `204` with `HX-Redirect`,
   so the browser loads the Keycloak page as a full page; else it is a
   `303`.

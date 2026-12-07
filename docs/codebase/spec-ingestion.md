@@ -1833,7 +1833,9 @@ the operation.
   (`"bulk": true`). A later import that changes the method, the path or the
   parameter schema of such an operation empties its facts
   (`_apply_attributes` in `ingest/_upsert.py` does this for every imported
-  row, in a group or not), and the line comes back.
+  row, in a group or not), and the line comes back. So does an import
+  that turns such an operation into a delete against a stored "does not
+  delete" (see "An operation that becomes a delete" below).
 
 **A pack's declared attributes (`attributes_overlay`).** A catalog row can
 declare `attributes_overlay`: a list of entries, each with the exact
@@ -1920,6 +1922,23 @@ import decision is "deletes" while its stored answer is "does not
 delete". The list does not say which change cleared the confirm; the
 audit row names it.
 
+The same rule holds for an imported operation in no group. It has no
+mark, so the import empties its seven stored facts instead
+(`_new_delete_changes` in `ingest/_upsert.py`), and the line "Operations
+in no group" of the console review shows it again. One audit row per
+import names all such operations (`record_emptied_ungrouped_facts` in
+`ingest/group_attributes.py`), in the form of the group row:
+`meho_connector_import_changed_confirmed_answers`, with `group_id`,
+`group_key` and `cleared_confirmed_by` set to `null`, `mark_cleared:
+false`, `facts_emptied: true`, and the same changes. An operation in no
+group that the pack's overlay names keeps the facts the pack declares.
+An import with no operator that would empty such facts stops with
+`ImportNeedsOperatorError` and is rolled back. The stored risk level and
+the approval flag are not changed by this step. The import compares the
+new delete decision with the stored answer from before it changed the
+row, so an operation that also gets a new parameter in the same import
+gets the audit row too.
+
 Each import that clears a person's mark on a group, or replaces it with
 the pack's mark, writes one audit row
 `meho_connector_import_changed_confirmed_answers` for that group, class
@@ -1956,6 +1975,14 @@ one order, never in a circle. In detail:
   connector in the order of the group id (`lock_connector_groups`). Every
   later group lock of the import is a lock it already holds, so two
   imports of one connector, for example one per spec file, also finish.
+- `lock_connector_groups` first takes the lock of the connector that the
+  import takes first (`lock_connector_op_classes`). It holds also when the
+  connector has no group. So the console step that confirms the
+  operations in no group (`confirm_ungrouped_as_suggested`) and an import
+  of the same connector run one after the other, and the import reads
+  the facts that step stored. The import reads each existing operation
+  from the database, also when the caller's session already holds it, so
+  a value the session loaded earlier never hides the stored facts.
 - A confirmation locks the group, then writes the answers of its rows.
 - The grouping step (`run_llm_grouping` in `ingest/llm_groups.py`) locks
   every group of the connector in the same order once, after its last

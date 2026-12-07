@@ -267,7 +267,7 @@ def _row(
 
 
 def test_a_decision_from_no_to_yes_against_a_stored_no_is_a_change() -> None:
-    assert new_delete_decision(_row(decision=True, deletes=False), False) == [
+    assert new_delete_decision(_row(decision=True, deletes=False), False, False) == [
         AnswerChange(
             group_id=_GROUP_ID,
             op_id=_ACTION,
@@ -287,14 +287,14 @@ def test_a_decision_from_no_to_yes_against_a_stored_no_is_a_change() -> None:
         pytest.param(True, False, False, True, id="decision-goes-to-no"),
         pytest.param(False, True, True, True, id="stored-answer-deletes"),
         pytest.param(False, True, None, True, id="no-stored-answer"),
-        pytest.param(False, True, False, False, id="no-group"),
+        pytest.param(True, True, False, False, id="no-group-decision-was-yes-already"),
     ],
 )
 def test_no_change_without_a_new_yes_against_a_stored_no(
     decision_before: bool | None, decision: bool, deletes: bool | None, grouped: bool
 ) -> None:
     row = _row(decision=decision, deletes=deletes, grouped=grouped)
-    assert new_delete_decision(row, decision_before) == []
+    assert new_delete_decision(row, decision_before, deletes) == []
 
 
 # ---------------------------------------------------------------------------

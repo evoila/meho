@@ -153,6 +153,7 @@ from meho_backplane.operations.ingest.group_attributes import (
     lock_connector_groups,
     pack_confirmer,
     person_marks,
+    record_emptied_ungrouped_facts,
 )
 from meho_backplane.operations.ingest.op_allowlist import DroppedOp, apply_op_allowlist
 from meho_backplane.operations.ingest.safety_floors import apply_safety_floor
@@ -521,7 +522,8 @@ async def register_ingested_operations(
         operator: The person or login that runs the import. When the
             import changes a stored answer or an operation of a group a
             person confirmed, the group loses its mark, and the audit row
-            of that change names this operator. Without an operator such
+            of that change names this operator. The same holds when the
+            import empties the facts of an operation in no group. Without an operator such
             an import stops with an error and writes nothing. The ingest
             pipeline always passes it.
 
@@ -541,7 +543,8 @@ async def register_ingested_operations(
             per-row in :func:`_upsert.upsert_one_operation`); the
             exception names both colliding specs.
         ImportNeedsOperatorError: The import would clear the mark of a
-            group a person confirmed, and *operator* is ``None``. A
+            group a person confirmed, or empty the confirmed facts of an
+            operation in no group, and *operator* is ``None``. A
             helper-owned session is rolled back; a caller-owned session
             must be rolled back by the caller.
     """
@@ -798,7 +801,9 @@ async def _register_in_session(
 
     The changed answers of all batches are collected, and the marks they
     clear get one audit row per group (:func:`clear_marks_of_changed_answers`),
-    after the last batch and before the commit.
+    after the last batch and before the commit. The operations in no group
+    whose facts the import emptied get one audit row together
+    (:func:`record_emptied_ungrouped_facts`).
 
     Returns ``(action_counts, safety_changes, refused)``: the per-action
     tally, the sensor-enriched ``safety_level`` diffs the batch produced
@@ -866,15 +871,25 @@ async def _register_in_session(
         shifts=tally.shifts,
         log=log,
     )
+    connector_id = build_connector_id(coords.product, coords.version, coords.impl_id)
+    operator_sub = None if operator is None else operator.sub
+    operator_tenant_id = None if operator is None else operator.tenant_id
     await clear_marks_of_changed_answers(
         session,
         tally.answer_changes,
         marks_before=marks_before,
         marks_cleared=tally.marks_cleared,
         pack_confirmer_id=pack_confirmer(coords.product, coords.version),
-        connector_id=build_connector_id(coords.product, coords.version, coords.impl_id),
-        operator_sub=None if operator is None else operator.sub,
-        operator_tenant_id=None if operator is None else operator.tenant_id,
+        connector_id=connector_id,
+        operator_sub=operator_sub,
+        operator_tenant_id=operator_tenant_id,
+    )
+    await record_emptied_ungrouped_facts(
+        session,
+        tally.answer_changes,
+        connector_id=connector_id,
+        operator_sub=operator_sub,
+        operator_tenant_id=operator_tenant_id,
     )
     await session.flush()
 

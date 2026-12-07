@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import AuditEventClass, EndpointDescriptor, OperationGroup
 from meho_backplane.operations.ingest._internals import write_audit_row
+from meho_backplane.operations.ingest.connector_op_classes import lock_connector_op_classes
 from meho_backplane.operations.ingest.declared_attributes import (
     AttributesOverlayEntry,
     DeclaredAttributes,
@@ -70,8 +71,10 @@ __all__ = [
     "lock_connector_groups",
     "lock_group",
     "new_delete_decision",
+    "overlay_names",
     "pack_confirmer",
     "person_marks",
+    "record_emptied_ungrouped_facts",
     "refresh_group_marks",
     "refuse_hidden_rows",
     "refuse_unknown_deletes",
@@ -102,9 +105,12 @@ class GroupConfirmation:
 
 @dataclass(frozen=True)
 class AnswerChange:
-    """One answer of an imported row that an import changed."""
+    """One answer of an imported row that an import changed.
 
-    group_id: UUID
+    *group_id* is ``None`` for a row in no group.
+    """
+
+    group_id: UUID | None
     op_id: str
     fact: str
     value_before: object
@@ -120,11 +126,18 @@ class AttributesNotConfirmableError(ValueError):
 
 
 class ImportNeedsOperatorError(RuntimeError):
-    """An import must clear a person's mark but has no operator for the audit row."""
+    """An import must change confirmed answers but has no operator for the audit row.
 
-    def __init__(self, group_key: str) -> None:
+    *group_key* names the group whose mark the import must clear, or is
+    ``None`` when the import must empty the facts of operations in no group.
+    """
+
+    def __init__(self, group_key: str | None) -> None:
+        where = (
+            "of imported operations in no group" if group_key is None else f"of group {group_key!r}"
+        )
         super().__init__(
-            f"the import changes confirmed answers of group {group_key!r} and needs the "
+            f"the import changes confirmed answers {where} and needs the "
             "operator who runs it for the audit row."
         )
         self.group_key = group_key
@@ -264,22 +277,27 @@ def answer_changes(row: EndpointDescriptor, before: Mapping[str, object]) -> lis
 
 
 def new_delete_decision(
-    row: EndpointDescriptor, decision_before: bool | None
+    row: EndpointDescriptor, decision_before: bool | None, deletes_before: object
 ) -> list[AnswerChange]:
     """The change of *row* when the import turned it into a delete against a stored "no".
 
     *decision_before* is the import's delete decision stored on *row* before
-    this import wrote it. There is a change only when that decision was "no",
-    the new one is "yes", and the stored answer of the row still says it does
-    not delete. A decision that was "yes" already, or that was not stored (a
-    row imported with an earlier release), gives no change: a person who
+    this import wrote it, and *deletes_before* is the stored answer "deletes"
+    of *row* before this import changed it (:func:`stored_answers`). There is
+    a change only when that decision was "no", the new one is "yes", and the
+    stored answer said the row does not delete. The import may have emptied
+    the answer already (a changed parameter): the change is there all the
+    same. A decision that was "yes" already, or that was not stored (a row
+    imported with an earlier release), gives no change: a person who
     answered after that import keeps their answer. Like
     :func:`answer_changes`, the change clears the mark of a group a person
-    confirmed (:func:`clear_marks_of_changed_answers`).
+    confirmed (:func:`clear_marks_of_changed_answers`). For a row in no group
+    the change has no group id: the import empties the stored facts of the
+    row (:func:`record_emptied_ungrouped_facts`).
     """
-    if row.group_id is None or decision_before is not False:
+    if decision_before is not False:
         return []
-    if row.deletes_at_import is not True or row.deletes is not False:
+    if row.deletes_at_import is not True or deletes_before is not False:
         return []
     return [
         AnswerChange(
@@ -292,6 +310,17 @@ def new_delete_decision(
     ]
 
 
+def _overlay_key(row: EndpointDescriptor) -> tuple[str, str]:
+    return ((row.method or "").upper(), row.path or "")
+
+
+def overlay_names(
+    row: EndpointDescriptor, overlay: Mapping[tuple[str, str], AttributesOverlayEntry]
+) -> bool:
+    """True when the pack's overlay declares the attributes of *row*."""
+    return _overlay_key(row) in overlay
+
+
 def apply_overlay(
     row: EndpointDescriptor, overlay: Mapping[tuple[str, str], AttributesOverlayEntry]
 ) -> bool:
@@ -300,7 +329,7 @@ def apply_overlay(
     Raises :class:`AttributesNotConfirmableError` when the entry's credential
     class or caller-address mark is not what the floors of the row set.
     """
-    entry = overlay.get(((row.method or "").upper(), row.path or ""))
+    entry = overlay.get(_overlay_key(row))
     if entry is None:
         return False
     facts = facts_from_declared(entry)
@@ -458,13 +487,20 @@ async def lock_connector_groups(
     impl_id: str,
     tenant_id: UUID | None,
 ) -> None:
-    """Lock every group of the connector, in the order of the group id.
+    """Lock the connector, then every group of the connector, in the order of the group id.
 
-    An import takes these locks before it writes its first row. Every later
-    group lock of the import is then a lock it already holds, so two imports,
-    an import and a confirmation, and an import and a grouping step never
-    wait for each other in a circle. On SQLite the call does nothing.
+    The connector's lock is the one an import takes first
+    (:func:`~meho_backplane.operations.ingest.connector_op_classes.lock_connector_op_classes`).
+    It holds also when the connector has no group, so a console step that
+    confirms the operations in no group reads their stored facts only after
+    an import that runs has committed, and an import reads them only after
+    such a step has committed. An import takes these locks before it writes
+    its first row. Every later group lock of the import is then a lock it
+    already holds, so two imports, an import and a confirmation, and an
+    import and a grouping step never wait for each other in a circle. On
+    SQLite the call does nothing.
     """
+    await lock_connector_op_classes(session, product=product, impl_id=impl_id)
     await session.execute(
         select(OperationGroup.id)
         .where(
@@ -640,11 +676,13 @@ async def clear_marks_of_changed_answers(
 
     Raises :class:`ImportNeedsOperatorError` before the first write of this
     step when a mark must be cleared and no operator is given; the caller
-    rolls the import back. The caller commits.
+    rolls the import back. The caller commits. A change of a row in no group
+    is left to :func:`record_emptied_ungrouped_facts`.
     """
     by_group: dict[UUID, list[AnswerChange]] = {}
     for change in changes:
-        by_group.setdefault(change.group_id, []).append(change)
+        if change.group_id is not None:
+            by_group.setdefault(change.group_id, []).append(change)
     held = {
         group_id: confirmed_by
         for group_id, confirmed_by in (marks_cleared or {}).items()
@@ -684,18 +722,73 @@ async def clear_marks_of_changed_answers(
             group_id=group_id,
             group_key=group_key,
             confirmed_by=confirmed_by,
-            changes=[
-                {
-                    "op_id": c.op_id,
-                    "fact": c.fact,
-                    "value_before": c.value_before,
-                    "value_after": c.value_after,
-                }
-                for c in by_group.get(group_id, [])
-            ],
+            changes=_change_values(by_group.get(group_id, [])),
             operator_sub=operator_sub,
             operator_tenant_id=operator_tenant_id,
         )
+
+
+def _change_values(changes: Iterable[AnswerChange]) -> list[dict[str, object]]:
+    return [
+        {
+            "op_id": c.op_id,
+            "fact": c.fact,
+            "value_before": c.value_before,
+            "value_after": c.value_after,
+        }
+        for c in changes
+    ]
+
+
+async def record_emptied_ungrouped_facts(
+    session: AsyncSession,
+    changes: Sequence[AnswerChange],
+    *,
+    connector_id: str,
+    operator_sub: str | None,
+    operator_tenant_id: UUID | None,
+) -> None:
+    """Write one audit row for the operations in no group whose facts the import emptied.
+
+    *changes* are the changes of the import. Those with no group id are the
+    operations in no group that the import turned into a delete against a
+    stored "does not delete" (:func:`new_delete_decision`); the import has
+    emptied their stored facts, so the line "Operations in no group" of the
+    console review asks a person again. The row has the form of the row of
+    a group (:data:`OP_IMPORT_CHANGED_CONFIRMED_ANSWERS`), with no group and
+    no mark, and ``facts_emptied: true``. Without such a change nothing is
+    written.
+
+    Raises :class:`ImportNeedsOperatorError` when there is such a change and
+    no operator is given; the caller rolls the import back. The caller
+    commits.
+    """
+    emptied = [change for change in changes if change.group_id is None]
+    if not emptied:
+        return
+    if operator_sub is None or operator_tenant_id is None:
+        raise ImportNeedsOperatorError(None)
+    _log.warning(
+        "ingest_emptied_confirmed_ungrouped_facts",
+        connector_id=connector_id,
+        changed_count=len(emptied),
+    )
+    await write_audit_row(
+        session,
+        operator_sub=operator_sub,
+        operator_tenant_id=operator_tenant_id,
+        op_id=OP_IMPORT_CHANGED_CONFIRMED_ANSWERS,
+        event_class=AuditEventClass.CONFIG_CHANGE,
+        payload={
+            "connector_id": connector_id,
+            "group_id": None,
+            "group_key": None,
+            "cleared_confirmed_by": None,
+            "mark_cleared": False,
+            "facts_emptied": True,
+            "changes": _change_values(emptied),
+        },
+    )
 
 
 def _added_after(rows: Sequence[EndpointDescriptor], confirmed_at: datetime | None) -> bool:

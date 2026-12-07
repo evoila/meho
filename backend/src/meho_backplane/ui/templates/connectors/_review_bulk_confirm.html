@@ -40,11 +40,13 @@
     * ``confirmed_ops``     -- int: operations of groups the last step stored.
     * ``confirmed_ungrouped`` -- int: operations in no group the last step stored.
     * ``csrf_token``        -- str: minted double-submit token.
+    * ``copy_query``        -- str: ``?prefer=<copy>`` of the picked copy, or empty.
 -#}
+{%- set copy_query = copy_query | default("") %}
 <section
   class="mt-4"
   data-bulk-confirm-section
-  hx-get="/ui/connectors/registry/{{ connector_id }}/review/waiting-groups"
+  hx-get="/ui/connectors/registry/{{ connector_id }}/review/waiting-groups{{ copy_query }}"
   hx-trigger="meho:review-group-confirmed from:body"
   hx-swap="outerHTML"
 >
@@ -81,11 +83,11 @@
     <form
       class="mt-2"
       data-bulk-confirm
-      hx-post="/ui/connectors/registry/{{ connector_id }}/review/confirm-groups"
+      hx-post="/ui/connectors/registry/{{ connector_id }}/review/confirm-groups{{ copy_query }}"
       hx-target="closest [data-bulk-confirm-section]"
       hx-swap="outerHTML"
       hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
-      hx-confirm="Store the suggested facts for every operation of the ticked lines?"
+      hx-confirm="Store the suggested facts? For a ticked group: every operation. For the line &quot;Operations in no group&quot;: only the operations with empty facts."
       hx-disinherit="hx-confirm"
     >
       <div class="overflow-x-auto">
@@ -156,7 +158,7 @@
                 <td>
                   <details
                     data-ungrouped-details
-                    hx-get="/ui/connectors/registry/{{ connector_id }}/review/ungrouped"
+                    hx-get="/ui/connectors/registry/{{ connector_id }}/review/ungrouped{{ copy_query }}"
                     hx-trigger="toggle[this.open]"
                     hx-target="find [data-ungrouped-body]"
                     hx-swap="innerHTML"

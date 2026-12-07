@@ -28,7 +28,10 @@
     * ``can_confirm``    -- bool: shows "Confirm as suggested" to a tenant
                             admin or a platform admin; the server checks
                             the role against the group's scope.
+    * ``copy_query``     -- str: ``?prefer=<copy>`` of the picked copy, or
+                            empty; the confirm and each row edit use it.
 -#}
+{%- set copy_query = copy_query | default("") %}
 {#- #7327: who confirmed the attributes of the group's imported operations. -#}
 {% if attributes.suggestions %}
   <div class="text-xs mb-2" data-group-attributes="{{ group_key }}">
@@ -55,7 +58,7 @@
       <button
         type="button"
         class="btn btn-xs btn-primary mt-1"
-        hx-post="/ui/connectors/registry/{{ connector_id }}/review/groups/{{ group_key }}/confirm-attributes"
+        hx-post="/ui/connectors/registry/{{ connector_id }}/review/groups/{{ group_key }}/confirm-attributes{{ copy_query }}"
         hx-target="closest [data-group-body]"
         hx-swap="innerHTML"
         hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'

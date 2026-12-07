@@ -54,6 +54,7 @@ from meho_backplane.operations.ingest import (
     AmbiguousConnectorScopeError,
     build_connector_scope_ambiguous_detail,
 )
+from meho_backplane.operations.ingest.connector_copies import CopyName
 from meho_backplane.operations.ingest.exceptions import (
     BuiltinConnectorWriteForbiddenError,
     ConnectorNotFoundError,
@@ -74,6 +75,11 @@ from meho_backplane.ui.routes.approvals.sign_in import (
     web_sign_in_level,
 )
 from meho_backplane.ui.routes.connectors.review_attributes import confirm_panel
+from meho_backplane.ui.routes.connectors.review_copy import (
+    copy_query,
+    picked_copy,
+    render_pick_copy,
+)
 from meho_backplane.ui.routes.connectors.review_drawer import (
     _panel_from_http_exception,
     _require_operator_role,
@@ -160,6 +166,7 @@ async def render_waiting_groups(
     operator: Operator,
     can_confirm: bool,
     confirmed: BulkConfirmed | None = None,
+    prefer: CopyName | None = None,
 ) -> HTMLResponse:
     """Render the table of the groups of *connector_id* that still wait.
 
@@ -168,13 +175,23 @@ async def render_waiting_groups(
     (:meth:`~meho_backplane.operations.ingest.service.ReviewService.waiting_groups`).
 
     *confirmed* is the result of a bulk confirmation that just stored; the
-    table then says what it stored.
+    table then says what it stored. *prefer* is the copy the person picked
+    in the drawer; the tick boxes and URLs come from the copy the read
+    loaded, and a copy under a former product name has no tick boxes,
+    because MEHO never calls it. A request that names no copy of an id
+    stored in more than one copy gets the ``409`` dialog that lists the copies.
     """
+    if prefer is None:
+        pick = await render_pick_copy(request, connector_id=connector_id, operator=operator)
+        if pick is not None:
+            return pick
     found = await _read_or_panel(
         request,
         connector_id=connector_id,
         operator=operator,
-        read=lambda: ReviewService(operator).waiting_groups(connector_id, operator.tenant_id),
+        read=lambda: ReviewService(operator).waiting_groups(
+            connector_id, operator.tenant_id, prefer=prefer
+        ),
     )
     if isinstance(found, HTMLResponse):
         return found
@@ -182,13 +199,15 @@ async def render_waiting_groups(
     if scope.tenant_id is not None or not operator.platform_admin:
         _require_operator_role(operator)
     stored = confirmed or BulkConfirmed(groups={})
+    loaded = picked_copy(prefer, connector_id, scope.tenant_id, scope.product)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, Any] = {
         "connector_id": connector_id,
         "waiting": waiting,
         "ungrouped": ungrouped,
         "unconfirmable": sum(1 for group in waiting if not group.confirmable),
-        "can_confirm": can_confirm,
+        "can_confirm": can_confirm and loaded != "legacy",
+        "copy_query": copy_query(loaded),
         "confirmed_groups": len(stored.groups),
         "confirmed_ops": sum(stored.groups.values()),
         "confirmed_ungrouped": stored.ungrouped,
@@ -206,18 +225,28 @@ async def render_ungrouped_operations(
     *,
     connector_id: str,
     operator: Operator,
+    prefer: CopyName | None = None,
 ) -> HTMLResponse:
     """Render the imported operations of *connector_id* in no group: the opened line.
 
     The read role is checked as for :func:`render_waiting_groups`. Each
-    operation shows whether it is switched on, whether a stored fact is
-    empty, and what "as suggested" stores for it.
+    operation shows whether it is switched on, and either its stored facts
+    or, when a fact is empty, what "as suggested" stores for it. *prefer*
+    is the copy the person picked in the drawer. A request that names no
+    copy of an id stored in more than one copy gets the ``409`` dialog that
+    lists the copies.
     """
+    if prefer is None:
+        pick = await render_pick_copy(request, connector_id=connector_id, operator=operator)
+        if pick is not None:
+            return pick
     found = await _read_or_panel(
         request,
         connector_id=connector_id,
         operator=operator,
-        read=lambda: ReviewService(operator).ungrouped_operations(connector_id, operator.tenant_id),
+        read=lambda: ReviewService(operator).ungrouped_operations(
+            connector_id, operator.tenant_id, prefer=prefer
+        ),
     )
     if isinstance(found, HTMLResponse):
         return found
@@ -267,6 +296,7 @@ async def submit_bulk_confirm(
     session_ctx: UISessionContext,
     operator: Operator,
     can_confirm: bool,
+    prefer: CopyName | None = None,
 ) -> HTMLResponse:
     """Confirm the ticked groups and the ticked line in no group, then render the table again.
 
@@ -274,7 +304,12 @@ async def submit_bulk_confirm(
     group when it is ticked. The read role of the drawer is checked first. Without a fresh sign-in,
     or when MEHO refuses the step, a panel says why, and nothing is stored
     for any group. A refusal that tells about the connector is shown only
-    to a person who may open the drawer.
+    to a person who may open the drawer. *prefer* is the copy the person
+    picked in the drawer; the step stores for that copy only. A step that
+    names no copy of an id stored in more than one copy is refused before
+    anything is stored; the answer is the ``409`` dialog that lists the
+    copies the person may act on (a platform admin with another role in the
+    tenant gets the install-wide copy).
     """
     _validate_connector_id(connector_id)
     _require_review_role(operator, None)
@@ -300,6 +335,21 @@ async def submit_bulk_confirm(
             checks,
             tenant_id=operator.tenant_id,
             ungrouped_check=ungrouped[0] if ungrouped else None,
+            prefer=prefer,
+            one_copy_only=True,
+        )
+    except AmbiguousConnectorScopeError:
+        pick = await render_pick_copy(
+            request, connector_id=connector_id, operator=operator, refused=True
+        )
+        if pick is not None:
+            return pick
+        _require_operator_role(operator)
+        return confirm_panel(
+            request,
+            title="Not confirmed",
+            message="This connector id is stored in more than one copy. Open the drawer again.",
+            target=_RESULT_SLOT,
         )
     except _CONNECTOR_REFUSALS as exc:
         _require_operator_role(operator)
@@ -313,6 +363,7 @@ async def submit_bulk_confirm(
         operator=operator,
         can_confirm=can_confirm,
         confirmed=confirmed,
+        prefer=prefer,
     )
     response.headers["HX-Trigger"] = GROUPS_CONFIRMED_EVENT
     return response

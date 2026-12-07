@@ -226,7 +226,13 @@ from meho_backplane.operations._handler_resolve import (
 )
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.extras_changes import extras_change_keys, merge_extras_changes
-from meho_backplane.targets.high_risk import high_risk_view, mark_after_write, mark_meho_own
+from meho_backplane.targets.high_risk import (
+    drop_lowering_if_moved,
+    high_risk_view,
+    lowering_address,
+    mark_after_write,
+    mark_meho_own,
+)
 from meho_backplane.targets.keycloak_realm_warnings import keycloak_realm_warnings
 from meho_backplane.targets.required_extras import check_keycloak_managed_realm
 from meho_backplane.targets.resolver import (
@@ -2153,8 +2159,10 @@ async def apply_target_update(
         _bind_extras_changes_audit(extras_changes)
     # A row from before the mark keeps MEHO's mark when its address changes.
     mark_meho_own(t)
+    address_before = lowering_address(t)
     for k, v in updates.items():
         setattr(t, k, v)
+    drop_lowering_if_moved(t, address_before)
     if "extras" in updates:
         # Python counts 1 == True == 1.0, so without this a change of only
         # the JSON type of a value (1 to true) would not be written.

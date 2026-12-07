@@ -19373,6 +19373,21 @@
               "type": "string",
               "title": "Connector Id"
             }
+          },
+          {
+            "name": "prefer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "tenant",
+                "builtin",
+                "legacy"
+              ],
+              "type": "string",
+              "nullable": true,
+              "title": "Prefer"
+            }
           }
         ],
         "requestBody": {
@@ -19435,6 +19450,21 @@
             "schema": {
               "type": "string",
               "title": "Group Key"
+            }
+          },
+          {
+            "name": "prefer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "tenant",
+                "builtin",
+                "legacy"
+              ],
+              "type": "string",
+              "nullable": true,
+              "title": "Prefer"
             }
           }
         ],
@@ -19499,6 +19529,21 @@
               "type": "string",
               "title": "Group Key"
             }
+          },
+          {
+            "name": "prefer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "tenant",
+                "builtin",
+                "legacy"
+              ],
+              "type": "string",
+              "nullable": true,
+              "title": "Prefer"
+            }
           }
         ],
         "requestBody": {
@@ -19553,6 +19598,21 @@
               "type": "string",
               "title": "Connector Id"
             }
+          },
+          {
+            "name": "prefer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "tenant",
+                "builtin",
+                "legacy"
+              ],
+              "type": "string",
+              "nullable": true,
+              "title": "Prefer"
+            }
           }
         ],
         "responses": {
@@ -19596,6 +19656,21 @@
               "type": "string",
               "title": "Connector Id"
             }
+          },
+          {
+            "name": "prefer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "tenant",
+                "builtin",
+                "legacy"
+              ],
+              "type": "string",
+              "nullable": true,
+              "title": "Prefer"
+            }
           }
         ],
         "responses": {
@@ -19628,7 +19703,7 @@
           "ui-connectors"
         ],
         "summary": "Ui Connectors Registry Review Confirm Groups",
-        "description": "``POST .../{connector_id}/review/confirm-groups`` -- confirm the ticked lines.\n\nThe route checks the read role of the drawer first. The service checks\nthe person, the role and every ticked group before it stores anything.\nThe ticked groups and the ticked line of the operations in no group\nare read from the form, so this route takes no dependency that FastAPI\ncould read as the body.",
+        "description": "``POST .../{connector_id}/review/confirm-groups`` -- confirm the ticked lines.\n\nThe route checks the read role of the drawer first. The service checks\nthe person, the role and every ticked group before it stores anything.\nThe ticked groups and the ticked line of the operations in no group\nare read from the form, so this route takes no dependency that FastAPI\ncould read as the body. The picked copy comes in the query string.",
         "operationId": "ui_connectors_registry_review_confirm_groups_ui_connectors_registry__connector_id__review_confirm_groups_post",
         "parameters": [
           {
@@ -19638,6 +19713,21 @@
             "schema": {
               "type": "string",
               "title": "Connector Id"
+            }
+          },
+          {
+            "name": "prefer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "tenant",
+                "builtin",
+                "legacy"
+              ],
+              "type": "string",
+              "nullable": true,
+              "title": "Prefer"
             }
           }
         ],
@@ -19690,6 +19780,21 @@
             "schema": {
               "type": "string",
               "title": "Op Id"
+            }
+          },
+          {
+            "name": "prefer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "tenant",
+                "builtin",
+                "legacy"
+              ],
+              "type": "string",
+              "nullable": true,
+              "title": "Prefer"
             }
           }
         ],
@@ -27245,7 +27350,7 @@
           "ui-audit"
         ],
         "summary": "Ui Audit Page",
-        "description": "``GET /ui/audit`` -- the full page: filter form + first result page.\n\nFilters are accepted on the full-page route too so a copy-pasted\nfiltered URL reproduces the operator's view (the form sets\n``hx-push-url`` on the fragment route, mirroring broadcast /\noperations). Sets + echoes the CSRF cookie so the form's ``hx-get``\npasses the double-submit check, even though every route here is GET.\n\n``?audit_id=<id>`` is the drawer deep-link: pasting an audit id into\na ticket opens the page with that row's detail drawer already\nrendered in the drawer slot. A missing / cross-tenant id resolves to\n``None`` and simply renders the page with no open drawer (the page\nitself is not a 404 -- only the drawer fragment is).\n\n``?agent_session_id=<id>`` is the T3 replay over-cap pivot's flat\nfilter (and the always-rendered \"View as flat query\" header link): it\nhas no visible form field but threads to ``query_audit`` so the page\nlands on that one session's rows -- the over-cap fallback's whole point\n-- rather than the unfiltered tenant-wide list.",
+        "description": "``GET /ui/audit`` -- the full page: filter form + first result page.\n\nFilters are accepted on the full-page route too so a copy-pasted\nfiltered URL reproduces the operator's view (the fragment route\nanswers with this page's address in ``HX-Push-Url``, as broadcast\ndoes). Sets + echoes the CSRF cookie so the form's ``hx-get``\npasses the double-submit check, even though every route here is GET.\n\n``?audit_id=<id>`` is the drawer deep-link: pasting an audit id into\na ticket opens the page with that row's detail drawer already\nrendered in the drawer slot. A missing / cross-tenant id resolves to\n``None`` and simply renders the page with no open drawer (the page\nitself is not a 404 -- only the drawer fragment is).\n\n``?agent_session_id=<id>`` is the T3 replay over-cap pivot's flat\nfilter (and the always-rendered \"View as flat query\" header link): it\nhas no visible form field but threads to ``query_audit`` so the page\nlands on that one session's rows -- the over-cap fallback's whole point\n-- rather than the unfiltered tenant-wide list.",
         "operationId": "ui_audit_page_ui_audit_get",
         "parameters": [
           {
@@ -48376,7 +48481,7 @@
           "high_risk": {
             "type": "boolean",
             "title": "High Risk",
-            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default.",
             "default": false
           },
           "high_risk_source": {
@@ -48387,7 +48492,7 @@
             ],
             "nullable": true,
             "title": "High Risk Source",
-            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
+            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark."
           },
           "created_at": {
             "type": "string",
@@ -48853,7 +48958,7 @@
           "high_risk": {
             "type": "boolean",
             "title": "High Risk",
-            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default.",
             "default": false
           },
           "high_risk_source": {
@@ -48864,7 +48969,7 @@
             ],
             "nullable": true,
             "title": "High Risk Source",
-            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
+            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark."
           },
           "created_at": {
             "type": "string",
@@ -49134,7 +49239,7 @@
           "high_risk": {
             "type": "boolean",
             "title": "High Risk",
-            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default.",
             "default": false
           },
           "high_risk_source": {
@@ -49145,7 +49250,7 @@
             ],
             "nullable": true,
             "title": "High Risk Source",
-            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
+            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark."
           },
           "created_at": {
             "type": "string",

@@ -8,15 +8,14 @@ request that names no copy with the "Pick a copy" dialog, status 409 and the
 ``Meho-Review-Pick-Copy`` header. htmx 2.0.9 does not swap an error answer,
 so the script turns the swap on for exactly that answer.
 
-No JS test runner ships in this repo. When ``node`` is on the PATH, these
-tests run the real script with a fake ``document.body`` and call its
+No JS test runner ships in this repo. These tests need ``node`` on the PATH
+and fail when it is missing. They run the real script with a fake ``document.body`` and call its
 ``htmx:beforeSwap`` listener with synthetic events.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 
@@ -26,11 +25,6 @@ from meho_backplane.ui.paths import static_src_dir, templates_dir
 from meho_backplane.ui.routes.connectors.review_copy import PICK_COPY_HEADER
 
 _SCRIPT = static_src_dir() / "app" / "review-pick-copy.js"
-
-requires_node = pytest.mark.skipif(
-    shutil.which("node") is None and os.environ.get("MEHO_REQUIRE_NODE") != "1",
-    reason="node not on PATH (set MEHO_REQUIRE_NODE=1 to force)",
-)
 
 # Loads the script, then calls the listener once per case. A case is
 # [status, headers]; the answer is [returned, shouldSwap, isError].
@@ -58,6 +52,8 @@ _HTML = {"content-type": "text/html; charset=utf-8"}
 
 
 def _run(cases: list[tuple[int, dict[str, str]]]) -> list[list[bool]]:
+    if shutil.which("node") is None:
+        pytest.fail("node is not on the PATH: these tests run the real script with node")
     result = subprocess.run(
         ["node", "-e", _DRIVER, str(_SCRIPT), json.dumps(cases)],
         capture_output=True,
@@ -69,14 +65,12 @@ def _run(cases: list[tuple[int, dict[str, str]]]) -> list[list[bool]]:
     return answer
 
 
-@requires_node
 def test_the_pick_a_copy_dialog_is_swapped_in() -> None:
     (answer,) = _run([(409, {**_HTML, PICK_COPY_HEADER: "1"})])
 
     assert answer == [True, True, False]
 
 
-@requires_node
 @pytest.mark.parametrize(
     "case",
     [

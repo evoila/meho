@@ -54,8 +54,29 @@ from policy_plan_standin import CALLER_KEYS, StandInError, load_stand_in
 
 EXAMPLE = cases_module.ROOT / "scripts/acceptance/policy-plan-e2e.example.yaml"
 
+GUIDE = cases_module.ROOT / "docs/acceptance/policy-plan-e2e.md"
+
 #: The results of a line that ran on the install.
 RAN = ("pass", "fail")
+
+
+def example_policy_texts() -> list[str]:
+    """The install's and the tenant's policy file that the example shows in its comments."""
+    text = EXAMPLE.read_text(encoding="utf-8")
+    parts = re.findall(r"(?m)^ *# The (?:install|tenant)'s policy file:\n((?: *# {3}.*\n)+)", text)
+    return [re.sub(r"(?m)^ *# {3}", "", part) for part in parts]
+
+
+def guide_policy_texts() -> list[str]:
+    """The install's and the tenant's policy file that the guide shows."""
+    text = GUIDE.read_text(encoding="utf-8")
+    return re.findall(r"The (?:install|tenant)'s policy file:\s*```yaml\n(.*?)```", text, re.S)
+
+
+def example_policy_files() -> list[dict[str, Any]]:
+    import yaml
+
+    return [yaml.safe_load(text) for text in example_policy_texts()]
 
 
 def _cells(plan: dict[str, Any]) -> set[str]:
@@ -221,6 +242,14 @@ class ExampleStandInTest(unittest.TestCase):
         self.assertEqual(set(found.callers), set(CALLER_KEYS))
         self.assertEqual(found.requesters["unknown_requester"].name, "lone-agent")
         self.assertEqual(found.callers["service_agent_with_grant"].kind, "service")
+
+    def test_each_policy_file_of_the_guide_and_the_example_starts_with_its_format(self) -> None:
+        # MEHO's policy file reader refuses a file without ``policy: v1``.
+        guide = guide_policy_texts()
+        self.assertEqual(len(guide), 2)
+        self.assertEqual(example_policy_texts(), guide)
+        for text in guide:
+            self.assertTrue(text.startswith("policy: v1\n"), text)
 
     def test_the_install_address_must_be_https_or_loopback(self) -> None:
         env = {"T": "value"}
@@ -1732,17 +1761,18 @@ class RenewalTest(unittest.TestCase):
         self.assertIn(f"rejected at the end: {len(self.install.requests)}; may still wait: 0", text)
 
     def test_a_renewal_that_fails_before_a_call_leaves_no_work_reference_open(self) -> None:
-        real_rest = runner_module.Install.rest
+        real_preview = runner_module.Runner._preview
         fake = self.install
 
-        def rest(install: Install, method: str, path: str, token: Any, *args: Any) -> Any:
-            if path == "/api/v1/operations/call":
-                # The token is due for renewal now, and the token address refuses it.
-                fake.fail_renewals_after = 0
-                token._renew_at = 0.0
-            return real_rest(install, method, path, token, *args)
+        def preview(runner: Any, login: Any, op: Any, way: str, ref: str) -> Any:
+            reply = real_preview(runner, login, op, way, ref)
+            # After the preview of a call, the token is due for renewal, and
+            # the token address refuses it.
+            fake.fail_renewals_after = 0
+            login.key._renew_at = 0.0
+            return reply
 
-        with unittest.mock.patch.object(runner_module.Install, "rest", rest):
+        with unittest.mock.patch.object(runner_module.Runner, "_preview", preview):
             code, text, err, _ = self.renewing_run()
         self.assertEqual(code, 1, text)
         self.assertIn("could not be renewed (HTTP 400)", err)
@@ -2014,9 +2044,10 @@ class CoverTest(unittest.TestCase):
         self.assertEqual(code, 0, text)
         results = {x["result"] for x in self.cover_lines(lines, "standing_grant")}
         self.assertEqual(results, {"pass"})
-        # The first read, then one again for each REST and MCP check.
+        # The first read, one again for each REST and MCP check, and one
+        # more after the MCP preview.
         offsets = [read["offset"] for read in self.install.grant_reads]
-        self.assertEqual(offsets, [["0"], ["100"]] * 4)
+        self.assertEqual(offsets, [["0"], ["100"]] * 5)
 
     def test_a_failed_grants_read_fails_the_case(self) -> None:
         self.install.grants_code = 503
@@ -2116,12 +2147,10 @@ class CoverTest(unittest.TestCase):
 
     def _example_policy(self) -> dict[str, Any]:
         """The two policy files that the example shows in its comments, as one mapping."""
-        import yaml
-
-        shown = re.findall(r"(?m)^ *# {3}(.*)$", EXAMPLE.read_text(encoding="utf-8"))
-        policy = yaml.safe_load("\n".join(shown))
-        self.assertEqual(set(policy), {"limits", "agents"})
-        return dict(policy)
+        install, tenant = example_policy_files()
+        self.assertEqual(set(install), {"policy", "limits"})
+        self.assertEqual(set(tenant), {"policy", "agents"})
+        return {"limits": install["limits"], "agents": tenant["agents"]}
 
     def test_the_rule_of_the_example_proves_both_agent_rule_cases(self) -> None:
         # The fake reads the rules as the policy model does: a cell runs only
@@ -2322,6 +2351,88 @@ class CoverTest(unittest.TestCase):
                     calls = [r for r in self.install.requests.values() if r["login"] == "service"]
                     self.assertEqual(len(calls), sent)
                     self.assertNotIn("[left]", text)
+
+    def test_a_grant_that_ends_while_a_token_is_renewed_after_http_401_stops_the_call(
+        self,
+    ) -> None:
+        # The first call of the service login on that way answers HTTP 401;
+        # the grant ends while the runner renews the token.
+        for way, expected, sent in (
+            ("rest", ["not covered", "not covered", "not covered"], 0),
+            ("mcp", ["pass", "not covered", "not covered"], 1),
+        ):
+            with self.subTest(way=way):
+                self.install = self.enterContext(FakeInstall())
+                self.install.grants = [grant()]
+                self.install.end_grants_on_401 = (
+                    "service",
+                    way,
+                    {"revoked_at": "2026-01-01T00:00:00+00:00"},
+                )
+                edit = _with(with_covers, with_renewal(self.install.url))
+                code, text, _, lines = self.run_runner(edit=edit)
+                self.assertEqual(code, 0, text)
+                found = self.cover_lines(lines, "standing_grant")
+                self.assertEqual([x["result"] for x in found], expected)
+                stopped = found[sent]
+                self.assertEqual(stopped["way"], {"rest": "rest", "mcp": "mcp_call"}[way])
+                self.assertIn("no active delete grant of callers.", stopped["note"])
+                self.assertIsNone(stopped["audit_id"])
+                # The token was renewed after the HTTP 401, and the call was not sent again.
+                self.assertEqual(self.install.renewals.count("service"), 2)
+                calls = [r for r in self.install.requests.values() if r["login"] == "service"]
+                self.assertEqual(len(calls), sent)
+                self.assertNotIn("[left]", text)
+
+    def test_a_grant_revoked_during_the_mcp_preview_does_not_count(self) -> None:
+        # The previews of the service login: 1 the set-up, 2 and 3 the ones
+        # that prepare the REST and the MCP call, 4 the MCP preview check.
+        for fields in (
+            {"revoked_at": "2026-01-01T00:00:00+00:00"},
+            {"expires_at": "2020-01-01T00:00:00+00:00"},
+        ):
+            with self.subTest(fields=fields):
+                self.install.grants = [grant()]
+                self.install.previews_of = {}
+                self.install.end_grants_on_preview = ("service", 4, fields)
+                code, text, _, lines = self.run_runner(edit=with_covers)
+                self.assertEqual(code, 0, text)
+                found = self.cover_lines(lines, "standing_grant")
+                self.assertEqual([x["way"] for x in found], ["rest", "mcp_call", "mcp_preview"])
+                self.assertEqual([x["result"] for x in found], ["pass", "pass", "not covered"])
+                self.assertIn(
+                    "the grant read before the preview is not active after it", found[2]["note"]
+                )
+
+    def test_a_login_that_meho_calls_a_person_is_not_covered_and_keeps_the_answer(self) -> None:
+        # MEHO says on the request and on the audit row that the login is a
+        # person's: the comparison with the plan is not counted, not failed.
+        self.install.grants = [grant()]
+        self.install.principal_kinds = {"service": "user"}
+        self.install.row_kinds = {"service": "personal_agent"}
+        code, text, _, lines = self.run_runner(edit=with_covers)
+        self.assertEqual(code, 0, text)
+        found = self.cover_lines(lines, "standing_grant")
+        self.assertEqual([x["way"] for x in found], ["rest", "mcp_call", "mcp_preview"])
+        for line in found:
+            self.assertEqual(line["result"], "not covered", line)
+            self.assertIn(
+                "MEHO does not say that callers.service_agent_with_grant is a service "
+                "login (principal_kind: user)",
+                line["note"],
+            )
+        for line in found[:2]:
+            self.assertIn(line["audit_id"], self.install.rows)
+            self.assertEqual(line["got"]["answer"], "wait")
+            self.assertEqual(line["got"]["caller_kind"], "personal_agent")
+        # A read that fails stays a failure.
+        self.install.audit_show_code = 503
+        code, _, _, lines = self.run_runner(edit=with_covers)
+        self.assertEqual(code, 1)
+        found = self.cover_lines(lines, "standing_grant")
+        for line in found[:2]:
+            self.assertEqual(line["result"], "fail", line)
+            self.assertIn("the audit row could not be read (HTTP 503)", line["note"])
 
     def test_a_login_that_meho_does_not_call_a_service_login_is_not_covered(self) -> None:
         # The stand-in file says kind: service, and a grant row names the

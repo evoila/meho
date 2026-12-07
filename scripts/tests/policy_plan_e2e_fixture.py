@@ -311,6 +311,14 @@ class FakeInstall:
         self.picked_connector: str | None = None
         #: login -> ``principal_kind`` on its requests (default: by its kind).
         self.principal_kinds: dict[str, str | None] = {}
+        #: login -> ``caller_kind`` on the audit rows of its calls (default: by its kind).
+        self.row_kinds: dict[str, str] = {}
+        #: (login, way, fields): the first call of that login on that way
+        #: ("rest" or "mcp") answers HTTP 401; the renewal that follows
+        #: gives every grant these fields (it ends or is revoked).
+        self.end_grants_on_401: tuple[str, str, dict[str, Any]] | None = None
+        self._gave_401 = False
+        self._renewal_ends_grants: str | None = None
         #: (login, n, fields): while the n-th preview of that login runs,
         #: every grant gets these fields (it ends or is revoked).
         self.end_grants_on_preview: tuple[str, int, dict[str, Any]] | None = None
@@ -425,6 +433,10 @@ class FakeInstall:
         self.given_refresh.append(refresh)
         self.renewals.append(login)
         self.log[-1]["renewed"] = login
+        if self.end_grants_on_401 is not None and self._renewal_ends_grants == login:
+            self._renewal_ends_grants = None
+            for one in self.grants:
+                one.update(self.end_grants_on_401[2])
         reply: dict[str, Any] = {
             "access_token": token,
             "token_type": "Bearer",
@@ -529,7 +541,7 @@ class FakeInstall:
             "work_ref": ref,
             "policy_decision": answer,
             "policy_rule": "model:wrong" if self.wrong_rule == (level, column) else rule,
-            "caller_kind": column,
+            "caller_kind": self.row_kinds.get(login, column),
             **self.override.get("row", {}),
         }
         reply: dict[str, Any] = {"status": "ok" if answer == "run" else "awaiting_approval"}
@@ -718,6 +730,9 @@ class FakeInstall:
             h._send(500, {"detail": "internal error"})
             return
         is_call = path == "/api/v1/operations/call"
+        if self._first_call_401(login, "rest" if is_call else self._mcp_call(path, body)):
+            h._send(401, {"detail": "not signed in"})
+            return
         if is_call and (login, self.level_of(body.get("op_id", ""))) in self.call_refused:
             h._send(403, {"detail": "insufficient_role"})
             return
@@ -729,6 +744,22 @@ class FakeInstall:
                 h.close_connection = True
                 return
         h._send(*self._answer(method, path, query, body, login, ref, h))
+
+    @staticmethod
+    def _mcp_call(path: str, body: Any) -> str | None:
+        """``"mcp"`` for an MCP ``call_operation``; else None."""
+        if path != "/mcp" or not isinstance(body, dict) or body.get("method") != "tools/call":
+            return None
+        return "mcp" if body["params"]["name"] == "call_operation" else None
+
+    def _first_call_401(self, login: str, way: str | None) -> bool:
+        """Whether this call answers HTTP 401 for :attr:`end_grants_on_401`; at most once."""
+        ends = self.end_grants_on_401
+        if ends is None or self._gave_401 or (login, way) != ends[:2]:
+            return False
+        self._gave_401 = True
+        self._renewal_ends_grants = login
+        return True
 
     def health_of(self, login: str, tenant: str | None) -> tuple[int, Any]:
         """Health as MEHO answers it: the tenant check first, then the role check."""

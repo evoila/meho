@@ -89,10 +89,12 @@ callers:
   # these are Operator and Admin. So each rule of the tenant names both
   # roles, and the install's limits allow caution.
   # The install's policy file:
+  #   policy: v1
   #   limits:
   #     personal_agent: caution
   #     service_agent: caution
   # The tenant's policy file:
+  #   policy: v1
   #   agents:
   #     - name: personal-agents-run-caution
   #       caller: personal_agent

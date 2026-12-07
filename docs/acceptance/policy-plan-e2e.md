@@ -123,9 +123,13 @@ case:
 - For a real call (REST, MCP `call_operation`) it reads them after the
   preview that prepares the call, right before it sends the call.
   Without a grant then, it does not send the call, and the result of
-  the check is "not covered".
+  the check is "not covered". When MEHO answers HTTP 401 and the runner
+  renews the token, it reads the grants again before it sends the call
+  once more.
 - For an MCP `preview_operation` check it reads them right before the
-  preview, and compares them with the connector that this preview names.
+  preview, and again after MEHO answers. The preview counts only when a
+  grant of the first read still covers the call in the second read. Both
+  reads are compared with the connector that this preview names.
 
 So a grant that ended or was revoked in between does not count.
 
@@ -137,7 +141,10 @@ counts only after MEHO itself shows `principal_kind: service` on a
 request of this login in the run (the runner reads each request of its
 own calls). For another kind, or when no request of the login shows the
 kind, the check is "not covered", with that reason. A call line that is
-not counted for this reason keeps the answer and its audit ID.
+not counted for this reason keeps the answer and its audit ID. When MEHO
+shows another kind (for example `principal_kind: user`), this holds also
+when the answer or the audit row differs from the plan: that line is
+"not covered", not failed. A read or a call that fails stays a failure.
 
 When the proof fails, the case is "not covered", with the reason, for
 example "no active delete grant of callers.service_agent_with_grant
@@ -187,6 +194,7 @@ cases are "not covered". So each rule names both roles, and the
 install's limits allow `caution`. The install's policy file:
 
 ```yaml
+policy: v1
 limits:
   personal_agent: caution
   service_agent: caution
@@ -195,6 +203,7 @@ limits:
 The tenant's policy file:
 
 ```yaml
+policy: v1
 agents:
   - name: personal-agents-run-caution
     caller: personal_agent
@@ -462,7 +471,8 @@ says which login's token could not be renewed, and ends with exit code
   for a later renewal that falls due during the clean-up. The run ends
   with exit code 1, also when every request was rejected.
 - When MEHO answers HTTP 401, the runner renews the token once and sends
-  the call once more, also when the body of that answer breaks off.
+  the call once more, also when the body of that answer breaks off. For
+  a standing-grant check it reads the grants again first.
 - When a renewal fails just before a call, the call is not sent. Then
   no `[left]` line names its work reference.
 

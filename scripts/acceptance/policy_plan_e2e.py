@@ -280,6 +280,8 @@ _PEOPLE_KNOWN = {"any_agent": True, "unknown_requester": False}
 
 #: A check of a good preview: None, or why what follows it does not count.
 BeforeSend = Callable[[Mapping[str, Any]], str | None]
+#: A check of a call line once MEHO answered: None, or why the line does not count.
+NotCounted = Callable[["Line"], str | None]
 #: One read for a standing-grant check: the grants, the target, the login ID.
 GrantsRead = tuple[list[Any], Mapping[str, Any] | None, str]
 
@@ -665,9 +667,10 @@ class Runner:
         sent, on every way in. Its work reference is kept until its answer is clear.
 
         *before_send* gets the good preview that prepares the call, and runs
-        right before the call is sent: nothing else is sent in between. When
-        it gives a reason, the call is not sent
-        (``{"sent": False, "stopped": <the reason>}``).
+        right before each attempt of the call: nothing else is sent in
+        between. This holds also for the one attempt more after MEHO answered
+        HTTP 401 and the token was renewed. When it gives a reason, the call
+        is not sent (``{"sent": False, "stopped": <the reason>}``).
         """
         if not op.may_run:
             return {"sent": False, "why": f"the stand-in file does not let {op.op_id} run"}
@@ -681,20 +684,29 @@ class Runner:
             return {"sent": False, "why": problem}
         if preview.body.get("preview_hash"):
             body["preview_hash"] = preview.body["preview_hash"]
-        stopped = before_send(preview.body) if before_send is not None else None
-        if stopped is not None:
-            return {"sent": False, "stopped": stopped}
-        self.open_refs[ref] = login.name
-        try:
+        key = login.key
+        for attempt in (1, 2):
+            try:
+                # A renewal that falls due comes first; then the check, then the attempt.
+                token = key.token()
+            except RenewalError:
+                self.open_refs.pop(ref, None)
+                raise
+            stopped = before_send(preview.body) if before_send is not None else None
+            if stopped is not None:
+                # No attempt before this one was taken: no request can come from it.
+                self.open_refs.pop(ref, None)
+                return {"sent": False, "stopped": stopped}
+            self.open_refs[ref] = login.name
             if way == "mcp":
-                answer = self.install.mcp(login.key, "call_operation", body, ref)
+                answer = self.install.mcp(token, "call_operation", body, ref)
             else:
-                answer = self.install.rest("POST", "/api/v1/operations/call", login.key, body, ref)
-        except RenewalError:
-            # The renewal failed before the call was sent, or after MEHO answered
-            # HTTP 401: the call was not taken, so no request can come from it.
+                answer = self.install.rest("POST", "/api/v1/operations/call", token, body, ref)
+            if answer.code != 401 or not key.can_renew or attempt == 2:
+                break
+            # HTTP 401: the call was not taken. Renew once, then check and send again.
             self.open_refs.pop(ref, None)
-            raise
+            key.renew()
         reply = answer.body if isinstance(answer.body, dict) else {}
         # Every answer, good or failed, may name the request that the call saved.
         request = self._collect(reply, ref, login)
@@ -910,12 +922,17 @@ class Runner:
         op: Operation,
         preview: Mapping[str, Any],
         read: GrantsRead | str | None = None,
+        *,
+        found: list[Any] | None = None,
+        only: Collection[Any] | None = None,
     ) -> str | None:
         """Why no active grant covers the call that *preview* shows; None when one does.
 
         The grants are read now, unless *read* holds a read made right before
         the preview. The grant must name the connector of *preview*: MEHO
-        may pick another version than the stand-in file names.
+        may pick another version than the stand-in file names. Each grant
+        that covers the call goes into *found*, when it is given. With
+        *only*, only a grant with one of those IDs counts.
         """
         if read is None:
             read = self._read_grants(key, login, op)
@@ -927,10 +944,15 @@ class Runner:
             return _Failed("the standing-grant check: the preview names no connector_id")
         now = datetime.now(UTC)
         delete_only = case["level"] == DELETE_GRANT_LEVEL
-        if any(
-            grant_covers(grant, sub, op.op_id, connector, target, now, delete_only=delete_only)
+        covering = [
+            grant
             for grant in grants
-        ):
+            if grant_covers(grant, sub, op.op_id, connector, target, now, delete_only=delete_only)
+            and (only is None or grant.get("id") in only)
+        ]
+        if found is not None:
+            found.extend(covering)
+        if covering:
             return None
         kind = "delete" if delete_only else "standing"
         other = (
@@ -938,9 +960,10 @@ class Runner:
             if connector == op.connector
             else "; MEHO picks another connector for this call than the stand-in file names"
         )
+        same = "" if only is None else "; the grant read before the preview is not active after it"
         return (
             f"not covered: no active {kind} grant of callers.{key} covers {op.op_id} "
-            f"on its target ({len(grants)} grants read){other}"
+            f"on its target ({len(grants)} grants read){other}{same}"
         )
 
     def _not_service(self, key: str, login: Login) -> str | None:
@@ -1049,37 +1072,49 @@ class Runner:
         """One check of a standing-grant case: it counts only with the grant, read for this check.
 
         A real call: the grants are read after the preview that prepares the
-        call, right before the call is sent; without a grant the call is not
-        sent. A preview: the grants are read right before it, and matched
-        with the connector it names. The check counts only when MEHO itself
+        call, right before each attempt of the call; without a grant the call
+        is not sent. A preview: the grants are read right before it, and
+        again after it; the preview counts only when a grant of the first
+        read still covers the call then. Both reads are matched with the
+        connector the preview names. The check counts only when MEHO itself
         says that the login is a service login.
         """
         if way == "mcp_preview":
             read = self._read_grants(key, login, op)
             if isinstance(read, str):
                 return _mark(line, read)
-            return self._mcp_preview(
-                line,
-                login,
-                op,
-                lambda preview: (
-                    self._grant_gone(case, key, login, op, preview, read)
-                    or self._not_service(key, login)
-                ),
-            )
+
+            def counts(preview: Mapping[str, Any]) -> str | None:
+                before: list[Any] = []
+                gone = self._grant_gone(case, key, login, op, preview, read, found=before)
+                if gone is not None:
+                    return gone
+                # The same grant must still be active once MEHO has answered.
+                ids = {grant.get("id") for grant in before}
+                return self._grant_gone(case, key, login, op, preview, only=ids) or (
+                    self._not_service(key, login)
+                )
+
+            return self._mcp_preview(line, login, op, counts)
         if way not in ("rest", "mcp_call"):
             return line.not_covered(f"not covered: {way} cannot ask a call that a grant covers")
-        self._real_call(
+
+        def not_counted(checked: Line) -> str | None:
+            # When MEHO shows another kind of login, the comparison with the
+            # plan is not counted, also one that failed.
+            kind = self._kinds.get(login.name)
+            other = isinstance(kind, str) and kind != _SERVICE_KIND
+            return self._not_service(key, login) if checked.result == PASS or other else None
+
+        return self._real_call(
             line,
             case["level"],
             login,
             op,
             way,
             lambda preview: self._grant_gone(case, key, login, op, preview),
+            not_counted,
         )
-        not_service = self._not_service(key, login) if line.result == PASS else None
-        # A line that is not counted keeps what MEHO answered, and its audit ID.
-        return line if not_service is None else line.not_covered(not_service)
 
     def _real_call(
         self,
@@ -1089,6 +1124,7 @@ class Runner:
         op: Operation,
         way: str,
         before_send: BeforeSend | None = None,
+        not_counted: NotCounted | None = None,
     ) -> Line:
         kind = {"rest": "rest", "mcp_call": "mcp"}[way]
         sent = self.call(login, op, kind, before_send)
@@ -1099,12 +1135,24 @@ class Runner:
             return line
         if not sent["sent"]:
             return line.not_covered(f"not sent: {sent['why']}")
-        return self._check_call(line, level, login, op, sent)
+        return self._check_call(line, level, login, op, sent, not_counted)
 
     def _check_call(
-        self, line: Line, level: str, login: Login, op: Operation, sent: dict[str, Any]
+        self,
+        line: Line,
+        level: str,
+        login: Login,
+        op: Operation,
+        sent: dict[str, Any],
+        not_counted: NotCounted | None = None,
     ) -> Line:
-        """Check the answer of a call that was sent, and its audit row."""
+        """Check the answer of a call that was sent, and its audit row.
+
+        *not_counted* gets the line once MEHO answered and its audit row was
+        read; its reason makes the line "not covered". The line keeps what
+        MEHO answered and its audit ID. A call or a read that failed stays a
+        failure.
+        """
         reply = sent["reply"]
         # What MEHO already wrote stays on the line, also when the call failed:
         # the call's own audit ID first, then the row's.
@@ -1133,7 +1181,8 @@ class Runner:
                 line.note = "the rule name is not covered: the model names no rule for this answer"
             elif line.got[key] != line.expected[key]:
                 line.fail(f"audit row {key}: expected {line.expected[key]}, got {line.got[key]}")
-        return line
+        why = not_counted(line) if not_counted is not None else None
+        return line if why is None else line.not_covered(why)
 
     def _explain(self, line: Line, caller: str, login: Login, op: Operation) -> Line:
         # No command line, or params: decided before, in _never_tested.

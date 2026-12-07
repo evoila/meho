@@ -41,7 +41,7 @@
           x-text="phaseLabel(ev.phase)"
         ></span>
 
-        {# The agent that published, first #}
+        {# The agent that published. The row names no one else. #}
         <span
           class="badge badge-outline badge-sm gap-1 font-mono text-xs"
           :title="'Agent ' + publisherOf(ev)"
@@ -49,13 +49,6 @@
         >
           <span x-text="publisherOf(ev)"></span>
         </span>
-
-        {# The person a hosted run acts for #}
-        <template x-if="actingForOf(ev)">
-          <span class="text-xs text-subtle" :title="'Acts for ' + actingForOf(ev)" data-broadcast-acting-for>
-            for <span class="font-medium text-muted" x-text="actingForOf(ev)"></span>
-          </span>
-        </template>
 
         {# Target chips -- each pivots directly into Audit #}
         <template x-for="tgt in announcementTargetList(ev)" :key="tgt">
@@ -121,7 +114,7 @@
       x-cloak
       data-announcement-details
     >
-      <dl class="grid grid-cols-1 gap-x-6 gap-y-1.5 sm:grid-cols-2 lg:grid-cols-5">
+      <dl class="grid grid-cols-1 gap-x-6 gap-y-1.5 sm:grid-cols-2 lg:grid-cols-4">
         <div>
           <dt class="text-subtle">Timestamp (UTC)</dt>
           <dd class="font-mono" x-text="formatUtcTs(ev.ts)"></dd>
@@ -129,10 +122,6 @@
         <div>
           <dt class="text-subtle">Agent</dt>
           <dd class="font-mono [overflow-wrap:anywhere]" x-text="publisherOf(ev) || '—'"></dd>
-        </div>
-        <div>
-          <dt class="text-subtle">Acts for</dt>
-          <dd class="font-mono [overflow-wrap:anywhere]" x-text="actingForOf(ev) || '—'"></dd>
         </div>
         <div>
           <dt class="text-subtle">Targets</dt>

@@ -20,12 +20,16 @@ Three more columns say who may call and what a grant may cover:
 ``requester_check`` (the operation has its own check of who may ask for a
 call) and ``never_covered_custom_policy`` (``never_covered`` with the switch
 ``CUSTOM_POLICY`` on; ``never_covered`` is the answer with it off).
-Two columns show the new policy model; no decision reads them yet:
+Four columns show the policy model of release 0.50:
 ``level_by_table`` (the level the rule table gives for the declared facts,
 ``lowest_level``) and ``level_in_force`` (``policy/level.py``, with the
 preview fact of ``has_blast_radius_preview`` and the declared steps of a
 multi-step operation): ``normal`` for a normal target, ``high_risk`` for a
 high-risk target, and ``every_call_waits`` when every call waits for a person.
+``answer`` gives, for each caller column (``person``, ``personal_agent``,
+``service_agent``), what the call gets for an Operator with no grant on a
+normal target under the default policy file: ``run``, ``wait`` or ``refuse``.
+``rule`` names the rule that gave each answer (``model:*``).
 ``tests/cross/test_approval_table_snapshot.py`` fails when the code and the file
 differ. The CI job "Secret hiding compared with the base branch" also judges
 the file against the base branch (``scripts/ci/approval_table_judge.py``).
@@ -53,16 +57,24 @@ from unittest.mock import AsyncMock
 
 from sqlalchemy import select
 
+from meho_backplane.auth.operator import TenantRole
 from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations._preview import has_blast_radius_preview
 from meho_backplane.operations.attribute_rules import facts_of, lowest_level
 from meho_backplane.operations.governed_subops import governed_subops_for
-from meho_backplane.operations.role_floors import has_requester_check, role_floor_for
+from meho_backplane.operations.role_floors import (
+    has_requester_check,
+    role_floor_denial,
+    role_floor_for,
+)
 from meho_backplane.operations.service_grants import never_covered_reason
 from meho_backplane.operations.typed_register import run_typed_op_registrars
-from meho_backplane.policy.level import Step, level_in_force
+from meho_backplane.policy.approvals_part import operation_rule_for
+from meho_backplane.policy.level import LevelInForce, Step, level_in_force
+from meho_backplane.policy.model import CallerColumn, cells_of, decide
+from meho_backplane.policy.service import builtin_install_document
 from meho_backplane.policy.store import connector_id_of
 from meho_backplane.settings import get_settings
 
@@ -166,15 +178,55 @@ def _steps(
     return steps_of_calls(connector_id, calls, by_key, seen)
 
 
-def _level_in_force(descriptor: EndpointDescriptor, by_key: _ByKey) -> dict[str, Any]:
+def _levels(descriptor: EndpointDescriptor, by_key: _ByKey) -> tuple[LevelInForce, LevelInForce]:
+    """The level in force on a normal target and on a high-risk target."""
     steps = _steps(descriptor, by_key, frozenset({descriptor.op_id}))
     has_preview = has_blast_radius_preview(descriptor.op_id)
     normal = level_in_force(descriptor, high_risk=False, steps=steps, has_preview=has_preview)
     high_risk = level_in_force(descriptor, high_risk=True, steps=steps, has_preview=has_preview)
+    return normal, high_risk
+
+
+def _level_in_force(normal: LevelInForce, high_risk: LevelInForce) -> dict[str, Any]:
     return {
         "normal": normal.level,
         "high_risk": high_risk.level,
         "every_call_waits": normal.always_waits or high_risk.always_waits,
+    }
+
+
+_COLUMNS: tuple[CallerColumn, ...] = ("person", "personal_agent", "service_agent")
+
+
+def _answers(descriptor: EndpointDescriptor, normal: LevelInForce) -> dict[str, dict[str, str]]:
+    """``answer`` and ``rule`` for each caller column: an Operator with no grant, normal target.
+
+    The policy is the default policy file. A role floor above Operator refuses.
+    """
+    if role_floor_denial(descriptor.op_id, TenantRole.OPERATOR) is not None:
+        return {
+            "answer": dict.fromkeys(_COLUMNS, "refuse"),
+            "rule": dict.fromkeys(_COLUMNS, "model:role_floor"),
+        }
+    document = builtin_install_document()
+    cells, limits, _ = cells_of(document, None)
+    op_rule = operation_rule_for(descriptor.op_id, document, None)
+    decided = {
+        column: decide(
+            normal.level,
+            column,
+            "Operator",
+            cells,
+            limits,
+            op_rule,
+            None,
+            always_waits=normal.always_waits,
+        )
+        for column in _COLUMNS
+    }
+    return {
+        "answer": {column: answer.answer for column, answer in decided.items()},
+        "rule": {column: answer.rule for column, answer in decided.items()},
     }
 
 
@@ -186,6 +238,7 @@ def build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
     for descriptor in built_in:
         op_class = resolve_op_class(descriptor.op_id, descriptor.op_class)
         role = role_floor_for(descriptor.op_id)
+        normal, high_risk = _levels(descriptor, by_key)
         rows.append(
             {
                 "op_id": descriptor.op_id,
@@ -200,7 +253,8 @@ def build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
                 "hard_to_undo": descriptor.hard_to_undo,
                 **asdict(facts_of(descriptor)),
                 "level_by_table": lowest_level(facts_of(descriptor)).level,
-                "level_in_force": _level_in_force(descriptor, by_key),
+                "level_in_force": _level_in_force(normal, high_risk),
+                **_answers(descriptor, normal),
             }
         )
     return sorted(rows, key=lambda row: (row["op_id"], row["connector_id"]))

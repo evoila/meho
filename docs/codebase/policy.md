@@ -31,6 +31,9 @@ one switch of the custom policy model
 ([decision record](../decisions/2026-11-25-custom-policy-model.md),
 decision 12). With it on, all three parts count as on. Each old switch
 still works alone. With it off, each part follows its own switch.
+None of these switches changes whether a call runs, waits or is refused:
+since release 0.50, `decide_call` decides that for every call ("The
+decision of a call").
 
 One module decides whether a part is on:
 `backend/src/meho_backplane/policy/switches.py`. Code asks it (or the
@@ -259,8 +262,11 @@ of `docs-site/guides/policy-file.md`.
   gives no rule and one warning `policy_agent_rules_not_readable`.
 - The export writes the stored `agents` part with any state of the
   switch.
-- No call decision reads the rules: every call gets the same answer with
-  or without them.
+- The decision of a call reads the rules as cells (`cells_of`, see "The
+  decision of a call"). There the key `rights_changes` has no effect: a
+  change of rights is `dangerous` on a normal target and `destructive` on a
+  high-risk target and inside MEHO. A stored file with the key stays valid.
+  The bullets above on `rule_for` describe the import plan only.
 
 ## Stricter approvals (`approvals`)
 
@@ -294,11 +300,11 @@ with any state of the switch `CUSTOM_POLICY`.
   one). A stored part MEHO cannot read adds nothing and logs one warning
   `policy_approvals_not_readable`.
 
-## The new policy model (no decision reads it)
+## The policy model
 
-Three pure functions hold the whole new model. They read no database and
-no setting. Nothing in `src/` calls them in a decision yet, so no answer
-of MEHO changes. `backend/tests/test_policy_level.py`,
+Three pure functions hold the whole model. They read no database and
+no setting. `decide_call` in `operations/decide_call.py` calls them for
+every call, with no switch (see "The decision of a call" below). `backend/tests/test_policy_level.py`,
 `test_policy_model.py` and `test_policy_approve_rule.py` check them cell
 by cell.
 
@@ -307,8 +313,8 @@ by cell.
 `level_in_force(row, *, high_risk, overrides, steps, has_preview)` in `policy/level.py`
 gives the level of one operation in one tenant, and the short ids of the
 rules that set it (`reasons`). `high_risk` is true when the call runs on a
-high-risk target. It has no default, so every caller must say it. No caller
-passes a real mark yet.
+high-risk target. It has no default, so every caller must say it. `decide_call` passes the
+mark of the call's target (`is_high_risk`).
 
 1. The code level of the row (`code_level`). The level of an operation
    imported from an API file (`source_kind == "ingested"`) is the higher of
@@ -377,10 +383,10 @@ passes a real mark yet.
    `secret`, `spaces`, `targets`, `tools` and `topology`. A new package of
    MEHO itself must be added to the package list of that test too.
 
-Two other parts of the policy read `changes_rights` too: the fixed rules
-(`policy/fixed_rules.py`, with the switch `CUSTOM_POLICY` on) and the rules
-for personal agents (`policy/agent_rules.py`). `level_in_force` reads it as
-well, with `credential`, to give the level.
+The step reasons in `policy/fixed_rules.py` read `changes_rights` too.
+The decision of a call reads it only through `level_in_force`, with
+`credential`, to give the level. The agent-rule key `rights_changes` no
+longer counts in a decision.
 
 ### The default policy
 
@@ -489,6 +495,70 @@ approvals:
       approver: Admin
       preview: true
 ```
+
+### The decision of a call (`decide_call`)
+
+`policy_gate` in `operations/_validate.py` decides every call. It runs
+three refusals first: an agent login that MEHO revoked, a caller who may
+not ask for this call at all (for example a Reader who asks for a change),
+and an MCP profile with a connector list. Then it asks `decide_call` in
+`operations/decide_call.py`. There is no switch: since release 0.50 every
+call goes this way.
+
+What `decide_call` reads, in this order:
+
+1. **Refusals.** A caller below the operation's role floor is refused, for
+   every kind of caller (`model:role_floor`). An agent grant that refuses
+   the call refuses it (`model:agent_grant_refused`). A call of an imported
+   operation on a high-risk target is refused when nobody confirmed its
+   facts and it has no preview (`model:unconfirmed_on_high_risk`).
+2. **The level in force** (`call_level`): the level the operation was
+   registered with, the stored raises of the install and the tenant, the
+   declared steps, the high-risk mark of the target and the preview fact
+   (`level_in_force`). A call whose input makes it a credential call or a
+   delete counts at least as `dangerous`. A call that sets a parameter
+   marked "wait when set" always waits, with no cover.
+3. **Run or wait** (`decide`): the level, the caller's column, the role,
+   the agent rules as cells, the outer limits and the operation rules of
+   `approvals.operations`. It reads only the parts `agents`, `limits` and
+   `approvals` of the stored policy files: no old classification entry, no
+   routing and no switch. With no stored install file, it uses the default
+   policy file.
+4. **A cover** for a waiting call of a service login.
+
+A hosted agent run asks twice, once for the caller and once for the run's
+agent in the `service_agent` column. The stricter answer wins.
+
+**An open row.** A typed or multi-step operation that leaves out one of
+the nine facts (`is_open_row`, `leaves_out_a_fact`). Every connector
+package operation is one today. For an open row, the code's approval mark,
+a credential op class, an address parameter or the root shell mark make
+the level at least `dangerous`. No agent rule counts for it: it reads the
+default cells. A standing grant and a run approval cover it, and grant
+create checks it, exactly as before release 0.50.
+
+**The two covers.** A live standing grant and a live run approval cover a
+waiting call of a service login by level only: up to `dangerous`, never
+`destructive`. A `dangerous` operation with a credential or an address from
+the caller can be covered. No cover helps a call that always waits
+(`model:always_waits`) or that an operation rule holds
+(`model:operation_waits`). The one exception is a Keycloak write in MEHO's
+own login realm: no grant and no run approval covers it, and only a
+platform admin approves it (`grant_cover_refusal` in
+`operations/grant_cover_check.py`). Grant create (`_review_by_level` in
+`operations/service_grants.py`) refuses a grant only when the level in
+force is `destructive`, when the person who makes it lacks the operation's
+role, or for a target-name wildcard. MEHO makes no sandbox delete grant
+any more.
+
+Every answer keeps its rule (`model:<rule>`, `keep_rule` in
+`policy/stamp.py`). The dispatcher writes it on every audit row, with the
+kind of caller (`auth/caller_record.py`), with no switch. The dispatcher
+asks for the preview hash and the "what else is affected" block only when
+the operation was registered as `destructive` (`binds_preview` in
+`operations/dispatcher.py`). A level that a raise, the high-risk mark, a
+step or the facts made `destructive` waits as `destructive`, and is not
+refused for a missing block.
 
 ## The shipped "small team" file
 
@@ -975,8 +1045,8 @@ An operation's attributes give its risk level, and the policy reads only
 the level. The attributes and the rule table are in
 [policy-classification.md](policy-classification.md).
 
-This is the plan. MEHO does not decide this way yet: the tables say what
-the release 0.50 build must do.
+Since release 0.50, MEHO decides every call this way (`decide_call`, see
+"The decision of a call").
 
 The tables come from one data file,
 `backend/tests/policy_plan/plan_tables.yaml`. It also holds the rule table,
@@ -1042,8 +1112,8 @@ MEHO itself counts too, but it is not a target. On a high-risk target, and
 inside MEHO, a change of rights or a credential write is `destructive`: it
 always waits, and only an Admin or a Platform Admin approves it. So an agent cannot raise its own
 rights through MEHO's login system, its secret store or its own policy.
-`level_in_force` gives these levels already (see "The level in force"), but
-no decision reads it yet.
+`level_in_force` gives these levels (see "The level in force"), and
+`decide_call` reads them for every call.
 
 <!-- policy-plan:high-risk -->
 

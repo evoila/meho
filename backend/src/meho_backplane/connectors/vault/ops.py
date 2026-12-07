@@ -302,7 +302,10 @@ _VAULT_KV_READ_LLM_INSTRUCTIONS: dict[str, Any] = {
         "reveal_secret: true to see the values. Read-only — never "
         "mutates the secret store. Operator identity is forwarded to "
         "Vault via OIDC, so every read shows up in Vault's audit log "
-        "attributed to the calling operator."
+        "attributed to the calling operator. This op waits for a person's "
+        "approval. If you need only the key names and metadata of an entry, "
+        "use vault.kv.read_hidden instead: it never returns a value and runs "
+        "at once."
     ),
     "parameter_hints": {
         "mount": (
@@ -1505,8 +1508,8 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "parameter_schema": VAULT_KV_READ_PARAMETER_SCHEMA,
         "response_schema": _VAULT_KV_READ_RESPONSE_SCHEMA,
         "tags": ["read-only", "secret-read"],
-        "safety_level": "safe",
-        "requires_approval": False,
+        "safety_level": "dangerous",
+        "requires_approval": True,
         "llm_instructions": _VAULT_KV_READ_LLM_INSTRUCTIONS,
     },
     {

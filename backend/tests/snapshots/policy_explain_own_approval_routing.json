@@ -98,7 +98,7 @@
     "target": null,
     "today": {
       "policy_verdict": "needs-approval",
-      "reason": "safety_level=caution; a call made with a token runs only safe operations at once, so this waits for an approval click (#3980)",
+      "reason": "a person approves this call (level in force: caution; code_level; rule model:waits_for_person)",
       "verdict": "wait"
     }
   },
@@ -183,7 +183,7 @@
     "target": null,
     "today": {
       "policy_verdict": "needs-approval",
-      "reason": "safety_level=caution; a call made with a token runs only safe operations at once, so this waits for an approval click (#3980)",
+      "reason": "a person approves this call (level in force: caution; code_level; rule model:waits_for_person)",
       "verdict": "wait"
     }
   },
@@ -266,7 +266,7 @@
     "target": null,
     "today": {
       "policy_verdict": "needs-approval",
-      "reason": "safety_level=caution; a call made with a token runs only safe operations at once, so this waits for an approval click (#3980)",
+      "reason": "a person approves this call (level in force: caution; code_level; rule model:waits_for_person)",
       "verdict": "wait"
     }
   }

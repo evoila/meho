@@ -12,9 +12,10 @@ the system for its product and version, and store the answer in
 stored answer, so a target an agent registered with ``targets.register``
 is ready to use after one ``targets.probe``.
 
-Risk level ``safe``: the op reads the system and writes only the detected
-fields of MEHO's own target row. Role: like the REST route, it needs the
-``operator`` or ``tenant_admin`` role; a ``read_only`` login is refused
+Risk level ``caution``: the op reads the system and writes the detected
+fields of MEHO's own target row, so the rule table counts it as a change.
+Role: like the REST route, it needs the ``operator`` or ``tenant_admin``
+role; a ``read_only`` login is refused
 before the target is looked up. The result holds the detected fields only,
 not the connector's ``extras``. With the switch ``TARGETS_PROBE_REASON`` on,
 it also holds ``reason`` (why a detection failed, one fixed list for every
@@ -368,8 +369,8 @@ async def register_targets_probe_operation(
             else TARGETS_PROBE_RESPONSE_SCHEMA
         ),
         tags=["targets", "registry", "fingerprint"],
-        safety_level="safe",
-        requires_approval=False,
+        safety_level="caution",
+        requires_approval=True,
         llm_instructions=_LLM_INSTRUCTIONS_WITH_REASON if probe_reason_on() else _LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )

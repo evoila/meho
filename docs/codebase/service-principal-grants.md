@@ -22,6 +22,23 @@ ungated for a service principal (e.g. `POST:/vcenter/vm/{vm}/hardware/disk`).
 
 ## The model (two decisions, one PR)
 
+**Since release 0.50.** The policy model decides every call
+(`decide_call`, see [policy.md](policy.md), "The decision of a call").
+For an operation that declares all nine facts, a live standing grant or
+run approval covers a waiting call of a service login by level only: up
+to `dangerous`, never `destructive`, also for a credential call or an
+address from the caller. The one exception is a Keycloak write in MEHO's
+own login realm (`grant_cover_check.py`). Grant create
+(`_review_by_level`) refuses only a `destructive` level in force, a maker
+without the operation's role, and a target-name wildcard. MEHO makes no
+sandbox delete grant any more. At the first start of 0.50, migration
+`0204` ended every live standing grant, sandbox delete grant and run
+approval. The rules below (`never_covered_reason`, the delete sign, the
+credential refusals) still hold for an open row:
+a typed or multi-step operation that leaves out one of the nine facts
+(every connector package operation today). The gate section below
+describes the gate before release 0.50.
+
 **Operator decisions recorded at ship time (2026-08-27):**
 
 1. Standing scoped auto-approval grants for service principals are
@@ -667,6 +684,10 @@ audit row (`service_read_scope.set` with the stored entries,
 `service_read_scope.clear`).
 
 ## Sandbox mode (#4622)
+
+Since release 0.50, MEHO makes no delete grant (grant create refuses it),
+and migration `0204` ended every live one at the first start. The text
+below describes sandbox mode before release 0.50.
 
 Decision record: [`docs/decisions/sandbox-mode.md`](../decisions/sandbox-mode.md).
 Sandbox mode is one setting for the whole instance. It says that the

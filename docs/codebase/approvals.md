@@ -20,13 +20,17 @@ shows each case. In short (#3325):
 - **Every call made with a token, and every agent:** MCP, the `meho`
   command line and REST, also with a person's own token. Only `safe` runs
   at once. `caution`, `dangerous` and `destructive` wait.
-- **Service principals** (fixed automation) keep their standing-grant
-  rule: a grant can let `caution` and `dangerous` changes run; without
-  one they wait. A person can also approve the operation list of one
-  automation run once ([run-approvals.md](run-approvals.md)).
-  `destructive` always waits for a person. The one exception is a test
-  install in sandbox mode: there, a delete grant made in the web console
-  can cover a delete (see "Sandbox mode" below).
+- **Service principals** (fixed automation): a standing grant can let
+  `caution` and `dangerous` calls run; without one they wait. A person
+  can also approve the operation list of one automation run once
+  ([run-approvals.md](run-approvals.md)). `destructive` always waits for
+  a person. MEHO makes no sandbox delete grant any more (since release
+  0.50).
+
+Since release 0.50 the level in force decides, by the policy model
+(`decide_call`, see [policy.md](policy.md), "The decision of a call"). The
+list above is the default policy; an admin's agent rules may let agents
+run `caution` or `dangerous` at once.
 
 A person approves or rejects a waiting request on **REST, the `meho`
 command line and the web interface** only. Approve and reject have no
@@ -1004,12 +1008,12 @@ genuine handler fault still records `500`.
 
 ## The fixed rules
 
-Some approval rules are fixed: no policy and no admin can lower them. They
-are in one list, `policy/fixed_rules.py` (`credential_waits`,
-`rights_change_waits`, `policy_change_waits`, `agent_never_approves`,
-`destructive_waits`, `delete_waits`, `caller_address_waits`,
-`root_shell_waits`, `target_rights_waits`). The call gate asks this list
-before it reads a standing grant or a run approval. When an agent, a
+Some approval rules are fixed: no policy and no admin can lower them.
+Since release 0.50 there are two (`FIXED_RULES` in `policy/fixed_rules.py`,
+shown on the Policy page): `destructive_waits` and `agent_never_approves`.
+The call gate reads no other fixed rule: it decides by the level in force
+(`decide_call`). The other ids of that module still name why a step of a
+multi-step operation waits and why an edit may not turn approval off. When an agent, a
 service login or a runner tries to approve, the refusal names the rule
 `floor:agent_never_approves`, on REST and in the service layer. Each rule
 and its sentence:
@@ -4501,6 +4505,13 @@ run one at a time").
 
 ## The plain approval mark counts as `dangerous` (switch `CUSTOM_POLICY`)
 
+Since release 0.50 the call gate does not read the mark for an operation
+that declares its facts: the level in force decides (`decide_call`, see
+[policy.md](policy.md), "The decision of a call"). For an open row (an
+operation that leaves out one of its facts), the code's approval mark
+makes the level at least `dangerous`. The text below describes what the
+level shown in search, the call contract and the card reads.
+
 The plain mark is `requires_approval` from the code or the import with no
 reason behind it: no credential call, no caller address, no change of
 rights, no "approve each call" and no delete sign (with the switch on,
@@ -6892,6 +6903,11 @@ returned*.
 
 ## Service-principal standing grants + safety_level gate (#3151 / #3152)
 
+Since release 0.50 `_non_agent_verdict` is gone: `decide_call` decides,
+and a standing grant covers a waiting call by level only, up to
+`dangerous` (see [service-principal-grants.md](service-principal-grants.md)).
+The text below is the history of the gate.
+
 The non-agent gate (`_non_agent_verdict`, `operations/_validate.py`) gained
 two paired behaviours for **service** principals (`principal_kind =
 service`). A person's call follows its own rule (`_person_park_reason`,
@@ -6941,6 +6957,10 @@ cover it.
 Full design: [`service-principal-grants.md`](service-principal-grants.md).
 
 ## Sandbox mode (#4622)
+
+Since release 0.50, MEHO makes no delete grant, and migration `0204`
+ended every live one at the first start. The text below describes sandbox
+mode before release 0.50.
 
 On an instance in **sandbox mode** (decision record
 [`docs/decisions/sandbox-mode.md`](../decisions/sandbox-mode.md)) the
@@ -7006,8 +7026,8 @@ It also holds ten facts that the operation declares in its code (see
 - `cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard` and
   `interrupts_service`: each `true`, `false` or `null` (not declared).
 
-Two columns show the levels of the new policy model. No decision reads them
-yet:
+Two columns show the levels of the policy model. Since release 0.50 the
+decision of every call reads the level in force (`decide_call`):
 
 - `level_by_table`: the level the rule table gives for the declared facts
   (`lowest_level`, see "The rule table" in

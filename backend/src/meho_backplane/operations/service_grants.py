@@ -113,6 +113,7 @@ from meho_backplane.op_classes import (
     sandbox_delete_grant_allowed,
 )
 from meho_backplane.operations._target_connector_limit import target_picks_other_connector
+from meho_backplane.operations.attribute_rules import leaves_out_a_fact
 from meho_backplane.operations.caller_address import has_caller_address
 from meho_backplane.operations.credential_read import has_credential_read_floor
 from meho_backplane.operations.role_floors import role_floor_denial
@@ -720,6 +721,42 @@ def _hard_to_undo_reason(descriptor: EndpointDescriptor) -> str | None:
     )
 
 
+def _check_creator_role(payload: ServiceGrantCreate, creator_role: TenantRole) -> None:
+    """Refuse a grant whose maker lacks the role the operation needs."""
+    floor_denial = role_floor_denial(payload.op_id, creator_role)
+    if floor_denial is not None:
+        raise GrantRoleFloorError(
+            f"a standing grant for {payload.op_id!r} lets the service principal run it "
+            f"with no approval, so the person who makes it needs the op's role: "
+            f"{floor_denial}"
+        )
+
+
+async def _review_by_level(
+    tenant_id: uuid.UUID,
+    payload: ServiceGrantCreate,
+    descriptor: EndpointDescriptor,
+    creator_role: TenantRole,
+) -> None:
+    """The create check for an operation that declares all nine facts.
+
+    Refused only when the maker lacks the operation's role, or when the
+    level in force is ``destructive``: no grant covers such a call. A
+    ``dangerous`` operation, also one with a credential or an address the
+    caller gives, may get a grant.
+    """
+    from meho_backplane.operations.call_level import call_level
+
+    _check_creator_role(payload, creator_role)
+    _validate_expires_at(payload.expires_at)
+    level = await call_level(tenant_id, descriptor, None)
+    if level.level == "destructive":
+        raise GrantValidationError(
+            f"op {payload.op_id!r} is destructive ({', '.join(level.reasons)}); a destructive "
+            "call always waits for a person, so no standing grant covers it"
+        )
+
+
 async def _resolve_descriptor_for_classification(
     tenant_id: uuid.UUID,
     connector_id: str,
@@ -958,24 +995,21 @@ class ServicePrincipalGrantService:
         if payload.principal_sub == WHAT_IF_SUB:
             raise GrantValidationError(WHAT_IF_SUB_REFUSAL)
         _reject_wildcards(payload)
+        descriptor = await _resolve_descriptor_for_classification(
+            tenant_id, payload.connector_id, payload.op_id
+        )
+        if descriptor is not None and not leaves_out_a_fact(descriptor):
+            await _review_by_level(tenant_id, payload, descriptor, creator_role)
+            return ServicePrincipalGrant
         credential_reason = credential_refusal(payload.op_id)
         if credential_reason is not None and not _sandbox_delete_exception(
             payload.op_id, None, None
         ):
             raise GrantValidationError(credential_reason)
-        descriptor = await _resolve_descriptor_for_classification(
-            tenant_id, payload.connector_id, payload.op_id
-        )
         per_call_reason = per_call_approval_grant_reason(payload.op_id, descriptor)
         if per_call_reason is not None:
             raise GrantValidationError(per_call_reason)
-        floor_denial = role_floor_denial(payload.op_id, creator_role)
-        if floor_denial is not None:
-            raise GrantRoleFloorError(
-                f"a standing grant for {payload.op_id!r} lets the service principal run it "
-                f"with no approval, so the person who makes it needs the op's role: "
-                f"{floor_denial}"
-            )
+        _check_creator_role(payload, creator_role)
         _validate_expires_at(payload.expires_at)
 
         stored_op_class = getattr(descriptor, "op_class", None)
@@ -999,23 +1033,8 @@ class ServicePrincipalGrantService:
                     "only a delete grant in sandbox mode can cover it"
                 )
             return ServicePrincipalGrant
-        if not sandbox_mode_active():
-            raise GrantValidationError(delete_reason)
-        if not from_console:
-            if not get_settings().sandbox_delete_grants_from_api:
-                raise DeleteGrantConsoleOnlyError(
-                    f"op {payload.op_id!r} has a delete sign, so this is a delete grant. "
-                    "A delete grant is made in the web console, by a tenant admin, "
-                    "and only on an instance in sandbox mode. REST and the CLI refuse it "
-                    "unless MEHO_SANDBOX_DELETE_GRANTS_FROM_API is on."
-                )
-            if creator_role is not TenantRole.TENANT_ADMIN:
-                raise DeleteGrantNeedsTenantAdminError(
-                    f"op {payload.op_id!r} has a delete sign, so this is a delete grant. "
-                    "Only a tenant admin creates a delete grant."
-                )
-        _validate_delete_grant_expires_at(payload.expires_at)
-        return SandboxDeleteGrant
+        # Since the policy model of release 0.50 MEHO makes no delete grant.
+        raise GrantValidationError(delete_reason)
 
     async def _insert(
         self,
@@ -1662,6 +1681,13 @@ async def consult_and_record_grant(
     (:func:`~meho_backplane.operations._target_connector_limit.target_picks_other_connector`),
     no grant is looked up and the call waits for a person.
 
+    An operation that declares all nine facts is covered by level only: the
+    policy gate asks for a cover only when the level in force is below
+    ``destructive``, and no class, mark or delete sign refuses the lookup.
+    The rules below hold only for an operation that leaves out a fact
+    (:func:`~meho_backplane.operations.attribute_rules.leaves_out_a_fact`),
+    as before the policy model.
+
     The refusals before any lookup come from :func:`never_covered_reason`,
     the same rule the run approval gate uses.
 
@@ -1721,6 +1747,16 @@ async def consult_and_record_grant(
         )
         return None
 
+    if not leaves_out_a_fact(descriptor):
+        # The policy model decided the level: the gate asks for a cover only
+        # below ``destructive``, so no class or mark refuses the lookup here.
+        return await _consult_live_grant(
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            connector_id=connector_id,
+            record=record,
+        )
     never = never_covered_reason(descriptor)
     if (
         never is not None
@@ -1789,6 +1825,24 @@ async def consult_and_record_grant(
         )
         return None
 
+    return await _consult_live_grant(
+        operator=operator,
+        descriptor=descriptor,
+        target=target,
+        connector_id=connector_id,
+        record=record,
+    )
+
+
+async def _consult_live_grant(
+    *,
+    operator: Operator,
+    descriptor: EndpointDescriptor,
+    target: Any,
+    connector_id: str,
+    record: bool,
+) -> uuid.UUID | None:
+    """A live standing grant for the call. On a hit its use is recorded, unless *record* is off."""
     target_id, target_product, target_name = _target_fields(target)
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:

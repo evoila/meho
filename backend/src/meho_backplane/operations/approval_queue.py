@@ -5292,10 +5292,14 @@ def _check_destructive_preview_binding(request: ApprovalRequest) -> None:
     refuses to park one without a *verified* binding, so this is the
     fail-closed re-verification at the decision point — an unbound
     destructive row can never be approved into execution. Non-destructive
-    requests are unaffected (they legitimately carry no binding).
+    requests are unaffected (they legitimately carry no binding). The level
+    that counts is the one the operation was registered with
+    (``registered_level`` when a raise made the shown level higher), as at
+    park time (:func:`~meho_backplane.operations.dispatcher.binds_preview`).
     """
     effect = request.proposed_effect or {}
-    if effect.get("safety_level") == "destructive" and not request.preview_hash:
+    bound_level = effect.get("registered_level") or effect.get("safety_level")
+    if bound_level == "destructive" and not request.preview_hash:
         raise PreviewBindingMissingError(request.id)
 
 

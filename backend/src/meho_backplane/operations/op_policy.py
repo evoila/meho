@@ -125,11 +125,11 @@ from meho_backplane.policy.classification import Classification
 from meho_backplane.policy.fixed_rules import (
     CALLER_ADDRESS_WAITS,
     DESTRUCTIVE_WAITS,
-    FIXED_RULES,
     POLICY_CHANGE_WAITS,
     RIGHTS_CHANGE_WAITS,
     changes_rights_in_force,
     fixed_rule_of_operation,
+    rule_sentence,
 )
 from meho_backplane.policy.store import (
     InvalidStoredPolicyError,
@@ -1026,7 +1026,7 @@ def _refuse_for_fixed_rule(row: EndpointDescriptor) -> None:
     raise OpPolicyEditError(
         _FIXED_RULE_CODES.get(rule, "approval_off_fixed_rule"),
         f"approval cannot be turned off for {row.op_id!r}: the fixed rule {rule} holds. "
-        f"{FIXED_RULES[rule]} No policy and no admin can lower a fixed rule.",
+        f"{rule_sentence(rule)} No policy and no admin can lower a fixed rule.",
     )
 
 

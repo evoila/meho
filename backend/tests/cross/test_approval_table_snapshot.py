@@ -86,6 +86,8 @@ _FIELDS = {
     "interrupts_service",
     "level_by_table",
     "level_in_force",
+    "answer",
+    "rule",
 }
 
 

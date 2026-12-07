@@ -301,15 +301,15 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
             "Adds an issue or pull request to a GitHub Projects-v2 board by "
             "content node id (addProjectV2ItemById). Only the target's own "
             "board and issues or PRs of its own repository; others are refused. "
-            "A ticket write: runs at once, no approval. Returns the new item's "
+            "A ticket write: waits for approval. Returns the new item's "
             "node id for project_item_set_field."
         ),
         parameter_schema=PROJECT_ITEM_ADD_PARAMETER_SCHEMA,
         response_schema=PROJECT_ITEM_ADD_RESPONSE_SCHEMA,
         group_key="board",
         tags=["composite", "write", "board", "projectv2", "graphql"],
-        safety_level="safe",
-        requires_approval=False,
+        safety_level="caution",
+        requires_approval=True,
         effect="change",
         deletes=False,
         cannot_be_undone=False,
@@ -331,14 +331,14 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
             "singleSelectOptionId value. Every id comes from "
             "gh.composite.project_view. Only the target's own board, and only an "
             "item that is an issue or pull request of the target's own repository "
-            "(a draft issue is refused). A ticket write: runs at once, no approval."
+            "(a draft issue is refused). A ticket write: waits for approval."
         ),
         parameter_schema=PROJECT_ITEM_SET_FIELD_PARAMETER_SCHEMA,
         response_schema=PROJECT_ITEM_SET_FIELD_RESPONSE_SCHEMA,
         group_key="board",
         tags=["composite", "write", "board", "projectv2", "graphql"],
-        safety_level="safe",
-        requires_approval=False,
+        safety_level="caution",
+        requires_approval=True,
         effect="change",
         deletes=False,
         cannot_be_undone=False,
@@ -411,14 +411,14 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
             "Files one issue with POST /repos/{owner}/{repo}/issues, only in the "
             "target's own repository. Returns its number (for sub_issue_add), its "
             "node id (for project_item_add) and its database id. A ticket write: "
-            "runs at once, no approval."
+            "waits for approval."
         ),
         parameter_schema=ISSUE_CREATE_PARAMETER_SCHEMA,
         response_schema=ISSUE_CREATE_RESPONSE_SCHEMA,
         group_key="issues",
         tags=["composite", "write", "issues"],
-        safety_level="safe",
-        requires_approval=False,
+        safety_level="caution",
+        requires_approval=True,
         effect="change",
         deletes=False,
         cannot_be_undone=False,
@@ -437,14 +437,14 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         description=(
             "Adds one comment with POST /repos/{owner}/{repo}/issues/{issue_number}/"
             "comments, only in the target's own repository, and returns its id and "
-            "link. A ticket write: runs at once, no approval."
+            "link. A ticket write: waits for approval."
         ),
         parameter_schema=ISSUE_COMMENT_PARAMETER_SCHEMA,
         response_schema=ISSUE_COMMENT_RESPONSE_SCHEMA,
         group_key="issues",
         tags=["composite", "write", "issues", "comment"],
-        safety_level="safe",
-        requires_approval=False,
+        safety_level="caution",
+        requires_approval=True,
         effect="change",
         deletes=False,
         cannot_be_undone=False,

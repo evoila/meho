@@ -798,9 +798,8 @@ metadata. It never returns a value.
 random password that meets a product's rules and stores it in one KV field.
 Other operations then use it by reference (path and field). Its class is
 `credential_mint` (`_CREDENTIAL_MINT_OPS` in `broadcast/events.py`): it
-makes a credential, so each call waits for a person, and no standing grant,
-agent grant or run approval covers it
-([service-principal-grants.md](service-principal-grants.md#credential-calls)).
+makes a credential. Since release 0.50, a standing grant or a run approval covers it by its risk level in force, up to `dangerous` ([policy.md](policy.md), "The decision of a call"); on a target marked high risk (MEHO's own
+secret store) it is `destructive`, and no grant covers it.
 
 - Params: `mount`, `path`, `field` (default `password`), `length` (default
   24), `min_upper`, `min_lower`, `min_digits` (default 1 each), `min_special`

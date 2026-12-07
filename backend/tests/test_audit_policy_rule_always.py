@@ -1,20 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""With ``CUSTOM_POLICY`` on, the audit row names the rule that decided the call.
+"""The audit row names the rule of the policy model that decided the call.
 
 Whole-path runs: a person in the web console (``POST /ui/operations/call``),
 and a person's or an agent's token over ``POST /api/v1/operations/call``.
 Each call goes through the real gate, and the test reads the audit row:
 
-* the evaluator agrees with the gate: ``policy_rule`` is the evaluator's
-  rule, with no ``(shadow)`` mark;
-* the evaluator disagrees: ``policy_rule`` is ``gate:<verdict>``, and the
-  payload key ``policy_rule_shadow`` holds the evaluator's rule with
-  ``(shadow)``;
-* the shadow fails: ``gate:<verdict>``, never an empty rule;
-* with the switch off, the rows are as before: empty, or the evaluator's
-  rule with ``(shadow)`` while ``POLICY_ENGINE_SHADOW`` is on.
+``policy_rule`` is the rule of the model (``model:<rule>``), with no switch
+(release 0.50). The stamp helpers keep their own small tests here.
 
 Fixture values are made up.
 """
@@ -26,7 +20,6 @@ import json
 import re
 from dataclasses import replace
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 import respx
@@ -190,7 +183,7 @@ def _console_run(op_id: str, *, preview: bool = False, body: bool = True) -> str
 # -------------------------------------------------- the switch on: rule decided
 
 
-def test_a_person_in_the_web_console_runs_caution_by_the_default_rule(
+def test_a_person_in_the_web_console_runs_caution(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _switches(monkeypatch, custom=True, shadow=False)
@@ -200,11 +193,11 @@ def test_a_person_in_the_web_console_runs_caution_by_the_default_rule(
 
     row = _one_row()
     assert row.policy_decision == "auto-execute"
-    assert row.policy_rule == "default:person.web.caution"
+    assert row.policy_rule == "model:person_runs_caution"
     assert "policy_rule_shadow" not in row.payload
 
 
-def test_a_persons_token_caution_call_waits_by_the_token_floor(
+def test_a_persons_token_caution_call_waits_for_a_person(
     monkeypatch: pytest.MonkeyPatch, token_caller: Any
 ) -> None:
     _switches(monkeypatch, custom=True, shadow=False)
@@ -214,18 +207,18 @@ def test_a_persons_token_caution_call_waits_by_the_token_floor(
 
     row = _one_row()
     assert (row.path, row.policy_decision) == ("approval.request", "needs-approval")
-    assert row.policy_rule == "floor:token_runs_only_safe"
+    assert row.policy_rule == "model:waits_for_person"
     assert "policy_rule_shadow" not in row.payload
     stored = _request().policy_rule
     assert stored is not None
     assert (stored["source"], stored["rule_id"], stored["decided"]) == (
-        "floor",
-        "token_runs_only_safe",
+        "model",
+        "waits_for_person",
         True,
     )
 
 
-def test_a_destructive_call_waits_by_the_destructive_floor(
+def test_a_destructive_call_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _switches(monkeypatch, custom=True, shadow=False)
@@ -238,10 +231,10 @@ def test_a_destructive_call_waits_by_the_destructive_floor(
 
     row = _one_row()
     assert (row.path, row.policy_decision) == ("approval.request", "needs-approval")
-    assert row.policy_rule == "floor:destructive_waits"
+    assert row.policy_rule == "model:destructive_waits"
 
 
-def test_an_agents_credential_read_waits_by_the_credential_floor(
+def test_an_agents_credential_read_waits(
     monkeypatch: pytest.MonkeyPatch, token_caller: Any
 ) -> None:
     _switches(monkeypatch, custom=True, shadow=False)
@@ -252,7 +245,7 @@ def test_an_agents_credential_read_waits_by_the_credential_floor(
 
     row = _one_row()
     assert (row.path, row.policy_decision) == ("approval.request", "needs-approval")
-    assert row.policy_rule == "floor:credential_waits"
+    assert row.policy_rule == "model:waits_for_person"
 
 
 # -------------------------------------------- the switch on: the gate decided
@@ -263,123 +256,12 @@ def _other_answer(**_kwargs: Any) -> Decision:
     return Decision(verdict=Verdict.RUN, rule=rule)
 
 
-def test_when_the_evaluator_disagrees_the_row_names_the_gate(
-    monkeypatch: pytest.MonkeyPatch, token_caller: Any
-) -> None:
-    _switches(monkeypatch, custom=True, shadow=False)
-    _seed()
-
-    with patch(_EVALUATE, side_effect=_other_answer):
-        assert token_caller(_CAUTION_OP)["status"] == "awaiting_approval"
-
-    row = _one_row()
-    assert row.policy_rule == "gate:wait"
-    assert row.payload["policy_rule_shadow"] == "default:person.token.caution (shadow)"
-    stored = _request().policy_rule
-    assert stored is not None
-    assert (stored["source"], stored["rule_id"], stored["decided"]) == ("gate", "wait", True)
-
-
 def _wait_answer(**_kwargs: Any) -> Decision:
     rule = RuleRef(source="default", rule_id="person.web.caution", text="made up for the test")
     return Decision(verdict=Verdict.WAIT, rule=rule)
 
 
-def test_when_the_evaluator_disagrees_on_a_call_that_runs_the_row_names_the_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The row of a call that runs is written by the dispatcher, not the approval queue."""
-    _switches(monkeypatch, custom=True, shadow=False)
-    _seed()
-
-    with patch(_EVALUATE, side_effect=_wait_answer):
-        assert _console_run(_CAUTION_OP) == "ok"
-
-    row = _one_row()
-    assert (row.policy_decision, row.policy_rule) == ("auto-execute", "gate:run")
-    assert row.payload["policy_rule_shadow"] == "default:person.web.caution (shadow)"
-
-
-def test_when_the_shadow_fails_the_row_names_the_gate(
-    monkeypatch: pytest.MonkeyPatch, token_caller: Any
-) -> None:
-    _switches(monkeypatch, custom=True, shadow=False)
-    _seed()
-
-    with patch(_EVALUATE, side_effect=RuntimeError("made-up failure")):
-        assert token_caller(_CAUTION_OP)["status"] == "awaiting_approval"
-
-    row = _one_row()
-    assert row.policy_rule == "gate:wait"
-    assert "policy_rule_shadow" not in row.payload
-
-
 # ---------------------------------------------------- the switch off: as before
-
-
-def test_with_both_switches_off_no_row_names_a_rule(
-    monkeypatch: pytest.MonkeyPatch, token_caller: Any
-) -> None:
-    _switches(monkeypatch, custom=False, shadow=False)
-    _seed()
-
-    assert token_caller(_CAUTION_OP)["status"] == "awaiting_approval"
-    assert _console_run(_CAUTION_OP) == "ok"
-
-    rows = _rows()
-    assert len(rows) == 2
-    for row in rows:
-        assert (row.policy_rule, row.policy_version) == (None, None)
-        assert "policy_rule_shadow" not in row.payload
-    assert _request().policy_rule is None
-
-
-def test_with_only_the_shadow_switch_on_the_rule_is_marked_shadow(
-    monkeypatch: pytest.MonkeyPatch, token_caller: Any
-) -> None:
-    _switches(monkeypatch, custom=False, shadow=True)
-    _seed()
-
-    assert token_caller(_CAUTION_OP)["status"] == "awaiting_approval"
-    assert _console_run(_CAUTION_OP) == "ok"
-
-    by_decision = {row.policy_decision: row for row in _rows()}
-    assert by_decision["auto-execute"].policy_rule == "default:person.web.caution (shadow)"
-    assert by_decision["needs-approval"].policy_rule == "floor:token_runs_only_safe (shadow)"
-    assert all("policy_rule_shadow" not in row.payload for row in by_decision.values())
-    stored = _request().policy_rule
-    assert stored is not None
-    assert set(stored) == {"source", "rule_id", "text", "decided"}
-    assert (stored["source"], stored["rule_id"], stored["decided"]) == (
-        "floor",
-        "token_runs_only_safe",
-        False,
-    )
-
-
-def test_with_only_the_shadow_switch_on_the_token_floor_still_names_a_tie(
-    monkeypatch: pytest.MonkeyPatch, token_caller: Any
-) -> None:
-    """The floor order changes only with CUSTOM_POLICY on: the token floor names this wait."""
-    _switches(monkeypatch, custom=False, shadow=True)
-    declare_op_classes(credential_read=[_CREDENTIAL_OP])
-    _seed(_CREDENTIAL_OP, method="GET", safety_level="safe")
-
-    assert token_caller(_CREDENTIAL_OP, kind="agent")["status"] == "awaiting_approval"
-
-    assert _one_row().policy_rule == "floor:token_runs_only_safe (shadow)"
-
-
-def test_with_only_the_shadow_switch_on_a_failed_shadow_leaves_the_rule_empty(
-    monkeypatch: pytest.MonkeyPatch, token_caller: Any
-) -> None:
-    _switches(monkeypatch, custom=False, shadow=True)
-    _seed()
-
-    with patch(_EVALUATE, side_effect=RuntimeError("made-up failure")):
-        assert token_caller(_CAUTION_OP)["status"] == "awaiting_approval"
-
-    assert _one_row().policy_rule is None
 
 
 # ------------------------------------------------------------- the stamp alone
@@ -418,15 +300,6 @@ def test_the_floor_order_names_a_tie_by_the_switch(
     )
     decision = evaluate(asker, asked, Lookups())
     assert (decision.verdict, decision.rule.rule_id) == (Verdict.WAIT, names)
-
-
-def test_row_rule_leaves_the_kept_rule_with_the_switch_off(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switches(monkeypatch, custom=False, shadow=True)
-    kept = _kept("run")
-    assert row_rule(kept, PermissionVerdict.NEEDS_APPROVAL) is kept
-    assert row_rule(None, PermissionVerdict.NEEDS_APPROVAL) is None
 
 
 # ------------------------------------- a check after the gate refuses the call

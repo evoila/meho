@@ -2000,11 +2000,10 @@ message.
 `tenant_admin` role; after approval, the approver's role counts. It is
 `dangerous` with `requires_approval=True`, and
 its name ends in `.remove`, so the rules for deletes apply: a person's call
-waits until a second person approves it, an agent login is refused, a
-service principal waits for a person and cannot get a standing grant for
-it, and only in sandbox mode can a delete grant made in the web console let
-a service principal run it at once. That call needs no `tenant_admin`: a
-service login has the `operator` role, and the delete grant is enough (#5480). It is reached through
+waits until a second person approves it, and an agent login is refused.
+A removal is a change of rights inside MEHO, so its level in force is
+`destructive`: a service principal waits for a person, and no standing
+grant covers it. It is reached through
 `call_operation` only; there is no `meho_*` tool for it. See
 [`targets.md`](targets.md#removing-a-target-targetsremove).
 

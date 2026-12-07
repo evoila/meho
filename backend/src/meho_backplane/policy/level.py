@@ -65,7 +65,7 @@ personal agents (``agent_rules.py``). This function reads it as well, with
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Protocol
 
 from meho_backplane.operations.attribute_rules import (
@@ -104,14 +104,15 @@ class Step:
     :func:`level_in_force`. *high_risk* has no default: whoever builds the
     step passes the mark of its target, and for a step on the parent's target
     that is the parent's mark. *has_preview* is the *has_preview* argument
-    for the step's own row.
+    for the step's own row; it has no default either: the caller passes the
+    real fact of the step's own preview.
     """
 
     row: EndpointDescriptor
     high_risk: bool
     overrides: Sequence[Override] = ()
     steps: Sequence[tuple[str, Step | None]] | None = None
-    has_preview: bool = True
+    has_preview: bool = field(kw_only=True)
 
 
 @dataclass(frozen=True)

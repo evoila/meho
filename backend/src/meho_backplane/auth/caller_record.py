@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The kind of caller on the audit row, with ``CUSTOM_POLICY`` on.
+"""The kind of caller on every audit row.
 
-With the switch on, every audit row of a call names who called, in the
+Every audit row of a call names who called, in the
 column ``audit_log.caller_kind``: ``person``, ``personal_agent``,
 ``service_agent``, ``runner`` or ``system``
 (:func:`~meho_backplane.auth.caller_kind.caller_kind`). A
@@ -17,9 +17,8 @@ column ``audit_log.caller_kind``: ``person``, ``personal_agent``,
   :func:`~meho_backplane.auth.client_identity.clean_client_text`. ``None``
   outside an MCP session. MEHO records it and decides nothing with it.
 
-The block is written whenever ``CUSTOM_POLICY`` is on, also with
-``AUDIT_CLIENT_IDENTITY`` off. That switch keeps its own ``client`` block,
-and this module does not change it.
+The block is always written, also with ``AUDIT_CLIENT_IDENTITY`` off. That
+switch keeps its own ``client`` block, and this module does not change it.
 
 Three writers take the login directly and call :func:`caller_columns` and
 :func:`apply_caller_block`: the operation rows, the MCP rows and the
@@ -33,8 +32,7 @@ approval rows. Every other row gets its kind from the listener
   token check with :func:`bind_request_caller`) gets that login's kind, or
   ``service_agent`` when an agent acted for the login (``actor_sub``).
 
-Any other row keeps ``NULL``. With the switch off, every row keeps
-``NULL`` and no row gets the block.
+Any other row keeps ``NULL``.
 """
 
 from __future__ import annotations
@@ -51,8 +49,6 @@ from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.operator import CallerKind, Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog
-from meho_backplane.policy.switches import custom_policy_on, custom_policy_on_in_environment
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "CALLER_KIND_KEY",
@@ -99,8 +95,8 @@ _mcp_tool_name: ContextVar[str | None] = ContextVar("audit_mcp_tool_name", defau
 
 
 def caller_record_on() -> bool:
-    """True when ``CUSTOM_POLICY`` is on."""
-    return custom_policy_on(get_settings())
+    """Always true: every audit row names the kind of its caller (release 0.50)."""
+    return True
 
 
 def is_system_name(sub: object) -> bool:
@@ -109,14 +105,14 @@ def is_system_name(sub: object) -> bool:
 
 
 def caller_columns(operator: Operator) -> dict[str, Any]:
-    """``{"caller_kind": <kind>}`` for a row of *operator*, or ``{}`` with the switch off."""
+    """``{"caller_kind": <kind>}`` for a row of *operator*."""
     if not caller_record_on():
         return {}
     return {"caller_kind": caller_kind(operator, resolve_actor_sub())}
 
 
 def system_columns() -> dict[str, Any]:
-    """``{"caller_kind": "system"}`` for a row of MEHO's own code; ``{}`` with the switch off.
+    """``{"caller_kind": "system"}`` for a row of MEHO's own code.
 
     For a writer whose row names none of MEHO's own ``system`` names (the
     event intake's ``__ingest__``).
@@ -132,7 +128,7 @@ def apply_caller_block(payload: dict[str, Any], operator: Operator) -> None:
     """Put the ``caller`` block into *payload* for a ``personal_agent`` row.
 
     The block comes from the checked login, so it replaces any ``caller``
-    key that came another way. Nothing happens with the switch off.
+    key that came another way.
     """
     if not caller_record_on():
         return
@@ -203,13 +199,8 @@ def _fill_caller_kind(_target: AuditLog, _args: Any, kwargs: dict[str, Any]) -> 
     payload has none. The payload is copied, not changed in place: the
     writer may still hold it. SQLAlchemy passes ``kwargs`` so that the
     listener may change it before ``__init__`` runs.
-
-    The switch is read from the environment first, so a row can be built
-    in a process with no MEHO settings: the row then keeps no kind.
     """
-    if kwargs.get("caller_kind") is not None or not custom_policy_on_in_environment():
-        return
-    if not caller_record_on():
+    if kwargs.get("caller_kind") is not None:
         return
     kind = _kind_of_new_row(kwargs)
     if kind is None:

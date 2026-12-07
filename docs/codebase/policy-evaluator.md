@@ -34,6 +34,25 @@ today's answers. That is **shadow mode**:
 - The switch becomes the default only after the parity test and a
   sandbox run show no difference.
 
+## Since release 0.50
+
+The policy gate no longer runs the evaluator. It decides every call with
+`decide_call` (`operations/decide_call.py`, see [policy.md](policy.md),
+"The decision of a call"), with no switch. What that means for this page:
+
+- The role check (the operation's role floor) applies for every kind of
+  caller, not only a person. It runs in `decide_call`, the same place as
+  the gate, so `meho policy explain` (which asks the gate) says "refused"
+  there too (rule `model:role_floor`).
+- Only two fixed rules remain: "a destructive operation always waits" and
+  "an agent never approves" (see "The fixed rules").
+- Every audit row of a call names the rule of the policy model that
+  decided (`model:<rule>`) and the kind of caller, with no switch.
+- MEHO makes no sandbox delete grant any more.
+
+The rest of this page describes the evaluator itself. Where it speaks of
+"today's checks", the gate's answer now comes from `decide_call`.
+
 ## Key types (`backend/src/meho_backplane/policy/evaluate.py`)
 
 All are frozen dataclasses.
@@ -149,8 +168,15 @@ before the fixed rules, so a fixed rule names a wait that both make.
 ### The fixed rules
 
 `policy/fixed_rules.py` holds the fixed rules: rules in the code that no
-policy, no tenant admin and no platform admin can lower. Each has a short
-id and one sentence (`FIXED_RULES`):
+policy, no tenant admin and no platform admin can lower. Since release
+0.50 there are two (`FIXED_RULES`, shown on the Policy page):
+`destructive_waits` ("A destructive operation always waits for a person's
+approval. No agent rule, no standing grant and no run approval covers
+it.") and `agent_never_approves`. The gate decides by the level in force
+and reads no other fixed rule. The other ids in the table below still name
+why a step of a multi-step operation waits, and why an edit may not turn
+approval off (`rule_sentence` gives their sentence). The table shows the
+sentences as they were before release 0.50:
 
 | Id | The rule |
 |---|---|
@@ -176,12 +202,10 @@ kind of caller gets the same rule, except a person's own click in the web
 console on a change of rights or of the policy: there the console check
 decides (`rights_change_console.py`).
 
-The answer does not make a call wait by itself; today's checks still
-decide. It says that nothing after them may let the call run where they
-make it wait. The call gate asks it before it reads a standing grant or a
-run approval (`_validate._fixed_rule_blocks_grants`). In sandbox mode the
-grant lookup decides the other rules, so a delete grant may still cover a
-delete; a change of rights or of the policy is held by the gate there too.
+The answer does not make a call wait by itself. Since release 0.50 the
+call gate does not ask it: a standing grant and a run approval cover a
+call by its level only (see [policy.md](policy.md), "The decision of a
+call").
 The floors `destructive_waits` and `credential_waits` take their ids from
 the module. Per-call approval, "always wait" and the role floor are not
 fixed rules; they stay as they are.
@@ -226,9 +250,8 @@ preview binding. The approve still checks those at the click.
 
 ### Where the shadow runs (`policy/shadow.py`)
 
-- `policy_gate` (`operations/_validate.py`): after today's verdict, also
-  for the preview (`decide_only`) and the step gate of a multi-step
-  operation.
+- Not in `policy_gate` any more: since release 0.50 the gate decides with
+  `decide_call` and runs no shadow.
 - `approve_right` (`operations/approval_rights.py`): every "may I approve
   this?" answer that the CLI and the web interface show.
 - The approve itself (`_load_pending_for_approval` in
@@ -242,6 +265,12 @@ approvals (the approval of a whole run's operation list) are not
 compared.
 
 ### The rule on the audit row and the approval request (#6044)
+
+Since release 0.50 the gate keeps the rule of `decide_call`
+(`model:<rule>`, `decided: true`), and the dispatcher writes it on every
+audit row with no switch (`row_rule` in `policy/stamp.py`). The text below
+on `CUSTOM_POLICY` off and on describes the rows of the evaluator before
+release 0.50.
 
 With `POLICY_ENGINE_SHADOW` or `CUSTOM_POLICY` on, the gate also keeps the
 rule the evaluator matched, with the evaluator's verdict
@@ -371,7 +400,7 @@ names it. The verdict is the same.
 | `agent_grant:agent_grant` | An agent grant decided. |
 | `agent_grant:agent_no_grant` | No grant covers the agent's call, and `AGENT_GRANT_REQUIRED` is on. |
 | `standing_grant:standing_grant` | A standing grant cleared a service login's wait. |
-| `standing_grant:sandbox_delete_grant` | A sandbox delete grant cleared a delete. |
+| `standing_grant:sandbox_delete_grant` | A sandbox delete grant cleared a delete (before release 0.50; MEHO makes no such grant any more). |
 | `run_approval:run_approval` | A run approval cleared a service login's wait. |
 | `read_scope:read_scope` | The read limit of a service login denied the call. |
 
@@ -381,6 +410,7 @@ names it. The verdict is the same.
 |---|---|
 | `tenant_rule:<name>` | A tenant admin's agent rule (#6969). |
 | `gate:<verdict>` | The gate decided, with `run`, `wait` or `deny`: the evaluator gave another answer, or the shadow failed. |
+| `model:<rule>` | The policy model decided (`decide_call`, since release 0.50). The rules and their sentences are `RULE_TEXTS` in `operations/decide_call.py`. |
 | `approval:<request id>` | A person approved this call (second part of #6961). |
 | `override:<override id>` | An admin's edit of the operation decided (second part of #6961). |
 

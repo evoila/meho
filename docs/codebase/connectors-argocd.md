@@ -338,9 +338,7 @@ two `appproject` writes are classed `write` by their op-id suffix.
 
 **Writes that wait for a person on every call.** Some writes choose what
 the cluster runs later, or who gets rights. Such a call is a credential
-call: a person approves each one, also for a person's own call, and no
-standing grant, no agent grant and no run approval covers it
-([service-principal-grants.md](service-principal-grants.md#credential-calls)).
+call: it counts at least as `dangerous`. Since release 0.50, a standing grant or a run approval covers it by its risk level, up to `dangerous` ([policy.md](policy.md), "The decision of a call").
 `op_classes.py` marks them:
 
 - `argocd.app.set`, every call (`declare_credential_capable`). The spec
@@ -361,9 +359,8 @@ params (the generic params echo), so a person reads the revision.
 
 **A sync or a rollback that deletes (switch `CUSTOM_POLICY` on).** A
 call of `argocd.app.sync` or `argocd.app.rollback` with `prune` `true`
-deletes the resources that the revision no longer holds. With the switch
-on, such a call has a delete sign: it waits for a person, and no standing
-grant and no run approval covers it. `op_classes.py` registers the checks
+deletes the resources that the revision no longer holds. Such a call
+counts at least as `dangerous`; since release 0.50, a standing grant or a run approval covers it by its risk level, up to `dangerous` ([policy.md](policy.md), "The decision of a call"). `op_classes.py` registers the checks
 `sync_prunes` and `rollback_prunes` with `declare_delete_check`. They use
 the same test as the handler: `prune` is sent as `bool(value)`. The
 approval card says why the call waits, for example "This sync deletes the

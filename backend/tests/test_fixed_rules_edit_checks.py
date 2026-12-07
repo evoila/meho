@@ -58,7 +58,7 @@ from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.operations.grant_approval import _RIGHTS_CHANGE_OPS
 from meho_backplane.operations.ingest import service as ingest_service
 from meho_backplane.operations.typed_register import register_typed_operation
-from meho_backplane.policy.fixed_rules import FIXED_RULES, fixed_rule_of_operation
+from meho_backplane.policy.fixed_rules import fixed_rule_of_operation, rule_sentence
 from meho_backplane.settings import get_settings
 from tests._oidc_jwt_helpers import (
     AUDIENCE,
@@ -306,7 +306,7 @@ async def test_with_the_switch_on_approval_off_is_refused_with_the_rule_id(
     assert response.status_code == 400, response.text
     detail = response.json()["detail"]
     assert f"the fixed rule {rule} holds" in detail
-    assert FIXED_RULES[rule] in detail  # type: ignore[index]
+    assert rule_sentence(rule) in detail  # type: ignore[arg-type]
     assert await _stored(op_id) == ([], [])
 
 

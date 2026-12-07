@@ -11,10 +11,10 @@ writers and the approval queue read it from there. The gate also runs
 for previews and checks that write no row; their rule is dropped at the
 start of the next gate (:func:`forget_rule`).
 
-The policy evaluator in shadow mode (``POLICY_ENGINE_SHADOW``) makes the
-stamp, so ``decided`` is ``False``: the evaluator matched the rule, but
-today's checks decided the call. With ``CUSTOM_POLICY`` on, the dispatcher
-turns it into the deciding rule (:func:`deciding_rule`).
+The policy gate's decision (``operations/decide_call.py``) makes the stamp:
+the rule of the policy model that decided (``model:<rule>``), with
+``decided`` true. The dispatcher writes the deciding rule on every audit
+row (:func:`row_rule`), with no switch.
 """
 
 from __future__ import annotations
@@ -23,8 +23,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 
 from meho_backplane.db.models import PermissionVerdict
-from meho_backplane.policy.switches import custom_policy_on
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "RuleStamp",
@@ -95,17 +93,14 @@ def deciding_rule(kept: RuleStamp | None, verdict: str) -> RuleStamp:
     )
 
 
-def row_rule(kept: RuleStamp | None, verdict: PermissionVerdict) -> RuleStamp | None:
+def row_rule(kept: RuleStamp | None, verdict: PermissionVerdict) -> RuleStamp:
     """The rule for the audit row of a call that the gate answered with *verdict*.
 
-    *kept* is the stamp the shadow kept for the call (:func:`take_rule`).
-    With ``CUSTOM_POLICY`` off it stays as it is: a rule that did not
-    decide, or none. With it on, :func:`deciding_rule` names the rule that
-    decided. A verdict that is none of the known three counts as ``deny``:
-    the dispatcher refuses such a call.
+    *kept* is the stamp the gate kept for the call (:func:`take_rule`).
+    :func:`deciding_rule` names the rule that decided. A verdict that is
+    none of the known three counts as ``deny``: the dispatcher refuses such
+    a call.
     """
-    if not custom_policy_on(get_settings()):
-        return kept
     known = isinstance(verdict, PermissionVerdict)
     return deciding_rule(kept, _EVALUATOR_VERDICT.get(verdict, "deny") if known else "deny")
 
@@ -114,10 +109,10 @@ def refused_rule(stamp: RuleStamp | None) -> RuleStamp | None:
     """The rule for the row of a refused call whose gate said ``run``.
 
     A check after the gate (for example the announce rule) can refuse a
-    call that the gate let run. With ``CUSTOM_POLICY`` on, the row then
+    call that the gate let run. The row then
     names ``gate:deny``, and the evaluator's rule goes to ``shadow``, so
     the row of a refused call never names a rule that allows. Every other
-    stamp stays as it is: a rule that did not decide (the switch is off),
+    stamp stays as it is: a rule that did not decide,
     and a rule that decided another answer.
     """
     if stamp is None or not stamp.decided:
@@ -154,8 +149,7 @@ def forget_rule() -> None:
 def take_rule() -> RuleStamp | None:
     """The rule the last policy gate kept, then drop it.
 
-    ``None`` while the ``POLICY_ENGINE_SHADOW`` switch is off, when the
-    shadow failed, and when no gate ran since the last take.
+    ``None`` when no gate decided since the last take.
     """
     stamp = _kept.get()
     _kept.set(None)

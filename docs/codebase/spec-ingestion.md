@@ -1767,14 +1767,18 @@ the operation.
   the parameter schema. Decisions read those today, so a confirmation
   never changes them. An answer for these two must be what the floors set;
   another answer is refused with the op id.
-- **No decision reads the confirmation.** The risk level, the approval
-  flag, `is_enabled` and the op class of a row stay as they are. The
-  decisions that read `changes_rights` with `CUSTOM_POLICY` on (the fixed
-  rule, the effective approval, the agent rule plan, the step rule) read
-  it through `changes_rights_in_force` in `policy/fixed_rules.py`, which
-  counts an imported row as no change of rights. The rule table reads the
-  stored attributes of an imported row like those of a typed row
-  (`facts_of`); no decision reads the rule table yet.
+- **The decision of a call reads the confirmation.** The stored risk
+  level, the approval flag, `is_enabled` and the op class of a row stay
+  as they are. Since release 0.50 the decision of every call
+  (`decide_call`) reads the level in force, which uses the rule table on
+  the stored attributes of an imported row (`facts_of`). An imported
+  operation whose facts nobody confirmed has the level `destructive` by
+  the table; with no preview it is `dangerous` and waits on every call,
+  and no grant covers it. On a target marked high risk such a call is
+  refused. So confirm the groups of an imported connector. The step
+  rules that read `changes_rights` read it through
+  `changes_rights_in_force` in `policy/fixed_rules.py`, which counts an
+  imported row as no change of rights.
 - **See which groups still wait.** `GET /api/v1/connectors/imported-groups`
   (`api/v1/connectors_imported_groups.py`), or the CLI verb
   `meho connector groups [connector_id] [--unconfirmed] [--json]`. One row

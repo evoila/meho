@@ -23,17 +23,28 @@ def _calls_of_level_in_force(tree: ast.AST) -> list[ast.Call]:
     ]
 
 
-def test_no_caller_in_meho_passes_has_preview() -> None:
-    """``level.py`` does not read the switch ``CUSTOM_POLICY``.
+def _is_server_fact(node: ast.expr) -> bool:
+    """True for ``has_blast_radius_preview(...)``: a fact from the registered preview."""
+    func = node.func if isinstance(node, ast.Call) else None
+    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+    return name == "has_blast_radius_preview"
 
-    So with the switch off, MEHO answers as on main only while no caller
-    passes *has_preview*. A caller that passes it makes this test fail: then
-    decide whether the no-preview rule counts with the switch off.
+
+def test_every_caller_takes_has_preview_from_the_server() -> None:
+    """The call path passes *has_preview* (release 0.50), and only as a fact of the server.
+
+    It comes from the registered preview (``has_blast_radius_preview``),
+    never from a field or a parameter of the call.
     """
     source = Path(level_in_force.__code__.co_filename).resolve().parents[1]
-    found = []
+    passing, wrong = [], []
     for path in sorted(source.rglob("*.py")):
         for call in _calls_of_level_in_force(ast.parse(path.read_text(encoding="utf-8"))):
-            if any(keyword.arg in ("has_preview", None) for keyword in call.keywords):
-                found.append(f"{path.relative_to(source)}:{call.lineno}")
-    assert found == [], f"a caller passes has_preview: {found}"
+            for keyword in call.keywords:
+                if keyword.arg == "has_preview":
+                    where = f"{path.relative_to(source)}:{call.lineno}"
+                    passing.append(where)
+                    if not _is_server_fact(keyword.value):
+                        wrong.append(where)
+    assert passing, "no caller passes has_preview"
+    assert wrong == [], f"has_preview must come from has_blast_radius_preview: {wrong}"

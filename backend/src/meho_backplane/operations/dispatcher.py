@@ -453,6 +453,7 @@ from meho_backplane.operations._preview import (
     build_proposed_effect,
     describe_preview_provenance,
     grant_preview_var,
+    has_blast_radius_preview,
 )
 from meho_backplane.operations._preview_steps import agent_acts as _agent_acts
 from meho_backplane.operations._preview_steps import agent_step_refusal
@@ -3818,6 +3819,7 @@ async def _build_proposed_effect(
         # ``op_class`` / ``preview`` / fail-soft-marker envelope built by
         # :func:`build_proposed_effect` itself unchanged.
         base["safety_level"] = descriptor.safety_level
+        base.update(_registered_level_key(descriptor))
         # #6041: the category, labels and classification rule, so an
         # approver sees at once what kind of change waits. Nothing while
         # the POLICY_CLASSIFICATION switch is off.
@@ -3879,6 +3881,7 @@ def _preview_failed_effect(
     effect = _identifier_default_effect(op_id=op_id, connector_id=connector_id, target=target)
     effect["op_class"] = descriptor_op_class(descriptor)
     effect["safety_level"] = descriptor.safety_level
+    effect.update(_registered_level_key(descriptor))
     effect["preview_populated"] = False
     effect["preview_failed"] = True
     return effect
@@ -3907,10 +3910,41 @@ async def _build_park_effect(
         params=params,
     )
     if effect is not None:
+        _log_unmarked_blast_radius(op_id, effect)
         return effect
     return _preview_failed_effect(
         op_id=op_id, connector_id=connector_id, descriptor=descriptor, target=target
     )
+
+
+def _log_unmarked_blast_radius(op_id: str, effect: dict[str, Any]) -> None:
+    """Log a fault of the registration: the preview gave the block, but its builder has no mark.
+
+    The level code reads the mark (``register_preview_builder(...,
+    blast_radius=True)``), never the preview of one call. This line changes
+    no answer.
+    """
+    if effect.get(BLAST_RADIUS_KEY) is not None and not has_blast_radius_preview(op_id):
+        _log.warning("preview_blast_radius_without_mark", op_id=op_id)
+
+
+def binds_preview(descriptor: EndpointDescriptor) -> bool:
+    """True when a waiting call must bind its preview and show the blast-radius block.
+
+    That is an operation registered as ``destructive``. A level that an
+    admin's raise, the high-risk mark, a step or the facts made
+    ``destructive`` waits as ``destructive`` and is not refused for a
+    missing block (release 0.50).
+    """
+    return (descriptor.code_safety_level or descriptor.safety_level) == "destructive"
+
+
+def _registered_level_key(descriptor: EndpointDescriptor) -> dict[str, str]:
+    """``{"registered_level": ...}`` when the registered level differs from the shown one."""
+    registered = descriptor.code_safety_level
+    if registered is None or registered == descriptor.safety_level:
+        return {}
+    return {"registered_level": registered}
 
 
 async def _destructive_binding_refusal(
@@ -4257,7 +4291,7 @@ async def _handle_needs_approval(
                 params=params,
             )
             blocked = await _block_refusal_while_preparing(op_id, duration_ms)
-        if blocked is None and refusal is None and descriptor.safety_level == "destructive":
+        if blocked is None and refusal is None and binds_preview(descriptor):
             # #3197: the destructive tier refuses to park (fail-closed, no
             # approval row) unless the caller presented a matching
             # preview_hash and the blast-radius statement is present.

@@ -568,9 +568,7 @@ a bound blast-radius preview) does not apply here — `file.write` is
 `dangerous`, not `destructive`.
 
 `sysctl.write` of a key or a value that can make the kernel run a program
-or write a file is a credential call: a person approves each call, and no
-standing grant, no agent grant and no run approval covers it
-([service-principal-grants.md](service-principal-grants.md#credential-calls)).
+or write a file is a credential call: it counts at least as `dangerous`. Since release 0.50, a standing grant or a run approval covers it by its risk level in force, up to `dangerous` ([policy.md](policy.md), "The decision of a call").
 A key that MEHO cannot read as a plain parameter name waits too.
 `connectors/linux/op_classes.py` tells these calls apart from the params
 (`sysctl_write_can_run_a_program`, registered with

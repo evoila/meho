@@ -5,7 +5,15 @@
 
 No policy file, no tenant admin and no platform admin can lower a fixed
 rule (``docs/decisions/2026-11-25-custom-policy-model.md``, decision 5).
-Each rule has a short id and one plain sentence (:data:`FIXED_RULES`).
+Since the policy model of release 0.50 there are two
+(:data:`FIXED_RULES`, shown on the Policy page): "a destructive operation
+always waits" and "an agent never approves". The policy gate decides by
+the level in force (``operations/decide_call.py``) and reads no other
+fixed rule.
+
+The other rule ids below still name a reason why a step of a multi-step
+operation waits, and why an edit may not turn approval off. Those checks
+run after the gate and change with the step rules of a later release.
 
 :func:`fixed_rule_for` names the fixed rule that holds for one call. It
 does not decide the call by itself: today's checks still decide whether
@@ -82,6 +90,7 @@ __all__ = [
     "fixed_rule_for",
     "fixed_rule_of_operation",
     "root_shell_rule",
+    "rule_sentence",
 ]
 
 FixedRuleId = Literal[
@@ -106,8 +115,8 @@ CALLER_ADDRESS_WAITS: Final = "caller_address_waits"
 ROOT_SHELL_WAITS: Final = "root_shell_waits"
 TARGET_RIGHTS_WAITS: Final = "target_rights_waits"
 
-#: Each fixed rule, with one plain sentence.
-FIXED_RULES: Final[Mapping[FixedRuleId, str]] = MappingProxyType(
+#: Each rule id, with one plain sentence: the two fixed rules and the step reasons.
+_SENTENCES: Final[Mapping[FixedRuleId, str]] = MappingProxyType(
     {
         CREDENTIAL_WAITS: "A call that reads, writes or makes a credential waits for a person.",
         RIGHTS_CHANGE_WAITS: (
@@ -142,6 +151,23 @@ FIXED_RULES: Final[Mapping[FixedRuleId, str]] = MappingProxyType(
         ),
     }
 )
+
+#: The two fixed rules of the policy model, with one plain sentence each.
+FIXED_RULES: Final[Mapping[FixedRuleId, str]] = MappingProxyType(
+    {
+        DESTRUCTIVE_WAITS: (
+            "A destructive operation always waits for a person's approval. No agent rule, "
+            "no standing grant and no run approval covers it."
+        ),
+        AGENT_NEVER_APPROVES: "An agent, a service login and a runner never approve.",
+    }
+)
+
+
+def rule_sentence(rule_id: FixedRuleId) -> str:
+    """The plain sentence of *rule_id*: a fixed rule or a step reason."""
+    return FIXED_RULES.get(rule_id) or _SENTENCES[rule_id]
+
 
 #: The operations that change the policy. They are changes of rights too.
 POLICY_CHANGE_OPS: Final[frozenset[str]] = frozenset(

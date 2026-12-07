@@ -450,8 +450,8 @@ async def test_a_request_answers_with_its_stored_rule(
     stored = body["request"]
     assert stored["op_id"] == _CAUTION
     assert stored["status"] == "pending"
-    assert stored["policy_rule"]["decided"] is False
-    assert stored["policy_rule"]["rule_id"] == "token_runs_only_safe"
+    assert stored["policy_rule"]["decided"] is True
+    assert stored["policy_rule"]["rule_id"] == "waits_for_person"
     assert stored["approvers"]["rule"] == "default"
     assert body["answer"] is None
     assert missing.status_code == 404

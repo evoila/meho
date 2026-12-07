@@ -70,8 +70,7 @@ TYPED_WRITE_TEXT_SWAPS: Final[tuple[tuple[str, str], ...]] = (
         "when that preview builds a plan; otherwise `plan_shown` is false. One "
         'with no safe preview of its own stays `status="unavailable"`, unless '
         "it is destructive. A typed op marked `safe` that needs no approval "
-        'stays `status="unavailable"`, also when it writes (for example '
-        "`gh.composite.issue_create`). ",
+        'stays `status="unavailable"`, also when it writes. ',
     ),
 )
 

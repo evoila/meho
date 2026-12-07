@@ -303,13 +303,30 @@ VALUES = {
 }
 
 
+class WorkflowVmTests(unittest.TestCase):
+    workflow = (APPLIANCE.parent.parent / ".github" / "workflows" / "release-test-appliance.yml").read_text()
+
+    def test_the_vm_names_are_the_ones_no_old_vms_looks_for(self) -> None:
+        names = re.findall(r"^      VM_[AB]: (.+)$", self.workflow, re.MULTILINE)
+        self.assertEqual(2, len(names))
+        for name in names:
+            self.assertTrue(name.startswith("meho-release-test-"), name)
+
+    def test_the_first_login_step_runs_out_of_time_before_the_job(self) -> None:
+        # A step that runs out of time fails and keeps the VMs; a job that
+        # runs out of time is stopped and deletes them.
+        job = int(re.search(r"^    timeout-minutes: (\d+)$", self.workflow, re.MULTILINE).group(1))
+        step = int(re.search(r"- name: First Linux login and first start\n(?:        #.*\n)*        timeout-minutes: (\d+)", self.workflow).group(1))
+        self.assertLess(step + 60, job)  # 60: the download, the imports and the checks
+
+
 class WorkflowMaskTests(unittest.TestCase):
     def test_every_mask_sends_percent_as_25(self) -> None:
         # GitHub decodes %25 in ::add-mask::, so a raw % could mask the wrong
         # text and leave the real value in the log.
         workflow = (APPLIANCE.parent.parent / ".github" / "workflows" / "release-test-appliance.yml").read_text()
         masks = re.findall(r"::add-mask::(\S+?)\"", workflow)
-        self.assertEqual(6, len(masks))
+        self.assertEqual(5, len(masks))
         for mask in masks:
             self.assertRegex(mask, r"^\$\{\w+//\\%/%25\}$")
         value = "Ab1%25x%"
@@ -488,11 +505,12 @@ class ReleaseTestScriptTests(unittest.TestCase):
 
     # --- first-login and root -------------------------------------------------
 
-    def stub_login(self, exits: list[int], *, done_after: int = 0, failed: str = "") -> None:
+    def stub_login(self, exits: list[int], *, done_after: int = 0, failed: str = "", try_seconds: int = 0, check_seconds: int = 0) -> None:
         counter = self.tmp / "exp-count"
         counter.write_text("0")
         write_program(self.release / "first-login.exp", f"""\
             n=$(( $(<{counter}) + 1 )); echo $n > {counter}
+            sleep {try_seconds}
             echo "exp $* old=$MEHO_ADMIN_OLD_PASSWORD" >> "$LOG.secret"
             codes=({" ".join(map(str, exits))})
             exit "${{codes[n-1]:-0}}"
@@ -506,7 +524,7 @@ class ReleaseTestScriptTests(unittest.TestCase):
             case "$*" in
                 *"sudo -S -p '' test -e /var/lib/meho/firststart.done ")
                     [[ $(cat) == "$APPLIANCE_PASSWORD" ]] || exit 1
-                    n=$(( $(<{checks}) + 1 )); echo $n > {checks}; (( n > {done_after} )) ;;
+                    n=$(( $(<{checks}) + 1 )); echo $n > {checks}; sleep {check_seconds}; (( n > {done_after} )) ;;
                 *"sudo -S -p '' cat /var/lib/meho/firststart/failed ")
                     [[ $(cat) == "$APPLIANCE_PASSWORD" ]] || exit 1
                     printf '%s' {failed!r}; [[ -n {failed!r} ]] ;;
@@ -548,6 +566,27 @@ class ReleaseTestScriptTests(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("could not log in over SSH within 0 minutes", result.stderr)
 
+    def test_the_wait_counts_the_time_of_each_try(self) -> None:
+        # Each try takes 2 seconds, as an SSH try that times out takes 10.
+        # With 4 seconds to wait and 1 between tries, the second try ends
+        # after about 5 seconds: no third try.
+        self.stub_login([1] * 10, try_seconds=2)
+        self.env["MEHO_TEST_FIRST_LOGIN_WAIT"] = "4"
+        result = self.run_script("first-login", "192.0.2.10")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("could not log in over SSH", result.stderr)
+        self.assertEqual("2", (self.tmp / "exp-count").read_text().strip())
+
+    def test_the_first_start_wait_counts_the_time_of_each_check(self) -> None:
+        # The same for first start: each check takes 2 seconds, so with 4
+        # seconds to wait there are 2 checks, not 5.
+        self.stub_login([0], done_after=99, check_seconds=2)
+        self.env["MEHO_TEST_FIRST_START_WAIT"] = "4"
+        result = self.run_script("first-login", "192.0.2.10")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("first start was not done within", result.stderr)
+        self.assertEqual("2", (self.tmp / "done-count").read_text().strip())
+
     def test_a_failed_first_start_stops_with_its_line(self) -> None:
         self.stub_login([0], done_after=99, failed="[FAIL] The clock did not synchronise.")
         result = self.run_script("first-login", "192.0.2.10")
@@ -570,9 +609,10 @@ class ReleaseTestScriptTests(unittest.TestCase):
         self.assertIn("admin@192.0.2.10 sudo -S -p '' meho-host admin-network 192.0.2.1", command)
         self.assertEqual(f"stdin={NEW_PASSWORD}", stdin)
 
-    def test_admin_network_answers_meho_hosts_question(self) -> None:
+    def stub_meho_host(self, *, refuse: bool = False) -> None:
         # The stand-in ssh runs the remote command here, with a stand-in sudo
-        # and a meho-host that asks "Type yes" as the real one does.
+        # and a meho-host that warns and asks "Type yes" as the real one does.
+        # Its warning names the address the SSH session comes from.
         write_program(self.bin / "ssh", """\
             echo "ssh $*" >> "$LOG"
             bash -c "${!#}"
@@ -582,17 +622,34 @@ class ReleaseTestScriptTests(unittest.TestCase):
             [[ "$1 $2 $3" == "-S -p " ]] || exit 1
             shift 3; exec "$@"
             """)
-        write_program(self.bin / "meho-host", """\
+        write_program(self.bin / "meho-host", f"""\
+            echo "[WARN] This SSH session comes from 198.51.100.17, which is outside $2." >&2
             printf 'Change the SSH rule anyway? Type yes to go on: '
             read -r answer || true
-            [[ $answer == yes ]] || { echo "Stopped. Nothing was changed."; exit 1; }
+            [[ $answer == yes ]] || {{ echo "Stopped. Nothing was changed."; exit 1; }}
+            {"echo '[FAIL] nft refused the rule for 198.51.100.17.' >&2; exit 1" if refuse else ""}
             echo "meho-host $*" >> "$LOG"
             """)
+
+    def test_admin_network_answers_meho_hosts_question(self) -> None:
+        self.stub_meho_host()
         result = self.run_script("admin-network", "192.0.2.10", "192.0.2.1")
 
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertEqual("meho-host admin-network 192.0.2.1", self.logged()[-1])
+        self.assertIn("[ok]   meho-host changed the admin network", result.stdout)
         self.assertNotIn(NEW_PASSWORD, "\n".join(self.logged()))
+        # The address SSH comes from is a lab address: the job log is public.
+        self.assertNotIn("198.51.100.17", result.stdout + result.stderr)
+
+    def test_a_failed_admin_network_shows_no_address(self) -> None:
+        self.stub_meho_host(refuse=True)
+        result = self.run_script("admin-network", "192.0.2.10", "192.0.2.1")
+
+        self.assertEqual(1, result.returncode)
+        self.assertIn("[FAIL] nft refused the rule for <address>.", result.stderr)
+        self.assertIn("meho-host admin-network failed", result.stderr)
+        self.assertNotIn("198.51.100.17", result.stdout + result.stderr)
 
     # --- ports ------------------------------------------------------------------
 
@@ -677,8 +734,37 @@ class ReleaseTestScriptTests(unittest.TestCase):
         self.assertNotIn("vm-a is not there", result.stdout)
         self.assertIn("[ok]   deleted vm-b", result.stdout)
 
+    def stub_find(self, output: str, rc: int = 0) -> None:
+        write_program(self.bin / "govc", f"""\
+            echo "govc $*" >> "$LOG"
+            printf '%b' {output!r}
+            exit {rc}
+            """)
+
+    def test_old_test_vms_stop_the_run(self) -> None:
+        self.stub_find("/lab-dc/vm/lab-folder/meho-release-test-41-a\n/lab-dc/vm/lab-folder/meho-release-test-41-b\n")
+        result = self.run_script("no-old-vms")
+
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(["govc find -type m -name meho-release-test-*"], self.logged())
+        self.assertIn("still there: meho-release-test-41-a meho-release-test-41-b.", result.stderr)
+        # Names only: the path names the lab's datacenter and folder.
+        self.assertNotIn("lab-", result.stdout + result.stderr)
+
+    def test_no_old_test_vms_is_fine(self) -> None:
+        self.stub_find("")
+        result = self.run_script("no-old-vms")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("[ok]   no VMs of an earlier test run", result.stdout)
+
+    def test_a_failed_search_for_old_vms_stops_the_run(self) -> None:
+        self.stub_find("", rc=1)
+        result = self.run_script("no-old-vms")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("could not look for old test VMs", result.stderr)
+
     def test_wrong_usage_is_exit_2(self) -> None:
-        for args in ((), ("nothing",), ("ports", "192.0.2.10", "maybe"), ("import", "vm-a")):
+        for args in ((), ("nothing",), ("ports", "192.0.2.10", "maybe"), ("import", "vm-a"), ("no-old-vms", "x")):
             with self.subTest(args=args):
                 self.assertEqual(2, self.run_script(*args).returncode)
 

@@ -167,7 +167,12 @@ start, and checks:
 - from the runner, only ports 80 and 443 answer, and 22 only from the
   admin network; SSH refuses a password.
 
-It deletes both test VMs at the end, also after a failure. The update
+It deletes both test VMs at the end when the test passed or was stopped.
+After a failure they stay, so someone can read the console in vCenter;
+the job log names them, and someone deletes them by hand. While they are
+there, the next test run stops at its start (they hold the test
+addresses), and so does the next `appliance-build` run. When the whole
+job runs out of time, GitHub stops it, and the VMs are deleted. The update
 from the previous release (with the OS-package file) is not part of it
 yet. Run it by hand on the OVA of an `appliance-build` run, within the
 3 days its artifacts are kept:
@@ -176,10 +181,20 @@ yet. Run it by hand on the OVA of an `appliance-build` run, within the
 gh workflow run release-test-appliance.yml --repo evoila/meho -f build_run_id=<run-id>
 ```
 
-It needs two more repository secrets than the build: `MEHO_TEST_ADDRESS_A`
-and `MEHO_TEST_ADDRESS_B`, two free addresses with prefix (for example
-`10.0.0.21/24`) in the network of the build VM. Without them the test,
-and so every `appliance-build` run, stops at its first step.
+It needs three more repository secrets than the build:
+
+- `MEHO_TEST_ADDRESS_A` and `MEHO_TEST_ADDRESS_B`: two free addresses with
+  prefix (for example `10.0.0.21/24`) in the network of the build VM;
+- `MEHO_TEST_ADMIN_NETWORK`: the address range (for example `10.0.0.0/24`)
+  that the runners' SSH comes from, as the test VMs see it. When the
+  runners reach the lab through address translation, this is the
+  translated range: ask the owner of the lab network for it. To check
+  one address, read the SSH log of the build VM while a build runs (the
+  VM is deleted after a good build): it shows the address the build job
+  logged in from. The range must hold every address the runners can get.
+
+Without them the test, and so every `appliance-build` run, stops at its
+first step.
 
 **The environment `release`.** Set it up once in the repository settings:
 

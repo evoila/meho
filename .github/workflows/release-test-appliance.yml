@@ -18,7 +18,9 @@
 #   5. meho-host check: no red line; the firewall and the CIS profile ok.
 #   6. A scan of every TCP port from the runner: only 80 and 443 answer, and
 #      22 only from the admin network; 22 refuses a password.
-#   7. The test VMs are deleted, also when a step failed.
+#   7. The test VMs are deleted when the test passed or was stopped. After
+#      a failure they stay for a look at the console, and the next run
+#      stops at once while they are there: they hold the test addresses.
 #
 # The update part (the previous release's appliance updated in place with
 # the OS-package file) follows when the OS-package file is published.
@@ -34,8 +36,12 @@
 # the gateway and DNS servers of the build VM (MEHO_BUILD_GATEWAY,
 # MEHO_BUILD_DNS). Two free addresses with prefix in the build VM's
 # network, one per test VM: the secrets MEHO_TEST_ADDRESS_A and
-# MEHO_TEST_ADDRESS_B. The host names are made-up names under .test: the
-# runner reaches them at their addresses and needs no DNS entry. The test
+# MEHO_TEST_ADDRESS_B. The address range the runners' SSH comes from, as
+# the appliances see it: the secret MEHO_TEST_ADMIN_NETWORK (for example
+# 10.0.0.0/24). It is the test VMs' admin network; when the runners reach
+# the lab through address translation, it is the translated range, not
+# the runner's own address. The host names are made-up names under .test:
+# the runner reaches them at their addresses and needs no DNS entry. The test
 # VMs take their time from ntp.ubuntu.com, as the build VM does. All test
 # values (passwords, SSH key) are new for each run and never stored. The
 # job log of this public repository shows no lab address: the first step
@@ -66,6 +72,7 @@ on:
       MEHO_BUILD_DNS: {required: true}
       MEHO_TEST_ADDRESS_A: {required: true}
       MEHO_TEST_ADDRESS_B: {required: true}
+      MEHO_TEST_ADMIN_NETWORK: {required: true}
   workflow_dispatch:
     inputs:
       build_run_id:
@@ -86,9 +93,12 @@ jobs:
       group: ${{ inputs.build_run_id != '' && 'appliance-build' || format('release-test-appliance-{0}', github.run_id) }}
       cancel-in-progress: false
     runs-on: meho-runners-ci
-    # Two imports of a large OVA, first start with the core install (up to
-    # 40 minutes, both at once), the checks and two port scans.
-    timeout-minutes: 180
+    # The OVA download (up to about 40 minutes), two imports, first start
+    # with the core install (both at once), the checks and two port scans.
+    # Above the first-login step's own limit: a step that runs out of time
+    # fails, so the VMs stay. When the whole job runs out of time, GitHub
+    # stops it, and the VMs are deleted as after a stop.
+    timeout-minutes: 200
     permissions:
       contents: read
       actions: read
@@ -115,6 +125,7 @@ jobs:
         env:
           ADDRESS_A: ${{ secrets.MEHO_TEST_ADDRESS_A }}
           ADDRESS_B: ${{ secrets.MEHO_TEST_ADDRESS_B }}
+          ADMIN_NETWORK: ${{ secrets.MEHO_TEST_ADMIN_NETWORK }}
           GATEWAY: ${{ secrets.MEHO_BUILD_GATEWAY }}
           DNS: ${{ secrets.MEHO_BUILD_DNS }}
         run: |
@@ -123,7 +134,7 @@ jobs:
             echo "::error::The build run id '${BUILD_RUN_ID}' is not a number."
             exit 1
           fi
-          for name in ADDRESS_A ADDRESS_B GATEWAY DNS; do
+          for name in ADDRESS_A ADDRESS_B ADMIN_NETWORK GATEWAY DNS; do
             if [[ -z "${!name}" ]]; then
               echo "::error::The lab setting ${name} is empty. Ask the lab owner to set the repository secrets named in the header of this workflow."
               exit 1
@@ -133,7 +144,7 @@ jobs:
           # Every ::add-mask:: value is sent with % as %25: GitHub decodes
           # %25 in a workflow command, so a raw % could mask the wrong text.
           IFS=, read -ra dns <<<"${DNS}"
-          for value in "${ADDRESS_A%/*}" "${ADDRESS_B%/*}" "${dns[@]// /}"; do
+          for value in "${ADDRESS_A%/*}" "${ADDRESS_B%/*}" "${ADMIN_NETWORK%/*}" "${dns[@]// /}"; do
             [[ -z "${value}" ]] || echo "::add-mask::${value//\%/%25}"
           done
           {
@@ -141,6 +152,7 @@ jobs:
             echo "ADDRESS_B=${ADDRESS_B}"
             echo "IP_A=${ADDRESS_A%/*}"
             echo "IP_B=${ADDRESS_B%/*}"
+            echo "ADMIN_NETWORK=${ADMIN_NETWORK}"
             echo "MEHO_TEST_GATEWAY=${GATEWAY}"
             echo "MEHO_TEST_DNS=${DNS}"
           } >> "${GITHUB_ENV}"
@@ -245,20 +257,18 @@ jobs:
           new=$(python3 deploy/appliance/tests/release/wizard.py password)
           echo "::add-mask::${old//\%/%25}"
           echo "::add-mask::${new//\%/%25}"
-          # The admin network: this runner's own address towards the test
-          # VMs, so SSH answers the runner and no other machine.
-          # A UDP connect sends nothing; it only picks the route.
-          runner=$(python3 -c 'import socket, sys; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect((sys.argv[1], 9)); print(s.getsockname()[0])' "${IP_A}")
-          [[ -n "${runner}" ]] || { echo "::error::Cannot find this runner's address towards the test VMs."; exit 1; }
-          echo "::add-mask::${runner//\%/%25}"
           {
             echo "MEHO_TEST_SSH_KEY_FILE=${RUNNER_TEMP}/test-key"
             echo "MEHO_TEST_KNOWN_HOSTS=${RUNNER_TEMP}/known_hosts"
             echo "MEHO_ADMIN_OLD_PASSWORD=${old}"
             echo "MEHO_ADMIN_NEW_PASSWORD=${new}"
-            echo "ADMIN_NETWORK=${runner}"
             echo "MEHO_TEST_NTP=ntp.ubuntu.com"
           } >> "${GITHUB_ENV}"
+
+      - name: Check that no test VMs of an earlier run are left
+        run: |
+          set -euo pipefail
+          "${TEST}" no-old-vms
 
       - name: Import the OVA twice with the wizard fields
         run: |
@@ -267,6 +277,9 @@ jobs:
           "${TEST}" import "${VM_B}" "${OVA}" "${ADDRESS_B}" "${HOST_B}" "${ADMIN_NETWORK}"
 
       - name: First Linux login and first start
+        # release-test.sh waits up to 40 minutes for the login and 60 for
+        # first start on A; B starts at the same time, so it is quick.
+        timeout-minutes: 110
         run: |
           set -euo pipefail
           "${TEST}" first-login "${IP_A}"
@@ -335,7 +348,7 @@ jobs:
             --code-secret-file "${RUNNER_TEMP}/code-app.key"
 
       - name: Scan the ports from the runner
-        # A has the runner as its admin network. B gets a documentation
+        # A has the runners' range as its admin network. B gets a documentation
         # address (TEST-NET-1) as its admin network, so from the runner it
         # must look like any machine outside the admin network.
         run: |
@@ -345,7 +358,23 @@ jobs:
           "${TEST}" ports "${IP_B}" closed
 
       - name: Delete the test VMs
-        if: always()
+        # Only when the test passed or was stopped. After a failure the VMs
+        # stay, so someone can read the console in vCenter.
+        if: success() || cancelled()
         run: |
           set -euo pipefail
           "${TEST}" destroy "${VM_A}" "${VM_B}"
+
+      - name: Name the test VMs that stay
+        if: failure()
+        run: |
+          # Only the VMs that exist: an early step may fail before the import.
+          kept=()
+          for vm in "${VM_A}" "${VM_B}"; do
+            if [[ -n "$(govc find -type m -name "${vm}" 2>/dev/null)" ]]; then
+              kept+=("${vm}")
+            fi
+          done
+          if [[ "${#kept[@]}" -gt 0 ]]; then
+            echo "::warning::These test VMs stay for a look at the console: ${kept[*]}. Delete them by hand in vCenter when done: the next test run stops while they are there."
+          fi

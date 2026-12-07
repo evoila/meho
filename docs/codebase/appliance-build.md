@@ -283,18 +283,34 @@ are in `deploy/appliance/tests/release/`:
 
 | File | What it does |
 |---|---|
-| `release-test.sh` | One command per step: `import` (`govc import.spec`, then `wizard.py`, then `govc import.ova -options` and power on), `first-login`, `root` (a command with `sudo -S`, the password on standard input), `admin-network` (`meho-host admin-network`, with the answer `yes`), `ports` (an `nmap` scan of every TCP port and an SSH login without a key), `destroy` (a failed lookup fails it too). |
+| `release-test.sh` | One command per step: `import` (`govc import.spec`, then `wizard.py`, then `govc import.ova -options` and power on), `first-login`, `root` (a command with `sudo -S`, the password on standard input), `admin-network` (`meho-host admin-network`, with the answer `yes`; its output shows only on a failure, with the addresses hidden), `no-old-vms` (stops when `meho-release-test-*` VMs are left), `ports` (an `nmap` scan of every TCP port and an SSH login without a key), `destroy` (a failed lookup fails it too). |
 | `wizard.py` | Fills the wizard fields into the options file of `govc import.spec`, and stops when the OVA's fields changed. Makes random test passwords that meet the appliance's password rules. |
 | `first-login.exp` | The first Linux login over `ssh -tt`: first start leaves the wizard password expired, and OpenSSH runs no command without a terminal until it is changed. |
 | `keycloak_first_login.py` | The first login to the console through Keycloak's own pages, as a browser makes it: login, code app (the secret read from the page's manual mode), new password, profile, recovery codes, in the order Keycloak asks. It passes only when it went through each of these steps except the profile, stayed on the start URL's HTTPS site, and ended in the console with its session cookie. Standard library only. |
 
 Each appliance gets a made-up host name under `.test`. The runner reaches
 it at its address (the Keycloak script pins the name to the address), so
-no DNS entry is needed. The admin network is the runner's own address.
+no DNS entry is needed. The admin network is the secret
+`MEHO_TEST_ADMIN_NETWORK`: the range the runners' SSH comes from, as the
+appliance sees it. A guess from the runner's own address does not work
+when the runners reach the lab through address translation.
 Appliance B then gets `meho-host admin-network 192.0.2.1`, a documentation
 address, so the port scan sees it as a machine outside the admin network
 does. meho-host asks "Type yes" for that change, because it leaves out the
-runner; `release-test.sh admin-network` answers it. The test VMs are deleted in a step with `if: always()`.
+runner; `release-test.sh admin-network` answers it. Its warning names the
+address the runner's SSH comes from, a lab address, so the script shows
+meho-host's output only on a failure, with every IPv4 address hidden.
+
+The test VMs are deleted when the test passed or was stopped. After a
+failure they stay for a look at the console, and the job log names the
+ones that exist for deletion by hand. While they are there, the next run
+stops at its first test step (`no-old-vms`): they hold the test
+addresses, and a re-run of the same run would meet VMs of the same name.
+The first-login step has its own time limit (110 minutes), below the
+job's (200): a step that runs out of time fails and keeps the VMs, while
+a job that runs out of time is stopped and deletes them. `first-login`
+counts its wait limits in real time (`$SECONDS`): each SSH try can take
+ten seconds itself.
 
 The first login asks for email, first and last name too: the realm keeps
 Keycloak's default user profile, and the first admin is made without

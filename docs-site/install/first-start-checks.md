@@ -5,10 +5,14 @@ Check that MEHO is healthy before you use it.
 1. **Wait for the first start.** On an empty database, the first start
    takes up to 15 minutes. A Pod that is `Running` but not `Ready` for
    some minutes is normal.
-2. **Check the Pods and the health pages.** Step 5 of
+2. **Check the Pods and the health pages.** On your own Kubernetes,
+   Step 5 of
    [the Kubernetes chapter](form-3-your-kubernetes.md#step-5-check-that-it-works)
    shows the commands. `/healthz` must answer, and `/ready` must show
-   every check green.
+   every check green. On a Linux server or the appliance, you need no
+   Kubernetes tools: run `sudo meho-host check` on the server instead.
+   Every line must be `[ok]` (see
+   [Check the server](form-2-linux-server.md#check-the-server)).
 3. **Check your own machine.** `meho doctor` names the layer that
    fails. It only reports and changes nothing. On a Linux server
    install, run `sudo meho doctor` on the server too. See

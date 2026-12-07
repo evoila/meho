@@ -401,7 +401,7 @@ The project owner decided this on 1 December 2026. It is stricter than the rest 
 - **Never for a machine.** An agent login and a service login never get a secret value. Automation uses the operations that take a secret by its path in Vault, not by its value.
 - **A plain read stays as it is.** A call without `reveal_secret` gets its answer as today, in every front: every field it has today (for example the version of a Vault entry), with each secret value replaced by the fixed placeholder. Nothing is dropped. It gets no link and no new sentence.
 - **The level decides the wait.** Whether a person must approve before the value is shown follows from the risk level (decisions 2 and 4). After the approval, the person who asked sees the value on the console page, within the fetch time after the approval.
-- **The audit row names the place.** Each value that MEHO gives to a page of the web console writes an audit row that names the web console and has the outcome `released`. `released` means that MEHO gave the answer with the value to the console page. The row does not prove that a person saw the value.
+- **The audit row names the place.** The audit row of a value names the web console and has the outcome `released`. MEHO writes this row when it has prepared the answer with the value, before it sends the page. When the sign-in gets too old after MEHO wrote the row and before it sends the page, MEHO adds a row for the same try with the outcome `refused`, and the page has no value. So a `released` row does not prove that the value reached the browser, or that a person saw it.
 
 ### 14. High-risk targets
 

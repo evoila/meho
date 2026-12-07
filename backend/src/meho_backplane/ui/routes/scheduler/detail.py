@@ -49,6 +49,7 @@ from fastapi.responses import HTMLResponse
 
 from meho_backplane.agents.service import AgentDefinitionService
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.timestamps import as_utc
 from meho_backplane.scheduler.check_source import describe_check_source_filter
 from meho_backplane.scheduler.schemas import ScheduledTriggerRead
 from meho_backplane.scheduler.service import SchedulerAdminService
@@ -59,7 +60,6 @@ from meho_backplane.ui.routes.scheduler.operator import (
     resolve_role_probe,
 )
 from meho_backplane.ui.routes.scheduler.views import (
-    coerce_utc_aware,
     status_badge_class,
 )
 from meho_backplane.ui.templating import get_templates
@@ -122,17 +122,17 @@ def _build_context(
             "status_badge": status_badge_class(trigger.status.value),
             "cron_expr": trigger.cron_expr,
             "timezone": trigger.timezone,
-            "fire_at": coerce_utc_aware(trigger.fire_at),
+            "fire_at": as_utc(trigger.fire_at),
             "event_filter_json": _pretty_json(trigger.event_filter),
             "starts_on": starts_on,
             "in_flight_policy": trigger.in_flight_policy.value,
-            "next_fire_at": coerce_utc_aware(trigger.next_fire_at),
-            "last_fired_at": coerce_utc_aware(trigger.last_fired_at),
+            "next_fire_at": as_utc(trigger.next_fire_at),
+            "last_fired_at": as_utc(trigger.last_fired_at),
             # Skip-state projection (#2327) -- surfaces the silent-skip
             # loop on the row so a healthy-looking 'active' trigger that
             # is actually skipping every tick is visible to the operator.
             "last_skip_reason": trigger.last_skip_reason,
-            "last_skipped_at": coerce_utc_aware(trigger.last_skipped_at),
+            "last_skipped_at": as_utc(trigger.last_skipped_at),
             "skip_count": trigger.skip_count,
             "inputs_json": _pretty_json(trigger.inputs),
             "identity_sub": trigger.identity_sub,
@@ -140,8 +140,8 @@ def _build_context(
             "work_ref": trigger.work_ref,
             "agent_name": agent_name,
             "agent_definition_id": str(trigger.agent_definition_id),
-            "created_at": coerce_utc_aware(trigger.created_at),
-            "updated_at": coerce_utc_aware(trigger.updated_at),
+            "created_at": as_utc(trigger.created_at),
+            "updated_at": as_utc(trigger.updated_at),
         },
         # Cancel is tenant_admin-only AND only meaningful on a
         # non-terminal trigger. Both conditions gate the button; the

@@ -39,6 +39,7 @@ from sqlalchemy import select
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, OperationRun, OperationRunStatus
+from meho_backplane.db.timestamps import as_utc
 from meho_backplane.operations.approval_context import resolve_target_names
 from meho_backplane.operations.approval_outcome import resume_outcome
 from meho_backplane.operations.approval_outcome_check import (
@@ -162,12 +163,7 @@ def _run_of_latest_attempt(row: ApprovalRequest, run: OperationRun | None) -> Op
     """
     if run is None or row.rerun_started_at is None:
         return run
-    return run if _as_utc(run.created_at) >= _as_utc(row.rerun_started_at) else None
-
-
-def _as_utc(value: datetime) -> datetime:
-    """Treat a naive datetime (the SQLite test driver) as UTC."""
-    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    return run if as_utc(run.created_at) >= as_utc(row.rerun_started_at) else None
 
 
 def _run_is_young(row: ApprovalRequest) -> bool:

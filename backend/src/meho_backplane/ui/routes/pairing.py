@@ -33,6 +33,7 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 
+from meho_backplane.db.timestamps import as_utc
 from meho_backplane.operations.addon_pairing import AddonPairingService
 from meho_backplane.operations.addon_pairing_contract import (
     BACKPLANE_CONTRACT_VERSION,
@@ -40,7 +41,6 @@ from meho_backplane.operations.addon_pairing_contract import (
 )
 from meho_backplane.operations.addon_pairing_schemas import PairedAddonRead
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
-from meho_backplane.ui.routes.checks.views import coerce_utc_aware
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_pairing_router"]
@@ -77,8 +77,8 @@ def project_pairing_to_row(pairing: PairedAddonRead) -> dict[str, object]:
         "contract_compatible": compatible,
         "compat_badge": "badge-success" if compatible else "badge-error",
         "compat_label": "compatible" if compatible else "incompatible",
-        "last_seen": coerce_utc_aware(pairing.last_seen_at),
-        "paired_at": coerce_utc_aware(pairing.paired_at),
+        "last_seen": as_utc(pairing.last_seen_at),
+        "paired_at": as_utc(pairing.paired_at),
         "owner_sub": pairing.owner_sub,
     }
 

@@ -99,9 +99,7 @@ def _schedule_summary(trigger: ScheduledTriggerRead) -> str:
     if trigger.cron_expr is not None:
         return trigger.cron_expr
     if trigger.fire_at is not None:
-        coerced = as_utc(trigger.fire_at)
-        assert coerced is not None  # fire_at is not None on this branch
-        return coerced.isoformat()
+        return as_utc(trigger.fire_at).isoformat()
     return "event-driven"
 
 

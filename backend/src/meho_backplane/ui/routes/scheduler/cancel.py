@@ -69,9 +69,7 @@ def _schedule_summary(trigger: ScheduledTriggerRead) -> str:
     if trigger.cron_expr is not None:
         return f"cron: {trigger.cron_expr} ({trigger.timezone})"
     if trigger.fire_at is not None:
-        coerced = as_utc(trigger.fire_at)
-        assert coerced is not None
-        return f"one-off: {coerced.isoformat()}"
+        return f"one-off: {as_utc(trigger.fire_at).isoformat()}"
     return "event-driven"
 
 

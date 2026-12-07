@@ -19,9 +19,15 @@ __all__ = ["as_utc"]
 
 
 @overload
-def as_utc(value: datetime) -> datetime: ...
+def as_utc(value: datetime) -> datetime:
+    """A datetime in gives a datetime out."""
+
+
 @overload
-def as_utc(value: None) -> None: ...
+def as_utc(value: None) -> None:
+    """``None`` in gives ``None`` out."""
+
+
 def as_utc(value: datetime | None) -> datetime | None:
     """Attach UTC to a naive value (SQLite); return an aware one unchanged.
 

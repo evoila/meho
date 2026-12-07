@@ -3227,7 +3227,11 @@
 <li><strong>A Keycloak login problem:</strong>
   <a href="../keycloak-realm/#if-login-fails">If login fails</a>.</li>
 <li><strong>MEHO is ready but cannot reach a target:</strong> the network rules block
-  it. See <a href="../form-3-your-kubernetes/#let-meho-reach-the-systems-it-manages">Let MEHO reach the systems it manages</a>.</li>
+  it. On your own Kubernetes, see <a href="../form-3-your-kubernetes/#let-meho-reach-the-systems-it-manages">Let MEHO reach the systems it manages</a>.
+  On a Linux server or the appliance, the target networks must hold the
+  address of the target (see
+  <a href="../form-2-linux-server/#the-target-networks">The target networks</a>).
+  When they do, check the firewalls of your network.</li>
 <li><strong>A check of your own machine:</strong> run <code>meho doctor</code>.</li>
 </ul>
 

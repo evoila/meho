@@ -3585,6 +3585,13 @@ each change is approved and stored in the audit log.</p>
   two or more tenants with one login, follow
   <a href="../several-tenants/">One person in several tenants</a>.</li>
 </ul>
+<div class="admonition note">
+<p class="admonition-title">On a Linux server (install form 2)</p>
+<p>You cannot follow this guide yourself yet. The Keycloak target needs
+a Keycloak admin login, and on this form that login is inside the
+built-in Kubernetes. See
+<a href="../../install/form-2-linux-server/#add-more-people">Add more people</a>.</p>
+</div>
 <h2 id="step-1-make-the-tenant-uuid">Step 1: Make the tenant UUID<a class="headerlink" href="#step-1-make-the-tenant-uuid" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>uuidgen<span class="w"> </span><span class="p">|</span><span class="w"> </span>tr<span class="w"> </span><span class="s1">'A-Z'</span><span class="w"> </span><span class="s1">'a-z'</span>
 </code></pre></div>

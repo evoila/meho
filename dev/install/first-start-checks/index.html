@@ -3357,10 +3357,14 @@
 <li><strong>Wait for the first start.</strong> On an empty database, the first start
    takes up to 15 minutes. A Pod that is <code>Running</code> but not <code>Ready</code> for
    some minutes is normal.</li>
-<li><strong>Check the Pods and the health pages.</strong> Step 5 of
+<li><strong>Check the Pods and the health pages.</strong> On your own Kubernetes,
+   Step 5 of
    <a href="../form-3-your-kubernetes/#step-5-check-that-it-works">the Kubernetes chapter</a>
    shows the commands. <code>/healthz</code> must answer, and <code>/ready</code> must show
-   every check green.</li>
+   every check green. On a Linux server or the appliance, you need no
+   Kubernetes tools: run <code>sudo meho-host check</code> on the server instead.
+   Every line must be <code>[ok]</code> (see
+   <a href="../form-2-linux-server/#check-the-server">Check the server</a>).</li>
 <li><strong>Check your own machine.</strong> <code>meho doctor</code> names the layer that
    fails. It only reports and changes nothing. On a Linux server
    install, run <code>sudo meho doctor</code> on the server too. See

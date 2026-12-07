@@ -2166,10 +2166,12 @@ the page opens and the stream fills it.
 Before the rows, the preload reads the tenant's stream position (the
 `seq` of the newest stored announcement, `archive_watermark`). The
 `sse-connect` address carries its watch checkpoint as `since`, also when
-no row matches the filters, so the stream replays every announcement
-stored after that read, and none is lost between the two reads. A
-database error gives no `since`; the stream then starts with its own
-recent rows. On a reconnect the browser's `Last-Event-Id` wins. The wall
+no row matches the filters or a row read fails, so the stream replays
+every announcement stored after that read. Every row read of the preload
+takes only rows up to that position (`seq <= position`), so a row stored
+between two reads does not move the list; the stream sends it. When the
+position read fails, the address has no `since`; the stream then starts
+with its own recent rows. On a reconnect the browser's `Last-Event-Id` wins. The wall
 (`?wall=1`) uses the same Target and Principal filters for the preload
 and the stream.
 

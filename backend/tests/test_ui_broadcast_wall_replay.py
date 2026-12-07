@@ -40,7 +40,7 @@ import shutil
 import subprocess
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -53,6 +53,8 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 from structlog.testing import capture_logs
 
 from meho_backplane.agent.invoke import current_agent_run_id_var
@@ -77,7 +79,8 @@ from meho_backplane.broadcast.archive_cursor import (
 )
 from meho_backplane.broadcast.archive_sequence import next_announcement_seq
 from meho_backplane.broadcast.publisher import _announcement_row
-from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
+from meho_backplane.db.engine import get_raw_session, get_sessionmaker, reset_engine_for_testing
+from meho_backplane.db.models import AgentAnnouncement
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import (
     SESSION_COOKIE_NAME,
@@ -534,6 +537,44 @@ def _seed_unreadable(tenant_id: uuid.UUID, activity: str) -> None:
     asyncio.run(_do())
 
 
+def _reads_announcement_rows(stmt: object) -> bool:
+    descriptions = getattr(stmt, "column_descriptions", None)
+    return bool(descriptions) and descriptions[0].get("entity") is AgentAnnouncement
+
+
+def _client_with_row_read_hook(
+    session_id: uuid.UUID, after_first_row_read: Callable[[], Awaitable[None]]
+) -> TestClient:
+    """A client whose page session runs *after_first_row_read* once, after its first row read."""
+
+    class _HookedSession(AsyncSession):
+        done = False
+
+        async def execute(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
+            result = await super().execute(statement, *args, **kwargs)
+            if not self.done and _reads_announcement_rows(statement):
+                self.done = True
+                await after_first_row_read()
+            return result
+
+    async def _session() -> AsyncIterator[AsyncSession]:
+        async with _HookedSession(**get_sessionmaker().kw) as session:
+            yield session
+
+    app = _build_app()
+    app.dependency_overrides[get_raw_session] = _session
+    client = TestClient(app, follow_redirects=False)
+    client.cookies.set(SESSION_COOKIE_NAME, str(session_id))
+    return client
+
+
+async def _seed_in_order(tenant_id: uuid.UUID, rows: list[dict[str, Any]]) -> None:
+    """Store *rows* oldest first, one second apart, ending a minute ago."""
+    start = datetime.now(UTC) - timedelta(minutes=1, seconds=len(rows))
+    for index, fields in enumerate(rows):
+        await seed_announcement(tenant_id, ts=start + timedelta(seconds=index), **fields)
+
+
 class TestLivePreload:
     """``GET /ui/broadcast`` opens the Live tab with recent announcements."""
 
@@ -687,6 +728,58 @@ class TestLivePreload:
         assert "the one row of agent b" in sent
         assert "before the page" not in sent
         assert "other-" not in sent
+
+    def test_a_row_stored_between_two_reads_does_not_move_the_list(self) -> None:
+        """50 matching rows span two reads; a row stored between them goes to the stream."""
+        rows = [{"activity": f"match-{index:02d}", "target": "target-a"} for index in range(50)]
+        rows += [{"activity": f"other-{index:03d}", "target": "target-b"} for index in range(151)]
+        # Newest first: 151 other rows, then the 50 matches; the first read
+        # of 200 rows ends on the 49th match.
+        asyncio.run(_seed_in_order(_TENANT_A, rows))
+
+        async def _store_other() -> None:
+            await seed_announcement(_TENANT_A, activity="stored during the load", target="target-b")
+
+        session_id = _seed_session_sync(tenant_id=_TENANT_A)
+        with respx.mock(assert_all_called=False):
+            response = _client_with_row_read_hook(session_id, _store_other).get(
+                "/ui/broadcast?target=target-a"
+            )
+
+        assert response.status_code == 200, response.text
+        shown = [ev["activity"] for ev in _live_events(response.text)]
+        assert len(shown) == 50
+        assert set(shown) == {f"match-{index:02d}" for index in range(50)}
+        since = _stream_params(response.text)["since"]
+        sent = _stream_text(since, AnnouncementFilter())
+        assert "stored during the load" in sent
+        assert "match-" not in sent
+
+    def test_a_failed_row_read_keeps_the_stream_position(self) -> None:
+        """The row read fails once; the stream still starts at the page's position."""
+        _seed(_TENANT_A, activity="before the page", principal_sub="agent-b")
+
+        async def _fail() -> None:
+            raise OperationalError("SELECT", {}, Exception("row read failed"))
+
+        session_id = _seed_session_sync(tenant_id=_TENANT_A)
+        with respx.mock(assert_all_called=False), capture_logs() as logs:
+            response = _client_with_row_read_hook(session_id, _fail).get(
+                "/ui/broadcast?principal=agent-b"
+            )
+
+        assert response.status_code == 200, response.text
+        assert _live_events(response.text) == []
+        assert any(log["event"] == "ui_broadcast_live_seed_unavailable" for log in logs)
+        since = _stream_params(response.text).get("since")
+        assert since is not None
+        _seed(_TENANT_A, activity="the one row of agent b", principal_sub="agent-b")
+        for index in range(50):
+            _seed(_TENANT_A, activity=f"other-{index:02d}", principal_sub="agent-a")
+
+        sent = _stream_text(since, AnnouncementFilter(principal="agent-b"))
+        assert "the one row of agent b" in sent
+        assert "before the page" not in sent
 
     def test_the_agent_badge_is_no_link(self) -> None:
         """No Audit filter finds a hosted run's agent, so the badge links nowhere."""

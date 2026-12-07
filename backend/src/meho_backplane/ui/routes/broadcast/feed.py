@@ -203,17 +203,27 @@ async def _fetch_live_seed(
     empty list, so the page still opens.
 
     Before the rows, it reads the tenant's stream position (the sequence
-    number of the newest stored announcement). The seed carries its watch
-    checkpoint, also when no row matches, so the live stream sends every
-    announcement stored after that read. A database error gives no
-    checkpoint; the stream then starts with its own recent rows.
+    number of the newest stored announcement). Every row read takes only
+    rows up to that position, so a row stored between two reads does not
+    move the list; the live stream sends it. The seed carries the watch
+    checkpoint, also when no row matches or a row read fails, so the stream
+    sends every announcement stored after the position. When the position
+    read fails, the seed has no checkpoint; the stream then starts with its
+    own recent rows.
     """
+    try:
+        position = await archive_watermark(db_session, session_ctx.tenant_id)
+    except (SQLAlchemyError, OSError) as exc:
+        _log_seed_unavailable(session_ctx, exc)
+        return _LiveSeed(events=[], since=None)
+    checkpoint = encode_watch_checkpoint(session_ctx.tenant_id, position)
     since = datetime.now(UTC) - timedelta(hours=get_settings().broadcast_retention_hours)
     stmt = (
         select(AgentAnnouncement)
         .where(
             AgentAnnouncement.tenant_id == session_ctx.tenant_id,
             AgentAnnouncement.created_at >= since,
+            AgentAnnouncement.seq <= position,
         )
         .order_by(AgentAnnouncement.created_at.desc(), AgentAnnouncement.id.desc())
     )
@@ -222,7 +232,6 @@ async def _fetch_live_seed(
     events: list[dict[str, Any]] = []
     offset = 0
     try:
-        position = await archive_watermark(db_session, session_ctx.tenant_id)
         while len(events) < _LIVE_SEED_LIMIT:
             batch = list(
                 (await db_session.execute(stmt.offset(offset).limit(_LIVE_SEED_BATCH)))
@@ -234,15 +243,16 @@ async def _fetch_live_seed(
             if len(batch) < _LIVE_SEED_BATCH:
                 break
     except (SQLAlchemyError, OSError) as exc:
-        _log.warning(
-            "ui_broadcast_live_seed_unavailable",
-            tenant_id=str(session_ctx.tenant_id),
-            error_class=type(exc).__name__,
-        )
-        return _LiveSeed(events=[], since=None)
-    return _LiveSeed(
-        events=events[:_LIVE_SEED_LIMIT],
-        since=encode_watch_checkpoint(session_ctx.tenant_id, position),
+        _log_seed_unavailable(session_ctx, exc)
+        return _LiveSeed(events=[], since=checkpoint)
+    return _LiveSeed(events=events[:_LIVE_SEED_LIMIT], since=checkpoint)
+
+
+def _log_seed_unavailable(session_ctx: UISessionContext, exc: Exception) -> None:
+    _log.warning(
+        "ui_broadcast_live_seed_unavailable",
+        tenant_id=str(session_ctx.tenant_id),
+        error_class=type(exc).__name__,
     )
 
 

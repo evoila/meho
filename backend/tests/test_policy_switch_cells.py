@@ -462,31 +462,6 @@ def test_a_step_is_built_only_with_its_preview_fact() -> None:
         Step(_imported("read"), high_risk=False)  # type: ignore[call-arg]
 
 
-#: Every module that asks ``policy_gate``. A new caller fails this test until
-#: it is added here and its answer is checked by a cell.
-_GATE_CALLERS = {
-    "connectors/azure/_subscription_set.py",
-    "operations/_composite_preview.py",
-    "operations/_preview_steps.py",
-    "operations/_request_preview.py",
-    "operations/approved_run_rights.py",
-    "operations/composite.py",
-    "operations/dispatcher.py",
-    "operations/gateway_commands.py",
-    "operations/secondary_target_policy.py",
-}
-
-
-def test_every_caller_of_the_policy_gate_is_known() -> None:
-    root = Path(__file__).parents[1] / "src" / "meho_backplane"
-    callers = {
-        str(path.relative_to(root))
-        for path in root.rglob("*.py")
-        if "policy_gate(" in path.read_text() and path.name != "_validate.py"
-    }
-    assert callers == _GATE_CALLERS
-
-
 async def _rest_call(client: tuple[Any, Any], op_id: str) -> dict[str, Any]:
     ac, key = client
     token = mint_token(

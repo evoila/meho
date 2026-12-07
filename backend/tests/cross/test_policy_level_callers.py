@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Calls of the level code (``policy/level.py``) in every module in the package."""
+"""Calls of the level code (``policy/level.py``) and of the policy gate in the package."""
 
 from __future__ import annotations
 
@@ -48,3 +48,28 @@ def test_every_caller_takes_has_preview_from_the_server() -> None:
                         wrong.append(where)
     assert passing, "no caller passes has_preview"
     assert wrong == [], f"has_preview must come from has_blast_radius_preview: {wrong}"
+
+
+#: Every module that asks ``policy_gate``. A new caller fails this test until
+#: it is added here and its answer is checked by a cell.
+_GATE_CALLERS = {
+    "connectors/azure/_subscription_set.py",
+    "operations/_composite_preview.py",
+    "operations/_preview_steps.py",
+    "operations/_request_preview.py",
+    "operations/approved_run_rights.py",
+    "operations/composite.py",
+    "operations/dispatcher.py",
+    "operations/gateway_commands.py",
+    "operations/secondary_target_policy.py",
+}
+
+
+def test_every_caller_of_the_policy_gate_is_known() -> None:
+    root = Path(level_in_force.__code__.co_filename).resolve().parents[1]
+    callers = {
+        str(path.relative_to(root))
+        for path in root.rglob("*.py")
+        if "policy_gate(" in path.read_text() and path.name != "_validate.py"
+    }
+    assert callers == _GATE_CALLERS

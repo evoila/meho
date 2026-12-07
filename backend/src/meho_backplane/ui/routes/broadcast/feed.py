@@ -66,7 +66,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.broadcast.archive_cursor import encode_watch_checkpoint
-from meho_backplane.broadcast.archive_sequence import archive_watermark
+from meho_backplane.broadcast.archive_sequence import archive_watermark, number_unnumbered_rows
 from meho_backplane.broadcast.history import event_matches, row_to_announcement
 from meho_backplane.db.engine import get_raw_session
 from meho_backplane.db.models import AgentAnnouncement
@@ -202,8 +202,11 @@ async def _fetch_live_seed(
     that cannot be read is logged and left out. A database error gives an
     empty list, so the page still opens.
 
-    Before the rows, it reads the tenant's stream position (the sequence
-    number of the newest stored announcement). Every row read takes only
+    Before the rows, it gives a number to each row an older server stored
+    without one (the archive reader's own step, so the row shows here and
+    the stream does not send it twice), then reads the tenant's stream
+    position (the sequence number of the newest stored announcement).
+    Every row read takes only
     rows up to that position, so a row stored between two reads does not
     move the list; the live stream sends it. The seed carries the watch
     checkpoint, also when no row matches or a row read fails, so the stream
@@ -212,6 +215,8 @@ async def _fetch_live_seed(
     own recent rows.
     """
     try:
+        if await number_unnumbered_rows(db_session, session_ctx.tenant_id):
+            await db_session.commit()
         position = await archive_watermark(db_session, session_ctx.tenant_id)
     except (SQLAlchemyError, OSError) as exc:
         _log_seed_unavailable(session_ctx, exc)

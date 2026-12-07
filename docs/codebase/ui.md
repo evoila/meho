@@ -2163,7 +2163,10 @@ rows of a rare target show too. A row that cannot be read is logged
 is logged (`ui_broadcast_live_seed_unavailable`) and gives an empty list;
 the page opens and the stream fills it.
 
-Before the rows, the preload reads the tenant's stream position (the
+Before the rows, the preload gives a number to each row an older server
+stored without one (`number_unnumbered_rows`, the archive reader's own
+step), so such a row shows in the list and the stream does not send it a
+second time. Then it reads the tenant's stream position (the
 `seq` of the newest stored announcement, `archive_watermark`). The
 `sse-connect` address carries its watch checkpoint as `since`, also when
 no row matches the filters or a row read fails, so the stream replays

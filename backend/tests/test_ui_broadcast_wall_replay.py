@@ -539,7 +539,7 @@ def _seed_unreadable(tenant_id: uuid.UUID, activity: str) -> None:
 
 def _reads_announcement_rows(stmt: object) -> bool:
     descriptions = getattr(stmt, "column_descriptions", None)
-    return bool(descriptions) and descriptions[0].get("entity") is AgentAnnouncement
+    return bool(descriptions) and descriptions[0].get("expr") is AgentAnnouncement
 
 
 def _client_with_row_read_hook(
@@ -780,6 +780,31 @@ class TestLivePreload:
         sent = _stream_text(since, AnnouncementFilter(principal="agent-b"))
         assert "the one row of agent b" in sent
         assert "before the page" not in sent
+
+    def test_a_row_stored_without_a_number_shows_once(self) -> None:
+        """A row an older server stored with no number shows; the stream does not send it."""
+
+        async def _store_unnumbered() -> None:
+            event = trusted_event(tenant_id=_TENANT_A, activity="stored with no number")
+            row = _announcement_row(event, None, 0)
+            row.seq = None
+            async with get_sessionmaker()() as session:
+                session.add(row)
+                await session.commit()
+
+        asyncio.run(_store_unnumbered())
+        response = self._get("/ui/broadcast")
+
+        assert response.status_code == 200, response.text
+        shown = [ev["activity"] for ev in _live_events(response.text)]
+        assert shown == ["stored with no number"]
+        since = _stream_params(response.text)["since"]
+        assert decode_watch_checkpoint(since, _TENANT_A) == 1
+        _seed(_TENANT_A, activity="stored after the page")
+
+        sent = _stream_text(since, AnnouncementFilter())
+        assert "stored after the page" in sent
+        assert "stored with no number" not in sent
 
     def test_the_agent_badge_is_no_link(self) -> None:
         """No Audit filter finds a hosted run's agent, so the badge links nowhere."""

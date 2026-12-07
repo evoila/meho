@@ -372,7 +372,7 @@ def _approved_answer(row: ApprovalRequest) -> dict[str, Any]:
     elif is_secret_reveal(row):
         next_step = (
             "Approved. The operation did not run. It runs once, when the person "
-            "who asked gets the value."
+            "who asked opens its value page in the web console."
         )
     else:
         next_step = "Approved. The operation is running. Call again later to read the result."

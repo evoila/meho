@@ -421,13 +421,14 @@ async def post_call(
     does not stop the operation. It runs to the end, and its audit row
     carries ``payload.caller_gone_at``. Use ``async: true`` for long work.
 
-    Revealed values (#6273): when the answer carries values a person asked
-    to see (``reveal_secret: true``), it says ``Cache-Control: no-store``
-    and ``Pragma: no-cache`` (:mod:`meho_backplane.no_store`). Other
-    answers keep their usual headers. A reveal call cannot run in the
-    background: ``reveal_secret: true`` with ``async: true`` is refused as
-    bad input (``error_code="reveal_secret_with_async"``). It runs at once,
-    or through an approval.
+    ``reveal_secret``: a call with ``reveal_secret: true`` is refused and
+    does not run. MEHO shows secret values only in the web console, to a
+    signed-in person. The answer is ``status: "denied"`` with the reason
+    code ``reveal_console_only`` (``agent_reveal_refused`` for an agent).
+    With ``async: true`` such a call is refused as bad input
+    (``error_code="reveal_secret_with_async"``). An answer that is marked
+    as one that holds a secret value says ``Cache-Control: no-store`` and
+    ``Pragma: no-cache`` (:mod:`meho_backplane.no_store`).
     """
     # Drop the transport-only ``async_`` control before it reaches the
     # dispatch arguments (``call_operation`` reads connector_id / op_id /
@@ -452,8 +453,8 @@ async def post_call(
         )
         response.status_code = http_status.HTTP_202_ACCEPTED
         return answer
-    # #6273: a person's ``reveal_secret: true`` answer carries the values,
-    # so no browser or proxy may keep it.
+    # #6273: no browser or proxy may keep an answer that is marked as one
+    # that holds a secret value.
     with answer_scope() as mark:
         async with watch_caller(request.receive):
             answer = await recorded_call(

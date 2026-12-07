@@ -2960,7 +2960,13 @@ for the person who asked, not a run. The code is in
   ([mcp.md](mcp.md#getting-an-approved-secret-value-on-mcp-mcp_reveal_fetch-off-by-default))
   call `fetch_approved_reveal`. It runs the
   operation through `resume_dispatch_after_approval(..., requester_fetch=True)`
-  and gives the value only in that one answer.
+  and gives the value only in that one answer. Only the fetch of the
+  console's value page gets the value: every other fetch is refused and
+  uses up nothing
+  ([redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-for-people-and-service-principals)).
+  So the answer to the approver (`next_step`) and the refusal of
+  `run_approved_request` name only the value page,
+  `/ui/secret-values/{id}`.
 - **The value page of the web console.** `/ui/secret-values/{id}`
   (`ui/routes/secret_values/`) shows the value of an approved request
   with `reveal_secret`, for every operation. It is the console's one
@@ -3030,7 +3036,8 @@ for the person who asked, not a run. The code is in
   together with `async: true` is refused before any run starts: HTTP 422
   `reveal_secret_with_async` on `POST /api/v1/operations/call`, and bad
   input (reason `reveal_secret_with_async`) on MCP `call_operation`. The
-  call runs at once, or through an approval.
+  answer says the rule: MEHO shows secret values only in the web
+  console, to a signed-in person.
 - **Once, and only for a short time.** The fetch must win the one-resumer
   claim, so a second fetch is refused (`reveal_already_used`). It must
   come within `APPROVAL_REVEAL_FETCH_WINDOW_SECONDS` (default 900, 15
@@ -3064,11 +3071,8 @@ for the person who asked, not a run. The code is in
     `not_request_owner`; another tenant and an unknown id get
     `approval_request_not_found`. A request stored with `reveal_secret` is
     refused with `is_a_reveal`; nothing is used up. Its text names only the
-    ways that give the answer of this operation: `POST
-    /api/v1/approvals/{id}/reveal` for every operation, MCP
-    `call_operation` with `approval_request_id` while `MCP_REVEAL_FETCH`
-    is on, and `meho secret read --approval` and the console button only
-    for `vault.kv.read`.
+    one place that gives the answer: the value page of the web console,
+    `/ui/secret-values/{id}`.
   - **Size limit.** The answer of the run goes through the response size
     limit of every `call_operation` answer
     (`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`), on REST and on MCP. Over
@@ -3100,8 +3104,8 @@ for the person who asked, not a run. The code is in
     call ... --approval <id>` as the step. The approve and decide answers
     on REST carry the step in `dispatch_next_step`, and the command line
     prints that step. For a request stored with `reveal_secret`, the step
-    names the same ways as the `is_a_reveal` refusal above (one function,
-    `_reveal_ways`).
+    names the value page of the web console, as the `is_a_reveal` refusal
+    above does (one function, `_value_page`).
   - **Audit.** Each try writes one `approval.requester_run` audit row that
     names the request and the outcome; the run writes its own audit row.
     A try by another login of the same tenant writes a row with the

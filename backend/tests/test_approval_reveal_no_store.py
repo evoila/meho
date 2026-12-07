@@ -29,7 +29,7 @@ from meho_backplane.main import app
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.no_store import NO_STORE_HEADERS, answer_scope, mark_answer_holds_secret
 from meho_backplane.operations import _validate, approval_queue, reset_dispatcher_caches
-from meho_backplane.operations.reveal_console_only import reveal_refusal_text
+from meho_backplane.operations.reveal_console_only import REVEAL_RULE_TEXT, reveal_refusal_text
 from meho_backplane.settings import get_settings
 from tests._reveal_fetch_helpers import (
     CONNECTOR_ID,
@@ -239,7 +239,8 @@ async def test_rest_reveal_call_cannot_run_in_the_background(client: TestClient)
     assert answer.status_code == 422, answer.text
     detail = answer.json()["detail"]
     assert detail["error_code"] == "reveal_secret_with_async"
-    assert "without `async`" in detail["message"]
+    assert REVEAL_RULE_TEXT in detail["message"]
+    assert "without `reveal_secret`" in detail["message"]
     assert SECRET_VALUE not in answer.text
     assert await _run_count() == before
 

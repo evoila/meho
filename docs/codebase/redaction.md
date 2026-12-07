@@ -626,7 +626,8 @@ The same rule serves the places that had a list of their own:
   still hide it. The trace hides it too.
 - The Keycloak read results (`redact_secret_fields`) hide only the Keycloak
   field names. The dispatcher hides the shared names in the normal answer
-  and keeps their values, so `reveal_secret: true` still returns them.
+  and keeps their values, so a call with `reveal_secret: true` from a
+  value page of the web console still gets them.
 - The secret query names of a link (`redaction/url_secret.py::is_secret_query_name`)
   are its own last words plus every name the shared rule marks.
 - The pfSense config read (`connectors/pfsense/redaction_names.py`)
@@ -978,6 +979,37 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   once, when the person who asked fetches the value, the stored run result
   has no value, and "run again" refuses it
   ([approvals.md](approvals.md#an-approved-secret-reveal-runs-when-the-person-who-asked-fetches-it)).
+- **The texts about `reveal_secret`.** The rule is one sentence with one
+  home in the code, `reveal_console_only.REVEAL_RULE_TEXT`: "MEHO shows
+  secret values only in the web console, to a signed-in person." Every
+  text that talks about the flag is built from it and promises no value:
+  - the refusal of a person's token and a service login
+    (`REVEAL_CONSOLE_ONLY_TEXT`: the sentence, "Nothing ran." and the
+    address of the console);
+  - the `params` text of `call_operation`, the text of `vault.kv.read` and
+    the approval step of the call flow guide (`REVEAL_FLAG_TEXT`: "A call
+    with `reveal_secret: true` is refused and does not run." and the
+    sentence);
+  - the short `params` text of `call_operation` under
+    `MCP_SHORT_TOOL_TEXTS` (`REVEAL_FLAG_SHORT_TEXT`, a shorter form,
+    because that text has a size limit);
+  - the answer to a call with the flag and `async: true`
+    (`_secret_values.REVEAL_NOT_IN_BACKGROUND`), and the text of the
+    `approval_request_id` input while `MCP_REVEAL_FETCH` is on;
+  - the text of `POST /api/v1/operations/call` in the OpenAPI file. It is
+    a docstring, so a test compares it with the constant.
+
+  The forms say "refused" and "does not run", and nothing about reading,
+  so they are true for every operation, also for one that changes
+  something. The texts of an approved request (the answer to the approver,
+  the refusal of `run_approved_request`, the status answer on MCP and the
+  text of `meho_approvals_get`) name only the value page of the web
+  console. The text an agent gets for a refused call stays the one of
+  release v0.49.0. `tests/cross/test_reveal_secret_texts.py` reads every
+  text in the source outside the console pages, and every tool text under
+  each mix of the four switches that change it, and fails when a text
+  says that a value is returned, shown, seen, read or fetched outside the
+  web console, or when the sentence is written a second time.
 - **Audit stamp.** `reveal_secret_var` (bound with the same token/finally
   discipline as `policy_decision_var`) lands as `payload['reveal_secret']`
   on the audit row of every secret read (`True` = values asked for,

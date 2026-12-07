@@ -87,13 +87,12 @@ With approval off, nothing of this changes:
   agent or a service account sends it, at every risk level and with any
   grant. MEHO's built-in operations that write or make a credential wait
   for a person from every caller.
-- A credential read that shows the secret value (for example
-  `vault.kv.read` with `reveal_secret`) waits for a person when a person
-  or a service account sends it.
-- A service account's call that asks to show hidden values waits for a
-  person on any read.
-- MEHO refuses every call from an agent that asks to show hidden values,
-  also in a hosted agent run.
+- MEHO shows secret values only in the web console, to a signed-in
+  person. A call that asks to show hidden values (`reveal_secret`) from
+  a person's token, a service account or an agent is refused and does
+  not run, also in a hosted agent run.
+- In the web console, a credential read that shows the secret value (for
+  example `vault.kv.read`) waits for a second person.
 
 ## Rules for every kind of caller
 
@@ -113,12 +112,12 @@ With approval off, nothing of this changes:
   is an install in sandbox mode: there, a delete grant can let a service
   account delete with no person. See
   [Sandbox mode](approvals-and-break-glass.md#sandbox-mode-one-exception-for-disposable-test-systems-only).
-- A credential read that shows the secret value (for example
-  `vault.kv.read` with `reveal_secret`) waits for a person when a person
-  or a service account sends it. A service account's call that asks to
-  show hidden values waits for a person on any read. MEHO refuses every
-  call from an agent that asks to show hidden values, also in a hosted
-  agent run.
+- MEHO shows secret values only in the web console, to a signed-in
+  person. A call that asks to show hidden values (`reveal_secret`) from
+  a person's token, a service account or an agent is refused and does
+  not run, also in a hosted agent run. In the web console, a credential
+  read that shows the secret value (for example `vault.kv.read`) waits
+  for a second person.
 - A call that writes or makes a credential waits for a person when an
   agent or a service account sends it, at every risk level and with any
   grant. MEHO's built-in operations that write or make a credential wait

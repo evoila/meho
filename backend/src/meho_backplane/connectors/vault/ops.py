@@ -92,6 +92,7 @@ from meho_backplane.connectors.vault.ops_userpass_lifecycle import (
 )
 from meho_backplane.connectors.vault.target_auth import vault_client_for_target
 from meho_backplane.connectors.vault.tenant_scope import enforce_tenant_scope
+from meho_backplane.operations.reveal_console_only import REVEAL_FLAG_TEXT
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.retrieval.embedding import EmbeddingService
 
@@ -275,9 +276,8 @@ _VAULT_KV_READ_RESPONSE_SCHEMA: dict[str, Any] = {
         "data": {
             "type": "object",
             "description": (
-                "KV v2 secret data dict. By default it holds the key names and "
-                "every value is [REDACTED:secret_value]; the values show only "
-                "when a person passed reveal_secret: true."
+                "KV v2 secret data dict. It holds the key names, and every "
+                "value is [REDACTED:secret_value]."
             ),
         },
         "version": {
@@ -297,9 +297,8 @@ _VAULT_KV_READ_LLM_INSTRUCTIONS: dict[str, Any] = {
     "when_to_use": (
         "Read a single KV v2 secret from HashiCorp Vault. Use when the "
         "operator's question names a specific secret path and needs the "
-        "key names or the version of that secret. The default answer holds "
-        "the key names and hides every value; only a person can pass "
-        "reveal_secret: true to see the values. Read-only — never "
+        "key names or the version of that secret. The answer holds "
+        "the key names and hides every value. Read-only — never "
         "mutates the secret store. Operator identity is forwarded to "
         "Vault via OIDC, so every read shows up in Vault's audit log "
         "attributed to the calling operator."
@@ -318,8 +317,7 @@ _VAULT_KV_READ_LLM_INSTRUCTIONS: dict[str, Any] = {
     },
     "output_shape": (
         "On success: {'data': {<key name>: '[REDACTED:secret_value]', ...}, "
-        "'version': <int|null>}. The values are hidden unless a person "
-        "passed reveal_secret: true. "
+        "'version': <int|null>}. The values are always hidden. "
         "On failure: the dispatcher wraps the raised exception into a "
         "connector_error OperationResult with extras.exception_class set "
         "to the Vault-side error type ('VaultUnreachableError', "
@@ -1493,8 +1491,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
             "Reads the secret at the supplied KV v2 path via the operator's "
             "OIDC-forwarded JWT. Returns the key names of the secret plus "
             "the KV v2 metadata version; every value is hidden as "
-            "[REDACTED:secret_value] unless a person passes reveal_secret: "
-            "true. Read-only — never mutates the "
+            "[REDACTED:secret_value]. " + REVEAL_FLAG_TEXT + " Read-only — never mutates the "
             "secret store. Login-side failures (Vault unreachable, role "
             "denied) raise VaultClientError subclasses; read-side "
             "failures (KV miss, malformed payload, hvac raise) raise "

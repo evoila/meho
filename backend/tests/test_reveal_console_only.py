@@ -37,7 +37,12 @@ from meho_backplane.mcp.tools import _operation_recall
 from meho_backplane.mcp.tools._operation_recall import with_recall
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations import _audit as audit_module
-from meho_backplane.operations import dispatch, reset_dispatcher_caches
+from meho_backplane.operations import (
+    _validate,
+    dispatch,
+    register_typed_operation,
+    reset_dispatcher_caches,
+)
 from meho_backplane.operations.meta_tools import call_operation, call_operation_with_approval
 from meho_backplane.operations.reveal_console_only import (
     AGENT_REVEAL_REFUSED_TEXT,
@@ -49,9 +54,11 @@ from meho_backplane.recall import RECALL_KEY
 from meho_backplane.settings import get_settings
 from tests._reveal_fetch_helpers import (
     CONNECTOR_ID,
+    MINT_OP,
     PLAIN_OP,
     READ_OP,
     SECRET_VALUE,
+    _embedding_service,
     register_plain_read,
     register_vault_read,
 )
@@ -210,6 +217,51 @@ async def test_an_mcp_call_with_reveal_secret_is_refused(
     await _assert_refused_once(
         response.json()["result"]["structuredContent"], op_id, agent=kind is PrincipalKind.AGENT
     )
+
+
+#: The params of each run of :func:`_makes_a_credential`.
+_CREDENTIAL_RUNS: list[dict[str, Any]] = []
+
+
+async def _makes_a_credential(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    """Stand-in for an operation that changes something: it makes a new credential."""
+    _CREDENTIAL_RUNS.append(params)
+    return {"data": {"secret_id": SECRET_VALUE}}
+
+
+@_KINDS
+@pytest.mark.usefixtures("reads")
+async def test_a_changing_call_with_reveal_secret_is_refused_and_does_not_run(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, kind: PrincipalKind
+) -> None:
+    """The refusal is true for an operation that changes something: it did not run."""
+    _CREDENTIAL_RUNS.clear()
+    await register_typed_operation(
+        product="vault",
+        version="1.x",
+        impl_id="vault",
+        op_id=MINT_OP,
+        handler=_makes_a_credential,
+        summary="Make a new AppRole secret ID.",
+        description="Make a new AppRole secret ID.",
+        parameter_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        when_to_use=None,
+        embedding_service=_embedding_service(),
+    )
+    # The stand-in takes no store place: the real operation's params check is not under test.
+    monkeypatch.delitem(_validate._PARAMS_CHECKS, MINT_OP, raising=False)
+    _Caller.operator = _as(kind)
+
+    response = client.post(
+        "/api/v1/operations/call",
+        json={"connector_id": CONNECTOR_ID, "op_id": MINT_OP, "params": {"reveal_secret": True}},
+    )
+
+    assert response.status_code == 200, response.text
+    await _assert_refused_once(response.json(), MINT_OP, agent=kind is PrincipalKind.AGENT)
+    assert _CREDENTIAL_RUNS == []
 
 
 @pytest.mark.usefixtures("reads")

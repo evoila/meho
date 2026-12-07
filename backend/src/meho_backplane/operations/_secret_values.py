@@ -51,6 +51,7 @@ from typing import Any, Final
 from meho_backplane.broadcast.events import scrub_secret_named_values
 from meho_backplane.operations._audit import reveal_secret_var
 from meho_backplane.operations._validate import compute_audit_digest_hash
+from meho_backplane.operations.reveal_console_only import REVEAL_RULE_TEXT
 from meho_backplane.redaction.secret_text import hide_secret_text_leaves
 
 __all__ = [
@@ -93,12 +94,11 @@ CALLER_ONLY_VALUE_MARK: Final[str] = "[NOT_STORED:caller_only]"
 REVEAL_SECRET_PARAM: Final[str] = "reveal_secret"
 
 #: The answer to a call that sets both ``reveal_secret: true`` and
-#: ``async: true``. A reveal call cannot run in the background: it runs at
-#: once, or through an approval.
+#: ``async: true``. A reveal call cannot run in the background, and it
+#: shows values only on a value page of the web console.
 REVEAL_NOT_IN_BACKGROUND: Final[str] = (
-    "`reveal_secret: true` cannot be used with `async: true`. A call that shows "
-    "secret values cannot run in the background: it runs at once, or through an "
-    "approval. Send the call again without `async`."
+    f"`reveal_secret: true` cannot be used with `async: true`. {REVEAL_RULE_TEXT} "
+    "Send the call again without `reveal_secret`."
 )
 
 _MISSING: Final[object] = object()

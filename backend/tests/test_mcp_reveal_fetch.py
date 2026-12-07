@@ -39,7 +39,8 @@ from meho_backplane.db.models import OperationRun
 from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.operations import _validate, reset_dispatcher_caches
-from meho_backplane.operations.reveal_console_only import reveal_refusal_text
+from meho_backplane.operations._secret_values import REVEAL_NOT_IN_BACKGROUND
+from meho_backplane.operations.reveal_console_only import REVEAL_RULE_TEXT, reveal_refusal_text
 from meho_backplane.settings import get_settings
 from tests._reveal_fetch_helpers import (
     CONNECTOR_ID,
@@ -177,9 +178,12 @@ async def test_switch_on_lists_the_input_and_its_text(
 ) -> None:
     _switch(monkeypatch, on=True, short=short)
     listed = _listed_call_operation(client)
-    assert "approval_request_id" in listed["inputSchema"]["properties"]
-    assert "call again with the same `connector_id` and `op_id`" in listed["description"]
-    assert "15 minutes" in listed["description"]
+    text = listed["inputSchema"]["properties"]["approval_request_id"]["description"]
+    assert "is refused and runs nothing" in text
+    assert REVEAL_RULE_TEXT in text
+    # The tool text promises no fetch: no value, no time window.
+    assert "returns the value" not in str(listed)
+    assert "minutes of the approval" not in str(listed)
 
 
 @pytest.mark.usefixtures("vault_read")
@@ -379,7 +383,8 @@ async def test_a_reveal_call_cannot_run_in_the_background(
     body = response.json()
     assert body["error"]["code"] == -32602, body
     assert body["error"]["data"]["reason"] == "reveal_secret_with_async"
-    assert "without `async`" in body["error"]["message"]
+    assert body["error"]["message"] == REVEAL_NOT_IN_BACKGROUND
+    assert REVEAL_RULE_TEXT in body["error"]["message"]
     assert SECRET_VALUE not in response.text
     async with get_sessionmaker()() as session:
         after = await session.scalar(select(func.count()).select_from(OperationRun))

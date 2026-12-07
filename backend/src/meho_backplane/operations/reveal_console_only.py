@@ -35,16 +35,33 @@ from meho_backplane.settings import get_settings
 __all__ = [
     "AGENT_REVEAL_REFUSED_TEXT",
     "REVEAL_CONSOLE_ONLY_TEXT",
+    "REVEAL_FLAG_SHORT_TEXT",
+    "REVEAL_FLAG_TEXT",
+    "REVEAL_RULE_TEXT",
     "console_address",
     "may_return_secret_values",
     "reveal_refusal",
     "reveal_refusal_text",
 ]
 
+#: The rule, in one sentence. Every text about ``reveal_secret`` says it:
+#: the refusal, the tool texts, the call flow guide and the answer texts.
+REVEAL_RULE_TEXT: Final[str] = (
+    "MEHO shows secret values only in the web console, to a signed-in person."
+)
+
 #: The fixed sentence of the refusal. The console address follows it.
-REVEAL_CONSOLE_ONLY_TEXT: Final[str] = (
-    "MEHO shows secret values only in the web console, to a signed-in person. "
-    "Nothing ran. Open the console:"
+REVEAL_CONSOLE_ONLY_TEXT: Final[str] = f"{REVEAL_RULE_TEXT} Nothing ran. Open the console:"
+
+#: What a tool text says about the flag. It holds for every operation, also
+#: for one that changes something: the call does not run.
+REVEAL_FLAG_TEXT: Final[str] = (
+    f"A call with `reveal_secret: true` is refused and does not run. {REVEAL_RULE_TEXT}"
+)
+
+#: The shorter form of :data:`REVEAL_FLAG_TEXT`, for a text with a size limit.
+REVEAL_FLAG_SHORT_TEXT: Final[str] = (
+    "`reveal_secret: true` is refused: secret values show only in the web console."
 )
 
 #: The text of an agent's refused ``reveal_secret`` call, as in release v0.49.0.

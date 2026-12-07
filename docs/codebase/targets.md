@@ -386,6 +386,17 @@ server name). No product path calls them yet.
   the target, with the target's TLS settings (`verify_tls`,
   `tls_ca_pin`, `tls_server_name`). Both lists are public, so MEHO sends
   no credential.
+- **No redirect, no cookie.** The read of the target follows no redirect
+  (it uses `follow_no_redirect()` of the connector's client), and its
+  client keeps no cookie. A redirect answer proves nothing, so that path
+  is `not_checked`. The read of MEHO's own list follows no redirect too.
+- **One shape for the admin address.** When `keycloak_admin_url` is set,
+  it must have the shape
+  `http(s)://host[:port][/base]/admin/realms/<realm>`: a host name, an
+  IPv4 address or an IPv6 address in brackets, a port from 1 to 65535,
+  no user name, no query, no fragment, no control sign. With any other
+  address the answer is `not_checked`, and MEHO sends no request. No
+  address makes the check fail with an error of its own.
 - A target whose host is a bare IPv6 address is read, and reported, in
   the URL form with brackets (`https://[fd00::10]`).
 - **Two paths.** MEHO reads the target at the root and at `/auth`,
@@ -398,9 +409,10 @@ server name). No product path calls them yet.
   base path. Only the first says the realm is missing. The other two
   prove nothing.
 - Every entry of a list is read first. An entry counts as read only when
-  it is well formed: `kty`, `use`, `alg` and `kid` are strings,
-  `key_ops` is a list of strings, and the key numbers are there and can
-  be read. A signature algorithm in `alg` must fit the key: `RS*` and
+  it is well formed: `kty`, `use`, `alg`, `kid` and `crv` are strings,
+  `key_ops` is a list of strings, it holds no private field (`d`, `p`,
+  `q`, `dp`, `dq`, `qi`, `oth`, `k`), and its public parts are there and
+  form a real key. A signature algorithm in `alg` must fit the key: `RS*` and
   `PS*` need an RSA key, `ES256` an EC key of the curve P-256 (and so on),
   `EdDSA` an OKP key of the curve Ed25519 or Ed448. Any other entry makes the list incomplete, whatever its `use`
   says. No entry makes the check fail with an error of its own.
@@ -412,9 +424,14 @@ server name). No product path calls them yet.
   `"use": "enc"`, a key with `key_ops: ["encrypt"]` and
   `alg: "RSA-OAEP"`, and an X25519 or X448 key (they only agree on a
   shared secret) are left out.
-- Keys are compared by key id and by the key itself, written out in one
-  fixed form, so the same key in another encoding is the same key. The
-  same key under another key id is another key.
+- Keys are compared by key id and by their public parts only. MEHO's own
+  code reads them from the entry: the modulus and the exponent of an RSA
+  key, the curve and the public value of an EC or OKP key. The numbers
+  of an RSA or EC key are compared as numbers, so the same key in
+  another encoding (one more leading zero byte) is the same key. The
+  `cryptography` package only checks that the numbers form a real key
+  (for example that a point is on its curve). The same key under another
+  key id is another key.
 - A match at one path is enough, also when MEHO could not read every
   entry of its own list.
 - `other_login_keys` needs three things: every entry of MEHO's own list

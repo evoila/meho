@@ -9,7 +9,7 @@ IP that :func:`~meho_backplane.targets.high_risk.meho_own_reason` does not
 match. :func:`same_login_keys` answers:
 
 * ``same_login_keys`` -- a signing key is in both lists (the same key id
-  and the same key; the key is compared in one fixed form, so another
+  and the same public parts; they are compared as numbers, so another
   encoding of the same key is the same key);
 * ``other_login_keys`` -- MEHO proved other keys, with every entry of both
   lists read;
@@ -19,19 +19,29 @@ MEHO reads its own key list fresh from its own login address (no cache),
 and the list of the realm with the same name from the target, at the root
 and at ``/auth`` (where MEHO's chart serves Keycloak), with the target's
 TLS settings. The realm is the one in the issuer address, else the one the
-discovery document names, else the one in ``keycloak_admin_url``. Every
-entry of a list is read first, and an entry counts as read only when it is
-well formed (a signature algorithm in ``alg`` must fit the key type and
-curve); then a key that cannot sign a login (by its key type and curve,
-or because its ``use``, ``key_ops`` or ``alg`` says so) is left out on both
-sides. Both
-lists are public, so no credential is sent. The function opens no database
+discovery document names, else the one in ``keycloak_admin_url``. An admin
+address that is set must have the one shape
+``http(s)://host[:port][/base]/admin/realms/<realm>``; with any other, the
+answer is ``not_checked`` and no request is sent.
+
+Every entry of a list is read first. MEHO's own code reads the public parts
+of the key from the entry: the modulus and the exponent of an RSA key, the
+curve and the public value of an EC or OKP key. An entry counts as read only
+when it is well formed: it holds no private field, its public parts form a
+real key, and a signature algorithm in ``alg`` fits the key type and curve.
+Then a key that cannot sign a login (by its key type and curve, or because
+its ``use``, ``key_ops`` or ``alg`` says so) is left out on both sides.
+
+Both lists are public, so no credential is sent: the read of the target
+follows no redirect and keeps no cookie. The function opens no database
 session, writes nothing and keeps no state.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import http.cookiejar
 import ipaddress
 import json
 import re
@@ -54,29 +64,51 @@ _log = structlog.get_logger(__name__)
 
 LoginKeysAnswer = Literal["same_login_keys", "other_login_keys", "not_checked"]
 _PathVerdict = Literal["same", "other", "absent", "unknown"]
-#: The readable signing keys of a list (key id, key in DER form), and whether
+#: The public parts of a key: the key type, then the modulus and the exponent
+#: (RSA), or the curve and the public value (EC, OKP).
+_PublicParts = tuple[str | int | bytes, ...]
+#: The readable signing keys of a list (key id, public parts), and whether
 #: every entry was readable.
-_KeySet = tuple[set[tuple[str, bytes]], bool]
+_KeySet = tuple[set[tuple[str, _PublicParts]], bool]
 
 #: The paths a realm's key list is read from: the root, and ``/auth``, where
 #: MEHO's chart serves Keycloak (``KC_HTTP_RELATIVE_PATH``).
 _KEY_LIST_PATHS: Final = ("", "/auth")
 
-#: The public parts of a key, per key type.
-_PUBLIC_PARTS: Final[dict[str, tuple[str, ...]]] = {
+#: The fields that hold the public numbers of a key, per key type.
+_PUBLIC_VALUES: Final[dict[str, tuple[str, ...]]] = {
     "RSA": ("n", "e"),
-    "EC": ("crv", "x", "y"),
-    "OKP": ("crv", "x"),
+    "EC": ("x", "y"),
+    "OKP": ("x",),
 }
 
+#: The private fields of a key entry (RFC 7518 section 6). A public key list
+#: holds none of them.
+_PRIVATE_FIELDS: Final = frozenset({"d", "p", "q", "dp", "dq", "qi", "oth", "k"})
+
+#: The byte length of the public value of an ``OKP`` key, per curve (RFC 8037).
+_OKP_SIZES: Final = {"Ed25519": 32, "Ed448": 57, "X25519": 32, "X448": 56}
+
 _BASE64URL: Final = re.compile(r"[A-Za-z0-9_-]+")
+
+#: The one shape of an admin address:
+#: ``http(s)://host[:port][/base]/admin/realms/<realm>``. The host is a name,
+#: an IPv4 address or an IPv6 address in brackets.
+_ADMIN_ADDRESS: Final = re.compile(
+    r"(?i:https?)://"
+    r"(?P<host>\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)"
+    r"(?::(?P<port>[0-9]{1,5}))?"
+    r"(?:/(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+)*"
+    r"/admin/realms/(?P<realm>(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+)/?"
+)
 
 #: Keycloak's own answer (with a 404) for a realm it does not have. Its other
 #: 404 answers (a path it has no route for) prove nothing.
 _NO_SUCH_REALM: Final = {"error": "Realm does not exist"}
 
-#: The fields of an entry that are strings when present (RFC 7517 section 4).
-_STRING_FIELDS: Final = ("kty", "use", "alg", "kid")
+#: The fields of an entry that are strings when present (RFC 7517 section 4,
+#: RFC 7518 section 6.2.1.1).
+_STRING_FIELDS: Final = ("kty", "use", "alg", "kid", "crv")
 
 #: The key types that can sign, and the curves of an ``OKP`` key that can sign
 #: (RFC 8037: ``X25519`` and ``X448`` are for key agreement only).
@@ -130,20 +162,21 @@ def _is_keycloak(target: Any) -> bool:
     return isinstance(product, str) and product.strip().lower() == _KEYCLOAK_PRODUCT
 
 
-def _well_formed(key: object) -> bool:
-    """Whether every field the check uses has the JSON type the standard gives it."""
-    if not isinstance(key, dict):
-        return False
+def _well_formed(key: dict[Any, Any]) -> bool:
+    """Whether the entry is one of a public key list, with the right JSON types.
+
+    It holds no private field, and every field the check uses has the JSON
+    type the standard gives it.
+    """
     kid, kty = key.get("kid"), key.get("kty")
     if not isinstance(kid, str) or not kid or not isinstance(kty, str):
+        return False
+    if _PRIVATE_FIELDS.intersection(key):
         return False
     if any(name in key and not isinstance(key[name], str) for name in _STRING_FIELDS):
         return False
     ops = key.get("key_ops", [])
     if not isinstance(ops, list) or not all(isinstance(op, str) for op in ops):
-        return False
-    values = [key.get(name) for name in _PUBLIC_PARTS.get(kty, ("",))]
-    if not all(isinstance(value, str) and _BASE64URL.fullmatch(value) for value in values):
         return False
     return _alg_fits(key)
 
@@ -178,37 +211,87 @@ def _can_sign(key: dict[str, Any]) -> bool:
     )
 
 
-def _read_key(key: object) -> bytes | None:
-    """The public key of one entry in DER form.
-
-    ``None`` when the entry is not well formed or holds no readable key.
-    """
-    from authlib.jose import JsonWebKey
-    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-
-    if not _well_formed(key):
+def _octets(value: object) -> bytes | None:
+    """The bytes of one base64url field; ``None`` when it is missing or not well formed."""
+    if not isinstance(value, str) or not _BASE64URL.fullmatch(value):
         return None
     try:
-        public = JsonWebKey.import_key(key).get_public_key()
-        return bytes(public.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
-    except Exception:  # any key that does not load is unreadable
+        return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    except ValueError:
         return None
+
+
+def _public_parts(key: dict[Any, Any]) -> _PublicParts | None:
+    """The public parts of a well-formed entry, read from its public fields only.
+
+    The numbers of an RSA or EC key are compared as numbers, so one more
+    leading zero byte is the same key. ``None`` when a part is missing, is not
+    well formed, or the parts form no real key (for example a point that is
+    not on the curve).
+    """
+    kty, curve = key["kty"], key.get("crv")
+    values = [_octets(key.get(name)) for name in _PUBLIC_VALUES.get(kty, ())]
+    octets = [value for value in values if value is not None]
+    if not octets or len(octets) != len(values):
+        return None
+    numbers = [int.from_bytes(value, "big") for value in octets]
+    if kty == "RSA":
+        return ("RSA", *numbers) if _real_key(numbers, None) else None
+    if not isinstance(curve, str):
+        return None
+    if kty == "EC":
+        return ("EC", curve, *numbers) if _real_key(numbers, curve) else None
+    if len(octets[0]) == _OKP_SIZES.get(curve):
+        return "OKP", curve, octets[0]
+    return None
+
+
+def _real_key(numbers: list[int], curve: str | None) -> bool:
+    """Whether the numbers MEHO read form a real public key: RSA, or EC on *curve*.
+
+    The ``cryptography`` package gets only these public numbers, so it checks
+    them and picks no field.
+    """
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
+
+    curves = {
+        "P-256": ec.SECP256R1(),
+        "P-384": ec.SECP384R1(),
+        "P-521": ec.SECP521R1(),
+        "secp256k1": ec.SECP256K1(),
+    }
+    try:
+        if curve is None:
+            modulus, exponent = numbers
+            rsa.RSAPublicNumbers(exponent, modulus).public_key()
+        else:
+            x, y = numbers
+            ec.EllipticCurvePublicNumbers(x, y, curves[curve]).public_key()
+    except Exception:  # an unknown curve, or numbers that form no real key
+        return False
+    return True
+
+
+def _read_key(key: object) -> _PublicParts | None:
+    """The public parts of one entry; ``None`` when the entry is not well formed."""
+    if not isinstance(key, dict) or not _well_formed(key):
+        return None
+    return _public_parts(key)
 
 
 def _key_set(jwks: object) -> _KeySet | None:
     """The readable signing keys of a public key list, and whether every entry was readable.
 
-    Every entry is read first: an entry that is not well formed, has no key,
-    or has a key that does not load makes the list incomplete, whatever its
-    ``use`` says. A key is
-    its key id and the loaded public key written out again in DER, so another
-    encoding of the same key is the same key. Then a key that cannot sign a
-    login is left out. ``None`` unless the list has at least one entry.
+    Every entry is read first: an entry that is not well formed, holds a
+    private field, or holds no real public key makes the list incomplete,
+    whatever its ``use`` says. A key is its key id and its public parts. Then
+    a key that cannot sign a login is left out. ``None`` unless the list has
+    at least one entry.
     """
     keys = jwks.get("keys") if isinstance(jwks, dict) else None
     if not isinstance(keys, list) or not keys:
         return None
-    found: set[tuple[str, bytes]] = set()
+    found: set[tuple[str, _PublicParts]] = set()
     complete = True
     for key in keys:
         public = _read_key(key)
@@ -230,6 +313,28 @@ def _key_list_realm(url: str) -> str | None:
     if len(segments) < 5 or tuple(segments[-3:]) != _KEY_LIST_TAIL or segments[-5] != "realms":
         return None
     return segments[-4]
+
+
+def _admin_realm(url: str) -> str | None:
+    """The realm of an admin address of the one shape; ``None`` for any other address.
+
+    The shape is ``http(s)://host[:port][/base]/admin/realms/<realm>``, with no
+    user name, query or fragment. The port is a number from 1 to 65535, and
+    the realm name holds no control sign and no ``/``.
+    """
+    match = _ADMIN_ADDRESS.fullmatch(url)
+    if match is None:
+        return None
+    host, port = match["host"], match["port"]
+    if port is not None and not 0 < int(port) < 2**16:
+        return None
+    try:
+        if host.startswith("["):
+            ipaddress.IPv6Address(host[1:-1])
+        realm = unquote(match["realm"], errors="strict")
+    except ValueError:  # no IPv6 address, or encoded bytes that are no text
+        return None
+    return realm if realm.isprintable() and "/" not in realm else None
 
 
 async def _own_login_keys(settings: Settings) -> tuple[str | None, _KeySet | None]:
@@ -298,22 +403,29 @@ async def _target_key_list(target: Any, realm: str, path: str) -> tuple[int, obj
 
     Uses the Keycloak connector's client, so the target's address check and
     TLS settings (``verify_tls``, ``tls_ca_pin``, ``tls_server_name``) hold.
-    Sends no credential.
+    Sends no credential: the read follows no redirect (a redirect answer
+    comes back as it is), and the client keeps no cookie.
     """
-    from meho_backplane.connectors.adapters.http import _read_capped_json_response
+    from meho_backplane.connectors.adapters.http import (
+        _read_capped_json_response,
+        follow_no_redirect,
+    )
     from meho_backplane.connectors.keycloak._paths import quote_segment
     from meho_backplane.connectors.keycloak.connector import KeycloakConnector
 
     connector = KeycloakConnector()
     target = _url_ready(target)
     client = await connector._ephemeral_http_client(target)
+    # No domain is allowed, so the client takes no cookie and sends none.
+    client.cookies.jar.set_policy(http.cookiejar.DefaultCookiePolicy(allowed_domains=()))
     async with client:
-        response = await _read_capped_json_response(
-            client,
-            "GET",
-            f"{path}/realms/{quote_segment(realm)}/protocol/openid-connect/certs",
-            extensions=connector._request_extensions(target),
-        )
+        with follow_no_redirect():
+            response = await _read_capped_json_response(
+                client,
+                "GET",
+                f"{path}/realms/{quote_segment(realm)}/protocol/openid-connect/certs",
+                extensions=connector._request_extensions(target),
+            )
     try:
         return response.status_code, json.loads(response.content)
     except ValueError:
@@ -361,22 +473,26 @@ async def _meho_side() -> tuple[str, _KeySet] | None:
     """MEHO's own login realm and its key list, read fresh; ``None`` when MEHO has none.
 
     The realm is the one in the issuer address, else the one the discovery
-    document names, else the one in ``keycloak_admin_url``. A block refusal
-    is raised.
+    document names, else the one in ``keycloak_admin_url``. An admin address
+    that is set and does not have the one shape (:func:`_admin_realm`) gives
+    ``None`` before any request is sent. A block refusal is raised.
     """
     settings = read_settings()
     if settings is None:
         return None
+    admin_address = settings.keycloak_admin_url
+    admin_realm = _admin_realm(admin_address) if admin_address else None
+    if admin_address and admin_realm is None:
+        _log.info("login_keys_not_checked", error="admin address not readable")
+        return None
     try:
         discovered, own = await _own_login_keys(settings)
+        realm = realm_from_url(str(settings.keycloak_issuer_url)) or discovered or admin_realm
     except Exception as exc:  # an unread own list proves nothing
         if _is_refusal(exc):
             raise
         _log.info("login_keys_not_checked", error=type(exc).__name__)
         return None
-    realm = realm_from_url(str(settings.keycloak_issuer_url)) or discovered
-    if realm is None and settings.keycloak_admin_url:
-        realm = realm_from_url(settings.keycloak_admin_url)
     if realm is None or not own or not own[0]:
         return None
     return realm, own

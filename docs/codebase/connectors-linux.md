@@ -196,6 +196,11 @@ back with no content. Those files always report size 0, so empty content is
 the kernel's empty answer, not an empty file. An empty regular file has
 `size_bytes: 0` and `zero_length: false`.
 
+A file the login may not read, and a folder, are errors, not empty
+content. `linux.file.read` raises `LinuxFileReadError`. Its text starts
+with `permission_denied`, `not_a_file` (a folder) or `read_failed`, and
+ends with the host's error line, cut to 200 characters.
+
 ### Shared log read (`ops_logs_read.py`)
 
 `linux.logs.read` (group `logs`, risk level `safe`) is the log read with
@@ -490,8 +495,10 @@ The check runs twice:
    its path `(deleted)`), an error exit and an unclear answer (no
    reported path, more than one line, a path that is not clean hex) are
    refused too. A missing file
-   gives `exists=false` (`file.read`) or no rows (`log.tail`); a file
-   that exists but cannot be opened gives `exists=true` with no content.
+   gives `exists=false` (`file.read`) or no rows (`log.tail`). A file
+   that exists but cannot be opened, or a folder, is an error for
+   `file.read` (`LinuxFileReadError`, with the shell's error line for the
+   open); `log.tail` gives no rows for it.
 
 Every refusal raises `PathConfinementError`. A root that is itself a
 symlink on a host (for example `/var/log` pointing elsewhere) is refused
@@ -546,7 +553,7 @@ in `ops_write.py`; the root-elevation primitive lives in `_sudo.py`.
 
 | op_id | group | Tier | Params | Returns |
 |---|---|---|---|---|
-| `linux.file.write` | `file` | `dangerous` + approval | `path`, `content`, `validate_command?`, `backup?` | `{written, path, backup_path, validated, rolled_back}` |
+| `linux.file.write` | `file` | `dangerous` + approval | `path`, `content`, `validate_command?`, `backup?` | `{written, path, backup_path, validated, rolled_back, note?}` |
 | `linux.service.control` | `service` | `dangerous` + approval | `action`, `unit`, `daemon_reload?` | `{unit, action, daemon_reload, ok}` |
 | `linux.script.run` | `exec` | `dangerous` + approval | `script`, `interpreter?`, `arguments?`, `working_directory?`, `env?`, `secret_env?`, `timeout_seconds?`, `use_sudo?`, `script_ref?`, `expected_sha256?` | `{stdout, total, stderr, exit_code, interpreter, used_sudo}` |
 | `linux.sysctl.write` | `system` | `dangerous` + approval | `key`, `value` | `{key, value, applied, dropin_path}` |
@@ -664,6 +671,11 @@ read it. If the copy fails, the script stops before the rename: the old
 file stays as it was and the op returns `written: false`. A new file is
 created `0600` and owned by root. If a non-root service must read a new
 file, change its mode afterwards.
+
+`backup_path` names the backup only when the script made one: the script
+prints a line after the copy, and the handler looks for it. A new file has
+no backup, so `backup_path` is `null` and `note` says that a new file was
+made. With `backup: false` it is `null` too.
 
 ### Put a secret in a file (`secret.move` to `linux:`)
 

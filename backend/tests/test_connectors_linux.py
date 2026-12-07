@@ -62,6 +62,7 @@ from meho_backplane.connectors.linux.ops import (
     normalise_json_rows,
 )
 from meho_backplane.connectors.linux.ops_file import (
+    LinuxFileReadError,
     ReadOutput,
     build_file_read_command,
     build_log_tail_command,
@@ -467,16 +468,56 @@ async def test_file_read_missing_file_reports_absent() -> None:
 
 
 @pytest.mark.asyncio
-async def test_file_read_unreadable_file_reports_present_without_content() -> None:
+async def test_file_read_without_the_right_to_read_is_an_error() -> None:
     connector = LinuxSshConnector()
     with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
-        mock_cmd.return_value = _proc(stdout="===MEHO_FILE_UNREADABLE===\n")
+        mock_cmd.return_value = _proc(
+            stdout="===MEHO_FILE_UNREADABLE===\n",
+            stderr="bash: line 1: /var/lib/app/state: Permission denied\n",
+        )
+        with pytest.raises(LinuxFileReadError) as raised:
+            await connector.file_read(_TARGET, {"path": "/var/lib/app/state"})
+    assert str(raised.value) == (
+        "permission_denied: could not read '/var/lib/app/state'. The login may not read it. "
+        "bash: line 1: /var/lib/app/state: Permission denied"
+    )
+
+
+@pytest.mark.asyncio
+async def test_file_read_error_cuts_the_host_line_short() -> None:
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(
+            stdout="===MEHO_FILE_UNREADABLE===\n", stderr="sh: 1: cannot open " + "x" * 500
+        )
+        with pytest.raises(LinuxFileReadError) as raised:
+            await connector.file_read(_TARGET, {"path": "/var/lib/app/state"})
+    message = str(raised.value)
+    assert message.startswith("read_failed: could not read '/var/lib/app/state'.")
+    assert message.endswith("sh: 1: cannot open " + "x" * (200 - len("sh: 1: cannot open ")))
+
+
+@pytest.mark.asyncio
+async def test_file_read_of_a_folder_is_an_error() -> None:
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(stdout="===MEHO_FILE_FOLDER===\n")
+        with pytest.raises(LinuxFileReadError) as raised:
+            await connector.file_read(_TARGET, {"path": "/var/lib/app"})
+    assert str(raised.value) == "not_a_file: could not read '/var/lib/app'. It is a folder."
+
+
+@pytest.mark.asyncio
+async def test_file_read_of_an_empty_file_is_ok_with_empty_content() -> None:
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _opened("/var/lib/app/state", "", 0)
         result = await connector.file_read(_TARGET, {"path": "/var/lib/app/state"})
     assert result == {
         "path": "/var/lib/app/state",
         "content": "",
         "truncated": False,
-        "size_bytes": None,
+        "size_bytes": 0,
         "exists": True,
         "zero_length": False,
     }
@@ -551,8 +592,8 @@ async def test_file_read_checks_the_file_it_opened_not_the_typed_path() -> None:
     cmd = _cmd_of(mock_cmd)
     assert "readlink /proc/self/fd/3" in cmd
     assert "head -c 65536 <&3" in cmd
-    # The path is looked up only to open the file; the read never names it again.
-    assert cmd.count(shlex.quote("/var/lib/app/current.log")) == 2
+    # The path is looked up only to test it and open the file; the read never names it again.
+    assert cmd.count(shlex.quote("/var/lib/app/current.log")) == 3
 
 
 @pytest.mark.asyncio
@@ -1324,8 +1365,9 @@ def test_build_file_read_command_opens_once_and_reads_the_open_file() -> None:
     confined = confine_read_path("/var/log/a b.log")
     cmd = build_file_read_command(confined, 100)
     quoted = shlex.quote(confined)
-    # The path is used for the existence test and the open, nowhere else.
-    assert cmd.count(quoted) == 2
+    # The path is used for the existence test, the folder test and the open, nowhere else.
+    assert cmd.count(quoted) == 3
+    assert f"if [ -d {quoted} ]; then printf '%s\\n' ===MEHO_FILE_FOLDER===; exit 0; fi;" in cmd
     assert f"3<{quoted}" in cmd
     assert "readlink /proc/self/fd/3 | od -An -v -tx1 | tr -d ' \\n'; echo;" in cmd
     assert "stat -L -c %s /proc/self/fd/3" in cmd

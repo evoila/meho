@@ -378,7 +378,11 @@ async def test_file_write_handler_success() -> None:
     connector = _connector_with_secret()
     with patch(
         "meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo",
-        AsyncMock(return_value=_proc(stdout="===MEHO_WRITE_OK===\n", exit_status=0)),
+        AsyncMock(
+            return_value=_proc(
+                stdout="===MEHO_WRITE_BACKUP_MADE===\n===MEHO_WRITE_OK===\n", exit_status=0
+            )
+        ),
     ):
         result = await linux_file_write(
             connector,
@@ -389,7 +393,27 @@ async def test_file_write_handler_success() -> None:
     assert result["validated"] is True
     assert result["rolled_back"] is False
     assert result["backup_path"] == "/etc/app/conf.yaml.meho.bak"
+    assert "note" not in result
     assert _CONTENT_CANARY not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_file_write_of_a_new_file_names_no_backup() -> None:
+    connector = _connector_with_secret()
+    with patch(
+        "meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo",
+        AsyncMock(
+            return_value=_proc(
+                stdout="===MEHO_WRITE_NEW_FILE===\n===MEHO_WRITE_OK===\n", exit_status=0
+            )
+        ),
+    ):
+        result = await linux_file_write(
+            connector, _TARGET, {"path": "/etc/app/new.yaml", "content": "x"}
+        )
+    assert result["written"] is True
+    assert result["backup_path"] is None
+    assert result["note"] == "A new file was made. There was no file to back up."
 
 
 @pytest.mark.asyncio

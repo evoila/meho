@@ -86,13 +86,14 @@ class _Target:
         self.name = name
 
 
-Answer = dict[str, Any] | list[Any] | str | Callable[[dict[str, Any]], Any]
+Answer = dict[str, Any] | list[Any] | str | OperationResult | Callable[[dict[str, Any]], Any]
 
 
 class FakeChildren:
     """Answers child reads by ``op_id`` and ``params``; records every call.
 
-    A value of ``"denied"`` or ``"error"`` answers with that status.
+    A value of ``"denied"`` or ``"error"`` answers with that status; an
+    :class:`OperationResult` is the answer itself.
     """
 
     def __init__(self, answers: dict[tuple[str, str], Answer]) -> None:
@@ -111,6 +112,8 @@ class FakeChildren:
         answer = self.answers.get(self.key(op_id, params), "error")
         if callable(answer):
             answer = answer(params)
+        if isinstance(answer, OperationResult):
+            return answer
         if answer in ("denied", "error"):
             return OperationResult(status=str(answer), op_id=op_id, error="no", duration_ms=1.0)
         return OperationResult(status="ok", op_id=op_id, result=answer, duration_ms=1.0)
@@ -185,6 +188,14 @@ async def test_read_child_names_why_a_child_did_not_answer() -> None:
     with pytest.raises(adapter_kit.ChildReadError) as raised:
         await read_child(failed, connector_id="linux-ssh-1.x", op_id="linux.about")  # type: ignore[arg-type]
     assert raised.value.reason == "collection_failed"
+
+
+async def test_read_child_keeps_the_error_text_of_a_failed_child() -> None:
+    failed = FakeChildren({_k("linux.about"): _read_error("read_failed: no")})
+    with pytest.raises(adapter_kit.ChildReadError) as raised:
+        await read_child(failed, connector_id="linux-ssh-1.x", op_id="linux.about")  # type: ignore[arg-type]
+    assert raised.value.reason == "collection_failed"
+    assert raised.value.message == "read_failed: no"
 
 
 def test_usable_bios_uuid_drops_placeholders() -> None:
@@ -614,6 +625,17 @@ def _file(content: str, *, exists: bool = True) -> dict[str, Any]:
     return {"content": content, "exists": exists, "truncated": False}
 
 
+def _read_error(message: str) -> OperationResult:
+    """The answer of a child read that raised, with the error text the dispatcher keeps."""
+    return OperationResult(
+        status="error",
+        op_id="linux.file.read",
+        error="connector_error: LinuxFileReadError",
+        duration_ms=1.0,
+        extras={"error_code": "connector_error", "exception_message": message},
+    )
+
+
 def _linux_children() -> FakeChildren:
     read = "linux.file.read"
     return FakeChildren(
@@ -628,8 +650,14 @@ def _linux_children() -> FakeChildren:
             _k(read, path="/proc/partitions"): _file(
                 "major minor  #blocks  name\n   8 0 104857600 sda\n   8 1 104856576 sda1\n"
             ),
-            _k(read, path="/sys/firmware/efi"): _file("", exists=True),
-            _k(read, path="/sys/class/dmi/id/product_uuid"): _file(""),
+            _k(read, path="/sys/firmware/efi"): _read_error(
+                "not_a_file: could not read '/sys/firmware/efi'. It is a folder."
+            ),
+            _k(read, path="/sys/class/dmi/id/product_uuid"): _read_error(
+                "permission_denied: could not read '/sys/class/dmi/id/product_uuid'. "
+                "The login may not read it. bash: line 1: "
+                "/sys/class/dmi/id/product_uuid: Permission denied"
+            ),
             _k(read, path="/sys/class/dmi/id/sys_vendor"): _file("Dell Inc.\n"),
             _k(read, path="/sys/class/dmi/id/product_name"): _file("PowerEdge R650\n"),
             _k(read, path="/etc/machine-id"): _file("0f1e2d3c4b5a69788796a5b4c3d2e1f0\n"),
@@ -640,7 +668,10 @@ def _linux_children() -> FakeChildren:
 async def test_linux_host_inventory(store: ResultHandleStore) -> None:
     answer, envelope = await _run(linux_migration_inventory, _linux_children(), "files-01", store)
 
-    assert answer["counts_match"] is True and answer["omission_count"] == 0
+    assert answer["counts_match"] is True
+    assert [(o.what, o.reason) for o in envelope.omissions] == [
+        ("file /sys/class/dmi/id/product_uuid", "no_permission")
+    ]
     (record,) = envelope.records
     assert isinstance(record, ServerRecord)
     assert record.source_id == "linux:0f1e2d3c4b5a69788796a5b4c3d2e1f0"
@@ -675,6 +706,21 @@ async def test_linux_host_on_a_hypervisor_with_root(store: ResultHandleStore) ->
         "bios",
     )
     assert record.secure_boot is False and "secure_boot" not in record.missing
+
+
+async def test_linux_host_when_a_file_read_fails(store: ResultHandleStore) -> None:
+    children = _linux_children()
+    children.answers[_k("linux.file.read", path="/sys/firmware/efi")] = _read_error(
+        "read_failed: could not read '/sys/firmware/efi'. The host could not open it."
+    )
+    _answer, envelope = await _run(linux_migration_inventory, children, "files-01", store)
+
+    (record,) = envelope.records
+    assert isinstance(record, ServerRecord)
+    assert record.boot_type is None and record.missing["boot_type"] == "collection_failed"
+    assert ("file /sys/firmware/efi", "collection_failed") in [
+        (o.what, o.reason) for o in envelope.omissions
+    ]
 
 
 def _windows_children() -> FakeChildren:

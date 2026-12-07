@@ -85,6 +85,49 @@ def test_new_file_is_created_0600(tmp_path: Path) -> None:
     assert not (tmp_path / "new.conf.meho.bak").exists()
 
 
+def test_write_of_a_new_file_names_no_backup(tmp_path: Path) -> None:
+    target = tmp_path / "new.conf"
+
+    proc = _run(build_file_write_script(str(target), "x\n", backup=True, validate_command=None))
+    result = parse_file_write_output(
+        str(target), proc.stdout, proc.returncode, backup=True, validated=False
+    )
+
+    assert result["written"] is True
+    assert result["backup_path"] is None
+    assert result["note"] == "A new file was made. There was no file to back up."
+    assert not (tmp_path / "new.conf.meho.bak").exists()
+
+
+def test_write_over_a_file_names_its_backup(tmp_path: Path) -> None:
+    target = tmp_path / "app.conf"
+    target.write_text("old\n")
+
+    proc = _run(build_file_write_script(str(target), "new\n", backup=True, validate_command=None))
+    result = parse_file_write_output(
+        str(target), proc.stdout, proc.returncode, backup=True, validated=False
+    )
+
+    assert result["written"] is True
+    assert result["backup_path"] == f"{target}.meho.bak"
+    assert "note" not in result
+    assert (tmp_path / "app.conf.meho.bak").read_text() == "old\n"
+
+
+def test_write_over_a_file_without_backup_names_none(tmp_path: Path) -> None:
+    target = tmp_path / "app.conf"
+    target.write_text("old\n")
+
+    proc = _run(build_file_write_script(str(target), "new\n", backup=False, validate_command=None))
+    result = parse_file_write_output(
+        str(target), proc.stdout, proc.returncode, backup=False, validated=False
+    )
+
+    assert result["written"] is True
+    assert result["backup_path"] is None
+    assert "note" not in result
+
+
 def test_failed_rollback_restores_the_original_mode(tmp_path: Path) -> None:
     target = tmp_path / "named.conf"
     target.write_text("good\n")

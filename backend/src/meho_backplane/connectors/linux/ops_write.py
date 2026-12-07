@@ -110,6 +110,7 @@ __all__ = [
     "ENV_NOTE",
     "FIREWALL_BACKENDS",
     "LINUX_WRITE_ROOTS",
+    "NEW_FILE_NOTE",
     "SERVICE_ACTIONS",
     "WRITE_OPS",
     "LinuxWriteError",
@@ -330,6 +331,10 @@ _STDERR_CAP: int = 4096
 # result honestly (present / absent / rolled-back) without parsing free text.
 _FILE_WRITE_OK = "===MEHO_WRITE_OK==="
 _FILE_WRITE_VALIDATE_FAILED = "===MEHO_WRITE_VALIDATE_FAILED==="
+_FILE_WRITE_BACKUP_MADE = "===MEHO_WRITE_BACKUP_MADE==="
+_FILE_WRITE_NEW_FILE = "===MEHO_WRITE_NEW_FILE==="
+#: The text of a write answer when the write made a new file.
+NEW_FILE_NOTE: Final[str] = "A new file was made. There was no file to back up."
 _SYSCTL_OK = "===MEHO_SYSCTL_OK==="
 _FW_OK = "===MEHO_FW_OK==="
 _FW_VALIDATE_FAILED = "===MEHO_FW_VALIDATE_FAILED==="
@@ -444,8 +449,9 @@ def build_file_write_script(
         f"do_backup={do_backup}",
         "had_backup=0",
         'if [ "$do_backup" = 1 ] && [ -e "$path" ]; then',
-        '  cp -a -- "$path" "$backup" && had_backup=1',
+        f'  cp -a -- "$path" "$backup" && had_backup=1 && echo "{_FILE_WRITE_BACKUP_MADE}"',
         "fi",
+        f'[ -e "$path" ] || echo "{_FILE_WRITE_NEW_FILE}"',
         'dir="$(dirname -- "$path")"',
         'tmp="$(mktemp "$dir/.meho-write.XXXXXX")" || { echo "===MEHO_WRITE_ERR:mktemp===" >&2; exit 4; }',  # noqa: E501
         f'if ! printf %s {q_b64} | base64 -d > "$tmp"; then rm -f "$tmp"; echo "===MEHO_WRITE_ERR:decode===" >&2; exit 4; fi',  # noqa: E501
@@ -486,8 +492,11 @@ def parse_file_write_output(
     ``===MEHO_WRITE_VALIDATE_FAILED===`` marker (exit 3) means the write was
     rolled back and the original is back in place; ``===MEHO_WRITE_OK===`` means
     the write landed (and validated, when a validate command was supplied).
+    ``backup_path`` names the backup only when the script reports that it made
+    one. A write that made a new file adds a ``note`` that says so.
     """
-    backup_path = (confined_path + _BACKUP_SUFFIX) if backup else None
+    made_backup = backup and _FILE_WRITE_BACKUP_MADE in stdout
+    backup_path = (confined_path + _BACKUP_SUFFIX) if made_backup else None
     if _FILE_WRITE_VALIDATE_FAILED in stdout:
         return {
             "written": False,
@@ -497,13 +506,16 @@ def parse_file_write_output(
             "rolled_back": True,
         }
     if _FILE_WRITE_OK in stdout and exit_status in (0, None):
-        return {
+        written: dict[str, Any] = {
             "written": True,
             "path": confined_path,
             "backup_path": backup_path,
             "validated": validated,
             "rolled_back": False,
         }
+        if _FILE_WRITE_NEW_FILE in stdout:
+            written["note"] = NEW_FILE_NOTE
+        return written
     return {
         "written": False,
         "path": confined_path,
@@ -1368,7 +1380,9 @@ _FILE_WRITE_OP = LinuxOp(
         "Root runs need sudo_password (or password) in the target's Vault secret. "
         "safety_level=dangerous, requires_approval=true: a dispatch parks for a "
         "human before anything changes. Returns {written, path, backup_path, "
-        "validated, rolled_back}; the content is never echoed."
+        "validated, rolled_back}; backup_path names the backup only when one "
+        "was made, so it is null for a new file, and then note says that a new "
+        "file was made. The content is never echoed."
     ),
     parameter_schema={
         "type": "object",
@@ -1410,6 +1424,7 @@ _FILE_WRITE_OP = LinuxOp(
             "backup_path": {"type": ["string", "null"]},
             "validated": {"type": ["boolean", "null"]},
             "rolled_back": {"type": "boolean"},
+            "note": {"type": "string"},
         },
         "required": ["written", "path"],
         "additionalProperties": True,
@@ -1441,7 +1456,8 @@ _FILE_WRITE_OP = LinuxOp(
         },
         "output_shape": (
             "{written, path, backup_path, validated, rolled_back}. rolled_back "
-            "is true when validate failed and the original was restored."
+            "is true when validate failed and the original was restored. "
+            "backup_path is null when no backup was made; for a new file, note says so."
         ),
     },
     effect="change",

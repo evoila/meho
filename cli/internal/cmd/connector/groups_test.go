@@ -46,7 +46,7 @@ func groupsFixture() api.ImportedGroupsResponse {
 			},
 		},
 		Connectors: []api.ImportedConnectorRow{
-			{ConnectorId: "example-rest-1.0", Product: "example", Scope: api.ImportedConnectorRowScopeTenant, UngroupedImportedOpCount: 2},
+			{ConnectorId: "example-rest-1.0", Product: "example", Scope: api.ImportedConnectorRowScopeTenant, UngroupedImportedOpCount: 2, UngroupedUndeclaredOpCount: 1},
 		},
 	}
 }
@@ -83,7 +83,7 @@ func TestRunGroupsPrintsTheTable(t *testing.T) {
 		"CONFIRMED BY",
 		"items",
 		"users",
-		"example-rest-1.0 (tenant, product example): 2 imported operation(s) in no group",
+		"example-rest-1.0 (tenant, product example): 2 imported operation(s) in no group, 1 with empty facts",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("output has no %q:\n%s", want, text)

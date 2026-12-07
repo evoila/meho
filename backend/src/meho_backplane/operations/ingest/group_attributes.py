@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 import structlog
-from sqlalchemy import select, update
+from sqlalchemy import and_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import AuditEventClass, EndpointDescriptor, OperationGroup
@@ -48,6 +48,7 @@ if TYPE_CHECKING:
 _log = structlog.get_logger(__name__)
 
 __all__ = [
+    "DELETE_DECISION_FACT",
     "OP_CONFIRM_GROUP_ATTRIBUTES",
     "OP_IMPORT_CHANGED_CONFIRMED_ANSWERS",
     "STORED_ANSWERS",
@@ -63,12 +64,16 @@ __all__ = [
     "clear_marks_of_changed_answers",
     "confirm_group",
     "facts_from_declared",
+    "hidden_row_count",
+    "hidden_rows_reason",
     "imported_rows",
     "lock_connector_groups",
     "lock_group",
+    "new_delete_decision",
     "pack_confirmer",
     "person_marks",
     "refresh_group_marks",
+    "refuse_hidden_rows",
     "refuse_unknown_deletes",
     "stored_answers",
     "unconfirm_group",
@@ -81,6 +86,9 @@ OP_CONFIRM_GROUP_ATTRIBUTES = "meho_connector_confirm_group_attributes"
 
 #: The audit op id of an import that changed a person's confirmed answers.
 OP_IMPORT_CHANGED_CONFIRMED_ANSWERS = "meho_connector_import_changed_confirmed_answers"
+
+#: The fact name, in that audit row, of an operation the import turned into a delete.
+DELETE_DECISION_FACT = "deletes_at_import"
 
 
 @dataclass(frozen=True)
@@ -255,6 +263,35 @@ def answer_changes(row: EndpointDescriptor, before: Mapping[str, object]) -> lis
     ]
 
 
+def new_delete_decision(
+    row: EndpointDescriptor, decision_before: bool | None
+) -> list[AnswerChange]:
+    """The change of *row* when the import turned it into a delete against a stored "no".
+
+    *decision_before* is the import's delete decision stored on *row* before
+    this import wrote it. There is a change only when that decision was "no",
+    the new one is "yes", and the stored answer of the row still says it does
+    not delete. A decision that was "yes" already, or that was not stored (a
+    row imported with an earlier release), gives no change: a person who
+    answered after that import keeps their answer. Like
+    :func:`answer_changes`, the change clears the mark of a group a person
+    confirmed (:func:`clear_marks_of_changed_answers`).
+    """
+    if row.group_id is None or decision_before is not False:
+        return []
+    if row.deletes_at_import is not True or row.deletes is not False:
+        return []
+    return [
+        AnswerChange(
+            group_id=row.group_id,
+            op_id=row.op_id,
+            fact=DELETE_DECISION_FACT,
+            value_before=False,
+            value_after=True,
+        )
+    ]
+
+
 def apply_overlay(
     row: EndpointDescriptor, overlay: Mapping[tuple[str, str], AttributesOverlayEntry]
 ) -> bool:
@@ -309,6 +346,43 @@ def refuse_unknown_deletes(
         "suggested, or send explicit answers for the group. Nothing was stored.",
         op_id=unknown[0],
     )
+
+
+def hidden_rows_reason(count: int) -> str:
+    """Why a group with *count* imported operations of a missing package cannot be confirmed."""
+    one = count == 1
+    return (
+        f"{count} operation{'' if one else 's'} of this group "
+        f"{'belongs' if one else 'belong'} to a connector package that is not installed, "
+        "so the group cannot be confirmed. "
+        "Install the missing package, or remove the import."
+    )
+
+
+def refuse_hidden_rows(group_key: str, hidden: int) -> None:
+    """Refuse, by name, a group with *hidden* imported operations of a missing package."""
+    if hidden:
+        raise AttributesNotConfirmableError(
+            f"group {group_key!r}: {hidden_rows_reason(hidden)} Nothing was stored."
+        )
+
+
+async def hidden_row_count(session: AsyncSession, group: OperationGroup) -> int:
+    """How many imported rows of *group* belong to a connector package that is not installed.
+
+    These are the rows the clauses of the list read leave out
+    (:func:`~meho_backplane.operations.ingest.imported_groups.listed_imported_row_clauses`).
+    """
+    from meho_backplane.operations.ingest.imported_groups import listed_imported_row_clauses
+
+    stmt = select(and_(*listed_imported_row_clauses())).where(
+        EndpointDescriptor.group_id == group.id,
+        EndpointDescriptor.source_kind == "ingested",
+        EndpointDescriptor.tenant_id.is_(None)
+        if group.tenant_id is None
+        else EndpointDescriptor.tenant_id == group.tenant_id,
+    )
+    return sum(1 for shown in (await session.execute(stmt)).scalars() if not shown)
 
 
 def _resolve_answers(
@@ -416,6 +490,9 @@ async def confirm_group(
 ) -> int:
     """Store the nine attributes of every imported operation of *group*.
 
+    A group with an imported operation of a connector package that is not
+    installed is refused by name (:func:`refuse_hidden_rows`), for suggested
+    and for explicit answers, as the first check.
     *answers* ``None`` stores the suggestion of each operation; it is refused
     when the suggestion of one of them has no answer for "deletes"
     (:func:`~meho_backplane.operations.ingest.attribute_suggestion.import_delete_decision`).
@@ -432,6 +509,7 @@ async def confirm_group(
     rows = await imported_rows(session, group, fresh=True)
     if not rows:
         raise AttributesNotConfirmableError("the group has no imported operation to confirm.")
+    refuse_hidden_rows(group.group_key, await hidden_row_count(session, group))
     for row, facts in _resolve_answers(rows, answers):
         await session.execute(
             update(EndpointDescriptor)

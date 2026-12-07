@@ -3808,6 +3808,7 @@ type BodyUiConnectorsRegistryIngestSubmitUiConnectorsRegistryIngestPost struct {
 	ImplId       *string `json:"impl_id,omitempty"`
 	Mode         *string `json:"mode,omitempty"`
 	Product      *string `json:"product,omitempty"`
+	Replaces     *string `json:"replaces,omitempty"`
 	Scope        *string `json:"scope,omitempty"`
 
 	// SessionCtx Per-request session identity exposed on ``request.state``.
@@ -7769,6 +7770,9 @@ type ImportedConnectorRow struct {
 	Product                  string                    `json:"product"`
 	Scope                    ImportedConnectorRowScope `json:"scope"`
 	UngroupedImportedOpCount int                       `json:"ungrouped_imported_op_count"`
+
+	// UngroupedUndeclaredOpCount The imported operations in no group with an empty stored fact. Every call of such an operation waits for a person until an Admin confirms the line 'Operations in no group' in the console review drawer.
+	UngroupedUndeclaredOpCount int `json:"ungrouped_undeclared_op_count"`
 }
 
 // ImportedConnectorRowScope defines model for ImportedConnectorRow.Scope.
@@ -12302,7 +12306,10 @@ type SkippedConnector struct {
 // instead of being silently dropped.
 type SpecSource struct {
 	Content *string `json:"content"`
-	Uri     string  `json:"uri"`
+
+	// Replaces The address of an earlier source of this connector that this spec replaces. The import then updates that source's operations instead of refusing them as a clash. Only a person may set it: a call with an agent or service login is refused.
+	Replaces *string `json:"replaces,omitempty"`
+	Uri      string  `json:"uri"`
 }
 
 // StartRunRequest Request body for “meho_runbook_start“ -- begin a new run on a template.
@@ -20158,6 +20165,9 @@ type ClientInterface interface {
 
 	UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPost(ctx context.Context, connectorId string, groupKey string, body UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGet request
+	UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGet(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGet request
 	UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGet(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -26585,6 +26595,18 @@ func (c *Client) UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConne
 
 func (c *Client) UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPost(ctx context.Context, connectorId string, groupKey string, body UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostRequest(c.Server, connectorId, groupKey, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGet(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetRequest(c.Server, connectorId)
 	if err != nil {
 		return nil, err
 	}
@@ -50648,6 +50670,40 @@ func NewUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdRev
 	return req, nil
 }
 
+// NewUiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetRequest generates requests for UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGet
+func NewUiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetRequest(server string, connectorId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "connector_id", runtime.ParamLocationPath, connectorId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/connectors/registry/%s/review/ungrouped", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewUiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetRequest generates requests for UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGet
 func NewUiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetRequest(server string, connectorId string) (*http.Request, error) {
 	var err error
@@ -59516,6 +59572,9 @@ type ClientWithResponsesInterface interface {
 
 	UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostWithResponse(ctx context.Context, connectorId string, groupKey string, body UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse, error)
 
+	// UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetWithResponse request
+	UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetWithResponse(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetResponse, error)
+
 	// UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetWithResponse request
 	UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetWithResponse(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse, error)
 
@@ -67967,6 +68026,28 @@ func (r UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdRev
 	return 0
 }
 
+type UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -75589,6 +75670,15 @@ func (c *ClientWithResponses) UiConnectorsRegistryReviewGroupConfirmUiConnectors
 		return nil, err
 	}
 	return ParseUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse(rsp)
+}
+
+// UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetWithResponse request returning *UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetResponse
+func (c *ClientWithResponses) UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetWithResponse(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetResponse, error) {
+	rsp, err := c.UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGet(ctx, connectorId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetResponse(rsp)
 }
 
 // UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetWithResponse request returning *UiConnectorsRegistryReviewWaitingGroupsUiConnectorsRegistryConnectorIdReviewWaitingGroupsGetResponse
@@ -88123,6 +88213,32 @@ func ParseUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdR
 	}
 
 	response := &UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetResponse parses an HTTP response from a UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetWithResponse call
+func ParseUiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetResponse(rsp *http.Response) (*UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiConnectorsRegistryReviewUngroupedUiConnectorsRegistryConnectorIdReviewUngroupedGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

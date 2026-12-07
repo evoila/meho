@@ -57,6 +57,7 @@ func newIngestCmd() *cobra.Command {
 		authScheme        string
 		authSecretFields  []string
 		saveConverted     string
+		replaces          string
 		dryRun            bool
 		noWait            bool
 		jsonOut           bool
@@ -129,7 +130,15 @@ func newIngestCmd() *cobra.Command {
 			"only. --auth-secret-field overrides the secret-field NAMES the scheme\n" +
 			"reads at dispatch (never the values — those stay in the target's\n" +
 			"secret_ref); omit for the per-scheme defaults. Both are mutually\n" +
-			"exclusive with --catalog (a catalog row binds its own profile).",
+			"exclusive with --catalog (a catalog row binds its own profile).\n\n" +
+			"Import a file again from a new address: MEHO keeps the address\n" +
+			"of each spec. When the same file (same SHA-256) comes from another\n" +
+			"address, MEHO updates the connector and stores the new address.\n" +
+			"When the file changed too, or MEHO holds no checksum for the\n" +
+			"earlier import, the import is refused and names the earlier\n" +
+			"address. Pass it with --replaces <earlier address> (manual mode,\n" +
+			"one --spec) to update that source's operations. Only a person's\n" +
+			"login may use --replaces.",
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -145,6 +154,7 @@ func newIngestCmd() *cobra.Command {
 				AuthScheme:        authScheme,
 				AuthSecretFields:  authSecretFields,
 				SaveConverted:     saveConverted,
+				Replaces:          replaces,
 				DryRun:            dryRun,
 				NoWait:            noWait,
 				JSONOut:           jsonOut,
@@ -187,6 +197,10 @@ func newIngestCmd() *cobra.Command {
 	cmd.Flags().StringVar(&saveConverted, "save-converted", "",
 		"manual mode: when a --spec is a Swagger 2.0 file the CLI converts to OpenAPI 3, also write the "+
 			"converted file here so you can check it and keep it next to the original")
+	cmd.Flags().StringVar(&replaces, "replaces", "",
+		"manual mode, one --spec: the address of an earlier source of this connector that the "+
+			"spec replaces (the refusal of a clash names it); the import then updates that "+
+			"source's operations and stores the new address")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false,
 		"run the register step of the import and roll it back, so nothing is written to the DB; the response carries "+
 			"an IngestionResult with the counts or the refusal of the real import, but no GroupingResult")
@@ -211,6 +225,7 @@ type ingestOptions struct {
 	AuthScheme        string
 	AuthSecretFields  []string
 	SaveConverted     string
+	Replaces          string
 	DryRun            bool
 	NoWait            bool
 	JSONOut           bool
@@ -316,6 +331,11 @@ func buildIngestRequest(opts ingestOptions) (api.IngestRequest, error) {
 		if content != "" {
 			src.Content = &content
 		}
+		if opts.Replaces != "" {
+			// validateIngestMode allows --replaces with one --spec only.
+			replaces := opts.Replaces
+			src.Replaces = &replaces
+		}
 		specs = append(specs, src)
 	}
 	product := opts.Product
@@ -392,6 +412,11 @@ func validateIngestMode(opts ingestOptions) error {
 				"--auth-scheme cannot be combined with --catalog; a catalog row binds its " +
 					"own profile (use --auth-scheme only with the manual --product/--version/--impl/--spec shape)")
 		}
+		if opts.Replaces != "" {
+			return errors.New(
+				"--replaces cannot be combined with --catalog; a catalog import keeps its " +
+					"address (use --replaces with one --spec)")
+		}
 		return nil
 	}
 	if !manualSet {
@@ -415,6 +440,10 @@ func validateIngestMode(opts ingestOptions) error {
 	if len(missing) > 0 {
 		return fmt.Errorf("manual ingest requires %s (or use --catalog <product>/<version>)",
 			strings.Join(missing, ", "))
+	}
+	if opts.Replaces != "" && len(opts.Specs) != 1 {
+		return errors.New(
+			"--replaces works with one --spec: import each spec on its own")
 	}
 	return nil
 }

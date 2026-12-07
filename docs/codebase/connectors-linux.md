@@ -196,10 +196,19 @@ back with no content. Those files always report size 0, so empty content is
 the kernel's empty answer, not an empty file. An empty regular file has
 `size_bytes: 0` and `zero_length: false`.
 
-A file the login may not read, and a folder, are errors, not empty
-content. `linux.file.read` raises `LinuxFileReadError`. Its text starts
-with `permission_denied`, `not_a_file` (a folder) or `read_failed`, and
-ends with the host's error line, cut to 200 characters.
+A file the login may not read, a folder, and a read that fails after the
+open are errors, not empty content. `linux.file.read` raises
+`LinuxFileReadError`. Its text starts with `permission_denied`,
+`not_a_file` (a folder) or `read_failed`, and ends with the host's error
+line, cut to 200 characters. The shell picks the reason with its own
+`-r` and `-x` tests, so the reason does not depend on the language of the
+host's error line. A failed read returns no part of the content.
+
+A missing file answers `exists=false`. The read command says "missing"
+only when the host has no such file: the deepest part of the path that
+exists is a folder the login may search, or a symlink whose target is
+gone. A path under a folder the login may not search is a
+`permission_denied` error, not a missing file.
 
 ### Shared log read (`ops_logs_read.py`)
 
@@ -495,10 +504,11 @@ The check runs twice:
    its path `(deleted)`), an error exit and an unclear answer (no
    reported path, more than one line, a path that is not clean hex) are
    refused too. A missing file
-   gives `exists=false` (`file.read`) or no rows (`log.tail`). A file
-   that exists but cannot be opened, or a folder, is an error for
-   `file.read` (`LinuxFileReadError`, with the shell's error line for the
-   open); `log.tail` gives no rows for it.
+   gives `exists=false` (`file.read`) or no rows (`log.tail`). For
+   `file.read`, the reported path is checked first; then a folder, a file
+   that cannot be opened and a read that fails are errors
+   (`LinuxFileReadError`, with the host's error line). `log.tail` gives
+   no rows for a file that cannot be opened.
 
 Every refusal raises `PathConfinementError`. A root that is itself a
 symlink on a host (for example `/var/log` pointing elsewhere) is refused
@@ -553,7 +563,7 @@ in `ops_write.py`; the root-elevation primitive lives in `_sudo.py`.
 
 | op_id | group | Tier | Params | Returns |
 |---|---|---|---|---|
-| `linux.file.write` | `file` | `dangerous` + approval | `path`, `content`, `validate_command?`, `backup?` | `{written, path, backup_path, validated, rolled_back, note?}` |
+| `linux.file.write` | `file` | `dangerous` + approval | `path`, `content`, `validate_command?`, `backup?` | `{written, path, backup_path, validated, rolled_back}` |
 | `linux.service.control` | `service` | `dangerous` + approval | `action`, `unit`, `daemon_reload?` | `{unit, action, daemon_reload, ok}` |
 | `linux.script.run` | `exec` | `dangerous` + approval | `script`, `interpreter?`, `arguments?`, `working_directory?`, `env?`, `secret_env?`, `timeout_seconds?`, `use_sudo?`, `script_ref?`, `expected_sha256?` | `{stdout, total, stderr, exit_code, interpreter, used_sudo}` |
 | `linux.sysctl.write` | `system` | `dangerous` + approval | `key`, `value` | `{key, value, applied, dropin_path}` |
@@ -672,10 +682,18 @@ file stays as it was and the op returns `written: false`. A new file is
 created `0600` and owned by root. If a non-root service must read a new
 file, change its mode afterwards.
 
-`backup_path` names the backup only when the script made one: the script
-prints a line after the copy, and the handler looks for it. A new file has
-no backup, so `backup_path` is `null` and `note` says that a new file was
-made. With `backup: false` it is `null` too.
+`backup_path` names the backup only when it is on the host after the call:
+the script prints a status line after the copy, and the handler looks for
+that whole line. A new file has no backup, so `backup_path` is `null`. With
+`backup: false` it is `null` too. After a failed validation the backup is
+moved back over the file, so `backup_path` is `null` then as well.
+
+When the file exists and its backup copy fails, the script stops before the
+new content is written. The op ends as an error that says the backup failed,
+and the file stays as it was.
+
+The validate command writes to stderr. So nothing it prints can look like a
+status line of the script.
 
 ### Put a secret in a file (`secret.move` to `linux:`)
 

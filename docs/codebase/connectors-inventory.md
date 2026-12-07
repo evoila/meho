@@ -393,7 +393,8 @@ Per source:
   `/sys/devices/system/cpu/online` (cores), `/proc/meminfo` (`MemTotal`,
   a little less than the installed memory), `/proc/partitions` (whole
   disks), `/sys/firmware/efi` (a folder that exists only on UEFI; the
-  read of a folder ends as a `not_a_file` error, which means UEFI; a BIOS
+  read of a folder ends as a `not_a_file` error, which means UEFI; for any
+  other file that error is a failed read; a BIOS
   host gets `secure_boot` `false`, a UEFI host `not_supported`),
   `/sys/class/dmi/id/product_uuid` (root only; without root the read ends
   as a `permission_denied` error, so `no_permission`), `sys_vendor` / `product_name` (a known hypervisor

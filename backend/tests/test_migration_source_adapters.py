@@ -723,6 +723,25 @@ async def test_linux_host_when_a_file_read_fails(store: ResultHandleStore) -> No
     ]
 
 
+async def test_linux_host_when_a_file_other_than_efi_is_a_folder(
+    store: ResultHandleStore,
+) -> None:
+    """Only the EFI read takes a folder as an answer; any other folder is a failed read."""
+    children = _linux_children()
+    children.answers[_k("linux.file.read", path="/etc/machine-id")] = _read_error(
+        "not_a_file: could not read '/etc/machine-id'. It is a folder."
+    )
+    _answer, envelope = await _run(linux_migration_inventory, children, "files-01", store)
+
+    (record,) = envelope.records
+    assert isinstance(record, ServerRecord)
+    assert record.source_id != "linux:"
+    assert record.boot_type == "uefi"
+    assert ("file /etc/machine-id", "collection_failed") in [
+        (o.what, o.reason) for o in envelope.omissions
+    ]
+
+
 def _windows_children() -> FakeChildren:
     return FakeChildren(
         {

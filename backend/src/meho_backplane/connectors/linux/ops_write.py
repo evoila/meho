@@ -110,7 +110,6 @@ __all__ = [
     "ENV_NOTE",
     "FIREWALL_BACKENDS",
     "LINUX_WRITE_ROOTS",
-    "NEW_FILE_NOTE",
     "SERVICE_ACTIONS",
     "WRITE_OPS",
     "LinuxWriteError",
@@ -332,9 +331,7 @@ _STDERR_CAP: int = 4096
 _FILE_WRITE_OK = "===MEHO_WRITE_OK==="
 _FILE_WRITE_VALIDATE_FAILED = "===MEHO_WRITE_VALIDATE_FAILED==="
 _FILE_WRITE_BACKUP_MADE = "===MEHO_WRITE_BACKUP_MADE==="
-_FILE_WRITE_NEW_FILE = "===MEHO_WRITE_NEW_FILE==="
-#: The text of a write answer when the write made a new file.
-NEW_FILE_NOTE: Final[str] = "A new file was made. There was no file to back up."
+_FILE_WRITE_BACKUP_FAILED = "===MEHO_WRITE_BACKUP_FAILED==="
 _SYSCTL_OK = "===MEHO_SYSCTL_OK==="
 _FW_OK = "===MEHO_FW_OK==="
 _FW_VALIDATE_FAILED = "===MEHO_FW_VALIDATE_FAILED==="
@@ -435,7 +432,10 @@ def build_file_write_script(
     is ``shlex.quote``d. ``set -e`` is deliberately *not* used so a non-zero
     validate exit routes to the rollback branch rather than aborting the script
     before the original is restored. The validate command runs with the written
-    path exported as ``MEHO_FILE`` so a validator can reference it.
+    path exported as ``MEHO_FILE`` so a validator can reference it. A requested
+    backup that fails stops the script before the temp file is made, so the
+    file stays as it was. The validator's output goes to stderr: the status
+    lines on stdout come only from the script itself.
     """
     q_path = shlex.quote(confined_path)
     q_backup = shlex.quote(confined_path + _BACKUP_SUFFIX)
@@ -449,9 +449,10 @@ def build_file_write_script(
         f"do_backup={do_backup}",
         "had_backup=0",
         'if [ "$do_backup" = 1 ] && [ -e "$path" ]; then',
-        f'  cp -a -- "$path" "$backup" && had_backup=1 && echo "{_FILE_WRITE_BACKUP_MADE}"',
+        f'  if ! cp -a -- "$path" "$backup"; then echo "{_FILE_WRITE_BACKUP_FAILED}"; exit 4; fi',
+        "  had_backup=1",
+        f'  echo "{_FILE_WRITE_BACKUP_MADE}"',
         "fi",
-        f'[ -e "$path" ] || echo "{_FILE_WRITE_NEW_FILE}"',
         'dir="$(dirname -- "$path")"',
         'tmp="$(mktemp "$dir/.meho-write.XXXXXX")" || { echo "===MEHO_WRITE_ERR:mktemp===" >&2; exit 4; }',  # noqa: E501
         f'if ! printf %s {q_b64} | base64 -d > "$tmp"; then rm -f "$tmp"; echo "===MEHO_WRITE_ERR:decode===" >&2; exit 4; fi',  # noqa: E501
@@ -468,7 +469,8 @@ def build_file_write_script(
         lines += [
             'export MEHO_FILE="$path"',
             f'vcmd="$(printf %s {q_vb64} | base64 -d)"',
-            'if ! bash -c "$vcmd"; then',
+            # The validator writes to stderr, so its output never looks like a status line.
+            'if ! bash -c "$vcmd" >&2; then',
             '  if [ "$had_backup" = 1 ]; then mv -f "$backup" "$path"; else rm -f "$path"; fi',
             f'  echo "{_FILE_WRITE_VALIDATE_FAILED}"',
             "  exit 3",
@@ -492,30 +494,35 @@ def parse_file_write_output(
     ``===MEHO_WRITE_VALIDATE_FAILED===`` marker (exit 3) means the write was
     rolled back and the original is back in place; ``===MEHO_WRITE_OK===`` means
     the write landed (and validated, when a validate command was supplied).
-    ``backup_path`` names the backup only when the script reports that it made
-    one. A write that made a new file adds a ``note`` that says so.
+    Each status is a whole stdout line. ``backup_path`` names the backup only
+    when the script made one and it is still on the host: a rollback moves it
+    back over the file, so a rolled-back write names no backup. A failed backup
+    raises :class:`LinuxWriteError`; the file was not changed.
     """
-    made_backup = backup and _FILE_WRITE_BACKUP_MADE in stdout
+    status = set(stdout.splitlines())
+    if _FILE_WRITE_BACKUP_FAILED in status:
+        raise LinuxWriteError(
+            f"backup failed: could not copy {confined_path!r} to "
+            f"{confined_path + _BACKUP_SUFFIX!r}, so the file was not changed"
+        )
+    made_backup = backup and _FILE_WRITE_BACKUP_MADE in status
     backup_path = (confined_path + _BACKUP_SUFFIX) if made_backup else None
-    if _FILE_WRITE_VALIDATE_FAILED in stdout:
+    if _FILE_WRITE_VALIDATE_FAILED in status:
         return {
             "written": False,
             "path": confined_path,
-            "backup_path": backup_path,
+            "backup_path": None,
             "validated": False,
             "rolled_back": True,
         }
-    if _FILE_WRITE_OK in stdout and exit_status in (0, None):
-        written: dict[str, Any] = {
+    if _FILE_WRITE_OK in status and exit_status in (0, None):
+        return {
             "written": True,
             "path": confined_path,
             "backup_path": backup_path,
             "validated": validated,
             "rolled_back": False,
         }
-        if _FILE_WRITE_NEW_FILE in stdout:
-            written["note"] = NEW_FILE_NOTE
-        return written
     return {
         "written": False,
         "path": confined_path,
@@ -1381,8 +1388,9 @@ _FILE_WRITE_OP = LinuxOp(
         "safety_level=dangerous, requires_approval=true: a dispatch parks for a "
         "human before anything changes. Returns {written, path, backup_path, "
         "validated, rolled_back}; backup_path names the backup only when one "
-        "was made, so it is null for a new file, and then note says that a new "
-        "file was made. The content is never echoed."
+        "was made and is still there, so it is null for a new file and after a "
+        "rollback. A failed backup is an error and the file is not changed. "
+        "The content is never echoed."
     ),
     parameter_schema={
         "type": "object",
@@ -1424,7 +1432,6 @@ _FILE_WRITE_OP = LinuxOp(
             "backup_path": {"type": ["string", "null"]},
             "validated": {"type": ["boolean", "null"]},
             "rolled_back": {"type": "boolean"},
-            "note": {"type": "string"},
         },
         "required": ["written", "path"],
         "additionalProperties": True,
@@ -1457,7 +1464,7 @@ _FILE_WRITE_OP = LinuxOp(
         "output_shape": (
             "{written, path, backup_path, validated, rolled_back}. rolled_back "
             "is true when validate failed and the original was restored. "
-            "backup_path is null when no backup was made; for a new file, note says so."
+            "backup_path is null when no backup is on the host after the call."
         ),
     },
     effect="change",

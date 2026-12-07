@@ -16,8 +16,8 @@ version), then ``linux.file.read`` on files under ``/proc``, ``/sys`` and
 * ``/proc/meminfo`` -- ``MemTotal`` gives the memory the kernel sees.
 * ``/proc/partitions`` -- the whole disks and their sizes.
 * ``/sys/firmware/efi`` -- a folder that exists only when the host booted
-  with UEFI. The read of a folder ends as a ``not_a_file`` error, so that
-  error means UEFI.
+  with UEFI. The read of a folder ends as a ``not_a_file`` error, so for
+  this path that error means UEFI. For any other file it is a failed read.
 * ``/sys/class/dmi/id/product_uuid`` -- the BIOS UUID; only root may read
   it, so without root the read ends as a ``permission_denied`` error and the
   UUID is unknown (``no_permission``).
@@ -288,7 +288,7 @@ async def linux_migration_inventory(
             )
             files[key] = answer if isinstance(answer, dict) else "collection_failed"
         except ChildReadError as exc:
-            if exc.message.startswith("not_a_file:"):
+            if key == "efi" and exc.message.startswith("not_a_file:"):
                 files[key] = {"exists": True, "content": ""}
                 continue
             reason: MissingReason = (

@@ -575,30 +575,27 @@ def test_the_package_finds_the_sub_issue_rows_once() -> None:
         _register._check_no_double_rows((*_register._COMPOSITES, COMPOSITES[0]))
 
 
-def test_the_move_is_a_safe_write() -> None:
-    """A write with no approval: no health check runs it, no satellite takes it as a read."""
+def test_the_move_is_declared_a_safe_write() -> None:
+    """Its class is a safe write: no health check runs it, no satellite takes it as a read."""
     assert declared_op_class(MOVE_OP_ID) == "write"
     assert is_safe_write(MOVE_OP_ID)
     assert classify_satellite_tier("safe", op_id=MOVE_OP_ID) is SatelliteMintTier.EXCLUDED
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("mode", "verdict"),
-    [("off", PermissionVerdict.AUTO_EXECUTE), ("on", PermissionVerdict.DENY)],
-)
+@pytest.mark.parametrize("mode", ["off", "on"])
 async def test_sub_issue_move_is_never_weaker_than_add_with_replace_parent_was(
-    monkeypatch: pytest.MonkeyPatch, mode: str, verdict: PermissionVerdict, registered: None
+    monkeypatch: pytest.MonkeyPatch, mode: str, registered: None
 ) -> None:
-    """The move keeps what ``sub_issue_add`` with ``replace_parent=true`` had.
+    """The move is never weaker than ``sub_issue_add`` with ``replace_parent=true`` was.
 
     That call was ``safe`` with no approval: an agent with no grant ran it at
-    once, and with ``AGENT_GRANT_REQUIRED=on`` it was refused.
+    once. The move is ``dangerous`` with approval: an agent never runs it at once.
     """
     monkeypatch.setenv("AGENT_GRANT_REQUIRED", mode)
     get_settings.cache_clear()
     row = (await _rows())[MOVE_OP_ID]
-    assert (row.safety_level, row.requires_approval) == ("safe", False)
+    assert (row.safety_level, row.requires_approval) == ("dangerous", True)
     agent = Operator(
         sub="agent-sub-issue-move",
         name="agent",
@@ -617,7 +614,7 @@ async def test_sub_issue_move_is_never_weaker_than_add_with_replace_parent_was(
             safety_level=row.safety_level,
             target_id=None,
         )
-    assert got is verdict
+    assert got is not PermissionVerdict.AUTO_EXECUTE
 
 
 @pytest.mark.asyncio

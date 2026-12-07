@@ -296,6 +296,9 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_VM_LIST_GUIDANCE,
     ),
     AzureTypedOp(
@@ -319,6 +322,9 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_VM_SHOW_GUIDANCE,
     ),
     AzureTypedOp(
@@ -342,6 +348,9 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_DISK_LIST_GUIDANCE,
     ),
     AzureTypedOp(
@@ -365,6 +374,9 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_IMAGE_LIST_GUIDANCE,
     ),
     AzureTypedOp(
@@ -388,6 +400,9 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_VMSS_LIST_GUIDANCE,
     ),
     AzureTypedOp(
@@ -411,6 +426,9 @@ OPS: tuple[AzureTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_VM_SIZE_LIST_GUIDANCE,
     ),
 )

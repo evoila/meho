@@ -16,6 +16,7 @@ per-test SQLite + ``alembic upgrade head``.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -33,6 +34,8 @@ from meho_backplane.operations._preview import (
     PreviewContext,
     register_preview_builder,
 )
+from meho_backplane.operations._request_preview import preview_dispatch
+from meho_backplane.operations._validate import REQUIRES_APPROVAL_REASON
 from meho_backplane.operations.approval_queue import NonHumanApprovalError
 from meho_backplane.operations.approval_rights import approve_right
 from meho_backplane.operations.grant_approval import register_rights_change_op
@@ -44,6 +47,7 @@ from ._own_approval_cases import (
     ADMIN_TOKEN,
     AGENT,
     ALL_CALLERS,
+    CONNECTOR,
     NOT_A_PERSON,
     OPERATOR_TOKEN,
     OPERATOR_WEB,
@@ -250,6 +254,39 @@ async def test_a_hosted_run_reads_what_the_approve_does(
     # The safe change with only the plain mark counts as dangerous (CUSTOM_POLICY on).
     expected = person is ADMIN_TOKEN or (self_approval == "true" and name == "caution")
     assert own.web is own.token is expected, own
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("person", [OPERATOR_TOKEN, ADMIN_TOKEN], ids=["operator", "admin"])
+async def test_the_preview_of_a_waiting_call_names_no_approver(
+    embedding: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    person: Caller,
+) -> None:
+    """The preview reason of a waiting call is plain and true for every caller.
+
+    The admin may approve the own call and the Operator may not. The reason
+    promises no second person and holds no internal code, so it is true
+    for both.
+    """
+    switches(monkeypatch, APPROVAL_ALLOW_SELF_APPROVAL="false")
+    await register_levels(embedding)
+    preview = await preview_dispatch(
+        operator=person.operator(),
+        connector_id=CONNECTOR,
+        op_id=op(SAFE_MARKED),
+        target=None,
+        params={},
+    )
+    assert preview["policy_verdict"] == "needs-approval", preview
+    reason = preview["policy_reason"]
+    assert reason == REQUIRES_APPROVAL_REASON == "the operation is set to always wait for approval"
+    assert "second person" not in reason
+    assert re.search(r"#\d|G\d+(\.\d+)*-T\d|requires_approval", reason) is None
+    request_id = await park(person, op(SAFE_MARKED))
+    for web in (True, False):
+        done = await approve(person, request_id, web=web)
+        assert done.accepted is (person is ADMIN_TOKEN), (web, done.reason)
 
 
 @pytest.mark.parametrize("approver", [False, True])

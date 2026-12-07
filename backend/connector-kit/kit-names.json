@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.14",
+  "kit_version": "1.17",
   "names": {
     "AUTH_REASON_MISSING_RIGHT": {
       "kind": "value",
@@ -371,7 +371,9 @@
     "register_preview_builder": {
       "inputs": [
         "op_id: str",
-        "builder: PreviewBuilder"
+        "builder: PreviewBuilder",
+        "*",
+        "blast_radius: bool = False"
       ],
       "kind": "function",
       "returns": "None"
@@ -410,12 +412,15 @@
         "requires_approval: bool = False",
         "hard_to_undo: Literal['deletes', 'stops', 'overwrites'] | None = None",
         "changes_rights: bool = False",
+        "credential: Literal['none', 'read', 'mint', 'write', 'use'] | None = None",
+        "caller_address: bool | None = None",
         "effect: Literal['read', 'change'] | None = None",
         "deletes: bool | None = None",
         "cannot_be_undone: bool | None = None",
         "runs_caller_code: bool | None = None",
         "turns_off_safeguard: bool | None = None",
         "interrupts_service: bool | None = None",
+        "level_reason: str | None = None",
         "llm_instructions: dict[str, Any] | None = None",
         "custom_description: str | None = None",
         "session: AsyncSession | None = None",

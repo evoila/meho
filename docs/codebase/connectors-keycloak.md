@@ -50,7 +50,7 @@ reset. Two more, `keycloak.user.lock_status` and
 sign-ins. Two more, `keycloak.events.list` and `keycloak.admin_events.list`,
 read the saved login events and admin events. In total the connector registers
 51 operations: 21 `safe` reads and 30 writes that wait for
-approval (8 `caution`, 18 `dangerous`, 4 `destructive`).
+approval (26 `dangerous`, 4 `destructive`).
 `keycloak.user.required_actions.update` makes a user set up a one-time code
 (OTP) at the next login, and `keycloak.user.otp_status` shows who has one
 (see "One-time code set-up").
@@ -435,10 +435,10 @@ dispatching via the admin-auth path, all keyed on the object's **UUID**:
 | op_id | safety | Admin REST API |
 |---|---|---|
 | `keycloak.realm.create` | dangerous | `POST /admin/realms` |
-| `keycloak.realm.update` | caution | `PUT .../realms/{realm}` |
+| `keycloak.realm.update` | dangerous | `PUT .../realms/{realm}` |
 | `keycloak.client.create` | dangerous | `POST .../realms/{realm}/clients` |
 | `keycloak.client.update` | dangerous | `PUT .../clients/{id}` |
-| `keycloak.client_scope.create` | caution | `POST .../client-scopes` |
+| `keycloak.client_scope.create` | dangerous | `POST .../client-scopes` |
 | `keycloak.protocol_mapper.create` | dangerous | `POST .../clients/{id}/protocol-mappers/models` |
 | `keycloak.user.create` | dangerous | `POST .../realms/{realm}/users` |
 | `keycloak.user.reset_password` | dangerous | `PUT .../users/{id}/reset-password` |
@@ -450,19 +450,19 @@ dispatching via the admin-auth path, all keyed on the object's **UUID**:
 | `keycloak.user.delete` | destructive | `DELETE .../users/{user-id}` |
 | `keycloak.group.delete` | destructive | `DELETE .../groups/{group-id}` |
 | `keycloak.client.delete` | destructive | `DELETE .../clients/{client-uuid}` |
-| `keycloak.user.logout` | caution | `POST .../users/{user-id}/logout` |
+| `keycloak.user.logout` | dangerous | `POST .../users/{user-id}/logout` |
 | `keycloak.user.disable` | dangerous | `GET` then `PUT .../users/{user-id}` (`enabled: false`) |
 | `keycloak.user.enable` | dangerous | `GET` then `PUT .../users/{user-id}` (`enabled: true`) |
 | `keycloak.client_scope.protocol_mapper.update` | dangerous | `GET` then `PUT .../client-scopes/{client-scope-id}/protocol-mappers/models/{id}` |
 | `keycloak.role_mapping.client.assign` | dangerous | `POST .../users/{user-id}/role-mappings/clients/{client-id}` |
 | `keycloak.role_mapping.client.remove` | dangerous | `DELETE .../users/{user-id}/role-mappings/clients/{client-id}` |
-| `keycloak.user.update` | caution | `PUT .../users/{user-id}` |
+| `keycloak.user.update` | dangerous | `PUT .../users/{user-id}` |
 | `keycloak.user.credential.delete` | dangerous | `DELETE .../users/{user-id}/credentials/{credentialId}` |
 | `keycloak.realm.delete` | destructive | `DELETE /admin/realms/{realm}` |
-| `keycloak.authflow.ensure_passkey_code_skip` | caution | `POST .../authentication/flows/browser/copy`, then `PUT .../realms/{realm}` |
-| `keycloak.authflow.ensure_approval_flow` | caution | `.../authentication/flows` and the client `PUT` (see "Approval sign-in flow and identity providers") |
-| `keycloak.authflow.ensure_approval_touch` | caution | `.../authentication/flows`, step settings, the realm `PUT`, the client's mapper and `PUT` (see "Console touch flow") |
-| `keycloak.user.check_login` | caution | `POST /realms/{realm}/protocol/openid-connect/token` (see "Login test") |
+| `keycloak.authflow.ensure_passkey_code_skip` | dangerous | `POST .../authentication/flows/browser/copy`, then `PUT .../realms/{realm}` |
+| `keycloak.authflow.ensure_approval_flow` | dangerous | `.../authentication/flows` and the client `PUT` (see "Approval sign-in flow and identity providers") |
+| `keycloak.authflow.ensure_approval_touch` | dangerous | `.../authentication/flows`, step settings, the realm `PUT`, the client's mapper and `PUT` (see "Console touch flow") |
+| `keycloak.user.check_login` | dangerous | `POST /realms/{realm}/protocol/openid-connect/token` (see "Login test") |
 | `keycloak.user.required_actions.update` | dangerous | `PUT .../users/{user-id}` (see "One-time code set-up") |
 
 To make a machine login for an agent seat, with its secret stored in Vault
@@ -1115,7 +1115,7 @@ for example at the end of an event or when someone leaves.
 - It reads and returns no credential. It does not change the password (that
   is `user.reset_password`). It signs out one user only; the realm-wide
   `POST .../logout-all` is not offered.
-- Risk level `caution`, approval required, group `user_write`. The approval
+- Risk level `dangerous`, approval required, group `user_write`. The approval
   card shows the user as Keycloak stores it (see "One user, as Keycloak
   stores it"). On the
   broadcast feed it is a plain `write` (pinned in
@@ -1200,7 +1200,7 @@ console.
   each role directly after the change (read from
   `GET .../clients/{client-uuid}/roles/{role-name}/users`, up to 1000;
   "unknown" when MEHO cannot read it).
-- `keycloak.user.update` (caution). The user is found by `id` or the current
+- `keycloak.user.update` (dangerous). The user is found by `id` or the current
   `username`; the new values go in `changes`, with only `username`, `email`,
   `firstName` and `lastName` allowed. The handler reads the user, puts the
   fields on top, writes the user back and reads it again. Keycloak changes
@@ -1666,7 +1666,7 @@ password must be `accepted` and the old one `refused`.
   audit row. The description is cut short and the password masked.
 - The client must be public and allow direct access grants. `admin-cli` in
   `master` has them by default.
-- Risk level `caution`, approval required, group `user_login_check`. The op
+- Risk level `dangerous`, approval required, group `user_login_check`. The op
   reads nothing secret back, but each try writes a login event in Keycloak,
   and a refused try raises the user's failed-login count. The approval card
   shows the user, realm, client and Vault path.
@@ -1745,7 +1745,7 @@ it, the request waits for approval.
 `keycloak.realm.delete` removes a whole realm: every user, client, group and
 session in it goes at once. It is on the same `destructive` risk level as the
 other deletes, in the `realm_write` group. To stop logins but keep the realm,
-use `keycloak.realm.update` with `enabled: false`; that can be undone.
+use `keycloak.realm.update` with `enabled: false`.
 
 - **`realm` is required.** The op never falls back to the target's
   `managed_realm`.
@@ -1824,7 +1824,7 @@ Two ops in their own modules, registered by the same walk:
 
 - `keycloak.authflow.ensure_approval_flow` (`ops_authflow.py`, its
   registration metadata in `ops_authflow_schemas.py`) — risk
-  level `caution`, approval required, group `authflow_write`. It gives a
+  level `dangerous`, approval required, group `authflow_write`. It gives a
   realm that already runs the login flow `meho approval sign-in level` from
   the chart's realm file, names its level `meho-approve` (level 2) in the
   realm attribute `acr.loa.map`, and binds it as the browser flow of the client
@@ -2034,7 +2034,7 @@ code. An upgrade does not add it to an older realm (Keycloak 26.8.1:
 flows). Keycloak refuses a new step in a built-in flow.
 
 `keycloak.authflow.ensure_passkey_code_skip` (`ops_authflow_passkey.py`,
-metadata in `ops_authflow_passkey_schemas.py`) — risk level `caution`,
+metadata in `ops_authflow_passkey_schemas.py`) — risk level `dangerous`,
 approval required, group `authflow_write`, no params. On the target's
 managed realm:
 
@@ -2101,7 +2101,7 @@ as a plain `write` in `connectors/keycloak/op_classes.py`.
 
 `keycloak.authflow.ensure_approval_touch` (`ops_authflow_touch.py`, the
 flow shape and metadata in `ops_authflow_touch_schemas.py`) — risk level
-`caution`, approval required, group `authflow_write`, params `client_id`
+`dangerous`, approval required, group `authflow_write`, params `client_id`
 (only `meho-web`; the schema refuses another client) and `replace_custom_login` (default `false`). It gives a running realm what the chart's realm
 file gives a new one: the login flow `meho approval touch` with level 1
 (the normal login) and level 3 (`acr_values=meho-touch`, a passkey every

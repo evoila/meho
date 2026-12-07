@@ -15,7 +15,7 @@ Three read verbs for host-readiness checks. Before them the only way was
 * ``linux.http.head`` (group ``network``) -- send one HTTP HEAD request from
   the host with ``curl`` and return the status and the headers. The URL is an
   address the host connects to, so MEHO's address floor applies: it is
-  ``caution`` and waits for one approval (the other two are ``safe``). Returns
+  ``dangerous`` and waits for one approval (the other two are ``safe``). Returns
   ``{url, reachable, status_code, status_line, headers, curl_exit_code,
   error}``.
 
@@ -412,6 +412,9 @@ _TOOL_WHICH_OP = LinuxOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
 )
 
 _IDENTITY_SHOW_OP = LinuxOp(
@@ -482,6 +485,9 @@ _IDENTITY_SHOW_OP = LinuxOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
 )
 
 _HTTP_HEAD_OP = LinuxOp(
@@ -529,7 +535,7 @@ _HTTP_HEAD_OP = LinuxOp(
     },
     group_key="network",
     tags=("http", "network", "diagnostic", "linux"),
-    safety_level="caution",
+    safety_level="dangerous",
     requires_approval=True,
     llm_instructions={
         "when_to_call": (
@@ -557,6 +563,9 @@ _HTTP_HEAD_OP = LinuxOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=True,
 )
 
 

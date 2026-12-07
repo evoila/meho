@@ -73,8 +73,7 @@ _WHEN_TO_USE_REALM_WRITE = (
     "RealmRepresentation under ``representation``. Re-running a create is "
     "idempotent (a 409 already-exists is treated as success). "
     "``keycloak.realm.delete`` removes a whole realm for good (destructive: a "
-    "second person must approve, preview first); disabling it with "
-    "``keycloak.realm.update`` and ``enabled: false`` is the reversible choice. "
+    "second person must approve, preview first). "
     "To set the realm's mail server, send ``smtpServer`` (host, port, from, "
     "user, ...) in ``representation`` and give the SMTP password as "
     "``smtp_password_secret_ref``; a password inside ``smtpServer`` is refused. "
@@ -280,6 +279,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.realm.update",
@@ -316,7 +317,7 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         response_schema=_WRITE_CONFIRM_SCHEMA,
         group_key="realm_write",
         tags=("write", "realm", "keycloak"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         hard_to_undo="overwrites",
         changes_rights=True,
@@ -346,6 +347,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="write",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.client.create",
@@ -390,6 +393,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="write",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.client.update",
@@ -453,6 +458,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="write",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.client_scope.create",
@@ -476,7 +483,7 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         response_schema=_WRITE_CONFIRM_SCHEMA,
         group_key="client_scope_write",
         tags=("write", "client-scope", "keycloak"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         changes_rights=True,
         llm_instructions={
@@ -492,6 +499,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.protocol_mapper.create",
@@ -541,6 +550,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.user.create",
@@ -588,6 +599,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="write",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.user.reset_password",
@@ -638,6 +651,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="write",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.role_mapping.assign",
@@ -692,6 +707,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     # Group-lifecycle write ops (#3280) — metadata table lives in the sibling
     # ``ops_write_groups_schemas`` module (handlers in ``ops_write_groups``).
@@ -740,7 +757,7 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         response_schema=_WRITE_CONFIRM_SCHEMA,
         group_key="user_write",
         tags=("write", "user", "session", "keycloak"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         hard_to_undo="stops",
         changes_rights=True,
@@ -758,5 +775,7 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        caller_address=False,
     ),
 )

@@ -3,9 +3,12 @@
 
 """winsrv service ops — reads (``list`` / ``get`` safe) + lifecycle writes.
 
-``start`` / ``stop`` / ``restart`` are ``caution`` (recoverable service-state
-changes — satellite-executable only through the Stage-3 composed write gate,
-per the Initiative #3259 satellite table). Windows services are driven by the
+``start`` is ``caution`` (a service-state change, satellite-executable only
+through the Stage-3 composed write gate, per the Initiative #3259 satellite
+table); ``stop`` and ``restart`` are ``dangerous`` by their declared facts, so
+a satellite runner never runs them. ``start`` and ``restart`` can be undone.
+``stop`` declares ``cannot_be_undone``: stopping the SSH service cuts MEHO's
+own way into the host, and then MEHO cannot start it again. Windows services are driven by the
 ``Microsoft.PowerShell.Management`` cmdlets (``Get-Service`` /
 ``Start-Service`` / ``Stop-Service`` / ``Restart-Service``) over the shared
 PowerShell-over-SSH transport.
@@ -29,10 +32,13 @@ References
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.winsrv.ops import SSH_TRANSPORT_NOTE, WinsrvOp, normalise_json_rows
+from meho_backplane.operations.attribute_rules import Credential
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -150,7 +156,7 @@ async def winsrv_service_stop(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``winsrv.service.stop`` (caution) — ``Stop-Service``."""
+    """Handler for ``winsrv.service.stop`` (dangerous) — ``Stop-Service``."""
     return await _service_action(
         connector, target, params["name"], "Stop-Service", "stop", operator
     )
@@ -162,7 +168,7 @@ async def winsrv_service_restart(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``winsrv.service.restart`` (caution) — ``Restart-Service``."""
+    """Handler for ``winsrv.service.restart`` (dangerous) — ``Restart-Service``."""
     return await _service_action(
         connector, target, params["name"], "Restart-Service", "restart", operator
     )
@@ -210,18 +216,25 @@ def _action_op(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    credential: Credential | None = None,
+    caller_address: bool | None = None,
+    changes_rights: bool | None = None,
+    safety_level: Literal["caution", "dangerous", "destructive"],
+    requires_approval: bool = False,
 ) -> WinsrvOp:
-    """Build one caution-tier service lifecycle op (start / stop / restart)."""
+    """Build one service lifecycle op (start / stop / restart); its texts name its level."""
+    # Only ``stop`` cannot be undone; ``start`` and ``restart`` keep their released texts.
+    change = "a service-state change" if cannot_be_undone else "a recoverable service-state change"
+    undo_text = "MEHO cannot always undo this change." if cannot_be_undone else "Recoverable;"
     return WinsrvOp(
         op_id=op_id,
         handler_attr=handler_attr,
-        summary=f"{verb.capitalize()} a Windows service via ``{cmdlet}`` (caution).",
+        summary=f"{verb.capitalize()} a Windows service via ``{cmdlet}`` ({safety_level}).",
         description=(
             f"Runs ``{cmdlet} -Name <name>`` on the Windows Server host under "
             "``$ErrorActionPreference = 'Stop'`` and reads back the resulting "
-            f"service status. safety_level=caution (a recoverable service-state "
-            "change; the production-path gate is policy territory keyed on this "
-            "value)."
+            f"service status. safety_level={safety_level} ({change}; the production-path "
+            "gate is policy territory keyed on this value)."
         ),
         parameter_schema={
             "type": "object",
@@ -232,19 +245,22 @@ def _action_op(
         response_schema=_ACTION_RESPONSE_SCHEMA,
         group_key="services",
         tags=("write", "service", verb),
-        safety_level="caution",
-        requires_approval=False,
+        safety_level=safety_level,
+        requires_approval=requires_approval,
         effect=effect,
         deletes=deletes,
         cannot_be_undone=cannot_be_undone,
         runs_caller_code=runs_caller_code,
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
+        credential=credential,
+        changes_rights=changes_rights,
+        caller_address=caller_address,
         llm_instructions={
             "when_to_use": (
                 f"{verb.capitalize()} a named Windows service (e.g. restart "
-                "``MSSQLSERVER`` after a config change). Recoverable; "
-                "safety_level=caution. " + SSH_TRANSPORT_NOTE
+                f"``MSSQLSERVER`` after a config change). {undo_text} "
+                f"safety_level={safety_level}. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {"name": "Required. The service short name."},
             "output_shape": "{'name', 'action', 'status', 'op_class': 'write'}.",
@@ -275,6 +291,9 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate Windows services or find a service's short "
@@ -320,6 +339,9 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read one named Windows service's current state "
@@ -340,6 +362,10 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
+        safety_level="caution",
     ),
     _action_op(
         "winsrv.service.stop",
@@ -352,6 +378,11 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
+        safety_level="dangerous",
+        requires_approval=True,
     ),
     _action_op(
         "winsrv.service.restart",
@@ -364,5 +395,20 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
+        safety_level="dangerous",
     ),
 )
+
+
+def _service_stop_sentence(params: Mapping[str, Any]) -> str:
+    name = ps_single_quote(str(params.get("name")))
+    return (
+        f"Runs Stop-Service -Name {name} on the Windows server, then reads the "
+        "state of the service (Get-Service). MEHO cannot undo this change."
+    )
+
+
+register_effect_sentence("winsrv.service.stop", _service_stop_sentence)

@@ -79,6 +79,7 @@ References
 from __future__ import annotations
 
 import hashlib
+import io
 import ipaddress
 import re
 import shlex
@@ -90,10 +91,12 @@ import dns.name
 import dns.rdata
 import dns.rdataclass
 import dns.rdatatype
+import dns.tokenizer
 import dns.zone
 import structlog.contextvars
 
 from meho_backplane.connectors._shared.vault_creds import strip_credential_value
+from meho_backplane.connectors.base import ConnectorOwnMessage
 from meho_backplane.connectors.bind9._atomic import (
     AtomicApplyError,
     AtomicApplyResult,
@@ -120,6 +123,7 @@ __all__ = [
     "BIND9_RECORD_REMOVE_PARAMETER_SCHEMA",
     "RECORD_OPS",
     "RemoteCommandError",
+    "ZoneEditRefusedError",
     "ZoneResolutionError",
     "bind9_record_add",
     "bind9_record_delete",
@@ -671,6 +675,68 @@ def _zonefile_text(zone: dns.zone.Zone) -> str:
     return zone.to_text(relativize=False, want_origin=True)
 
 
+def _is_ttl_or_class(value: str) -> bool:
+    """Whether a record field before the type is a TTL or a class."""
+    if value[:1].isdigit():
+        return True
+    try:
+        dns.rdataclass.from_text(value)
+    except dns.rdataclass.UnknownRdataclass:
+        return False
+    return True
+
+
+class ZoneEditRefusedError(ValueError, ConnectorOwnMessage):
+    """``bind9.record.add`` refuses the zone file before anything is staged."""
+
+    message_in_summary = True
+
+
+#: The refusal when the zone file has no SOA record in the usual form.
+_SOA_NOT_USUAL = (
+    "MEHO changes a zone file only when it has one SOA record written in the "
+    "usual form (the word SOA, then the names and numbers). Write the SOA "
+    "record of this zone in that form and try again. Nothing was changed."
+)
+
+
+def _soa_serial_span(zonefile_text: str) -> tuple[int, int] | None:
+    """Return the start and end of the SOA serial in *zonefile_text*, or None.
+
+    Reads the text record by record with the dnspython tokenizer, so a
+    comment, a quoted text or another record never counts. The type field
+    of each record is turned into a type number, so ``SOA``, ``TYPE6`` and
+    both generic hex forms all count as an SOA record. The count runs on
+    the text, because dnspython keeps only one SOA record per name after a
+    parse. Only an SOA record in the usual form has a serial span: the type
+    written as ``SOA`` and its data as names and numbers, not as ``\\#``
+    and hex. Its serial is the third field after the type. None when the
+    text has not exactly one SOA record, or when that record is not in the
+    usual form.
+    """
+    stream = io.StringIO(zonefile_text)
+    tok = dns.tokenizer.Tokenizer(stream)
+    records: list[tuple[int, int] | None] = []
+    while not (token := tok.get(want_leading=True)).is_eof():
+        if not token.is_eol() and not token.value.startswith("$"):
+            token = tok.get()  # the field after the owner
+            while token.is_identifier() and _is_ttl_or_class(token.value):
+                token = tok.get()
+            if token.is_identifier() and dns.rdatatype.from_text(token.value) == dns.rdatatype.SOA:
+                usual = token.value.upper() == "SOA"
+                token = tok.get()
+                if not usual or token.value == r"\#":
+                    records.append(None)
+                else:
+                    tok.get()
+                    token = tok.get()
+                    end = stream.tell() - len(tok.ungotten_char or "")
+                    records.append((end - len(token.value), end))
+        while not token.is_eol_or_eof():
+            token = tok.get()
+    return records[0] if len(records) == 1 else None
+
+
 def _add_record_to_zonefile(
     zonefile_text: str,
     *,
@@ -682,14 +748,16 @@ def _add_record_to_zonefile(
 ) -> str:
     """Return new zonefile text with the requested record added.
 
-    Pure transformation -- parses *zonefile_text* with dnspython, adds
-    the record, bumps the SOA serial, returns the rendered text. Used
-    by :func:`bind9_record_add`.
+    Pure transformation, used by :func:`bind9_record_add`. Only the SOA
+    serial changes and one record line is added at the end, so the records
+    that exist keep their TTL and comments. The new record takes the TTL of
+    the records of the same name and type, else *default_ttl*. If the exact
+    record exists, only the serial goes up.
 
-    If a record with the exact (name, type, rdata) already exists,
-    the operation is idempotent: SOA serial bumps once, no duplicate
-    rdata. dnspython's ``Rdataset.add`` is a set-add (de-dupes by
-    canonical wire form).
+    Raises :class:`ZoneEditRefusedError` when the name is outside the zone,
+    when the text has not exactly one SOA record (counted in every form) or
+    that record is not in the usual form, or when the parsed edit is not the
+    zone before plus the record with the serial raised once.
     """
     origin = zone_name if zone_name.endswith(".") else zone_name + "."
     zone = dns.zone.from_text(
@@ -698,14 +766,45 @@ def _add_record_to_zonefile(
         relativize=False,
         check_origin=False,
     )
-    fqdn_abs = fqdn if fqdn.endswith(".") else fqdn + "."
-    name = dns.name.from_text(fqdn_abs)
+    zone_origin = zone.origin
+    assert zone_origin is not None, "zone parsed from text must carry an origin"
+    name = dns.name.from_text(fqdn if fqdn.endswith(".") else fqdn + ".")
+    if not name.is_subdomain(zone_origin):
+        raise ZoneEditRefusedError(
+            "The name is not inside the zone. Give a name that ends with the zone "
+            "name. Nothing was changed."
+        )
     rdtype = dns.rdatatype.from_text(record_type)
-    rds = zone.find_rdataset(name, rdtype, create=True)
     rdata = dns.rdata.from_text(dns.rdataclass.IN, rdtype, ip)
-    rds.add(rdata, ttl=default_ttl)
+    existing = zone.get_rdataset(name, rdtype)
+    ttl = existing.ttl if existing is not None else default_ttl
+    adds_a_line = existing is None or rdata not in existing
+
+    span = _soa_serial_span(zonefile_text)
+    if span is None:
+        raise ZoneEditRefusedError(_SOA_NOT_USUAL)
     _bump_soa_serial(zone)
-    return _zonefile_text(zone)
+    zone.find_rdataset(name, rdtype, create=True).add(rdata, ttl=ttl)
+    serial = zone.find_rdataset(zone_origin, dns.rdatatype.SOA)[0].serial
+    new_text = f"{zonefile_text[: span[0]]}{serial}{zonefile_text[span[1] :]}"
+    if adds_a_line:
+        if new_text and not new_text.endswith("\n"):
+            new_text += "\n"
+        new_text += (
+            f"{name.to_text()} {ttl} {_ZONE_CLASS} "
+            f"{dns.rdatatype.to_text(rdtype)} {rdata.to_text()}\n"
+        )
+    # Keep the edit only when its zone is the zone before plus the record.
+    try:
+        after = dns.zone.from_text(new_text, origin=origin, relativize=False, check_origin=False)
+    except dns.exception.DNSException:
+        after = None
+    if after is None or _zonefile_text(after) != _zonefile_text(zone):
+        raise ZoneEditRefusedError(
+            "MEHO could not prove that its edit of the zone file adds only the "
+            "record and raises the serial, so it changed nothing."
+        )
+    return new_text
 
 
 def _remove_record_from_zonefile(
@@ -1295,8 +1394,10 @@ async def bind9_record_add(
        disambiguated by the optional ``view`` param.
     2. Validate the IP matches the requested record type.
     3. Read the current zonefile (``cat <path>``).
-    4. Transform via :func:`_add_record_to_zonefile` (dnspython
-       parse + add + SOA bump + render).
+    4. Transform via :func:`_add_record_to_zonefile`: raise the SOA
+       serial and add one record line; every other line stays as it was.
+       A zone file this edit cannot change safely is refused with
+       :class:`ZoneEditRefusedError`, and nothing is staged.
     5. :func:`atomic_apply` stages the new zonefile, runs
        ``named-checkzone <zone> <path>``, ``rndc reload``, and the
        view-aware verify predicate; rolls back on any failure.
@@ -2179,6 +2280,9 @@ RECORD_OPS: tuple[Bind9Op, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     Bind9Op(
         op_id="bind9.record.add",
@@ -2203,10 +2307,13 @@ RECORD_OPS: tuple[Bind9Op, ...] = (
         llm_instructions=BIND9_RECORD_ADD_LLM_INSTRUCTIONS,
         effect="change",
         deletes=False,
-        cannot_be_undone=True,
+        cannot_be_undone=False,
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     Bind9Op(
         op_id="bind9.record.remove",
@@ -2234,6 +2341,9 @@ RECORD_OPS: tuple[Bind9Op, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     Bind9Op(
         op_id="bind9.record.delete",
@@ -2265,5 +2375,8 @@ RECORD_OPS: tuple[Bind9Op, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
 )

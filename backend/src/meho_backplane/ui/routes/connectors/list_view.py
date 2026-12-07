@@ -59,6 +59,7 @@ concern (operators tune the window; agents read the raw timestamp via
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Final, Literal
@@ -71,6 +72,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.db.engine import get_raw_session
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.targets.high_risk import high_risk_view
+from meho_backplane.targets.never_answered import NEVER_ANSWERED_TEXT, never_answered_ids
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
 from meho_backplane.ui.routes.connectors.operator import (
@@ -315,6 +317,7 @@ def _render_rows(
     targets: list[TargetORM],
     *,
     now: datetime,
+    never_answered: set[uuid.UUID],
     sort: _SortColumn,
     direction: _SortDirection,
 ) -> list[dict[str, object]]:
@@ -341,6 +344,7 @@ def _render_rows(
                 "high_risk_source": high_risk_source,
                 "last_probed_at": _coerce_utc_aware(t.updated_at),
                 "status": _target_status(t, now=now),
+                "never_answered": t.id in never_answered,
             }
         )
     if sort == _SortColumn.STATUS:
@@ -381,7 +385,10 @@ async def _render(
     )
     products = await _distinct_products(db_session, tenant_id=session_ctx.tenant_id)
     now = datetime.now(UTC)
-    rows = _render_rows(targets, now=now, sort=sort, direction=direction)
+    never_answered = await never_answered_ids(db_session, session_ctx.tenant_id, targets)
+    rows = _render_rows(
+        targets, now=now, never_answered=never_answered, sort=sort, direction=direction
+    )
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context = {
         "page_title": "Targets",
@@ -393,6 +400,7 @@ async def _render(
         # render (otherwise per-row calls to ``datetime.now`` would
         # drift across millisecond boundaries).
         "now_utc": now,
+        "never_answered_text": NEVER_ANSWERED_TEXT,
         "product_options": products,
         "product_filter": product_filter or "",
         "sort": sort,

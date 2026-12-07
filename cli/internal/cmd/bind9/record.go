@@ -230,7 +230,7 @@ func newRecordRemoveCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "remove <fqdn>",
-		Short: "Remove the A/AAAA records at an FQDN (a second person must approve)",
+		Short: "Remove the A/AAAA records at an FQDN (waits for approval)",
 		Long: "remove dispatches bind9.record.remove against the connector_id=\n" +
 			"\"bind9-ssh-9.x\" connector. Removes the A and AAAA rdatasets\n" +
 			"at <fqdn> via the same atomic-apply primitive as record.add\n" +
@@ -244,8 +244,8 @@ func newRecordRemoveCmd() *cobra.Command {
 			"as `record add`).\n\n" +
 			"bind9.record.remove is on the destructive risk level. So the command\n" +
 			"first previews the removal, then sends it with the preview_hash. The\n" +
-			"request then waits until a second person approves it (status=\n" +
-			"awaiting_approval). Approving it runs the removal. If the preview\n" +
+			"request then waits for approval (status=awaiting_approval).\n" +
+			"Approving it runs the removal. If the preview\n" +
 			"fails, the command stops and shows why; nothing is sent.\n\n" +
 			"Exit codes mirror meho operation call.",
 		Example: "  meho bind9 record remove esx-1.example.test --zone example.test --target vcf-router-bind9\n" +

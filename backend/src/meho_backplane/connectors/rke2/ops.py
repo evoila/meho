@@ -33,6 +33,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from meho_backplane.operations.attribute_rules import Credential
+
 __all__ = ["RKE2_OPS", "SSH_TRANSPORT_NOTE", "Rke2Op", "_rke2_ops"]
 
 
@@ -76,7 +78,7 @@ class Rke2Op:
     #: What a call can do for good (``register_typed_operation``): delete,
     #: stop or overwrite something, and whether it gives or takes rights.
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool = False
+    changes_rights: bool | None = None
     #: What a call does (``register_typed_operation``). None means "not declared".
     effect: Literal["read", "change"] | None = None
     deletes: bool | None = None
@@ -84,6 +86,8 @@ class Rke2Op:
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
 
 
 #: The identity canary. ``rke2.about`` wraps :meth:`fingerprint`.
@@ -127,6 +131,9 @@ _RKE2_ABOUT_OP = Rke2Op(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator wants to identify the RKE2 node "

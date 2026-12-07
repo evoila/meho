@@ -29,6 +29,7 @@ from sqlalchemy import select
 import meho_backplane.checks.dashboard_edit as dashboard_edit
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.checks import AssertionSpec
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, Sensor, SensorResult, Tenant
 from meho_backplane.main import app
@@ -351,6 +352,86 @@ async def test_sensor_edit_hides_secret_named_params_in_audit(client: TestClient
     payload = (await _sensor_audit(sensor_id))[0]
     assert "made-up-pw-123" not in str(payload)
     assert payload["after"]["params"]["folder"] == "a"
+
+
+def _host_rule(value: object) -> dict[str, Any]:
+    """A rule that counts the rows whose ``on`` field is *value*, as a create stores it."""
+    rule: dict[str, Any] = AssertionSpec.model_validate(
+        {
+            "select": {
+                "path": "$[*]",
+                "aggregate": "count",
+                "where": {"field": "on", "op": "eq", "value": value},
+            },
+            "compare": {"type": "threshold", "op": "gt", "critical": 0},
+        }
+    ).model_dump(mode="json")
+    return rule
+
+
+async def _seed_host_rule_sensor(value: object) -> UUID:
+    sensor_id = await _seed_sensor(name="hosts")
+    async with get_sessionmaker()() as session:
+        row = await session.get(Sensor, sensor_id)
+        assert row is not None
+        row.assertion = _host_rule(value)
+        await session.commit()
+    return sensor_id
+
+
+async def _stored_where_value(sensor_id: UUID) -> object:
+    async with get_sessionmaker()() as session:
+        row = await session.get(Sensor, sensor_id)
+        assert row is not None
+        return row.assertion["select"]["where"]["value"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("old", "new"), [(1, True), (True, 1), (0, False)])
+async def test_sensor_edit_of_only_the_type_of_a_filter_value_is_stored(
+    client: TestClient, old: object, new: object
+) -> None:
+    await _setup()
+    sensor_id = await _seed_host_rule_sensor(old)
+    key = make_rsa_keypair("kid-sensor-where-type")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        resp = client.patch(
+            f"/api/v1/sensors/{sensor_id}",
+            json={"assertion": _host_rule(new)},
+            headers=_headers(key),
+        )
+    assert resp.status_code == 200, resp.text
+    shown = resp.json()["assertion"]["select"]["where"]["value"]
+    stored = await _stored_where_value(sensor_id)
+    assert (shown, type(shown)) == (new, type(new))
+    assert (stored, type(stored)) == (new, type(new))
+    payload = (await _sensor_audit(sensor_id))[0]
+    assert payload["after"]["assertion"]["select"]["where"]["value"] is new
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [1, True])
+async def test_sensor_edit_with_the_same_filter_value_and_type_writes_nothing(
+    client: TestClient, value: object
+) -> None:
+    await _setup()
+    sensor_id = await _seed_host_rule_sensor(value)
+    key = make_rsa_keypair("kid-sensor-where-same")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        resp = client.patch(
+            f"/api/v1/sensors/{sensor_id}",
+            json={"assertion": _host_rule(value)},
+            headers=_headers(key),
+        )
+    assert resp.status_code == 200, resp.text
+    due = datetime.fromisoformat(resp.json()["next_fire_at"])
+    assert _naive(due) > _naive(datetime.now(UTC)) + timedelta(minutes=30)
+    stored = await _stored_where_value(sensor_id)
+    assert (stored, type(stored)) == (value, type(value))
+    payload = (await _sensor_audit(sensor_id))[0]
+    assert payload.get("after") in (None, {})
 
 
 @pytest.mark.parametrize(

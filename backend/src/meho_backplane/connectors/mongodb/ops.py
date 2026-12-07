@@ -33,6 +33,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from meho_backplane.operations.attribute_rules import Credential
+
 __all__ = ["MONGO_OPS", "MONGO_WHEN_TO_USE_BY_GROUP", "MongoOp"]
 
 
@@ -64,6 +66,9 @@ class MongoOp:
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
+    changes_rights: bool | None = None
 
 
 #: Curated ``when_to_use`` blurbs per group. ``register_typed_operation``
@@ -165,6 +170,9 @@ _DATABASES = MongoOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call first to see the databases on a MongoDB instance and their "
@@ -197,6 +205,9 @@ _COLLECTIONS = MongoOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call to enumerate the collections in a database before reading their stats/indexes."
@@ -229,6 +240,9 @@ _DB_STATS = MongoOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": "Call to see a database's data/storage/index sizes and object counts.",
         "parameter_hints": {"database": "The database to inspect."},
@@ -262,6 +276,9 @@ _COLLECTION_STATS = MongoOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": "Call to see a single collection's size, storage, and per-index sizes.",
         "parameter_hints": {
@@ -299,6 +316,9 @@ _INDEXES = MongoOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call to inspect a collection's indexes, including TTL 'expireAfterSeconds'."
@@ -336,6 +356,9 @@ _COUNT = MongoOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": "Call for a fast, metadata-based document count (not a full scan).",
         "parameter_hints": {
@@ -371,6 +394,9 @@ _SERVER_STATUS = MongoOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call to triage live server health: connections, opcounters, memory, storage engine."
@@ -410,6 +436,9 @@ _REPLICA_STATUS = MongoOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": "Call to check replica-set health, membership, and which member is primary.",
         "parameter_hints": {},
@@ -449,6 +478,9 @@ _CURRENT_OPS = MongoOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call to triage live activity: the long-running or lock-waiting "

@@ -55,6 +55,7 @@ from meho_backplane.checks.service import (
     SensorOperationNotFoundError,
     SensorRequiresSafeOperationError,
     SensorResultsCursorError,
+    SensorTargetNeverAnsweredError,
 )
 from meho_backplane.input_refusal import refusal_text
 from meho_backplane.mcp.registry import ToolDefinition, ToolSurface, register_mcp_tool
@@ -227,6 +228,8 @@ async def _create_handler(
     except SensorRequiresSafeOperationError as exc:
         raise McpInvalidParamsError(exc.error_code) from exc
     except SensorConnectorMismatchError as exc:
+        raise McpInvalidParamsError(f"{exc.error_code}: {exc}") from exc
+    except SensorTargetNeverAnsweredError as exc:
         raise McpInvalidParamsError(f"{exc.error_code}: {exc}") from exc
     except SensorRunnerBindingError as exc:
         raise McpInvalidParamsError(exc.error_code) from exc

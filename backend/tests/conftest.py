@@ -420,13 +420,13 @@ _MODEL_CACHE_SEED_ENV: Final = "MEHO_TEST_MODEL_CACHE_SEED"
 def _copy_model_cache_seed(seed: str, cache_dir: Path) -> None:
     """Copy the filled model cache ``seed`` into ``cache_dir``.
 
-    A seed that is set but missing or empty stops the run: the tests
+    A seed that is set but holds no model file stops the run: the tests
     would otherwise fall back to the slow download without a sign.
     The HuggingFace cache links each model file to its blob with a
     relative symlink, so the links are copied as links.
     """
     seed_dir = Path(seed)
-    if not seed_dir.is_dir() or not any(seed_dir.iterdir()):
+    if not _holds_model_file(seed_dir):
         pytest.fail(
             f"{_MODEL_CACHE_SEED_ENV}={seed!r} is not a filled model cache. "
             "Fill it first with `python -m meho_backplane.retrieval.warm` "
@@ -434,6 +434,15 @@ def _copy_model_cache_seed(seed: str, cache_dir: Path) -> None:
             pytrace=False,
         )
     shutil.copytree(seed_dir, cache_dir, symlinks=True, dirs_exist_ok=True)
+
+
+def _holds_model_file(seed_dir: Path) -> bool:
+    """Return whether ``seed_dir`` holds a readable ONNX model file.
+
+    ``is_file`` follows the HuggingFace cache's symlinks, so a link
+    whose blob is missing does not count.
+    """
+    return seed_dir.is_dir() and any(path.is_file() for path in seed_dir.rglob("*.onnx"))
 
 
 @pytest.fixture(autouse=True)
@@ -1668,6 +1677,28 @@ def person_token_writes_run_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     from meho_backplane.operations import _validate
 
     monkeypatch.setattr(_validate, "_person_park_reason", lambda _operator, _descriptor: None)
+
+
+@pytest.fixture
+def marked_writes_run_at_once(
+    monkeypatch: pytest.MonkeyPatch, person_token_writes_run_at_once: None
+) -> None:
+    """Also let a person's op with the approval mark run at once, unless it is ``destructive``.
+
+    For a suite that checks the shape of an executed write whose operation
+    waits for approval because its declared facts moved its level up. The
+    wait itself is pinned in the approval table snapshot and the policy tests.
+    """
+    from meho_backplane.operations import _validate
+
+    real = _validate._non_agent_park_reason
+
+    def _reason(operator: Any, descriptor: Any, **kwargs: Any) -> str | None:
+        if descriptor.safety_level == "destructive":
+            return real(operator, descriptor, **kwargs)
+        return None
+
+    monkeypatch.setattr(_validate, "_non_agent_park_reason", _reason)
 
 
 @pytest.fixture(autouse=True)

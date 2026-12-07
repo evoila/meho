@@ -28,11 +28,13 @@ the session row and a respx-mocked discovery + JWKS endpoint.
 from __future__ import annotations
 
 import asyncio
+import html
 import uuid
 import warnings
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import respx
@@ -617,12 +619,13 @@ def test_live_feed_stream_carries_the_page_tenant(
 
     page = client.get("/ui/broadcast")
     assert page.status_code == 200, page.text
-    stream_url = f"/ui/broadcast/stream?meho_tenant={_TENANT_A}"
-    assert f'sse-connect="{stream_url}"' in page.text
+    stream_url = html.unescape(page.text.split('sse-connect="', 1)[1].split('"', 1)[0])
+    assert stream_url.startswith("/ui/broadcast/stream?")
+    assert parse_qs(urlsplit(stream_url).query)["meho_tenant"] == [str(_TENANT_A)]
     assert 'x-on:htmx:sse-error="onSseError()"' in page.text
     wall = client.get("/ui/broadcast?wall=1")
     assert f'data-meho-tenant="{_TENANT_A}"' in wall.text
-    assert f'sse-connect="{stream_url}"' in wall.text
+    assert f'sse-connect="{html.escape(stream_url)}"' in wall.text
 
     # The first connection streams tenant A.
     assert client.get(stream_url).status_code == 200

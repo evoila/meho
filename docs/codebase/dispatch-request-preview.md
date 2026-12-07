@@ -64,13 +64,17 @@ The backplane switch `PREVIEW_TYPED_WRITES` (an env var, off by default)
 widens the synthetic preview to more typed writes. It changes what an agent
 sees, so it stays off until a before-and-after measurement shows it helps.
 
-- **Off:** the same answers, the same `preview_hash` values and the same
-  tool texts as before the switch existed. The rules above hold.
+- **Off (the default):** the rules above hold, for the answers and for
+  the tool texts. A typed or composite op previews when it is destructive,
+  or when it needs approval, is not a credential-class op and is not
+  `targets.register` at its built-in risk level. Every other one answers
+  `unavailable`.
 - **On:**
   - A typed or composite op that is not a read previews, also when it does
-    not carry `requires_approval`. Example: `targets.register` runs at once
+    not carry `requires_approval`. Example: `msad.ou.create` runs at once
     only from the web interface. A call with a token (CLI, MCP, an agent)
-    waits for approval. A `safe` typed op is a read and stays `unavailable`.
+    waits for approval. A `safe` typed op that needs no approval stays
+    `unavailable`, also a write such as `gh.composite.issue_create`.
   - A credential-class op with its own preview builder previews too.
     Example: `keycloak.user.reset_password`. The preview shows only the
     builder's plan as `proposed_effect`. `redacted_body` is `null`: the
@@ -87,6 +91,20 @@ sees, so it stays off until a before-and-after measurement shows it helps.
   - The `preview_operation` tool text says the new rule (full and short
     text). The registered text is the "off" text, so the reference docs
     show it.
+  - **What the call does.** Each of the 16 ops that got their approval
+    mark with their level move registers a short text next to its
+    handler, with `operations/effect_sentence.register_effect_sentence`. Its card has
+    `what_it_does` and `params_echo` (the params, with each default the
+    call will use; `{}` for a call with no params). The text says what the
+    call sends, what MEHO checks before it sends, and "MEHO cannot undo
+    this change." when the op declares `cannot_be_undone`. It promises
+    nothing about what the target does later. The params go through the
+    secret rule and the tenant's redaction rule first; the defaults are
+    built from that result. Nothing is read from the target. The approval
+    request always holds this card. The agent gets it only while the
+    switch is on. Off, the agent's preview and its read of the approval
+    request (REST and MCP, list and single read) are the generic params
+    echo (`proposed_effect_for_agent`).
 - **Params that make a call wait** (`declare_wait_when_set`) do not
   change this rule. `preview_dispatch` decides whether the op previews
   before it raises the descriptor for such params. So with the switch off,
@@ -99,7 +117,21 @@ sees, so it stays off until a before-and-after measurement shows it helps.
 - **Code:** `_is_previewable` and `is_credential_builder_op` in
   `operations/_request_preview.py`; the tool text in
   `mcp/tools/_preview_typed_writes_text.py`. Tests:
-  `tests/test_operations_preview_typed_writes.py`.
+  `tests/test_operations_preview_typed_writes.py`, and
+  `tests/test_preview_tool_text_is_true.py`: it reads the tool text (full
+  and short) with the switch off and on, asks the agent preview of every
+  built-in typed or composite operation, and checks the answer against
+  the text. A preview counts only as `status="ok"` with a `preview_hash`,
+  from a valid input (the params of `tests/test_effect_sentences.py` or
+  the first example of the op's own schema). An op with no such input
+  gets its own test, which names each error it accepts and why. The kinds
+  that get no preview come from the code: the credential classes (an op
+  that writes, makes, reads or uses a credential),
+  `operations/preview_needs_switch.py` (`targets.register` at its built-in
+  risk level, named in the text while the switch is off) and, with the
+  switch on, a `safe` op that needs no approval. The test also raises the
+  risk level of `targets.register` to `destructive`, the way an admin
+  does, and checks that it previews.
 
 ## Key types
 
@@ -307,11 +339,13 @@ carries, unhashed: `safety_level` (`safe` / `caution` / `dangerous` /
 policy gate for this caller and target, and `policy_reason` (the gate's
 reason, or `null` when it gives none — a person's call that runs at once).
 The CLI prints them as one plain line, for example
-"Risk level: dangerous. This call waits for approval. A second person must
-approve it." The CLI adds the last sentence only for `dangerous` and
-`destructive` (#4963): the requester can never approve those. At a lower
-level the requester may approve their own call when self-approval is
-turned on (`APPROVAL_ALLOW_SELF_APPROVAL=true`). Why: before #4923 a
+"Risk level: dangerous. This call waits for approval." The line names no
+approver: who may approve depends on the caller's role and the approve
+rule (an admin may approve the own call, an Operator may not), and the
+preview answer does not carry that. `meho policy explain` and
+`meho approvals show` say who may approve. For an operation set to always
+wait, `policy_reason` is "the operation is set to always wait for
+approval". Why: before #4923 a
 preview looked the same whether the call would run at once or wait for
 approval, and an operator in a lab only found out with a second command
 (`meho operation search --op-id`).

@@ -49,6 +49,10 @@ requester starts a new run of the operation.
 Credential writes keep their params only in one-time encrypted custody, which
 the first run deletes. A re-run of one must send the params again; they must
 match ``params_hash``.
+
+A re-run never comes from a console value page. So a re-run whose params
+send ``reveal_secret: true`` is refused before the claim
+(:class:`RerunRevealRefusedError`): it writes its row and nothing runs.
 """
 
 from __future__ import annotations
@@ -69,6 +73,8 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus, AuditEventClass
 from meho_backplane.operations._audit import work_ref_var
+from meho_backplane.operations._errors import result_audit_commit_failed, result_denied
+from meho_backplane.operations._secret_values import asks_reveal
 from meho_backplane.operations._validate import params_hash_matches
 from meho_backplane.operations.approval_object_check import object_changed_since_request
 from meho_backplane.operations.approval_queue import (
@@ -97,6 +103,7 @@ from meho_backplane.operations.approved_run_rights import (
 from meho_backplane.operations.approved_step_check import approved_step_refusal
 from meho_backplane.operations.grant_approval import grant_changed_since_request
 from meho_backplane.operations.op_class_of import request_op_class
+from meho_backplane.operations.reveal_console_only import may_return_secret_values, reveal_refusal
 from meho_backplane.operations.role_floors import reader_change_refusal
 from meho_backplane.operations.uncertain_outcome import (
     LOGIN_ENDED_ADVICE,
@@ -114,6 +121,7 @@ __all__ = [
     "RerunOutcome",
     "RerunParamsRequiredError",
     "RerunRefusal",
+    "RerunRevealRefusedError",
     "RerunRightsRefusedError",
     "RerunRoleTooLowError",
     "rerun_failed_request",
@@ -245,6 +253,20 @@ class RerunParamsRequiredError(ApprovalError):
         self.request_id = request_id
 
 
+class RerunRevealRefusedError(ApprovalError):
+    """A re-run sent with ``reveal_secret: true`` is refused; nothing ran.
+
+    *result* is the answer: the refusal (``status: "denied"``), or the audit
+    failure error with ``execution_outcome: "not_started"`` when the row of
+    the refusal could not be saved. The request stays approved.
+    """
+
+    def __init__(self, request_id: uuid.UUID, result: OperationResult) -> None:
+        super().__init__(result.error or "")
+        self.request_id = request_id
+        self.result = result
+
+
 @dataclass(frozen=True)
 class RerunOutcome:
     """A re-run that ran: its attempt number and the run result."""
@@ -351,6 +373,34 @@ async def _refuse(
         operator_sub=operator.sub,
     )
     return error
+
+
+async def _refuse_reveal(operator: Operator, request: ApprovalRequest) -> RerunRevealRefusedError:
+    """Refuse a re-run sent with ``reveal_secret: true``, after its row is saved.
+
+    A person's token and a service login get ``reveal_console_only`` and the
+    fixed sentence; an agent gets the agent refusal of release v0.49.0
+    (:func:`~meho_backplane.operations.reveal_console_only.reveal_refusal`).
+    When the row cannot be saved, the answer is the audit failure error.
+    """
+    code, text = reveal_refusal(operator)
+    refused = result_denied(request.op_id, text, 0.0, reason_code=code)
+    try:
+        return cast(
+            RerunRevealRefusedError,
+            await _refuse(
+                operator,
+                request,
+                RerunRevealRefusedError(request.id, refused),
+                code=code,
+                status=_FORBIDDEN_STATUS_CODE,
+            ),
+        )
+    except Exception:
+        _log().exception("approval_rerun_refusal_audit_failed", approval_request_id=str(request.id))
+        return RerunRevealRefusedError(
+            request.id, result_audit_commit_failed(request.op_id, 0.0, not_started=True)
+        )
 
 
 async def _refuse_other_caller(
@@ -638,6 +688,7 @@ async def rerun_failed_request(
         RerunNeedsNewApprovalError: Something changed since the approval.
         RerunRightsRefusedError: A new call of the caller would be refused now.
         RerunRoleTooLowError: The caller's role is below ``operator``.
+        RerunRevealRefusedError: The params send ``reveal_secret: true``.
     """
     from meho_backplane.db.engine import get_sessionmaker
     from meho_backplane.mcp.registry import role_at_least
@@ -655,6 +706,8 @@ async def rerun_failed_request(
     await _check_caller(operator, request, role_too_low=role_too_low)
 
     effective_params, target, reveal_secret = await _check_rerun(operator, request, params)
+    if asks_reveal(params) and not may_return_secret_values(operator):
+        raise await _refuse_reveal(operator, request)
 
     attempt = await _claim_rerun(operator, request)
     if attempt is None:

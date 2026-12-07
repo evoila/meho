@@ -223,6 +223,8 @@ _LIFECYCLE_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "none",
+        "caller_address": False,
         "handler": vault_auth_userpass_disable,
         "summary": "Switch a userpass login off without deleting it.",
         "description": (
@@ -244,6 +246,8 @@ _LIFECYCLE_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "none",
+        "caller_address": False,
         "handler": vault_auth_userpass_enable,
         "summary": "Switch a disabled userpass login back on.",
         "description": (
@@ -279,6 +283,8 @@ async def register_vault_userpass_lifecycle_operations(
             runs_caller_code=spec["runs_caller_code"],
             turns_off_safeguard=spec["turns_off_safeguard"],
             interrupts_service=spec["interrupts_service"],
+            credential=spec.get("credential"),
+            caller_address=spec.get("caller_address"),
             handler=spec["handler"],
             summary=spec["summary"],
             description=spec["description"],
@@ -290,7 +296,7 @@ async def register_vault_userpass_lifecycle_operations(
             safety_level="dangerous",
             requires_approval=True,
             hard_to_undo=spec.get("hard_to_undo"),
-            changes_rights=spec.get("changes_rights", False),
+            changes_rights=spec.get("changes_rights"),
             llm_instructions=spec["llm_instructions"],
             embedding_service=embedding_service,
         )

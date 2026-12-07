@@ -848,6 +848,43 @@ person's sign-in to read the target's secret and has none, for any secret
 store. It is a subclass of `VaultCredentialsReadError`. The scheduled topology
 run counts it as a skipped target, not a failure (see `topology.md`).
 
+`register_typed_operation` in the kit takes the optional `level_reason`
+(kit 1.15): one line that says why a level is above the rule table. A pack
+operation that leaves out a fact keeps its level and its approval mark.
+MEHO writes one warning at registration, `operation_facts_warning`, that
+names the missing facts. The level does not change. A pack level below the
+table, with all nine facts declared, also stays, with the same warning. A
+pack operation is never left out by these checks
+(`policy-classification.md`, "Registration checks the level").
+
+From kit 1.16 it also takes `credential` (`none`, `read`, `mint`, `write`
+or `use`) and `caller_address`. Both are optional and given only by name,
+so the kit version goes up by its second number. A pack operation that
+leaves `credential` or `caller_address` out gets the same warning, and
+keeps its level and its approval mark. `changes_rights` keeps the default
+`False` of the released kit: the kit's `register_typed_operation` passes
+it on to the core. Only the core's own function, which the built-in
+operations call, has the default `None` ("not declared"), so a built-in
+operation that leaves it out is left out at registration.
+
+The decisions that read `changes_rights` read an empty value of a pack
+operation as no: `changes_rights_in_force` (`policy/fixed_rules.py`), and
+through it the fixed rules, the rules for personal agents and the step
+rules of a run. `level_in_force` (`policy/level.py`) reads an empty value
+as yes for the high-risk raise, and no decision of MEHO calls it in this
+version.
+
+From kit 1.17 `register_preview_builder` takes the optional
+`blast_radius` (given only by name, default `False`). A package sets it to
+`True` when its preview gives the "what else is affected" block
+(`BLAST_RADIUS_KEY` in `operations/_preview.py`) for every call. The level
+code asks `has_blast_radius_preview(op_id)`; the input of a call never sets
+it. A pack operation that declares `cannot_be_undone=True` and registers
+below `destructive` is `destructive` in force with the mark, and
+`dangerous` with every call waiting for a person without it
+(`policy-classification.md`, "The blast-radius mark of a preview"). No
+decision of MEHO reads it in this version.
+
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,
 `trace_response_body`, `_get_json`, `_post_json`), `PreviewContext`

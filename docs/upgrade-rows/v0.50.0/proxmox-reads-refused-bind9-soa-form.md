@@ -1,0 +1,5 @@
+## Note
+`proxmox.api.get` refuses three paths with `invalid_params` and sends no request: `nodes/<node>/qemu/<vmid>/agent/exec-status`, `nodes/<node>/storage/<storage>/file-restore/list` and `nodes/<node>/storage/<storage>/file-restore/download`. In v0.49.0 these calls waited for a person. No MEHO operation reads the output of a guest command started through `proxmox.api.write`. `bind9.record.add` changes only the SOA serial and adds one line, so every other line of the zone file keeps its bytes and comments. It refuses a zone file whose SOA record is not written in the usual form (the word `SOA`, then names and numbers; not `TYPE6` and not hex data), and changes nothing there.
+
+## Action
+A script, agent or sensor that calls one of the three paths gets `invalid_params`: read the output of a guest command, and files from a backup, in Proxmox itself. If a zone file writes its SOA record as `TYPE6` or as hex data, write that record in the usual form once before the next `bind9.record.add`. No schema action.

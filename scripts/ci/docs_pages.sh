@@ -3,7 +3,7 @@
 # shellcheck shell=bash
 #
 # Helpers for the two scripts that write the gh-pages branch:
-# docs_deploy.sh (a tag) and docs_republish.sh (main). They run in two
+# docs_deploy.sh (a tag) and docs_publish_dev.sh (main). They run in two
 # concurrency groups of .github/workflows/docs-site.yml, so one can push
 # gh-pages while the other builds. Then the second push is refused, and
 # the script fetches gh-pages again and builds again on top of it.

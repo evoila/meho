@@ -207,7 +207,7 @@ def _mount_client_and_roles(
 _EXPECTED = {
     "keycloak.role_mapping.client.assign": "dangerous",
     "keycloak.role_mapping.client.remove": "dangerous",
-    "keycloak.user.update": "caution",
+    "keycloak.user.update": "dangerous",
     "keycloak.user.credential.delete": "dangerous",
 }
 

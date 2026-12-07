@@ -115,6 +115,7 @@ from meho_backplane.connectors._shared.log_host import (
     UNPARSEABLE_ADDRESS,
     UNREADABLE_LOCATION_ERRORS,
     host_for_log,
+    is_redirect_status,
     unreadable_location_error,
 )
 from meho_backplane.connectors._shared.login_mark import (
@@ -902,6 +903,52 @@ def change_sent_once_before() -> Iterator[None]:
         _change_sent_before.reset(token)
 
 
+#: Set while an operation sends a request that follows no redirect
+#: (:func:`follow_no_redirect`).
+_follow_no_redirect: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "meho_follow_no_redirect", default=False
+)
+
+
+@contextlib.contextmanager
+def follow_no_redirect() -> Iterator[None]:
+    """Give back a redirect answer to the requests sent inside, unfollowed.
+
+    For an operation that reads only the path it was given. The caller's
+    ``raise_for_status`` then ends the call on the 3xx answer, with the
+    refusal text of a redirect MEHO does not follow (host names only). A
+    login sent inside the block follows a redirect on the same origin, as
+    everywhere. Every request outside the block keeps the normal rule.
+    """
+    token = _follow_no_redirect.set(True)
+    try:
+        yield
+    finally:
+        _follow_no_redirect.reset(token)
+
+
+async def _refused_answer_without_body(response: httpx.Response) -> httpx.Response:
+    """Close *response* unread; return its status and ``Location`` with no body.
+
+    MEHO reads no body of a redirect answer that it does not follow. The
+    caller gets one answer with the status and the ``Location`` only, if the
+    answer has one. The ``Location`` keeps the bytes it came with, also when
+    they are not plain ASCII.
+    """
+    await response.aclose()
+    location = [
+        (name, value) for name, value in response.headers.raw if name.lower() == b"location"
+    ]
+    refused = httpx.Response(
+        status_code=response.status_code,
+        headers=location,
+        content=b"",
+        request=response.request,
+    )
+    refused.history = response.history
+    return refused
+
+
 @contextlib.contextmanager
 def last_send_of_a_change() -> Iterator[None]:
     """Mark the change request sent inside as the second and last send.
@@ -1091,9 +1138,14 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
         history: list[httpx.Response] = []
         hop_start = self._hop_span_start()
         response = await super().send(request, stream=stream, auth=auth, follow_redirects=False)
+        # An operation that reads only the path it sent follows no redirect.
+        # MEHO closes each 3xx answer of it unread; the caller ends the call.
+        follows_none = _follow_no_redirect.get() and not is_login
         while True:
             response.history = list(history)
             if not response.has_redirect_location:
+                if follows_none and is_redirect_status(response.status_code):
+                    return await _refused_answer_without_body(response)
                 return response
             # ``next_request`` is httpx's own correctly-built follow-up
             # request (method downgrade on 301/302, body/headers carried on
@@ -1112,7 +1164,20 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
                         request.url, next_request.url if next_request is not None else None
                     ),
                 )
+                if follows_none:
+                    return await _refused_answer_without_body(response)
                 return response
+            if follows_none:
+                # The operation reads only the path it sent; the caller ends
+                # the call on this answer. Host names only, as above.
+                logger.warning(
+                    "connector_redirect_not_followed_by_operation",
+                    method=request.method,
+                    status_code=response.status_code,
+                    from_url=host_for_log(request.url),
+                    location=host_for_log(next_request.url),
+                )
+                return await _refused_answer_without_body(response)
             if is_change and (
                 len(history) >= max_hops
                 or not _change_may_be_sent_again(

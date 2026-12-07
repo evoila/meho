@@ -323,6 +323,8 @@ USER_REQUIRED_ACTION_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id=OTP_STATUS_OP_ID,
@@ -370,6 +372,9 @@ USER_REQUIRED_ACTION_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
 )
 

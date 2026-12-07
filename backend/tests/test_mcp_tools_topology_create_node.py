@@ -50,6 +50,7 @@ from meho_backplane.mcp.registry import get_tool
 from meho_backplane.mcp.schemas import INVALID_PARAMS
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
+    approve_and_run,
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
     isolated_registry,  # noqa: F401 — pytest-discovered autouse fixture
     required_settings_env,  # noqa: F401 — pytest-discovered autouse fixture
@@ -88,6 +89,19 @@ def _create_node_call(client: TestClient, call_id: int, arguments: dict[str, Any
             "params": {"name": "meho_topology_create_node", "arguments": arguments},
         },
     )
+
+
+async def _approved(response: Any) -> dict[str, Any]:
+    """Check that the write waits for approval, approve it, and return its result.
+
+    A topology write has the approval mark, so its MCP call waits.
+    """
+    body = response.json()
+    assert body["result"]["isError"] is False, body
+    result = await approve_and_run(json.loads(body["result"]["content"][0]["text"]))
+    assert result.status == "ok", result
+    assert isinstance(result.result, dict)
+    return result.result
 
 
 def _annotate_call(client: TestClient, call_id: int, arguments: dict[str, Any]) -> Any:
@@ -232,9 +246,7 @@ async def test_create_node_inserts_row_and_returns_was_created_true(
         },
     )
 
-    body = response.json()
-    assert body["result"]["isError"] is False
-    payload = json.loads(body["result"]["content"][0]["text"])
+    payload = await _approved(response)
     assert payload["kind"] == "vault-role"
     assert payload["name"] == "example-vault"
     assert payload["source"] == "curated"
@@ -266,15 +278,17 @@ async def test_create_node_is_idempotent_on_repeat(
     """A second tools/call with the same (kind, name) → was_created=false."""
     client, _op = client_with_operator
 
-    first = _create_node_call(client, 20, {"kind": "vault-role", "name": "example-vault"})
-    second = _create_node_call(
-        client,
-        21,
-        {"kind": "vault-role", "name": "example-vault", "note": "second"},
+    first_payload = await _approved(
+        _create_node_call(client, 20, {"kind": "vault-role", "name": "example-vault"})
+    )
+    second_payload = await _approved(
+        _create_node_call(
+            client,
+            21,
+            {"kind": "vault-role", "name": "example-vault", "note": "second"},
+        )
     )
 
-    first_payload = json.loads(first.json()["result"]["content"][0]["text"])
-    second_payload = json.loads(second.json()["result"]["content"][0]["text"])
     assert first_payload["was_created"] is True
     assert second_payload["was_created"] is False
     assert first_payload["node_id"] == second_payload["node_id"]
@@ -291,7 +305,7 @@ def test_create_node_rejects_malformed_kind_at_schema_layer(
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)
-def test_create_node_accepts_novel_kind_keycloak_realm(
+async def test_create_node_accepts_novel_kind_keycloak_realm(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
     """`keycloak-realm` — the pre-T1 #2534 doc-vs-enum drift — now round-trips.
@@ -302,10 +316,9 @@ def test_create_node_accepts_novel_kind_keycloak_realm(
     end-to-end.
     """
     client, _op = client_with_operator
-    response = _create_node_call(client, 32, {"kind": "keycloak-realm", "name": "master"})
-    body = response.json()
-    assert "error" not in body, body
-    payload = json.loads(body["result"]["content"][0]["text"])
+    payload = await _approved(
+        _create_node_call(client, 32, {"kind": "keycloak-realm", "name": "master"})
+    )
     assert payload["kind"] == "keycloak-realm"
     assert payload["name"] == "master"
     assert payload["was_created"] is True
@@ -358,25 +371,22 @@ async def test_bootstrap_then_annotate_round_trip_via_mcp(
     """
     client, _op = client_with_operator
 
-    node_one = _create_node_call(client, 40, {"kind": "principal", "name": "k8s-sa-prod"})
-    node_two = _create_node_call(client, 41, {"kind": "vault-role", "name": "example-vault"})
-    edge = _annotate_call(
-        client,
-        42,
-        {
-            "from_name": "k8s-sa-prod",
-            "from_node_kind": "principal",
-            "kind": "authenticates-via",
-            "to_name": "example-vault",
-            "to_node_kind": "vault-role",
-            "note": "bootstrap",
-        },
+    await _approved(_create_node_call(client, 40, {"kind": "principal", "name": "k8s-sa-prod"}))
+    await _approved(_create_node_call(client, 41, {"kind": "vault-role", "name": "example-vault"}))
+    edge_payload = await _approved(
+        _annotate_call(
+            client,
+            42,
+            {
+                "from_name": "k8s-sa-prod",
+                "from_node_kind": "principal",
+                "kind": "authenticates-via",
+                "to_name": "example-vault",
+                "to_node_kind": "vault-role",
+                "note": "bootstrap",
+            },
+        )
     )
-
-    assert node_one.json()["result"]["isError"] is False
-    assert node_two.json()["result"]["isError"] is False
-    assert edge.json()["result"]["isError"] is False
-    edge_payload = json.loads(edge.json()["result"]["content"][0]["text"])
     assert edge_payload["from"]["name"] == "k8s-sa-prod"
     assert edge_payload["to"]["name"] == "example-vault"
     assert edge_payload["kind"] == "authenticates-via"
@@ -415,13 +425,13 @@ async def test_annotate_missing_endpoint_still_returns_node_not_found(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     _seeded_tenant: None,
 ) -> None:
-    """Issue AC: the unchanged ``no graph_node matched`` error path for genuine misses.
+    """Issue AC: the ``no graph_node matched`` error for genuine misses.
 
     With create_node available, the empty-tenant bootstrap stops being
-    a dead end — but the annotate verb still surfaces a clear -32602
-    when an operator references a name that genuinely doesn't exist
-    in the tenant (the typo / wrong-tenant case the existing error
-    message is there for).
+    a dead end. The annotate call waits for approval like every
+    topology write. Once approved, its run ends with a clear error when
+    an operator names a node that does not exist in the tenant (a typo
+    or the wrong tenant).
     """
     client, _op = client_with_operator
 
@@ -436,5 +446,8 @@ async def test_annotate_missing_endpoint_still_returns_node_not_found(
     )
 
     body = response.json()
-    assert body["error"]["code"] == INVALID_PARAMS
-    assert "no graph_node matched" in body["error"]["message"]
+    assert body["result"]["isError"] is False, body
+    # The annotate call waits for approval; the miss shows when the approved run starts.
+    result = await approve_and_run(json.loads(body["result"]["content"][0]["text"]))
+    assert result.status == "error", result
+    assert "no graph_node matched" in result.extras["exception_message"]

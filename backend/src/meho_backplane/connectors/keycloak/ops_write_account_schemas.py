@@ -274,6 +274,8 @@ ACCOUNT_WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.role_mapping.client.remove",
@@ -308,6 +310,8 @@ ACCOUNT_WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.user.update",
@@ -323,7 +327,7 @@ ACCOUNT_WRITE_OPS: tuple[KeycloakOp, ...] = (
         response_schema=_UPDATE_RESULT,
         group_key="account_write",
         tags=("write", "user", "keycloak"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         changes_rights=True,
         llm_instructions={
@@ -351,6 +355,8 @@ ACCOUNT_WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.user.credential.delete",
@@ -392,5 +398,7 @@ ACCOUNT_WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
 )

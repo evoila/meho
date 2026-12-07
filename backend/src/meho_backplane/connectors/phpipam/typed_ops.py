@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 import structlog
 
 from meho_backplane.connectors.phpipam import _schemas as schemas
+from meho_backplane.operations.attribute_rules import Credential
 
 if TYPE_CHECKING:
     from meho_backplane.retrieval.embedding import EmbeddingService
@@ -60,7 +61,7 @@ class PhpipamTypedOp:
     requires_approval: bool
     llm_instructions: dict[str, Any]
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool = False
+    changes_rights: bool | None = None
     #: What a call does (``register_typed_operation``). None means "not
     #: declared"; every op of this package declares all six.
     effect: Literal["read", "change"] | None = None
@@ -69,6 +70,8 @@ class PhpipamTypedOp:
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
 
 
 PHPIPAM_WHEN_TO_USE_BY_GROUP: Final[dict[str, str]] = {
@@ -119,6 +122,9 @@ PHPIPAM_TYPED_OPS: Final[tuple[PhpipamTypedOp, ...]] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     PhpipamTypedOp(
         op_id="phpipam.subnet.free_addresses",
@@ -156,6 +162,9 @@ PHPIPAM_TYPED_OPS: Final[tuple[PhpipamTypedOp, ...]] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     PhpipamTypedOp(
         op_id="phpipam.address.reserve",
@@ -205,6 +214,9 @@ PHPIPAM_TYPED_OPS: Final[tuple[PhpipamTypedOp, ...]] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     PhpipamTypedOp(
         op_id="phpipam.address.release",
@@ -250,6 +262,9 @@ PHPIPAM_TYPED_OPS: Final[tuple[PhpipamTypedOp, ...]] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
 )
 
@@ -290,6 +305,8 @@ async def register_phpipam_typed_operations(
             runs_caller_code=op.runs_caller_code,
             turns_off_safeguard=op.turns_off_safeguard,
             interrupts_service=op.interrupts_service,
+            credential=op.credential,
+            caller_address=op.caller_address,
             llm_instructions=op.llm_instructions,
             embedding_service=embedding_service,
         )

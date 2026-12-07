@@ -230,7 +230,9 @@ def _register_vault_kv_write_preview_builders() -> None:
     register_preview_builder("vault.kv.put", _kv_put_preview)
     register_preview_builder("vault.kv.patch", _kv_patch_preview)
     register_preview_builder("vault.kv.delete", _kv_delete_preview)
-    register_preview_builder("vault.kv.metadata.delete", _kv_metadata_delete_preview)
+    register_preview_builder(
+        "vault.kv.metadata.delete", _kv_metadata_delete_preview, blast_radius=True
+    )
 
 
 _register_vault_kv_write_preview_builders()

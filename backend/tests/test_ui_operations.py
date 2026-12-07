@@ -32,11 +32,13 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import types
 import uuid
 import warnings
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -320,6 +322,7 @@ def _client_with_role_and_csrf(
     operator_sub: str,
     role: TenantRole,
     second_sign_in_age: int | None = None,
+    app: FastAPI | None = None,
 ) -> tuple[TestClient, respx.MockRouter, str]:
     """Return a TestClient + respx mock + a minted CSRF token for a POST.
 
@@ -330,7 +333,8 @@ def _client_with_role_and_csrf(
 
     *second_sign_in_age* keeps the console's second sign-in, made that many
     seconds ago, on the session; ``None`` keeps none. A call with
-    ``reveal_secret`` needs one of at most 300 seconds.
+    ``reveal_secret`` needs one of at most 300 seconds. *app* is the app
+    under test; the default is the small app of this module.
     """
     keypair, jwks = _make_keypair_and_jwks()
     access_token = _mint_token(
@@ -357,7 +361,8 @@ def _client_with_role_and_csrf(
         )
     mock = respx.mock(assert_all_called=False)
     _mock_discovery_and_jwks(mock, jwks)
-    client = TestClient(_build_app(audit=second_sign_in_age is not None), follow_redirects=False)
+    app = app or _build_app(audit=second_sign_in_age is not None)
+    client = TestClient(app, follow_redirects=False)
     client.cookies.set(SESSION_COOKIE_NAME, str(session_id))
     csrf_token = mint_csrf_token(str(session_id))
     client.cookies.set(CSRF_COOKIE_NAME, csrf_token)
@@ -933,7 +938,9 @@ def _patch_call_operation(
     """
     received: list[dict[str, Any]] = []
 
-    async def _fake_call_operation(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _fake_call_operation(
+        operator: Any, arguments: dict[str, Any], **_kwargs: Any
+    ) -> dict[str, Any]:
         received.append(arguments)
         return envelope
 
@@ -1049,7 +1056,9 @@ def test_operations_ui_run_call_says_no_store_only_when_it_reveals(
     _seed_ingested_op(tenant_id=None)
     _seed_gh_target(tenant_id=_TENANT_A)
 
-    async def _fake_call_operation(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _fake_call_operation(
+        operator: Any, arguments: dict[str, Any], **_kwargs: Any
+    ) -> dict[str, Any]:
         if arguments["params"].get("reveal_secret"):
             mark_answer_holds_secret()
         return {"status": "ok", "op_id": "GET:/user", "result": {}, "extras": {}}
@@ -1111,7 +1120,9 @@ def test_operations_ui_reveal_call_without_fresh_sign_in_runs_nothing(
     _seed_tenant(_TENANT_A, "tenant-a")
     received: list[dict[str, Any]] = []
 
-    async def _recording_call(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _recording_call(
+        operator: Any, arguments: dict[str, Any], **_kwargs: Any
+    ) -> dict[str, Any]:
         received.append(arguments)
         return {"status": "ok", "op_id": "GET:/user", "result": {}, "extras": {}}
 
@@ -1149,14 +1160,16 @@ def test_operations_ui_reveal_call_without_fresh_sign_in_runs_nothing(
     assert rows[0]["target"] == "gh-prod"
 
 
-def test_operations_ui_reveal_call_with_fresh_sign_in_writes_one_shown_row(
+def test_operations_ui_reveal_call_with_fresh_sign_in_writes_one_released_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A shown value writes one row: web console, the field names, never the value."""
+    """A released value writes one row: web console, no field names, never the value."""
     _seed_tenant(_TENANT_A, "tenant-a")
     value = "made-up-" + "token-7616"
 
-    async def _revealing_call(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _revealing_call(
+        operator: Any, arguments: dict[str, Any], **_kwargs: Any
+    ) -> dict[str, Any]:
         mark_answer_holds_secret()
         result = {"name": "app", "password": value}
         return {"status": "ok", "op_id": "GET:/user", "result": result, "extras": {}}
@@ -1187,13 +1200,187 @@ def test_operations_ui_reveal_call_with_fresh_sign_in_writes_one_shown_row(
     assert 'hx-history="false"' in response.text
     rows = _secret_value_rows()
     assert len(rows) == 1
-    assert (rows[0]["outcome"], rows[0]["reason"]) == ("shown", None)
-    assert rows[0]["fields"] == ["password"]
+    assert (rows[0]["outcome"], rows[0]["reason"]) == ("released", None)
+    assert "fields" not in rows[0]
     assert rows[0]["approval_request_id"] is None
     assert value not in str(rows)
 
 
-#: The slow steps after the stored ``shown`` row: a correction row follows it.
+#: A made-up value, built at run time so no scanner reads it as a credential.
+_ODD_VALUE = "made-up-" + "value-7752"
+
+#: Results with no plain secret field. The row follows the mark of the
+#: dispatcher, not the shape of the result, so each gives the same row.
+_ODD_RESULTS: dict[str, Any] = {
+    "data-null": {"data": None, "note": _ODD_VALUE},
+    "data-empty": {"data": {}, "note": _ODD_VALUE},
+    "top-level-list": [{"password": _ODD_VALUE}],
+    "key-with-a-dot": {"data": {"db.password": _ODD_VALUE}},
+}
+
+
+def _post_marked_reveal_call(
+    monkeypatch: pytest.MonkeyPatch,
+    envelope: dict[str, Any],
+    *,
+    second_sign_in_age: int = 200,
+    app: FastAPI | None = None,
+) -> Any:
+    """Post one reveal call whose answer the dispatcher marked; return the response."""
+
+    async def _revealing_call(
+        operator: Any, arguments: dict[str, Any], **_kwargs: Any
+    ) -> dict[str, Any]:
+        mark_answer_holds_secret()
+        return envelope
+
+    monkeypatch.setattr(
+        "meho_backplane.ui.routes.operations.routes.call_operation", _revealing_call
+    )
+    client, mock, csrf = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=second_sign_in_age,
+        app=app,
+    )
+    with mock:
+        return client.post(
+            "/ui/operations/call",
+            headers=_csrf_headers(csrf),
+            data={
+                "connector_id": "gh-rest-3",
+                "op_id": "GET:/user",
+                "target": "gh-prod",
+                "params": '{"reveal_secret": true}',
+            },
+        )
+
+
+@pytest.mark.parametrize("result", list(_ODD_RESULTS.values()), ids=list(_ODD_RESULTS))
+def test_operations_ui_reveal_call_with_an_odd_result_writes_the_same_released_row(
+    monkeypatch: pytest.MonkeyPatch, result: Any
+) -> None:
+    """A marked answer gives one ``released`` row, whatever shape its result has."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    envelope = {"status": "ok", "op_id": "GET:/user", "result": result, "extras": {}}
+    response = _post_marked_reveal_call(monkeypatch, envelope)
+    assert response.status_code == 200, response.text
+    assert _ODD_VALUE in response.text
+    assert response.headers["cache-control"] == "no-store"
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("released", None)]
+    assert "fields" not in rows[0]
+    assert _ODD_VALUE not in str(rows)
+
+
+def test_operations_ui_reveal_call_through_the_production_app_says_no_store_and_no_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One call through the real app, with the real order of its middlewares.
+
+    The value goes out with ``Cache-Control: no-store`` and
+    ``Pragma: no-cache``, and the one row says ``released``.
+    """
+    from meho_backplane.main import app as production_app
+
+    _seed_tenant(_TENANT_A, "tenant-a")
+    result = {"name": "app", "password": _ODD_VALUE}
+    envelope = {"status": "ok", "op_id": "GET:/user", "result": result, "extras": {}}
+    response = _post_marked_reveal_call(monkeypatch, envelope, app=production_app)
+    assert response.status_code == 200, response.text
+    assert _ODD_VALUE in response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["pragma"] == "no-cache"
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("released", None)]
+
+
+def test_operations_ui_marked_reveal_call_that_ended_with_an_error_writes_a_released_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row follows the mark: a marked answer of a failed run is ``released`` too."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    envelope = {
+        "status": "error",
+        "op_id": "GET:/user",
+        "result": None,
+        "error": {"code": "upstream_error", "message": "the system answered 500"},
+        "extras": {},
+    }
+    response = _post_marked_reveal_call(monkeypatch, envelope)
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("released", None)]
+
+
+#: A marked answer of a multi-step operation whose target did not resolve.
+_MARKED_NO_TARGET: dict[str, Any] = {
+    "status": "no_target",
+    "op_id": "GET:/user",
+    "result": None,
+    "error": "no target named gh-prod",
+    "extras": {"error_code": "no_target"},
+}
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "view"), [("error", 400, "form_error"), ("no_target", 200, "no_target")]
+)
+def test_operations_ui_marked_no_target_answer_writes_a_released_row(
+    monkeypatch: pytest.MonkeyPatch, status: str, code: int, view: str
+) -> None:
+    """A marked ``no_target`` answer gets its ``released`` row before its view."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    envelope = {**_MARKED_NO_TARGET, "status": status}
+    response = _post_marked_reveal_call(monkeypatch, envelope)
+    assert response.status_code == code, response.text
+    assert f'data-run-status="{view}"' in response.text
+    assert 'hx-history="false"' in response.text
+    assert "no target named gh-prod" in response.text
+    assert response.headers["cache-control"] == "no-store"
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("released", None)]
+
+
+@pytest.mark.parametrize("status", ["error", "no_target"])
+def test_operations_ui_marked_no_target_answer_gets_the_last_sign_in_check(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """The sign-in gets too old after the ``released`` row: the last check holds the answer."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    time_passes_during(monkeypatch, request_audit, "_write_audit_row", 20)
+    envelope = {**_MARKED_NO_TARGET, "status": status}
+    response = _post_marked_reveal_call(monkeypatch, envelope, second_sign_in_age=290)
+    assert response.status_code == 200, response.text
+    assert "no target named gh-prod" not in response.text
+    assert "Your sign-in got too old while MEHO read the value" in response.text
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [
+        ("released", None),
+        ("refused", "sign_in_too_old_after_write"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("status", "view"),
+    [("error", "error"), ("denied", "denied"), ("awaiting_approval", "awaiting_approval")],
+)
+def test_operations_ui_every_view_of_a_marked_answer_has_no_history(
+    monkeypatch: pytest.MonkeyPatch, status: str, view: str
+) -> None:
+    """Each view of a marked answer, also an error view, says ``hx-history="false"``."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    envelope = {"status": status, "op_id": "GET:/user", "error": "it failed", "extras": {}}
+    response = _post_marked_reveal_call(monkeypatch, envelope)
+    assert response.status_code == 200, response.text
+    assert f'data-run-status="{view}"' in response.text
+    assert 'hx-history="false"' in response.text
+    assert response.headers["cache-control"] == "no-store"
+
+
+#: The slow steps after the stored ``released`` row: a correction row follows it.
 _AFTER_WRITE = ("audit-commit", "request-audit-write")
 
 
@@ -1205,7 +1392,9 @@ def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_d
     _seed_tenant(_TENANT_A, "tenant-a")
     value = "made-up-" + "token-7616"
 
-    async def _revealing_call(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _revealing_call(
+        operator: Any, arguments: dict[str, Any], **_kwargs: Any
+    ) -> dict[str, Any]:
         mark_answer_holds_secret()
         return {"status": "ok", "op_id": "GET:/user", "result": {"password": value}}
 
@@ -1240,6 +1429,128 @@ def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_d
     late = "sign_in_too_old_after_write" if slow in _AFTER_WRITE else "sign_in_too_old_during_read"
     assert [(row["outcome"], row["reason"]) for row in rows][-1] == ("refused", late)
     assert len(rows) == (2 if slow in _AFTER_WRITE else 1)
+
+
+#: A made-up value, joined at run time so no scanner reads it as a credential.
+_TABLE_VALUE_PARTS = ("made-up-", "table-", "value")
+_TABLE_VALUE = "".join(_TABLE_VALUE_PARTS)
+
+_TENANT_B = uuid.UUID("22222222-2222-2222-2222-222222222222")
+
+#: A target name that resolves in no tenant of the person.
+_HIDDEN_TARGET = "gh-hidden"
+
+#: Each call with ``reveal_secret``, and the one row it writes: (outcome, reason).
+_OPERATIONS_ROW_TABLE: dict[str, tuple[str, str | None]] = {
+    "released": ("released", None),
+    "sign-in-too-old": ("refused", "sign_in_too_old"),
+    "sign-in-too-old-during-read": ("refused", "sign_in_too_old_during_read"),
+    "unknown-target": ("failed", "run_error"),
+    "target-of-another-tenant": ("failed", "run_error"),
+    "run-error": ("failed", "run_error"),
+    "run-denied": ("failed", "run_denied"),
+    "run-awaiting-approval": ("failed", "run_awaiting_approval"),
+    "ok-without-mark": ("failed", "run_ok_nothing_released"),
+}
+
+#: The run status of each stand-in run, and whether the dispatcher marked it.
+_OPERATIONS_STAND_IN_RUNS: dict[str, tuple[str, bool]] = {
+    "released": ("ok", True),
+    "sign-in-too-old": ("ok", True),
+    "sign-in-too-old-during-read": ("ok", True),
+    "run-error": ("error", False),
+    "run-denied": ("denied", False),
+    "run-awaiting-approval": ("awaiting_approval", False),
+    "ok-without-mark": ("ok", False),
+}
+
+
+def _stand_in_run(monkeypatch: pytest.MonkeyPatch, status: str, *, marked: bool) -> None:
+    """The run ends with *status*; the dispatcher marks the answer when *marked*."""
+
+    async def _run(operator: Any, arguments: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
+        if marked:
+            mark_answer_holds_secret()
+        return {
+            "status": status,
+            "op_id": "GET:/user",
+            "result": {"password": _TABLE_VALUE},
+            "error": None if status == "ok" else "the run did not end well",
+            "extras": {},
+        }
+
+    monkeypatch.setattr(operations_routes, "call_operation", _run)
+
+
+@pytest.mark.parametrize("case", list(_OPERATIONS_ROW_TABLE))
+def test_operations_ui_reveal_call_writes_exactly_one_row(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Every call with ``reveal_secret`` writes exactly one row with its outcome and reason.
+
+    A call that released nothing gets its reason from the run status only.
+    A target of another tenant gets the same answer and row as an unknown one.
+    The made-up value is in no row.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    target = "gh-prod"
+    if case in _OPERATIONS_STAND_IN_RUNS:
+        status, marked = _OPERATIONS_STAND_IN_RUNS[case]
+        _stand_in_run(monkeypatch, status, marked=marked)
+    else:
+        _register_recording_gh_connector()
+        _seed_ingested_op(tenant_id=None)
+        target = _HIDDEN_TARGET
+        if case == "target-of-another-tenant":
+            _seed_tenant(_TENANT_B, "tenant-b")
+            _seed_gh_target(tenant_id=_TENANT_B, name=_HIDDEN_TARGET)
+    if case == "sign-in-too-old-during-read":
+        time_passes_during(monkeypatch, operations_routes, "call_operation", 20)
+    client, mock, csrf = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age={"sign-in-too-old": 301, "sign-in-too-old-during-read": 290}.get(
+            case, 200
+        ),
+    )
+    with mock:
+        response = client.post(
+            "/ui/operations/call",
+            headers=_csrf_headers(csrf),
+            data={
+                "connector_id": "gh-rest-3",
+                "op_id": "POST:/repos/{owner}/{repo}/issues",
+                "target": target,
+                "params": '{"reveal_secret": true}',
+            },
+        )
+    if target == _HIDDEN_TARGET:
+        assert response.status_code == 400, response.text
+        assert f"no target matches &#39;{_HIDDEN_TARGET}&#39; in the tenant" in response.text
+    else:
+        assert response.status_code == 200, response.text
+    if case == "released":
+        assert _TABLE_VALUE in response.text
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [_OPERATIONS_ROW_TABLE[case]]
+    assert rows[0]["target"] == target
+    assert _TABLE_VALUE not in str(rows)
+
+
+def test_no_constant_of_this_module_holds_the_made_up_value() -> None:
+    """The made-up value exists only at run time: no constant of the compiled module holds it."""
+    code = compile(Path(__file__).read_text(encoding="utf-8"), __file__, "exec")
+    constants: list[object] = []
+    todo = [code]
+    while todo:
+        for const in todo.pop().co_consts:
+            if isinstance(const, types.CodeType):
+                todo.append(const)
+            else:
+                constants.append(const)
+    assert constants
+    assert not [const for const in constants if _TABLE_VALUE in repr(const)]
 
 
 def test_operations_ui_address_opens_the_run_window_with_the_target() -> None:

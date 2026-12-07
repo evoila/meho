@@ -151,6 +151,15 @@ See `docs/codebase/audit_query.md` § *Loose rows: the standing check*.
    validation-error list shape, `msg` is the plain warning), unless the
    body sets `force: true`. A target that is not found does not block the
    create; the runner reports it, as before.
+   A target that has never answered ⇒ 422
+   `sensor_target_never_answered`, unless the body sets `force: true`. A
+   target has never answered when its stored probe result says
+   `reachable: false` and no call that MEHO sent to it came back with
+   success (`meho_backplane.targets.never_answered`, see
+   `docs/codebase/targets.md`). When the connector does not fit either, the
+   one `sensor_connector_mismatch` refusal names both warnings, so a retry
+   with `force` does not skip one. The Targets page and the target's own
+   page show the same warning.
 6. `create_sensor` inserts the row, materialising `next_fire_at`
    (`now + interval_seconds` for interval; `next_fire_after(cron_expr, …)`
    for cron) so #2505's claim query (`status='active' AND next_fire_at <= now`)
@@ -337,6 +346,66 @@ evidence dict every surface already renders — the latest-result projection, th
 per-tick `sensor_results` rows, the sensor detail view, notification mails
 (clipped), and the investigator briefing — so no consumer needed a change.
 
+### Count only the matching rows (`where`)
+
+`select.where` (`checks.assertions.WhereSpec`) filters the selected rows
+before a `count`: `{"field": "connection_state", "op": "ne", "value":
+"CONNECTED"}` counts the hosts that are not connected. Rules:
+
+- `where` needs `aggregate: "count"`; any other aggregate is a 422.
+- `field` is one key name (no dots). `op` is `eq` or `ne`. The match is
+  strict, like the `equals` comparator (`true` never equals `1`).
+- Each selected row must be an object, or the outcome is `unknown`. A
+  row without the field counts as `null`.
+- The evidence gains `where` and `rows_checked` (rows before the
+  filter). `observed` is the count after the filter. On a breaching
+  tick the offender sample (previous section) holds the matching rows, so
+  it names the hosts.
+- A rule without `where` evaluates as before; its evidence
+  has no new keys. Its stored form, export file and API replies have no
+  `where` key either, so the file still imports on an older release.
+- `value` is required; `null` is a valid value (it matches rows without
+  the field). The CLI refuses a `where` without `value`, and an edit
+  keeps a `value` of `null`.
+
+Tests: `tests/test_checks_assertion_where.py`.
+
+### A failed call names its status or phase
+
+With the switch `CHECKS_FAILED_CALL_DETAILS` on (default off), when the
+call of a check fails, the evidence of the run (`reason: dispatch_not_ok`)
+also says what went wrong in the call. With the switch off, the evidence
+is as before.
+
+- An HTTP answer: `http_status` (for example `404`).
+- No HTTP answer: `phase`. It is `connect`, `connect timeout`,
+  `read timeout`, `write timeout`, `pool timeout` or `transport`. A failed
+  certificate check stores `phase: connect`. So does a Kubernetes call that
+  cannot connect (the client's `aiohttp.ClientConnectorError`).
+
+The evidence never holds the path of the call. A path can hold a value
+that must not be shown. The check already names its operation, and the
+operation's id holds the path pattern.
+
+How it works: the runner sets `failed_call_capture_var`
+(`operations/failed_call.py`) around its dispatch. The error builders in
+`operations/_errors.py` (`result_connector_error`, `result_connector_timeout`)
+and the HTTP status mapper of the dispatcher call `note_failed_call` with the
+error. So does the dispatcher when the repeat after a fresh sign-in gets the
+"session ended" answer once more. The last noted call wins. The caller's result and the audit row stay
+as they are.
+
+The dashboard page (`/ui/checks/<id>`) and the check list (`/ui/sensors`)
+show one line under the state, for example `Call failed: HTTP 404` or
+`Call failed with no answer, at: connect`.
+
+A connector that turns the HTTP answer into its own error type gives no
+status. The line does not show for such a call. A check that runs on a
+remote runner stores `reason: runner_error`. The line does not show for it.
+
+Tests: `tests/test_sensor_runner.py` (the real dispatcher),
+`tests/test_ui_checks.py` and `tests/test_ui_sensors.py`.
+
 ### Changes as events (#6180)
 
 With `CHECKS_AGENT_EVENTS` on, `_persist_outcome` writes one
@@ -442,7 +511,8 @@ the runs in a row where the dispatcher answered `connector_auth_failed`
 `SENSOR_AUTH_FAILURE_PARK_THRESHOLD` (default 3): the runner sets
 `status='paused'` with `status_reason='auth_failed:ConnectorAuthError'` and
 stops calling the target. Only a run whose call to the target succeeded
-sets the count back to 0; a timeout or another failed call leaves it as it
+sets the count back to 0; a timeout, another failed call or a run that
+waits for a person (`op_waits_for_person`, no call is made) leaves it as it
 is. The count,
 the pause and the result commit in one transaction. After the commit, the
 runner mails a warning (reason `target_credential_stale`,
@@ -578,9 +648,11 @@ A Dashboard and its Sensors can move to another site as one JSON file
   `target_map` (`dashboard_import_unmapped_target`), a mapped target is not
   found (`dashboard_import_target_not_found`), an operation is not found or
   is not a safe read (`dashboard_import_unknown_operation` /
-  `dashboard_import_unsafe_operation`), or a connector does not fit its
-  target (`dashboard_import_connector_mismatch`, unless `force`). Nothing is
-  written then.
+  `dashboard_import_unsafe_operation`), a connector does not fit its
+  target (`dashboard_import_connector_mismatch`, unless `force`), or a new
+  Sensor, or a Sensor the file moves to another target, is on a target that
+  has never answered (`dashboard_import_target_never_answered`, unless
+  `force`; a dry run says the same). Nothing is written then.
 - Then, in one transaction with the shared connector-usage lock, Sensors and
   the Dashboard are matched by name in the tenant. A missing one is created,
   a different one is updated (like an edit: due at once, the soft-state
@@ -621,6 +693,9 @@ A Dashboard and its Sensors can move to another site as one JSON file
 - `meho_backplane.operations.reducer` — `FullResultCapture` /
   `full_result_capture_var`, the seam the runner uses to read the full
   result of its own dispatch (#4117).
+- `meho_backplane.operations.failed_call` — `FailedCallCapture` /
+  `failed_call_capture_var`, the seam the runner uses to read the status,
+  or the phase, of a failed call.
 
 ## Known issues / boundaries
 
@@ -646,6 +721,48 @@ A Dashboard and its Sensors can move to another site as one JSON file
   `ConnectorUnreachableError`. The probe route is unchanged: it answers
   `reachable=false` either way. The fix for the Sensor is to give the
   check runner a login (see above).
+- **What a check result keeps of a failed call.** When the call of a
+  Sensor does not end `ok`, the result reads `unknown` /
+  `reason: dispatch_not_ok`. Its `dispatch_error` holds the error code and
+  the error class, for example `connector_timeout: ConnectTimeout`. When
+  the error names no class, it holds the error code alone, for example
+  `connector_http_403` or `unqualified_target_version`. A result with no
+  usable error code gives `error`. The check result holds no error text
+  (`_check_error_text` in `checks/runner.py`).
+
+  MEHO keeps an error code or an error class name only when it is one word
+  of ASCII letters, digits and `_`, with at most 64 characters, that does
+  not start with a digit (`is_error_name` in `checks/runner.py`). A code
+  that breaks this rule gives `error`. A class name that breaks it is left
+  out of `dispatch_error`, and the code stays. Such a class name reads
+  `error` only for a step of the run that raises and for the rule step.
+
+  When a step of the run raises, the evidence holds `reason: dispatch_error`
+  and the key `error` holds the error class. The log line
+  `sensor_evaluation_raised` holds the Sensor id and the error class.
+
+  When the rule step raises, the evidence holds
+  `reason: assertion_evaluation_error`. For a stored rule that does not
+  fit the rule format, the key `error` holds an error code and the error
+  class, for example `extra_forbidden: ValidationError`. The code is the
+  kind of the first error. The text holds no path, no key and no message.
+  For any other error, it holds the error class (`rule_error_text` in
+  `checks/runner.py`). A check on a remote runner uses the same helper and
+  stores the same text.
+
+  For a check on a remote runner, MEHO keeps only the leading error code
+  or class name of the runner's error text, at the one place where the runner's results come
+  in (`error_class_only` in `gateway/runner_checks.py`). The stored runner
+  result and the key `runner_error` of the evidence hold this name. A text
+  that does not start with an error name and a colon gives `error`.
+
+  A target that is not found keeps MEHO's text (`reason: no_target`). The
+  console pages, the mail and the investigator's briefing show the stored
+  text.
+
+  To see the full error, run the operation by hand:
+  `meho operation call <connector_id> <op_id> --target <name>`. There is
+  no setting for this.
 - **A connector that refuses to execute must fail the dispatch, not
   return a reading.** The runner synthesizes only `unknown`, so a
   connector that answers `status="ok"` with a plausible-looking payload

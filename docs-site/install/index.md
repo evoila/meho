@@ -314,35 +314,32 @@ CLI verifies TLS against it, and on macOS it ignores the
 `SSL_CERT_FILE` environment variable entirely. Details:
 [TLS and ingress](tls-ingress.md#your-workstation-os-trust-store).
 If the install made the self-signed certificate (an empty
-`ingress.tls.secretName`), its CA is the `ca.crt` key of the
-Secret `meho-core-tls`:
+`ingress.tls.secretName`), its CA is in the ConfigMap `meho-core-ca`,
+key `ca.crt`. A CA certificate is not secret, so you need no right to
+read Secrets:
 
 ```bash
-kubectl -n meho get secret meho-core-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > meho-ca.crt
+kubectl -n meho get configmap meho-core-ca -o jsonpath='{.data.ca\.crt}' > meho-ca.crt
 ```
 
-Then log in. With that self-signed certificate, name the CA with
-`--ca-file`; later commands against this backplane keep trusting it:
+**Finish the first sign-in in a browser first.** Do this before you
+run `meho login`. At the first sign-in, the login system (Keycloak) asks
+the first admin for four more steps. They can take longer than the code
+of `meho login` is valid (10 minutes).
 
-```bash
-meho login https://meho.example.com --ca-file meho-ca.crt
-```
+Have this ready:
 
-With a certificate your workstation already trusts, leave `--ca-file`
-out.
+- **A one-time code app** on your phone, for example FreeOTP, Google
+  Authenticator or Microsoft Authenticator.
+- **The admin's login.** The install made one Admin login with a
+  temporary password (`admin`, in `MEHO-Admins` and
+  `MEHO-Platform-Admins`). It is in the Secret `meho-core-first-login`.
+- **An email address, a first name and a last name** for the admin.
+- **A safe place** for a new password and for twelve recovery codes,
+  for example your own key store.
 
-This runs the OAuth device-code flow. The CLI prints an address and a
-short code. Open the address on any device with a browser, enter the
-code, and sign in. No browser opens on the machine where the CLI runs,
-and nothing comes back to it. The CLI then stores the resulting token in
-your OS keyring.
-
-**Who logs in.** The install made one Admin login with a temporary password (`admin`, in `MEHO-Admins` and
-`MEHO-Platform-Admins`). It is in the Secret `meho-core-first-login`. Keycloak asks for a new password, a
-name and an email at the first login. Then it asks you to set up an
-authenticator app, and shows twelve recovery codes once. Save them: each
-works one time, instead of the code from the app. Read the admin's user name,
-and copy the password to the clipboard so it does not show on screen:
+Read the admin's user name, and copy the password to the clipboard so it
+does not show on screen:
 
 ```bash
 kubectl -n meho get secret meho-core-first-login \
@@ -354,10 +351,59 @@ kubectl -n meho get secret meho-core-first-login \
 # Linux with Wayland: ... | base64 -d | wl-copy
 ```
 
-Do not run the password command without the last pipe. Clear the clipboard
-after the first login.
+Do not run the password command without the last pipe.
 
-Keep this password in your own key store.
+Then:
+
+1. Open the web console, `https://meho.example.com/ui/`, in a browser.
+   If you left the web console off, open the account page of the login
+   system instead: `https://meho.example.com/auth/realms/meho/account`.
+   It asks for the same steps. Open the page only when the browser
+   trusts the certificate of the install. For the self-signed
+   certificate, add `meho-ca.crt` from above to the trust store of your
+   system, as the documentation of your system says. If the browser
+   shows a certificate warning, stop. Do not type the password.
+2. Sign in with the user name and the temporary password.
+3. **Set up the one-time code app.** Scan the QR code with the app and
+   type the code that the app shows.
+4. **Set a new password.** Keep it in your own key store.
+5. **Fill in the profile:** email, first name and last name.
+6. **Save the recovery codes.** Keycloak shows twelve recovery codes
+   once. Save them in your safe place. Each works one time, instead of
+   the code from the app.
+
+Keycloak shows these pages in the order of its required actions
+(in the Keycloak admin console: **Authentication**, then **Required
+actions**). MEHO does not change that order. If someone changed it
+there, the same pages come in another order.
+
+The first sign-in is done, and the temporary password no longer works.
+Clear the clipboard.
+
+Then log in with the CLI. With that self-signed certificate, name the CA
+with `--ca-file`; later commands against this backplane keep trusting it:
+
+```bash
+meho login https://meho.example.com --ca-file meho-ca.crt
+```
+
+With a certificate your workstation already trusts, leave `--ca-file`
+out.
+
+This runs the OAuth device-code flow. The CLI prints an address and a
+short code. Open the address on any device with a browser, enter the
+code, and sign in with the admin's user name, the new password and a
+code from the app. No browser opens on the machine where the CLI runs,
+and nothing comes back to it. The CLI then stores the resulting token in
+your OS keyring. The code of the CLI is valid for 10 minutes. If it runs
+out, run the whole command again, with the address:
+
+```bash
+meho login https://meho.example.com --ca-file meho-ca.crt
+```
+
+With a certificate your workstation already trusts, leave `--ca-file`
+out here too.
 
 Prove the whole chain end to end:
 

@@ -40,16 +40,16 @@ Source: `backend/src/meho_backplane/connectors/wsfc/`.
 ## Op surface (19 ops across five groups)
 
 Safety tier is a reach decision per the Initiative #3259 satellite table: reads
-= `safe` (ride satellite runners); recoverable writes = `caution` (satellite-
-executable only through the Stage-3 composed write gate, #2901); destructive =
+= `safe` (ride satellite runners); writes = `dangerous` by their declared
+facts (satellite-EXCLUDED, like the deletes); destructive =
 `dangerous` + `requires_approval` (satellite-EXCLUDED by the tier ladder,
 central-dial / on-site only).
 
-With the default settings, a call to a `caution` op without its own approval
-flag runs at once only when a person with the Operator role or higher sends it
-in the web console, or when a service login sends it and a standing grant or a
-run approval covers it (`_person_park_reason` in `operations/_validate.py`).
-Every other call that policy allows waits for approval. The paragraph "When
+With the default settings, a call to a `dangerous` op without its own
+approval flag runs at once only when a service login sends it and a standing
+grant or a run approval covers it (`_non_agent_park_reason` in
+`operations/_validate.py`). Every other call that policy allows waits for
+approval, also a person's call in the web console. The paragraph "When
 `wsfc.groups.move` waits for approval" below gives the rule for the move. An
 agent's call of any op that is not `safe` waits
 for a person (`auth/permissions.py`). An op with a caller-address field
@@ -62,21 +62,21 @@ covers it (`operations/caller_address.py`).
 | `wsfc.cluster.get` | safe | no | `Get-Cluster` + `Get-ClusterNode` + `Get-ClusterGroup` + `Get-ClusterResource` |
 | `wsfc.cluster.quorum` | safe | no | `Get-ClusterQuorum` |
 | `wsfc.cluster.validation-report` | safe | no | `Get-ChildItem %SystemRoot%\Cluster\Reports` |
-| `wsfc.cluster.test` | caution | no | `Test-Cluster` (**long-running**) |
+| `wsfc.cluster.test` | dangerous | no | `Test-Cluster` (**long-running**) |
 | `wsfc.nodes.list` | safe | no | `Get-ClusterNode` |
 | `wsfc.nodes.state` | safe | no | `Get-ClusterNode -Name` |
-| `wsfc.nodes.pause` | caution | no | `Suspend-ClusterNode -Drain` |
-| `wsfc.nodes.resume` | caution | no | `Resume-ClusterNode` |
+| `wsfc.nodes.pause` | dangerous | no | `Suspend-ClusterNode -Drain` |
+| `wsfc.nodes.resume` | dangerous | no | `Resume-ClusterNode` |
 | `wsfc.nodes.evict` | **dangerous** | **yes** | `Remove-ClusterNode -Force` |
 | `wsfc.groups.list` | safe | no | `Get-ClusterGroup` |
 | `wsfc.groups.state` | safe | no | `Get-ClusterGroup -Name` |
-| `wsfc.groups.move` | caution | no | `Move-ClusterGroup` |
+| `wsfc.groups.move` | dangerous | no | `Move-ClusterGroup` |
 | `wsfc.groups.offline` | **dangerous** | **yes** | `Stop-ClusterGroup` |
 | `wsfc.groups.online` | **dangerous** | **yes** | `Start-ClusterGroup` |
 | `wsfc.resources.list` | safe | no | `Get-ClusterResource` |
 | `wsfc.resources.dependency-report` | safe | no | `Get-ClusterResourceDependency` |
 | `wsfc.witness.get` | safe | no | `Get-ClusterQuorum` + `Get-ClusterResource` |
-| `wsfc.witness.set` | caution | **yes** | `Set-ClusterQuorum` (the cluster connects to the file share in `path`, a caller address: the field carries the caller-address marker) |
+| `wsfc.witness.set` | dangerous | **yes** | `Get-ClusterQuorum` + `Get-ClusterResource` first, then `Set-ClusterQuorum` (the cluster connects to the file share in `path`, a caller address: the field carries the caller-address marker) |
 
 The three `dangerous` ops (`nodes.evict`, `groups.offline`, `groups.online`) are
 `requires_approval=True` — a dispatch parks at `needs-approval` for a human
@@ -88,10 +88,11 @@ human decision (v0.1-spec §7), so a dispatch from an agent floors at the approv
 queue until an operator approves in the console / CLI. Reads ride satellite
 runners; the `dangerous` ops are excluded from satellites by the tier ladder.
 
-**Why `offline`/`online` are dangerous but `move` is caution.** A planned
+**Why `offline`/`online` carry the approval mark but `move` does not.** A planned
 node-to-node failover (`Move-ClusterGroup`) is a recoverable rebalance — the role
-stays online, just on another node — so it is `caution` (the governed-failover
-path the acceptance criteria want proven). Taking a production role *offline*
+stays online, just on another node — so it is `dangerous` by its declared facts
+(rule `interrupts_service`) without an approval mark of its own (the
+governed-failover path the acceptance criteria want proven). Taking a production role *offline*
 (`Stop-ClusterGroup`) is a service outage, and forcing one *online*
 (`Start-ClusterGroup`) — e.g. to the wrong node, or while it should stay down —
 can cause split-brain / data issues. Both are `dangerous` + approval per the
@@ -105,18 +106,17 @@ be a trivially-bypassable flag, not a safety boundary. An operator who wants a
 non-parked offline/online on a throwaway role uses the same approval path
 (a human still decides).
 
-**When `wsfc.groups.move` waits for approval.** The op is `caution` and has no
-approval flag of its own. With the default settings, a call runs at once in two
-cases only: a person with the Operator role or higher sends it in the web
-console, or a service login sends it and a standing grant or a run approval
+**When `wsfc.groups.move` waits for approval.** The op is `dangerous` and has
+no approval flag of its own. With the default settings, a call runs at once in
+one case only: a service login sends it and a standing grant or a run approval
 covers the call. Every other call that policy allows waits for approval.
-Examples: a call with a person's token from the CLI, MCP or REST, and an agent
-call. When the matching agent grant says `deny`, MEHO refuses the agent call and
+Examples: a person's call in the web console, a call with a person's token from
+the CLI, MCP or REST, and an agent call. When the matching agent grant says `deny`, MEHO refuses the agent call and
 asks no person to approve it. So an agent grant can deny the move, but it cannot
 make the move run at once. When `AGENT_GRANT_REQUIRED` is `on`, an agent with no
 matching grant is refused. A person with the Admin role can make the op
-stricter: raise its risk level or require approval. Then the web console call
-waits too. No setting lowers the risk level. So no setting lets a person's token
+stricter: raise its risk level or require approval. No setting lowers the risk
+level. So no setting lets a person's token
 call or an agent call run at once.
 
 ## Key types
@@ -219,6 +219,53 @@ same pattern by which winsrv's `iscsi.connect` defers CHAP. A unit test
 (`test_no_write_op_exposes_a_secret_value_field`) pins this at the schema level:
 no op declares a `password` / `secret` / `access_key` parameter.
 
+### `witness.set` replaces only a state MEHO can set again
+
+`wsfc.witness.set` declares that it can be undone (`cannot_be_undone=False`):
+calling it again with the old values brings the old state back. To keep that
+true, the handler first reads the current state (the `witness.get` script). It
+sends `Set-ClusterQuorum` only when that state is one of the states the
+operation's own options produce. The list is data (`_STATES_MEHO_CAN_SET` in
+`ops_witness.py`), one entry per option, as the quorum mode together with the
+kind of the witness resource:
+
+| Option | Quorum mode | Witness kind |
+|---|---|---|
+| `node_majority` (`-NoWitness`) | `NodeMajority` | no witness |
+| `disk` (`-DiskWitness`) | `NodeAndDiskMajority` | `Physical Disk` |
+| `file_share` (`-FileShareWitness`) | `NodeAndFileShareMajority` | `File Share Witness` |
+
+Every other first read stops the operation before any write: a cloud witness,
+a quorum mode the operation cannot set (also with a known witness kind, for
+example `DiskOnly` with a `Physical Disk`), an empty answer, a missing quorum
+mode, a missing or unknown witness kind, and a failed read. "No witness" counts
+only together with the quorum mode `NodeMajority`.
+
+The change script checks the state again right before `Set-ClusterQuorum`. Its
+condition is made from the same list, and an empty quorum answer matches no
+entry. When the state is not in the list, the script sends no change. When
+one of the two lookups of this check fails, the script catches the error and
+sends no change either. The change and its readback are outside that catch.
+
+Every stop before the write raises `WitnessChangeRefusedError` with one fixed
+sentence: "MEHO changed nothing: wsfc.witness.set stopped before it sent a
+change to the quorum witness (reason: `<code>`)." The codes:
+
+- `witness-type-unknown`, `resource-missing`, `path-missing`: an argument is
+  missing or wrong. No request is sent.
+- `read-failed`, `read-empty`, `quorum-mode-missing`, `witness-missing`,
+  `witness-kind-missing`, `state-not-allowed`: the first read.
+- `last-check-refused`, `last-check-failed`: the last check in the change
+  script.
+
+Three errors of the first read are not turned into `read-failed`, because the
+dispatcher answers them by their type, as for any other operation: the secret
+store refuses the read (`hvac.exceptions.Forbidden`), the sign-in to the target
+fails (`ConnectorAuthError`), and the target has no secret
+(`TargetSecretNotFoundError`). They pass unchanged, and no change is sent.
+
+A failure after the change was sent keeps its own message.
+
 ## `fingerprint(target)` / `probe(target)`
 
 `fingerprint` runs one `-EncodedCommand` round-trip reading the node OS version /
@@ -282,7 +329,7 @@ the JSON ack is not truncated into a false failure on a validation that in fact
 completed. On a running cluster the disruptive storage tests (which need the
 disks offline) are skipped automatically for online disks; scope the run with the
 `include` param (a list of `Test-Cluster -Include` categories, e.g. `Inventory` /
-`Network` / `System Configuration`) to keep it short. The op is `caution`, not
+`Network` / `System Configuration`) to keep it short. The op is `dangerous`, not
 `safe`, precisely because it is a real, resource-touching validation RUN. It
 writes reports under `%SystemRoot%\Cluster\Reports`; enumerate them with the
 safe `wsfc.cluster.validation-report`. The optional `report_name` must be a
@@ -423,7 +470,8 @@ safety-tier + group-coverage invariants, every op group's script construction,
 the injection-safety escape on every parameterized script (node / group name,
 target node, disk resource, file-share path, `Test-Cluster` include —
 single-quote doubling), the raised `Test-Cluster` timeout, the witness
-`witness_type` validation (incl. cloud-witness rejection), the secret-hygiene
+`witness_type` validation (incl. cloud-witness rejection), the stop before a
+state MEHO cannot set again (each case counts the requests sent), the secret-hygiene
 invariant (no secret-value parameter on any op), the `about` fingerprint mapping,
 and the probe reason matrix (incl. `failover_module_absent` / `not_cluster_member`).
 The connector is also covered by the registry-driven flight-recorder conformance

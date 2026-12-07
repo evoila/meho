@@ -51,7 +51,8 @@ verbs), plus checkpoint create / revert / delete.
 Safety tiers follow the Initiative #3259 satellite table: reads are `safe` (ride
 satellite runners into un-dialable customer networks); recoverable writes are
 `caution` (satellite-executable only through the Stage-3 composed write gate,
-#2901); destructive ops are `dangerous` + `requires_approval` (satellite-EXCLUDED
+#2901), except `hyperv.power.stop`, which is `dangerous` with approval by its
+declared facts (satellite-EXCLUDED); destructive ops are `dangerous` + `requires_approval` (satellite-EXCLUDED
 by the tier ladder — central-dial / on-site only).
 
 | op_id | group | safety | cmdlet(s) |
@@ -74,9 +75,9 @@ by the tier ladder — central-dial / on-site only).
 | `hyperv.checkpoints.delete` | checkpoints | dangerous + approval | `Remove-VMSnapshot` |
 | `hyperv.export.vm` | export | caution | `Export-VM -Name -Path` (long-running) |
 | `hyperv.power.start` | power | caution | `Start-VM` |
-| `hyperv.power.stop` | power | caution | `Stop-VM` (`shutdown` / `turnoff` / `save`) |
+| `hyperv.power.stop` | power | dangerous | `Stop-VM` (`shutdown` / `turnoff` / `save`) |
 
-13 `safe`, 4 `caution`, 2 `dangerous` + `requires_approval`. Every op carries an
+13 `safe`, 3 `caution`, 3 `dangerous` + `requires_approval`. Every op carries an
 `llm_instructions` block; every group carries a `_WHEN_TO_USE_BY_GROUP` entry
 (registration fails closed without one).
 
@@ -146,6 +147,25 @@ Python-validated bounded `int` and never reaches the script text. The identity /
 host-read scripts take no operator input (constant scripts). The unit suite
 decodes the `-EncodedCommand` base64 back to the script and asserts the escaped
 form (e.g. `Get-VHD -Path 'C:\vm\o''db.vhdx'`).
+
+### Paths that start with a drive letter
+
+The `path` input of `hyperv.disks.vhd.get`, `hyperv.disks.vhd.chain` and
+`hyperv.export.vm` starts with a drive letter, a colon and a slash
+(`C:\VMs\disk0.vhdx`). The input form has this as its `pattern`
+(`DRIVE_LETTER_PATH_PATTERN` in `ops.py`), and each handler checks it again
+(`drive_letter_path`). Any other path is refused before anything goes to the
+host, and the three operations keep their levels.
+
+`hyperv.disks.vhd.chain` reads a parent only when its path starts with a
+drive letter, a colon and a slash; at any other parent the call is refused
+with an error that names this rule, and a chain of drive letter paths gives
+the fields of release 0.49.
+
+For a VM whose disk path does not start with a drive letter (for example a
+disk on a file share), `hyperv.disks.vhd.get` and `hyperv.disks.vhd.chain`
+are refused, and the inventory step (`hyperv.migration.inventory`) stores
+`not_supported` for that disk. A path under `C:\ClusterStorage` is read.
 
 ### No secret on the wire (deliberate)
 

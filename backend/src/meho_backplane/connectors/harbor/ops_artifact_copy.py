@@ -265,7 +265,7 @@ async def register_harbor_artifact_copy_operation(
         group_key="harbor-artifacts",
         when_to_use=_HARBOR_ARTIFACTS_WHEN_TO_USE,
         tags=["write", "harbor", "artifact"],
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=False,
@@ -273,6 +273,9 @@ async def register_harbor_artifact_copy_operation(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_ARTIFACT_COPY_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )

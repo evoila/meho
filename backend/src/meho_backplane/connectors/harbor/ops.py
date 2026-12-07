@@ -375,9 +375,9 @@ async def _register_harbor_robot_create(embedding_service: EmbeddingService | No
             "place, a fingerprint and the length, never the secret. "
             "Classified credential_mint: the broadcast collapses to aggregate-only. "
             "Non-idempotent — never auto-retried by the HttpConnector "
-            "tenacity decorator. safety_level=caution. "
+            "tenacity decorator. "
             "requires_approval=True: minting a robot credential is privilege "
-            "issuance, so it is four-eyes-gated (a second operator must approve) "
+            "issuance, so the call waits for approval "
             "for every principal kind — the non-agent policy gate keys on "
             "requires_approval, not safety_level (#147)."
         ),
@@ -386,7 +386,7 @@ async def _register_harbor_robot_create(embedding_service: EmbeddingService | No
         group_key="robot",
         when_to_use=_HARBOR_ROBOT_WHEN_TO_USE,
         tags=["write", "credential-mint"],
-        safety_level="caution",
+        safety_level="dangerous",
         # Four-eyes on privilege issuance (#147). ``harbor.robot.create`` mints
         # a fresh robot credential in its response — a credential_mint op. The
         # non-agent policy gate (``_non_agent_verdict``) keys the verdict solely
@@ -394,7 +394,7 @@ async def _register_harbor_robot_create(embedding_service: EmbeddingService | No
         # ``False`` let a human ``tenant_admin`` mint a credential end-to-end
         # with no second-operator approval — the credential-mint arm of the
         # four-eyes bypass #128 set out to close. Flip to True so the dispatch
-        # parks at ``awaiting_approval`` and a second operator must approve.
+        # parks at ``awaiting_approval`` and waits for approval.
         requires_approval=True,
         effect="change",
         deletes=False,
@@ -402,6 +402,8 @@ async def _register_harbor_robot_create(embedding_service: EmbeddingService | No
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="mint",
+        caller_address=False,
         hard_to_undo="overwrites",
         changes_rights=True,
         llm_instructions=_HARBOR_ROBOT_CREATE_LLM_INSTRUCTIONS,
@@ -430,8 +432,7 @@ async def _register_harbor_robot_delete(embedding_service: EmbeddingService | No
             "the deletion parks for mandatory human approval with a preview-hash "
             "binding and a park-time blast-radius statement (the robot identity + "
             "its project association). Re-creating the robot mints a NEW secret, "
-            "so every consumer authenticating with the old credential breaks — the "
-            "'reversible' path is not silent."
+            "so every consumer authenticating with the old credential breaks."
         ),
         parameter_schema=_HARBOR_ROBOT_DELETE_PARAMETER_SCHEMA,
         response_schema=_HARBOR_ROBOT_DELETE_RESPONSE_SCHEMA,
@@ -460,6 +461,8 @@ async def _register_harbor_robot_delete(embedding_service: EmbeddingService | No
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         hard_to_undo="deletes",
         changes_rights=True,
         llm_instructions=_HARBOR_ROBOT_DELETE_LLM_INSTRUCTIONS,
@@ -656,6 +659,9 @@ async def register_harbor_artifact_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_HARBOR_ARTIFACT_VULN_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )
@@ -923,6 +929,9 @@ async def register_harbor_project_quota_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_HARBOR_PROJECT_SUMMARY_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )
@@ -958,6 +967,9 @@ async def register_harbor_project_quota_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_HARBOR_QUOTA_LIST_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )

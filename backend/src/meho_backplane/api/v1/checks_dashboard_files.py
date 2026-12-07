@@ -26,6 +26,7 @@ from uuid import UUID
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi import status as http_status
+from fastapi.responses import JSONResponse
 
 from meho_backplane.audit_cutover import note_preview
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -68,7 +69,7 @@ async def export_dashboard_file(
     operator: Annotated[Operator, _require_operator],
     name: str = Query(min_length=1, max_length=_NAME_MAX_LENGTH),
     tenant_filter: UUID | None = Query(default=None),
-) -> DashboardFile:
+) -> JSONResponse:
     """Return the file of the Dashboard *name*: its settings and its Sensors.
 
     Target names become placeholders. The file has no ids, no state and no
@@ -87,7 +88,8 @@ async def export_dashboard_file(
             status_code=http_status.HTTP_404_NOT_FOUND,
             detail="dashboard_not_found",
         )
-    return exported
+    # Written by hand so a field at its default can be left out of the file.
+    return JSONResponse(exported.to_json())
 
 
 @router.post("/import", response_model=DashboardImportResult)

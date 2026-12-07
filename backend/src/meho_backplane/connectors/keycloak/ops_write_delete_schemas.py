@@ -182,6 +182,8 @@ DELETE_WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.group.delete",
@@ -224,6 +226,8 @@ DELETE_WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.client.delete",
@@ -265,6 +269,8 @@ DELETE_WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.realm.delete",
@@ -298,7 +304,7 @@ DELETE_WRITE_OPS: tuple[KeycloakOp, ...] = (
                 "Use to remove a short-lived realm for good, for example a test or "
                 "demo realm, or a failed set-up that must be cleaned before a retry. "
                 "To stop logins but keep the realm, use keycloak.realm.update with "
-                "representation={enabled: false} instead; that can be undone. "
+                "representation={enabled: false} instead. "
                 "The realm MEHO's own login uses is refused on every Keycloak "
                 "target, even when the target is a different Keycloak. " + _HOW_TO_RUN
             ),
@@ -316,5 +322,7 @@ DELETE_WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        caller_address=False,
     ),
 )

@@ -309,7 +309,7 @@ import structlog
 from sqlalchemy.exc import SQLAlchemyError
 
 from meho_backplane.auth.caller_record import apply_caller_block, caller_columns
-from meho_backplane.auth.operator import Operator, PrincipalKind
+from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.permissions import agent_no_grant_log_scope
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError, raise_if_send_refused
 from meho_backplane.auth.principal_block_agents import agent_name_of_token
@@ -379,6 +379,7 @@ from meho_backplane.operations._errors import (
     is_probe_pool_busy,
     is_probe_refused,
     is_redirect_on_change,
+    note_failed_call,
     redirect_change_may_have_run,
     result_ambiguous_connector,
     result_announce_required,
@@ -526,7 +527,6 @@ from meho_backplane.operations.composite_steps import (
 )
 from meho_backplane.operations.credential_read import raise_descriptor_for_reveal
 from meho_backplane.operations.deny_reasons import (
-    AGENT_REVEAL_REFUSED,
     INSUFFICIENT_ROLE,
     POLICY_DENIED,
     ROLE_INSUFFICIENT,
@@ -558,6 +558,10 @@ from meho_backplane.operations.required_fields import (
     required_fields,
 )
 from meho_backplane.operations.result_document import json_text_bytes
+from meho_backplane.operations.reveal_console_only import (
+    may_return_secret_values,
+    reveal_refusal,
+)
 from meho_backplane.operations.rights_change_console import (
     CONSOLE_RUN_AUDIT_VALUE,
     CONSOLE_RUN_POLICY_RULE,
@@ -1267,10 +1271,34 @@ async def _execute_and_audit_inner(
 
 #: How an operation answers. ``"hidden"`` is the default view of every
 #: operation: the secret-named fields without their values, and for a secret
-#: read every value. ``"revealed"`` is a ``reveal_secret: true`` by a person
-#: or a service principal: the secret fields as the connector returned them.
+#: read every value. ``"revealed"`` is a ``reveal_secret: true`` from a
+#: console value page: the secret fields as the connector returned them.
 #: An operation that makes a new credential always gets ``"hidden"``.
+#: Only :func:`_secret_view` picks ``"revealed"``.
 SecretView = Literal["hidden", "revealed"]
+
+
+def _secret_view(
+    operator: Operator,
+    *,
+    reveal_secret: bool,
+    console_value_page: bool = False,
+    op_class: str | None,
+) -> SecretView:
+    """The view of this call's answer: the one place that may pick ``"revealed"``.
+
+    The values are put back only when the caller asked for them and
+    :func:`~meho_backplane.operations.reveal_console_only.may_return_secret_values`
+    says yes. An operation that makes a new credential stores it and answers
+    with the place: its answer is never revealed.
+    """
+    if (
+        reveal_secret
+        and op_class != "credential_mint"
+        and may_return_secret_values(operator, console_value_page=console_value_page)
+    ):
+        return "revealed"
+    return "hidden"
 
 
 async def _protect_secret_values(
@@ -1284,8 +1312,8 @@ async def _protect_secret_values(
 
     ``redacted`` becomes the caller's answer. Every operation returns the
     default view (:func:`hide_secret_values`: the secret-named fields hidden,
-    every value of a secret read hidden) unless a person or a service
-    principal asked for the values; then the fields the default view hides
+    every value of a secret read hidden) unless *secret_view* is
+    ``"revealed"`` (:func:`_secret_view`); then the fields the default view hides
     are put back as the connector returned them (:func:`reveal_hidden_values`),
     and the redaction of the other fields stays. An operation that makes a
     new credential gets the same view: it stores the credential in Vault and
@@ -1354,17 +1382,6 @@ async def _agent_step_refusal(
     )
 
 
-def _reveal_waits_for_approval(operator: Operator, reveal_secret: bool) -> bool:
-    """True when a ``reveal_secret: true`` call must wait for a person's approval.
-
-    A person gets the hidden values of an answer at once when the policy
-    gate lets the call run. A machine login (a service principal) gets them
-    only after a person approved the call, also on a read that would run at
-    once. An agent is refused before this check (:func:`_refuse_agent_reveal`).
-    """
-    return reveal_secret and operator.principal_kind is not PrincipalKind.USER
-
-
 def _requester_runs_approved_call(operator: Operator) -> bool:
     """True when the requester of an approved call runs it, not a reviewer.
 
@@ -1376,7 +1393,7 @@ def _requester_runs_approved_call(operator: Operator) -> bool:
     return _agent_acts(operator) or approved_requester_sub() == operator.sub
 
 
-async def _refuse_agent_reveal(
+async def _refuse_reveal(
     *,
     op_id: str,
     operator: Operator,
@@ -1385,32 +1402,37 @@ async def _refuse_agent_reveal(
     params_hash: str,
     started: float,
 ) -> OperationResult:
-    """Refuse ``reveal_secret: true`` for an agent, with a synchronous audit row.
+    """Refuse a ``reveal_secret: true`` call that does not come from a console value page.
 
-    Only a person or a service principal may get the hidden values of an
-    answer back; a service principal's call waits for a person's approval
-    first (:func:`_reveal_waits_for_approval`). The agent gets the names
-    without the values by calling
-    again without the flag, or uses an operation that moves the secret
-    without showing it.
+    Nothing runs and no approval request is made. The answer is
+    ``status: "denied"`` with the reason code and text of
+    :func:`~meho_backplane.operations.reveal_console_only.reveal_refusal`:
+    an agent, and a hosted agent run, get the agent refusal of release
+    v0.49.0, word for word; a person's token and a service login get
+    ``reveal_console_only`` and one fixed sentence with the console address.
+    The answer names no target. The audit row is committed before the
+    answer leaves, for every kind of caller: when it cannot be saved, the
+    caller gets the audit failure error with ``execution_outcome:
+    "not_started"`` (:func:`result_audit_commit_failed`) instead.
     """
     duration_ms = _elapsed_ms(started)
-    reason = (
-        "reveal_secret is for people only. Call again without reveal_secret to get "
-        "the names without the values, or ask a person to read the secret."
-    )
-    result = result_denied(op_id, reason, duration_ms, reason_code=AGENT_REVEAL_REFUSED)
-    receipt = await audit_safe(
-        audit_id=uuid.uuid4(),
-        event_class=AuditEventClass.POLICY_DECISION,
-        operator=operator,
-        descriptor=descriptor,
-        target=target,
-        params_hash=params_hash,
-        result_status="denied",
-        duration_ms=duration_ms,
-        error_extras=_error_extras_for_audit(result),
-    )
+    code, text = reveal_refusal(operator)
+    result = result_denied(op_id, text, duration_ms, reason_code=code)
+    try:
+        receipt = await audit_safe(
+            audit_id=uuid.uuid4(),
+            event_class=AuditEventClass.POLICY_DECISION,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params_hash=params_hash,
+            result_status="denied",
+            duration_ms=duration_ms,
+            error_extras=_error_extras_for_audit(result),
+            require_audit=True,
+        )
+    except AuditCommitError:
+        return result_audit_commit_failed(op_id, duration_ms, not_started=True)
     return with_audit_receipt(result, receipt)
 
 
@@ -2584,6 +2606,7 @@ def _classify_http_status_error(
     reaches it after a re-login SUCCEEDED and the fresh session was still
     rejected (``reestablished``). Only the auth-class branch consumes it.
     """
+    note_failed_call(http_exc)
     status_code = http_exc.response.status_code
     if is_redirect_on_change(http_exc) and get_settings().redirect_on_change_result:
         # MEHO did not follow a redirect after a change. With the switch on,
@@ -2848,6 +2871,7 @@ async def _connect_error_result(
     )
     if not is_tls_verify_failure:
         return result_connector_error(op_id, conn_exc, duration_ms)
+    note_failed_call(conn_exc)
     other_origin = other_host_of_failure(conn_exc, connector_instance, target)
     if other_origin is not None:
         return result_other_host_tls_verify_failed(op_id, conn_exc, other_origin, duration_ms)
@@ -2930,6 +2954,7 @@ async def _retry_after_expired_session_answer(
     except httpx.HTTPStatusError as retry_exc:
         duration_ms = _elapsed_ms(started)
         if session_expired_by_hook(connector_instance, retry_exc.response):
+            note_failed_call(retry_exc)
             result = result_connector_auth_failed(
                 op_id,
                 same_answer_after_signin_error(retry_exc, target),
@@ -3786,7 +3811,7 @@ async def _build_proposed_effect(
         # (#1855). ``safety_level`` is op-identity metadata read straight
         # off the descriptor -- not recomputed -- so a parked ``dangerous``
         # op (e.g. ``keycloak.realm.create``) and a ``caution`` op (e.g.
-        # ``keycloak.realm.update``) produce severity-distinguishable
+        # ``k8s.namespace.create``) produce severity-distinguishable
         # approval rows even when neither registers a preview builder.
         # Stamped here (rather than in the per-op preview hook) so it
         # rides the identifier-only default too, keeping the
@@ -4458,6 +4483,7 @@ async def dispatch(
     _approved: bool = False,
     preview_hash: str | None = None,
     idempotency_key: str | None = None,
+    console_value_page: bool = False,
 ) -> OperationResult:
     """Single entry point for every MEHO operation.
 
@@ -4505,6 +4531,11 @@ async def dispatch(
     (:mod:`._principal_block_gate`). Each step of a multi-step operation
     checks the block list again, so a block made while the operation runs
     stops its next step.
+
+    ``console_value_page`` is ``True`` only when one of the three value
+    pages of the web console sends the call
+    (:mod:`.reveal_console_only`). A step of a multi-step operation never
+    carries it.
     """
     # #6044: no policy rule until this call's own policy gate runs. A step
     # of a multi-step operation that is refused before its gate (wrong
@@ -4575,6 +4606,7 @@ async def dispatch(
                         _approved=_approved,
                         preview_hash=preview_hash,
                         idempotency_key=idempotency_key,
+                        console_value_page=console_value_page,
                     )
     finally:
         policy_rule_var.reset(rule_token)
@@ -4590,6 +4622,7 @@ async def _dispatch_now(
     _approved: bool = False,
     preview_hash: str | None = None,
     idempotency_key: str | None = None,
+    console_value_page: bool = False,
 ) -> OperationResult:
     """Run one operation call: the body of :func:`dispatch`."""
     started = time.monotonic()
@@ -4598,14 +4631,14 @@ async def _dispatch_now(
     # answer hides its secret-named fields by default, and a secret read (a
     # ``credential_read`` op, or an op of ``_secret_values._VALUE_HIDING_OPS``)
     # hides every value. Getting the values back needs this explicit opt-in
-    # by a person or a service principal (stamped on the audit row; an agent
-    # is refused, and a service principal's call waits for a person's
-    # approval). Stripping keeps the flag off the op's
+    # from a console value page (stamped on the audit row; every other such
+    # call is refused: an agent's with ``agent_reveal_refused``, the rest with
+    # ``reveal_console_only``). Stripping keeps the flag off the op's
     # ``additionalProperties: false`` schema, out of the handler's params,
     # and out of ``params_hash`` -- so a hidden answer and its reveal share
     # one hash (the reveal choice is recorded separately on the audit row,
     # and a call that waits for approval keeps it on the approval request).
-    params, reveal_secret = split_reveal_secret(params)
+    params, reveal_secret = split_reveal_secret(params, op_id)
     # The hash every audit row of this dispatch carries: keyed, with
     # secret-named values left out. A parked approval stores the full
     # approval hash instead (``_handle_needs_approval``).
@@ -4879,8 +4912,10 @@ async def _dispatch_now(
     # row only; the ``finally`` puts the caller's keys back.
     _audit_extras = snapshot_audit_extras()
     try:
-        if reveal_secret and _agent_acts(operator):
-            return await _refuse_agent_reveal(
+        if reveal_secret and not may_return_secret_values(
+            operator, console_value_page=console_value_page
+        ):
+            return await _refuse_reveal(
                 op_id=op_id,
                 operator=operator,
                 descriptor=descriptor,
@@ -4985,11 +5020,6 @@ async def _dispatch_now(
             ):
                 _log.info("composite_child_keeps_own_approval_after_approval", op_id=op_id)
                 verdict, gate_reason = PermissionVerdict.NEEDS_APPROVAL, step_wait
-            if verdict is PermissionVerdict.AUTO_EXECUTE and _reveal_waits_for_approval(
-                operator, reveal_secret
-            ):
-                _log.info("reveal_secret_waits_for_approval", op_id=op_id)
-                verdict = PermissionVerdict.NEEDS_APPROVAL
             if verdict is not PermissionVerdict.DENY:
                 step_refusal = await _agent_step_refusal(
                     operator=operator,
@@ -5312,14 +5342,13 @@ async def _dispatch_now(
             params=params,
             params_hash=params_hash,
             started=started,
-            # Every answer hides its secret-named fields, and a secret read
-            # every value, unless a person or a service principal asked for
-            # the values. An operation that makes a new credential stores it
-            # and answers with the place: its answer is never revealed. The
-            # audit row stores fingerprints in place of the hidden values
+            # The audit row stores fingerprints in place of the hidden values
             # either way.
-            secret_view=(
-                "revealed" if reveal_secret and op_class != "credential_mint" else "hidden"
+            secret_view=_secret_view(
+                operator,
+                reveal_secret=reveal_secret,
+                console_value_page=console_value_page,
+                op_class=op_class,
             ),
         )
     finally:

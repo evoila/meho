@@ -4,8 +4,8 @@
 """Shared steps of the approved-reveal fetch tests (no-store headers, MCP fetch).
 
 A person asks to see a secret value of ``vault.kv.read``
-(``reveal_secret: true``). The call waits for approval; a second person
-approves it, which runs nothing. The tests then fetch the value.
+(``reveal_secret: true``) in the web console. The call waits for approval;
+a second person approves it, which runs nothing. The tests then fetch the value.
 """
 
 from __future__ import annotations
@@ -27,11 +27,15 @@ from meho_backplane.operations.approval_queue import (
     approve_request,
     resume_dispatch_after_approval,
 )
-from meho_backplane.operations.approved_reveal import WAITING_FOR_REQUESTER
+from meho_backplane.operations.approved_reveal import (
+    WAITING_FOR_REQUESTER,
+    fetch_approved_reveal,
+)
 from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION
 
-#: A made-up secret value. Built from parts so secret scanners do not flag it.
-SECRET_VALUE = "made-up" + "-password-6273"
+#: A made-up secret value. Joined from parts at run time, so neither the
+#: source nor the compiled code holds the whole value.
+SECRET_VALUE = "-".join(("made", "up", "password", "6273"))
 CONNECTOR_ID = "vault-1.x"
 READ_OP = "vault.kv.read"
 #: A plain read (not a credential read) whose answer has a secret-named field.
@@ -146,15 +150,18 @@ async def parked_reveal(requester: Operator, path: str | None = "app/db") -> UUI
     """*requester* asks to see the value at *path*; the call waits for approval.
 
     With *path* ``None``, *requester* asks for a new credential of :data:`MINT_OP`.
+    The request is made on a console value page: a call without its mark
+    makes none.
     """
     parked = await dispatch(
-        operator=requester,
+        operator=requester.model_copy(update={"web_session": True}),
         connector_id=CONNECTOR_ID,
         op_id=READ_OP if path is not None else MINT_OP,
         target=None,
         params={"path": path, "reveal_secret": True}
         if path is not None
         else {"reveal_secret": True},
+        console_value_page=True,
     )
     assert parked.status == "awaiting_approval", parked.error
     return UUID(parked.extras["approval_request_id"])
@@ -200,3 +207,15 @@ async def run_without_value(monkeypatch: pytest.MonkeyPatch, requester: Operator
 
     monkeypatch.setattr(approval_queue, "refuse_resume_if_target_changed", _target_changed)
     return request_id
+
+
+async def fetch_on_value_page(
+    requester: Operator, request_id: UUID, **kwargs: Any
+) -> OperationResult:
+    """*requester* fetches the approved reveal *request_id* on the console's value page."""
+    return await fetch_approved_reveal(
+        requester.model_copy(update={"web_session": True}),
+        request_id,
+        console_value_page=True,
+        **kwargs,
+    )

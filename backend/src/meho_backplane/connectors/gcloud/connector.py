@@ -200,8 +200,8 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "``gcloud.iam.workload_identity_pools.providers.list`` shows which outside "
         "issuer a pool trusts (issuerUri) and on which condition "
         "(attributeCondition); ``gcloud.iam.workload_identity_pools.delete`` marks an "
-        "old pool deleted (a person must approve; Google keeps it 30 days and it can "
-        "be restored). To set up keyless access: "
+        "old pool deleted (a person must approve; Google keeps it 30 days, and MEHO "
+        "has no operation to restore it). To set up keyless access: "
         "``gcloud.iam.workload_identity_pools.create`` makes a pool, "
         "``gcloud.iam.workload_identity_pools.providers.create`` makes an OIDC provider "
         "(issuer, optional uploaded public keys, condition), and "
@@ -932,6 +932,8 @@ class GcloudConnector(
                 runs_caller_code=op.runs_caller_code,
                 turns_off_safeguard=op.turns_off_safeguard,
                 interrupts_service=op.interrupts_service,
+                credential=op.credential,
+                caller_address=op.caller_address,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(

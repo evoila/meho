@@ -82,6 +82,22 @@
   {# HTMX modal mount point for the edit modal fragment. #}
   <div id="connectors-modal-container"></div>
 
+  {# The warning is read again from this page after each re-probe swaps the
+     fingerprint card, so a probe that works removes it without a reload. #}
+  <div
+    id="never-answered-slot"
+    hx-get="/ui/connectors/{{ target.name | urlencode }}"
+    hx-trigger="htmx:afterSwap from:#fingerprint-card-slot"
+    hx-select="#never-answered-slot"
+    hx-swap="outerHTML"
+  >
+    {% if never_answered_text %}
+      <div role="alert" class="alert alert-warning text-sm" data-never-answered>
+        {{ never_answered_text }}
+      </div>
+    {% endif %}
+  </div>
+
   <div class="grid gap-4 lg:grid-cols-2">
     {# ---------- Column 1 -- Properties + Fingerprint + Recent ops ---------- #}
     <div class="space-y-4">

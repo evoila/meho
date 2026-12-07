@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import structlog
 
 from meho_backplane.connectors.harbor.typed_reads import HARBOR_READ_LLM_INSTRUCTIONS
+from meho_backplane.operations.attribute_rules import Credential
 
 if TYPE_CHECKING:
     from meho_backplane.retrieval.embedding import EmbeddingService
@@ -92,6 +93,9 @@ class HarborTypedOp:
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
+    changes_rights: bool | None = None
 
 
 #: Curated ``when_to_use`` blurb per typed-op group. Moved verbatim from
@@ -232,6 +236,9 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.about"],
     ),
     HarborTypedOp(
@@ -256,6 +263,9 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.health"],
     ),
     HarborTypedOp(
@@ -281,6 +291,9 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.project.list"],
     ),
     HarborTypedOp(
@@ -304,6 +317,9 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.project.info"],
     ),
     HarborTypedOp(
@@ -331,6 +347,9 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.repository.list"],
     ),
     HarborTypedOp(
@@ -359,6 +378,9 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.repository.info"],
     ),
     HarborTypedOp(
@@ -393,6 +415,9 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.artifact.list"],
     ),
     HarborTypedOp(
@@ -426,6 +451,9 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.artifact.info"],
     ),
     HarborTypedOp(
@@ -452,6 +480,9 @@ HARBOR_TYPED_OPS: tuple[HarborTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=HARBOR_READ_LLM_INSTRUCTIONS["harbor.robot.list"],
     ),
 )
@@ -521,6 +552,9 @@ async def register_harbor_typed_operations(
             runs_caller_code=op.runs_caller_code,
             turns_off_safeguard=op.turns_off_safeguard,
             interrupts_service=op.interrupts_service,
+            credential=op.credential,
+            changes_rights=op.changes_rights,
+            caller_address=op.caller_address,
             llm_instructions=op.llm_instructions,
             embedding_service=embedding_service,
         )

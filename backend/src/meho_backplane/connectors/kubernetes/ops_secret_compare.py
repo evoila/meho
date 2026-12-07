@@ -261,6 +261,9 @@ SECRET_COMPARE_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_LLM_INSTRUCTIONS,
     ),
 )

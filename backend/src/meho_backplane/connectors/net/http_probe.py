@@ -1073,4 +1073,7 @@ async def register_net_http_probe_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     )

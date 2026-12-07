@@ -23,6 +23,7 @@ from meho_backplane.connectors.inventory.source_hosts import (
 from meho_backplane.connectors.inventory.source_hyperv import hyperv_migration_inventory
 from meho_backplane.connectors.inventory.source_k8s import k8s_migration_inventory
 from meho_backplane.connectors.inventory.source_proxmox import proxmox_migration_inventory
+from meho_backplane.operations.attribute_rules import Credential
 from meho_backplane.operations.typed_register import register_composite_operation
 
 if TYPE_CHECKING:
@@ -143,6 +144,9 @@ class SourceAdapter(NamedTuple):
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
+    changes_rights: bool | None = None
 
 
 SOURCE_ADAPTERS: Final[tuple[SourceAdapter, ...]] = (
@@ -170,6 +174,9 @@ SOURCE_ADAPTERS: Final[tuple[SourceAdapter, ...]] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     SourceAdapter(
         product="proxmox",
@@ -194,6 +201,9 @@ SOURCE_ADAPTERS: Final[tuple[SourceAdapter, ...]] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     SourceAdapter(
         product="linux",
@@ -218,6 +228,9 @@ SOURCE_ADAPTERS: Final[tuple[SourceAdapter, ...]] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     SourceAdapter(
         product="winsrv",
@@ -241,6 +254,9 @@ SOURCE_ADAPTERS: Final[tuple[SourceAdapter, ...]] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     SourceAdapter(
         product="k8s",
@@ -266,6 +282,9 @@ SOURCE_ADAPTERS: Final[tuple[SourceAdapter, ...]] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
 )
 
@@ -315,6 +334,9 @@ async def register_source_adapters(
             runs_caller_code=adapter.runs_caller_code,
             turns_off_safeguard=adapter.turns_off_safeguard,
             interrupts_service=adapter.interrupts_service,
+            credential=adapter.credential,
+            changes_rights=adapter.changes_rights,
+            caller_address=adapter.caller_address,
             llm_instructions=_llm_instructions(adapter),
             embedding_service=embedding_service,
         )

@@ -1170,7 +1170,7 @@ meho bind9 record get <fqdn> [flags]
 
 #### `meho bind9 record remove`
 
-Remove the A/AAAA records at an FQDN (a second person must approve)
+Remove the A/AAAA records at an FQDN (waits for approval)
 
 ```
 meho bind9 record remove <fqdn> [flags]
@@ -1324,7 +1324,7 @@ meho broadcast watch [flags]
 
 ## `meho connector`
 
-Ingest vendor specs and review connectors (ingest / ingest-status / list / catalog / review / edit-group / edit-op / confirm-group / enable / enable-reads / disable / delete / overrides / remove-override / tenant-setting)
+Ingest vendor specs and review connectors (ingest / ingest-status / list / catalog / review / groups / edit-group / edit-op / confirm-group / enable / enable-reads / disable / delete / overrides / remove-override / tenant-setting)
 
 ```
 meho connector
@@ -1464,6 +1464,18 @@ meho connector enable-reads <connector_id> [flags]
 - `--confirm` — accepted and not used
 - `--json` — emit machine-readable JSON to stderr instead of the human text
 
+### `meho connector groups`
+
+List the groups with imported operations and which ones still wait
+
+```
+meho connector groups [connector_id] [flags]
+```
+
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--json` — emit machine-readable JSON to stdout instead of the human table
+- `--unconfirmed` — show only the groups that still wait for a confirmation
+
 ### `meho connector ingest`
 
 Ingest one or more vendor specs into a new connector (staged state)
@@ -1476,11 +1488,12 @@ meho connector ingest [flags]
 - `--auth-secret-field` — manual mode: override a secret-field NAME the --auth-scheme reads at dispatch (never the value — that stays in the target's secret_ref); repeat for multiple. Omit for the per-scheme defaults. Requires --auth-scheme
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--catalog` — catalog mode: ingest the curated entry for <product>/<version> (e.g. vmware/9.0); mutually exclusive with --product/--version/--impl/--spec
-- `--dry-run` — parse and plan without writing to the DB; the response carries an IngestionResult with counts but no GroupingResult
+- `--dry-run` — run the register step of the import and roll it back, so nothing is written to the DB; the response carries an IngestionResult with the counts or the refusal of the real import, but no GroupingResult
 - `--impl` — impl identifier (e.g. vmware-rest, k8s-go); manual mode
 - `--json` — emit machine-readable JSON to stdout instead of the human summary
 - `--no-wait` — on an async 202 answer, exit 0 with the job handle (job_id + poll URL) instead of polling the job to completion; no effect when the backplane answers synchronously (HTTP 200)
 - `--product` — product name (e.g. vmware, kubernetes); manual mode (required with --version/--impl/--spec)
+- `--replaces` — manual mode, one --spec: the address of an earlier source of this connector that the spec replaces (the refusal of a clash names it); the import then updates that source's operations and stores the new address
 - `--save-converted` — manual mode: when a --spec is a Swagger 2.0 file the CLI converts to OpenAPI 3, also write the converted file here so you can check it and keep it next to the original
 - `--spec` — spec URI; repeat for multi-spec merge under one connector_id; manual mode
 - `--spec-info-versions-compatible` — manual mode: declare that the spec's info.version is compatible with --version even when they differ (e.g. a vendor /api/v2 surface self-versioning as info.version=v2 ingested under --version 9.0). Each entry is a glob (2.x, 9.0.x) or a PEP 440 specifier set (>=2,<3); repeatable or comma-separated. Without it, a spec/label major mismatch is rejected; mutually exclusive with --catalog (the catalog row carries its own band)
@@ -1704,6 +1717,7 @@ meho dashboard create [flags]
 - `--investigator-prompt` — operator context appended to the investigator's briefing (max 4096 chars)
 - `--json` — emit raw DashboardDetail JSON instead of the human summary
 - `--name` — operator-facing dashboard name (unique per tenant)
+- `--no-answer-state` — what a check without an answer counts as: degraded or critical (server default: degraded)
 - `--notify-email` — comma-separated recipient(s) for transition mail (unset = notifications off)
 - `--notify-min-state` — notification floor: degraded or critical (server default: critical)
 - `--sensor-id` — member sensor UUID (repeatable; empty set rolls up 'unknown')
@@ -1733,6 +1747,7 @@ meho dashboard edit <dashboard_id> [flags]
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit raw DashboardDetail JSON instead of the human summary
 - `--name` — new dashboard name (unique per tenant)
+- `--no-answer-state` — what a check without an answer counts as: degraded or critical
 - `--notify-email` — new comma-separated mail recipient(s)
 - `--notify-min-state` — new mail floor: degraded or critical
 - `--notify-off` — turn transition mail off
@@ -1762,7 +1777,7 @@ meho dashboard import <file> [flags]
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--dry-run` — show what would change and write nothing
-- `--force` — import a sensor even when its connector does not fit the mapped target
+- `--force` — import a sensor even when its connector does not fit the mapped target, or the target has never answered
 - `--json` — emit the raw import result JSON instead of the summary
 - `--map-target` — map a placeholder to a target of this site: <placeholder>=<target> (repeatable)
 - `--tenant` — target tenant UUID (platform_admin cross-tenant import)
@@ -2422,7 +2437,7 @@ meho harbor robot create [flags]
 
 #### `meho harbor robot delete`
 
-Delete a project-scoped robot account from Harbor (a second person must approve)
+Delete a project-scoped robot account from Harbor (waits for approval)
 
 ```
 meho harbor robot delete [flags]
@@ -3220,7 +3235,7 @@ meho keycloak client create [flags]
 
 #### `meho keycloak client delete`
 
-Delete a Keycloak client (destructive, a second person must approve)
+Delete a Keycloak client (destructive, waits for approval)
 
 ```
 meho keycloak client delete [flags]
@@ -3333,7 +3348,7 @@ meho keycloak group create [flags]
 
 #### `meho keycloak group delete`
 
-Delete a Keycloak group (destructive, a second person must approve)
+Delete a Keycloak group (destructive, waits for approval)
 
 ```
 meho keycloak group delete [flags]
@@ -3583,7 +3598,7 @@ meho keycloak user create [flags]
 
 #### `meho keycloak user delete`
 
-Delete a Keycloak user (destructive, a second person must approve)
+Delete a Keycloak user (destructive, waits for approval)
 
 ```
 meho keycloak user delete [flags]
@@ -3666,7 +3681,7 @@ Authenticate against the MEHO backplane via Keycloak device-code flow
 meho login <backplane-url> [flags]
 ```
 
-- `--ca-file` — PEM file with the CA to trust for this backplane, next to the system roots: ca.crt of the <release>-core-tls Secret on a fresh install, or the customer's CA. Later commands against this backplane keep using it
+- `--ca-file` — PEM file with the CA to trust for this backplane, next to the system roots: ca.crt of the <release>-core-ca ConfigMap on a fresh install, or the customer's CA. Later commands against this backplane keep using it
 - `--client-id` — OAuth client_id to use for the device-code flow (auto-discovered when blank)
 - `--insecure-allow-http` — permit a plaintext http:// backplane URL for a localhost backplane only (local-dev convenience; the bearer token is sent in the clear — never use against a remote host)
 - `--issuer` — Keycloak realm issuer URL (auto-discovered from the backplane when blank)
@@ -5019,7 +5034,7 @@ meho sensor create [flags]
 - `--connector-id` — connector id of the operation to evaluate
 - `--cron-expr` — 5-field cron expression (required when --cadence-kind=cron)
 - `--for-seconds` — hold-time hysteresis in seconds a failing state must persist (default 0)
-- `--force` — create the sensor even when its connector does not fit the target's product and version
+- `--force` — create the sensor even when its connector does not fit the target, or the target has never answered
 - `--identity-sub` — identity sub the runner dispatches under (default '__sensor__')
 - `--interval-seconds` — interval in seconds, 5..86400 (required when --cadence-kind=interval)
 - `--json` — emit raw Sensor JSON instead of the human summary

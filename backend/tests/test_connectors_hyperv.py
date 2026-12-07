@@ -155,8 +155,12 @@ def test_op_surface_ids_and_safety_tiers() -> None:
     safe = {k for k, v in by_id.items() if v.safety_level == "safe"}
     caution = {k for k, v in by_id.items() if v.safety_level == "caution"}
     dangerous = {k for k, v in by_id.items() if v.safety_level == "dangerous"}
-    # Reverting or deleting a checkpoint is the only destructive surface.
-    assert dangerous == {"hyperv.checkpoints.revert", "hyperv.checkpoints.delete"}
+    # Reverting or deleting a checkpoint, and stopping a VM (it stops service).
+    assert dangerous == {
+        "hyperv.checkpoints.revert",
+        "hyperv.checkpoints.delete",
+        "hyperv.power.stop",
+    }
     # Every dangerous op requires approval; nothing else does.
     assert {k for k, v in by_id.items() if v.requires_approval} == dangerous
     # Recoverable writes are caution (the migration-seed + cutover verbs).
@@ -164,7 +168,6 @@ def test_op_surface_ids_and_safety_tiers() -> None:
         "hyperv.checkpoints.create",
         "hyperv.export.vm",
         "hyperv.power.start",
-        "hyperv.power.stop",
     }
     # The whole assessment surface (host / vms / disks / checkpoint-list) is safe.
     assert {
@@ -321,17 +324,17 @@ async def test_disks_vhd_get_escapes_path_and_reads_facts() -> None:
 async def test_disks_vhd_chain_walks_parent_and_normalises() -> None:
     connector = HypervConnector()
     payload = (
-        '{"rows":[{"Path":"leaf.avhdx","ParentPath":"base.vhdx"},'
-        '{"Path":"base.vhdx","ParentPath":null}],"total":2}'
+        '{"rows":[{"Path":"C:\\\\vm\\\\leaf.avhdx","ParentPath":"C:\\\\vm\\\\base.vhdx"},'
+        '{"Path":"C:\\\\vm\\\\base.vhdx","ParentPath":null}],"total":2}'
     )
     run_mock = _run(payload)
     with patch.object(connector, "_run_command", run_mock):
-        result = await hyperv_disks_vhd_chain(connector, _TARGET, {"path": "leaf.avhdx"})
+        result = await hyperv_disks_vhd_chain(connector, _TARGET, {"path": "C:\\vm\\leaf.avhdx"})
     script = _script_from_call(run_mock)
-    assert "$p = 'leaf.avhdx'" in script
+    assert "$p = 'C:\\vm\\leaf.avhdx'" in script
     assert "while ($p) {" in script
     assert "$p = $v.ParentPath" in script  # follows the parent link
-    assert result["path"] == "leaf.avhdx"
+    assert result["path"] == "C:\\vm\\leaf.avhdx"
     assert result["total"] == 2
 
 
@@ -341,7 +344,7 @@ async def test_disks_vhd_chain_single_disk_collapses_to_one_row() -> None:
     # normalise_json_rows re-wraps it so total stays honest.
     run_mock = _run('{"rows":{"Path":"base.vhdx","ParentPath":null},"total":1}')
     with patch.object(connector, "_run_command", run_mock):
-        result = await hyperv_disks_vhd_chain(connector, _TARGET, {"path": "base.vhdx"})
+        result = await hyperv_disks_vhd_chain(connector, _TARGET, {"path": "C:\\vm\\base.vhdx"})
     assert result["total"] == 1
     assert result["rows"] == [{"Path": "base.vhdx", "ParentPath": None}]
 

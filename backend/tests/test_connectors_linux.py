@@ -34,8 +34,10 @@ Coverage matrix (per Task #3360 acceptance criteria):
 from __future__ import annotations
 
 import shlex
+import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -62,6 +64,7 @@ from meho_backplane.connectors.linux.ops import (
     normalise_json_rows,
 )
 from meho_backplane.connectors.linux.ops_file import (
+    LinuxFileReadError,
     ReadOutput,
     build_file_read_command,
     build_log_tail_command,
@@ -466,17 +469,185 @@ async def test_file_read_missing_file_reports_absent() -> None:
     assert mock_cmd.await_count == 1
 
 
+def _run_in(shell: str) -> AsyncMock:
+    """A ``_run_command`` stand-in that runs the command in a local *shell*."""
+
+    async def _run(target: Any, cmd: str, operator: Any = None) -> Any:
+        done = subprocess.run([shell, "-c", cmd], capture_output=True, text=True, check=False)
+        return _proc(stdout=done.stdout, stderr=done.stderr, exit_status=done.returncode)
+
+    return AsyncMock(side_effect=_run)
+
+
 @pytest.mark.asyncio
-async def test_file_read_unreadable_file_reports_present_without_content() -> None:
+@pytest.mark.parametrize("shell", ["bash", "sh"])
+async def test_file_read_of_a_file_the_host_says_is_not_there_reports_absent(shell: str) -> None:
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", _run_in(shell)):
+        result = await connector.file_read(_TARGET, {"path": "/var/lib/meho-no-such-file.done"})
+    assert result["exists"] is False
+    assert result["content"] == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shell", ["bash", "sh"])
+async def test_file_read_of_a_name_that_is_too_long_is_an_error(shell: str) -> None:
+    """The host answers "File name too long", not "no such file": the read is an error."""
+    path = "/var/lib/" + "a" * 256
+    connector = LinuxSshConnector()
+    with (
+        patch.object(connector, "_run_command", _run_in(shell)),
+        pytest.raises(LinuxFileReadError) as raised,
+    ):
+        await connector.file_read(_TARGET, {"path": path})
+    message = str(raised.value)
+    assert message.startswith(f"read_failed: could not read {path!r}. The host could not read it.")
+    assert "head: cannot open '/var/lib/aaa" in message
+
+
+@pytest.mark.parametrize("shell", ["bash", "sh"])
+def test_file_read_command_names_the_host_reason_for_a_failed_open(
+    shell: str, tmp_path: Path
+) -> None:
+    """Only the host's "No such file or directory" is read as missing."""
+    (tmp_path / "plain").write_text("x")
+    cases = {
+        tmp_path / "nope": "===MEHO_FILE_MISSING===\n",
+        tmp_path / ("a" * 256): "===MEHO_FILE_UNREADABLE===\nread_failed\n",
+        tmp_path / "plain" / "x": "===MEHO_FILE_UNREADABLE===\nread_failed\n",
+    }
+    for path, expected in cases.items():
+        cmd = build_file_read_command(str(path), 10)
+        done = subprocess.run([shell, "-c", cmd], capture_output=True, text=True, check=False)
+        assert (done.returncode, done.stdout) == (0, expected), path
+
+
+@pytest.mark.asyncio
+async def test_file_read_without_the_right_to_read_is_an_error() -> None:
     connector = LinuxSshConnector()
     with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
-        mock_cmd.return_value = _proc(stdout="===MEHO_FILE_UNREADABLE===\n")
+        mock_cmd.return_value = _proc(
+            stdout="===MEHO_FILE_UNREADABLE===\npermission_denied\n",
+            stderr="bash: line 4: /var/lib/app/state: Permission denied\n",
+        )
+        with pytest.raises(LinuxFileReadError) as raised:
+            await connector.file_read(_TARGET, {"path": "/var/lib/app/state"})
+    assert str(raised.value) == (
+        "permission_denied: could not read '/var/lib/app/state'. "
+        "The login may not open it or search its folder. "
+        "bash: line 4: /var/lib/app/state: Permission denied"
+    )
+
+
+@pytest.mark.asyncio
+async def test_file_read_under_a_folder_the_login_may_not_search_is_an_error() -> None:
+    """The host cannot tell such a file is there, but it does not say "no such file"."""
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(
+            stdout="===MEHO_FILE_UNREADABLE===\npermission_denied\n",
+            stderr="bash: line 4: /var/lib/app/locked/state: Permission denied\n",
+        )
+        with pytest.raises(LinuxFileReadError) as raised:
+            await connector.file_read(_TARGET, {"path": "/var/lib/app/locked/state"})
+    message = str(raised.value)
+    assert message.startswith("permission_denied: could not read '/var/lib/app/locked/state'.")
+    assert message.endswith("bash: line 4: /var/lib/app/locked/state: Permission denied")
+
+
+@pytest.mark.asyncio
+async def test_file_read_reason_comes_from_the_host_check_not_the_error_text() -> None:
+    """A long or translated error line does not change the reason the shell gave."""
+    long_path = "/var/lib/app/" + "d" * 300 + "/state"
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(
+            stdout="===MEHO_FILE_UNREADABLE===\npermission_denied\n",
+            stderr=f"bash: Zeile 4: {long_path}: Keine Berechtigung\n",
+        )
+        with pytest.raises(LinuxFileReadError) as raised:
+            await connector.file_read(_TARGET, {"path": long_path})
+    assert str(raised.value).startswith("permission_denied: ")
+
+
+@pytest.mark.asyncio
+async def test_file_read_that_fails_after_the_open_is_an_error() -> None:
+    """``head`` failed on the open file: the answer is an error with no partial content."""
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        opened = _opened("/var/lib/app/state", "partial-con", 4096)
+        mock_cmd.return_value = _proc(
+            stdout=opened.stdout,
+            stderr="head: error reading 'standard input': Input/output error\n",
+            exit_status=21,
+        )
+        with pytest.raises(LinuxFileReadError) as raised:
+            await connector.file_read(_TARGET, {"path": "/var/lib/app/state"})
+    assert str(raised.value) == (
+        "read_failed: could not read '/var/lib/app/state'. The host could not read it. "
+        "head: error reading 'standard input': Input/output error"
+    )
+    assert "partial-con" not in str(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_file_read_error_cuts_the_host_line_short() -> None:
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(
+            stdout="===MEHO_FILE_UNREADABLE===\nread_failed\n",
+            stderr="sh: 1: cannot open " + "x" * 500,
+        )
+        with pytest.raises(LinuxFileReadError) as raised:
+            await connector.file_read(_TARGET, {"path": "/var/lib/app/state"})
+    message = str(raised.value)
+    assert message.startswith("read_failed: could not read '/var/lib/app/state'.")
+    assert message.endswith("sh: 1: cannot open " + "x" * (200 - len("sh: 1: cannot open ")))
+
+
+@pytest.mark.asyncio
+async def test_file_read_of_a_folder_is_an_error() -> None:
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        opened = _opened("/var/lib/app", "", 4096)
+        mock_cmd.return_value = _proc(stdout=opened.stdout, exit_status=20)
+        with pytest.raises(LinuxFileReadError) as raised:
+            await connector.file_read(_TARGET, {"path": "/var/lib/app"})
+    assert str(raised.value) == "not_a_file: could not read '/var/lib/app'. It is a folder."
+
+
+@pytest.mark.asyncio
+async def test_file_read_of_a_link_to_a_folder_outside_the_roots_is_refused() -> None:
+    """The reported path is checked before the folder answer."""
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        opened = _opened("/root/.ssh", "", 4096)
+        mock_cmd.return_value = _proc(stdout=opened.stdout, exit_status=20)
+        with pytest.raises(PathConfinementError):
+            await connector.file_read(_TARGET, {"path": "/var/lib/app/link"})
+
+
+@pytest.mark.asyncio
+async def test_log_tail_of_a_link_to_a_folder_outside_the_roots_is_refused() -> None:
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _opened("/root/.ssh", "", 4096)
+        with pytest.raises(PathConfinementError):
+            await connector.log_tail(_TARGET, {"path": "/var/log/link"})
+    assert "[ -d" not in _cmd_of(mock_cmd)
+
+
+@pytest.mark.asyncio
+async def test_file_read_of_an_empty_file_is_ok_with_empty_content() -> None:
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _opened("/var/lib/app/state", "", 0)
         result = await connector.file_read(_TARGET, {"path": "/var/lib/app/state"})
     assert result == {
         "path": "/var/lib/app/state",
         "content": "",
         "truncated": False,
-        "size_bytes": None,
+        "size_bytes": 0,
         "exists": True,
         "zero_length": False,
     }
@@ -551,7 +722,8 @@ async def test_file_read_checks_the_file_it_opened_not_the_typed_path() -> None:
     cmd = _cmd_of(mock_cmd)
     assert "readlink /proc/self/fd/3" in cmd
     assert "head -c 65536 <&3" in cmd
-    # The path is looked up only to open the file; the read never names it again.
+    # The path is named only in the open and in the question to the host after a
+    # failed open; the read of the open file never names it again.
     assert cmd.count(shlex.quote("/var/lib/app/current.log")) == 2
 
 
@@ -1324,8 +1496,14 @@ def test_build_file_read_command_opens_once_and_reads_the_open_file() -> None:
     confined = confine_read_path("/var/log/a b.log")
     cmd = build_file_read_command(confined, 100)
     quoted = shlex.quote(confined)
-    # The path is used for the existence test and the open, nowhere else.
+    # The path is used for the open and, when the open fails, to ask the host
+    # why; nowhere else.
     assert cmd.count(quoted) == 2
+    assert cmd.startswith("{ readlink /proc/self/fd/3")
+    assert "if [ -d /proc/self/fd/3 ]; then exit 20; fi;" in cmd
+    assert "head -c 100 <&3 || exit 21;" in cmd
+    assert f'e="$(LC_ALL=C head -c 0 -- {quoted} 2>&1 >/dev/null)"' in cmd
+    assert "*'No such file or directory'*) printf '%s\\n' ===MEHO_FILE_MISSING===" in cmd
     assert f"3<{quoted}" in cmd
     assert "readlink /proc/self/fd/3 | od -An -v -tx1 | tr -d ' \\n'; echo;" in cmd
     assert "stat -L -c %s /proc/self/fd/3" in cmd
@@ -1397,7 +1575,7 @@ _READ_OP_IDS: frozenset[str] = frozenset(
 )
 
 #: ``linux.http.head`` takes an address the host connects to, so MEHO's address
-#: floor makes it caution + approval (tested in test_connectors_linux_diagnose.py).
+#: facts make it dangerous + approval (tested in test_connectors_linux_diagnose.py).
 _HTTP_HEAD_OP_ID = "linux.http.head"
 
 #: The T2 governed write verbs.
@@ -1444,10 +1622,7 @@ def test_linux_read_ops_all_safe_read_only_no_approval() -> None:
 
 
 def test_linux_write_ops_carry_the_correct_tier() -> None:
-    """AC: the four dangerous writes require approval; two writes are caution.
-
-    ``service.control`` runs at once in the web interface. ``firewall.confirm``
-    is ``caution`` but always waits for approval, as the contract check asks.
+    """AC: every write is dangerous and requires approval.
 
     No write op is registered ``destructive`` (so the destructive-tier
     blast-radius builder gate does not apply here), and none carries the
@@ -1459,9 +1634,9 @@ def test_linux_write_ops_carry_the_correct_tier() -> None:
         assert op.safety_level != "destructive", f"{op.op_id!r} must not be destructive"
         assert "read-only" not in op.tags, f"{op.op_id!r} must not be tagged read-only"
 
-    assert by_id["linux.service.control"].safety_level == "caution"
-    assert by_id["linux.service.control"].requires_approval is False
-    assert by_id["linux.firewall.confirm"].safety_level == "caution"
+    assert by_id["linux.service.control"].safety_level == "dangerous"
+    assert by_id["linux.service.control"].requires_approval is True
+    assert by_id["linux.firewall.confirm"].safety_level == "dangerous"
     assert by_id["linux.firewall.confirm"].requires_approval is True
 
     for op_id in _WRITE_OP_IDS - {"linux.service.control", "linux.firewall.confirm"}:

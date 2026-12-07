@@ -338,7 +338,7 @@ class WinsrvConnector(SshConnector):
     async def winsrv_service_stop(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``winsrv.service.stop`` (caution)."""
+        """Bound-method shim for ``winsrv.service.stop`` (dangerous)."""
         from meho_backplane.connectors.winsrv.ops_services import winsrv_service_stop as _h
 
         return await _h(self, target, params, operator)
@@ -346,7 +346,7 @@ class WinsrvConnector(SshConnector):
     async def winsrv_service_restart(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``winsrv.service.restart`` (caution)."""
+        """Bound-method shim for ``winsrv.service.restart`` (dangerous)."""
         from meho_backplane.connectors.winsrv.ops_services import winsrv_service_restart as _h
 
         return await _h(self, target, params, operator)
@@ -408,7 +408,7 @@ class WinsrvConnector(SshConnector):
     async def winsrv_localuser_create(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``winsrv.localuser.create`` (caution)."""
+        """Bound-method shim for ``winsrv.localuser.create`` (dangerous)."""
         from meho_backplane.connectors.winsrv.ops_localusers import winsrv_localuser_create as _h
 
         return await _h(self, target, params, operator)
@@ -416,7 +416,7 @@ class WinsrvConnector(SshConnector):
     async def winsrv_localuser_set(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``winsrv.localuser.set`` (caution)."""
+        """Bound-method shim for ``winsrv.localuser.set`` (dangerous)."""
         from meho_backplane.connectors.winsrv.ops_localusers import winsrv_localuser_set as _h
 
         return await _h(self, target, params, operator)
@@ -458,7 +458,7 @@ class WinsrvConnector(SshConnector):
     async def winsrv_iscsi_connect(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``winsrv.storage.iscsi.connect`` (caution)."""
+        """Bound-method shim for ``winsrv.storage.iscsi.connect`` (dangerous)."""
         from meho_backplane.connectors.winsrv.ops_storage import winsrv_iscsi_connect as _h
 
         return await _h(self, target, params, operator)
@@ -466,7 +466,7 @@ class WinsrvConnector(SshConnector):
     async def winsrv_disk_format(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``winsrv.storage.disk.format`` (caution)."""
+        """Bound-method shim for ``winsrv.storage.disk.format`` (dangerous)."""
         from meho_backplane.connectors.winsrv.ops_storage import winsrv_disk_format as _h
 
         return await _h(self, target, params, operator)
@@ -484,7 +484,7 @@ class WinsrvConnector(SshConnector):
     async def winsrv_time_set(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``winsrv.time.set`` (caution, approval)."""
+        """Bound-method shim for ``winsrv.time.set`` (dangerous, approval)."""
         from meho_backplane.connectors.winsrv.ops_time import winsrv_time_set as _h
 
         return await _h(self, target, params, operator)
@@ -549,6 +549,8 @@ class WinsrvConnector(SshConnector):
                 runs_caller_code=op.runs_caller_code,
                 turns_off_safeguard=op.turns_off_safeguard,
                 interrupts_service=op.interrupts_service,
+                credential=op.credential,
+                caller_address=op.caller_address,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(

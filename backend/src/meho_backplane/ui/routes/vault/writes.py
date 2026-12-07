@@ -183,11 +183,10 @@ _OP_MOVE: Final[str] = "secret.move"
 #: is a different connector than ``put`` / ``delete``.
 _SECRET_BROKER_PRODUCT: Final[str] = "secret"
 
-#: ``safety_level`` per write verb, for the confirm modal's banner. ``put`` is
-#: caution (state-changing, replaces the latest version wholesale); ``delete``
-#: and ``move`` are dangerous (destructive / change-class). These mirror the
+#: ``safety_level`` per write verb, for the confirm modal's banner. All three
+#: are dangerous: the change cannot be undone with MEHO. These mirror the
 #: backend descriptor specs exactly; rendered, never dispatched.
-_SAFETY_PUT: Final[str] = "caution"
+_SAFETY_PUT: Final[str] = "dangerous"
 _SAFETY_DELETE: Final[str] = "dangerous"
 _SAFETY_MOVE: Final[str] = "dangerous"
 
@@ -272,12 +271,14 @@ def build_vault_writes_router() -> APIRouter:
         mount: str = _DEFAULT_MOUNT,
         path: str = "",
     ) -> HTMLResponse:
-        """Render the ``vault.kv.put`` confirm modal (caution / requires approval).
+        """Render the ``vault.kv.put`` confirm modal (requires approval).
 
         Mints + re-sets the ``meho_csrf`` cookie so the confirm button's OWN
-        ``hx-headers`` echo lines up after the HTMX swap rotated it. Put is
-        OPERATOR-tier -- no tenant_admin step; the policy gate escalates the
-        ``requires_approval`` op to ``awaiting_approval`` on dispatch.
+        ``hx-headers`` echo lines up after the HTMX swap rotated it. An
+        OPERATOR may ask for a put -- no tenant_admin step; on dispatch the
+        policy gate sets the ``requires_approval`` op to ``awaiting_approval``.
+        The put is ``dangerous``, so only a tenant admin approves another
+        person's put.
         """
         return await _render_confirm(
             request,

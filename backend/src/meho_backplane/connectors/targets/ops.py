@@ -29,7 +29,7 @@ and fell back to a raw ``POST`` with a hand-minted JWT. Routing the MCP
 write front (``meho_targets_register``) through
 :func:`~meho_backplane.operations.dispatcher.dispatch` puts it behind
 :func:`~meho_backplane.operations._validate.policy_gate` — the single
-seam where a ``caution``-level write waits for approval as a durable
+seam where a ``dangerous``-level write waits for approval as a durable
 :class:`~meho_backplane.db.models.ApprovalRequest`. Every call of this op
 waits for a person. REST ``POST /api/v1/targets`` with a token becomes a
 call of this op. The web console calls the service function directly, so
@@ -37,7 +37,7 @@ a person in the browser makes a target at once.
 
 Approval posture (the same as ``targets.update``):
 
-* ``safety_level="caution"`` + ``requires_approval=True``: every call
+* ``safety_level="dangerous"`` + ``requires_approval=True``: every call
   waits until a person with ``tenant_admin`` approves it. ``host`` and
   ``fqdn`` are addresses MEHO connects to (``x-meho-caller-address``), and
   a connector can read rules from ``extras``. So no standing grant, no
@@ -50,10 +50,9 @@ Approval posture (the same as ``targets.update``):
   the policy gate refuses a person with a lower role on every path
   (``call_operation``, the REST dispatch route, the CLI), and the
   approval queue refuses an approver with a lower role.
-* NOT ``safety_level="dangerous"`` — that would DENY agents by default
-  rather than let them ask. Target registration is reversible
-  (``DELETE /api/v1/targets`` + the soft-delete tombstone), so caution
-  fits; dangerous does not.
+* ``dangerous`` is the level the rule table gives (rule
+  ``caller_address``). An agent's call waits for a person, as at any level
+  above ``safe``.
 
 The handler is a **module-level** function (no connector instance to
 bind), so the dispatcher resolves it with ``connector_instance=None`` /
@@ -376,7 +375,7 @@ async def register_targets_registry_operations(
     ``embedding_service`` kwarg is the test seam every connector registrar
     carries.
 
-    ``safety_level="caution"`` + ``requires_approval=True``: every call
+    ``safety_level="dangerous"`` + ``requires_approval=True``: every call
     waits for a person (see the module docstring). ``requires_approval=True``
     is also what the address marker on ``host`` and ``fqdn`` sets.
     """
@@ -391,6 +390,9 @@ async def register_targets_registry_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=True,
         handler=targets_register,
         group_key=_GROUP_KEY,
         when_to_use=_GROUP_WHEN_TO_USE,
@@ -399,7 +401,7 @@ async def register_targets_registry_operations(
         parameter_schema=TARGETS_REGISTER_PARAMETER_SCHEMA,
         response_schema=TARGETS_REGISTER_RESPONSE_SCHEMA,
         tags=["targets", "write", "registry"],
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         llm_instructions=_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
@@ -415,6 +417,8 @@ async def register_targets_registry_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         handler=targets_remove,
         group_key=_GROUP_KEY,
         when_to_use=_GROUP_WHEN_TO_USE,

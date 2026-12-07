@@ -8,8 +8,8 @@
   ``value`` of an env entry whose ``name`` is a secret name.
 * The audit copy of the answer holds a fingerprint in place of such a text.
 * A field an operation declares as plain stays whole.
-* A person who asks with ``reveal_secret: true`` gets the raw text back,
-  also from the excerpt of a custom resource.
+* A person who asks with ``reveal_secret: true`` in the web console gets
+  the raw text back, also from the excerpt of a custom resource.
 * The text keeps reading as YAML after a value is hidden.
 """
 
@@ -125,6 +125,8 @@ def stub_embedding_service() -> AsyncMock:
 
 def _operator(principal_kind: PrincipalKind) -> Operator:
     return Operator(
+        # A person's call comes from the web console: only there a reveal shows values.
+        web_session=principal_kind is PrincipalKind.USER,
         sub="op-secret-text-test",
         name="Test Operator",
         email=None,
@@ -231,6 +233,8 @@ async def _read(operator: Operator, *, reveal: bool, op_id: str = "k8s.configmap
         op_id=op_id,
         target=None,
         params=params,
+        # A person's call comes from a console value page.
+        console_value_page=operator.web_session,
     )
 
 

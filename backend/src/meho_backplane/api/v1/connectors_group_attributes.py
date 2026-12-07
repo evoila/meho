@@ -25,11 +25,14 @@ from pydantic import BaseModel, ConfigDict, ValidationError, WithJsonSchema, mod
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
+from meho_backplane.operations.ingest.connector_copies import CopyName
 from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
 from meho_backplane.operations.ingest.error_envelopes import (
     build_connector_legacy_tenant_copy_detail,
+    build_connector_scope_ambiguous_detail,
 )
 from meho_backplane.operations.ingest.exceptions import (
+    AmbiguousConnectorScopeError,
     BuiltinConnectorWriteForbiddenError,
     ConnectorNotFoundError,
     LegacyTenantConnectorCopyError,
@@ -44,6 +47,7 @@ __all__ = [
     "ConfirmGroupAttributesBody",
     "ConfirmGroupAttributesResponse",
     "OperationAttributesAnswer",
+    "confirm_group_attributes",
     "confirm_group_attributes_endpoint",
     "router",
 ]
@@ -163,12 +167,38 @@ async def confirm_group_attributes_endpoint(
     ``400`` names the op id when an operation of the group has no answer, an
     answer lacks an attribute, an answer names an operation that is not in
     the group, or an answer's credential class or caller-address mark
-    differs from what the connector sets; nothing is written then. ``403``
+    differs from what the connector sets. ``400`` also refuses
+    ``"as_suggested": true`` when MEHO does not know whether an operation of
+    the group deletes (it was imported before MEHO stored the import's delete
+    decision): the text says how many operations, names the first ten, and
+    gives the two ways out, a new import of the API file or explicit answers.
+    Nothing is written on a ``400``. ``403``
     for a machine login, for a person without ``platform_admin`` on an
     install import, and for a person who is not an Admin of the tenant on a
     tenant import. ``404`` for
     an unknown connector or group. ``409`` when the tenant holds the
     connector only under a former product name.
+    """
+    return await confirm_group_attributes(connector_id, group_key, body, operator)
+
+
+async def confirm_group_attributes(
+    connector_id: str,
+    group_key: str,
+    body: ConfirmGroupAttributesBody,
+    operator: Operator,
+    *,
+    prefer: CopyName | None = None,
+    one_copy_only: bool = False,
+) -> ConfirmGroupAttributesResponse:
+    """Run one group confirmation and map the service errors to HTTP errors.
+
+    Shared by the REST route and the console review drawer, which names the
+    copy the person picked with *prefer* (``tenant``, ``builtin`` or
+    ``legacy``, as on the review read). A copy under a former product name
+    is refused with the ``409`` of the route. *one_copy_only* (the console)
+    refuses a confirm that names no copy of an id stored in more than one
+    copy with ``409 connector_scope_ambiguous``.
     """
     ensure_human_principal(operator, remediation=PERSON_ONLY_CONFIRM)
     try:
@@ -176,7 +206,12 @@ async def confirm_group_attributes_endpoint(
         if body.operations is not None:
             answers = {answer.op_id: _declared_answer(answer) for answer in body.operations}
         result = await ReviewService(operator).confirm_group_attributes(
-            connector_id, group_key, tenant_id=operator.tenant_id, answers=answers
+            connector_id,
+            group_key,
+            tenant_id=operator.tenant_id,
+            answers=answers,
+            prefer=prefer,
+            one_copy_only=one_copy_only,
         )
     except AttributesNotConfirmableError as exc:
         raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -188,6 +223,11 @@ async def confirm_group_attributes_endpoint(
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
             detail=build_connector_legacy_tenant_copy_detail(exc),
+        ) from exc
+    except AmbiguousConnectorScopeError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail=build_connector_scope_ambiguous_detail(exc),
         ) from exc
     except ConnectorNotFoundError as exc:
         raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

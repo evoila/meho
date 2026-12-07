@@ -2376,6 +2376,24 @@ jobs:
       - name: Sync Python environment (locked)
         run: uv sync --locked --all-groups
 
+      - name: Cache fastembed model (drift-guard + slow-lane)
+        # tests/test_operations_meta_tools.py loads the real embedding model.
+        # Same cache entry as the unit shards (same key).
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.fastembed-cache
+          key: fastembed-model-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
+          restore-keys: |
+            fastembed-model-${{ runner.os }}-
+
+      - name: Embedding-model drift guard (evoila/meho#574)
+        # Loads the model once, before pytest, with the same command as in
+        # python-unit-shard. The tests then copy it and download nothing.
+        env:
+          MEHO_WARM_CACHE_DIR: ${{ github.workspace }}/.fastembed-cache
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: *unit-warm-run
+
       - name: Install Helm
         # The tests/test_chart_*.py files render the chart with helm. Same pin
         # as the unit shards; MEHO_REQUIRE_HELM=1 below makes them fail, not
@@ -2411,6 +2429,12 @@ jobs:
         env:
           MEHO_REQUIRE_HELM: "1"
           MEHO_REQUIRE_NODE: "1"
+          # Each test worker starts with a copy of the model that the drift
+          # guard step loaded (#7718, tests/conftest.py).
+          MEHO_TEST_MODEL_CACHE_SEED: ${{ github.workspace }}/.fastembed-cache
+          # No test of this job may download from HuggingFace. A test that
+          # tries fails at once with a clear error (#7734).
+          HF_HUB_OFFLINE: "1"
         run: |
           set -euo pipefail
           mapfile -t FILES < <(uv run python tests/_outside_backend_tests.py)
@@ -2796,6 +2820,36 @@ jobs:
             --judge "${dir}/base.json" "${dir}/head.json" \
             --approved "${dir}/head-approved.yaml" \
             --base-approved "${dir}/base-approved.yaml"
+
+      - name: Judge the level exception lists against the base branch
+        # backend/tests/snapshots/level_exceptions.json lists every member of
+        # the lists in backend/src/meho_backplane/operations/level_exceptions.py
+        # (connector id, operation id, list). The lists only lose members:
+        # the judge fails on a member that the base does not have, also when
+        # another member is removed in the same change. The script and the
+        # base's file come from the base commit (`git show`); nothing of the
+        # pull request is run. Passes when the base has no script or no file
+        # yet. See docs/codebase/policy-classification.md, "Registration
+        # checks the level".
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="$(git rev-parse --verify "HEAD^1^{commit}")"
+          head="$(git rev-parse --verify "HEAD^{commit}")"
+          script=scripts/ci/level_exceptions_judge.py
+          members=backend/tests/snapshots/level_exceptions.json
+          listed_script="$(git ls-tree --name-only "${base}" -- "${script}")"
+          listed_members="$(git ls-tree --name-only "${base}" -- "${members}")"
+          if [ -z "${listed_script}" ] || [ -z "${listed_members}" ]; then
+            echo "no level exception lists on the base branch yet"
+            exit 0
+          fi
+          dir="$(mktemp -d "${RUNNER_TEMP}/level-exceptions.XXXXXX")"
+          git show "${base}:${script}" > "${dir}/level_exceptions_judge.py"
+          git show "${base}:${members}" > "${dir}/base.json"
+          git show "${head}:${members}" > "${dir}/head.json"
+          python3 -I "${dir}/level_exceptions_judge.py" \
+            --judge "${dir}/base.json" "${dir}/head.json"
 
   connector-package-template:
     name: Connector package template

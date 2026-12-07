@@ -1184,6 +1184,11 @@ async def test_dispatch_config_reload_returns_ok(
 ) -> None:
     """``bind9.config.reload`` succeeds + carries state_before / state_after
     (the rndc-status snapshots).
+
+    The reload has the approval mark, so a call waits for approval first.
+    ``_approved=True`` drives the run after approval, as in the
+    ``apply_file`` test above. The wait itself is pinned in the approval
+    table snapshot.
     """
     operator = _web_operator("op-reload")
     result = await dispatch(
@@ -1192,6 +1197,7 @@ async def test_dispatch_config_reload_returns_ok(
         op_id="bind9.config.reload",
         target=bind9_e2e,
         params={},
+        _approved=True,
     )
     assert result.status == "ok", result.error
     assert result.result["ok"] is True

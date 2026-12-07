@@ -142,7 +142,7 @@ async def msad_ou_grant_create_child(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``msad.ou.grant-create-child`` (caution, approval)."""
+    """Handler for ``msad.ou.grant-create-child`` (dangerous, approval)."""
     script = (
         _prelude(params) + "$changed = $false; "
         "$have = @($rules | Where-Object { & $hasRight $_ }); "
@@ -164,7 +164,7 @@ async def msad_ou_revoke_create_child(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``msad.ou.revoke-create-child`` (caution, approval).
+    """Handler for ``msad.ou.revoke-create-child`` (dangerous, approval).
 
     Only the "create child" bit goes away. A matched rule with more rights is
     removed as it is and added back without that bit, so the other rights
@@ -281,7 +281,7 @@ OU_ACCESS_OPS: tuple[MsadOp, ...] = (
         response_schema=_RESPONSE_SCHEMA,
         group_key="ou",
         tags=("write", "ou", "access-rule"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=False,
@@ -289,6 +289,8 @@ OU_ACCESS_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         changes_rights=True,
         llm_instructions={
             "when_to_call": (
@@ -322,7 +324,7 @@ OU_ACCESS_OPS: tuple[MsadOp, ...] = (
         response_schema=_RESPONSE_SCHEMA,
         group_key="ou",
         tags=("write", "ou", "access-rule"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=True,
@@ -330,6 +332,8 @@ OU_ACCESS_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         changes_rights=True,
         llm_instructions={
             "when_to_call": (

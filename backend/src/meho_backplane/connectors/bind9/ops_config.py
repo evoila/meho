@@ -114,6 +114,7 @@ import secrets
 import shlex
 import tarfile
 import time
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import structlog.contextvars
@@ -127,6 +128,7 @@ from meho_backplane.connectors.bind9._atomic import (
 from meho_backplane.connectors.bind9._dns_name import dns_name_property, ensure_dns_name
 from meho_backplane.connectors.bind9._served_check import build_served_serial_check, is_zone_file
 from meho_backplane.connectors.bind9.ops import Bind9Op
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -1353,7 +1355,7 @@ async def bind9_config_reload(
     refused" (control channel down, named mid-shutdown), not a
     rollback-able partial state.
 
-    ``safety_level=caution`` (the live in-memory config is reloaded; if
+    ``safety_level=dangerous`` (the live in-memory config is reloaded; if
     a sibling write op already staged a bad fragment, the reload
     surfaces it as a named-startup failure -- but the prior staged
     state was already on disk by then, so this op is the messenger,
@@ -1515,9 +1517,9 @@ BIND9_CONFIG_RELOAD_LLM_INSTRUCTIONS: dict[str, Any] = {
         "of the atomic-apply pipeline). Returns a structured envelope "
         "distinguishing success from failure; a non-zero ``rndc reload`` "
         "exit is reported as ``ok: false`` with the stderr verbatim, "
-        "not raised as an exception. ``safety_level=caution`` (the "
-        "live config is reloaded; a prior staged-bad fragment surfaces "
-        "as a named-startup failure here)."
+        "not raised as an exception. The live config is reloaded; a "
+        "prior staged-bad fragment surfaces as a named-startup failure "
+        "here."
     ),
     "parameter_hints": {},
     "output_shape": (
@@ -1560,6 +1562,9 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     Bind9Op(
         op_id="bind9.config.apply_file",
@@ -1587,6 +1592,8 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="write",
+        caller_address=False,
     ),
     Bind9Op(
         op_id="bind9.config.apply_views",
@@ -1617,6 +1624,8 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="write",
+        caller_address=False,
     ),
     Bind9Op(
         op_id="bind9.config.backup",
@@ -1644,6 +1653,9 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     Bind9Op(
         op_id="bind9.config.reload",
@@ -1662,8 +1674,8 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         response_schema=_BIND9_CONFIG_RELOAD_RESPONSE_SCHEMA,
         group_key="config",
         tags=("write", "config", "reload"),
-        safety_level="caution",
-        requires_approval=False,
+        safety_level="dangerous",
+        requires_approval=True,
         llm_instructions=BIND9_CONFIG_RELOAD_LLM_INSTRUCTIONS,
         effect="change",
         deletes=True,
@@ -1671,5 +1683,18 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
 )
+
+
+def _reload_sentence(_params: Mapping[str, Any]) -> str:
+    return (
+        "Runs rndc status, rndc reload and rndc status again on the BIND server, "
+        "over SSH with sudo."
+    )
+
+
+register_effect_sentence("bind9.config.reload", _reload_sentence)

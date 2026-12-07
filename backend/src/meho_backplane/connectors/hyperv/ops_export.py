@@ -45,7 +45,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
-from meho_backplane.connectors.hyperv.ops import SSH_TRANSPORT_NOTE, HypervOp
+from meho_backplane.connectors.hyperv.ops import (
+    DRIVE_LETTER_PATH_PATTERN,
+    SSH_TRANSPORT_NOTE,
+    HypervOp,
+    drive_letter_path,
+)
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -86,7 +91,7 @@ async def hyperv_export_vm(
     docstring on long-running semantics).
     """
     vm_name = params["vm_name"]
-    path = params["path"]
+    path = drive_letter_path(params["path"])
     timeout = _validate_timeout(params.get("timeout_seconds"))
     script = (
         "$ErrorActionPreference = 'Stop'; "
@@ -130,11 +135,12 @@ EXPORT_OPS: tuple[HypervOp, ...] = (
                 "path": {
                     "type": "string",
                     "minLength": 1,
-                    "pattern": "\\S",
+                    "pattern": DRIVE_LETTER_PATH_PATTERN,
                     "description": (
                         "The destination FOLDER on the Hyper-V host "
                         "(``Export-VM -Path``); Export-VM creates a per-VM "
-                        "subfolder under it."
+                        "subfolder under it. It starts with a drive letter, a "
+                        "colon and a slash."
                     ),
                 },
                 "timeout_seconds": {
@@ -173,6 +179,9 @@ EXPORT_OPS: tuple[HypervOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Export a source VM to a folder on the Hyper-V host to seed a "

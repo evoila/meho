@@ -68,11 +68,13 @@ from meho_backplane.connectors._shared.system_operator import (
     synthesise_system_operator,
 )
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
-from meho_backplane.connectors.adapters.http import HttpConnector
+from meho_backplane.connectors.adapters.http import HttpConnector, follow_no_redirect
 from meho_backplane.connectors.proxmox.ops import (
     PROXMOX_READ_OPS,
     READ_METHODS,
+    ProxmoxPathError,
     join_api_path,
+    state_changing_read,
     validate_api_path,
     validate_method,
 )
@@ -467,22 +469,28 @@ class ProxmoxConnector(HttpConnector):
         payload (GET) or a ``{reachable, status_code}`` marker (HEAD).
         """
         rel_path = validate_api_path(str(params["path"]))
+        refusal = state_changing_read(rel_path)
+        if refusal is not None:
+            raise ProxmoxPathError(refusal)
         method = validate_method(str(params.get("method", "GET")), READ_METHODS)
         query = params.get("query")
         query = query if isinstance(query, dict) else None
         wire_path = join_api_path(rel_path)
-        if method == "HEAD":
-            client = await self._http_client(target)
-            headers = await self.auth_headers(target, operator)
-            resp = await client.head(
-                wire_path,
-                params=query,
-                headers=headers,
-                extensions=self._request_extensions(target),
-            )
-            resp.raise_for_status()
-            return {"reachable": True, "status_code": resp.status_code}
-        payload = await self._get_json(target, wire_path, operator=operator, params=query)
+        # The call reads only the path it was given: a redirect answer
+        # ends it with an error that names host names only.
+        with follow_no_redirect():
+            if method == "HEAD":
+                client = await self._http_client(target)
+                headers = await self.auth_headers(target, operator)
+                resp = await client.head(
+                    wire_path,
+                    params=query,
+                    headers=headers,
+                    extensions=self._request_extensions(target),
+                )
+                resp.raise_for_status()
+                return {"reachable": True, "status_code": resp.status_code}
+            payload = await self._get_json(target, wire_path, operator=operator, params=query)
         data = payload.get("data") if isinstance(payload, dict) else payload
         return {"data": data}
 
@@ -607,6 +615,8 @@ class ProxmoxConnector(HttpConnector):
                 runs_caller_code=op.runs_caller_code,
                 turns_off_safeguard=op.turns_off_safeguard,
                 interrupts_service=op.interrupts_service,
+                credential=op.credential,
+                caller_address=op.caller_address,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(

@@ -799,10 +799,10 @@ async def test_registration_sets_the_risk_levels() -> None:
     levels = {r.op_id: r.safety_level for r in rows}
     assert levels == {
         "spaces.assign": "caution",
-        "spaces.unassign": "caution",
-        "spaces.reassign": "caution",
-        "spaces.member.disable": "caution",
-        "spaces.import": "caution",
+        "spaces.unassign": "dangerous",
+        "spaces.reassign": "dangerous",
+        "spaces.member.disable": "dangerous",
+        "spaces.import": "dangerous",
         "spaces.overview": "safe",
         "spaces.drift": "safe",
     }

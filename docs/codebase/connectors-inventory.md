@@ -378,6 +378,8 @@ Per source:
   every virtual hard disk, so no disk is `independent`.
   Hyper-V allows two VMs with the same name, and the per-VM reads find a VM
   by name, so for a repeated name those reads are skipped (`not_supported`).
+  A disk whose path does not start with a drive letter, a colon and a slash
+  is not read: the step stores `not_supported` for that disk and keeps the VM.
 - **Proxmox VE.** Only `proxmox.api.get`: `nodes`, `nodes/{node}/qemu`,
   each VM's `config` and `snapshot`, and for a running VM with the guest
   agent on, `agent/get-osinfo`. Cores are cores times sockets. `ovmf` is
@@ -390,10 +392,12 @@ Per source:
 - **Linux host.** `linux.about` and `linux.file.read` of
   `/sys/devices/system/cpu/online` (cores), `/proc/meminfo` (`MemTotal`,
   a little less than the installed memory), `/proc/partitions` (whole
-  disks), `/sys/firmware/efi` (exists only on UEFI; a BIOS host gets
-  `secure_boot` `false`, a UEFI host `not_supported`),
-  `/sys/class/dmi/id/product_uuid` (root only; empty without root, so
-  `no_permission`), `sys_vendor` / `product_name` (a known hypervisor
+  disks), `/sys/firmware/efi` (a folder that exists only on UEFI; the
+  read of a folder ends as a `not_a_file` error, which means UEFI; for any
+  other file that error is a failed read; a BIOS
+  host gets `secure_boot` `false`, a UEFI host `not_supported`),
+  `/sys/class/dmi/id/product_uuid` (root only; without root the read ends
+  as a `permission_denied` error, so `no_permission`), `sys_vendor` / `product_name` (a known hypervisor
   name makes it `virtual`), `/etc/machine-id` (the stable `source_id`).
 - **Windows Server host.** `winsrv.system.os-info`,
   `winsrv.system.hardware`, `winsrv.storage.disk.list`. `source_id` is the

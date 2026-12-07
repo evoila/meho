@@ -29,9 +29,9 @@
 ingress:
   className: traefik
   annotations:
-    # HTTPS only. Without it, Traefik also serves MEHO and the Keycloak login
-    # on plain HTTP (port 80), with no redirect. `websecure` is the HTTPS entry
-    # point of the Traefik chart that k3s ships.
+    # HTTPS only. With TLS on, the chart sets the same value for the class
+    # traefik. `websecure` is the HTTPS entry point of the Traefik chart that
+    # k3s ships.
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
 networkPolicy:
   # Only pods in kube-system may reach the backplane. k3s runs Traefik there.

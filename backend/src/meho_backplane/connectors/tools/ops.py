@@ -28,7 +28,7 @@ verb is ``meho admin tools sign-out --user <name or id> --tool <kind>``.
 
 Approval and role:
 
-* ``safety_level="caution"`` + ``requires_approval=True``: every call
+* ``safety_level="dangerous"`` + ``requires_approval=True``: every call
   waits until a person approves it. Every tenant admin may approve their
   own request, so no second person is needed.
 * The role floor is ``tenant_admin``, and only a person asks (no agent,
@@ -406,6 +406,8 @@ async def register_tools_sign_out_operation(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        caller_address=False,
         handler=tools_sign_out,
         group_key=_GROUP_KEY,
         when_to_use=_GROUP_WHEN_TO_USE,
@@ -414,7 +416,7 @@ async def register_tools_sign_out_operation(
         parameter_schema=TOOLS_SIGN_OUT_PARAMETER_SCHEMA,
         response_schema=TOOLS_SIGN_OUT_RESPONSE_SCHEMA,
         tags=["tools", "write", "logins"],
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         hard_to_undo="stops",
         changes_rights=True,

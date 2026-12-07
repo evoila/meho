@@ -13,7 +13,10 @@ the file, and changes nothing, when:
 * a target placeholder has no entry in the target map,
 * a mapped target does not exist in the tenant,
 * an operation does not exist here, or is not a safe read,
-* a connector does not fit its mapped target (unless ``force`` is set).
+* a connector does not fit its mapped target (unless ``force`` is set),
+* a new Sensor, or a Sensor the file moves to another target, is on a
+  target that has never answered (unless ``force`` is set; see
+  :mod:`meho_backplane.targets.never_answered`).
 
 The refusal lists every problem at once (:class:`DashboardImportRefusedError`).
 
@@ -45,6 +48,7 @@ from pydantic import ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from meho_backplane.checks.assertions import AssertionSpec
 from meho_backplane.checks.connector_fit import _find_target, connector_fit, target_name
@@ -58,11 +62,11 @@ from meho_backplane.checks.dashboard_file_schemas import (
     ImportedSensor,
 )
 from meho_backplane.checks.dashboard_repository import create_dashboard, members_by_dashboard
-from meho_backplane.checks.dashboard_schemas import NotifyMinState
+from meho_backplane.checks.dashboard_schemas import NoAnswerState, NotifyMinState
 from meho_backplane.checks.repository import create_sensor
 from meho_backplane.checks.runner_binding import SensorRunnerBindingError, require_runner_can_run
 from meho_backplane.checks.schemas import SensorCreate
-from meho_backplane.checks.sensor_edit import identity_after_change
+from meho_backplane.checks.sensor_edit import _same_value, identity_after_change
 from meho_backplane.checks.service import (
     SensorRequiresSafeOperationError,
     _is_unique_violation,
@@ -81,6 +85,7 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 from meho_backplane.operations._secret_values import split_reveal_secret
+from meho_backplane.targets.never_answered import NEVER_ANSWERED_TEXT, never_answered_ids
 
 __all__ = [
     "DashboardImportConflictError",
@@ -109,7 +114,12 @@ _SENSOR_FIELDS: tuple[str, ...] = (
 )
 
 #: The Dashboard fields the file sets. The mail address is not one of them.
-_DASHBOARD_FIELDS: tuple[str, ...] = ("description", "notify_min_state", "investigator_prompt")
+_DASHBOARD_FIELDS: tuple[str, ...] = (
+    "description",
+    "notify_min_state",
+    "no_answer_state",
+    "investigator_prompt",
+)
 
 
 @dataclass(frozen=True)
@@ -193,6 +203,7 @@ async def export_dashboard(tenant_id: uuid.UUID, name: str) -> DashboardFile | N
                 name=row.name,
                 description=row.description,
                 notify_min_state=cast(NotifyMinState, row.notify_min_state),
+                no_answer_state=cast(NoAnswerState, row.no_answer_state),
                 investigator_prompt=row.investigator_prompt,
             ),
             sensors=[_file_sensor(s) for s in sensors],
@@ -307,6 +318,17 @@ async def _bound_runner_problem(
     return await _runner_problem(tenant_id, index, body)
 
 
+async def _never_answered_targets(tenant_id: uuid.UUID, targets: dict[str, Any]) -> set[uuid.UUID]:
+    """The ids of the mapped *targets* that have never answered."""
+    async with get_sessionmaker()() as session:
+        return await never_answered_ids(session, tenant_id, targets.values())
+
+
+def _makes_check_on(stored: Sensor | None, body: SensorCreate) -> bool:
+    """Whether the import puts a check on *body*'s target: a new one, or a moved one."""
+    return stored is None or target_name(stored.target) != target_name(body.target)
+
+
 async def _stored_sensors(tenant_id: uuid.UUID, names: list[str]) -> dict[str, Sensor]:
     async with get_sessionmaker()() as session:
         query = select(Sensor).where(Sensor.tenant_id == tenant_id, Sensor.name.in_(names))
@@ -323,6 +345,7 @@ async def _check_file(tenant_id: uuid.UUID, request: DashboardImportRequest) -> 
     targets, target_problems = await _find_mapped_targets(tenant_id, request)
     problems.extend(target_problems)
     stored = await _stored_sensors(tenant_id, [s.name for s in request.file.sensors])
+    silent = set() if request.force else await _never_answered_targets(tenant_id, targets)
     bodies: list[SensorCreate] = []
     for index, sensor in enumerate(request.file.sensors):
         mapped = None if sensor.target is None else request.target_map.get(sensor.target)
@@ -344,6 +367,17 @@ async def _check_file(tenant_id: uuid.UUID, request: DashboardImportRequest) -> 
                     kind="dashboard_import_connector_mismatch",
                     loc=("body", "file", "sensors", str(index), "connector_id"),
                     message=f"sensor {sensor.name!r}: {warning} Set force to import it anyway.",
+                )
+            )
+        if target_row.id in silent and _makes_check_on(stored.get(sensor.name), body):
+            problems.append(
+                ImportProblem(
+                    kind="dashboard_import_target_never_answered",
+                    loc=("body", "file", "sensors", str(index), "target"),
+                    message=(
+                        f"sensor {sensor.name!r}: {NEVER_ANSWERED_TEXT} "
+                        "Set force to import it anyway."
+                    ),
                 )
             )
     if problems:
@@ -371,7 +405,7 @@ def _current_sensor(row: Sensor) -> dict[str, Any]:
 
 
 def _changed(current: dict[str, Any], wanted: dict[str, Any]) -> list[str]:
-    return [field for field in wanted if current[field] != wanted[field]]
+    return [field for field in wanted if not _same_value(current[field], wanted[field])]
 
 
 def _update_sensor(row: Sensor, body: SensorCreate, now: datetime) -> None:
@@ -384,6 +418,9 @@ def _update_sensor(row: Sensor, body: SensorCreate, now: datetime) -> None:
     """
     for field, value in _wanted_sensor(body).items():
         setattr(row, field, value)
+    # Written also when only the type of a JSON value changes (``1`` to ``true``).
+    flag_modified(row, "params")
+    flag_modified(row, "assertion")
     row.pending_state = None
     row.pending_count = 0
     if (row.status_reason or "").startswith("invalid_cadence"):
@@ -501,6 +538,7 @@ async def _sync_dashboard(
                 created_by_sub=created_by_sub,
                 notify_min_state=settings.notify_min_state,
                 investigator_prompt=settings.investigator_prompt,
+                no_answer_state=settings.no_answer_state,
             )
             dashboard_id = created.id
         return dashboard_id, "create", [], sorted(sensor_ids), []

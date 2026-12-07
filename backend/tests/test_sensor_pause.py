@@ -349,6 +349,35 @@ async def test_only_a_successful_call_sets_the_count_back_to_zero(
 
 
 @pytest.mark.asyncio
+async def test_a_run_that_waits_for_a_person_keeps_the_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run that waits for a person makes no call, so the count stays."""
+    waits = [False, False, True, False]
+    calls: list[int] = []
+
+    async def _dispatch(**_kwargs: Any) -> OperationResult:
+        calls.append(1)
+        return _auth_failed_result()
+
+    monkeypatch.setattr("meho_backplane.checks.runner.dispatch", _dispatch)
+    monkeypatch.setattr(
+        "meho_backplane.checks.runner.call_always_waits", lambda *_args: waits.pop(0)
+    )
+    sensor_id = await _create_interval_sensor()
+    assert (await _tick(sensor_id)).auth_failure_count == 1
+    assert (await _tick(sensor_id)).auth_failure_count == 2
+    row = await _tick(sensor_id)
+    assert row.last_evidence is not None
+    assert row.last_evidence["reason"] == "op_waits_for_person"
+    assert (row.status, row.auth_failure_count) == ("active", 2)
+    row = await _tick(sensor_id)
+    assert row.status == "paused"
+    assert row.status_reason == AUTH_PARK_REASON
+    assert len(calls) == 3
+
+
+@pytest.mark.asyncio
 async def test_resume_after_auth_pause_runs_again_and_resets_count(
     monkeypatch: pytest.MonkeyPatch,
     client: TestClient,

@@ -966,8 +966,7 @@ def test_result_keeps_a_ticket_in_the_address_out_of_every_field(
     else:
         assert result == result_connector_error("svc.item.update", exc, 1.0)
         assert result.extras["exception_message"] == (
-            f"Redirect response {status} from svc.example.com to <unparseable-location>, "
-            "not followed."
+            f"Redirect response {status} from svc.example.com to svc.example.com, not followed."
         )
 
 

@@ -9,9 +9,10 @@ access tokens (no role helper):
 
 * the REST twin needs ``operator`` (read from its ``require_role``
   dependency), and the console page declares ``require_ui_operator``;
-* a walk over every console ``GET`` route, plus the listed ``POST`` reads,
-  with a ``read_only`` session: each one answers ``403``, except the pages
-  in :data:`_READ_ONLY_PAGES`, whose REST twins are open to ``read_only``;
+* a walk over every console ``GET`` route, plus the listed ``POST`` reads
+  and the routes of the value page (:data:`_VALUE_PAGE_ROUTES`), with a
+  ``read_only`` session: each one answers ``403``, except the pages in
+  :data:`_READ_ONLY_PAGES`, whose REST twins are open to ``read_only``;
 * each listed page answers ``403 operator_required`` to ``read_only``;
 * an ``operator`` and a ``tenant_admin`` session pass the check and see
   the pages.
@@ -144,6 +145,13 @@ _READ_ONLY_PAGES: dict[str, tuple[str, str] | None] = {
     "/ui/memory/{scope}/{slug}/edit": ("GET", "/api/v1/memory/{scope}/{slug}"),
     "/ui/memory/{scope}/{slug}/promote": ("GET", "/api/v1/memory/{scope}/{slug}"),
 }
+
+#: The value page of an approved request: it shows a secret value, so a
+#: ``read_only`` session gets ``403`` on both routes.
+_VALUE_PAGE_ROUTES: tuple[tuple[str, str], ...] = (
+    ("GET", "/ui/secret-values/{request_id}"),
+    ("POST", "/ui/secret-values/{request_id}"),
+)
 
 #: The sign-in flow runs before there is a session; it is not a read page.
 _SIGN_IN_PREFIX = "/ui/auth/"
@@ -343,10 +351,12 @@ def test_read_only_session_is_refused_on_every_other_console_page(
         and route.path not in _READ_ONLY_PAGES
     ]
     listed_posts = {(m, p) for m, p, _, _ in _OPERATOR_FLOOR_PAGES if m == "POST"}
+    listed_posts |= {(m, p) for m, p in _VALUE_PAGE_ROUTES if m == "POST"}
     routes = _api_routes(app)
     walked += [(m, routes[(m, p)]) for m, p in sorted(listed_posts)]
     walked_keys = {(m, r.path) for m, r in walked}
     assert {(m, p) for m, p, _, _ in _OPERATOR_FLOOR_PAGES} <= walked_keys
+    assert set(_VALUE_PAGE_ROUTES) <= walked_keys
 
     session_id, jwks = _seed_session(TenantRole.READ_ONLY)
     not_refused: dict[str, int] = {}

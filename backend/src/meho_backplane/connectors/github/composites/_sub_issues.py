@@ -55,6 +55,7 @@ before it runs the handler, and each handler makes one write, so no
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Final
 
 import httpx
@@ -77,6 +78,7 @@ from meho_backplane.connectors.github.composites.schemas_sub_issues import (
 )
 from meho_backplane.op_classes import declare_op_classes, declare_safe_writes
 from meho_backplane.operations._validate import params_problem
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 from meho_backplane.operations.governed_subops import declare_no_governed_subops
 
 if TYPE_CHECKING:
@@ -315,6 +317,9 @@ COMPOSITES: tuple[CompositeSpec, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         params_check=add_params_problem,
     ),
     CompositeSpec(
@@ -331,11 +336,8 @@ COMPOSITES: tuple[CompositeSpec, ...] = (
         response_schema=SUB_ISSUE_MOVE_RESPONSE_SCHEMA,
         group_key="issues",
         tags=["composite", "write", "issues", "sub_issue"],
-        # The level stays what a move with sub_issue_add was until now. The
-        # registration step that moves every level up to the rule table makes
-        # it destructive.
-        safety_level="safe",
-        requires_approval=False,
+        safety_level="dangerous",
+        requires_approval=True,
         effect="change",
         # The move removes the link to the old parent. That parent can be in
         # another repository, and MEHO links only inside one repository, so it
@@ -345,6 +347,9 @@ COMPOSITES: tuple[CompositeSpec, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=SUB_ISSUE_MOVE_LLM_INSTRUCTIONS,
     ),
 )
@@ -352,3 +357,19 @@ COMPOSITES: tuple[CompositeSpec, ...] = (
 declare_no_governed_subops(spec.op_id for spec in COMPOSITES)
 declare_op_classes(write=(MOVE_OP_ID,))
 declare_safe_writes((MOVE_OP_ID,))
+
+
+def _move_sentence(params: Mapping[str, Any]) -> str:
+    owner, repo = params.get("owner"), params.get("repo")
+    child = params.get("sub_issue_number")
+    return (
+        f"MEHO checks that {owner}/{repo} is the repository of the target. When a check "
+        f"fails, MEHO refuses the call and sends nothing. Otherwise it reads #{child} on "
+        f"GitHub. When #{child} is a pull request or an issue of another repository, MEHO "
+        "refuses the call and sends nothing more. Otherwise it sends POST "
+        f"/repos/{owner}/{repo}/issues/{params.get('issue_number')}/sub_issues to GitHub "
+        f"with the issue #{child} and replace_parent=true. MEHO cannot undo this change."
+    )
+
+
+register_effect_sentence(MOVE_OP_ID, _move_sentence)

@@ -16,7 +16,7 @@ version = "0.1.0"
 description = "A made-up connector package: one connector for a made-up widget API."
 requires-python = ">=3.14"
 license = "Apache-2.0"
-dependencies = ["meho-connector-kit>=1.0,<2"]
+dependencies = ["meho-connector-kit>=1.16,<2"]
 
 [build-system]
 requires = ["hatchling"]

@@ -4,79 +4,83 @@
 
   Audit-query ROWS partial (Initiative #1841 G10.15, Task #1944).
 
-  Just the ``<li>`` rows for one page -- no surrounding ``<ul>`` or pager.
-  Included by ``_results.html`` for the first page, and returned on its own
-  by the forward-cursor "Load more" pager (``hx-swap="beforeend"`` appends
-  these onto ``#audit-results-rows``, so paging never drops rows already
-  shown).
-
-  Each row colour-codes its op_class via the badge palette
-  (``badge_class``, from ``ui.routes.audit.op_class_badges`` -- no duplicate
-  colour map) and renders three one-click pivots:
-
-    * who-touched -- a ``target``-bound query (``/ui/audit?target=<name>``),
-      rendered only when the row carries a target.
-    * by-work-ref -- a ``work_ref``-bound query
-      (``/ui/audit?work_ref=<ref>``), rendered only when the row carries one.
-    * replay -- deep-links to the T3 ``/ui/audit/sessions/{id}/replay`` surface
-      when the row carries the ``agent_session_id`` of an agent run or an MCP
-      session (``agent_session``). A row whose id is the CLI login session
-      gets no replay pivot. The replay route is
-      ``TENANT_ADMIN``-gated (#1844), so the pivot is an enabled link only
-      when ``replay_enabled`` (admin + session present); a plain operator sees
-      it disabled with a tooltip.
-
-  Each row also names its tenant (``tenant_label``: the tenant name, or the
-  tenant id when the tenant row is gone; #5238).
-
-  Context variables:
-    rows -- list[dict]: projected rows (see ``_results.html``)
+  Full-width scannable rows showing operation, op class, color-coded
+  result status, inline Decision-#3-safe error/denial/summary preview,
+  target, principal, change ticket, duration, relative time (with exact
+  ISO tooltip), and one-click pivots. Mobile-safe (zero horizontal
+  overflow at 390px).
 -#}
 {% from "_icons.html" import icon %}
 {% for row in rows %}
-  <li class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+  <li class="grid min-w-0 grid-cols-1 gap-2.5 px-4 py-3 transition-colors hover:bg-base-200/35 lg:grid-cols-[minmax(0,2.2fr)_minmax(0,1.4fr)_auto] lg:items-center lg:gap-4">
+    {# ---------- Col 1: Operation + status + inline error/summary ---------- #}
     <div class="min-w-0 space-y-1">
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-1.5">
         <span
           class="badge badge-sm {{ row.badge_class }}"
           aria-label="Op class {{ row.op_class }}"
         >{{ row.op_class }}</span>
-        <p class="truncate font-mono text-sm">{{ row.op_id }}</p>
-        <span class="badge badge-ghost badge-sm" aria-label="Result {{ row.result_status }}">
-          {{ row.result_status }}
-        </span>
+        <button
+          type="button"
+          class="min-w-0 cursor-pointer text-left font-mono text-sm font-medium text-base-content hover:text-primary [overflow-wrap:anywhere]"
+          hx-get="/ui/audit/show/{{ row.id }}"
+          hx-target="#audit-drawer"
+          hx-swap="outerHTML"
+        >{{ row.op_id }}</button>
+        <span
+          class="badge badge-sm {{ row.status_badge_class | default('badge-ghost') }}"
+          aria-label="Result {{ row.result_status }}"
+        >{{ row.result_status }}</span>
         {% if row.event_class_label %}
           <span
-            class="badge badge-outline badge-sm"
+            class="badge badge-outline badge-xs"
             data-event-class="{{ row.event_class }}"
             aria-label="Record type {{ row.event_class_label }}"
           >{{ row.event_class_label }}</span>
         {% endif %}
       </div>
-      <p class="truncate text-xs text-subtle">
-        <span data-tenant title="Tenant">{{ row.tenant_label }}</span>
-        <span aria-hidden="true">&middot;</span>
-        <span>{{ row.principal_name or row.principal_sub }}</span>
-        {% if row.target_name %}
-          <span aria-hidden="true">&middot;</span>
-          <span class="font-mono">{{ row.target_name }}</span>
-        {% endif %}
-        <span aria-hidden="true">&middot;</span>
-        <time datetime="{{ row.ts }}">{{ row.ts }}</time>
-        {% if row.work_ref %}
-          <span aria-hidden="true">&middot;</span>
-          <span class="font-mono">{{ row.work_ref }}</span>
-        {% endif %}
-      </p>
+      {% if row.summary_line %}
+        <p class="text-xs leading-snug [overflow-wrap:anywhere] {% if row.summary_is_error %}text-error{% else %}text-muted{% endif %}">
+          {{ row.summary_line }}
+        </p>
+      {% endif %}
     </div>
 
-    {#- One-click pivots. "details" opens the T2 row drawer (hx-get into
-        ``#audit-drawer``); who-touched / by-work-ref re-bind the filter on
-        the page route; replay deep-links to the T3 session replay surface. -#}
-    <div class="flex shrink-0 items-center gap-1">
+    {# ---------- Col 2: Principal, Target, Work ref, Time, Duration ---------- #}
+    <div class="min-w-0 space-y-1 text-xs text-muted">
+      <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span class="font-medium text-base-content [overflow-wrap:anywhere]">{{ row.principal_name or row.principal_sub }}</span>
+        {% if row.target_name %}
+          <a
+            href="/ui/audit?target={{ row.target_name | urlencode }}"
+            class="badge badge-ghost badge-xs font-mono hover:badge-outline"
+            title="Filter audit rows for target {{ row.target_name }}"
+          >{{ row.target_name }}</a>
+        {% endif %}
+        {% if row.work_ref %}
+          <a
+            href="/ui/audit?work_ref={{ row.work_ref | urlencode }}"
+            class="badge badge-neutral badge-xs font-mono"
+            title="Filter audit rows for change ticket {{ row.work_ref }}"
+          >{{ row.work_ref }}</a>
+        {% endif %}
+      </div>
+      <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-subtle">
+        <time datetime="{{ row.ts }}" title="{{ row.ts }}" class="font-mono">{{ row.ts_human | default(row.ts) }}</time>
+        {% if row.duration_label %}
+          <span aria-hidden="true">&middot;</span>
+          <span class="font-mono tabular-nums">{{ row.duration_label }}</span>
+        {% endif %}
+        <span aria-hidden="true">&middot;</span>
+        <span class="[overflow-wrap:anywhere]" data-tenant title="Tenant">{{ row.tenant_label }}</span>
+      </div>
+    </div>
+
+    {# ---------- Col 3: One-click pivots ---------- #}
+    <div class="flex flex-wrap shrink-0 items-center gap-1 lg:justify-end">
       <button
         type="button"
-        class="btn btn-ghost btn-xs gap-1"
+        class="btn btn-outline btn-xs gap-1"
         hx-get="/ui/audit/show/{{ row.id }}"
         hx-target="#audit-drawer"
         hx-swap="outerHTML"

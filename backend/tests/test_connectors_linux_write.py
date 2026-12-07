@@ -6,9 +6,8 @@
 Coverage matrix (per the Task acceptance criteria):
 
 * ``WRITE_OPS`` registration shape -- five ops with the correct tier table:
-  ``service.control`` ``caution`` / no approval; ``file.write`` /
-  ``script.run`` / ``sysctl.write`` / ``firewall.load`` ``dangerous`` +
-  ``requires_approval=True``. No op is ``destructive``.
+  ``service.control``, ``file.write``, ``script.run``, ``sysctl.write`` and
+  ``firewall.load`` are ``dangerous`` + ``requires_approval=True``. No op is ``destructive``.
 * Sudo wire-shape byte-identity with the rke2 reference + control-char reject
   before the connection is opened.
 * Per-verb command construction + injection safety (pure builders): every
@@ -55,6 +54,7 @@ from meho_backplane.connectors.linux.ops_write import (
     ENV_NOTE,
     WRITE_OPS,
     LinuxWriteError,
+    LinuxWriteOwnMessageError,
     LinuxWriteSafetyError,
     _linux_file_write_preview,
     _linux_script_run_preview,
@@ -190,9 +190,7 @@ def test_write_ops_registration_set() -> None:
 
 def test_write_op_tiers() -> None:
     by_id = {op.op_id: op for op in WRITE_OPS}
-    assert by_id["linux.service.control"].safety_level == "caution"
-    assert by_id["linux.service.control"].requires_approval is False
-    for op_id in _EXPECTED_WRITE_OP_IDS - {"linux.service.control"}:
+    for op_id in _EXPECTED_WRITE_OP_IDS:
         assert by_id[op_id].safety_level == "dangerous", op_id
         assert by_id[op_id].requires_approval is True, op_id
     # No write op is destructive (the destructive-builder gate does not apply).
@@ -381,7 +379,11 @@ async def test_file_write_handler_success() -> None:
     connector = _connector_with_secret()
     with patch(
         "meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo",
-        AsyncMock(return_value=_proc(stdout="===MEHO_WRITE_OK===\n", exit_status=0)),
+        AsyncMock(
+            return_value=_proc(
+                stdout="===MEHO_WRITE_BACKUP_MADE===\n===MEHO_WRITE_OK===\n", exit_status=0
+            )
+        ),
     ):
         result = await linux_file_write(
             connector,
@@ -393,6 +395,20 @@ async def test_file_write_handler_success() -> None:
     assert result["rolled_back"] is False
     assert result["backup_path"] == "/etc/app/conf.yaml.meho.bak"
     assert _CONTENT_CANARY not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_file_write_of_a_new_file_names_no_backup() -> None:
+    connector = _connector_with_secret()
+    with patch(
+        "meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo",
+        AsyncMock(return_value=_proc(stdout="===MEHO_WRITE_OK===\n", exit_status=0)),
+    ):
+        result = await linux_file_write(
+            connector, _TARGET, {"path": "/etc/app/new.yaml", "content": "x"}
+        )
+    assert result["written"] is True
+    assert result["backup_path"] is None
 
 
 @pytest.mark.asyncio
@@ -411,6 +427,20 @@ async def test_file_write_handler_validate_failure_rolls_back() -> None:
     assert result["written"] is False
     assert result["validated"] is False
     assert result["rolled_back"] is True
+    assert result["backup_path"] is None
+
+
+@pytest.mark.asyncio
+async def test_file_write_handler_backup_failure_is_an_error() -> None:
+    connector = _connector_with_secret()
+    with (
+        patch(
+            "meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo",
+            AsyncMock(return_value=_proc(stdout="===MEHO_WRITE_BACKUP_FAILED===\n", exit_status=4)),
+        ),
+        pytest.raises(LinuxWriteOwnMessageError, match=r"^backup failed: "),
+    ):
+        await linux_file_write(connector, _TARGET, {"path": "/etc/app/conf.yaml", "content": "x"})
 
 
 @pytest.mark.asyncio
@@ -813,11 +843,10 @@ async def test_dangerous_writes_park_for_approval(
 
 
 @pytest.mark.asyncio
-async def test_service_control_caution_does_not_park(linux_write_registered: None) -> None:
-    """AC: service.control is caution -- an un-approved dispatch runs, does not park.
+async def test_service_control_waits_for_approval(linux_write_registered: None) -> None:
+    """service.control is dangerous with approval: also a person in the web interface waits.
 
-    The person works in the web interface: with a token the same call would
-    wait for approval (#3980).
+    Its declared facts say the change cannot be undone.
     """
     from meho_backplane.db.engine import get_sessionmaker
     from meho_backplane.operations import dispatch
@@ -840,9 +869,8 @@ async def test_service_control_caution_does_not_park(linux_write_registered: Non
             _approved=False,
         )
     dumped = result.model_dump(mode="json")
-    assert dumped["status"] == "ok", dumped
-    assert dumped["status"] != "awaiting_approval"
-    handler.assert_awaited_once()
+    assert dumped["status"] == "awaiting_approval", dumped
+    handler.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

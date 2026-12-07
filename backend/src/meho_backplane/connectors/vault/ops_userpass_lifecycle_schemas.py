@@ -105,13 +105,9 @@ VAULT_AUTH_USERPASS_DISABLE_LLM_INSTRUCTIONS: dict[str, Any] = {
         "{username, mount, disabled, changed, entity_id, entity_created, "
         "revoke_requested}. changed is false on a repeat. No token or password."
     ),
-    "next_step": (
-        "Check with vault.identity.entity.read using entity_id. Use "
-        "vault.auth.userpass.enable to restore the login."
-    ),
+    "next_step": ("Check with vault.identity.entity.read using entity_id."),
     "when_to_use": (
-        "Switch a userpass login off (reversible) instead of deleting it with "
-        "vault.auth.userpass.delete."
+        "Switch a userpass login off instead of deleting it with vault.auth.userpass.delete."
     ),
     "parameter_hints": {
         "username": "Required. The userpass username, no mount prefix.",

@@ -45,8 +45,9 @@ func newImportCmd() *cobra.Command {
 			"MEHO checks the whole file first. It refuses the file, and " +
 			"changes nothing, when a placeholder is not mapped, a target is " +
 			"not found, an operation is unknown here or is not a safe read, " +
-			"or a connector does not fit its target (--force imports it " +
-			"anyway). The error lists every problem.\n\n" +
+			"a connector does not fit its target, or a new or moved sensor is on a " +
+			"target that has never answered (--force imports it anyway). " +
+			"The error lists every problem.\n\n" +
 			"Sensors and the dashboard are matched by name: a missing one is " +
 			"created, a different one is updated, an equal one stays. The " +
 			"dashboard's members become the sensors of the file; a member " +
@@ -69,7 +70,7 @@ func newImportCmd() *cobra.Command {
 		"map a placeholder to a target of this site: <placeholder>=<target> (repeatable)")
 	f.BoolVar(&opts.DryRun, "dry-run", false, "show what would change and write nothing")
 	f.BoolVar(&opts.Force, "force", false,
-		"import a sensor even when its connector does not fit the mapped target")
+		"import a sensor even when its connector does not fit the mapped target, or the target has never answered")
 	f.StringVar(&opts.Tenant, "tenant", "",
 		"target tenant UUID (platform_admin cross-tenant import)")
 	f.BoolVar(&opts.JSONOut, "json", false, "emit the raw import result JSON instead of the summary")

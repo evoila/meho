@@ -589,6 +589,9 @@ async def register_vault_sys_typed_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         handler=vault_sys_health,
         summary="Check HashiCorp Vault cluster health (reachable / sealed / serving).",
         description=(
@@ -623,6 +626,9 @@ async def register_vault_sys_typed_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         handler=vault_sys_seal_status,
         summary="Read HashiCorp Vault seal status and unseal progress.",
         description=(
@@ -653,6 +659,9 @@ async def register_vault_sys_typed_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         handler=vault_sys_mounts_list,
         summary="List the secret backends enabled on a HashiCorp Vault target.",
         description=(
@@ -682,6 +691,9 @@ async def register_vault_sys_typed_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         handler=vault_sys_auth_list,
         summary="List the auth methods enabled on a HashiCorp Vault target.",
         description=(
@@ -714,6 +726,9 @@ async def register_vault_sys_typed_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         handler=vault_sys_ha_status,
         summary="List every node of a HashiCorp Vault cluster and which one is active.",
         description=(
@@ -744,6 +759,9 @@ async def register_vault_sys_typed_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         handler=vault_sys_raft_autopilot_state,
         summary="Show the health of every raft server in a HashiCorp Vault cluster.",
         description=(
@@ -776,6 +794,9 @@ async def register_vault_sys_typed_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         handler=vault_sys_policy_read,
         summary="Read one HashiCorp Vault ACL policy body by name.",
         description=(
@@ -805,6 +826,9 @@ async def register_vault_sys_typed_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         handler=vault_sys_policy_list,
         summary="List the configured ACL policy names on a HashiCorp Vault target.",
         description=(
@@ -834,6 +858,8 @@ async def register_vault_sys_typed_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         handler=vault_sys_policy_write,
         summary="Create or replace a HashiCorp Vault ACL policy (dangerous, approval-gated).",
         description=(
@@ -866,6 +892,8 @@ async def register_vault_sys_typed_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         handler=vault_sys_policy_delete,
         summary="Delete a HashiCorp Vault ACL policy by name (dangerous, approval-gated).",
         description=(
@@ -904,6 +932,8 @@ async def register_vault_sys_typed_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         handler=vault_sys_auth_enable,
         summary="Enable a HashiCorp Vault auth method (dangerous, approval-gated).",
         description=(
@@ -936,6 +966,9 @@ async def register_vault_sys_typed_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         handler=vault_sys_auth_tune,
         summary="Tune an enabled HashiCorp Vault auth method (caution, approval-gated).",
         description=(
@@ -966,6 +999,9 @@ async def register_vault_sys_typed_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         handler=vault_sys_mounts_enable,
         summary="Enable a HashiCorp Vault secret engine (dangerous, approval-gated).",
         description=(
@@ -997,6 +1033,9 @@ async def register_vault_sys_typed_operations(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         handler=vault_sys_mounts_tune,
         summary="Tune an enabled HashiCorp Vault secret engine (caution, approval-gated).",
         description=(

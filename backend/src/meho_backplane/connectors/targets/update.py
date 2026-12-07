@@ -26,7 +26,7 @@ remove and a new register.
 
 Approval and role:
 
-* ``safety_level="caution"`` + ``requires_approval=True``: every call
+* ``safety_level="dangerous"`` + ``requires_approval=True``: every call
   waits until a person with ``tenant_admin`` approves it. ``host`` and
   ``fqdn`` are addresses MEHO connects to (``x-meho-caller-address``), and
   the call can also change ``secret_ref``, so a changed target is checked
@@ -557,6 +557,8 @@ async def register_targets_update_operation(
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        caller_address=True,
         handler=targets_update,
         group_key=_GROUP_KEY,
         when_to_use=_GROUP_WHEN_TO_USE,
@@ -565,7 +567,7 @@ async def register_targets_update_operation(
         parameter_schema=TARGETS_UPDATE_PARAMETER_SCHEMA,
         response_schema=TARGETS_UPDATE_RESPONSE_SCHEMA,
         tags=["targets", "write", "registry"],
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         changes_rights=True,
         llm_instructions=_LLM_INSTRUCTIONS,

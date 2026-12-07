@@ -444,7 +444,7 @@ class HypervConnector(SshConnector):
     async def hyperv_power_stop(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``hyperv.power.stop`` (caution)."""
+        """Bound-method shim for ``hyperv.power.stop`` (dangerous)."""
         from meho_backplane.connectors.hyperv.ops_power import hyperv_power_stop as _h
 
         return await _h(self, target, params, operator)
@@ -509,6 +509,8 @@ class HypervConnector(SshConnector):
                 runs_caller_code=op.runs_caller_code,
                 turns_off_safeguard=op.turns_off_safeguard,
                 interrupts_service=op.interrupts_service,
+                credential=op.credential,
+                caller_address=op.caller_address,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(

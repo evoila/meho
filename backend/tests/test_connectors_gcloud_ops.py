@@ -143,6 +143,9 @@ def test_gcloud_ops_op_ids_are_unique() -> None:
 
 
 _APPROVAL_OPS = {
+    "gcloud.iam.workload_identity_pools.create",
+    "gcloud.storage.buckets.update_settings",
+    "gcloud.iam.service_accounts.create",
     "gcloud.iam.workload_identity_pools.delete",
     "gcloud.iam.service_accounts.binding.remove",
     "gcloud.iam.workload_identity_pools.providers.create",
@@ -151,10 +154,7 @@ _APPROVAL_OPS = {
     "gcloud.storage.buckets.access.add",
 }
 _CAUTION_OPS = {
-    "gcloud.iam.workload_identity_pools.create",
     "gcloud.storage.buckets.create",
-    "gcloud.storage.buckets.update_settings",
-    "gcloud.iam.service_accounts.create",
 }
 
 

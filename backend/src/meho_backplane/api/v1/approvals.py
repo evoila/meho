@@ -178,6 +178,7 @@ from meho_backplane.operations.approval_rerun import (
     RerunNeedsNewApprovalError,
     RerunNotAllowedError,
     RerunParamsRequiredError,
+    RerunRevealRefusedError,
     RerunRightsRefusedError,
     RerunRoleTooLowError,
     rerun_failed_request,
@@ -193,6 +194,7 @@ from meho_backplane.operations.approved_reveal import (
     is_write_reveal,
     waits_for_requester,
 )
+from meho_backplane.operations.effect_sentence import has_effect_sentence
 from meho_backplane.operations.grant_approval import is_rights_change
 from meho_backplane.operations.operation_run_service import get_operation_run_service
 from meho_backplane.operations.people_behind import entries_of, people_behind_line
@@ -801,7 +803,9 @@ _PERSON_ONLY_REST_CARD_OPS: frozenset[str] = frozenset({"k8s.apply", "linux.scri
 def _proposed_effect_for(operator: Operator, row: ApprovalRequest) -> dict[str, Any]:
     """The ``proposed_effect`` of *row* as *operator* may read it.
 
-    Only for the ops in :data:`_PERSON_ONLY_REST_CARD_OPS`: a person reads
+    Only for the ops in :data:`_PERSON_ONLY_REST_CARD_OPS` and the ops with
+    a text of what the call does
+    (:func:`~meho_backplane.operations.effect_sentence.has_effect_sentence`): a person reads
     the full card, as in the console, and an agent, service or runner login
     reads what the MCP approval tools return (:func:`proposed_effect_for_agent`),
     so the ``env`` values of ``linux.script.run`` and the ``run_commands``
@@ -823,7 +827,7 @@ def _effect_for_kind(operator: Operator, row: ApprovalRequest) -> dict[str, Any]
     """The ``proposed_effect`` of *row* for the kind of login *operator* is."""
     if _reads_whole_card(operator):
         return without_internal_effect_keys(row.proposed_effect)
-    if row.op_id not in _PERSON_ONLY_REST_CARD_OPS:
+    if row.op_id not in _PERSON_ONLY_REST_CARD_OPS and not has_effect_sentence(row.op_id):
         return without_person_only_effect_keys(row.proposed_effect)
     shown = proposed_effect_for_agent(
         row.op_id,
@@ -1867,6 +1871,16 @@ async def rerun_approval_request(
         raise HTTPException(
             status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"approval_rerun_params_required: {exc}",
+        ) from exc
+    except RerunRevealRefusedError as exc:
+        # The refusal (403), or the audit failure error when its row could
+        # not be saved (503, ``execution_outcome: "not_started"``).
+        refused = exc.result.status == "denied"
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN
+            if refused
+            else http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=exc.result.model_dump(mode="json"),
         ) from exc
     result = outcome.result
     _log.info(

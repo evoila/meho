@@ -39,6 +39,7 @@ from sqlalchemy import select
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, OperationRun, OperationRunStatus
+from meho_backplane.operations.approval_context import resolve_target_names
 from meho_backplane.operations.approval_outcome import resume_outcome
 from meho_backplane.operations.approval_outcome_check import (
     outcome_unknown_after,
@@ -320,7 +321,15 @@ def build_run_watch_router() -> APIRouter:
         operations = await operations_for(
             get_sessionmaker(), tenant_id=session.tenant_id, rows=[row]
         )
-        req = project_request_to_view(row, operation=operation_of(operations, row))
+        async with get_sessionmaker()() as db_session:
+            target_names = await resolve_target_names(
+                db_session, tenant_id=session.tenant_id, requests=[row]
+            )
+        req = project_request_to_view(
+            row,
+            target_name=target_names.get(row.target_id) if row.target_id else None,
+            operation=operation_of(operations, row),
+        )
         req["live"] = live
         context: dict[str, object] = {
             "req": req,

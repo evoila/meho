@@ -170,7 +170,7 @@ dispatch path's `JsonFluxReducer` wraps set-shaped results.
 | `linux.dir.list` | `file` | `path`, `depth?`, `include_hidden?` | `{rows, total, path, exists, truncated, incomplete}`; row = `{name, type, size_bytes, mtime, mode, owner}` |
 | `linux.tool.which` | `system` | `names` (1 to 20 program names) | `{tools: [{name, found, path}]}` |
 | `linux.identity.show` | `system` | — | `{user, uid, gid, groups, is_root, sudo_installed, sudo_passwordless, sudo_exit_code}` |
-| `linux.http.head` | `network` | `url` | `{url, reachable, status_code, status_line, headers, curl_exit_code, error}` — `caution` + approval (see below) |
+| `linux.http.head` | `network` | `url` | `{url, reachable, status_code, status_line, headers, curl_exit_code, error}` — `dangerous` + approval (see below) |
 | `linux.user.password_status` | `system` | `user` | `{user, last_change, expires, inactive, account_expires, min_days, max_days, warn_days, must_change, days_until_expiry, expired}` |
 
 `linux.about` is the identity canary (its handler wraps `fingerprint`).
@@ -195,6 +195,21 @@ the host does not answer is `null`.
 back with no content. Those files always report size 0, so empty content is
 the kernel's empty answer, not an empty file. An empty regular file has
 `size_bytes: 0` and `zero_length: false`.
+
+A file the login may not read, a folder, and a read that fails after the
+open are errors, not empty content. `linux.file.read` raises
+`LinuxFileReadError`. Its text starts with `permission_denied`,
+`not_a_file` (a folder) or `read_failed`, and ends with the host's error
+line, cut to 200 characters. When the open fails, the command asks the
+host why with `head -c 0` in the C locale, so the reason does not depend
+on the language of the host. A failed read returns no part of the content.
+
+A missing file answers `exists=false`. The read command says "missing"
+only when the host's own answer is "No such file or directory" (also for
+a symlink whose target is gone). Every other answer is an error with the
+host's line: a folder the login may not search is `permission_denied`;
+a name that is too long or a part of the path that is not a folder is
+`read_failed`.
 
 ### Shared log read (`ops_logs_read.py`)
 
@@ -403,8 +418,8 @@ read but the few values.
   characters.
 - **Approval for `linux.http.head`.** The URL is an address the host
   connects to. MEHO's address floor
-  (`operations/caller_address.py`) therefore makes the op `caution` with
-  approval, so a person approves each probe. The other two ops are `safe`.
+  (`operations/caller_address.py`) and the rule table make the op
+  `dangerous` with approval, so a person approves each probe. The other two ops are `safe`.
   Disk usage is the existing `linux.fs.usage`.
 
 ### Path confinement
@@ -490,8 +505,11 @@ The check runs twice:
    its path `(deleted)`), an error exit and an unclear answer (no
    reported path, more than one line, a path that is not clean hex) are
    refused too. A missing file
-   gives `exists=false` (`file.read`) or no rows (`log.tail`); a file
-   that exists but cannot be opened gives `exists=true` with no content.
+   gives `exists=false` (`file.read`) or no rows (`log.tail`). For
+   `file.read`, the reported path is checked first; then a folder, a file
+   that cannot be opened and a read that fails are errors
+   (`LinuxFileReadError`, with the host's error line). `log.tail` gives
+   no rows for a file that cannot be opened.
 
 Every refusal raises `PathConfinementError`. A root that is itself a
 symlink on a host (for example `/var/log` pointing elsewhere) is refused
@@ -547,26 +565,25 @@ in `ops_write.py`; the root-elevation primitive lives in `_sudo.py`.
 | op_id | group | Tier | Params | Returns |
 |---|---|---|---|---|
 | `linux.file.write` | `file` | `dangerous` + approval | `path`, `content`, `validate_command?`, `backup?` | `{written, path, backup_path, validated, rolled_back}` |
-| `linux.service.control` | `service` | `caution` (no approval) | `action`, `unit`, `daemon_reload?` | `{unit, action, daemon_reload, ok}` |
+| `linux.service.control` | `service` | `dangerous` + approval | `action`, `unit`, `daemon_reload?` | `{unit, action, daemon_reload, ok}` |
 | `linux.script.run` | `exec` | `dangerous` + approval | `script`, `interpreter?`, `arguments?`, `working_directory?`, `env?`, `secret_env?`, `timeout_seconds?`, `use_sudo?`, `script_ref?`, `expected_sha256?` | `{stdout, total, stderr, exit_code, interpreter, used_sudo}` |
 | `linux.sysctl.write` | `system` | `dangerous` + approval | `key`, `value` | `{key, value, applied, dropin_path}` |
 | `linux.firewall.load` | `firewall` | `dangerous` + approval | `ruleset`, `backend?`, `rollback_after_seconds?` | `{applied, backend, validated}`, plus `{rollback_id, rollback_due_at}` with the timer |
-| `linux.firewall.confirm` | `firewall` | `caution` + approval | `rollback_id`, `install_path?` | `{confirmed, rollback_id, installed, install_path}` |
+| `linux.firewall.confirm` | `firewall` | `dangerous` + approval | `rollback_id`, `install_path?` | `{confirmed, rollback_id, installed, install_path}` |
 
 ### Tier rationale
 
-`service.control` is `caution`, not `dangerous`: a systemd action
-(start / stop / restart / reload / enable / disable) is recoverable, so it
-follows the estate `service.*` mold and runs immediately rather than
-parking — no approval, but still audited and broadcast. The other four are
-`dangerous` + `requires_approval=True`: they write config, run arbitrary
+`service.control` is `dangerous` + `requires_approval=True`: a systemd action
+(start / stop / restart / reload / enable / disable) is audited and
+broadcast, and it declares `cannot_be_undone`: stopping the SSH service cuts
+MEHO's own way into the host, and MEHO cannot start it again. The other four
+are `dangerous` + `requires_approval=True` too: they write config, run arbitrary
 code, change a kernel parameter, or replace a firewall ruleset — a botched
 one wedges the host, so a human approves first. **No op is `destructive`**:
 none of these deletes an irreplaceable object, so the destructive-tier
 blast-radius builder gate (which refuses to park a `destructive` op without
 a bound blast-radius preview) does not apply here — `file.write` is
-`dangerous`, not `destructive`, because its backup + rollback make it
-recoverable.
+`dangerous`, not `destructive`.
 
 `sysctl.write` of a key or a value that can make the kernel run a program
 or write a file is a credential call: a person approves each call, and no
@@ -649,10 +666,8 @@ adds `rollback_id` and `rollback_due_at` (UTC, from the host clock).
   must be inside the write roots of `linux.file.write`. An existing file
   keeps its mode.
 
-`linux.firewall.confirm` is `caution` with `requires_approval=true`. The
-operation contract check asks every operation that is not `safe` to wait
-for approval, and a call made with a token waits for a person's approval
-anyway. So a person approves the confirm too. Pick a timer long enough for
+`linux.firewall.confirm` is `dangerous` with `requires_approval=true`, so
+a person approves the confirm too. Pick a timer long enough for
 the checks and for that approval. If the approval comes too late, the
 confirm refuses and the old rules come back by themselves.
 
@@ -667,6 +682,29 @@ read it. If the copy fails, the script stops before the rename: the old
 file stays as it was and the op returns `written: false`. A new file is
 created `0600` and owned by root. If a non-root service must read a new
 file, change its mode afterwards.
+
+`backup_path` names the backup only when it is on the host after the call:
+the script prints a status line after the copy, and the handler looks for
+that whole line. A new file has no backup, so `backup_path` is `null`. With
+`backup: false` it is `null` too. After a failed validation the backup is
+moved back over the file, so `backup_path` is `null` then as well.
+
+When the file exists and its backup copy fails, or the backup path is a
+folder, the script stops before the new content is written. The op ends as
+an error with a fixed sentence of MEHO: the backup failed and the file was
+not changed. The sentence holds no text from the host, so the caller sees
+it although `file.write` hides host text.
+
+After a failed validation, `rolled_back: true` means the backup was moved
+back over the file. When that move fails, the op ends as an error with a
+fixed sentence: the old content could not be put back, the file holds the
+new content, and a file with the suffix `.meho.bak` next to it may hold the
+old content. The two fixed sentences of a failed backup and a failed move
+back name no path, so no file name from the request reaches the answer or
+the audit row.
+
+The validate command writes to stderr. So nothing it prints can look like a
+status line of the script.
 
 ### Put a secret in a file (`secret.move` to `linux:`)
 

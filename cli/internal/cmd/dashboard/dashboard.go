@@ -18,7 +18,7 @@
 //     twin of /ui/checks/{dashboard_id}.
 //   - `meho dashboard create --name <n> [--description <d>]
 //     [--sensor-id <id> ...] [--notify-email <a>] [--notify-min-state <s>]
-//     [--investigator-prompt <p>] [--tenant <id>] [--json]` — create one
+//     [--no-answer-state <s>] [--investigator-prompt <p>] [--tenant <id>] [--json]` — create one
 //     dashboard via POST /api/v1/checks/dashboards. Role: tenant_admin. An
 //     empty member set is legal and rolls up `unknown` (the zero-member
 //     rule); a foreign / absent sensor id is refused 422 `sensor_not_found`.
@@ -28,7 +28,7 @@
 //     investigator's briefing (#2721).
 //   - `meho dashboard edit <dashboard_id> [--add-sensor <id> ...]
 //     [--remove-sensor <id> ...] [--name <n>] [--notify-email <a> |
-//     --notify-off] [--notify-min-state <s>]` — change a dashboard in place
+//     --notify-off] [--notify-min-state <s>] [--no-answer-state <s>]` — change a dashboard in place
 //     via PATCH /api/v1/checks/dashboards/{id}; the id stays.
 //     Role: tenant_admin.
 //   - `meho dashboard delete <dashboard_id> [--tenant <id>] [--json]` —
@@ -398,6 +398,9 @@ func printDashboardSummary(w io.Writer, d *api.DashboardDetail) {
 	fmt.Fprintf(w, "%-18s %s\n", "state:", string(d.State))
 	if d.LastRollupState != nil {
 		fmt.Fprintf(w, "%-18s %s\n", "last_rollup_state:", string(*d.LastRollupState))
+	}
+	if d.NoAnswerState != nil {
+		fmt.Fprintf(w, "%-18s %s\n", "no_answer_state:", string(*d.NoAnswerState))
 	}
 	// Notification config (#2719). notify_min_state prints only alongside a
 	// configured recipient: without one the floor is inert, and showing it

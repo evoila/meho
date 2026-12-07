@@ -50,7 +50,7 @@ A 403 at the client lookup names the roles that let an account find a
 client (``query-clients``, ``view-clients`` or ``manage-clients``).
 
 Safe to run twice: a second run finds the flow, the level and the binding and
-writes nothing. Risk level ``caution`` with approval: the op changes how
+writes nothing. Risk level ``dangerous`` with approval: the op changes how
 people sign in to approve.
 """
 

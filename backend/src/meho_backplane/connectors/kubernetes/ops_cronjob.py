@@ -255,7 +255,7 @@ CRONJOB_OPS: tuple[KubernetesOp, ...] = (
         response_schema=K8S_CRONJOB_RUN_RESPONSE_SCHEMA,
         group_key="workload",
         tags=("write", "job", "cronjob"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=True,
@@ -263,6 +263,9 @@ CRONJOB_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=K8S_CRONJOB_RUN_LLM_INSTRUCTIONS,
     ),
 )

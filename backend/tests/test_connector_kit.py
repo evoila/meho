@@ -729,6 +729,47 @@ async def test_a_kit_package_sets_the_declared_facts_on_its_op() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("_dispatch_env")
+async def test_a_kit_package_that_leaves_out_changes_rights_declares_no() -> None:
+    """The kit keeps the released default of ``changes_rights`` and passes on the new facts."""
+    import inspect
+
+    from sqlalchemy import select
+
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import EndpointDescriptor
+
+    default = inspect.signature(kit.register_typed_operation).parameters["changes_rights"].default
+    assert default is False
+    embedding = AsyncMock()
+    embedding.encode_one.return_value = [0.1] * 384
+    embedding.encode.return_value = [[0.1] * 384]
+    embedding.dimension = 384
+    await kit.register_typed_operation(
+        product="kitdemo",
+        version="1.x",
+        impl_id="kitdemo",
+        op_id="kitdemo.widget.peek",
+        handler=_list_widgets,
+        summary="Peek at a widget.",
+        description="Reads one widget of a made-up product.",
+        parameter_schema={"type": "object", "properties": {}},
+        when_to_use=None,
+        credential="read",
+        caller_address=False,
+        safety_level="dangerous",
+        embedding_service=embedding,
+    )
+    async with get_sessionmaker()() as session:
+        row = (
+            await session.execute(
+                select(EndpointDescriptor).where(EndpointDescriptor.op_id == "kitdemo.widget.peek")
+            )
+        ).scalar_one()
+    assert (row.changes_rights, row.credential, row.caller_address) == (False, "read", False)
+
+
+@pytest.mark.asyncio
 async def test_default_execute_says_to_use_a_registered_operation() -> None:
     with pytest.raises(NotImplementedError, match="register_typed_operation"):
         await _KitOnlyConnector().execute(_FakeTarget(), "kitdemo.widget.list", {})

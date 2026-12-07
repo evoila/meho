@@ -107,6 +107,46 @@ not turn its approval off
 ([service-principal-grants.md](service-principal-grants.md#credential-calls)).
 The approval card says in one line why the call waits.
 
+### Reads that change something are refused
+
+`proxmox.api.get` declares a read (`effect="read"`, no delete, can be
+undone). So it refuses the API paths whose `GET` changes something on the
+target, with `invalid_params`, before any request is sent. The list is
+`STATE_CHANGING_READS` in `ops.py`.
+
+How the list was made: all 304 `GET` paths of the Proxmox VE 8.4 API
+description were read. The API description marks no `GET` as one that
+changes something, so the list is a hand list, with a source for each path.
+Three paths are refused:
+
+| Path | What the read changes | Source |
+|---|---|---|
+| `nodes/<node>/qemu/<vmid>/agent/exec-status` | The guest agent removes the saved output of a finished command when its status is read. | QEMU guest agent reference, `guest-exec-status`: "Reap the process and associated metadata if it has exited." |
+| `nodes/<node>/storage/<storage>/file-restore/list` | It can start a temporary restore VM on the node. | Proxmox VE admin guide, "Single File Restore": "a temporary VM (not visible as a guest) is started." |
+| `nodes/<node>/storage/<storage>/file-restore/download` | Same as `list`. | Same as `list`. |
+
+No typed operation reads these paths. The check is registered with
+`register_params_check`. The handler checks the path again, because the
+satellite runner calls the handler without the dispatcher's check.
+
+### A redirect answer ends the call
+
+`proxmox.api.get` reads only the path it was given. It follows no redirect.
+When the target answers with a redirect (`301`, `302`, `303`, `307` or
+`308`), MEHO sends no second request and reads no body of that answer. The
+call ends with `connector_error`, and `extras.exception_message` is
+`Redirect response <code> from <host> to <host>, not followed.` Both are host
+names only, with no path and no query. A relative `Location` names the
+node's own host. A redirect to another host names that host. A `3xx` answer with no
+`Location` gives `Redirect response <code> from <host>, with no Location
+header.` MEHO reads no body of these answers either. On a satellite runner, the result and the log line give the
+same text after `HTTPStatusError: `. The `GET` and the `HEAD` work the same
+way. A ticket login inside the call follows a redirect on the same host, as
+everywhere.
+`api_get` sends its request inside `follow_no_redirect()` from
+`connectors/adapters/http.py`. Every other Proxmox operation keeps the
+shared rule: a read follows a redirect on the same origin.
+
 ### Reads that wait for a person
 
 Most `proxmox.api.get` calls run at once: nodes, VM lists, VM status and
@@ -121,12 +161,10 @@ the path (`path_reads_guest_or_secret`, registered with
   `nodes/<node>/qemu/<vmid>/agent/`, except the reads in
   `PLAIN_AGENT_READS` (`get-osinfo`, `get-fsinfo`, `get-host-name`,
   `get-users`, `network-get-interfaces`, `info` and the other `get-*`
-  reads of the system state). So `file-read` (a file in the guest),
-  `exec-status` (the output of a command in the guest) and any read MEHO
-  does not know wait. The list itself (`.../agent`) runs at once;
+  reads of the system state). So `file-read` (a file in the guest) and any
+  read MEHO does not know wait. The list itself (`.../agent`) runs at once;
 - the cloud-init data of a VM: `nodes/<node>/qemu/<vmid>/cloudinit` and
   everything under it (`cloudinit/dump`);
-- a file from a backup: `nodes/<node>/storage/<storage>/file-restore/...`;
 - a console or a tunnel: any path with a `vncwebsocket`,
   `mtunnelwebsocket`, `vncproxy`, `termproxy` or `spiceproxy` segment;
 - a path whose answer can hold a stored secret: `cluster/acme/plugins`

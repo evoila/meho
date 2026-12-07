@@ -17,9 +17,9 @@ Op surface (mirrors bind9's read + record-write groups):
   ``DnsServer`` module presence / version.
 * ``windns.zone.list``    [safe]    — ``Get-DnsServerZone``.
 * ``windns.zone.get``     [safe]    — one zone's settings + SOA timers.
-* ``windns.zone.set``     [caution + approval] — dynamic update / SOA minimum TTL.
+* ``windns.zone.set``     [dangerous + approval] — dynamic update / SOA minimum TTL.
 * ``windns.forwarder.list`` [safe]  — ``Get-DnsServerForwarder``.
-* ``windns.forwarder.set``  [caution + approval] — ``Set-DnsServerForwarder``.
+* ``windns.forwarder.set``  [dangerous + approval] — ``Set-DnsServerForwarder``.
 * ``windns.record.get``   [safe]    — ``Get-DnsServerResourceRecord``.
 * ``windns.record.add``   [caution] — ``Add-DnsServerResourceRecordA`` /
   ``Add-DnsServerResourceRecordCName``.
@@ -44,6 +44,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Literal
+
+from meho_backplane.operations.attribute_rules import Credential
 
 __all__ = ["WINDOWS_DNS_OPS", "WindowsDnsOp"]
 
@@ -89,13 +91,15 @@ class WindowsDnsOp:
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool = False
+    changes_rights: bool | None = None
     effect: Literal["read", "change"] | None = None
     deletes: bool | None = None
     cannot_be_undone: bool | None = None
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
 
 
 #: The identity canary op. ``windns.about`` is the operator-facing
@@ -149,6 +153,9 @@ _WINDNS_ABOUT_OP = WindowsDnsOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator wants to identify the Windows DNS "

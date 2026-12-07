@@ -58,6 +58,17 @@
 {%- else -%}
   {%- set fields_url = "/ui/connectors/target-form/create/fields" -%}
 {%- endif -%}
+{%- set _initial_product = (field_value('product') | trim) -%}
+{#- The Managed realm field shows while the product is Keycloak, and when the
+    form shows an error for it. No x-cloak: without JavaScript it stays visible.
+    The starting values come in quoted data attributes, so no template value
+    sits inside the script of x-data. -#}
+<div
+  class="space-y-3"
+  data-initial-product="{{ _initial_product }}"
+  data-realm-error="{{ 'true' if errors and 'managed_realm' in errors else 'false' }}"
+  x-data="{ selectedProduct: $el.dataset.initialProduct, realmError: $el.dataset.realmError === 'true' }"
+>
 <label class="flex flex-col gap-1">
   <span class="text-sm font-medium">Name</span>
   <input
@@ -86,6 +97,7 @@
     <select
       name="product"
       required
+      x-model="selectedProduct"
       hx-get="{{ fields_url }}"
       hx-trigger="change"
       hx-target="#target-declared-fields"
@@ -117,7 +129,7 @@
       {%- set selected_auth = field_value('auth_model') or 'shared_service_account' -%}
       {% for option in auth_models %}
         <option value="{{ option }}" {% if option == selected_auth %}selected{% endif %}>
-          {{ option }}
+          {{ option | replace('_', ' ') | capitalize }}
         </option>
       {% endfor %}
     </select>
@@ -189,8 +201,12 @@
   </label>
 </div>
 
-<label class="flex flex-col gap-1">
-  <span class="text-sm font-medium">Managed realm <span class="text-subtle">(Keycloak only)</span></span>
+<label
+  class="flex flex-col gap-1"
+  x-show="selectedProduct === 'keycloak' || realmError"
+  data-managed-realm-field
+>
+  <span class="text-sm font-medium">Managed realm <span class="text-subtle">(Keycloak)</span></span>
   <input
     type="text"
     name="managed_realm"
@@ -230,3 +246,4 @@
   />
   <span class="text-sm font-medium">VPN required</span>
 </label>
+</div>

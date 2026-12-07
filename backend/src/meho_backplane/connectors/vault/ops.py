@@ -636,7 +636,7 @@ async def vault_kv_put(operator: Operator, target: Any, params: dict[str, Any]) 
     """Write a new version of a KV v2 secret.
 
     Op-id: ``vault.kv.put``. Mutating (``op_class=write``,
-    ``safety_level=caution``). Delegates to hvac's
+    ``safety_level=dangerous``). Delegates to hvac's
     ``secrets.kv.v2.create_or_update_secret`` (``POST
     /v1/<mount>/data/<path>``). The structural unwrap raises on a
     malformed hvac payload so the dispatcher reports a structured
@@ -680,9 +680,10 @@ async def vault_kv_put(operator: Operator, target: Any, params: dict[str, Any]) 
 #: subschema (:data:`_NON_NULL_JSON_VALUE_REF` → ``#/$defs/nonNullJsonValue``):
 #: a value may be a ``string``/``number``/``boolean``, or an ``object``
 #: whose every value recurses the same constraint, or an ``array`` whose
-#: every item recurses it — but never ``null`` at *any* depth. The op is
-#: documented as add/overwrite-only (keys absent from ``data`` are
-#: preserved, keys present are added/overwritten). A top-level ``null``
+#: every item recurses it — but never ``null`` at *any* depth. Top-level
+#: keys absent from ``data`` are kept, keys present are added/overwritten,
+#: and an object value replaces the whole stored object (so the op declares
+#: ``deletes``). A top-level ``null``
 #: would be stored as a field with no value, and a ``null`` nested in a
 #: merged object is what Vault's native merge patch (RFC 7396, which the
 #: agent-facing contract mirrors) treats as "delete this key". Rejecting
@@ -702,8 +703,8 @@ VAULT_KV_PATCH_PARAMETER_SCHEMA: dict[str, Any] = {
     "$defs": {
         # A JSON value that contains no ``null`` at any depth: a scalar,
         # an object whose values recurse this same constraint, or an
-        # array whose items recurse it. Keeps the add/overwrite-only
-        # contract: a ``null`` never reaches Vault, at any depth.
+        # array whose items recurse it, so a ``null`` never reaches Vault,
+        # at any depth.
         "nonNullJsonValue": {
             "oneOf": [
                 {"type": ["string", "number", "boolean"]},
@@ -724,11 +725,10 @@ VAULT_KV_PATCH_PARAMETER_SCHEMA: dict[str, Any] = {
             "additionalProperties": _NON_NULL_JSON_VALUE_REF,
             "description": (
                 "Fields to merge onto the current version. Unlike "
-                "kv.put this is a partial — keys present here are added "
-                "or overwritten; keys absent here are preserved from the "
-                "current version. Values may not be null at any depth: "
-                "this op only adds or overwrites fields and never deletes "
-                "one (use kv.put or kv.delete to remove data). The "
+                "kv.put this is a partial — top-level keys present here are "
+                "added or overwritten; top-level keys absent here are kept "
+                "from the current version. Values may not be null at any "
+                "depth (use kv.put or kv.delete to remove data). The "
                 "secret must already exist."
             ),
         },
@@ -766,8 +766,7 @@ _VAULT_KV_PATCH_LLM_INSTRUCTIONS: dict[str, Any] = {
             "added/overwritten; every other key on the current version "
             "is carried forward unchanged. A nested object is replaced as "
             "a whole, not merged key by key. Values must not be null at any "
-            "depth — this op only adds or overwrites fields and never "
-            "deletes one. To remove a field, use kv.put (full replace) or "
+            "depth. To remove a field, use kv.put (full replace) or "
             "kv.delete (version soft-delete)."
         ),
     },
@@ -784,7 +783,7 @@ async def vault_kv_patch(operator: Operator, target: Any, params: dict[str, Any]
     """Merge fields onto the current version of a KV v2 secret.
 
     Op-id: ``vault.kv.patch``. Mutating (``op_class=credential_write``,
-    ``safety_level=caution``, ``requires_approval=True``). Delegates to
+    ``safety_level=dangerous``, ``requires_approval=True``). Delegates to
     hvac's ``secrets.kv.v2.patch``. hvac 2.4.0 does not send Vault's
     native ``PATCH``; it runs two requests:
 
@@ -801,7 +800,7 @@ async def vault_kv_patch(operator: Operator, target: Any, params: dict[str, Any]
 
     This is why :data:`VAULT_KV_WRITE_CAPABILITIES` asks for ``read`` +
     ``update`` for this op. Unlike :func:`vault_kv_put` this is a partial
-    write — keys absent from ``data`` are preserved. The secret must
+    write — top-level keys absent from ``data`` are kept. The secret must
     already exist; patching a missing path raises (surfaced as a
     structured ``connector_error``). The structural unwrap raises on a
     malformed hvac payload.
@@ -809,10 +808,13 @@ async def vault_kv_patch(operator: Operator, target: Any, params: dict[str, Any]
     :data:`VAULT_KV_PATCH_PARAMETER_SCHEMA` constrains each ``data`` value
     to a recursive non-null JSON subschema, so a ``null`` anywhere in the
     payload is rejected as ``invalid_params`` before reaching Vault. This
-    keeps the op add/overwrite-only at every depth: a ``null`` is what a
-    native merge patch (RFC 7396) reads as "delete this key", and this op
-    never deletes. Field removal goes through :func:`vault_kv_put`
-    (wholesale replace) or :func:`vault_kv_delete` (version soft-delete).
+    keeps a ``null`` from removing a key: a ``null`` is what a native merge
+    patch (RFC 7396) reads as "delete this key". Only top-level keys are
+    merged, so a value that is an object replaces the whole stored object, and
+    keys inside it that are not sent are removed (the op declares
+    ``deletes``). Removing a field on purpose goes through
+    :func:`vault_kv_put` (wholesale replace) or :func:`vault_kv_delete`
+    (version soft-delete).
     """
     # Shared mount/path extraction + path-shape pre-flight (#1755).
     mount, path = _extract_mount_and_path("vault.kv.patch", params)
@@ -978,10 +980,10 @@ _VAULT_KV_DELETE_RESPONSE_SCHEMA: dict[str, Any] = {
 _VAULT_KV_DELETE_LLM_INSTRUCTIONS: dict[str, Any] = {
     "when_to_use": (
         "Soft-delete specific versions of a KV v2 secret. Mutating and "
-        "dangerous — but reversible: Vault marks the versions deleted "
-        "and stops returning them from reads while retaining the "
-        "underlying data (undeletable until destroyed). Use to retire "
-        "a leaked or stale version without losing recoverability."
+        "dangerous: Vault marks the versions deleted and stops returning "
+        "them from reads. Vault keeps the data until it is destroyed; MEHO "
+        "has no operation to undelete it. Use to retire a leaked or stale "
+        "version."
     ),
     "parameter_hints": {
         "mount": "Optional. KV v2 mount point; defaults to 'secret'.",
@@ -1482,6 +1484,9 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "read",
+        "changes_rights": False,
+        "caller_address": False,
         "handler": vault_kv_read,
         "summary": "Read a single KV v2 secret from HashiCorp Vault.",
         "description": (
@@ -1512,6 +1517,9 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "none",
+        "changes_rights": False,
+        "caller_address": False,
         "handler": vault_kv_list,
         "summary": "List key names at a KV v2 folder path.",
         "description": (
@@ -1539,6 +1547,9 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "write",
+        "changes_rights": False,
+        "caller_address": False,
         "handler": vault_kv_put,
         "summary": "Write a new version of a KV v2 secret.",
         "description": (
@@ -1546,7 +1557,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
             "path via the operator's OIDC-forwarded JWT. Mutating — KV "
             "v2 keeps version history; the write replaces the latest "
             "version wholesale (no merge). Optional Check-And-Set guard "
-            "('cas'). safety_level=caution; the production-path "
+            "('cas'). The production-path "
             "approval gate routes humans to the approval queue "
             "(G11.7-T1 #1401). Failures land as a connector_error "
             "OperationResult with extras.exception_class naming the "
@@ -1556,7 +1567,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "response_schema": _VAULT_KV_PUT_RESPONSE_SCHEMA,
         "hard_to_undo": "overwrites",
         "tags": ["write", "secret-write"],
-        "safety_level": "caution",
+        "safety_level": "dangerous",
         "requires_approval": True,
         "llm_instructions": _VAULT_KV_PUT_LLM_INSTRUCTIONS,
     },
@@ -1568,15 +1579,18 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "write",
+        "changes_rights": False,
+        "caller_address": False,
         "handler": vault_kv_patch,
         "summary": "Merge fields onto the current version of a KV v2 secret.",
         "description": (
             "Merges the supplied fields onto the current version of the "
             "secret at the KV v2 path via the operator's OIDC-forwarded "
             "JWT, writing the result as a new version. Mutating partial "
-            "write — keys absent from the request are preserved (unlike "
+            "write — top-level keys absent from the request are kept (unlike "
             "kv.put, which replaces wholesale). The secret must already "
-            "exist. safety_level=caution; requires_approval=True routes "
+            "exist. requires_approval=True routes "
             "humans to the approval queue (G11.7-T1 #1401). Failures "
             "land as a connector_error OperationResult with "
             "extras.exception_class naming the failure class."
@@ -1585,7 +1599,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "response_schema": _VAULT_KV_PATCH_RESPONSE_SCHEMA,
         "hard_to_undo": "overwrites",
         "tags": ["write", "secret-write"],
-        "safety_level": "caution",
+        "safety_level": "dangerous",
         "requires_approval": True,
         "llm_instructions": _VAULT_KV_PATCH_LLM_INSTRUCTIONS,
     },
@@ -1597,6 +1611,9 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "none",
+        "changes_rights": False,
+        "caller_address": False,
         "handler": vault_kv_versions,
         "summary": "Read the version metadata for a KV v2 secret.",
         "description": (
@@ -1623,14 +1640,17 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "none",
+        "changes_rights": False,
+        "caller_address": False,
         "handler": vault_kv_delete,
         "summary": "Soft-delete specific versions of a KV v2 secret.",
         "description": (
             "Soft-deletes the named versions of a KV v2 secret via the "
-            "operator's OIDC-forwarded JWT. Reversible — Vault marks "
-            "the versions deleted and stops returning them from reads "
-            "while retaining the underlying data (undeletable until "
-            "destroyed). safety_level=dangerous; requires_approval=True "
+            "operator's OIDC-forwarded JWT. Vault marks the versions "
+            "deleted and stops returning them from reads. Vault keeps the "
+            "data; MEHO has no operation to undelete it. "
+            "safety_level=dangerous; requires_approval=True "
             "routes humans to the approval queue (G11.7-T1 #1401). "
             "Failures land as a connector_error OperationResult with "
             "extras.exception_class naming the failure class."
@@ -1651,13 +1671,16 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "none",
+        "changes_rights": False,
+        "caller_address": False,
         "handler": vault_kv_metadata_delete,
         "summary": "Permanently remove a KV v2 secret: every version and its metadata.",
         "description": (
             "Permanently removes the secret at the KV v2 path: every version "
             "and its metadata (DELETE /v1/<mount>/metadata/<path>). This "
-            "cannot be undone; use vault.kv.delete for a reversible soft "
-            "delete. Only the secret at this exact path is removed, not the "
+            "cannot be undone; use vault.kv.delete for a soft delete. Only "
+            "the secret at this exact path is removed, not the "
             "secrets below it. safety_level=destructive and "
             "requires_approval=True: a second person must approve every "
             "call, and the call needs the preview_hash of a prior "
@@ -1719,7 +1742,7 @@ async def register_vault_typed_operations(
     approval queue instead of hard-denying — so the gate parks the write
     for review rather than blocking the operator. The read ops
     (``kv.read`` / ``kv.list`` / ``kv.versions``) omit the key and default
-    ``False``. ``safety_level`` (``caution`` for ``kv.put`` /
+    ``False``. ``safety_level`` (``dangerous`` for ``kv.put`` /
     ``kv.patch``, ``dangerous`` for ``kv.delete``, ``destructive`` for
     the permanent ``kv.metadata.delete``, #3424) is the orthogonal posture
     signal.
@@ -1774,11 +1797,17 @@ async def register_vault_typed_operations(
     from meho_backplane.connectors.vault.ops_kv_generate import (
         register_vault_kv_generate_operation,
     )
+    from meho_backplane.connectors.vault.ops_kv_read_hidden import (
+        register_vault_kv_read_hidden_operation,
+    )
 
     await register_vault_kv_folder_operations(
         when_to_use=kv_when_to_use, embedding_service=embedding_service
     )
     await register_vault_kv_generate_operation(
+        when_to_use=kv_when_to_use, embedding_service=embedding_service
+    )
+    await register_vault_kv_read_hidden_operation(
         when_to_use=kv_when_to_use, embedding_service=embedding_service
     )
     await register_vault_auth_operations(embedding_service=embedding_service)

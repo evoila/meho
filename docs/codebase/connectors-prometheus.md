@@ -70,6 +70,20 @@ curated ops do not cover (`/api/v1/status/tsdb`, `/api/v1/metadata`, …);
 its `path` param is re-validated by the same gate, so the passthrough
 cannot leave the read-only surface.
 
+`prometheus.get` follows no redirect. When the target answers with a
+redirect (`301`, `302`, `303`, `307` or `308`), MEHO sends no second
+request and reads no body of that answer. The call ends with
+`connector_error`, and `extras.exception_message` is
+`Redirect response <code> from <host> to <host>, not followed.` Both are host
+names only, with no path and no query. A relative `Location` names the
+target's own host. A redirect to another host names that host. A `3xx` answer with no
+`Location` gives `Redirect response <code> from <host>, with no Location
+header.` MEHO reads no body of these answers either. On a satellite runner, the result and the log line give
+the same text after `HTTPStatusError: `. The handler sends its request inside
+`follow_no_redirect()` from `connectors/adapters/http.py`. The curated
+Prometheus operations keep the shared rule: a read follows a redirect on the
+same origin.
+
 ## Derived numeric sample values (#2871)
 
 The Prometheus HTTP API encodes every sample value as a JSON **string**

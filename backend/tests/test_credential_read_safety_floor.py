@@ -574,6 +574,7 @@ _MARKED_BUILT_IN_READS = (
     "vault.kv.list",
     "vault.kv.compare",
     "vault.kv.read",
+    "vault.kv.read_hidden",
     "k8s.secret.compare_to_ref",
     "bind9.config.show",
 )

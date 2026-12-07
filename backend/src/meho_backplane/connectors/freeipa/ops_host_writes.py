@@ -3,8 +3,8 @@
 
 """Metadata of the FreeIPA host writes: host groups, their members, automember rules, deletes.
 
-Every write waits until a second person approves. A change is ``caution``, a
-delete is ``dangerous``. The bodies live in
+Every write waits for approval. A change and a delete are
+``dangerous``. The bodies live in
 :mod:`meho_backplane.connectors.freeipa.writes`.
 """
 
@@ -65,7 +65,7 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         example={"name": "webservers", "description": "Web servers of the lab"},
         response={"entry": entry_schema("The new host group, with FreeIPA's default attributes.")},
         tags=("hostgroup",),
-        safety_level="caution",
+        safety_level="dangerous",
         changes_rights=True,
         llm_instructions={
             "when_to_call": (
@@ -89,6 +89,8 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     write_op(
         group_key=GROUP_HOSTS,
@@ -124,7 +126,7 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
             "completed": COMPLETED_SCHEMA,
         },
         tags=("hostgroup", "host", "membership"),
-        safety_level="caution",
+        safety_level="dangerous",
         changes_rights=True,
         llm_instructions={
             "when_to_call": (
@@ -149,6 +151,8 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     write_op(
         group_key=GROUP_HOSTS,
@@ -178,7 +182,7 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
             ),
         },
         tags=("automember", "hostgroup"),
-        safety_level="caution",
+        safety_level="dangerous",
         changes_rights=True,
         llm_instructions={
             "when_to_call": (
@@ -201,6 +205,8 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     write_op(
         group_key=GROUP_HOSTS,
@@ -242,7 +248,7 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
             "completed": COMPLETED_SCHEMA,
         },
         tags=("automember", "hostgroup"),
-        safety_level="caution",
+        safety_level="dangerous",
         changes_rights=True,
         llm_instructions={
             "when_to_call": (
@@ -269,6 +275,8 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     write_op(
         group_key=GROUP_HOSTS,
@@ -323,6 +331,8 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     write_op(
         group_key=GROUP_HOSTS,
@@ -364,5 +374,7 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
 )

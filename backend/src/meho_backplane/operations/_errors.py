@@ -94,6 +94,11 @@ from meho_backplane.operations.deny_reasons import (
     deny_reason_code,
     is_agent_no_grant,
 )
+from meho_backplane.operations.failed_call import (
+    FailedCall,
+    failed_call_capture_var,
+    transport_phase,
+)
 from meho_backplane.operations.uncertain_outcome import (
     LOGIN_ENDED_ADVICE,
     UNCERTAIN_ADVICE,
@@ -116,6 +121,7 @@ __all__ = [
     "VAULT_SAID",
     "connector_failure_text",
     "is_redirect_on_change",
+    "note_failed_call",
     "redirect_change_may_have_run",
     "result_already_resumed",
     "result_ambiguous_connector",
@@ -975,6 +981,7 @@ def result_audit_commit_failed(
     duration_ms: float,
     *,
     approval_request_id: str | None = None,
+    not_started: bool = False,
 ) -> OperationResult:
     """The handler finished, but its audit record could not be saved.
 
@@ -995,7 +1002,30 @@ def result_audit_commit_failed(
     *approval_request_id* is set when the run stopped because a step waits
     for approval. That request was saved before the row and still waits, so
     the caller keeps its id under ``extras.approval_request_id``.
+
+    *not_started* is set for a refusal that ran nothing, such as a refused
+    ``reveal_secret`` call: the refusal leaves only after its audit row is
+    saved. Then ``extras.execution_outcome`` is ``not_started`` and
+    ``extras.retry`` is ``True``, and the answer says the operation did not
+    run. It has no refusal text.
     """
+    if not_started:
+        text = (
+            "MEHO could not save the audit record of this call. "
+            "The operation did not run. It is safe to send the call once more."
+        )
+        return OperationResult(
+            status="error",
+            op_id=op_id,
+            error=f"audit_commit_failed: {text}",
+            duration_ms=duration_ms,
+            extras={
+                "error_code": "audit_commit_failed",
+                "execution_outcome": "not_started",
+                "retry": True,
+                "remediation": text,
+            },
+        )
     remediation = (
         "The operation may have changed the target. Do not run it again. "
         "Check the target's current state, and ask an operator to check "
@@ -1745,6 +1775,27 @@ def result_composite_terminal_error(
     )
 
 
+def note_failed_call(exc: BaseException) -> None:
+    """Note the call of *exc* for the sensor runner, when the runner set a capture.
+
+    An HTTP answer gives its status, a transport failure its phase. Any
+    other error notes nothing. The path of the call is never noted: it can
+    hold a value that must not be shown.
+    """
+    capture = failed_call_capture_var.get()
+    if capture is None:
+        return
+    call: FailedCall | None = None
+    if isinstance(exc, httpx.HTTPStatusError):
+        call = FailedCall(http_status=exc.response.status_code)
+    elif isinstance(exc, ConnectorUpstreamError):
+        call = FailedCall(http_status=exc.http_status)
+    elif (phase := transport_phase(exc)) is not None:
+        call = FailedCall(phase=phase)
+    if call is not None:
+        capture.call = call
+
+
 def result_connector_error(
     op_id: str,
     exc: BaseException,
@@ -1793,6 +1844,7 @@ def result_connector_error(
     redirect gets the text of :func:`followed_redirect_status_text`, with the
     host name only.
     """
+    note_failed_call(exc)
     log_store_error(exc, op_id=op_id)
     msg = _sanitize_free_text(
         redirect_status_text(exc)
@@ -2052,6 +2104,7 @@ def result_connector_timeout(
     A non-timeout transport failure has no truthful phase, so it is labelled
     ``transport`` and carries no configured phase timeout.
     """
+    note_failed_call(exc)
     phase_by_type: tuple[tuple[type[httpx.TimeoutException], str], ...] = (
         (httpx.ConnectTimeout, "connect"),
         (httpx.ReadTimeout, "read"),

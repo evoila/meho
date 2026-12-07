@@ -9,7 +9,7 @@ module (``Get-IscsiTarget`` / ``Connect-IscsiTarget``) over the shared
 PowerShell-over-SSH transport. This is the shared-disk path of a SQL Server failover cluster:
 attach an iSCSI target, then provision the raw disk into a volume.
 
-``iscsi.connect`` and ``disk.format`` are ``caution`` (recoverable
+``iscsi.connect`` and ``disk.format`` are ``dangerous`` (recoverable
 provisioning). ``iscsi.connect`` also waits for a person's approval: the
 host connects to the portal address the caller gives, so that field
 carries the caller-address marker
@@ -56,11 +56,14 @@ References
 from __future__ import annotations
 
 import string
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.winsrv.ops import SSH_TRANSPORT_NOTE, WinsrvOp, normalise_json_rows
+from meho_backplane.operations.attribute_rules import Credential
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -145,7 +148,7 @@ async def winsrv_iscsi_connect(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``winsrv.storage.iscsi.connect`` (caution) — ``Connect-IscsiTarget``.
+    """Handler for ``winsrv.storage.iscsi.connect`` (dangerous) — ``Connect-IscsiTarget``.
 
     Connects the local initiator to the iSCSI target identified by its IQN
     (``node_address``), optionally naming the target portal address / port
@@ -202,7 +205,7 @@ async def winsrv_disk_format(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``winsrv.storage.disk.format`` (caution) — provision a raw disk.
+    """Handler for ``winsrv.storage.disk.format`` (dangerous) — provision a raw disk.
 
     Initializes disk ``disk_number`` (GPT, only when it is ``RAW``), creates a
     ``-UseMaximumSize`` partition from unallocated space (with ``drive_letter``
@@ -266,6 +269,9 @@ def _list_op(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    credential: Credential | None = None,
+    caller_address: bool | None = None,
+    changes_rights: bool | None = None,
 ) -> WinsrvOp:
     """Build one safe storage list op."""
     return WinsrvOp(
@@ -297,6 +303,9 @@ def _list_op(
         runs_caller_code=runs_caller_code,
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
+        credential=credential,
+        changes_rights=changes_rights,
+        caller_address=caller_address,
         llm_instructions={
             "when_to_use": (
                 f"Call to enumerate {noun} on a Windows Server host (e.g. "
@@ -322,6 +331,9 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     _list_op(
         "winsrv.storage.volume.list",
@@ -335,6 +347,9 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     _list_op(
         "winsrv.storage.iscsi.list",
@@ -348,17 +363,20 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     WinsrvOp(
         op_id="winsrv.storage.iscsi.connect",
         handler_attr="winsrv_iscsi_connect",
-        summary="Connect the initiator to an iSCSI target via ``Connect-IscsiTarget`` (caution).",
+        summary="Connect the initiator to an iSCSI target via ``Connect-IscsiTarget``.",
         description=(
             "Runs ``Connect-IscsiTarget -NodeAddress <iqn>`` (optionally "
             "``-TargetPortalAddress`` / ``-TargetPortalPortNumber`` / "
             "``-IsPersistent``). No CHAP (the secret can't ride the pwsh "
-            "transport — connect against a trusted fabric). safety_level="
-            "caution — this is the SQL-FCI shared-disk attach step."
+            "transport — connect against a trusted fabric). This is the SQL-FCI "
+            "shared-disk attach step."
         ),
         parameter_schema={
             "type": "object",
@@ -406,7 +424,7 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         },
         group_key="storage",
         tags=("write", "storage", "iscsi", "connect"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=False,
@@ -414,10 +432,13 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=True,
         llm_instructions={
             "when_to_use": (
                 "Attach an iSCSI target to a Windows Server host (e.g. a SQL "
-                "FCI shared disk). Recoverable; safety_level=caution. Each call "
+                "FCI shared disk). Recoverable. Each call "
                 "waits until a person approves it. No CHAP "
                 "in this cut. " + SSH_TRANSPORT_NOTE
             ),
@@ -435,7 +456,7 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
     WinsrvOp(
         op_id="winsrv.storage.disk.format",
         handler_attr="winsrv_disk_format",
-        summary="Initialize + partition + format a raw disk (caution; RAW-guarded).",
+        summary="Initialize + partition + format a raw disk (RAW-guarded).",
         description=(
             "Provisions disk ``disk_number`` into a volume: initializes it "
             "GPT (only when RAW), creates a ``-UseMaximumSize`` partition from "
@@ -445,8 +466,8 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
             "existing partition or its data. FAILS CLOSED on a non-RAW disk "
             "unless ``force=true``, which then only provisions the disk's free "
             "space (it does NOT wipe; a true wipe would be a separate "
-            "``dangerous`` op). safety_level=caution — the SQL-FCI shared-disk "
-            "provisioning step after ``winsrv.storage.iscsi.connect``."
+            "``dangerous`` op). This is the SQL-FCI shared-disk provisioning step after "
+            "``winsrv.storage.iscsi.connect``."
         ),
         parameter_schema={
             "type": "object",
@@ -498,22 +519,24 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         },
         group_key="storage",
         tags=("write", "storage", "disk", "format"),
-        safety_level="caution",
-        requires_approval=False,
+        safety_level="dangerous",
+        requires_approval=True,
         effect="change",
         deletes=True,
         cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Provision a newly-attached raw disk (e.g. after "
                 "``winsrv.storage.iscsi.connect``) into a formatted volume. Non-destructive "
                 "— only unallocated space becomes the new volume; existing "
                 "partitions/data are untouched. Refuses a non-RAW disk unless "
-                "force=true (which still only uses free space). "
-                "safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "force=true (which still only uses free space). " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "disk_number": "Required. The Get-Disk Number.",
@@ -527,4 +550,36 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
             ),
         },
     ),
+)
+
+
+def _disk_format_sentence(params: Mapping[str, Any]) -> str:
+    disk = params.get("disk_number")
+    letter = params.get("drive_letter")
+    letter_text = f"-DriveLetter {str(letter).upper()}" if letter else "-AssignDriveLetter"
+    label = (
+        f" -NewFileSystemLabel {ps_single_quote(str(params['label']))}"
+        if params.get("label")
+        else ""
+    )
+    raw_check = (
+        "goes on also when the disk is not RAW (force=true)"
+        if params.get("force") is True
+        else "stops when the disk is not RAW"
+    )
+    filesystem = ps_single_quote(str(params.get("filesystem")))
+    return (
+        "MEHO checks the disk number, the file system and the drive letter. When a check "
+        "fails, MEHO refuses the call and sends nothing. Otherwise it runs one PowerShell "
+        f"script on the Windows server for disk {disk}. It {raw_check}; "
+        "runs Initialize-Disk -PartitionStyle GPT when the disk is RAW; runs New-Partition "
+        f"-UseMaximumSize {letter_text}; and runs Format-Volume -FileSystem "
+        f"{filesystem}{label}. MEHO cannot undo this change."
+    )
+
+
+register_effect_sentence(
+    "winsrv.storage.disk.format",
+    _disk_format_sentence,
+    defaults=lambda _params: {"filesystem": "NTFS", "force": False},
 )

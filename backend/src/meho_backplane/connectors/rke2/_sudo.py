@@ -34,6 +34,7 @@ drift between the two families.
 from __future__ import annotations
 
 import asyncio
+import shlex
 from typing import TYPE_CHECKING, Any
 
 import asyncssh
@@ -119,7 +120,8 @@ async def run_remote_bash_with_sudo(
         )
     conn = await connector._connect(target, operator)
     script_bytes = script.encode("utf-8")
-    cmd = build_sudo_bash_remote_cmd(len(script_bytes))
+    # ``sh -c`` with one quoted word: the login shell (fish, for example) parses nothing.
+    cmd = "sh -c " + shlex.quote(build_sudo_bash_remote_cmd(len(script_bytes)))
     # Script bytes first, password last, EOF immediately after (the #697
     # wire shape): ``head -c <N>`` consumes exactly the script's byte count
     # via unbuffered read(2), so sudo's buffered stdin sees only the

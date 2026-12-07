@@ -42,8 +42,8 @@ func newResultCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "result <id>",
 		Short: "Show the output of an approved operation",
-		Long: "result shows what an operation printed after a second person " +
-			"approved it and MEHO ran it. It calls " +
+		Long: "result shows what an operation printed after it was " +
+			"approved and MEHO ran it. It calls " +
 			"GET /api/v1/approvals/{id}/result. Only the person who sent " +
 			"the request can read its result.\n\n" +
 			"When the request still waits for approval, was rejected, " +

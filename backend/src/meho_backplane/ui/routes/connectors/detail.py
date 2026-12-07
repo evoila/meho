@@ -96,6 +96,7 @@ from meho_backplane.operations._lookup import (
     group_visible_for_tenant_clause,
 )
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
+from meho_backplane.targets.never_answered import NEVER_ANSWERED_TEXT, never_answered_ids
 from meho_backplane.targets.resolver import resolve_target
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
@@ -524,9 +525,11 @@ async def _render_detail(
         no_connector_cause = _classify_no_connector_cause(target)
         valid_products = tuple(sorted(registered_product_tokens()))
 
+    never_answered = await never_answered_ids(db_session, session_ctx.tenant_id, [target])
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context = {
         "page_title": f"Targets · {target.name}",
+        "never_answered_text": NEVER_ANSWERED_TEXT if never_answered else None,
         "active_surface": "connectors",
         "target": _project_target(target),
         "connector_id": resolution.connector_id,

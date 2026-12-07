@@ -2202,7 +2202,7 @@ def test_ops_are_registered_with_the_right_risk_level() -> None:
     by_id = {op.op_id: op for op in pfsense.PFSENSE_OPS}
     expected = {
         "pfsense.openvpn.address.next_free": ("safe", False),
-        "pfsense.openvpn.csc.sync": ("caution", True),
+        "pfsense.openvpn.csc.sync": ("dangerous", True),
         "pfsense.openvpn.user.create": ("dangerous", True),
         "pfsense.openvpn.user.delete": ("dangerous", True),
     }

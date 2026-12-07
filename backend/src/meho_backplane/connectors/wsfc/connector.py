@@ -320,7 +320,7 @@ class WsfcConnector(SshConnector):
     async def wsfc_cluster_test(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``wsfc.cluster.test`` (caution, long-running)."""
+        """Bound-method shim for ``wsfc.cluster.test`` (dangerous, long-running)."""
         from meho_backplane.connectors.wsfc.ops_cluster import wsfc_cluster_test as _h
 
         return await _h(self, target, params, operator)
@@ -346,7 +346,7 @@ class WsfcConnector(SshConnector):
     async def wsfc_node_pause(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``wsfc.nodes.pause`` (caution)."""
+        """Bound-method shim for ``wsfc.nodes.pause`` (dangerous)."""
         from meho_backplane.connectors.wsfc.ops_nodes import wsfc_node_pause as _h
 
         return await _h(self, target, params, operator)
@@ -354,7 +354,7 @@ class WsfcConnector(SshConnector):
     async def wsfc_node_resume(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``wsfc.nodes.resume`` (caution)."""
+        """Bound-method shim for ``wsfc.nodes.resume`` (dangerous)."""
         from meho_backplane.connectors.wsfc.ops_nodes import wsfc_node_resume as _h
 
         return await _h(self, target, params, operator)
@@ -388,7 +388,7 @@ class WsfcConnector(SshConnector):
     async def wsfc_group_move(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``wsfc.groups.move`` (caution)."""
+        """Bound-method shim for ``wsfc.groups.move`` (dangerous)."""
         from meho_backplane.connectors.wsfc.ops_groups import wsfc_group_move as _h
 
         return await _h(self, target, params, operator)
@@ -442,7 +442,7 @@ class WsfcConnector(SshConnector):
     async def wsfc_witness_set(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``wsfc.witness.set`` (caution)."""
+        """Bound-method shim for ``wsfc.witness.set`` (dangerous)."""
         from meho_backplane.connectors.wsfc.ops_witness import wsfc_witness_set as _h
 
         return await _h(self, target, params, operator)
@@ -507,6 +507,8 @@ class WsfcConnector(SshConnector):
                 runs_caller_code=op.runs_caller_code,
                 turns_off_safeguard=op.turns_off_safeguard,
                 interrupts_service=op.interrupts_service,
+                credential=op.credential,
+                caller_address=op.caller_address,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(

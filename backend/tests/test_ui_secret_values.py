@@ -54,6 +54,7 @@ from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_t
 from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.routes.secret_values import audit as secret_value_audit
 from meho_backplane.ui.routes.secret_values import routes as page_routes
+from meho_backplane.ui.routes.secret_values.audit import REASONS, RELEASED
 from meho_backplane.ui.templating import reset_templating_for_testing
 from tests._oidc_jwt_helpers import AUDIENCE, ISSUER, make_rsa_keypair, mint_token, public_jwks
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
@@ -70,7 +71,7 @@ from tests._secret_value_sign_in import (
     keep_second_sign_in,
     second_sign_in_token,
     time_passes_during,
-    write_one_shown_row,
+    write_one_released_row,
 )
 
 _TENANT = uuid.UUID("76167616-7616-7616-7616-761676167616")
@@ -156,11 +157,12 @@ async def _approved_other_op() -> uuid.UUID:
     """The requester asks for the value of :data:`_OTHER_OP`; an admin approves it."""
     requester = _requester()
     parked = await dispatch(
-        operator=requester,
+        operator=_in_console(requester),
         connector_id=CONNECTOR_ID,
         op_id=_OTHER_OP,
         target=None,
         params={"reveal_secret": True},
+        console_value_page=True,
     )
     assert parked.status == "awaiting_approval", parked.error
     request_id = uuid.UUID(parked.extras["approval_request_id"])
@@ -173,6 +175,11 @@ async def _approved_other_op() -> uuid.UUID:
     answer = await resume_dispatch_after_approval(operator=reviewer, request=approved, params=None)
     assert answer.status == WAITING_FOR_REQUESTER, answer
     return request_id
+
+
+def _in_console(operator: Operator) -> Operator:
+    """*operator* in a web console session: only there a call with ``reveal_secret`` waits."""
+    return operator.model_copy(update={"web_session": True})
 
 
 def _requester(sub: str = _SUB, tenant_id: uuid.UUID = _TENANT) -> Operator:
@@ -328,10 +335,10 @@ def test_page_shows_the_value_with_a_fresh_sign_in(
     assert len(rows) == 1
     row = rows[0]
     assert row["shown_in"] == "web_console"
-    assert (row["outcome"], row["reason"]) == ("shown", None)
+    assert (row["outcome"], row["reason"]) == ("released", None)
     assert row["op_id"] == "vault.kv.read"
     assert row["approval_request_id"] == str(request_id)
-    assert row["fields"] == ["data.password", "data.username"]
+    assert "fields" not in row
     assert ("client" in row) is client_identity
     assert SECRET_VALUE not in _all_visible_payloads()
 
@@ -356,7 +363,7 @@ def test_old_sign_in_shows_the_link_then_the_value_after_a_new_sign_in() -> None
     console.sign_in_again()
     shown = console.show(request_id)
     assert SECRET_VALUE in shown.text
-    assert _outcomes() == [("refused", "sign_in_too_old"), ("shown", None)]
+    assert _outcomes() == [("refused", "sign_in_too_old"), ("released", None)]
 
 
 def test_one_fresh_sign_in_covers_two_values() -> None:
@@ -368,7 +375,7 @@ def test_one_fresh_sign_in_covers_two_values() -> None:
     assert SECRET_VALUE in console.show(first).text
     assert SECRET_VALUE in console.show(second).text
     rows = _rows()
-    assert [row["outcome"] for row in rows] == ["shown", "shown"]
+    assert [row["outcome"] for row in rows] == ["released", "released"]
     assert {row["approval_request_id"] for row in rows} == {str(first), str(second)}
 
 
@@ -384,9 +391,9 @@ def test_page_works_for_an_operation_that_is_not_a_vault_read() -> None:
     assert _says_no_store(shown)
     assert _keeps_no_history(shown)
     row = _rows()[0]
-    assert row["outcome"] == "shown"
+    assert row["outcome"] == "released"
     assert row["op_id"] == _OTHER_OP
-    assert row["fields"] == ["token"]
+    assert "fields" not in row
 
 
 def test_another_person_and_another_tenant_get_no_value() -> None:
@@ -433,7 +440,7 @@ def test_second_fetch_and_a_fetch_after_the_time_get_no_value() -> None:
     assert SECRET_VALUE not in too_late.text
 
     assert _outcomes() == [
-        ("shown", None),
+        ("released", None),
         ("refused", "already_used"),
         ("refused", "window_passed"),
     ]
@@ -486,10 +493,17 @@ async def _run_error(*args: Any, **kwargs: Any) -> OperationResult:
     )
 
 
+async def _run_denied(*args: Any, **kwargs: Any) -> OperationResult:
+    """A run that policy denied: no mark and no result."""
+    return OperationResult(
+        status="denied", op_id="vault.kv.read", error="denied by policy", duration_ms=1.0
+    )
+
+
 @pytest.mark.parametrize(
     ("case", "status_code", "outcome", "reason"),
     [
-        ("shown", 200, "shown", None),
+        ("released", 200, "released", None),
         ("sign-in-too-old", 200, "refused", "sign_in_too_old"),
         ("other-tenant", 404, "refused", "not_found"),
         ("unknown-request", 404, "refused", "not_found"),
@@ -497,12 +511,15 @@ async def _run_error(*args: Any, **kwargs: Any) -> OperationResult:
         ("store-error", 500, "failed", "error"),
         ("run-error", 200, "failed", "run_error"),
         ("empty-result", 200, "failed", "no_value"),
+        # The value page keeps ``refused`` for a denied run; only the Vault
+        # and Operations pages write ``failed`` for it.
+        ("run-denied", 200, "refused", "run_denied"),
     ],
 )
 def test_each_try_writes_exactly_one_row_that_says_what_happened(
     monkeypatch: pytest.MonkeyPatch, case: str, status_code: int, outcome: str, reason: str | None
 ) -> None:
-    """One try, one row: ``shown`` only when the value is in the answer.
+    """One try, one row: ``released`` only when the value is in the answer.
 
     Another tenant gets the same answer and the same row as an unknown
     request: the row names only the request id that the person sent.
@@ -515,7 +532,12 @@ def test_each_try_writes_exactly_one_row_that_says_what_happened(
     console.client = TestClient(_build_app(), follow_redirects=False, raise_server_exceptions=False)
     console.client.cookies.set(SESSION_COOKIE_NAME, str(console.session_id))
     console.client.cookies.set(CSRF_COOKIE_NAME, console.csrf)
-    fetch = {"store-error": _store_error, "run-error": _run_error, "empty-result": _empty_result}
+    fetch = {
+        "store-error": _store_error,
+        "run-error": _run_error,
+        "empty-result": _empty_result,
+        "run-denied": _run_denied,
+    }
     if case in fetch:
         monkeypatch.setattr(page_routes, "fetch_approved_reveal", fetch[case])
     if case == "lookup-error":
@@ -525,14 +547,13 @@ def test_each_try_writes_exactly_one_row_that_says_what_happened(
     answer = console.show(asked)
 
     assert answer.status_code == status_code, answer.text
-    assert (SECRET_VALUE in answer.text) is (outcome == "shown")
+    assert (SECRET_VALUE in answer.text) is (outcome == "released")
     # An answer marked as holding a value says no-store, also when it shows none.
-    assert _says_no_store(answer) is (case in ("shown", "run-error", "empty-result"))
+    assert _says_no_store(answer) is (case in ("released", "run-error", "empty-result"))
     rows = _rows()
     assert [(row["outcome"], row["reason"]) for row in rows] == [(outcome, reason)]
     assert rows[0]["approval_request_id"] == str(asked)
-    # A row lists fields only when it says shown.
-    assert (rows[0]["fields"] != []) is (outcome == "shown")
+    assert "fields" not in rows[0]
     if reason == "not_found":
         assert answer.json() == {"detail": "approval_request_not_found"}
         assert (rows[0]["op_id"], rows[0]["connector_id"], rows[0]["target_id"]) == (None,) * 3
@@ -547,7 +568,7 @@ def test_a_sign_in_that_gets_too_old_during_the_read_shows_nothing(
 
     The page shows the link to sign in again and says that the approval was
     used. The one row says refused. When the limit passes during the commit,
-    the stored ``shown`` row gets a second row of the same try that says the
+    the stored ``released`` row gets a second row of the same try that says the
     value was not sent.
     """
     request_id = asyncio.run(approved_reveal(_requester()))
@@ -570,9 +591,8 @@ def test_a_sign_in_that_gets_too_old_during_the_read_shows_nothing(
     assert "The approval of this request was used" in text
     assert "send a new request" in text
     if slow in ("audit-commit", "request-audit-write"):
-        assert _outcomes() == [("shown", None), ("refused", "sign_in_too_old_after_write")]
+        assert _outcomes() == [("released", None), ("refused", "sign_in_too_old_after_write")]
         assert len({row["try_id"] for row in _rows()}) == 1
-        assert _rows()[1]["fields"] == []
     else:
         assert _outcomes() == [("refused", "sign_in_too_old_during_read")]
 
@@ -603,13 +623,14 @@ def test_a_result_with_no_hidden_field_shows_no_field_at_all(
     assert "This request has no hidden value, so MEHO shows nothing." in answer.text
     assert "showed this value once" not in answer.text
     assert _says_no_store(answer)
-    assert [(row["outcome"], row["reason"], row["fields"]) for row in _rows()] == [
-        ("failed", "no_value", [])
-    ]
+    assert [(row["outcome"], row["reason"]) for row in _rows()] == [("failed", "no_value")]
+    assert "fields" not in _rows()[0]
 
 
-def test_the_shown_row_is_stored_on_in_memory_sqlite(monkeypatch: pytest.MonkeyPatch) -> None:
-    """On one shared SQLite connection the ``shown`` row is stored and read back."""
+def test_the_released_row_is_stored_on_in_memory_sqlite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On one shared SQLite connection the ``released`` row is stored and read back."""
     monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
     get_settings.cache_clear()
     reset_engine_for_testing()
@@ -617,19 +638,59 @@ def test_the_shown_row_is_stored_on_in_memory_sqlite(monkeypatch: pytest.MonkeyP
     async def _do() -> list[dict[str, Any]]:
         async with get_engine().begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
-        return await write_one_shown_row(monkeypatch)
+        return await write_one_released_row(monkeypatch)
 
     rows = asyncio.run(_do())
-    assert [(row["outcome"], row["fields"]) for row in rows] == [("shown", ["x"])]
+    assert [row["outcome"] for row in rows] == ["released"]
+    assert "fields" not in rows[0]
 
 
-def test_the_production_app_sends_the_three_pages_through_the_audit_middleware() -> None:
-    """The deadline of a shown value holds only where the audit middleware sends the answer."""
+def test_the_rows_have_exactly_three_outcomes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row says ``released``, ``refused`` or ``failed``, and nothing else.
+
+    Three tries write the rows: one value released, one try with a sign-in
+    that is too old, one run with no hidden field. The test reads the stored
+    rows back.
+    """
+    released = asyncio.run(approved_reveal(_requester()))
+    refused = asyncio.run(approved_reveal(_requester()))
+    failed = asyncio.run(approved_reveal(_requester()))
+
+    assert _Console(second_sign_in_age=0).show(released).status_code == 200
+    assert _Console(second_sign_in_age=301).show(refused).status_code == 200
+    monkeypatch.setattr(page_routes, "fetch_approved_reveal", _empty_result)
+    assert _Console(second_sign_in_age=0).show(failed).status_code == 200
+
+    rows = {row["approval_request_id"]: (row["outcome"], row["reason"]) for row in _rows()}
+    assert rows == {
+        str(released): ("released", None),
+        str(refused): ("refused", "sign_in_too_old"),
+        str(failed): ("failed", "no_value"),
+    }
+    stored = {outcome for outcome, _reason in rows.values()}
+    assert stored == {outcome for outcome, _status in REASONS.values()} | {RELEASED}
+
+
+def test_the_production_app_sends_a_released_value_with_both_no_store_headers() -> None:
+    """One request through the real app, with the real order of its middlewares.
+
+    The value goes out with ``Cache-Control: no-store`` and
+    ``Pragma: no-cache``, and the one row says ``released``.
+    """
     from meho_backplane.main import app as production_app
 
-    assert AuditMiddleware in [middleware.cls for middleware in production_app.user_middleware]
-    paths = set(production_app.openapi()["paths"])
-    assert {"/ui/secret-values/{request_id}", "/ui/vault/read", "/ui/operations/call"} <= paths
+    request_id = asyncio.run(approved_reveal(_requester()))
+    console = _Console(second_sign_in_age=0)
+    console.client = TestClient(production_app, follow_redirects=False)
+    console.client.cookies.set(SESSION_COOKIE_NAME, str(console.session_id))
+    console.client.cookies.set(CSRF_COOKIE_NAME, console.csrf)
+
+    answer = console.show(request_id)
+
+    assert answer.status_code == 200, answer.text
+    assert SECRET_VALUE in answer.text
+    assert _says_no_store(answer)
+    assert _outcomes() == [("released", None)]
 
 
 def _real_handoff_export(monkeypatch: pytest.MonkeyPatch) -> tuple[uuid.UUID, Any]:
@@ -659,11 +720,12 @@ def _real_handoff_export(monkeypatch: pytest.MonkeyPatch) -> tuple[uuid.UUID, An
     async def _ask_and_approve() -> uuid.UUID:
         requester = _requester()
         parked = await dispatch(
-            operator=requester,
+            operator=_in_console(requester),
             connector_id="secret-broker-1.x",
             op_id="secret.handoff.export",
             target=None,
             params={"from": f"vault:tenants/{_TENANT}/targets/db#password", "reveal_secret": True},
+            console_value_page=True,
         )
         assert parked.status == "awaiting_approval", parked.error
         request_id = uuid.UUID(parked.extras["approval_request_id"])
@@ -682,7 +744,7 @@ def _real_handoff_export(monkeypatch: pytest.MonkeyPatch) -> tuple[uuid.UUID, An
 def test_the_real_handoff_export_shows_its_one_time_token_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A caller-only field counts as hidden: shown with a stored ``shown`` row, by name."""
+    """A caller-only field counts as hidden: shown once, with a stored ``released`` row."""
     request_id, store = _real_handoff_export(monkeypatch)
     console = _Console()
 
@@ -693,7 +755,8 @@ def test_the_real_handoff_export_shows_its_one_time_token_once(
     assert token in shown.text
     assert _says_no_store(shown)
     rows = _rows()
-    assert [(row["outcome"], row["fields"]) for row in rows] == [("shown", ["handoff_token"])]
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("released", None)]
+    assert "fields" not in rows[0]
     assert token not in _all_visible_payloads()
     assert "data-secret-value-refused" in console.show(request_id).text
 
@@ -714,7 +777,7 @@ def test_the_real_handoff_export_with_an_old_sign_in_uses_up_nothing(
     shown = console.show(request_id)
     (token,) = store.handoffs
     assert token in shown.text
-    assert _outcomes()[-1] == ("shown", None)
+    assert _outcomes()[-1] == ("released", None)
 
 
 @pytest.mark.parametrize("value", [0, False])

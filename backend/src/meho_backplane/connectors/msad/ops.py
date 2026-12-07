@@ -15,8 +15,10 @@ JSONFlux envelope for list reads, and the ``rke2`` approval-parked-write mold
 for its destructive ops.
 
 Op surface (35 ops across six groups; safety tier per the Initiative #3259
-satellite table — reads ``safe``, recoverable writes ``caution``, destructive
-``dangerous`` + ``requires_approval``):
+satellite table — reads ``safe``, writes ``caution`` or ``dangerous`` by
+their declared facts, deletes ``dangerous`` + ``requires_approval``; each op
+also declares its own attributes, and some ``dangerous`` writes declare
+``cannot_be_undone``):
 
 * ``msad.about``                  [safe]      identity canary (Get-ADDomain minimal).
 * ``msad.domain.info``            [safe]      Get-ADDomain (FSMO PDC/RID/Infra, mode).
@@ -24,35 +26,35 @@ satellite table — reads ``safe``, recoverable writes ``caution``, destructive
 * ``msad.domain.controllers``     [safe]      Get-ADDomainController -Filter * (list).
 * ``msad.domain.replication``     [safe]      Get-ADReplicationPartnerMetadata (list).
 * ``msad.domain.settings``        [safe]      password rules + join limit in one read.
-* ``msad.domain.password-policy.set`` [caution+approval]  Set-ADDefaultDomainPasswordPolicy.
-* ``msad.domain.machine-account-quota.set`` [caution+approval]  Set-ADDomain -Replace.
+* ``msad.domain.password-policy.set`` [dangerous+approval]  Set-ADDefaultDomainPasswordPolicy.
+* ``msad.domain.machine-account-quota.set`` [dangerous+approval]  Set-ADDomain -Replace.
 * ``msad.user.list``              [safe]      Get-ADUser -Filter * (list).
 * ``msad.user.get``               [safe]      Get-ADUser -Identity.
 * ``msad.user.search``            [safe]      Get-ADUser -Filter {name/sam -like} (list).
 * ``msad.user.password-expiry``   [safe]      Get-ADUser -Identity (password age / expiry).
-* ``msad.user.set-password``      [caution+approval]  Set-ADAccountPassword -Reset (from Vault).
-* ``msad.user.create``            [caution]   New-ADUser (created disabled, no password).
+* ``msad.user.set-password``      [dangerous+approval]  Set-ADAccountPassword -Reset (from Vault).
+* ``msad.user.create``            [dangerous]   New-ADUser (created disabled, no password).
 * ``msad.user.set``               [caution]   Set-ADUser (attributes; never a password).
-* ``msad.user.enable``            [caution]   Enable-ADAccount.
-* ``msad.user.disable``           [caution]   Disable-ADAccount.
+* ``msad.user.enable``            [dangerous]   Enable-ADAccount.
+* ``msad.user.disable``           [dangerous]   Disable-ADAccount.
 * ``msad.user.delete``            [dangerous+approval]  Remove-ADUser.
 * ``msad.group.list``             [safe]      Get-ADGroup -Filter * (list).
 * ``msad.group.get``              [safe]      Get-ADGroup -Identity.
 * ``msad.group.members``          [safe]      Get-ADGroupMember (list).
-* ``msad.group.create``           [caution+approval]  New-ADGroup (safe to run twice).
-* ``msad.group.add-member``       [caution+approval]  Add-ADGroupMember.
-* ``msad.group.remove-member``    [caution+approval]  Remove-ADGroupMember.
+* ``msad.group.create``           [dangerous+approval]  New-ADGroup (safe to run twice).
+* ``msad.group.add-member``       [dangerous+approval]  Add-ADGroupMember.
+* ``msad.group.remove-member``    [dangerous+approval]  Remove-ADGroupMember.
 * ``msad.group.delete``           [dangerous+approval]  Remove-ADGroup.
 * ``msad.computer.list``          [safe]      Get-ADComputer -Filter * (list).
 * ``msad.computer.get``           [safe]      Get-ADComputer -Identity.
-* ``msad.computer.join-prestage`` [caution]   New-ADComputer.
-* ``msad.computer.unjoin``        [caution]   Disable-ADAccount (recoverable).
+* ``msad.computer.join-prestage`` [dangerous]   New-ADComputer.
+* ``msad.computer.unjoin``        [dangerous]   Disable-ADAccount.
 * ``msad.computer.delete``        [dangerous+approval]  Remove-ADComputer.
 * ``msad.ou.list``                [safe]      Get-ADOrganizationalUnit -Filter * (list).
 * ``msad.ou.create``              [caution]   New-ADOrganizationalUnit.
-* ``msad.ou.move``                [caution]   Move-ADObject.
-* ``msad.ou.grant-create-child``  [caution+approval]  allow a group to create objects in an OU.
-* ``msad.ou.revoke-create-child`` [caution+approval]  remove that access rule again.
+* ``msad.ou.move``                [dangerous] Move-ADObject (takes the new parent's rights).
+* ``msad.ou.grant-create-child``  [dangerous+approval]  allow a group to create objects in an OU.
+* ``msad.ou.revoke-create-child`` [dangerous+approval]  remove that access rule again.
 
 **No password ever rides a script.** A plaintext AD password cannot ride the
 ``-EncodedCommand`` argv (the shared transport's secret-hygiene contract), so
@@ -73,6 +75,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from meho_backplane.connectors._shared.pwsh import pwsh_run
+from meho_backplane.operations.attribute_rules import Credential
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -117,19 +120,21 @@ MSAD_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "Use to inventory and manage AD user accounts: list / get / search "
         "(read-only, ``safe``); password-expiry (read-only, ``safe`` — when "
         "one account's password was last set and when it expires, with the "
-        "whole days left for a sensor); create / set-attributes / enable / disable "
-        "(``caution`` — recoverable); delete (``dangerous`` + "
+        "whole days left for a sensor); set-attributes (``caution``); create / "
+        "enable / disable (``dangerous``; MEHO cannot always undo ``disable``, and "
+        "``disable`` waits for a person to approve it); delete (``dangerous`` + "
         "``requires_approval`` — parks for a human). ``create`` makes a "
         "**disabled, passwordless** account; give it a password and enable it "
-        "with ``set-password`` (``caution``, waits for a person to approve it), "
+        "with ``set-password`` (``dangerous``, waits for a person to approve it), "
         "which reads the password from the secret store and never takes it as "
         "a parameter."
     ),
     "groups": (
         "Use to inventory and manage AD groups and their membership: list / "
-        "get / members (read-only, ``safe``); create a group (``caution``, "
+        "get / members (read-only, ``safe``); create a group (``dangerous``, "
         "waits for a person to approve it); add-member / remove-member "
-        "(``caution`` — recoverable, waits for a person to approve it); delete "
+        "(``dangerous``, waits for a person to approve it; MEHO cannot always "
+        "undo ``remove-member``); delete "
         "the group (``dangerous`` + ``requires_approval``). The right group to "
         "grant a service account into a role group (e.g. add ``svc-sql`` to a SQL admins group)."
     ),
@@ -138,17 +143,19 @@ MSAD_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "(read-only, ``safe``); prestage a computer account so a machine can "
         "join the domain (``join-prestage``) and disable a computer account so "
         "it can no longer authenticate while the object is retained "
-        "(``unjoin``) — both ``caution`` / recoverable; delete the account "
+        "(``unjoin``) — both ``dangerous``, ``unjoin`` waits for a person to "
+        "approve it; MEHO cannot always undo ``unjoin``; "
+        "delete the account "
         "(``dangerous`` + ``requires_approval`` — irreversible)."
     ),
     "ou": (
         "Use to inventory and shape the OU tree: list OUs (read-only, "
-        "``safe``); create a new OU (``create``) and move an object / OU to a "
-        "new parent (``move``) — both ``caution``; let a group create "
+        "``safe``); create a new OU (``create``, ``caution``) and move an object / "
+        "OU to a new parent (``move``, ``dangerous``); let a group create "
         "computers, users or groups in an OU (``grant-create-child``) and "
-        "take that right away again (``revoke-create-child``) — both wait for "
-        "a person to approve them. Deleting an OU is out of scope for this "
-        "connector cut."
+        "take that right away again (``revoke-create-child``) — both "
+        "``dangerous``, and both wait for a person to approve them. Deleting an "
+        "OU is out of scope for this connector cut."
     ),
     "domain-config": (
         "Use for the domain-wide settings a new domain needs: read the "
@@ -199,13 +206,15 @@ class MsadOp:
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool = False
+    changes_rights: bool | None = None
     effect: Literal["read", "change"] | None = None
     deletes: bool | None = None
     cannot_be_undone: bool | None = None
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
 
 
 def normalise_json_rows(payload: Any) -> list[dict[str, Any]]:
@@ -316,6 +325,9 @@ _MSAD_ABOUT_OP = MsadOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator wants to identify the AD domain behind a "

@@ -675,6 +675,8 @@ async def register_policy_op_edit_operations(
             runs_caller_code=runs_caller_code,
             turns_off_safeguard=turns_off_safeguard,
             interrupts_service=interrupts_service,
+            credential="none",
+            caller_address=False,
             llm_instructions=_LLM_INSTRUCTIONS,
             embedding_service=embedding_service,
         )

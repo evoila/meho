@@ -41,6 +41,7 @@ from meho_backplane.connectors.targets.update import (
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor
+from meho_backplane.operations._preview import has_blast_radius_preview
 from meho_backplane.operations._validate import _fixed_rule_blocks_grants
 from meho_backplane.operations.attribute_rules import LEVELS, facts_of
 from meho_backplane.operations.composite import approved_run_var
@@ -63,12 +64,17 @@ from ._targets_helpers import _insert_target, _settings_env  # noqa: F401
 _TARGET_OPS = (TARGETS_UPDATE_OP_ID, TARGETS_REMOVE_OP_ID)
 
 #: The risk level each operation has in its code, before and after this change.
-_CODE_LEVEL = {TARGETS_UPDATE_OP_ID: "caution", TARGETS_REMOVE_OP_ID: "dangerous"}
+_CODE_LEVEL = {TARGETS_UPDATE_OP_ID: "dangerous", TARGETS_REMOVE_OP_ID: "dangerous"}
 
 #: An admin let every agent call run up to the highest outer limit.
 _ALL_RUN = PolicyCells("run", "run", "run", "run")
 _HIGHEST_LIMITS = AgentLimits(personal_agent="dangerous", service_agent="dangerous")
 _TENANT_ID = uuid.UUID(DEFAULT_TENANT_ID)
+
+#: Both operations cannot be undone and have no preview with the "what else
+#: is affected" block, so every call waits; the change of rights inside MEHO
+#: then makes them ``destructive``.
+_NO_BLOCK_REASONS = ("cannot_be_undone", "no_blast_radius_preview", "inside_meho")
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -104,11 +110,19 @@ async def test_the_declared_facts_say_changes_rights(op_id: str) -> None:
 async def test_with_the_mark_on_an_operators_agent_waits_and_only_an_admin_approves(
     op_id: str,
 ) -> None:
-    answer = level_in_force(await _stored(op_id), high_risk=True)
-    assert answer == LevelInForce("destructive", ("code_level", "inside_meho"))
+    assert not has_blast_radius_preview(op_id)
+    answer = level_in_force(await _stored(op_id), high_risk=True, has_preview=False)
+    assert answer == LevelInForce("destructive", _NO_BLOCK_REASONS, always_waits=True)
 
     waits = decide(
-        answer.level, "personal_agent", "Operator", _ALL_RUN, _HIGHEST_LIMITS, None, None
+        answer.level,
+        "personal_agent",
+        "Operator",
+        _ALL_RUN,
+        _HIGHEST_LIMITS,
+        None,
+        None,
+        always_waits=answer.always_waits,
     )
     assert (waits.answer, waits.rule) == ("wait", "model:destructive_waits")
 
@@ -121,9 +135,9 @@ async def test_with_the_mark_on_an_operators_agent_waits_and_only_an_admin_appro
 @pytest.mark.parametrize("op_id", _TARGET_OPS)
 async def test_with_the_mark_off_the_level_is_the_one_of_a_change_of_rights(op_id: str) -> None:
     row = await _stored(op_id)
-    answer = level_in_force(row, high_risk=False)
-    assert answer == level_in_force(row, high_risk=True)
-    assert answer == LevelInForce("destructive", ("code_level", "inside_meho"))
+    answer = level_in_force(row, high_risk=False, has_preview=False)
+    assert answer == level_in_force(row, high_risk=True, has_preview=False)
+    assert answer == LevelInForce("destructive", _NO_BLOCK_REASONS, always_waits=True)
     assert LEVELS.index(answer.level) >= LEVELS.index(_CODE_LEVEL[op_id])
 
 
@@ -133,8 +147,8 @@ async def test_without_changes_rights_the_level_would_stay_the_code_level(op_id:
     row = await _stored(op_id)
     row.changes_rights = False
     for high_risk in (False, True):
-        assert level_in_force(row, high_risk=high_risk) == LevelInForce(
-            _CODE_LEVEL[op_id], ("code_level",)
+        assert level_in_force(row, high_risk=high_risk, has_preview=False) == LevelInForce(
+            _CODE_LEVEL[op_id], _NO_BLOCK_REASONS[:2], always_waits=True
         )
 
 

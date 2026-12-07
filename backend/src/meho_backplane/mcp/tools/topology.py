@@ -141,7 +141,12 @@ from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.operations.meta_tools import UnknownConnectorError
 from meho_backplane.settings import get_settings
-from meho_backplane.targets.high_risk import agent_sees_mark, high_risk_view
+from meho_backplane.targets.high_risk import (
+    HIGH_RISK_DESCRIPTION,
+    HIGH_RISK_SOURCE_DESCRIPTION,
+    agent_sees_mark,
+    high_risk_view,
+)
 from meho_backplane.topology.evidence import (
     FRESHNESS_COPY,
     OBSERVATION_NOTE,
@@ -1834,15 +1839,14 @@ register_mcp_tool(
                             "high_risk": {
                                 "type": "boolean",
                                 "description": (
-                                    "True when the target is high risk: it has the "
-                                    "mark, or it is one of MEHO's own components. "
-                                    "Only present while AGENT_TARGET_HIGH_RISK is on."
+                                    f"{HIGH_RISK_DESCRIPTION} Only present while "
+                                    "AGENT_TARGET_HIGH_RISK is on."
                                 ),
                             },
                             "high_risk_source": {
                                 "type": ["string", "null"],
                                 "enum": ["meho", "admin", None],
-                                "description": "Who set the mark: `meho` or `admin`.",
+                                "description": HIGH_RISK_SOURCE_DESCRIPTION,
                             },
                         },
                         "required": ["id", "name", "aliases", "product", "host"],
@@ -2092,8 +2096,7 @@ _ANNOTATE_DESCRIPTION: Final[str] = (
     "`{status: awaiting_approval, approval_request_id, ...}`. A human "
     "operator approves it from the approvals surfaces (`/ui/approvals`, "
     "`meho approvals list`, `meho_approvals_*`), which re-executes the "
-    "write with the exact original params. Human tenant_admin calls "
-    "execute immediately as before."
+    "write with the exact original params."
 )
 
 
@@ -2151,8 +2154,7 @@ _UNANNOTATE_DESCRIPTION: Final[str] = (
     "AGENT PRINCIPALS: the removal does not execute immediately — it "
     "parks as a durable approval request and the tool returns "
     "`{status: awaiting_approval, approval_request_id, ...}`; a human "
-    "operator approves it from the approvals surfaces. Human "
-    "tenant_admin calls execute immediately as before."
+    "operator approves it from the approvals surfaces."
 )
 
 

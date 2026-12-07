@@ -23,6 +23,10 @@ Hyper-V lets two VMs share a name, and the per-VM reads find a VM by name.
 For a name that is not unique the per-VM reads are skipped and the fields
 are unknown (``not_supported``), so one VM never gets another VM's values.
 
+``hyperv.disks.vhd.get`` takes a path that starts with a drive letter, a colon
+and a slash. A disk whose path has another form is not read, and its size
+fields are unknown (``not_supported``); the VM stays in the inventory.
+
 A checkpoint always takes every virtual hard disk of the VM; Hyper-V has no
 setting that leaves one disk out. So no disk is ``independent``. A
 pass-through physical disk is a raw mapping; with one attached, Hyper-V
@@ -34,6 +38,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
+from meho_backplane.connectors.hyperv.ops import has_drive_letter
 from meho_backplane.connectors.inventory.adapter_kit import (
     ChildReadError,
     InventoryBuilder,
@@ -117,6 +122,10 @@ async def _read_vm(dispatch_child: DispatchChild, vm_name: str) -> _VmReads:
     for drive in reads.disks or []:
         path = drive.get("Path")
         if not path:
+            continue
+        if not has_drive_letter(path):
+            # hyperv.disks.vhd.get takes a path that starts with a drive letter only.
+            reads.vhds[path] = "not_supported"
             continue
         try:
             vhd = await child("hyperv.disks.vhd.get", {"path": path})

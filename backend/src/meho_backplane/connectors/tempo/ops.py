@@ -45,6 +45,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from meho_backplane.operations.attribute_rules import Credential
+
 __all__ = ["TEMPO_OPS", "TEMPO_WHEN_TO_USE_BY_GROUP", "TempoOp"]
 
 
@@ -76,6 +78,9 @@ class TempoOp:
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
+    changes_rights: bool | None = None
 
 
 #: Curated ``when_to_use`` blurbs per group. ``register_typed_operation``
@@ -266,6 +271,9 @@ _SEARCH = TempoOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "The entry point for trace triage: find the traces matching a "
@@ -332,6 +340,9 @@ _TRACE = TempoOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call with a traceID (from tempo.search) to fetch the complete "
@@ -400,6 +411,9 @@ _SEARCH_TAGS = TempoOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call first when building a TraceQL query and you don't yet know "
@@ -466,6 +480,9 @@ _SEARCH_TAG_VALUES = TempoOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call after tempo.search_tags to list the concrete values of a tag, "
@@ -541,6 +558,9 @@ _METRICS_QUERY_RANGE = TempoOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Use for a time series of a trace-derived metric (request rate, "
@@ -607,6 +627,9 @@ _GET = TempoOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Use only when a needed read endpoint has no curated op. Prefer the "

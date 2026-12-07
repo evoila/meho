@@ -13,11 +13,13 @@ REST route in :mod:`tests.test_api_v1_topology`):
   -32602 ``forbidden``.
 * ``tools/call meho_topology_delete_node {node_id}`` on a manually-
   seeded (``source='curated'``) node hard-deletes the row and returns
-  ``{node_id, kind, name}``. A second call returns -32602 (gone).
-* A probe-owned (``source='auto'``) node is refused with -32602
-  ``probe-owned`` — the schema-grounded guard.
-* A malformed ``node_id`` and a smuggled ``tenant_id`` both surface as
-  -32602 at the boundary.
+  ``{node_id, kind, name}``. The call waits for approval (the operation
+  has the approval mark); the tests approve it, then check the run. A
+  second approved delete ends with "no graph_node matched".
+* An approved delete of a probe-owned (``source='auto'``) node is refused
+  (``probe-owned``) — the schema-grounded guard.
+* A malformed ``node_id`` waits for approval, and the approved run refuses
+  it. A smuggled ``tenant_id`` surfaces as -32602 at the boundary.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ from meho_backplane.mcp.registry import get_tool
 from meho_backplane.mcp.schemas import INVALID_PARAMS
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
+    approve_and_run,
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
     isolated_registry,  # noqa: F401 — pytest-discovered autouse fixture
     required_settings_env,  # noqa: F401 — pytest-discovered autouse fixture
@@ -77,6 +80,16 @@ async def _seed_node(*, kind: str, name: str, source: str) -> uuid.UUID:
             )
         )
     return node_id
+
+
+async def _approved(response: Any) -> Any:
+    """Check that the delete waits for approval, approve it, and return the run's result.
+
+    ``topology.delete_node`` has the approval mark, so its MCP call waits.
+    """
+    body = response.json()
+    assert body["result"]["isError"] is False, body
+    return await approve_and_run(json.loads(body["result"]["content"][0]["text"]))
 
 
 def _delete_node_call(client: TestClient, call_id: int, arguments: dict[str, Any]) -> Any:
@@ -154,11 +167,10 @@ async def test_delete_node_removes_curated_row(
     client, _op = client_with_operator
     node_id = await _seed_node(kind="vault-role", name="example-vault", source="curated")
 
-    response = _delete_node_call(client, 10, {"node_id": str(node_id)})
+    result = await _approved(_delete_node_call(client, 10, {"node_id": str(node_id)}))
 
-    body = response.json()
-    assert body["result"]["isError"] is False, body
-    payload = json.loads(body["result"]["content"][0]["text"])
+    assert result.status == "ok", result
+    payload = result.result
     assert payload["node_id"] == str(node_id)
     assert payload["kind"] == "vault-role"
     assert payload["name"] == "example-vault"
@@ -173,17 +185,16 @@ async def test_delete_node_second_call_returns_not_found(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     _seeded_tenant: None,
 ) -> None:
-    """A second delete of the same id → -32602 (node gone)."""
+    """A second approved delete of the same id ends with "no graph_node matched"."""
     client, _op = client_with_operator
     node_id = await _seed_node(kind="vault-role", name="once", source="curated")
 
-    first = _delete_node_call(client, 20, {"node_id": str(node_id)})
-    second = _delete_node_call(client, 21, {"node_id": str(node_id)})
+    first = await _approved(_delete_node_call(client, 20, {"node_id": str(node_id)}))
+    second = await _approved(_delete_node_call(client, 21, {"node_id": str(node_id)}))
 
-    assert first.json()["result"]["isError"] is False
-    body = second.json()
-    assert body["error"]["code"] == INVALID_PARAMS
-    assert "no graph_node matched" in body["error"]["message"]
+    assert first.status == "ok", first
+    assert second.status == "error", second
+    assert "no graph_node matched" in second.extras["exception_message"]
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)
@@ -191,15 +202,14 @@ async def test_delete_node_refuses_probe_owned(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     _seeded_tenant: None,
 ) -> None:
-    """A probe-derived (``source='auto'``) node is refused with -32602."""
+    """An approved delete of a probe-derived (``source='auto'``) node is refused."""
     client, _op = client_with_operator
     node_id = await _seed_node(kind="vm", name="probe-vm", source="auto")
 
-    response = _delete_node_call(client, 30, {"node_id": str(node_id)})
+    result = await _approved(_delete_node_call(client, 30, {"node_id": str(node_id)}))
 
-    body = response.json()
-    assert body["error"]["code"] == INVALID_PARAMS
-    assert "probe-owned" in body["error"]["message"]
+    assert result.status == "error", result
+    assert "probe-owned" in result.extras["exception_message"]
 
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
@@ -207,13 +217,14 @@ async def test_delete_node_refuses_probe_owned(
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)
-def test_delete_node_rejects_malformed_uuid(
+async def test_delete_node_rejects_malformed_uuid(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
 ) -> None:
-    """A non-UUID ``node_id`` surfaces as -32602."""
+    """A non-UUID ``node_id`` waits for approval, and the approved run refuses it."""
     client, _op = client_with_operator
-    response = _delete_node_call(client, 40, {"node_id": "not-a-uuid"})
-    assert response.json()["error"]["code"] == INVALID_PARAMS
+    result = await _approved(_delete_node_call(client, 40, {"node_id": "not-a-uuid"}))
+    assert result.status == "error", result
+    assert "not a valid UUID" in result.extras["exception_message"]
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)

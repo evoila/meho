@@ -557,6 +557,7 @@ backplane Python base image already follows).
     <script src="/ui/static/src/app/session-expiry.js" defer>
     <script src="/ui/static/src/app/page-tenant.js" defer>
     <script src="/ui/static/src/app/work-ref-refused.js" defer>   <!-- swaps in a refused ticket id search -->
+    <script src="/ui/static/src/app/review-pick-copy.js" defer>   <!-- swaps in the "Pick a copy" dialog of the review drawer -->
     <script src="/ui/static/src/vendor/sse.min.js" defer>
     <script src="/ui/static/src/vendor/alpine.min.js" defer>
     <link href="/ui/static/shell/meho-topbar.css">  <!-- the top bar's own stylesheet, after the tokens -->

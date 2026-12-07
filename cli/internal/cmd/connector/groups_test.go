@@ -79,7 +79,7 @@ func TestRunGroupsPrintsTheTable(t *testing.T) {
 	text := out.String()
 	for _, want := range []string{
 		"2 group(s) with imported operations",
-		"UNDECLARED",
+		"EMPTY FACTS",
 		"CONFIRMED BY",
 		"items",
 		"users",
@@ -104,7 +104,7 @@ func TestRunGroupsPrintsTheTable(t *testing.T) {
 	if !strings.Contains(itemsLine, " "+fullUserID+" 2026-11-29 ") {
 		t.Fatalf("items row has no full confirmer and date: %q", itemsLine)
 	}
-	if !strings.HasSuffix(strings.TrimSpace(headerLine), " UNDECLARED PRODUCT") {
+	if !strings.HasSuffix(strings.TrimSpace(headerLine), " EMPTY FACTS PRODUCT") {
 		t.Fatalf("header has no PRODUCT as its last column: %q", headerLine)
 	}
 	if !strings.HasSuffix(itemsLine, " 1 example-product-current-name") {

@@ -1687,6 +1687,69 @@ the operation.
   only to a person who may open the drawer; anyone else gets
   `403 operator_required`, for an existing connector and a missing one
   alike.
+- **Pick a copy (console).** One connector id can be stored in more than
+  one copy: the tenant's own import, an install-wide import, and a tenant
+  copy under a former product name (`find_copies` in
+  `ingest/connector_copies.py`). When the drawer request names no copy,
+  the drawer asks this shared copy lookup first. With two or more copies
+  it answers `409` with the dialog "Pick a copy"
+  (`ui/routes/connectors/review_copy.py`, `_review_pick_copy.html`; the
+  header `Meho-Review-Pick-Copy` lets `review-pick-copy.js` swap it in).
+  It lists the copies the person may read: every copy for an Operator or
+  an Admin of the tenant, only the install-wide copy for a platform admin
+  with another role. The parts of the drawer answer the same way when the
+  request names no copy: the group body, the table "Groups not confirmed"
+  and the line "Operations in no group". With one copy, also one under a former product name,
+  the drawer opens as before, with no `prefer`. A click opens the drawer
+  with `?prefer=tenant`, `builtin` or `legacy`, the `prefer` value of the
+  REST review read. The label, the controls and every URL of the drawer
+  come from the copy the read loaded (`loaded_copy`), not from the
+  request: `?prefer=tenant` loads a copy under a former product name when
+  the tenant has no current copy, and the drawer then shows that copy
+  read-only with `?prefer=legacy`. Every URL carries the value: the
+  groups, the table, the line "Operations in no group", both confirm steps
+  and the single-operation edit. The writes resolve the named copy
+  (`_resolve_writable_scope` with `prefer`) and keep their role checks, so
+  a tenant Admin who picks the install-wide copy is refused at the confirm
+  step. A copy under a former product name opens read-only: MEHO never
+  calls it, so the drawer offers no edit and no confirm, and a hand-made
+  write to it is refused with `409 connector_legacy_tenant_copy`.
+- **A console write that names no copy.** The console calls the writes
+  with `one_copy_only=True`. When the request names no copy, the write
+  reads the copies one time, in its own transaction, and writes to exactly
+  that copy (`_resolve_picked_copy`); no second query chooses a copy.
+  With more than one copy it is refused before anything is stored (`409
+  connector_scope_ambiguous`). Before it reads the copies, the write
+  takes the lock that an import of the connector holds until its commit
+  (`lock_connector_op_classes`). So an import of a second copy commits
+  before the write reads the copies, and the write is refused, or waits
+  until the write has committed. Right before the commit the write checks
+  the copies once more (`_check_copies_before_commit`). This covers a
+  drawer opened on the only copy, with a second copy imported before or
+  during the click. The console then shows the
+  dialog "Pick a copy" in place of the drawer, with the line that nothing
+  was stored. The dialog lists the copies the person may act on, so a
+  platform admin with the Reader role in the tenant gets the install-wide
+  copy, and the role check runs on the copy that is picked. It holds for
+  the confirm of a group, the confirm of the line "Operations in no group"
+  and the edit of one operation. The REST routes keep their own rules.
+- **Risk level and approval with more than one copy.** An edit of the
+  risk level or of the approval setting is stored as an override keyed on
+  the name of the operation (`OperationPolicyOverride`: product, version,
+  implementation, operation id), in the tenant or for the whole install.
+  The tenant's import and the install-wide import share that name, so the
+  override holds for both. When the id has a tenant copy and an
+  install-wide copy, each operation row shows these two values read-only,
+  with one sentence that they hold for this tenant's import and the
+  install-wide import and are not changed in this view. A console request
+  that changes them anyway is refused with `400
+  policy_holds_for_every_copy` and stores nothing. A copy under a former
+  product name has a product name of its own, so its override is its own:
+  it does not count here (`op_policy_is_shared` in
+  `ingest/connector_copies.py`). With a current tenant copy and a copy
+  under a former product name, and no install-wide copy, the drawer of the
+  tenant copy has these controls, and an edit stores one override. With one
+  copy the controls work as before.
 - **What is stored.** `ReviewService.confirm_group_attributes` writes, in
   one transaction: the attributes on each imported row of the group
   (`effect`, `changes_rights`, `deletes`, `cannot_be_undone`,
@@ -1814,9 +1877,12 @@ the operation.
   operation to store whose delete answer MEHO does not know takes the tick
   box away, as for a group. When only this line is ticked, the save finds
   the connector by its rows, as the table does (`scope_has_rows`), so a
-  connector with no group row is confirmed too. When a tenant copy and an
-  install copy have the same id, the table and the opened line answer as
-  the drawer does: `409`, "Connector scope is ambiguous".
+  connector with no group row is confirmed too. When the id has more than
+  one copy and the request names no copy, the table "Groups not confirmed"
+  and the opened line answer `409` with the dialog "Pick a copy"; the
+  drawer sends the picked copy (see "Pick a copy"). The opened line shows
+  what "as suggested" stores for an operation with empty facts, and the
+  stored facts for an operation whose facts are kept.
   `confirm_ungrouped_as_suggested` runs in the same transaction as the
   ticked groups, after the same person and role checks: it locks every
   group of the connector, then these rows in the order of the row id,

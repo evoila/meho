@@ -1668,11 +1668,16 @@ async def apply_op_edit(
     operator: Operator,
     *,
     person_present: bool,
+    prefer: ConnectorScopePreference | None = None,
+    one_copy_only: bool = False,
 ) -> EditOpResponse:
     """Run one per-op edit and map service errors to HTTP errors.
 
     Shared by the REST route and the console (which calls it in-process
     with ``person_present=True``: the web session is the person, #4711).
+    The console names the copy the person picked with *prefer*, as on the
+    review read, and sets *one_copy_only*: an edit that names no copy of an
+    id stored in more than one copy is refused with ``409``.
     """
     service = ReviewService(operator)
     # Forward custom_description only when the operator supplied one. The
@@ -1687,6 +1692,8 @@ async def apply_op_edit(
         "is_enabled": body.is_enabled,
         "reason": body.reason,
         "person_present": person_present,
+        "prefer": prefer,
+        "one_copy_only": one_copy_only,
     }
     if body.custom_description is not None:
         edit_op_overrides["custom_description"] = body.custom_description
@@ -1708,6 +1715,11 @@ async def apply_op_edit(
         ) from exc
     except LegacyTenantConnectorCopyError as exc:
         raise _legacy_tenant_copy_409(exc) from exc
+    except AmbiguousConnectorScopeError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail=build_connector_scope_ambiguous_detail(exc),
+        ) from exc
     except ConnectorNotFoundError as exc:
         raise HTTPException(
             status_code=http_status.HTTP_404_NOT_FOUND,

@@ -100,9 +100,6 @@ __all__ = [
 NO_DESTINATION_SCREEN = "no_destination_screen"
 
 
-_HIGH_RISK_DESCRIPTION = f"{HIGH_RISK_DESCRIPTION} A target change never sets or clears it."
-
-
 def _null_refused(schema: dict[str, Any]) -> None:
     """Publish a change field whose ``null`` is refused without ``null`` in its type.
 
@@ -249,7 +246,7 @@ class TargetSummary(BaseModel):
     # #3272. Per-target capture tri-state (see :class:`Target`); listed so the
     # list row doesn't silently mask the detail field (api-shape-conventions §5).
     flight_recorder_capture: bool | None = None
-    high_risk: bool = Field(default=False, description=_HIGH_RISK_DESCRIPTION)
+    high_risk: bool = Field(default=False, description=HIGH_RISK_DESCRIPTION)
     high_risk_source: HighRiskSource | None = Field(
         default=None, description=HIGH_RISK_SOURCE_DESCRIPTION
     )
@@ -390,7 +387,7 @@ class Target(BaseModel):
     # #3272 / #3212 (F1). Per-target capture override, tri-state: ``None`` inherit
     # / ``True`` force ON / ``False`` force OFF (resolved by ``should_capture``).
     flight_recorder_capture: bool | None = None
-    high_risk: bool = Field(default=False, description=_HIGH_RISK_DESCRIPTION)
+    high_risk: bool = Field(default=False, description=HIGH_RISK_DESCRIPTION)
     high_risk_source: HighRiskSource | None = Field(
         default=None, description=HIGH_RISK_SOURCE_DESCRIPTION
     )

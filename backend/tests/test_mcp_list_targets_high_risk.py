@@ -216,6 +216,7 @@ def test_rest_schema_and_list_targets_describe_high_risk_with_one_sentence(
         "high risk by default."
     )
     assert mcp_text.startswith(sentence)
-    assert all(text.startswith(sentence) for text in rest_texts)
+    assert rest_texts == [sentence, sentence]
+    assert "never sets or clears" not in mcp_text
     assert "MEHO's own components" not in mcp_text
     assert not any("MEHO's own components" in text for text in rest_texts)

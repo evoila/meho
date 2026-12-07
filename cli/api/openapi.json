@@ -48376,7 +48376,7 @@
           "high_risk": {
             "type": "boolean",
             "title": "High Risk",
-            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default. A target change never sets or clears it.",
+            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default.",
             "default": false
           },
           "high_risk_source": {
@@ -48853,7 +48853,7 @@
           "high_risk": {
             "type": "boolean",
             "title": "High Risk",
-            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default. A target change never sets or clears it.",
+            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default.",
             "default": false
           },
           "high_risk_source": {
@@ -49134,7 +49134,7 @@
           "high_risk": {
             "type": "boolean",
             "title": "High Risk",
-            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default. A target change never sets or clears it.",
+            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default.",
             "default": false
           },
           "high_risk_source": {

@@ -28,6 +28,7 @@ from sqlalchemy import select
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor
+from meho_backplane.operations.ingest._internals import ConnectorScope
 from meho_backplane.operations.ingest._upsert import UpsertContext, _new_delete_changes
 from meho_backplane.operations.ingest.group_attributes import (
     DELETE_DECISION_FACT,
@@ -39,6 +40,10 @@ from meho_backplane.operations.ingest.group_attributes import (
 )
 from meho_backplane.operations.ingest.openapi import parse_openapi
 from meho_backplane.operations.ingest.register_ingested import register_ingested_operations
+from meho_backplane.operations.ingest.ungrouped_confirm import (
+    confirm_ungrouped_as_suggested,
+    waiting_ungrouped,
+)
 from tests.test_ui_connectors_registry_review import (
     _bff_env,
     _client_with_role,
@@ -418,3 +423,69 @@ def test_an_import_with_no_operator_is_refused_and_changes_nothing(
     assert _facts(after[_ACTION]) == _facts(before[_ACTION])
     assert _waiting_line() is None
     assert _audit_rows() == []
+
+
+@pytest.mark.parametrize("with_operator", [True, False], ids=["operator", "no-operator"])
+def test_an_import_session_that_holds_the_operation_reads_the_confirm(
+    with_operator: bool,
+) -> None:
+    """The import's session loads the operation, the console confirms it, then the import runs."""
+    _seed_tenant(_TENANT, "tenant-loose-items")
+    _import(_spec("runItem"), operator=_operator())
+    operator = _operator() if with_operator else None
+    scope = ConnectorScope(product=_PRODUCT, version=_VERSION, impl_id=_IMPL_ID, tenant_id=_TENANT)
+
+    async def _do() -> None:
+        async with get_sessionmaker()() as session:
+            held = (
+                await session.execute(
+                    select(EndpointDescriptor).where(
+                        EndpointDescriptor.product == _PRODUCT,
+                        EndpointDescriptor.op_id == _ACTION,
+                    )
+                )
+            ).scalar_one()
+            assert held.deletes is None
+            async with get_sessionmaker()() as console:
+                waiting = await waiting_ungrouped(console, scope)
+                assert waiting is not None
+                assert (
+                    await confirm_ungrouped_as_suggested(console, scope, check=waiting.check) == 2
+                )
+                await console.commit()
+            try:
+                await register_ingested_operations(
+                    product=_PRODUCT,
+                    version=_VERSION,
+                    impl_id=_IMPL_ID,
+                    spec_source="items.yaml",
+                    operations=parse_openapi("items.yaml", content=_spec("DeleteItem")),
+                    tenant_id=_TENANT,
+                    session=session,
+                    embedding_service=_embedding(),
+                    register_shim=False,
+                    operator=operator,
+                )
+            except ImportNeedsOperatorError:
+                await session.rollback()
+                raise
+            await session.commit()
+
+    if not with_operator:
+        with pytest.raises(ImportNeedsOperatorError, match="operations in no group"):
+            asyncio.run(_do())
+        assert _facts(_rows()[_ACTION])["deletes"] is False
+        assert _waiting_line() is None
+        assert _audit_rows() == []
+        return
+
+    asyncio.run(_do())
+
+    assert set(_facts(_rows()[_ACTION]).values()) == {None}
+    line = _waiting_line()
+    assert line is not None
+    assert 'data-ops="1"' in line
+    (audit,) = _audit_rows()
+    assert audit.operator_sub == _PERSON
+    assert audit.payload["facts_emptied"] is True
+    assert [change["op_id"] for change in audit.payload["changes"]] == [_ACTION]

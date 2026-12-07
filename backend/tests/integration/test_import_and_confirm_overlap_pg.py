@@ -22,7 +22,8 @@ database error, and the import must see the confirmation it waited for:
   waits, and then sees the confirmed group;
 * the console step that confirms the operations in no group takes the lock
   of the connector that the import takes, also when the connector has no
-  group, so the import reads the facts that step stored.
+  group, so the import reads the facts that step stored, also when its
+  session already holds the operation.
 """
 
 from __future__ import annotations
@@ -59,6 +60,7 @@ from meho_backplane.operations.ingest.bulk_confirm import (
 from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
 from meho_backplane.operations.ingest.group_attributes import (
     OP_IMPORT_CHANGED_CONFIRMED_ANSWERS,
+    ImportNeedsOperatorError,
     confirm_group,
     lock_connector_groups,
     refresh_group_marks,
@@ -834,3 +836,85 @@ async def test_import_reads_the_facts_of_a_confirm_in_no_group_it_waited_for(
     [audit] = [row for row in await _import_audit_rows() if row.payload.get("facts_emptied")]
     assert audit.payload["group_id"] is None
     assert [change["op_id"] for change in audit.payload["changes"]] == [action]
+
+
+@pytest.mark.parametrize("with_operator", [True, False], ids=["operator", "no-operator"])
+async def test_import_session_that_holds_the_operation_reads_the_confirm_in_no_group(
+    pg_engine: None,  # noqa: F811 — fixture
+    with_operator: bool,
+) -> None:
+    """The import's session loads the operation, the console confirms it, then the import runs.
+
+    The import reads the facts from the database, not from its session: it
+    turns the operation into a delete, empties its facts and writes an
+    audit row that names it. Without an operator it is refused, and the
+    confirmed facts stay.
+    """
+    product = f"example-{uuid.uuid4().hex[:8]}"
+    action = "POST:/items/{id}/action"
+    scope = ConnectorScope(product=product, version=_VERSION, impl_id=_IMPL_ID, tenant_id=None)
+
+    async def first_import(session: AsyncSession) -> None:
+        await register_ingested_operations(
+            product=product,
+            version=_VERSION,
+            impl_id=_IMPL_ID,
+            spec_source=_SOURCE,
+            operations=_action_spec("runItem"),
+            session=session,
+            embedding_service=_embedding(),
+            register_shim=False,
+            operator=_operator(),
+        )
+
+    await _in_session(first_import)
+
+    async with get_sessionmaker()() as importer:
+        held = (
+            await importer.execute(
+                select(EndpointDescriptor).where(
+                    EndpointDescriptor.product == product, EndpointDescriptor.op_id == action
+                )
+            )
+        ).scalar_one()
+        assert held.deletes is None
+
+        async with get_sessionmaker()() as confirmer:
+            waiting = await waiting_ungrouped(confirmer, scope)
+            assert waiting is not None
+            assert await confirm_ungrouped_as_suggested(confirmer, scope, check=waiting.check) == 1
+            await confirmer.commit()
+
+        run = register_ingested_operations(
+            product=product,
+            version=_VERSION,
+            impl_id=_IMPL_ID,
+            spec_source=_SOURCE,
+            operations=_action_spec("DeleteItem"),
+            session=importer,
+            embedding_service=_embedding(),
+            register_shim=False,
+            operator=_operator() if with_operator else None,
+        )
+        if with_operator:
+            await run
+            await importer.commit()
+        else:
+            with pytest.raises(ImportNeedsOperatorError, match="operations in no group"):
+                await run
+            await importer.rollback()
+
+    after = await _in_session(lambda session: waiting_ungrouped(session, scope))
+    audit = [row for row in await _import_audit_rows() if row.payload.get("facts_emptied")]
+    if not with_operator:
+        assert after is None
+        assert audit == []
+        return
+    assert after is not None
+    assert after.undeclared_op_count == 1
+    listed = await _in_session(lambda session: ungrouped_operations(session, scope))
+    assert [(op.op_id, op.undeclared) for op in listed] == [(action, True)]
+    [row] = audit
+    assert row.operator_sub == _operator().sub
+    assert row.payload["group_id"] is None
+    assert [change["op_id"] for change in row.payload["changes"]] == [action]

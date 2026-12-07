@@ -277,12 +277,16 @@ async def _lookup_under_group_lock(
 ) -> EndpointDescriptor | None:
     """Find the existing row, lock its group, then read the row again.
 
-    The group is locked before the import writes the row, the same order a
+    Every read takes the stored values from the database, also when the
+    session already holds the row: the import holds the connector's lock
+    (:func:`~.group_attributes.lock_connector_groups`), so the first read
+    sees the facts a console step stored for an operation in no group. The
+    group is locked before the import writes the row, the same order a
     confirmation takes (:func:`~.group_attributes.confirm_group`), so the
     two never wait for each other in a circle. The second read sees the
     answers a confirmation stored while the import ran.
     """
-    existing = await _lookup_existing_descriptor(session, ctx)
+    existing = await _lookup_existing_descriptor(session, ctx, fresh=True)
     locked: set[UUID] = set()
     while (
         existing is not None

@@ -1965,7 +1965,9 @@ one order, never in a circle. In detail:
   connector has no group. So the console step that confirms the
   operations in no group (`confirm_ungrouped_as_suggested`) and an import
   of the same connector run one after the other, and the import reads
-  the facts that step stored.
+  the facts that step stored. The import reads each existing operation
+  from the database, also when the caller's session already holds it, so
+  a value the session loaded earlier never hides the stored facts.
 - A confirmation locks the group, then writes the answers of its rows.
 - The grouping step (`run_llm_grouping` in `ingest/llm_groups.py`) locks
   every group of the connector in the same order once, after its last

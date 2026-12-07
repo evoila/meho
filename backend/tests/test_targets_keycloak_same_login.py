@@ -50,6 +50,14 @@ _LOGIN_JWK = public_jwks(_LOGIN_KEY)["keys"][0]
 _OTHER_JWK = public_jwks(_OTHER_KEY)["keys"][0]
 #: A key both sides share, marked as an encryption key: it cannot sign a login.
 _SHARED_ENC_JWK = {**public_jwks(make_rsa_keypair("shared-enc-kid"))["keys"][0], "use": "enc"}
+#: A key both sides share, limited to encryption by ``key_ops`` and ``alg`` (no ``use``).
+_SHARED_ENCRYPT_ONLY_JWK = {
+    **public_jwks(make_rsa_keypair("shared-encrypt-kid"))["keys"][0],
+    "key_ops": ["encrypt"],
+    "alg": "RSA-OAEP",
+}
+#: An entry that says it is an encryption key and holds no key.
+_ENC_ENTRY_WITHOUT_KEY = {"use": "enc"}
 _HOST = "kc-alias.test"
 
 Answer = Callable[[httpx.Request], Any]
@@ -86,6 +94,10 @@ def _with_leading_zero(jwk: dict[str, Any]) -> dict[str, Any]:
     return {**jwk, "n": base64.urlsafe_b64encode(b"\x00" + raw).rstrip(b"=").decode()}
 
 
+def _without(jwk: dict[str, Any], name: str) -> dict[str, Any]:
+    return {key: value for key, value in jwk.items() if key != name}
+
+
 def _broken(jwk: dict[str, Any]) -> dict[str, Any]:
     return {**jwk, "n": "!!not-base64!!"}
 
@@ -102,6 +114,8 @@ _OTHER = _keys(_OTHER_JWK)
 _OWN = public_jwks(_LOGIN_KEY)
 _OWN_WITH_BROKEN_ENTRY = {"keys": [_LOGIN_JWK, _broken(public_jwks(_OTHER_KEY)["keys"][0])]}
 _OWN_WITH_SHARED_ENC = {"keys": [_LOGIN_JWK, _SHARED_ENC_JWK]}
+_OWN_WITH_SHARED_ENCRYPT_ONLY = {"keys": [_LOGIN_JWK, _SHARED_ENCRYPT_ONLY_JWK]}
+_OWN_WITH_ENC_ENTRY_WITHOUT_KEY = {"keys": [_LOGIN_JWK, _ENC_ENTRY_WITHOUT_KEY]}
 _TLS = {"verify_tls": False, "tls_server_name": "kc-cert.test"}
 
 #: (root answer, ``/auth`` answer, MEHO's own list, target fields, the result).
@@ -129,6 +143,27 @@ _ROWS: dict[str, tuple[Answer, Answer, dict[str, Any], dict[str, Any], Any]] = {
         _keys(_OTHER_JWK, _SHARED_ENC_JWK),
         _NO_REALM,
         _OWN_WITH_SHARED_ENC,
+        {},
+        "other_login_keys",
+    ),
+    "only-a-shared-key-limited-to-encryption-by-key-ops-and-alg": (
+        _keys(_OTHER_JWK, _SHARED_ENCRYPT_ONLY_JWK),
+        _NO_REALM,
+        _OWN_WITH_SHARED_ENCRYPT_ONLY,
+        {},
+        "other_login_keys",
+    ),
+    "only-a-shared-key-limited-to-encryption-by-key-ops": (
+        _keys(_OTHER_JWK, _without(_SHARED_ENCRYPT_ONLY_JWK, "alg")),
+        _NO_REALM,
+        {"keys": [_LOGIN_JWK, _without(_SHARED_ENCRYPT_ONLY_JWK, "alg")]},
+        {},
+        "other_login_keys",
+    ),
+    "only-a-shared-key-with-an-encryption-alg": (
+        _keys(_OTHER_JWK, _without(_SHARED_ENCRYPT_ONLY_JWK, "key_ops")),
+        _NO_REALM,
+        {"keys": [_LOGIN_JWK, _without(_SHARED_ENCRYPT_ONLY_JWK, "key_ops")]},
         {},
         "other_login_keys",
     ),
@@ -168,6 +203,20 @@ _ROWS: dict[str, tuple[Answer, Answer, dict[str, Any], dict[str, Any], Any]] = {
         _keys({**_OTHER_JWK, "kid": ""}),
         _NO_REALM,
         _OWN,
+        {},
+        "not_checked",
+    ),
+    "encryption-entry-without-key-on-the-target": (
+        _keys(_ENC_ENTRY_WITHOUT_KEY),
+        _NO_REALM,
+        _OWN,
+        {},
+        "not_checked",
+    ),
+    "encryption-entry-without-key-on-meho-side-and-no-realm-at-both-paths": (
+        _NO_REALM,
+        _NO_REALM,
+        _OWN_WITH_ENC_ENTRY_WITHOUT_KEY,
         {},
         "not_checked",
     ),
@@ -420,14 +469,56 @@ async def test_a_refusal_on_the_read_of_meho_own_keys_reaches_the_caller(kind: s
 async def test_the_login_realm_can_come_from_the_admin_address(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The issuer address has no realms part; the admin address names the realm.
+    # Neither the issuer address nor the discovery document names a realm; the
+    # admin address does.
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/")
+    monkeypatch.setenv("KEYCLOAK_DISCOVERY_URL", "https://keycloak.test/oidc")
+    monkeypatch.setenv("KEYCLOAK_ADMIN_URL", "https://keycloak.test/admin/realms/meho")
+    get_settings.cache_clear()
+
+    with respx.mock as router:
+        router.get("https://keycloak.test/oidc/.well-known/openid-configuration").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "issuer": "https://keycloak.test/oidc",
+                    "jwks_uri": "https://keycloak.test/oidc/certs",
+                },
+            )
+        )
+        router.get("https://keycloak.test/oidc/certs").mock(
+            return_value=httpx.Response(200, json=_OWN)
+        )
+        router.get(_certs_url("")).mock(side_effect=_SAME)
+        router.get(_certs_url("/auth")).mock(side_effect=_NO_REALM)
+        assert await keycloak_same_login.same_login_keys(_target()) == "same_login_keys"
+        sent = [call.request for call in router.calls if call.request.url.host == _HOST]
+
+    assert len(sent) == 2
+
+
+async def test_the_realm_the_discovery_names_wins_over_the_admin_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The issuer address has no realms part; discovery names the login realm
+    # ``meho``, and the admin address names another realm.
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/")
     monkeypatch.setenv("KEYCLOAK_DISCOVERY_URL", ISSUER)
-    monkeypatch.setenv("KEYCLOAK_ADMIN_URL", "https://keycloak.test/admin/realms/meho")
+    monkeypatch.setenv("KEYCLOAK_ADMIN_URL", "https://keycloak.test/admin/realms/management")
     get_settings.cache_clear()
 
     with respx.mock as router:
         sent = _mock(router, _SAME, _NO_REALM, _OWN)
         assert await keycloak_same_login.same_login_keys(_target()) == "same_login_keys"
+        to_target = [call.request for call in router.calls if call.request.url.host == _HOST]
 
     assert len(sent) == 2
+    assert len(to_target) == 2
+
+
+async def test_meho_own_list_with_only_an_encryption_entry_without_key_is_not_checked() -> None:
+    with respx.mock as router:
+        mock_discovery_and_jwks(router, {"keys": [_ENC_ENTRY_WITHOUT_KEY]})
+        router.get(_certs_url("")).mock(side_effect=_NO_REALM)
+        router.get(_certs_url("/auth")).mock(side_effect=_NO_REALM)
+        assert await keycloak_same_login.same_login_keys(_target()) == "not_checked"

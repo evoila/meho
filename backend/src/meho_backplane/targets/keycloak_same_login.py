@@ -11,16 +11,19 @@ match. :func:`same_login_keys` answers:
 * ``same_login_keys`` -- a signing key is in both lists (the same key id
   and the same key; the key is compared in one fixed form, so another
   encoding of the same key is the same key);
-* ``other_login_keys`` -- MEHO proved other keys, with every entry of its
-  own list read;
+* ``other_login_keys`` -- MEHO proved other keys, with every entry of both
+  lists read;
 * ``not_checked`` -- anything else. The check fails closed.
 
 MEHO reads its own key list fresh from its own login address (no cache),
 and the list of the realm with the same name from the target, at the root
 and at ``/auth`` (where MEHO's chart serves Keycloak), with the target's
-TLS settings. A key marked ``"use": "enc"`` cannot sign a login, so it is
-left out on both sides. Both lists are public, so no credential is sent. The
-function opens no database session, writes nothing and keeps no state.
+TLS settings. The realm is the one in the issuer address, else the one the
+discovery document names, else the one in ``keycloak_admin_url``. Every
+entry of a list is read first; then a key that cannot sign a login (its
+``use``, ``key_ops`` or ``alg`` says so) is left out on both sides. Both
+lists are public, so no credential is sent. The function opens no database
+session, writes nothing and keeps no state.
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ import asyncio
 import ipaddress
 import json
 import re
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 import structlog
 
@@ -37,6 +40,9 @@ from meho_backplane.auth.principal_block import PrincipalBlockedStepError
 from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.targets.high_risk import read_settings
 from meho_backplane.targets.keycloak_realm_warnings import realm_from_url
+
+if TYPE_CHECKING:
+    from meho_backplane.settings import Settings
 
 __all__ = ["LoginKeysAnswer", "login_address", "same_login_keys"]
 
@@ -65,8 +71,17 @@ _BASE64URL: Final = re.compile(r"[A-Za-z0-9_-]+")
 #: 404 answers (a path it has no route for) prove nothing.
 _NO_SUCH_REALM: Final = {"error": "Realm does not exist"}
 
-#: The ``use`` of a key that encrypts and cannot sign a login.
-_ENCRYPTION_USE: Final = "enc"
+#: The ``use`` of a key that can sign a login.
+_SIGNING_USE: Final = "sig"
+
+#: The ``key_ops`` that let a public key check a login's signature.
+_SIGNING_OPS: Final = frozenset({"sign", "verify"})
+
+#: The signature algorithms of a key with a public half (RFC 7518, RFC 8037, RFC 8812).
+_SIGNING_ALGS: Final = frozenset(
+    {f"{family}{bits}" for family in ("RS", "PS", "ES") for bits in (256, 384, 512)}
+    | {"ES256K", "EdDSA", "Ed25519", "Ed448"}
+)
 
 _NOT_FOUND: Final = 404
 _OK: Final = 200
@@ -92,47 +107,79 @@ def _is_keycloak(target: Any) -> bool:
     return isinstance(product, str) and product.strip().lower() == _KEYCLOAK_PRODUCT
 
 
-def _key_set(jwks: object) -> _KeySet | None:
-    """The readable signing keys of a public key list, and whether every entry was readable.
+def _can_sign(key: dict[str, Any]) -> bool:
+    """Whether nothing in the entry limits the key to something other than signing."""
+    use = key.get("use")
+    ops = key.get("key_ops")
+    alg = key.get("alg")
+    return (
+        use in (None, _SIGNING_USE)
+        and (ops is None or (isinstance(ops, list) and bool(_SIGNING_OPS.intersection(ops))))
+        and (alg is None or alg in _SIGNING_ALGS)
+    )
 
-    A key is its key id and the loaded public key written out again in DER,
-    so another encoding of the same key is the same key. A key marked
-    ``"use": "enc"`` is left out; a key with no ``use`` is a signing key.
-    ``None`` unless the list has at least one entry.
-    """
+
+def _read_key(key: object) -> bytes | None:
+    """The public key of one entry in DER form; ``None`` when the entry holds no readable key."""
     from authlib.jose import JsonWebKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
+    if not isinstance(key, dict):
+        return None
+    kid, kty = key.get("kid"), key.get("kty")
+    if not isinstance(kid, str) or not kid or not isinstance(kty, str):
+        return None
+    values = [key.get(name) for name in _PUBLIC_PARTS.get(kty, ("",))]
+    if not all(isinstance(value, str) and _BASE64URL.fullmatch(value) for value in values):
+        return None
+    try:
+        public = JsonWebKey.import_key(key).get_public_key()
+        return bytes(public.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
+    except Exception:  # any key that does not load is unreadable
+        return None
+
+
+def _key_set(jwks: object) -> _KeySet | None:
+    """The readable signing keys of a public key list, and whether every entry was readable.
+
+    Every entry is read first: an entry with no key, or with a key that does
+    not load, makes the list incomplete, whatever its ``use`` says. A key is
+    its key id and the loaded public key written out again in DER, so another
+    encoding of the same key is the same key. Then a key that cannot sign a
+    login is left out. ``None`` unless the list has at least one entry.
+    """
     keys = jwks.get("keys") if isinstance(jwks, dict) else None
     if not isinstance(keys, list) or not keys:
         return None
     found: set[tuple[str, bytes]] = set()
-    readable = 0
+    complete = True
     for key in keys:
-        if isinstance(key, dict) and key.get("use") == _ENCRYPTION_USE:
-            readable += 1
-            continue
-        kid, kty = (key.get("kid"), key.get("kty")) if isinstance(key, dict) else (None, None)
-        if not isinstance(kid, str) or not kid or not isinstance(kty, str):
-            continue
-        values = [key.get(name) for name in _PUBLIC_PARTS.get(kty, ("",))]
-        if not all(isinstance(value, str) and _BASE64URL.fullmatch(value) for value in values):
-            continue
-        try:
-            public = JsonWebKey.import_key(key).get_public_key()
-            found.add((kid, public.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)))
-        except Exception:  # any key that does not load is unreadable
-            continue
-        readable += 1
-    return found, readable == len(keys)
+        public = _read_key(key)
+        if public is None:
+            complete = False
+        elif _can_sign(key):
+            found.add((key["kid"], public))
+    return found, complete
 
 
-async def _own_login_keys() -> _KeySet | None:
-    """The keys of MEHO's own login realm, read fresh from MEHO's own login address."""
-    from meho_backplane.auth.jwt import _http_get_json, _resolve_jwks_uri
-    from meho_backplane.settings import get_settings
+async def _own_login_keys(settings: Settings) -> tuple[str | None, _KeySet | None]:
+    """The keys of MEHO's own login realm, read fresh from MEHO's own login address.
 
-    return _key_set(await _http_get_json(await _resolve_jwks_uri(get_settings())))
+    Also the realm the discovery document names: the one of the key list
+    address, else the one of the issuer it names.
+    """
+    from meho_backplane.auth.jwt import _http_get_json
+
+    discovery = await _http_get_json(
+        f"{settings.keycloak_discovery_base}/.well-known/openid-configuration"
+    )
+    jwks_uri, issuer = discovery.get("jwks_uri"), discovery.get("issuer")
+    if not isinstance(jwks_uri, str) or not jwks_uri:
+        return None, None
+    realm = realm_from_url(jwks_uri)
+    if realm is None and isinstance(issuer, str):
+        realm = realm_from_url(issuer)
+    return realm, _key_set(await _http_get_json(jwks_uri))
 
 
 class _BracketedHost:
@@ -243,25 +290,26 @@ def _combined(verdicts: list[_PathVerdict], own_complete: bool) -> LoginKeysAnsw
 async def _meho_side() -> tuple[str, _KeySet] | None:
     """MEHO's own login realm and its key list, read fresh; ``None`` when MEHO has none.
 
-    The realm is the one in the issuer address, else the one in
-    ``keycloak_admin_url``. A block refusal is raised.
+    The realm is the one in the issuer address, else the one the discovery
+    document names, else the one in ``keycloak_admin_url``. A block refusal
+    is raised.
     """
     settings = read_settings()
-    realm = None
-    if settings is not None:
-        realm = realm_from_url(str(settings.keycloak_issuer_url))
-        if realm is None and settings.keycloak_admin_url:
-            realm = realm_from_url(settings.keycloak_admin_url)
-    if realm is None:
+    if settings is None:
         return None
     try:
-        own = await _own_login_keys()
+        discovered, own = await _own_login_keys(settings)
     except Exception as exc:  # an unread own list proves nothing
         if _is_refusal(exc):
             raise
         _log.info("login_keys_not_checked", error=type(exc).__name__)
         return None
-    return (realm, own) if own and own[0] else None
+    realm = realm_from_url(str(settings.keycloak_issuer_url)) or discovered
+    if realm is None and settings.keycloak_admin_url:
+        realm = realm_from_url(settings.keycloak_admin_url)
+    if realm is None or not own or not own[0]:
+        return None
+    return realm, own
 
 
 async def same_login_keys(target: Any) -> LoginKeysAnswer:

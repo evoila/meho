@@ -378,7 +378,8 @@ server name). No product path calls them yet.
 
 - MEHO reads its own key list fresh from its own login address, with no
   cache. Its login realm is the one in `keycloak_issuer_url`, else the
-  one in `keycloak_admin_url`. It reads the list of the same realm from
+  one the discovery document names (in its key list address, else in its
+  issuer), else the one in `keycloak_admin_url`. It reads the list of the same realm from
   the target, with the target's TLS settings (`verify_tls`,
   `tls_ca_pin`, `tls_server_name`). Both lists are public, so MEHO sends
   no credential.
@@ -393,9 +394,15 @@ server name). No product path calls them yet.
   has no route for the path, and an HTML page for a path outside its
   base path. Only the first says the realm is missing. The other two
   prove nothing.
-- Only keys that can sign a login are compared. A key marked
-  `"use": "enc"` is left out on both sides. A key with no `use` counts
-  as a signing key.
+- Every entry of a list is read first. An entry with no key in it, or
+  with a key that cannot be read, makes the list incomplete, whatever its
+  `use` says.
+- Then only keys that can sign a login are compared, on both sides. A key
+  counts as a signing key only when nothing in the entry says otherwise:
+  `use` is `sig` or absent, `key_ops` (when present) names `sign` or
+  `verify`, and `alg` (when present) is a signature algorithm. So a key
+  marked `"use": "enc"`, or a key with `key_ops: ["encrypt"]` and
+  `alg: "RSA-OAEP"`, is left out.
 - Keys are compared by key id and by the key itself, written out in one
   fixed form, so the same key in another encoding is the same key. The
   same key under another key id is another key.

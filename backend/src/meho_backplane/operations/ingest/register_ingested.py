@@ -162,6 +162,7 @@ from meho_backplane.operations.ingest.source_replacement import (
     ConnectorCoordinates,
     SourceClaim,
     forget_unused_sources,
+    record_replacement,
     record_source,
     sources_replaced_by,
 )
@@ -863,6 +864,7 @@ async def _register_in_session(
                 claim,
                 operator_sub=None if operator is None else operator.sub,
             )
+            await record_replacement(session, coords.scope, claim, replaces, operator=operator)
     await forget_unused_sources(session, coords.scope, replaced)
 
     safety_changes = await _collect_safety_changes(

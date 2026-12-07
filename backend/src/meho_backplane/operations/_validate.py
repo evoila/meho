@@ -82,6 +82,7 @@ __all__ = [
     "InstallKeyMissingError",
     "InvalidOpSchemaError",
     "ParamsCheck",
+    "compute_address_mark",
     "compute_audit_digest_hash",
     "compute_audit_params_hash",
     "compute_params_hash",
@@ -304,6 +305,23 @@ def compute_value_fingerprint(value: bytes) -> str:
     """
     message = _VALUE_FINGERPRINT_PREFIX + value
     return hmac.new(_params_hash_key(), message, hashlib.sha256).hexdigest()
+
+
+#: Prefix for :func:`compute_address_mark`, so a mark never equals another
+#: keyed hash of the same text.
+_ADDRESS_MARK_PREFIX: Final[bytes] = b"meho-spec-address-v1\x00"
+
+
+def compute_address_mark(left_out: str) -> str:
+    """Return the mark that stands for the left-out parts of an import address.
+
+    HMAC-SHA256 under the server key (:func:`_params_hash_key`), with its own
+    prefix, cut to 16 hex characters. Every pod of an install gets the same
+    mark for the same text. Without the server key the left-out text cannot
+    be checked against a mark.
+    """
+    message = _ADDRESS_MARK_PREFIX + left_out.encode("utf-8")
+    return hmac.new(_params_hash_key(), message, hashlib.sha256).hexdigest()[:16]
 
 
 def _unkeyed_params_hash(params: dict[str, Any]) -> str:

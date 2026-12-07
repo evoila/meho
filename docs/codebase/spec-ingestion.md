@@ -3325,6 +3325,44 @@ fabricating a record. This is a spec-level table by design: a single
 spec fans out to hundreds of descriptor rows, so per-descriptor
 provenance columns would be the wrong shape.
 
+### The stored form of an import address
+
+An address of an API file can hold a secret: a name and a password in
+front of the host, or a token in the query string (a signed download
+link). MEHO uses the address as typed for the download only. Everywhere
+else it uses the stored form from `stored_spec_address`
+(`ingest/spec_address.py`): no user part, no query string, no fragment.
+When something was left out, `;mark=` and a mark follow the rest. The
+mark is a keyed one-way digest of the left-out text
+(`compute_address_mark` in `operations/_validate.py`), so two addresses
+that differ only in a left-out part get two stored forms, and none holds
+the left-out text.
+
+- The key is the server key of the params hashes: it comes from
+  `PARAMS_HASH_KEY` (one secret of the install, the same on every pod and
+  after a restart), else from `DATABASE_URL`. When that secret changes,
+  the marks change: a new import of the same address is then another
+  source by address, and the checksum still finds the same file.
+- `IngestionPipelineService.ingest` calls `SpecSource.with_stored_address`
+  on each spec first. From there on, `uri` and `replaces` hold the stored
+  form. Only the download reads `SpecSource.download_address`, the
+  address as typed (a private attribute: in no answer and no dump).
+- So the tags of each operation, the stored file record, the clash
+  error, the job status, the refusal texts and the log lines hold the
+  stored form. `_fetch_spec_bytes` names the stored form in the text of
+  a non-2xx answer and turns an address httpx cannot read into
+  `InvalidSpecError` (HTTP 400).
+- Same source by address means equal stored forms. A fresh signed link
+  for the same file is the same source by its checksum (an audit row
+  `meho_connector_ingest_source_replaced`); two different files that
+  differ only in the query string clash, or stay two sources. A changed
+  file from a fresh link is refused until a person names the earlier
+  source with `replaces`, which takes the stored form.
+- Alembic `0204` writes the stored form into the rows of earlier imports:
+  the two address tags of each ingested operation and each
+  `spec_provenance.uri`. It deletes no row and writes no log line; its
+  downgrade changes nothing.
+
 ### Import a file again from a new address
 
 Each imported operation keeps the address of its file as its last tag

@@ -61,6 +61,7 @@ from meho_backplane.operations.ingest.pipeline import (
     GroupingPhaseFailedError,
     IngestionPipelineResult,
 )
+from meho_backplane.operations.ingest.spec_address import stored_spec_address
 
 __all__ = [
     "IngestJob",
@@ -268,6 +269,9 @@ class IngestJobRegistry:
         Evicts oldest terminal jobs past :data:`_MAX_JOBS_RETAINED`
         before insertion so the registry stays bounded; running jobs
         are exempt from the eviction pass.
+
+        The job keeps the stored form of each address
+        (:func:`~meho_backplane.operations.ingest.spec_address.stored_spec_address`).
         """
         async with self._lock:
             self._evict_oldest_terminal_locked()
@@ -279,7 +283,7 @@ class IngestJobRegistry:
                 product=product,
                 version=version,
                 impl_id=impl_id,
-                spec_uris=list(spec_uris),
+                spec_uris=[stored_spec_address(uri) for uri in spec_uris],
             )
             self._jobs[job.job_id] = job
             return job

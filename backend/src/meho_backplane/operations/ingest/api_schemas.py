@@ -65,12 +65,13 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from meho_backplane.connectors.profile import AuthSchemeName
 from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.operations.ingest.catalog import _compatibility_pattern_to_specifier
 from meho_backplane.operations.ingest.job_phase import IngestJobPhase
+from meho_backplane.operations.ingest.spec_address import stored_spec_address
 
 __all__ = [
     "AffectedSensorModel",
@@ -165,6 +166,31 @@ class SpecSource(BaseModel):
         # server that does not know the field (``extra="forbid"``).
         json_schema_extra={"x-omitempty": True},
     )
+
+    # The address as typed, kept only for the download (with_stored_address).
+    _download_address: str | None = PrivateAttr(default=None)
+
+    @property
+    def download_address(self) -> str:
+        """The address MEHO downloads the file from: the one the caller typed."""
+        return self._download_address or self.uri
+
+    def with_stored_address(self) -> SpecSource:
+        """Return this spec with the stored form of ``uri`` and ``replaces``.
+
+        The copy keeps the typed address for the download only
+        (:attr:`download_address`). Everything else reads ``uri``, which
+        then holds no user part, no query string and no fragment
+        (:func:`~meho_backplane.operations.ingest.spec_address.stored_spec_address`).
+        """
+        stored = self.model_copy(
+            update={
+                "uri": stored_spec_address(self.uri),
+                "replaces": None if self.replaces is None else stored_spec_address(self.replaces),
+            }
+        )
+        stored._download_address = self.download_address
+        return stored
 
 
 #: Minimum digit count for a ``version`` to be treated as a Unix-epoch

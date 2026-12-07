@@ -117,6 +117,7 @@ from meho_backplane.operations.ingest.schemas import (
     EndpointDescriptorProto,
     SafetyLevel,
 )
+from meho_backplane.operations.ingest.spec_address import stored_spec_address
 
 __all__ = [
     "InvalidSchemaError",
@@ -529,7 +530,7 @@ def parse_openapi_with_provenance(
     """
     spec_bytes = _load_spec_bytes(spec_path_or_uri, content=content)
     provenance = ParsedSpecProvenance(
-        uri=spec_path_or_uri,
+        uri=stored_spec_address(spec_path_or_uri),
         sha256=hashlib.sha256(spec_bytes).hexdigest(),
         origin=classify_spec_origin(spec_path_or_uri, content),
     )
@@ -846,7 +847,7 @@ def _load_spec_bytes(spec_path_or_uri: str, content: str | None = None) -> bytes
         # scheme error.
         raise UnsupportedSpecError(
             f"the 'docs:' spec-source scheme is not resolvable by the "
-            f"backplane (got {spec_path_or_uri!r}); it is a CLI-side "
+            f"backplane (got {stored_spec_address(spec_path_or_uri)!r}); it is a CLI-side "
             f"shorthand the CLI expands against $CLAUDE_RDC_DOCS before "
             f"the request reaches the backend. Set $CLAUDE_RDC_DOCS so "
             f"the CLI resolves it, or pass an 'https://' spec URI.",
@@ -875,7 +876,31 @@ def _fetch_spec_bytes(spec_path_or_uri: str) -> bytes:
         UpstreamNotSpecError: 2xx response with a non-spec ``Content-Type``.
         httpx.HTTPStatusError: Non-2xx HTTP response.
         httpx.HTTPError: Network-level fetch failure.
+
+    The text of each error names only the stored form of an address
+    (:func:`stored_spec_address`), also of a redirect target.
     """
+    try:
+        return _download_spec_bytes(spec_path_or_uri)
+    except httpx.HTTPStatusError as exc:
+        # ``from None``: the text of the original error holds the full address.
+        raise httpx.HTTPStatusError(
+            _status_error_text(exc), request=exc.request, response=exc.response
+        ) from None
+    except httpx.InvalidURL:
+        raise InvalidSpecError("spec URI is not a valid web address") from None
+
+
+def _status_error_text(exc: httpx.HTTPStatusError) -> str:
+    """The text of a non-2xx answer, with the stored form of the address."""
+    code = exc.response.status_code
+    kind = "Redirect response" if code < 400 else "Client error" if code < 500 else "Server error"
+    address = stored_spec_address(str(exc.request.url))
+    return f"{kind} '{code} {exc.response.reason_phrase}' for url '{address}'"
+
+
+def _download_spec_bytes(spec_path_or_uri: str) -> bytes:
+    """Download the spec body; the body of :func:`_fetch_spec_bytes`."""
     _assert_fetchable_remote_url(spec_path_or_uri)
 
     current_url = spec_path_or_uri
@@ -910,7 +935,7 @@ def _fetch_spec_bytes(spec_path_or_uri: str) -> bytes:
                     continue
                 response.raise_for_status()
                 _reject_non_spec_content_type(
-                    upstream_url=spec_path_or_uri,
+                    upstream_url=stored_spec_address(spec_path_or_uri),
                     content_type=response.headers.get("content-type"),
                 )
                 # Cap the body size as it streams in, so a redirect to a

@@ -12,7 +12,8 @@
 #      the hardening and its scan run on the newest kernel; then the form-2
 #      install from the form-2 download, with the placeholder host name and
 #      no settings
-#   3. the appliance pieces under /opt/meho/appliance, and cloud-init off;
+#   3. the appliance pieces under /opt/meho/appliance, cloud-init off, and
+#      evoila's public key for the OS-package file (os-packages-key.asc);
 #      then the OS hardening to the CIS Ubuntu 24.04 Benchmark, Level 1 -
 #      Server, and its scan (cis/harden.sh); the scan's result list goes
 #      next to the OVA
@@ -54,6 +55,9 @@ readonly DISK_SIZE=120G
 readonly HARDWARE_VERSION=20
 readonly BUILD_USER=meho-build
 readonly CLEAN_UNIT=meho-clean
+# Where install.sh --os-packages looks for evoila's public key
+# (MEHO_OS_PACKAGES_KEYRING in deploy/linux-server/lib/update.sh).
+readonly OS_PACKAGES_KEYRING=/etc/apt/keyrings/meho-os-packages.gpg
 # How long to wait for SSH after the deploy, and for the power-off after
 # the clean script starts.
 readonly SSH_WAIT_SECONDS=600
@@ -66,6 +70,7 @@ VM=""
 WORK=""
 SSH_KEY=""
 SSH_OPTIONS=()
+OS_PACKAGES_KEY=""
 
 usage() {
     cat <<'HELP'
@@ -113,12 +118,24 @@ Settings, from the environment:
   MEHO_BASE_IMAGE_CACHE    A folder that keeps the downloaded base image and
                            the CIS content between builds. Default:
                            <out-dir>/.cache.
+  MEHO_OS_PACKAGES_PUBLIC_KEY_FILE
+                           evoila's public key for the OS-package file,
+                           armored. Default: os-packages-key.asc next to
+                           this script. Without the file the OVA gets no key
+                           and cannot take OS updates. A test build may
+                           name a test key here.
+  MEHO_OS_PACKAGES_KEY_FINGERPRINT
+                           When set, the key must have this fingerprint
+                           (40 hex digits).
+  MEHO_RELEASE             1 for a release build. It stops without the key,
+                           without the fingerprint, and on a test key (a
+                           user id with "TEST KEY").
 
 The build VM must reach the Ubuntu archive in steps 2 and 3: the package
 updates and the hardening install packages.
 
 Tools on PATH: govc, ssh, scp, ssh-keygen, curl, tar, sha256sum,
-sha512sum, base64.
+sha512sum, base64, and gpg when there is a public key.
 HELP
 }
 
@@ -213,6 +230,56 @@ check_settings() {
         -o BatchMode=yes
         -o ConnectTimeout=10
     )
+}
+
+# prepare_os_packages_key: evoila's public key for the OS-package file, which
+# install.sh --os-packages needs on the appliance. The build turns the
+# armored file into the binary keyring that apt's signed-by reads,
+# $WORK/os-packages.gpg, and checks that keyring before the build VM
+# exists: one public key, no secret part, the fingerprint of
+# MEHO_OS_PACKAGES_KEY_FINGERPRINT when that is set. A release build also
+# needs the key and the fingerprint, and refuses a test key: the same rules
+# as os-packages.sh, which signs with the secret part.
+prepare_os_packages_key() {
+    local file=${MEHO_OS_PACKAGES_PUBLIC_KEY_FILE:-$APPLIANCE_DIR/os-packages-key.asc}
+    local release="" want=${MEHO_OS_PACKAGES_KEY_FINGERPRINT:-} keys count fingerprint
+    local -x GNUPGHOME=$WORK/gnupg
+    [[ ${MEHO_RELEASE:-} != 1 ]] || release=1
+    want=${want// /}
+    want=${want^^}
+    if [[ ! -e $file ]]; then
+        [[ -z $release ]] ||
+            fail "There is no public key for the OS-package file at $file, and a release OVA must have it." \
+                "the release owner adds evoila's public key there with a pull request; see docs/RELEASING.md."
+        note "there is no public key for the OS-package file at $file. This OVA gets no $OS_PACKAGES_KEYRING, so install.sh --os-packages will not run on it."
+        return 0
+    fi
+    need_tools gpg
+    if [[ (-n $release || -n $want) && ! $want =~ ^[0-9A-F]{40}$ ]]; then
+        fail "The fingerprint of the real signing key is not set up." \
+            "ask the release owner to set the variable MEHO_OS_PACKAGES_KEY_FINGERPRINT (40 hex digits)."
+    fi
+    mkdir -m 700 "$GNUPGHOME"
+    keys=$(gpg --batch --yes --dearmor --output "$WORK/os-packages.gpg" "$file" 2>/dev/null &&
+        gpg --batch --show-keys --with-colons "$WORK/os-packages.gpg" 2>/dev/null) ||
+        fail "gpg cannot read the public key in $file." "put evoila's public key there, armored (gpg --armor --export)."
+    if awk -F: '$1 == "sec" || $1 == "ssb" { found = 1 } END { exit !found }' <<<"$keys"; then
+        fail "The file $file holds a secret key." \
+            "put only the public key there (gpg --armor --export). The secret key is no longer secret: make a new key."
+    fi
+    count=$(awk -F: '$1 == "pub" { n++ } END { print n + 0 }' <<<"$keys")
+    ((count == 1)) || fail "The file $file holds $count keys, not one." "put only evoila's public key there."
+    if [[ -n $release ]] && awk -F: '$1 == "uid" && toupper($10) ~ /TEST KEY/ { found = 1 } END { exit !found }' <<<"$keys"; then
+        fail "The public key in $file is a test key. A release OVA never gets a test key." \
+            "put evoila's real public key there."
+    fi
+    # The fingerprint of the primary key: the "fpr" line right after "pub".
+    fingerprint=$(awk -F: '$1 == "pub" { primary = 1; next } primary && $1 == "fpr" { print $10; primary = 0 }' <<<"$keys")
+    [[ -z $want || $fingerprint == "$want" ]] ||
+        fail "The public key in $file is not the real key: its fingerprint $fingerprint is not MEHO_OS_PACKAGES_KEY_FINGERPRINT." \
+            "put the public key of the real signing key there, or correct the variable."
+    OS_PACKAGES_KEY=$WORK/os-packages.gpg
+    ok "the OVA gets the public key $fingerprint for the OS-package file"
 }
 
 # ssh_build <command>: run a command on the build VM as the build user. The
@@ -422,6 +489,22 @@ add_appliance_pieces() {
     ok "the appliance pieces are under /opt/meho/appliance, cloud-init is off, and first start runs at the first boot"
 }
 
+# install_os_packages_key: the keyring goes to /etc/apt/keyrings, owned by
+# root and readable for all, because apt reads it as the user _apt. Then the
+# build reads it back: owner, mode and content must be what it sent.
+install_os_packages_key() {
+    local want got
+    [[ -n $OS_PACKAGES_KEY ]] || return 0
+    scp_build "$OS_PACKAGES_KEY" "$BUILD_USER@${MEHO_BUILD_ADDRESS%/*}:meho-os-packages.gpg"
+    ssh_build "sudo install -D -o root -g root -m 0644 meho-os-packages.gpg $OS_PACKAGES_KEYRING && rm meho-os-packages.gpg"
+    want=$(printf 'root:root 644\n%s  %s' "$(sha256sum "$OS_PACKAGES_KEY" | cut -d ' ' -f 1)" "$OS_PACKAGES_KEYRING")
+    got=$(ssh_build "stat -c '%U:%G %a' $OS_PACKAGES_KEYRING && sha256sum $OS_PACKAGES_KEYRING") || got=""
+    [[ $got == "$want" ]] ||
+        fail "The public key on the build VM is not as sent: $OS_PACKAGES_KEYRING must be owned by root:root, have the mode 0644 and the same content." \
+            "look at the file on the build VM, then go on with --from-step 3."
+    ok "evoila's public key for the OS-package file is in $OS_PACKAGES_KEYRING (root:root, 0644)"
+}
+
 download_cis_content() {
     local cache=${MEHO_BASE_IMAGE_CACHE:-$OUT_DIR/.cache} archive
     archive=$cache/${CIS_CONTENT_URL##*/}
@@ -525,6 +608,7 @@ main() {
     trap 'rm -rf "$WORK"' EXIT
     check_settings
     trap 'on_error "$?" "$LINENO"' ERR
+    prepare_os_packages_key
 
     if ((FROM_STEP <= 1)); then
         step "Step 1: the base image"
@@ -541,6 +625,7 @@ main() {
     if ((FROM_STEP <= 3)); then
         step "Step 3: the appliance pieces and the OS hardening"
         add_appliance_pieces
+        install_os_packages_key
         harden_os
     fi
     if ((FROM_STEP <= 4)); then

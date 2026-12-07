@@ -274,7 +274,7 @@ DIRECTORY_OPS: tuple[FreeipaTypedOp, ...] = (
             },
         },
         group_key=GROUP_IDENTITY,
-        tags=(*TAGS, "password", "policy"),
+        tags=(*TAGS, "pwpolicy", "policy"),
         safety_level="safe",
         requires_approval=False,
         llm_instructions={

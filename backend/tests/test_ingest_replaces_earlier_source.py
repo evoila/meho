@@ -75,7 +75,6 @@ from meho_backplane.operations.ingest.source_replacement import (
 from meho_backplane.operations.op_policy import OpKey, apply_policy_edit, effective_policy_map
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import require_ui_session
-from meho_backplane.ui.routes.connectors.ingest_modal import _build_ingest_request
 from meho_backplane.ui.routes.connectors.ingest_router import build_ingest_router
 from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
 from tests.mcp_test_fixtures import build_operator
@@ -409,7 +408,7 @@ async def test_an_agent_reimports_the_same_file_from_another_path(
 
 
 def _console_request(mode: str, uris: list[str], replaces: str) -> IngestRequest:
-    return _build_ingest_request(
+    return modal_mod._build_ingest_request(
         mode=mode,
         catalog_entry="vmware/9.0" if mode == "catalog" else "",
         product="" if mode == "catalog" else "widgets",

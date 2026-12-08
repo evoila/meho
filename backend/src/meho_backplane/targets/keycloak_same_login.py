@@ -8,9 +8,9 @@ same login keys mean the same login system, also under a second name or an
 IP that :func:`~meho_backplane.targets.high_risk.meho_own_reason` does not
 match. :func:`same_login_keys` answers:
 
-* ``same_login_keys`` -- a signing key is in both lists (the same key id
-  and the same public parts; they are compared as numbers, so another
-  encoding of the same key is the same key);
+* ``same_login_keys`` -- one of MEHO's signing keys is in the target's list
+  (the same key id and the same public parts; they are compared as
+  numbers, so another encoding of the same key is the same key);
 * ``other_login_keys`` -- MEHO proved other keys, with every entry of both
   lists read;
 * ``not_checked`` -- anything else. The check fails closed.
@@ -29,8 +29,12 @@ of the key from the entry: the modulus and the exponent of an RSA key, the
 curve and the public value of an EC or OKP key. An entry counts as read only
 when it is well formed: it holds no private field, its public parts form a
 real key, and a signature algorithm in ``alg`` fits the key type and curve.
-Then a key that cannot sign a login (by its key type and curve, or because
-its ``use``, ``key_ops`` or ``alg`` says so) is left out on both sides.
+On MEHO's own side, a key that cannot sign a login (by its key type and
+curve, or because its ``use``, ``key_ops`` or ``alg`` says so) is left out.
+On the target, every read entry counts, whatever its ``use``, ``key_ops``
+or ``alg`` says: an entry with the key id and the key of one of MEHO's
+signing keys gives ``same_login_keys``. An entry of the target that is not
+well formed gives ``not_checked``, also when it holds one of MEHO's own keys.
 
 Both lists are public, so no credential is sent: the read of the target
 follows no redirect and keeps no cookie. The function opens no database
@@ -67,8 +71,8 @@ _PathVerdict = Literal["same", "other", "absent", "unknown"]
 #: The public parts of a key: the key type, then the modulus and the exponent
 #: (RSA), or the curve and the public value (EC, OKP).
 _PublicParts = tuple[str | int | bytes, ...]
-#: The readable signing keys of a list (key id, public parts), and whether
-#: every entry was readable.
+#: The readable keys of a list (key id, public parts), and whether every
+#: entry was readable.
 _KeySet = tuple[set[tuple[str, _PublicParts]], bool]
 
 #: The paths a realm's key list is read from: the root, and ``/auth``, where
@@ -325,14 +329,14 @@ def _read_key(key: object) -> _PublicParts | None:
     return _public_parts(key)
 
 
-def _key_set(jwks: object) -> _KeySet | None:
-    """The readable signing keys of a public key list, and whether every entry was readable.
+def _key_set(jwks: object, *, signing_only: bool) -> _KeySet | None:
+    """The readable keys of a public key list, and whether every entry was readable.
 
     Every entry is read first: an entry that is not well formed, holds a
     private field, or holds no real public key makes the list incomplete,
-    whatever its ``use`` says. A key is its key id and its public parts. Then
-    a key that cannot sign a login is left out. ``None`` unless the list has
-    at least one entry.
+    whatever its ``use`` says. A key is its key id and its public parts. With
+    *signing_only*, a key that cannot sign a login is left out. ``None``
+    unless the list has at least one entry.
     """
     keys = jwks.get("keys") if isinstance(jwks, dict) else None
     if not isinstance(keys, list) or not keys:
@@ -343,7 +347,7 @@ def _key_set(jwks: object) -> _KeySet | None:
         public = _read_key(key)
         if public is None:
             complete = False
-        elif isinstance(key, dict) and _can_sign(key):
+        elif isinstance(key, dict) and (not signing_only or _can_sign(key)):
             found.add((key["kid"], public))
     return found, complete
 
@@ -405,7 +409,7 @@ async def _own_login_keys(settings: Settings) -> tuple[str | None, _KeySet | Non
     realm = _key_list_realm(jwks_uri)
     if realm is None and isinstance(issuer, str):
         realm = realm_from_url(issuer)
-    return realm, _key_set(await _http_get_json(jwks_uri))
+    return realm, _key_set(await _http_get_json(jwks_uri), signing_only=True)
 
 
 class _BracketedHost:
@@ -495,7 +499,7 @@ async def _path_verdict(target: Any, realm: str, path: str, own: _KeySet) -> _Pa
         return "unknown"
     if status == _NOT_FOUND:
         return "other" if body == _NO_SUCH_REALM else "absent"
-    found = _key_set(body) if status == _OK else None
+    found = _key_set(body, signing_only=False) if status == _OK else None
     if found is None:
         return "unknown"
     if own[0] & found[0]:

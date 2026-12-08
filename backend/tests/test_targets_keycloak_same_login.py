@@ -465,6 +465,24 @@ for _name, _misfit in _ALG_MISFITS.items():
         "same_login_keys",
     )
 
+#: Marks that say a key cannot sign a login. They decide only which of MEHO's
+#: own keys count; on the target, MEHO's login key with any of them is a match.
+_NO_SIGNING_MARKS: dict[str, dict[str, Any]] = {
+    "use-enc": {"use": "enc"},
+    "key-ops-encrypt": {"key_ops": ["encrypt"]},
+    "alg-none": {"alg": "none"},
+    "alg-in-lower-case": {"alg": "rs256"},
+}
+
+for _name, _marks in _NO_SIGNING_MARKS.items():
+    _ROWS[f"meho-login-key-on-the-target-with-{_name}"] = (
+        _keys(_OTHER_JWK, {**_LOGIN_JWK, **_marks}),
+        _NO_REALM,
+        _OWN,
+        {},
+        "same_login_keys",
+    )
+
 for _field, _value in _WRONG_TYPES.items():
     _bad_login = {**_LOGIN_JWK, _field: _value}
     _bad_other = {**_OTHER_JWK, _field: _value}

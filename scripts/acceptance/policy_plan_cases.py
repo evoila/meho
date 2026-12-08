@@ -5,7 +5,7 @@
 """Write the end-to-end test cases of the policy plan, from the plan's data file.
 
 The plan's tables are data in ``backend/tests/policy_plan/plan_tables.yaml``.
-This script turns each cell of four tables into one test case:
+This script turns each cell of five tables into one test case:
 
 * the default policy: one case per risk level and kind of caller;
 * the hard limit: one case per kind of caller, and for the agent columns
@@ -14,7 +14,9 @@ This script turns each cell of four tables into one test case:
   how the runner proves that an agent rule is in force (:data:`COVER_PROOF`);
 * who approves: one case per role, risk level and relation between the
   approver and the request;
-* the rule table: one case per rule.
+* the rule table: one case per rule;
+* the level of an imported operation (``imported_level``): one case per
+  stored level and level that the confirmed facts give.
 
 Each case holds what MEHO must answer. ``policy_plan_e2e.py`` runs the cases
 against a test install and takes every expected answer from them. This
@@ -271,6 +273,42 @@ def rule_table_cases(plan: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def imported_level_cases(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """One case per cell of ``imported_level``: the stored level and the level the facts give.
+
+    Each row must have one cell for each level of the plan, and no other
+    cell; else the generator stops.
+    """
+    levels = list(plan["levels"])
+    cases = []
+    for row in plan["imported_level"]["rows"]:
+        stored = row.get("stored")
+        cells = {key: value for key, value in row.items() if key != "stored"}
+        if set(cells) != set(levels):
+            raise ValueError(
+                f"the plan's row of imported_level for the stored level {stored} "
+                "does not have one cell for each level"
+            )
+        for facts in levels:
+            level = cells[facts]
+            if not isinstance(level, str) or not level:
+                raise ValueError(
+                    f"the plan has no level for an imported operation stored as {stored} "
+                    f"whose facts give {facts}"
+                )
+            cases.append(
+                {
+                    "id": f"imported_level:{stored}:{facts}",
+                    "table": "imported_level",
+                    "stored": stored,
+                    "facts": facts,
+                    "ways": ["rest_preview"],
+                    "expect": {"level": level},
+                }
+            )
+    return cases
+
+
 def preview_may_be_unavailable(plan: dict[str, Any]) -> dict[str, bool]:
     """For each level: may its preview answer ``unavailable``?
 
@@ -287,6 +325,7 @@ def generate(plan: dict[str, Any]) -> dict[str, Any]:
         + hard_limit_cases(plan)
         + approve_cases(plan)
         + rule_table_cases(plan)
+        + imported_level_cases(plan)
     )
     return {
         "levels": list(plan["levels"]),

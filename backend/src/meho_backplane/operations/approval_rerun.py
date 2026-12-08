@@ -514,7 +514,12 @@ def _acting_agent(request: ApprovalRequest) -> Any:
 
 
 async def _rights_refusal(
-    operator: Operator, request: ApprovalRequest, target: Any, params: dict[str, Any]
+    operator: Operator,
+    request: ApprovalRequest,
+    target: Any,
+    params: dict[str, Any],
+    *,
+    reveal_secret: bool,
 ) -> ApprovalError | None:
     """Refuse the re-run when a new call of *operator* made now would not run.
 
@@ -524,6 +529,7 @@ async def _rights_refusal(
     run, which refuses it.
     """
     from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
+    from meho_backplane.operations.wait_when_set import raise_descriptor_for_call
 
     product, version, impl_id = parse_connector_id(request.connector_id)
     descriptor = await lookup_descriptor(
@@ -535,6 +541,8 @@ async def _rights_refusal(
     )
     if descriptor is None:
         return None
+    # The rules of this call, as the dispatcher applies them to its row.
+    raise_descriptor_for_call(descriptor, params, reveal_secret=reveal_secret)
     with _acting_agent(request), bind_approved_run(request):
         refusal = await approved_run_refusal(
             operator=operator,
@@ -636,7 +644,9 @@ async def _check_rerun(
             code=reason.value,
             status=_CONFLICT_STATUS_CODE,
         )
-    rights = await _rights_refusal(operator, request, target, effective)
+    rights = await _rights_refusal(
+        operator, request, target, effective, reveal_secret=reveal_secret
+    )
     if rights is not None:
         raise rights
     return effective, target, reveal_secret

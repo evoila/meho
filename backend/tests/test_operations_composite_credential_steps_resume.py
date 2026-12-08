@@ -51,6 +51,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane import op_classes
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.principal_block import block_principal, reset_block_cache
 from meho_backplane.broadcast import reset_broadcast_client_for_testing
@@ -386,6 +387,37 @@ async def test_credential_read_whose_policy_now_waits_is_not_sent_again(
     assert c.CREDENTIAL_READ_STEP in (second.error or "")
     assert c.sent == [c.CREDENTIAL_READ_STEP], "the read is not sent again"
     assert len(await _requests()) == 1, "no approval request is made for the read"
+
+
+async def test_credential_read_whose_params_make_it_a_delete_is_not_sent_again(
+    stub_embedding_service: AsyncMock, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read needed no person; a delete check of its params, added since, makes it wait."""
+    monkeypatch.setenv("CUSTOM_POLICY", "true")
+    get_settings.cache_clear()
+    await _setup(
+        stub_embedding_service,
+        session,
+        c.CREDENTIAL_READ_WAIT_CHANGE_OP_ID,
+        "credential_read_wait_change_composite",
+    )
+    first = await h.run(c.CREDENTIAL_READ_WAIT_CHANGE_OP_ID)
+    assert c.sent == [c.CREDENTIAL_READ_STEP]
+    monkeypatch.setitem(
+        op_classes._DELETE_CHECKS, c.CREDENTIAL_READ_STEP, lambda params: "it removes the value"
+    )
+
+    # With the switch on the waiting step's card says ``dangerous``: an Admin approves it.
+    request = await h.approve(
+        UUID(first.extras["approval_request_id"]), role=TenantRole.TENANT_ADMIN
+    )
+    second = await resume_dispatch_after_approval(
+        operator=h.operator(sub="op-approver"), request=request, params=None
+    )
+
+    assert second.status == "error", second
+    assert second.extras["error_code"] == "composite_resume_read_not_sent"
+    assert c.sent == [c.CREDENTIAL_READ_STEP], "the read is not sent again"
 
 
 async def test_credential_read_a_person_approved_is_sent_once(

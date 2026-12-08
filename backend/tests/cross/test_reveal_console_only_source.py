@@ -14,6 +14,12 @@ This test reads the backplane source and fails when:
   default, and any assignment to the name, is a problem. So is the mark
   kept on an object, in a mapping, in a context variable, as a field, or
   under another name;
+* a function other than the one asker of a console value page asks that
+  page for a value. The asker is the function that the audit row of the
+  try is written around. On the Vault page, asking is a call of the run
+  function ``_dispatch`` with ``reveal_secret`` set to anything other than
+  the constant ``False``; on the other two pages it is any call of the
+  page function;
 * the function that puts values back (``reveal_hidden_values``) has more
   than one caller, or that caller is not ``_protect_secret_values``;
 * any function other than ``_secret_view`` picks the ``"revealed"`` view,
@@ -39,6 +45,18 @@ _PAGE_FUNCTIONS: Final[dict[str, str]] = {
     "ui/routes/secret_values/routes.py": "_try_show",  # the value page of an approved request
 }
 _CONSOLE_VALUE_PAGES: Final[frozenset[str]] = frozenset(_PAGE_FUNCTIONS)
+
+_ASK: Final[str] = "reveal_secret"
+_VAULT_PAGE: Final[str] = "ui/routes/vault/routes.py"
+#: The run function of the Vault page. It also runs reads that ask for no value.
+_VAULT_RUN: Final[str] = _PAGE_FUNCTIONS[_VAULT_PAGE]
+#: The asker of each page function: the one function that may ask it for a
+#: value, as (file, function). The audit row of the try is written around it.
+_ASKERS: Final[dict[str, tuple[str, str]]] = {
+    "_try_reveal_call": ("ui/routes/operations/routes.py", "_render_reveal_call"),
+    _VAULT_RUN: ("ui/routes/vault/value_read.py", "_try_read"),
+    "_try_show": ("ui/routes/secret_values/routes.py", "_show"),
+}
 
 
 def _modules() -> list[tuple[str, ast.Module]]:
@@ -175,6 +193,73 @@ def _calls(node: ast.AST, name: str) -> list[ast.Call]:
             or (isinstance(call.func, ast.Attribute) and call.func.attr == name)
         )
     ]
+
+
+def _calls_under_any_name(tree: ast.AST, name: str) -> list[ast.Call]:
+    """The calls of *name* in *tree* by line, also under a name that an import gives it."""
+    names = {name}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            names.update(a.asname for a in node.names if a.name == name and a.asname)
+    calls = [call for local in names for call in _calls(tree, local)]
+    return sorted(calls, key=lambda call: (call.lineno, call.col_offset))
+
+
+def _asks_for_a_value(call: ast.Call) -> bool:
+    """True when *call* can carry ``reveal_secret`` other than the constant ``False``."""
+    for keyword in call.keywords:
+        if keyword.arg is None:
+            # ``**mapping``: the mapping can hold the keyword.
+            return True
+        if keyword.arg == _ASK and not _defaults_to_false(keyword.value):
+            return True
+    return False
+
+
+def _value_asks(relative: str, tree: ast.AST) -> list[tuple[str, str, str | None, int]]:
+    """Each ask for a value in *tree*: (page function, file, asking function, line)."""
+    enclosing = _enclosing_functions(tree)
+    asks: list[tuple[str, str, str | None, int]] = []
+    for page_function in _ASKERS:
+        for call in _calls_under_any_name(tree, page_function):
+            # The Vault run function also runs reads that ask for no value.
+            if page_function != _VAULT_RUN or _asks_for_a_value(call):
+                asks.append((page_function, relative, enclosing.get(id(call)), call.lineno))
+    return asks
+
+
+def _value_ask_problems(relative: str, tree: ast.AST) -> list[str]:
+    problems: list[str] = []
+    for page_function, file, function, line in _value_asks(relative, tree):
+        asker_file, asker = _ASKERS[page_function]
+        if (file, function) != (asker_file, asker):
+            problems.append(
+                f"{relative}:{line}: asks {page_function} for a value; "
+                f"only {asker} in {asker_file} may"
+            )
+    return problems
+
+
+def _vault_run_parameter_problems(tree: ast.AST) -> list[str]:
+    """Problems of the ``reveal_secret`` parameter of the Vault page's run function.
+
+    The parameter is keyword-only and defaults to ``False``, so a call asks
+    for a value only by the keyword that :func:`_asks_for_a_value` reads.
+    """
+    for function in _functions(tree):
+        if function.name != _VAULT_RUN:
+            continue
+        arguments = function.args
+        keyword_only = dict(
+            zip((a.arg for a in arguments.kwonlyargs), arguments.kw_defaults, strict=True)
+        )
+        if _ASK in keyword_only and _defaults_to_false(keyword_only[_ASK]):
+            return []
+        return [
+            f"{_VAULT_PAGE}:{function.lineno}: {_ASK} of {_VAULT_RUN} "
+            "is not keyword-only with the default False"
+        ]
+    return [f"{_VAULT_PAGE}:0: no function {_VAULT_RUN}"]
 
 
 def test_only_the_three_console_value_pages_set_the_mark() -> None:
@@ -319,3 +404,163 @@ def test_one_place_picks_the_revealed_view_and_it_asks_the_function() -> None:
         if function.name == "_secret_view"
     ]
     assert _calls(view, "may_return_secret_values")
+
+
+def test_only_the_asker_of_each_console_value_page_asks_for_a_value() -> None:
+    problems: list[str] = []
+    asks: set[tuple[str, str, str | None]] = set()
+    for relative, tree in _modules():
+        problems.extend(_value_ask_problems(relative, tree))
+        asks.update(ask[:3] for ask in _value_asks(relative, tree))
+        if relative == _VAULT_PAGE:
+            problems.extend(_vault_run_parameter_problems(tree))
+
+    assert problems == []
+    assert asks == {(page_function, *asker) for page_function, asker in _ASKERS.items()}
+
+
+def _copy_with(relative: str, added: str) -> tuple[ast.Module, int]:
+    """A test copy of the source file *relative* with *added* at its end, and the first new line."""
+    source = (_SOURCE / relative).read_text(encoding="utf-8")
+    return ast.parse(source + added), len(source.splitlines()) + 1
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "ui/routes/connectors/credential_plan.py",  # another module that imports the run function
+        "ui/routes/vault/routes.py",  # the file of the run function
+        "ui/routes/vault/value_read.py",  # the file of the asker: a second function
+    ],
+)
+def test_the_ask_check_finds_a_second_function_that_asks_the_vault_page(relative: str) -> None:
+    tree, first = _copy_with(
+        relative,
+        "async def _read_again(operator, connector_id, mount, path):\n"
+        "    return await _dispatch(\n"
+        "        operator, connector_id, 'vault.kv.read', '', mount, path, reveal_secret=True\n"
+        "    )\n",
+    )
+
+    assert _value_ask_problems(relative, tree) == [
+        f"{relative}:{first + 1}: asks _dispatch for a value; "
+        "only _try_read in ui/routes/vault/value_read.py may"
+    ]
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        "reveal_secret=flag",  # a variable
+        "reveal_secret=not hidden",
+        "reveal_secret=None",
+        "reveal_secret=1",
+        "reveal_secret='False'",
+        "**options",  # a mapping can hold the keyword
+    ],
+)
+def test_the_ask_check_finds_an_ask_that_is_not_the_constant_false(argument: str) -> None:
+    source = (
+        "async def _read(operator, connector_id, flag, hidden, options):\n"
+        f"    return await _dispatch(operator, connector_id, 'op', '', '', '', {argument})\n"
+    )
+
+    problems = _value_ask_problems("ui/routes/other.py", ast.parse(source))
+
+    assert problems == [
+        "ui/routes/other.py:2: asks _dispatch for a value; "
+        "only _try_read in ui/routes/vault/value_read.py may"
+    ]
+
+
+def test_the_ask_check_finds_an_ask_from_a_function_named_like_the_asker_in_another_file() -> None:
+    source = (
+        "async def _try_read(operator):\n"
+        "    await _dispatch(operator, 'c', 'op', '', '', '', reveal_secret=True)\n"
+    )
+
+    problems = _value_ask_problems("ui/routes/other.py", ast.parse(source))
+
+    assert problems == [
+        "ui/routes/other.py:2: asks _dispatch for a value; "
+        "only _try_read in ui/routes/vault/value_read.py may"
+    ]
+
+
+def test_the_ask_check_finds_an_ask_under_an_imported_name() -> None:
+    source = (
+        "from meho_backplane.ui.routes.vault.routes import _dispatch as run_vault\n"
+        "import meho_backplane.ui.routes.vault.routes as vault_routes\n"
+        "async def _read(operator):\n"
+        "    await run_vault(operator, 'c', 'op', '', '', '', reveal_secret=True)\n"
+        "    await vault_routes._dispatch(operator, 'c', 'op', '', '', '', reveal_secret=True)\n"
+    )
+
+    problems = _value_ask_problems("ui/routes/other.py", ast.parse(source))
+
+    assert [problem.split(":")[1] for problem in problems] == ["4", "5"]
+
+
+def test_the_ask_check_lets_a_vault_read_without_a_value_pass() -> None:
+    source = (
+        "async def _versions(operator):\n"
+        "    await _dispatch(operator, 'c', 'op', '', '', '')\n"
+        "    await _dispatch(operator, 'c', 'op', '', '', '', reveal_secret=False)\n"
+    )
+
+    assert _value_ask_problems("ui/routes/other.py", ast.parse(source)) == []
+
+
+@pytest.mark.parametrize(
+    "parameters",
+    [
+        "operator, reveal_secret=False",  # a call can set it by position
+        "operator, *, reveal_secret=True",
+        "operator, *, reveal_secret",
+        "operator, *, reveal_secret=None",
+        "operator",
+        "operator, **options",
+    ],
+)
+def test_the_ask_check_finds_a_run_function_parameter_that_is_not_keyword_only_false(
+    parameters: str,
+) -> None:
+    source = f"async def _dispatch({parameters}):\n    return {{}}\n"
+
+    assert _vault_run_parameter_problems(ast.parse(source)) == [
+        "ui/routes/vault/routes.py:1: reveal_secret of _dispatch "
+        "is not keyword-only with the default False"
+    ]
+
+
+def test_the_ask_check_finds_a_vault_page_without_its_run_function() -> None:
+    problems = _vault_run_parameter_problems(
+        ast.parse("async def _run(operator):\n    return {}\n")
+    )
+
+    assert problems == ["ui/routes/vault/routes.py:0: no function _dispatch"]
+
+
+@pytest.mark.parametrize(
+    ("page_function", "relative"),
+    [
+        ("_try_reveal_call", "ui/routes/operations/routes.py"),  # its own file: a second function
+        ("_try_reveal_call", "ui/routes/vault/routes.py"),
+        ("_try_show", "ui/routes/secret_values/routes.py"),  # its own file: a second function
+        ("_try_show", "ui/routes/vault/routes.py"),
+    ],
+)
+def test_the_ask_check_finds_a_second_caller_of_the_page_function_of_the_other_pages(
+    page_function: str, relative: str
+) -> None:
+    tree, first = _copy_with(
+        relative,
+        "async def _again(request, session, operator, form, attempt):\n"
+        f"    return await {page_function}(request, session, operator, form, attempt)\n",
+    )
+
+    asker_file, asker = _ASKERS[page_function]
+    assert _value_ask_problems(relative, tree) == [
+        f"{relative}:{first + 1}: asks {page_function} for a value; "
+        f"only {asker} in {asker_file} may"
+    ]

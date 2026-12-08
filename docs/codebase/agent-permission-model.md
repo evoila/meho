@@ -384,7 +384,10 @@ login, an agent login, and a hosted agent run that a Reader started.
 (`asks_for_change`):
 
 - a call at any risk level above `safe`: a write, a delete, a multi-step
-  operation;
+  operation. An operation that declares the effect `read` is the one
+  exception: above `safe` it is no change, unless it changes rights or its
+  params write a credential, so a Reader's call of it gets the answer of
+  its level (for example a Reader's `vault.kv.read` waits for a person);
 - an operation that always waits for approval (`requires_approval`, or a
   classification that makes it always wait);
 - a write, also at level `safe`: an operation of class `write`
@@ -400,8 +403,9 @@ login, an agent login, and a hosted agent run that a Reader started.
   does.
 
 A `safe` read is not a change. A credential read is at least `caution` and
-waits for a person's approval (`operations/credential_read.py`), so it
-counts as a change: a Reader's credential read is refused. A credential
+waits for a person's approval (`operations/credential_read.py`). It counts
+as a change, and a Reader's call of it is refused, unless the operation
+declares the effect `read` (then it waits, as above). A credential
 read that its connector marks as one whose answer holds no secret value
 (`declare_no_secret_value`) stays `safe`, so it is not a change. A preview
 is not a change: who may preview stays as it is.

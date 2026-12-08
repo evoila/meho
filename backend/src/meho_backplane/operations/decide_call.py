@@ -12,9 +12,10 @@ The order:
 
 1. **Role refusals.** A person below the operation's role floor is refused
    (rule ``model:role_floor``). An agent login, a service login and a
-   hosted agent run below that role are not refused here: for them no agent
-   rule, no standing grant and no run approval counts, so the call waits
-   for a person who has the role, and the person who approves is checked at
+   hosted agent run below that role are not refused here: for them no rule
+   lets the call run (no agent rule, no standing grant, no run approval,
+   and not the rule that runs a ``safe`` call), so the call waits for a
+   person who has the role, and the person who approves is checked at
    the approval. In a hosted agent run the person's floor refuses a call
    that would run with no person. An agent grant that refuses the call
    refuses it (``model:agent_grant_refused``); a matching grant row that
@@ -38,8 +39,14 @@ The order:
    stored.
 4. **A cover.** A waiting call of a service login may run under a live
    standing grant or a live run approval, by level only: never at
-   ``destructive``. A Keycloak write in MEHO's own login realm is the one
-   exception (:func:`~meho_backplane.operations.grant_cover_check.grant_cover_refusal`).
+   ``destructive``.
+5. **A check of the call's input.** An operation can register a check of
+   its params that says the call needs a person
+   (:func:`~meho_backplane.operations.grant_cover_check.grant_cover_refusal`):
+   a Keycloak write in a protected realm (MEHO's own login realm,
+   ``master``, the target's admin realm). Such a call never runs at once:
+   no rule, no agent rule and no cover lets it run. It waits for a person
+   (``model:protected_realm_waits``), for every kind of caller.
 
 An **open row** is a typed or multi-step operation that leaves out one of
 the nine facts (:func:`~meho_backplane.operations.attribute_rules.leaves_out_a_fact`).
@@ -137,12 +144,16 @@ RULE_TEXTS: Final[dict[str, str]] = {
     ),
     "model:standing_grant_runs": "a standing grant covers this call",
     "model:run_approval_runs": "a run approval covers this call",
+    "model:protected_realm_waits": (
+        "the call writes a sign-in realm that MEHO protects (MEHO's own login realm, "
+        "master, or the admin realm of the target), so a person approves it"
+    ),
 }
 
 #: The end of the wait reason of an agent, a service login or a hosted run below the role.
 ROLE_WAIT_NOTE: Final[str] = (
-    "the caller's role is below the role this operation needs, so no agent rule, no "
-    "standing grant and no run approval counts; a person who has that role approves it"
+    "the caller's role is below the role this operation needs, so no rule lets it run, "
+    "also not for a safe read; a person who has that role approves it"
 )
 
 _ROLE_OF: Final[dict[TenantRole, Role]] = {
@@ -373,6 +384,20 @@ def _person_role_floor(facts: CallFacts) -> str | None:
     return f"{denial} (rule model:role_floor)"
 
 
+async def _input_needs_person(facts: CallFacts) -> bool:
+    """True when the operation's check of this call's input says a person approves it.
+
+    The same check that keeps a standing grant and a run approval from
+    covering the call (:func:`~meho_backplane.operations.grant_cover_check.grant_cover_refusal`).
+    """
+    from meho_backplane.operations.grant_cover_check import grant_cover_refusal
+
+    refusal = await grant_cover_refusal(
+        facts.operator, facts.descriptor, facts.target, facts.connector_id or "", facts.params
+    )
+    return refusal is not None
+
+
 async def _cover(facts: CallFacts) -> tuple[Cover, str] | None:
     """A live standing grant or run approval that covers a waiting service call."""
     from meho_backplane.operations._validate import _grant_or_run_approval
@@ -538,6 +563,11 @@ async def decide_call(facts: CallFacts) -> CallDecision:
         and await _agent_grant_waits(facts, actor_sub)
     ):
         answer = ModelAnswer("wait", "model:agent_grant_waits")
+    if answer.answer == "run" and inputs.below_role:
+        # Below the operation's role no rule lets a machine login run, also not a safe read.
+        answer = ModelAnswer("wait", "model:waits_for_person")
+    if answer.answer == "run" and await _input_needs_person(facts):
+        answer = ModelAnswer("wait", "model:protected_realm_waits")
     if answer.answer == "run":
         return await _run(facts, answer, cover_reason, inputs.level)
     return await _wait(facts, answer, inputs)

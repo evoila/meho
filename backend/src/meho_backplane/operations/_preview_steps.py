@@ -43,7 +43,7 @@ half-way.
 
 from __future__ import annotations
 
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 
@@ -66,6 +66,9 @@ from meho_backplane.operations.governed_subops import governed_subops_for, steps
 from meho_backplane.operations.op_policy import apply_step_policy, writes_a_credential
 from meho_backplane.policy.stamp import forget_rule, keep_rule, take_rule
 from meho_backplane.settings import get_settings
+
+if TYPE_CHECKING:
+    from meho_backplane.operations.decide_call import PolicyDocuments
 
 __all__ = [
     "agent_acts",
@@ -111,9 +114,17 @@ def _write_steps(op_id: str) -> list[str]:
 
 
 async def _step_verdict(
-    *, operator: Operator, step_op_id: str, connector_id: str, target: Any
+    *,
+    operator: Operator,
+    step_op_id: str,
+    connector_id: str,
+    target: Any,
+    documents: PolicyDocuments | None = None,
 ) -> tuple[PermissionVerdict, str | None]:
-    """The gate's answer for one write step, as the step gate would give it."""
+    """The gate's answer for one write step, as the step gate would give it.
+
+    *documents* are policy files to decide with in place of the stored ones.
+    """
     product, version, impl_id = parse_connector_id(connector_id)
     step = EndpointDescriptor(
         product=product,
@@ -132,6 +143,7 @@ async def _step_verdict(
         target=target,
         connector_id=connector_id,
         decide_only=True,
+        documents=documents,
     )
 
 
@@ -141,6 +153,7 @@ async def preview_step_verdict(
     op_id: str,
     connector_id: str,
     target: Any,
+    documents: PolicyDocuments | None = None,
 ) -> tuple[PermissionVerdict, str] | None:
     """The verdict of the operation's write steps, or ``None`` when all may run.
 
@@ -149,12 +162,18 @@ async def preview_step_verdict(
     names the steps. The steps come from :func:`_write_steps`. The kept rule
     (:func:`~meho_backplane.policy.stamp.take_rule`) is then the rule of the
     step that decided: the denied step, or the first step that waits.
+    *documents* are policy files to decide with in place of the stored ones
+    (``meho policy explain --file``): the steps read them too.
     """
     waiting: list[str] = []
     waiting_rule = None
     for step_op_id in _write_steps(op_id):
         verdict, reason = await _step_verdict(
-            operator=operator, step_op_id=step_op_id, connector_id=connector_id, target=target
+            operator=operator,
+            step_op_id=step_op_id,
+            connector_id=connector_id,
+            target=target,
+            documents=documents,
         )
         if verdict is PermissionVerdict.DENY:
             return verdict, f"the step {step_op_id} is denied: {reason or 'denied'}"

@@ -729,13 +729,19 @@ async def governance_and_gate(
     gate_verdict = verdict
     if verdict is PermissionVerdict.AUTO_EXECUTE:
         steps = await preview_step_verdict(
-            operator=operator, op_id=descriptor.op_id, connector_id=connector_id, target=target
+            operator=operator,
+            op_id=descriptor.op_id,
+            connector_id=connector_id,
+            target=target,
+            documents=documents,
         )
         step_stamp = take_rule()
         if steps is not None:
             verdict, step_reason = steps
             reason = f"{reason}; but {step_reason}" if reason else step_reason
-    keep_preview_rule(final_rule(stamp, verdict, step_stamp))
+    # One rule for the final answer: the audit row and the preview's own fields name it.
+    rule = final_rule(stamp, verdict, step_stamp)
+    keep_preview_rule(rule)
     # Imported lazily: the policy modules import the dispatcher, which imports this one.
     from meho_backplane.policy.who_approves import preview_policy_fields
 
@@ -744,7 +750,7 @@ async def governance_and_gate(
         connector_id=connector_id,
         descriptor=descriptor,
         verdict=verdict,
-        stamp=stamp,
+        stamp=rule,
     )
     fields = {
         "safety_level": descriptor.safety_level,

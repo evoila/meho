@@ -521,10 +521,11 @@ What `decide_call` reads, in this order:
 1. **Refusals.** A person below the operation's role floor is refused, in
    the web console and with a token (`model:role_floor`). An agent login,
    a service login and a hosted agent run below that role are not refused:
-   for them no agent rule, no standing grant and no run approval counts,
-   so the call waits for a person who has the role, and the person who
-   approves is checked at the approval. A `safe` call of such a login
-   runs; in a hosted agent run the person's floor refuses it. An agent
+   for them no rule lets the call run (no agent rule, no standing grant,
+   no run approval, and not the rule that runs a `safe` call), so the call
+   waits for a person who has the role, and the person who approves is
+   checked at the approval. In a hosted agent run the person's floor
+   refuses it. An agent
    grant that refuses the call refuses it (`model:agent_grant_refused`); a
    matching grant row that says "needs approval" makes a `safe` call wait
    (`model:agent_grant_waits`). The role limit of a Reader makes no `safe`
@@ -555,6 +556,14 @@ What `decide_call` reads, in this order:
    routing and no switch. With no stored install file, it uses the default
    policy file.
 4. **A cover** for a waiting call of a service login.
+5. **A check of the call's input.** A Keycloak write in a protected realm
+   (MEHO's own login realm, `master`, the admin realm of the target)
+   never runs at once, for every kind of caller, with every policy, also
+   on a target whose high-risk mark a Platform Admin lowered. It waits for
+   a person (`model:protected_realm_waits`), and only a platform admin
+   approves it. The check is `grant_cover_refusal` in
+   `operations/grant_cover_check.py`, the same one that keeps a grant and
+   a run approval from covering the call.
 
 A hosted agent run asks twice, once for the caller and once for the run's
 agent in the `service_agent` column. The stricter answer wins.
@@ -572,10 +581,8 @@ waiting call of a service login by level only: up to `dangerous`, never
 `destructive`. A `dangerous` operation with a credential or an address from
 the caller can be covered. No cover helps a call that always waits
 (`model:always_waits`) or that an operation rule holds
-(`model:operation_waits`). The one exception is a Keycloak write in MEHO's
-own login realm: no grant and no run approval covers it, and only a
-platform admin approves it (`grant_cover_refusal` in
-`operations/grant_cover_check.py`). Grant create (`_review_by_level` in
+(`model:operation_waits`), and no cover helps a Keycloak write in a
+protected realm (step 5 above). Grant create (`_review_by_level` in
 `operations/service_grants.py`) refuses a grant when the person who makes
 it lacks the operation's role, for a wildcard in the operation id, the
 connector id or the login, and when no grant can cover a call of the

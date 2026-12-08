@@ -8,8 +8,9 @@
 * for a tenant's file: ``agents`` (the rules added, changed and removed)
   and ``runs_at_once`` (for each role, the operations that run at once for
   a personal agent with the file, and do not run at once with the stored
-  policy). Both only when one side has a rule. With the ``CUSTOM_POLICY``
-  switch off, only ``agents``.
+  policy). ``agents`` only when one side has a rule; ``runs_at_once`` also
+  when only the ``approvals`` part changes and an operation then runs at
+  once. With the ``CUSTOM_POLICY`` switch off, only ``agents``.
 * for the install's file, with the switch on: ``agents_above_limit``,
   each tenant with a stored rule above the file's outer limit, with one
   warning each. Only when there is such a tenant.
@@ -53,6 +54,7 @@ from meho_backplane.policy.agent_rules import (
     rules_above_limit,
     rules_from_document,
 )
+from meho_backplane.policy.approvals_part import approvals_diff
 from meho_backplane.policy.classification import Scope
 from meho_backplane.policy.explain_asker import WHAT_IF_SUB
 from meho_backplane.policy.limits import personal_agent_limit
@@ -198,17 +200,25 @@ async def agents_plan(
         ]
         return ({"agents_above_limit": found} if found else {}), warnings
     diff = agents_diff(before, document)
-    if not diff or tenant_id is None:
+    if tenant_id is None or not (diff or _approvals_change(before, document)):
         return diff, []
     # Imported here: the plan service imports this module.
     from meho_backplane.policy.service import builtin_install_document
 
     install = builtin_install_document() if install_document is None else install_document
-    diff["runs_at_once"] = await _runs_at_once(
+    runs_at_once = await _runs_at_once(
         session,
         tenant_id,
         before=PolicyDocuments(install, before),
         after=PolicyDocuments(install, document),
         rules=rules_from_document(document),
     )
+    if diff or any(runs_at_once.values()):
+        diff["runs_at_once"] = runs_at_once
     return diff, []
+
+
+def _approvals_change(before: dict[str, Any] | None, document: dict[str, Any]) -> bool:
+    """True when the file adds, changes or removes an entry of its ``approvals`` part."""
+    changes = approvals_diff(before, document).get("approvals") or {}
+    return any(changes.get(key) for key in ("added", "changed", "removed"))

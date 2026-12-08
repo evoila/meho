@@ -191,13 +191,26 @@ def _kind_of_new_row(kwargs: dict[str, Any]) -> CallerKind | None:
     return "service_agent" if kwargs.get("actor_sub") else bound.kind
 
 
+def _aggregate_only(payload: dict[str, Any]) -> bool:
+    """True when *payload* is an aggregate-only row (for example an audit query's own row).
+
+    Such a row keeps only its fixed keys, so it gets no ``caller`` block;
+    its ``caller_kind`` column is still written.
+    """
+    # Imported late: the web interface's routes import the audit modules.
+    from meho_backplane.ui.routes.broadcast.aggregate_gate import AGGREGATE_ONLY_OP_CLASSES
+
+    return payload.get("op_class") in AGGREGATE_ONLY_OP_CLASSES
+
+
 @event.listens_for(AuditLog, "init")
 def _fill_caller_kind(_target: AuditLog, _args: Any, kwargs: dict[str, Any]) -> None:
     """Give a row the kind of its caller when its writer left it out.
 
     A ``personal_agent`` row also gets the ``caller`` block when its
-    payload has none. The payload is copied, not changed in place: the
-    writer may still hold it. SQLAlchemy passes ``kwargs`` so that the
+    payload has none and is not aggregate-only (:func:`_aggregate_only`).
+    The payload is copied, not changed in place: the writer may still hold
+    it. SQLAlchemy passes ``kwargs`` so that the
     listener may change it before ``__init__`` runs.
     """
     if kwargs.get("caller_kind") is not None:
@@ -209,6 +222,8 @@ def _fill_caller_kind(_target: AuditLog, _args: Any, kwargs: dict[str, Any]) -> 
     bound = _request_caller.get()
     payload = kwargs.get("payload")
     if kind != "personal_agent" or bound is None or not isinstance(payload, dict):
+        return
+    if _aggregate_only(payload):
         return
     if CALLER_PAYLOAD_KEY not in payload:
         kwargs["payload"] = {**payload, CALLER_PAYLOAD_KEY: _block(bound.azp)}

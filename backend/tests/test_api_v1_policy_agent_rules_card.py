@@ -15,6 +15,8 @@
   stored.
 * With a slow write of the policy compare result, the card still answers at
   once: the shared test setup drops that write.
+* A file whose only change is an ``approvals.operations`` entry still lists
+  the operations that start to run at once.
 
 Drives the production ``meho_backplane.main:app``. DB is the autouse
 per-test SQLite + ``alembic upgrade head``.
@@ -22,6 +24,7 @@ per-test SQLite + ``alembic upgrade head``.
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -34,6 +37,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import TenantPolicy
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.typed_register import clear_typed_op_snapshot
+from meho_backplane.policy.document import document_of, parse_policy_file
 from meho_backplane.policy.service import POLICY_CHANGED
 from meho_backplane.settings import get_settings
 from tests.approval_table import build_rows, register_all_descriptors
@@ -215,3 +219,44 @@ async def test_with_rules_stored_and_the_switch_on_the_approval_table_is_the_sam
         get_settings.cache_clear()
     assert with_rules
     assert with_rules == without_rules
+
+
+#: A tenant file with no ``agents`` entry whose ``approvals`` part makes the safe read wait.
+_FILE_READ_WAITS = (
+    "policy: v1\nclassifications:\n  - {match: {connector: inslim-1.x}, category: network}\n"
+    "approvals:\n  operations:\n    - {op_id: inslim.vm.list, approver: Admin}\n"
+)
+#: The same file without that entry: the safe read runs at once again.
+_FILE_READ_RUNS = (
+    "policy: v1\nclassifications:\n  - {match: {connector: inslim-1.x}, category: network}\n"
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+async def test_the_card_names_a_read_that_runs_when_only_an_approval_entry_goes(
+    client: TestClient, embedding: AsyncMock
+) -> None:
+    """Neither file has an ``agents`` entry; only ``approvals.operations`` changes.
+
+    The read waited under the stored file and runs at once under the new
+    one, so the card lists it for every role.
+    """
+    await h.setup_ops(embedding)
+    await a.set_limit("dangerous")
+    parsed = parse_policy_file(_FILE_READ_WAITS.encode())
+    assert parsed.model is not None, parsed.mistakes
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            TenantPolicy(tenant_id=h.TENANT, document=document_of(parsed.model), set_by_sub="x")
+        )
+    key = make_rsa_keypair("kid-agents-card-approvals-only")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        asked = h.post(client, "import", a.tenant_admin(key), _FILE_READ_RUNS)
+    assert asked.status_code == 202, asked.text
+    (request,) = await h.pending_requests()
+    effect: dict[str, Any] = dict(request.proposed_effect or {})
+    runs_at_once = effect["preview"]["diff"]["runs_at_once"]
+    for role in ("Reader", "Operator", "Admin"):
+        assert a.inslim(runs_at_once[role]) == ["inslim.vm.list"], role

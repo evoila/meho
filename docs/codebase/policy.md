@@ -591,7 +591,7 @@ sandbox delete grant any more.
 **An edit of one operation.** An edit stores only a risk level
 (`apply_policy_edit` in `operations/op_policy.py`), because the gate reads
 only that. "Approval on" is stored as a raise to `destructive`, the way
-migration 0205 converts the edits of earlier releases. "Approval off"
+migration 0206 converts the edits of earlier releases. "Approval off"
 passes its checks and stores no flag; it ends the scope's raise to
 `destructive`.
 

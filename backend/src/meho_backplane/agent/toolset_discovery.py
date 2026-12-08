@@ -86,6 +86,7 @@ run does not get, with the reason.
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 from typing import Any
 
 import jsonschema
@@ -118,6 +119,7 @@ from meho_backplane.mcp.tools import operations as _operations_tools  # noqa: F4
 from meho_backplane.mcp.tools import result_query as _result_query_tools  # noqa: F401
 from meho_backplane.mcp.tools import topology as _topology_tools  # noqa: F401
 from meho_backplane.mcp.tools.connector_admin import keep_connector_rows, list_connector_rows
+from meho_backplane.mcp.tools.topology import estate_graph_for_settings
 
 __all__ = [
     "CONNECTOR_LIST",
@@ -127,6 +129,7 @@ __all__ = [
     "WRITE_META_TOOL_NAMES",
     "build_discovery_meta_tools",
     "build_docs_meta_tools",
+    "build_query_topology_meta_tool",
     "build_retrieval_meta_tools",
     "build_write_meta_tools",
     "keep_allowed_connectors",
@@ -334,6 +337,7 @@ def _bridge(
     *,
     description: str | None = None,
     handler: _MetaToolHandler | None = None,
+    for_settings: Callable[[ToolDefinition], ToolDefinition] | None = None,
 ) -> MetaToolSpec:
     """Build one :class:`MetaToolSpec` from the registered MCP tool *name*.
 
@@ -342,9 +346,13 @@ def _bridge(
     top-level combinators the Anthropic Messages API rejects. The role floor
     is the MCP tool's own ``required_role``, and the capability its own
     ``required_capability``. *handler* replaces the MCP handler; the MCP
-    gates still run in front of it.
+    gates still run in front of it. *for_settings* gives the definition as
+    the current settings show it; the tool is built from that definition,
+    so call this for each run when the settings can change.
     """
     definition, mcp_handler = _mcp_tool(name)
+    if for_settings is not None:
+        definition = for_settings(definition)
     return MetaToolSpec(
         name=name,
         handler=_governed_handler(definition, handler or mcp_handler),
@@ -395,6 +403,18 @@ def build_retrieval_meta_tools() -> tuple[MetaToolSpec, ...]:
         for name in (_SEARCH_MEMORY, _SEARCH_KNOWLEDGE)
     )
     return (_bridge(_QUERY_TOPOLOGY), *search_tools)
+
+
+def build_query_topology_meta_tool() -> MetaToolSpec:
+    """The hosted ``query_topology`` as the current settings show it.
+
+    With ``TOPOLOGY_ESTATE_GRAPH`` on, its text and input name the
+    ``search``, ``inspect`` and ``impact`` facets, and the argument check
+    accepts them. :func:`build_retrieval_meta_tools` builds the registered
+    tool; the agent toolset builds this one for each run while the switch
+    is on.
+    """
+    return _bridge(_QUERY_TOPOLOGY, for_settings=estate_graph_for_settings)
 
 
 def build_write_meta_tools() -> tuple[MetaToolSpec, ...]:

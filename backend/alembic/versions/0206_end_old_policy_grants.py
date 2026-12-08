@@ -3,8 +3,8 @@
 
 """End the grants of the old policy model, at the switch to the model of release 0.50.
 
-Revision ID: 0205
-Revises: 0204
+Revision ID: 0206
+Revises: 0205
 Create Date: 2026-12-07
 
 This migration only changes data. It changes no table.
@@ -33,8 +33,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0205"
-down_revision: str | None = "0204"
+revision: str = "0206"
+down_revision: str | None = "0205"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -96,7 +96,7 @@ def upgrade() -> None:
     to_destructive = bind.execute(_APPROVAL_ON_TO_DESTRUCTIVE).rowcount
     cleared = bind.execute(_CLEAR_APPROVAL_OFF).rowcount
     _LOG.info(
-        "0205 policy model of release 0.50: ended %d service principal grants, "
+        "0206 policy model of release 0.50: ended %d service principal grants, "
         "%d sandbox delete grants, %d run approvals; %d overrides with approval on "
         "now destructive, %d overrides with approval off cleared",
         grants,

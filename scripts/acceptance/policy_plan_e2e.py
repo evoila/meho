@@ -20,8 +20,22 @@ and that carries that call's work reference; a read afterwards must show
 it rejected. Anything else (a call with no clear answer, a reject that is
 not confirmed) is a ``[left]`` line and exit code 1.
 
-It uses REST and MCP. The console way is Task #7715, and the agent-rule
-and standing-grant cases are Task #7732: their lines are "not covered".
+It uses REST and MCP. The console way is Task #7715: its lines are "not
+covered".
+
+Before the first case it proves what the agent-rule and standing-grant
+cases need. An agent-rule case counts only when a call of the login with
+the rule runs and MEHO names the rule of the cases file for it (the audit
+row). A standing-grant case counts only when a read of every page of the
+login's grants shows an active grant for this login, this operation, this
+target and the connector that MEHO's own preview of the call names
+(``connector_id``), of the kind MEHO reads for the operation (a delete
+grant for a ``destructive`` one). It reads the grants again for each REST
+and MCP check of the case; for a real call it reads them after the preview
+that prepares the call, right before it sends the call. A check counts
+only after MEHO itself says that the login is a service login (the
+``principal_kind`` of a request of that login). Anything else makes the
+case "not covered", with the reason.
 
 A "who approves" case whose request can never wait (the cases say so) is
 "proven by test": no run can cover it, and its note names the tests in the
@@ -78,14 +92,16 @@ import os
 import re
 import sys
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from policy_plan_cases import GROUP_OF_ROLE, REQUESTER_KINDS
+from policy_plan_cases import COVER_PROOF, GROUP_OF_ROLE, REQUESTER_KINDS
+from policy_plan_covers import DELETE_GRANT_LEVEL, grant_covers, read_grants
 from policy_plan_install import (
     Hider,
     Install,
@@ -145,8 +161,11 @@ NOT_PINNED = "not covered: the named test does not cover this cell"
 
 #: Why every console line, and every request made in the console, is not covered.
 CONSOLE_WAY = "not covered: the console way is Task #7715"
-#: Why every agent-rule and standing-grant case is not covered.
-COVER_TASK = "not covered: the agent-rule cases and the standing-grant cases are Task #7732"
+#: The key under ``callers`` of the login of a case, after its kind of caller, per cover.
+_COVER_KEY = {"none": "", "agent_rule": "_with_rule", "standing_grant": "_with_grant"}
+#: The rule MEHO names when an agent rule lets a cell run above the limit of
+#: the caller's role: the call waits (``policy/model.py``).
+ABOVE_LIMIT = "model:above_limit_waits"
 #: Why an explain line of an operation with parameters is not covered: explain
 #: asks about a call with no parameters, so it cannot ask the same call.
 EXPLAIN_PARAMS = "not covered: meho policy explain cannot send the call's parameters"
@@ -160,6 +179,10 @@ _KINDS = ("person", "personal_agent", "service_agent", "system", "runner")
 _GROUPS = ("Readers", "Operators", "Admins")
 _MODES = ("on", "off", "missing")
 _REQUEST_STATUSES = ("pending", "approved", "rejected", "expired", "withdrawn")
+#: ``principal_kind`` of a request: what kind of login made it (``PrincipalKind``
+#: of the backend). MEHO reads standing grants only for ``service``.
+_PRINCIPAL_KINDS = ("user", "agent", "service", "runner")
+_SERVICE_KIND = "service"
 
 #: The codes that MEHO itself defines and a result line may show. Any other
 #: value is written as its kind and length: a pattern cannot tell a code
@@ -183,6 +206,27 @@ _ERROR_CODES = (
     "connector_timeout",
     "connector_auth_failed",
     "dispatch_error",
+    # The other codes of a preview answer (``operations/_request_preview.py``
+    # and the builders in ``operations/_errors.py`` it uses).
+    "invalid_op_schema",
+    "ambiguous_connector",
+    "ambiguous_target",
+    "target_invalid_type",
+    "unqualified_target_version",
+    "target_connector_mismatch",
+    "connector_not_allowed",
+    "connector_package_not_installed",
+    "operation_left_out",
+    "ingested_ops_not_accepted",
+    "handler_unreachable",
+    "license_read_off",
+    "refused_before_approval",
+    "connector_code_not_installed",
+    "denied",
+    "insufficient_role",
+    "agent_no_grant",
+    "agent_steps_not_declared",
+    "read_scope_denied",
 )
 #: The ``detail`` codes of an approvals answer that is not HTTP 200.
 _DETAILS = (
@@ -234,6 +278,14 @@ _REQUESTER = {
 _PEOPLE_KNOWN = {"any_agent": True, "unknown_requester": False}
 
 
+#: A check of a good preview: None, or why what follows it does not count.
+BeforeSend = Callable[[Mapping[str, Any]], str | None]
+#: A check of a call line once MEHO answered: None, or why the line does not count.
+NotCounted = Callable[["Line"], str | None]
+#: One read for a standing-grant check: the grants, the target, the login ID.
+GrantsRead = tuple[list[Any], Mapping[str, Any] | None, str]
+
+
 class RefusedError(RuntimeError):
     """The runner may not start."""
 
@@ -244,6 +296,10 @@ class UnreachableError(RuntimeError):
 
 class _Failed(str):
     """Why a case cannot run, when that is a fault and not a missing stand-in."""
+
+
+class _RoleLimit(str):
+    """Why a read did not work, when MEHO refused it with a known role limit."""
 
 
 #: The statuses of a good answer: a preview answers ``ok``; a call answers
@@ -285,6 +341,15 @@ def _limit(reply: Reply) -> bool:
     return (reply.code, detail) in _KNOWN_LIMITS
 
 
+def _unread(what: str, reply: Reply) -> str:
+    """Why a read did not work: *what* and its HTTP answer.
+
+    It is a :class:`_RoleLimit` when MEHO refused the read with a known role limit.
+    """
+    why = f"{what} ({_http(reply)})"
+    return _RoleLimit(f"a known role limit: {why}") if _limit(reply) else why
+
+
 def _good(reply: Reply, statuses: tuple[str, ...] = _GOOD_PREVIEW) -> bool:
     """The one test of an answer: HTTP 200, a JSON object, and a good status."""
     return reply.ok and reply.body.get("status") in statuses
@@ -314,7 +379,18 @@ def _preview_problem(reply: Reply, unavailable_ok: Mapping[str, bool]) -> str | 
     if not reply.code:
         return _Failed(f"the preview {_answered(reply)}")
     status = reply.body.get("status") if isinstance(reply.body, dict) else None
-    return _Failed(f"the preview answered {_http(reply)} with status {shape(status, _STATUSES)}")
+    code = _error_code(reply.body)
+    return _Failed(
+        f"the preview answered {_http(reply)} with status {shape(status, _STATUSES)}"
+        + (f" ({code})" if code else "")
+    )
+
+
+def _error_code(body: Any) -> str:
+    """MEHO's own error code of an answer, from its fixed list; never the error text."""
+    extras = body.get("extras") if isinstance(body, dict) else None
+    code = extras.get("error_code") if isinstance(extras, dict) else None
+    return shape(code, _ERROR_CODES) if code else ""
 
 
 @dataclass
@@ -401,6 +477,18 @@ class Runner:
         self.cleanup_renewal: RenewalError | None = None
         self._made: dict[tuple[str, str, str], tuple[str | None, str]] = {}
         self._level_problem: dict[str, str] = {}
+        #: login name -> its login ID (``sub``) from its health answer.
+        self._subs: dict[str, str] = {}
+        #: (kind of caller, cover) -> why its cases cannot count.
+        self._cover_problem: dict[tuple[str, str], str] = {}
+        #: (kind of caller, level) -> the rule MEHO names at that level for the
+        #: login with the agent rule, and that login's role.
+        self._ruled: dict[tuple[str, str], tuple[str, str]] = {}
+        #: login name -> whether MEHO refuses it every approvals read. Only a
+        #: read with a clear answer is kept: a list, or the known role refusal.
+        self._approvals_refused: dict[str, bool] = {}
+        #: login name -> ``principal_kind`` that MEHO shows on a request of that login.
+        self._kinds: dict[str, Any] = {}
         self._count = 0
 
     # --- start and end --------------------------------------------------------
@@ -434,6 +522,10 @@ class Runner:
                     f"refused: the login {login.name} cannot work in the tenant {tenant} "
                     f"({_http(reply)})"
                 )
+            operator = reply.body.get("operator") if reply.ok else None
+            sub = operator.get("sub") if isinstance(operator, dict) else None
+            if isinstance(sub, str) and sub:
+                self._subs[login.name] = sub
         for level, op in self.s.levels.items():
             reply = self.install.rest(
                 "POST", "/api/v1/operations/preview", self.s.admin.key, op.body()
@@ -452,6 +544,8 @@ class Runner:
         self.check_reach()
         self.start()
         try:
+            # Its calls may make requests: the clean-up below rejects them too.
+            self.check_covers()
             for case in self.cases:
                 handler = getattr(self, f"_case_{case['table']}")
                 # Each way in saves its own line when it finishes.
@@ -564,11 +658,19 @@ class Runner:
             return self.install.mcp(login.key, "preview_operation", op.body(), ref)
         return self.install.rest("POST", "/api/v1/operations/preview", login.key, op.body(), ref)
 
-    def call(self, login: Login, op: Operation, way: str) -> dict[str, Any]:
+    def call(
+        self, login: Login, op: Operation, way: str, before_send: BeforeSend | None = None
+    ) -> dict[str, Any]:
         """Send one call that may run; ``{"sent": False, "why": ...}`` when it may not be sent.
 
         The one place that decides: only an operation with ``may_run: true`` is
         sent, on every way in. Its work reference is kept until its answer is clear.
+
+        *before_send* gets the good preview that prepares the call, and runs
+        right before each attempt of the call: nothing else is sent in
+        between. This holds also for the one attempt more after MEHO answered
+        HTTP 401 and the token was renewed. When it gives a reason, the call
+        is not sent (``{"sent": False, "stopped": <the reason>}``).
         """
         if not op.may_run:
             return {"sent": False, "why": f"the stand-in file does not let {op.op_id} run"}
@@ -582,21 +684,35 @@ class Runner:
             return {"sent": False, "why": problem}
         if preview.body.get("preview_hash"):
             body["preview_hash"] = preview.body["preview_hash"]
-        self.open_refs[ref] = login.name
-        try:
+        key = login.key
+        for attempt in (1, 2):
+            try:
+                # A renewal that falls due comes first; then the check, then the attempt.
+                token = key.token()
+            except RenewalError:
+                self.open_refs.pop(ref, None)
+                raise
+            stopped = before_send(preview.body) if before_send is not None else None
+            if stopped is not None:
+                # No attempt before this one was taken: no request can come from it.
+                self.open_refs.pop(ref, None)
+                return {"sent": False, "stopped": stopped}
+            self.open_refs[ref] = login.name
             if way == "mcp":
-                answer = self.install.mcp(login.key, "call_operation", body, ref)
+                answer = self.install.mcp(token, "call_operation", body, ref)
             else:
-                answer = self.install.rest("POST", "/api/v1/operations/call", login.key, body, ref)
-        except RenewalError:
-            # The renewal failed before the call was sent, or after MEHO answered
-            # HTTP 401: the call was not taken, so no request can come from it.
+                answer = self.install.rest("POST", "/api/v1/operations/call", token, body, ref)
+            if answer.code != 401 or not key.can_renew or attempt == 2:
+                break
+            # HTTP 401: the call was not taken. Renew once, then check and send again.
             self.open_refs.pop(ref, None)
-            raise
+            key.renew()
         reply = answer.body if isinstance(answer.body, dict) else {}
         # Every answer, good or failed, may name the request that the call saved.
         request = self._collect(reply, ref, login)
-        if _good(answer, _GOOD_CALL) and answer_word(reply.get("status")) in ("run", "refused"):
+        clear = _good(answer, _GOOD_CALL) and answer_word(reply.get("status")) in ("run", "refused")
+        # A known role limit: MEHO refused the call before it made any request.
+        if clear or (_limit(answer) and request is None):
             self.open_refs.pop(ref, None)
         return {
             "sent": True,
@@ -629,6 +745,7 @@ class Runner:
             return None
         self.requests[request] = login.name
         self.people_known[request] = read.body.get("people_behind_known")
+        self._kinds[login.name] = read.body.get("principal_kind")
         self.open_refs.pop(ref, None)
         return request
 
@@ -641,11 +758,11 @@ class Runner:
         if isinstance(audit_id, str) and _UUID.fullmatch(audit_id):
             found = self.install.rest("GET", f"/api/v1/audit/show/{audit_id}", key)
             if not found.ok:
-                return None, f"the audit row could not be read ({_http(found)})"
+                return None, _unread("the audit row could not be read", found)
             return found.body, None
         found = self.install.rest("GET", f"/api/v1/audit/by-work-ref/{quote(ref)}", key)
         if not found.ok:
-            return None, f"the audit rows could not be looked up ({_http(found)})"
+            return None, _unread("the audit rows could not be looked up", found)
         rows = found.body.get("rows")
         rows = rows if isinstance(rows, list) else []
         row = next(
@@ -658,20 +775,236 @@ class Runner:
         )
         return row, None
 
+    # --- what the agent-rule and standing-grant cases need ----------------------
+
+    def check_covers(self) -> None:
+        """Prove each agent rule and standing grant that a case needs; else keep why not."""
+        for case in self.cases:
+            if case["table"] != "hard_limit" or case["cover"] == "none":
+                continue
+            key, login = self._login_of(case)
+            op = self.s.levels.get(case["level"])
+            if login is None or op is None:
+                continue  # the case says why
+            if case["cover"] == "agent_rule":
+                problem = self._prove_agent_rule(case, key, login)
+            else:
+                problem = self._prove_grant(case, key, login, op)
+            if problem is not None:
+                self._cover_problem[(case["caller"], case["cover"])] = problem
+
+    def _prove_agent_rule(self, case: dict[str, Any], key: str, login: Login) -> str | None:
+        """None when MEHO names the proof's rule for a call of *login* at a level; else why not.
+
+        Two different answers prove nothing: only the rule that MEHO itself
+        names on the audit row counts. Each level it is proven at is kept,
+        so the default-policy cells of that kind of caller there are not covered.
+        """
+        proof = case["proof"]
+        usable = [
+            level
+            for level in proof["levels"]
+            if level in self.s.levels
+            and level not in self._level_problem
+            and self.s.levels[level].may_run
+        ]
+        if not usable:
+            return (
+                "not covered: no level where an agent rule may change the answer "
+                f"({', '.join(proof['levels'])}) has a good stand-in operation with may_run: true"
+            )
+        whys = []
+        for level in usable:
+            why, rule = self._agent_rule_at(login, self.s.levels[level], level, key, proof)
+            if isinstance(why, _Failed):
+                return why
+            if rule is not None:
+                self._ruled[(case["caller"], level)] = (rule, login.role)
+            if why is not None:
+                whys.append(why)
+        return None if len(whys) < len(usable) else whys[0]
+
+    def _agent_rule_at(
+        self, login: Login, op: Operation, level: str, key: str, proof: dict[str, Any]
+    ) -> tuple[str | None, str | None]:
+        """Why the rule is not proven at *level* (None when it is), and the rule of the cell.
+
+        The rule of the cell is what MEHO names when an agent rule decides it:
+        the proof's rule, or ``model:above_limit_waits`` when the rule lets the
+        cell run above the limit of the login's role. Else it is None.
+        """
+        where = f"the agent-rule check of callers.{key} at {level}"
+        sent = self.call(login, op, "rest")
+        if sent.get("failed"):
+            return _Failed(f"{where}: not sent: {sent['failed']}"), None
+        if not sent["sent"]:
+            # A known role limit of the login, also in this set-up, is not a fault.
+            return f"not covered: {where}: not sent: {sent['why']}", None
+        answer = Reply(sent["code"], sent["reply"], sent["error"])
+        if _limit(answer):
+            return (
+                f"not covered: {where}: a known role limit: the login may not make this call "
+                f"({_http(answer)})"
+            ), None
+        if not _good(answer, _GOOD_CALL):
+            return _Failed(f"{where}: {_call_problem(answer)}"), None
+        row, lookup_failed = self.audit_row(sent["reply"], sent["ref"], op)
+        if isinstance(lookup_failed, _RoleLimit):
+            # Also the admin's read of the audit row: a role limit is not a fault here.
+            return f"not covered: {where}: {lookup_failed}", None
+        if lookup_failed or row is None:
+            return _Failed(f"{where}: {lookup_failed or 'no audit row found for the call'}"), None
+        got = shape(answer_word(sent["reply"].get("status")), _ANSWERS)
+        rule = shape(row.get("policy_rule"), pattern=_RULE)
+        if (got, rule) == (proof["answer"], proof["rule"]):
+            return None, rule
+        why = (
+            f"not covered: MEHO does not say that an agent rule decided: {where} answered "
+            f"{got} with the rule {rule} (audit row {shape(row.get('id'), pattern=_UUID)}); "
+            f"the proof needs {proof['answer']} with {proof['rule']}"
+        )
+        return why, rule if (got, rule) == ("wait", ABOVE_LIMIT) else None
+
+    def _prove_grant(
+        self, case: dict[str, Any], key: str, login: Login, op: Operation
+    ) -> str | None:
+        """None when a read shows an active grant of *login* for *op* on its target; else why.
+
+        The login's own preview comes first: it names the connector that
+        MEHO picks for the call, and the grant must name that connector.
+        """
+        preview = self._preview(login, op, "rest", self._ref())
+        problem = _preview_problem(preview, self.unavailable_ok)
+        if isinstance(problem, _Failed):
+            return _Failed(f"the standing-grant check: {problem}")
+        if problem is not None:
+            return f"not covered: the standing-grant check: {problem}"
+        return self._grant_gone(case, key, login, op, preview.body)
+
+    def _read_grants(self, key: str, login: Login, op: Operation) -> GrantsRead | str:
+        """The grants of *login*, the target of *op* and the login ID, as read now; or why not.
+
+        A known role limit of the admin login on a read is "not covered"; any
+        other read that fails is a fault.
+        """
+        sub = self._subs.get(login.name)
+        if sub is None:
+            return f"not covered: the health answer of callers.{key} names no login ID (sub)"
+        admin = self.s.admin.key
+        where = "the standing-grant check"
+        target = None
+        if op.target:
+            read = self.install.rest("GET", f"/api/v1/targets/{quote(op.target)}", admin)
+            if _limit(read):
+                return (
+                    f"not covered: {where}: a known role limit: the admin login may not read "
+                    f"the target of {op.op_id} ({_http(read)})"
+                )
+            if not read.ok:
+                return _Failed(f"{where}: reading the target of {op.op_id} {_answered(read)}")
+            target = read.body
+        grants, last = read_grants(lambda path: self.install.rest("GET", path, admin), sub)
+        if grants is None:
+            if last is not None and _limit(last):
+                return (
+                    f"not covered: {where}: a known role limit: the admin login may not read "
+                    f"the grants ({_http(last)})"
+                )
+            why = _answered(last) if last is not None else "gave the same full page twice"
+            return _Failed(f"{where}: reading the grants {why}")
+        return grants, target, sub
+
+    def _grant_gone(
+        self,
+        case: dict[str, Any],
+        key: str,
+        login: Login,
+        op: Operation,
+        preview: Mapping[str, Any],
+        read: GrantsRead | str | None = None,
+        *,
+        found: list[Any] | None = None,
+        only: Collection[Any] | None = None,
+    ) -> str | None:
+        """Why no active grant covers the call that *preview* shows; None when one does.
+
+        The grants are read now, unless *read* holds a read made right before
+        the preview. The grant must name the connector of *preview*: MEHO
+        may pick another version than the stand-in file names. Each grant
+        that covers the call goes into *found*, when it is given. With
+        *only*, only a grant with one of those IDs counts.
+        """
+        if read is None:
+            read = self._read_grants(key, login, op)
+        if isinstance(read, str):
+            return read
+        grants, target, sub = read
+        connector = preview.get("connector_id")
+        if not isinstance(connector, str) or not connector:
+            return _Failed("the standing-grant check: the preview names no connector_id")
+        now = datetime.now(UTC)
+        delete_only = case["level"] == DELETE_GRANT_LEVEL
+        covering = [
+            grant
+            for grant in grants
+            if grant_covers(grant, sub, op.op_id, connector, target, now, delete_only=delete_only)
+            and (only is None or grant.get("id") in only)
+        ]
+        if found is not None:
+            found.extend(covering)
+        if covering:
+            return None
+        kind = "delete" if delete_only else "standing"
+        other = (
+            ""
+            if connector == op.connector
+            else "; MEHO picks another connector for this call than the stand-in file names"
+        )
+        same = "" if only is None else "; the grant read before the preview is not active after it"
+        return (
+            f"not covered: no active {kind} grant of callers.{key} covers {op.op_id} "
+            f"on its target ({len(grants)} grants read){other}{same}"
+        )
+
+    def _not_service(self, key: str, login: Login) -> str | None:
+        """Why MEHO does not say that *login* is a service login; None when it does.
+
+        The kind in the stand-in file is only a label. What counts is the
+        ``principal_kind`` that MEHO shows on a request of the login in this run.
+        """
+        if login.name not in self._kinds:
+            return (
+                f"not covered: no request of callers.{key} in this run shows what kind of "
+                "login MEHO sees (principal_kind); a standing grant counts only for a "
+                "service login"
+            )
+        kind = self._kinds[login.name]
+        if kind == _SERVICE_KIND:
+            return None
+        shown = "missing" if kind is None else shape(kind, _PRINCIPAL_KINDS)
+        return (
+            f"not covered: MEHO does not say that callers.{key} is a service login "
+            f"(principal_kind: {shown}); it reads standing grants only for a service login"
+        )
+
     # --- the columns: default policy and hard limit ------------------------------
 
+    def _login_of(self, case: dict[str, Any]) -> tuple[str, Login | None]:
+        """The key under ``callers`` of the login that makes the case's calls, and that login."""
+        key = case["caller"] + _COVER_KEY[case["cover"]]
+        return key, self.s.callers.get(key)
+
     def _case_default_policy(self, case: dict[str, Any]) -> list[Line]:
-        key = case["caller"]
-        login = self.s.callers.get(key)
+        key, login = self._login_of(case)
         op = self.s.levels.get(case["level"])
+        cover = self._cover_problem.get((case["caller"], case["cover"]))
+        ruled = self._ruled.get((case["caller"], case["level"]))
         lines = self.lines
         for way in case["ways"]:
             line = Line(case["id"], way, _expected_of(case["expect"], way))
             if way == "console":
                 # Decided first: no login, operation or setup result counts here.
                 lines.append(line.not_covered(CONSOLE_WAY))
-            elif case["cover"] != "none":
-                lines.append(line.not_covered(COVER_TASK))
             elif login is None:
                 lines.append(
                     line.not_covered(f"the stand-in file names no login for callers.{key}")
@@ -685,6 +1018,12 @@ class Runner:
                 lines.append(line.not_covered(never))
             elif case["level"] in self._level_problem:
                 lines.append(_mark(line, self._level_problem[case["level"]]))
+            elif cover is not None:
+                lines.append(_mark(line, cover))
+            elif (changed := _ruled_cell(line, case, login, ruled)) is not None:
+                lines.append(line.not_covered(changed))
+            elif case["cover"] == "standing_grant":
+                lines.append(self._grant_way(line, case, way, key, login, op))
             else:
                 lines.append(self._column_way(line, case, way, login, op))
         return []
@@ -711,21 +1050,109 @@ class Runner:
         if way == "explain":
             return self._explain(line, case["caller"], login, op)
         if way == "mcp_preview":
-            reply = self.install.mcp(login.key, "preview_operation", op.body(), self._ref())
-            if not _good_preview(reply, self.unavailable_ok):
-                line.fail(str(_preview_problem(reply, self.unavailable_ok)))
-                return line
-            return _check_answer(line, reply, "policy_verdict")
+            return self._mcp_preview(line, login, op)
         return self._real_call(line, case["level"], login, op, way)
 
-    def _real_call(self, line: Line, level: str, login: Login, op: Operation, way: str) -> Line:
+    def _mcp_preview(
+        self, line: Line, login: Login, op: Operation, counts: BeforeSend | None = None
+    ) -> Line:
+        """The MCP preview line. *counts* gets the good preview; its reason marks the line."""
+        reply = self.install.mcp(login.key, "preview_operation", op.body(), self._ref())
+        if not _good_preview(reply, self.unavailable_ok):
+            line.fail(str(_preview_problem(reply, self.unavailable_ok)))
+            return line
+        why = counts(reply.body) if counts is not None else None
+        if why is not None:
+            return _mark(line, why)
+        return _check_answer(line, reply, "policy_verdict")
+
+    def _grant_way(
+        self, line: Line, case: dict[str, Any], way: str, key: str, login: Login, op: Operation
+    ) -> Line:
+        """One check of a standing-grant case: it counts only with the grant, read for this check.
+
+        A real call: the grants are read after the preview that prepares the
+        call, right before each attempt of the call; without a grant the call
+        is not sent. A preview: the grants are read right before it, and
+        again after it; the preview counts only when a grant of the first
+        read still covers the call then. Both reads are matched with the
+        connector the preview names. The check counts only when MEHO itself
+        says that the login is a service login.
+        """
+        if way == "mcp_preview":
+            read = self._read_grants(key, login, op)
+            if isinstance(read, str):
+                return _mark(line, read)
+
+            def counts(preview: Mapping[str, Any]) -> str | None:
+                before: list[Any] = []
+                gone = self._grant_gone(case, key, login, op, preview, read, found=before)
+                if gone is not None:
+                    return gone
+                # The same grant must still be active once MEHO has answered.
+                ids = {grant.get("id") for grant in before}
+                return self._grant_gone(case, key, login, op, preview, only=ids) or (
+                    self._not_service(key, login)
+                )
+
+            return self._mcp_preview(line, login, op, counts)
+        if way not in ("rest", "mcp_call"):
+            return line.not_covered(f"not covered: {way} cannot ask a call that a grant covers")
+
+        def not_counted(checked: Line) -> str | None:
+            # When MEHO shows another kind of login, the comparison with the
+            # plan is not counted, also one that failed.
+            kind = self._kinds.get(login.name)
+            other = isinstance(kind, str) and kind != _SERVICE_KIND
+            return self._not_service(key, login) if checked.result == PASS or other else None
+
+        return self._real_call(
+            line,
+            case["level"],
+            login,
+            op,
+            way,
+            lambda preview: self._grant_gone(case, key, login, op, preview),
+            not_counted,
+        )
+
+    def _real_call(
+        self,
+        line: Line,
+        level: str,
+        login: Login,
+        op: Operation,
+        way: str,
+        before_send: BeforeSend | None = None,
+        not_counted: NotCounted | None = None,
+    ) -> Line:
         kind = {"rest": "rest", "mcp_call": "mcp"}[way]
-        sent = self.call(login, op, kind)
+        sent = self.call(login, op, kind, before_send)
+        if "stopped" in sent:
+            return _mark(line, sent["stopped"])
         if sent.get("failed"):
             line.fail(f"not sent: {sent['failed']}")
             return line
         if not sent["sent"]:
             return line.not_covered(f"not sent: {sent['why']}")
+        return self._check_call(line, level, login, op, sent, not_counted)
+
+    def _check_call(
+        self,
+        line: Line,
+        level: str,
+        login: Login,
+        op: Operation,
+        sent: dict[str, Any],
+        not_counted: NotCounted | None = None,
+    ) -> Line:
+        """Check the answer of a call that was sent, and its audit row.
+
+        *not_counted* gets the line once MEHO answered and its audit row was
+        read; its reason makes the line "not covered". The line keeps what
+        MEHO answered and its audit ID. A call or a read that failed stays a
+        failure.
+        """
         reply = sent["reply"]
         # What MEHO already wrote stays on the line, also when the call failed:
         # the call's own audit ID first, then the row's.
@@ -754,7 +1181,8 @@ class Runner:
                 line.note = "the rule name is not covered: the model names no rule for this answer"
             elif line.got[key] != line.expected[key]:
                 line.fail(f"audit row {key}: expected {line.expected[key]}, got {line.got[key]}")
-        return line
+        why = not_counted(line) if not_counted is not None else None
+        return line if why is None else line.not_covered(why)
 
     def _explain(self, line: Line, caller: str, login: Login, op: Operation) -> Line:
         # No command line, or params: decided before, in _never_tested.
@@ -777,10 +1205,32 @@ class Runner:
 
     def _case_approve(self, case: dict[str, Any]) -> list[Line]:
         line = Line(case["id"], "approval_read", dict(case["expect"]))
-        request = case["expect"].get("request", "waits")
-        if request in PROVEN_BY:
+        waits = case["expect"].get("request", "waits")
+        if waits in PROVEN_BY:
             # Decided first, from the case alone: no run can make this request wait.
-            return [_proven_or_differs(line, case, request)]
+            return [_proven_or_differs(line, case, waits)]
+        reader = self.s.roles.get(case["role"])
+        who, way = _REQUESTER.get(case["relation"], ("", ""))
+        # The shortcut counts only when the case's requester is named: else
+        # the case is "not covered", with that reason, below.
+        named = (
+            who == "reader" or self.s.requesters.get(who.removeprefix("requesters.")) is not None
+        )
+        refused = (
+            self._refused_approvals(reader)
+            if reader is not None and way != "console" and named
+            else False
+        )
+        if isinstance(refused, _Failed):
+            # A read that failed says nothing about the login: the line fails.
+            line.fail(refused)
+            return [line]
+        if refused:
+            # MEHO refuses this login every approvals read: it may approve nothing,
+            # also when no request of this case waits.
+            line.got = {"may_approve": False, "reason": "insufficient_role"}
+            line.note = "the login may not read approvals (HTTP 403 insufficient_role)"
+            return [_compare_may_approve(line)]
         found = self._approve_request(case)
         if isinstance(found, str):
             return [_mark(line, found)]
@@ -809,12 +1259,29 @@ class Runner:
                     f"the stand-in file names this login for requesters.{case['relation']}, "
                     f"but the request says people_behind_known: {shape_flag(known)}"
                 )
-        if line.got["may_approve"] != line.expected["may_approve"]:
-            line.fail(
-                f"may approve: expected {line.expected['may_approve']}, "
-                f"got {line.got['may_approve']}"
-            )
-        return [line]
+        return [_compare_may_approve(line)]
+
+    def _refused_approvals(self, reader: Login) -> bool | _Failed:
+        """Whether MEHO refuses *reader* every approvals read; a fault when the read failed.
+
+        The read of the approvals list has three answers. HTTP 403
+        ``insufficient_role``: the login may not approve. A list: the login
+        can read approvals. Both are kept, so each login reads once. Any
+        other answer is a failed read: it is not kept, and it never counts
+        as "the login can read approvals".
+        """
+        if reader.name not in self._approvals_refused:
+            reply = self.install.rest("GET", "/api/v1/approvals?status=pending", reader.key)
+            if _limit(reply):
+                self._approvals_refused[reader.name] = True
+            elif reply.code == 200 and isinstance(reply.body, list):
+                self._approvals_refused[reader.name] = False
+            else:
+                detail = reply.body.get("detail") if isinstance(reply.body, dict) else None
+                return _Failed(
+                    f"reading the approvals list {_answered(reply)}{_detail(reply, detail)}"
+                )
+        return self._approvals_refused[reader.name]
 
     def _approve_request(self, case: dict[str, Any]) -> tuple[Login, str] | str:
         """The approver's login and a waiting request; or why there is none."""
@@ -892,6 +1359,38 @@ class Runner:
         elif self.levels.index(level) < self.levels.index(least):
             line.fail(f"level {level} is below {least}")
         return [line]
+
+
+def _ruled_cell(
+    line: Line, case: dict[str, Any], login: Login, ruled: tuple[str, str] | None
+) -> str | None:
+    """Why an agent rule of the tenant makes this default-policy cell not covered; else None.
+
+    Where the rule lets the cell run above the limit of the role, the cell
+    waits with ``model:above_limit_waits``: the line then expects that, for a
+    login with the same role as the login of the proof.
+    """
+    if ruled is None:
+        return None
+    rule, role = ruled
+    if rule == ABOVE_LIMIT and login.role == role:
+        line.expected["answer"] = "wait"
+        if "rule" in line.expected:
+            line.expected["rule"] = ABOVE_LIMIT
+        return None
+    return (
+        f"not covered: an agent rule of this tenant changes the cell of {case['caller']} at "
+        f"{case['level']} (MEHO names {rule} for a login with the role {role}); "
+        "check this cell in a tenant without agent rules"
+    )
+
+
+def _compare_may_approve(line: Line) -> Line:
+    if line.got["may_approve"] != line.expected["may_approve"]:
+        line.fail(
+            f"may approve: expected {line.expected['may_approve']}, got {line.got['may_approve']}"
+        )
+    return line
 
 
 def shape_flag(value: Any) -> str:
@@ -980,9 +1479,7 @@ def _check_answer(line: Line, reply: Reply, key: str) -> Line:
     line.got["answer"] = shape(answer_word(body.get(key)), _ANSWERS)
     if line.got["answer"] != line.expected["answer"]:
         # Only MEHO's own error code, from its fixed list: never the error text.
-        extras = body.get("extras") if isinstance(body.get("extras"), dict) else {}
-        code = extras.get("error_code")
-        code = shape(code, _ERROR_CODES) if code else ""
+        code = _error_code(body)
         line.fail(f"expected {line.expected['answer']}, got {line.got['answer']} {code}".strip())
     shown = body.get("approvers")
     if isinstance(shown, dict):
@@ -1081,6 +1578,15 @@ def _say(hider: Hider, text: str) -> None:
         sys.stderr.write("policy_plan_e2e: a message was held back: it held a secret value\n")
 
 
+def _without_proof(cases: dict[str, Any]) -> str | None:
+    """The ID of the first case that needs a proof and has none; None when all have one."""
+    for case in cases["cases"]:
+        needs = case["table"] == "hard_limit" and case.get("cover") in COVER_PROOF
+        if needs and not isinstance(case.get("proof"), dict):
+            return shape(case.get("id"), pattern=re.compile(r"[a-z_:]{1,120}"))
+    return None
+
+
 def main(
     argv: list[str] | None = None,
     env: Mapping[str, str] | None = None,
@@ -1094,6 +1600,14 @@ def main(
     args = parser.parse_args(argv)
     hider = Hider()
     cases = json.loads(args.cases.read_text(encoding="utf-8"))
+    old = _without_proof(cases)
+    if old is not None:
+        _say(
+            hider,
+            f"the cases file is from an older policy_plan_cases.py: the case {old} has no "
+            "proof; make the cases file again with scripts/acceptance/policy_plan_cases.py",
+        )
+        return 2
     rules = [case["rule"] for case in cases["cases"] if case["table"] == "rule_table"]
     try:
         stand_in = load_stand_in(

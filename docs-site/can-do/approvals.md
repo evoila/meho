@@ -82,6 +82,10 @@ no exception per system.
   the value once, within 15 minutes. A client that reads the value from
   the stored result gets none and must change. See the
   [upgrade note](../install/upgrades.md#version-specific-notes).
+- From v0.50.0, the person who asked fetches that value only on its
+  value page in the web console. A call with `reveal_secret: true` from
+  the command line, REST or MCP is refused and does not run. See
+  [Secret values stay hidden](hidden-secrets.md).
 
 ## Operator guide
 

@@ -219,6 +219,29 @@
       {% endif %}
     {% endif %}
 
+    {% if topology_impact is defined and topology_impact and (topology_impact.dependent_count > 0 or topology_impact.high_risk_dependents or topology_impact.upstream_unhealthy_root_causes) %}
+      <div
+        class="alert {% if topology_impact.high_risk_dependents %}alert-error{% else %}alert-warning{% endif %} mt-4 text-sm"
+        data-testid="approval-topology-impact"
+      >
+        <div class="w-full space-y-1">
+          <div class="flex items-center justify-between gap-2">
+            <h4 class="font-semibold">
+              Affected systems &middot;
+              <span class="font-mono text-xs">{{ topology_impact.anchor.name }}</span>
+            </h4>
+            <a
+              href="/ui/topology?view=graph&from={{ topology_impact.anchor.name | urlencode }}{% if topology_impact.anchor.kind %}&from_kind={{ topology_impact.anchor.kind | urlencode }}{% endif %}"
+              class="link link-hover text-xs font-medium"
+            >
+              Open in Topology &rarr;
+            </a>
+          </div>
+          <p class="text-xs">{{ topology_impact.summary }}</p>
+        </div>
+      </div>
+    {% endif %}
+
     {% if request.status != "pending" %}
       {# Decided row (#1827): a read-only banner naming the outcome + who/when.
          Approve/Deny are not rendered below -- there is nothing to act on. #}
@@ -1071,18 +1094,26 @@
     >
       {{ icon("shield-check", class="size-5 shrink-0") }}
       <div>
-        <h4 class="text-sm font-semibold">Deciding runs the parked write</h4>
-        <p class="text-xs [overflow-wrap:anywhere]">
-          Approving dispatches <span class="font-mono">{{ request.op_id }}</span>
-          via <span class="font-mono">{{ request.connector_id }}</span>
-          immediately &mdash; there is no un-approve. Denying is terminal; the
-          requester must re-file.
-        </p>
-        {% if request.reveal_secret %}
+        {% if runs_on_approve %}
+          <h4 class="text-sm font-semibold">Deciding runs the parked write</h4>
+          <p class="text-xs [overflow-wrap:anywhere]">
+            Approving dispatches <span class="font-mono">{{ request.op_id }}</span>
+            via <span class="font-mono">{{ request.connector_id }}</span>
+            immediately &mdash; there is no un-approve. Denying is terminal; the
+            requester must re-file.
+          </p>
+        {% else %}
+          <h4 class="text-sm font-semibold">Approving runs nothing</h4>
+          <p class="text-xs [overflow-wrap:anywhere]">
+            <span class="font-mono">{{ request.op_id }}</span>
+            via <span class="font-mono">{{ request.connector_id }}</span>
+            does not run when you approve &mdash; there is no un-approve. Denying
+            is terminal; the requester must re-file.
+          </p>
           <p class="mt-1 text-xs font-semibold [overflow-wrap:anywhere]" data-approval-gate-reveal-secret>
             Approving lets the requester see the hidden values once: the
-            operation runs when they fetch the values, within a short time.
-            The answer shows the secret values in clear text to them only.
+            operation runs once, when the person who asked {{ show_value_step }},
+            within a short time. The value shows in clear text to them only.
           </p>
         {% endif %}
         {% if out_of_order %}

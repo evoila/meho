@@ -74,6 +74,7 @@ from meho_backplane.db.models import (
     GraphHistoryChangeKind,
     GraphNode,
 )
+from meho_backplane.operations._audit import resolve_audit_session_id
 from meho_backplane.operations._handler_resolve import (
     forget_target_if_changed,
     get_or_create_connector_instance,
@@ -1010,7 +1011,8 @@ async def _write_audit(
     The audit row is added to the **same** session as the reconcile so
     the spec's "no success without a committed audit row" invariant
     holds: if the audit insert fails the whole refresh rolls back. No
-    Broadcast event is published (#3758).
+    Broadcast event is published (#3758). The row carries the session of
+    the call: the MCP session, the agent run, or the CLI login session.
     """
     counts = {
         "added_nodes": result.added_nodes,
@@ -1026,6 +1028,7 @@ async def _write_audit(
             event_class=AuditEventClass.OPERATION_EXECUTION,
             occurred_at=datetime.now(UTC),
             operator_sub=operator.sub,
+            agent_session_id=resolve_audit_session_id(),
             tenant_id=operator.tenant_id,
             target_id=target_id,
             method=_AUDIT_METHOD,
@@ -1048,6 +1051,7 @@ async def _apply_reconcile(
     *,
     operator: Operator,
     target_id: uuid.UUID,
+    target_host: str | None = None,
     discovered_by: str,
     hints: TopologyHints,
     audit_id: uuid.UUID,
@@ -1108,6 +1112,7 @@ async def _apply_reconcile(
         link_counts = await reconcile_links(
             session,
             tenant_id=tenant_id,
+            target_id=target_id,
             discovered_by=discovered_by,
             links=hints.links,
             live_node_key_to_id=live_key_to_id,
@@ -1118,6 +1123,51 @@ async def _apply_reconcile(
         added_edges += link_counts[0]
         updated_edges += link_counts[1]
         removed_edges += link_counts[2]
+
+        # Sync canonical node identities + run cross-target auto-stitching
+        # only while the TOPOLOGY_ESTATE_GRAPH switch is enabled so turning
+        # it off preserves identical query_topology traversal answers.
+        from meho_backplane.settings import get_settings
+
+        if get_settings().topology_estate_graph:
+            from meho_backplane.topology.identity import (
+                extract_node_identities,
+                sync_node_identities,
+            )
+            from meho_backplane.topology.stitch import stitch_tenant_identities
+
+            identities_by_node: dict[uuid.UUID, set[tuple[str, str]]] = {}
+            for nh in hints.nodes:
+                nid = live_key_to_id.get((nh.kind, nh.name))
+                if nid is None:
+                    continue
+                identities_by_node[nid] = extract_node_identities(
+                    nh,
+                    target_host=target_host if nh.kind == "target" else None,
+                )
+            touched_node_ids = set(all_key_to_id.values()) | set(identities_by_node.keys())
+            if touched_node_ids:
+                await session.flush()
+                if identities_by_node:
+                    await sync_node_identities(
+                        session,
+                        tenant_id=tenant_id,
+                        node_identities=identities_by_node,
+                        now=now,
+                        prune_missing=True,
+                    )
+                stitch_added, stitch_updated, stitch_removed = await stitch_tenant_identities(
+                    session,
+                    tenant_id=tenant_id,
+                    updated_node_ids=touched_node_ids,
+                    now=now,
+                    audit_id=audit_id,
+                    prune_stale=True,
+                )
+                added_edges += stitch_added
+                updated_edges += stitch_updated
+                removed_edges += stitch_removed
+
         result = RefreshResult(
             target_id=target_id,
             added_nodes=added_nodes,
@@ -1154,7 +1204,55 @@ def _has_populator(connector_cls: type[Connector]) -> bool:
     replaces the class attribute, while auto-shim subclasses that
     inherit the base default compare identical.
     """
-    return connector_cls.discover_topology is not Connector.discover_topology
+    if connector_cls.discover_topology is Connector.discover_topology:
+        return False
+    if connector_cls.topology_requires_estate_graph_switch:
+        from meho_backplane.settings import get_settings
+
+        return get_settings().topology_estate_graph
+    return True
+
+
+def _switch_holds_discovery(connector_cls: type[Any]) -> bool:
+    """``True`` when *connector_cls* needs ``TOPOLOGY_ESTATE_GRAPH`` and the switch is off.
+
+    Then MEHO calls no discovery for the target and keeps its saved graph as it is.
+    """
+    if not getattr(connector_cls, "topology_requires_estate_graph_switch", False):
+        return False
+    from meho_backplane.settings import get_settings
+
+    return not get_settings().topology_estate_graph
+
+
+async def _record_held_refresh(
+    operator: Operator,
+    target_id: uuid.UUID,
+    discovered_by: str,
+    started: float,
+) -> RefreshResult:
+    """Write only the audit row of a refresh the switch holds; the graph stays as it is."""
+    result = RefreshResult(
+        target_id=target_id,
+        added_nodes=0,
+        added_edges=0,
+        updated_nodes=0,
+        updated_edges=0,
+        removed_nodes=0,
+        removed_edges=0,
+        duration_ms=(time.perf_counter() - started) * 1000.0,
+        no_populator_for_product=discovered_by,
+        populated_products=_populated_products(),
+    )
+    async with get_sessionmaker()() as session, session.begin():
+        await _write_audit(
+            session=session,
+            audit_id=uuid.uuid4(),
+            operator=operator,
+            target_id=target_id,
+            result=result,
+        )
+    return result
 
 
 def _populated_products() -> tuple[str, ...]:
@@ -1203,6 +1301,8 @@ async def _invoke_discover_topology(
     :meth:`~meho_backplane.connectors.kubernetes.connector.KubernetesConnector.execute`
     to detect operator-aware typed handlers.
     """
+    if _switch_holds_discovery(type(connector)):
+        return TopologyHints(nodes=(), edges=(), discovered_at=datetime.now(UTC))
     method = connector.discover_topology
     params = inspect.signature(method).parameters
     if "operator" in params:
@@ -1266,24 +1366,29 @@ async def refresh_target_topology(
     connector: Connector = get_or_create_connector_instance(connector_cls)
     # A kept login must follow a change of the target, here as in a dispatch.
     await forget_target_if_changed(target)
-    hints: TopologyHints = await _invoke_discover_topology(connector, target, operator)
-
     # #2093 — discriminate the two all-zero-count no-op classes. A
-    # connector inheriting the base discover_topology no-op returns an
-    # empty snapshot every time; stamping the gap on the result (rather
-    # than skipping the reconcile) keeps the refresh semantics intact —
-    # the empty snapshot still soft-deletes stale nodes this target
-    # adopted earlier, and the audit/broadcast contract is unchanged.
+    # connector inheriting the base discover_topology no-op
+    # returns an empty snapshot every time; stamping the gap
+    # on the result (rather than skipping the reconcile) keeps the refresh
+    # semantics intact — the empty snapshot still soft-deletes stale nodes
+    # this target adopted earlier, and the audit/broadcast contract is unchanged.
+    if _switch_holds_discovery(connector_cls):
+        return await _record_held_refresh(operator, target_id, discovered_by, started)
     no_populator_for_product: str | None = None
     populated_products: tuple[str, ...] | None = None
-    if not _has_populator(connector_cls):
+    if _has_populator(connector_cls):
+        hints = await _invoke_discover_topology(connector, target, operator)
+    else:
+        hints = TopologyHints(nodes=(), edges=(), discovered_at=datetime.now(UTC))
         no_populator_for_product = discovered_by
         populated_products = _populated_products()
 
     audit_id = uuid.uuid4()
+    raw_target_host = getattr(target, "fqdn", None) or getattr(target, "host", None)
     result = await _apply_reconcile(
         operator=operator,
         target_id=target_id,
+        target_host=raw_target_host if isinstance(raw_target_host, str) else None,
         discovered_by=discovered_by,
         hints=hints,
         audit_id=audit_id,

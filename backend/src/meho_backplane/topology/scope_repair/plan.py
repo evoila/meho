@@ -132,6 +132,9 @@ class TargetDiscovery(BaseModel):
     observed_at: datetime
     hints: TopologyHints | None
     failure: str | None = None
+    #: The hints are the target's stored rows, not a new answer (the switch
+    #: turns its discovery off): the rows it adopts keep their own times.
+    stored: bool = False
 
 
 class TargetReport(BaseModel):
@@ -324,6 +327,13 @@ def _old_node_decision(
     return "legacy", f"legacy:{row.id}", "not_rediscovered", None
 
 
+def _seen_at(discovery: TargetDiscovery | None) -> datetime | None:
+    """When the claim was seen; ``None`` keeps a stored row's own time."""
+    if discovery is None or discovery.stored:
+        return None
+    return discovery.observed_at
+
+
 def _plan_nodes(
     tenant_id: uuid.UUID,
     old_nodes: list[OldNode],
@@ -349,7 +359,7 @@ def _plan_nodes(
                 source=row.source,
                 target_id=claimant.target_id if claimant else None,
                 discovered_by=claimant.discovered_by if claimant else None,
-                observed_at=claimant.observed_at if claimant else None,
+                observed_at=_seen_at(claimant),
                 reason=reason,
             )
         )
@@ -426,7 +436,7 @@ def _plan_discovered_edges(
                     source=old.source if old else "auto",
                     target_id=target_id,
                     discovered_by=d.discovered_by,
-                    observed_at=d.observed_at,
+                    observed_at=_seen_at(d),
                     reason="rediscovered" if old else "newly_scoped",
                 )
             )

@@ -153,8 +153,8 @@ governance gate is MEHO's `requires_approval`, not AD's `-Confirm`.
 
 `computer.unjoin` runs `Disable-ADAccount` — the inverse of a live domain join
 from the directory side: the machine can no longer authenticate to the domain,
-but its account object is retained (re-enable restores trust). A full object
-removal is the separate `dangerous` `computer.delete`.
+but its account object is retained. A full object removal is the separate
+`dangerous` `computer.delete`.
 
 `computer.unjoin`, `user.disable` and `group.remove-member` still declare
 `cannot_be_undone`. Any identity is accepted, so a call can disable MEHO's own

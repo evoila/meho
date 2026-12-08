@@ -46,7 +46,7 @@ calls the caller may make.
 
 | Who calls | How MEHO knows | What runs at once with the default policy | Name |
 |---|---|---|---|
-| A person in the web console | The person signed in to the web console. Only the console's own sign-in marks a call as "web console". No token can do that. | `safe` and `caution`. `dangerous` and `destructive` operations wait. A change of rights by an admin can run at once only when the admin starts it with a click in the web console after a fresh sign-in. In MEHO's own login realm only a platform admin's call can run at once. See [Changes of rights](approvals-and-break-glass.md#changes-of-rights). | person |
+| A person in the web console | The person signed in to the web console. Only the console's own sign-in marks a call as "web console". No token can do that. | `safe` and `caution`. `dangerous` and `destructive` operations wait. A change of rights waits also when an admin starts it with a click in the web console; the admin approves it there. See [Changes of rights](approvals-and-break-glass.md#changes-of-rights). | person |
 | A person's tool: MCP (for example an AI assistant), the `meho` command line, or REST | The person's own login, used by a tool. The token comes from the person's own sign-in. | Only `safe` operations. Agent rules for `personal_agent` can let `caution` or `dangerous` run, but never above the person's role: Reader `safe`, Operator `caution`, Admin `dangerous`. | personal agent |
 | An agent login | An identity that an admin registered for an AI agent (`meho agent-principal register`). It has its own login and its own grants. | Only `safe` operations. Agent rules for `service_agent` can let `caution` or `dangerous` run. A grant with the verdict `deny` refuses the call; no other grant makes a call run. The setting `AGENT_GRANT_REQUIRED` has three values: `off` (the default), `observe` (MEHO only logs the call that it would refuse) and `on` (a call that no grant covers is refused, also a `safe` one). | service agent |
 | A service account | An identity for a program that is not an AI, for example a build pipeline. It has its own login. | Only `safe` operations, unless agent rules for `service_agent` let more run. A waiting `caution` or `dangerous` call runs when a standing grant covers it, or when a person approved the operation list of this automation run (a run approval). A person can limit the targets a service account may read. Then MEHO refuses each call of that account that would run at once on a target outside the limit, unless a grant or a run approval covers it. A call with no target is refused the same way when the limit has no "no target" entry. | service agent |
@@ -99,8 +99,12 @@ To make an operation wait for a person without that raise, name it under
   Approve and reject have no MCP tool.
 - A `destructive` operation always waits for a person, for every caller.
   No grant covers it.
-- MEHO refuses every call from an agent that asks to show hidden values,
-  also in a hosted agent run.
+- MEHO shows secret values only in the web console, to a signed-in
+  person. A call that asks to show hidden values (`reveal_secret`) from
+  a person's token, a service account or an agent is refused and does
+  not run, also in a hosted agent run. In the web console, a credential
+  read that shows the secret value (for example `vault.kv.read`) waits
+  for a second person.
 - A read that hides every value follows the normal rules.
 - Who may approve which request is in
   [Who may approve](approvals-and-break-glass.md#who-may-approve).

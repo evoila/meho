@@ -87,6 +87,7 @@ async def create_sensor(
     created_by_sub: str,
     base: datetime | None = None,
     runner_name: str | None = None,
+    graph_node_id: uuid.UUID | None = None,
 ) -> Sensor:
     """Insert a sensor with a materialised first ``next_fire_at``.
 
@@ -122,6 +123,7 @@ async def create_sensor(
         connector_id=connector_id,
         op_id=op_id,
         target=target,
+        graph_node_id=graph_node_id,
         params=params,
         assertion=assertion,
         status=SensorStatus.ACTIVE.value,

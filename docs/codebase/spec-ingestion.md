@@ -860,19 +860,20 @@ The rule lives in one place, `operations/credential_read.py`
   secret), `vault.kv.read_hidden` (key names and version only), and
   `vault.kv.read` without `reveal_secret` (every value is hidden). The Vault marks sit in `credential_read.py`, because the Vault
   reads get their class in core code too.
-- **`vault.kv.read` with `reveal_secret: true`.** The answer shows the
-  values, so the dispatcher raises the call to at least `caution` with
-  approval before the policy gate. A person's reveal waits for a second
-  person, the same as a service principal's. Approving runs nothing: the
-  read runs once when the person who asked fetches the value
-  (`POST /api/v1/approvals/{id}/reveal`, `operations/approved_reveal.py`),
+- **`vault.kv.read` with `reveal_secret: true`.** Only a call from a
+  value page of the web console gets the values; every other call with
+  the flag is refused and does not run
+  ([redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-for-people-and-service-principals)).
+  For a call from a value page, the dispatcher raises the call to at
+  least `caution` with approval before the policy gate, so a person's
+  reveal waits for a second person. Approving runs nothing: the
+  read runs once when the person who asked fetches the value on the
+  console's value page (`operations/approved_reveal.py`),
   and MEHO stores the result without the value. The Vault console's
   secret view sends the flag, so it shows "waiting for approval" with a
   link to the request and a "Show value" link to the console's value page
   (`/ui/secret-values/{id}`). The view sends the read only after a fresh
-  second sign-in ([approvals.md](approvals.md)). `meho secret read` prints the request
-  id and the command that gets the value after the approval:
-  `meho secret read --approval <id> --field <name>`.
+  second sign-in ([approvals.md](approvals.md)).
 
 #### Caller-address floor
 

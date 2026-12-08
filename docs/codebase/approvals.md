@@ -530,7 +530,9 @@ Two kinds of rows carry a keyed hash of a call's params:
     `meho_approvals_get`) carry the field (`false` when not asked). The
     console request window names it in the detail list on every status
     (`data-approval-reveal-secret`) and in the warning above Approve of a
-    pending request (`data-approval-gate-reveal-secret`). The in-order
+    pending request (`data-approval-gate-reveal-secret`). That warning says
+    that approving runs nothing: the operation runs once, when the person
+    who asked presses "Show value" (the words of `SHOW_VALUE_STEP`). The in-order
     window marks the step (`data-approval-in-order-reveal-secret`). The
     CLI prints the line "Hidden values: ..." in `meho approvals show` and
     in the prompt of `approve` for several requests or in order
@@ -963,7 +965,12 @@ What it resolves, all fail-open to `None`:
   and the originating `run_id`.
 - **blast radius** — the preview's blast-radius block when a preview
   produced one (destructive tier / #3312 preview parity), lifted off
-  `proposed_effect` so both surfaces render the same block.
+  `proposed_effect` so both surfaces render the same block. When
+  `TOPOLOGY_ESTATE_GRAPH=true`, the console approval review window also
+  shows a target-scoped affected-systems note from `topology/advisory.py`
+  anchored to the request's target (`allow_param_anchor=False`), never
+  steered by agent-supplied params; while the switch is off, the note is
+  omitted.
 - **summary** — a redacted plain-language "what will happen" sentence
   built from the operation's catalog summary (or the raw op id when no
   descriptor resolved) + the resolved subject + target.
@@ -2928,7 +2935,18 @@ for the person who asked, not a run. The code is in
   ([mcp.md](mcp.md#getting-an-approved-secret-value-on-mcp-mcp_reveal_fetch-off-by-default))
   call `fetch_approved_reveal`. It runs the
   operation through `resume_dispatch_after_approval(..., requester_fetch=True)`
-  and gives the value only in that one answer.
+  and gives the value only in that one answer. Only the fetch of the
+  console's value page gets the value: every other fetch is refused and
+  uses up nothing
+  ([redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-for-people-and-service-principals)).
+  So the answer to the approver (`next_step`) and the refusal of
+  `run_approved_request` name only the value page,
+  `/ui/secret-values/{id}`, and its "Show value" button: opening the
+  page runs nothing. The text of the REST route in the OpenAPI file says
+  that the route gives no value and that a fetch uses up nothing. It does
+  not say whether the approval was used or is too old, because the route
+  refuses before it checks that: the value page shows whether the value
+  can still be seen.
 - **The value page of the web console.** `/ui/secret-values/{id}`
   (`ui/routes/secret_values/`) shows the value of an approved request
   with `reveal_secret`, for every operation. It is the console's one
@@ -2998,7 +3016,8 @@ for the person who asked, not a run. The code is in
   together with `async: true` is refused before any run starts: HTTP 422
   `reveal_secret_with_async` on `POST /api/v1/operations/call`, and bad
   input (reason `reveal_secret_with_async`) on MCP `call_operation`. The
-  call runs at once, or through an approval.
+  answer says the rule: MEHO shows secret values only in the web
+  console, to a signed-in person.
 - **Once, and only for a short time.** The fetch must win the one-resumer
   claim, so a second fetch is refused (`reveal_already_used`). It must
   come within `APPROVAL_REVEAL_FETCH_WINDOW_SECONDS` (default 900, 15
@@ -3032,11 +3051,10 @@ for the person who asked, not a run. The code is in
     `not_request_owner`; another tenant and an unknown id get
     `approval_request_not_found`. A request stored with `reveal_secret` is
     refused with `is_a_reveal`; nothing is used up. Its text names only the
-    ways that give the answer of this operation: `POST
-    /api/v1/approvals/{id}/reveal` for every operation, MCP
-    `call_operation` with `approval_request_id` while `MCP_REVEAL_FETCH`
-    is on, and `meho secret read --approval` and the console button only
-    for `vault.kv.read`.
+    one place that gives the answer: the value page of the web console,
+    `/ui/secret-values/{id}`. The refusal comes before the check of the
+    approval, so the text promises no run: it says that the page shows
+    whether the value can still be seen.
   - **Size limit.** The answer of the run goes through the response size
     limit of every `call_operation` answer
     (`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`), on REST and on MCP. Over
@@ -3068,8 +3086,8 @@ for the person who asked, not a run. The code is in
     call ... --approval <id>` as the step. The approve and decide answers
     on REST carry the step in `dispatch_next_step`, and the command line
     prints that step. For a request stored with `reveal_secret`, the step
-    names the same ways as the `is_a_reveal` refusal above (one function,
-    `_reveal_ways`).
+    names the value page of the web console and its "Show value" button
+    (`_show_value_step`).
   - **Audit.** Each try writes one `approval.requester_run` audit row that
     names the request and the outcome; the run writes its own audit row.
     A try by another login of the same tenant writes a row with the
@@ -7016,7 +7034,7 @@ Full design: [`service-principal-grants.md`](service-principal-grants.md).
 
 ## Sandbox mode (#4622)
 
-Since release 0.50, MEHO makes no delete grant, and migration `0205`
+Since release 0.50, MEHO makes no delete grant, and migration `0206`
 ended every live one at the first start. The text below describes sandbox
 mode before release 0.50.
 

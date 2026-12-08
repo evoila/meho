@@ -40,7 +40,7 @@ with that target, so a target marked high risk counts
 refused. A target name pattern (`target_name_pattern`) is stored as
 before. A request for a run approval passes the same check. MEHO makes no
 sandbox delete grant any more. At the first start of 0.50, migration
-`0205` ended every live standing grant, sandbox delete grant and run
+`0206` ended every live standing grant, sandbox delete grant and run
 approval. The rules below (`never_covered_reason`, the delete sign, the
 credential refusals) still hold for an open row:
 a typed or multi-step operation that leaves out one of the nine facts
@@ -694,7 +694,7 @@ audit row (`service_read_scope.set` with the stored entries,
 ## Sandbox mode (#4622)
 
 Since release 0.50, MEHO makes no delete grant (grant create refuses it),
-and migration `0205` ended every live one at the first start. The text
+and migration `0206` ended every live one at the first start. The text
 below describes sandbox mode before release 0.50.
 
 Decision record: [`docs/decisions/sandbox-mode.md`](../decisions/sandbox-mode.md).

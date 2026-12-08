@@ -2156,20 +2156,31 @@ itself only. Other tenants keep the install default.
   `platform_admin` (403 `cross_tenant_requires_platform_admin`). The
   install default stays the `edit-op` / `enable` / `disable` paths,
   which need `platform_admin` for a built-in row (#3616).
-- **Which connector an id names.** The three REST routes read a
-  connector id with the function a call uses (`parse_connector_id` in
-  `operations/_lookup.py`). No other rule picks the connector. So a
-  setting written through a REST route is the one a call of the same id
-  obeys. The console review drawer reads an id in a second way: the
-  version starts at the first hyphen before a digit. For most ids both
-  readings are the same. When operations are stored under both readings
-  of one id (`acme-robot-2026-04`: implementation `acme-robot-2026` with
-  version `04` for a call, implementation `acme-robot` with version
-  `2026-04` for the drawer), the id names two connectors. Then every
-  read and write of a tenant setting under that id is refused, by the
-  REST routes with 409 `connector_id_ambiguous` and by the drawer with a
-  panel. The message names both readings, and nothing is stored
-  (`_connector_of_a_call` in `operations/tenant_operation_settings.py`).
+- **Which connector an id names.** One function finds the connector of a
+  tenant setting: `connector_of_a_call` in
+  `operations/tenant_operation_settings.py`. The three REST routes and
+  the console review drawer call it for every read and every write, and
+  it reads the id with the function a call uses (`parse_connector_id` in
+  `operations/_lookup.py`). So a setting is stored for the connector that
+  a call of the same id runs, whoever wrote it. The function also counts
+  the stored connectors the tenant can see that have exactly this id text
+  (`<implementation>-<version>`). It compares the whole text; it splits no
+  id.
+  - None, or one that a call of the id does not reach: not found (REST
+    404, a panel in the drawer). Example: a connector stored as
+    implementation `acme-robot` with version `2026-04`. A call reads the
+    id `acme-robot-2026-04` as `acme-robot-2026` with version `04`, so no
+    call reaches that connector, and it takes no tenant setting.
+  - One, and a call of the id reads it: that connector.
+  - Two or more: refused, by the REST routes with 409
+    `connector_id_ambiguous` and by the drawer with a panel. The message
+    names each connector with its version, and nothing is read or stored.
+    Example: `acme-2` with version `2026-04` and `acme-2-2026` with
+    version `04` are both `acme-2-2026-04`.
+
+  The drawer shows its tenant switches only when a tenant setting under
+  the id is one for the connector it loaded (`tenant_setting_reaches`).
+  So a row has no tenant switch where the write would find no connector.
 - **One writer at a time.** Every write of a tenant setting takes a row
   lock on the install-wide row of each operation it writes for, before it
   reads the tenant's stored setting: the two REST writes and the drawer
@@ -2204,8 +2215,8 @@ itself only. Other tenants keep the install default.
   stores the setting with its audit row. The copy is the one the person
   picked, else the only copy of the id; a request that names no copy of
   an id with more than one copy stores nothing and answers with the
-  dialog "Pick a copy". The write is for the product, version and
-  implementation of that copy, also when the version has a hyphen in it.
+  dialog "Pick a copy". The connector of the write is the one
+  `connector_of_a_call` finds (see "Which connector an id names").
   The form of an operation says where the page showed the row
   (`group=<group key>` or `row=ungrouped`), and the write is refused when
   the operation is not there at that moment (`require_row_as_shown`): no

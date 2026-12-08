@@ -32,15 +32,21 @@ module asks the same predicate (:func:`_resolve_builtin_connector`):
   its own). A call runs the built-in operation, so the tenant can turn it
   off, or on, with a tenant setting.
 
-A connector id is read with the function a call uses
-(:func:`~meho_backplane.operations._lookup.parse_connector_id`), so a
-setting written through a REST route is the one a call of the same id
-obeys. The console review drawer reads an id in a second way (the version
-starts at the first hyphen before a digit). When rows are stored under both
-readings of one id (``acme-robot-2026-04``), the id names two connectors:
-every read and write of a tenant setting under that id is refused with
-:class:`ConnectorIdTwoReadingsError`, which names both, and nothing is
-stored.
+One function finds the connector of an id, :func:`connector_of_a_call`. The
+REST routes and the console review drawer both call it, for a read and for
+a write, and it reads the id with the function a call uses
+(:func:`~meho_backplane.operations._lookup.parse_connector_id`). So a
+setting is stored for the connector that a call of the same id runs. The
+function also counts the stored connectors the tenant can see that have
+exactly this id text (``<implementation>-<version>``):
+
+* none, or one that a call of the id does not reach:
+  :class:`TenantOperationSettingNotFoundError`;
+* one, the connector a call of the id runs: that connector;
+* two or more (``acme-2`` with version ``2026-04`` and ``acme-2-2026``
+  with version ``04`` are both ``acme-2-2026-04``):
+  :class:`ConnectorIdAmbiguousError`, which names each of them, and nothing
+  is stored.
 
 The console review drawer sends, with a switch of one operation, the install
 default and the tenant setting its page showed (:class:`ShownSetting`). The
@@ -70,7 +76,7 @@ from datetime import UTC, datetime
 from typing import Any, Final
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import delete, select
+from sqlalchemy import and_, case, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
@@ -85,17 +91,19 @@ from meho_backplane.operations._lookup import parse_connector_id, visible_scope_
 
 __all__ = [
     "OP_TENANT_OPERATION_SETTING",
-    "ConnectorIdTwoReadingsError",
+    "ConnectorIdAmbiguousError",
     "ShownSetting",
     "TenantOperationSettingItem",
     "TenantOperationSettingNotFoundError",
     "TenantOperationSettingsResponse",
     "TenantOwnsConnectorError",
     "TenantSettingChangedError",
+    "connector_of_a_call",
     "list_operation_settings",
     "load_tenant_settings",
     "set_group_setting",
     "set_operation_setting",
+    "tenant_setting_reaches",
 ]
 
 #: Audit op id for a change of a tenant's own on/off setting.
@@ -122,18 +130,18 @@ class TenantOwnsConnectorError(Exception):
         super().__init__(self.message)
 
 
-class ConnectorIdTwoReadingsError(Exception):
-    """The connector id reads as two stored connectors, so it names no one of them."""
+class ConnectorIdAmbiguousError(Exception):
+    """The connector id is the id text of two or more stored connectors."""
 
-    def __init__(
-        self, connector_id: str, called: tuple[str, str, str], other: tuple[str, str, str]
-    ) -> None:
+    def __init__(self, connector_id: str, connectors: list[tuple[str, str]]) -> None:
+        named = ", and ".join(
+            f"{name!r} with version {version!r}" if version else f"{name!r} with no version"
+            for name, version in connectors
+        )
         self.message = (
-            f"connector id {connector_id!r} can be read in two ways, and operations are "
-            f"stored under both: implementation {called[2]!r} with version {called[1]!r} "
-            f"(the one a call of this id runs), and implementation {other[2]!r} with "
-            f"version {other[1]!r}. MEHO reads and stores no tenant setting under an id "
-            "that names two connectors."
+            f"connector id {connector_id!r} is the id of {len(connectors)} stored "
+            f"connectors: {named}. MEHO reads and stores no tenant setting under an id "
+            "that names more than one connector."
         )
         super().__init__(self.message)
 
@@ -216,48 +224,91 @@ async def load_tenant_settings(
     return dict(rows.tuples().all())
 
 
-async def _connector_of_a_call(
+async def _stored_connectors_with_id(
+    session: AsyncSession, *, tenant_id: uuid.UUID, connector_id: str
+) -> list[tuple[str, str]]:
+    """Return ``(name, version)`` of each stored connector whose id text is *connector_id*.
+
+    A stored connector is one that has a group or an operation the tenant
+    can see: an install-wide row, or a row of the tenant. Its id text is
+    ``<implementation>-<version>``, or the product for a connector with no
+    version. No part of *connector_id* is split off here: the text of each
+    stored connector is compared with it as a whole. Copies of one
+    connector (the install-wide one, the tenant's own, one under a former
+    product name) have one name and one version, so they count once.
+    """
+    connectors: set[tuple[str, str]] = set()
+    for model in (EndpointDescriptor, OperationGroup):
+        versioned = and_(model.impl_id != "", model.version != "")
+        id_text = case(
+            (versioned, model.impl_id + "-" + model.version),
+            else_=model.product,
+        )
+        rows = await session.execute(
+            select(
+                case((versioned, model.impl_id), else_=model.product),
+                model.version,
+            )
+            .where(
+                or_(model.tenant_id.is_(None), model.tenant_id == tenant_id),
+                id_text == connector_id,
+            )
+            .distinct()
+        )
+        connectors.update((str(name), str(version)) for name, version in rows.all())
+    return sorted(connectors)
+
+
+async def connector_of_a_call(
     session: AsyncSession, *, tenant_id: uuid.UUID, connector_id: str
 ) -> tuple[str, str, str]:
-    """Return the ``(product, version, impl_id)`` that a call of *connector_id* uses.
+    """Return the ``(product, version, impl_id)`` of the stored connector *connector_id* names.
 
-    The id is read with the function a call uses
-    (:func:`~meho_backplane.operations._lookup.parse_connector_id`); no
-    other reading picks the connector. The console review drawer reads an
-    id in a second way
-    (:func:`~meho_backplane.operations.ingest.parser.parse_connector_id`:
-    the version starts at the first hyphen before a digit). When that
-    reading is another connector, and the tenant or the install has rows
-    stored under both, the id names two connectors and
-    :class:`ConnectorIdTwoReadingsError` is raised. Most ids have one
-    reading, and no row is read for them here.
+    The one way to find the connector of a tenant setting: the REST routes
+    and the console review drawer call it for every read and write. The id
+    is read with the function a call uses
+    (:func:`~meho_backplane.operations._lookup.parse_connector_id`), so the
+    answer is the connector that a call of the same id runs.
+
+    The stored connectors the tenant can see that have exactly this id
+    text are counted (:func:`_stored_connectors_with_id`):
+
+    * two or more: :class:`ConnectorIdAmbiguousError`, which names each;
+    * none, or one that is not the connector a call of the id reads:
+      :class:`TenantOperationSettingNotFoundError`;
+    * one, and a call of the id reads it: that connector.
     """
-    # Imported here: the ingest package imports this module for the review
-    # payload, so a top-level import would be circular.
-    from meho_backplane.operations.ingest._internals import ConnectorScope, scope_has_rows
-    from meho_backplane.operations.ingest.parser import parse_connector_id as read_as_drawer
+    stored = await _stored_connectors_with_id(
+        session, tenant_id=tenant_id, connector_id=connector_id
+    )
+    if len(stored) > 1:
+        raise ConnectorIdAmbiguousError(connector_id, stored)
+    product, version, impl_id = parse_connector_id(connector_id)
+    if (impl_id or product, version) not in stored:
+        raise TenantOperationSettingNotFoundError(
+            f"connector {connector_id!r} not found: a call of this id finds no connector"
+        )
+    return product, version, impl_id
 
-    called = parse_connector_id(connector_id)
-    try:
-        other = read_as_drawer(connector_id)
-    except ValueError:
-        return called
-    if other == called:
-        return called
 
-    async def _stored(triple: tuple[str, str, str]) -> bool:
-        product, version, impl_id = triple
-        for scope_tenant in (tenant_id, None):
-            scope = ConnectorScope(
-                product=product, version=version, impl_id=impl_id, tenant_id=scope_tenant
+async def tenant_setting_reaches(
+    *, tenant_id: uuid.UUID, connector_id: str, connector: tuple[str, str, str]
+) -> bool:
+    """Whether a tenant setting under *connector_id* is one for *connector*.
+
+    *connector* is the ``(product, version, impl_id)`` a page loaded. The
+    console review drawer shows its tenant switches only when this is
+    true, so it shows none for a connector that no call of the id reaches,
+    and none for an id that names two stored connectors.
+    """
+    async with get_sessionmaker()() as session:
+        try:
+            found = await connector_of_a_call(
+                session, tenant_id=tenant_id, connector_id=connector_id
             )
-            if await scope_has_rows(session, scope):
-                return True
-        return False
-
-    if await _stored(called) and await _stored(other):
-        raise ConnectorIdTwoReadingsError(connector_id, called, other)
-    return called
+        except (ConnectorIdAmbiguousError, TenantOperationSettingNotFoundError):
+            return False
+    return found == connector
 
 
 async def _resolve_builtin_connector(
@@ -265,14 +316,11 @@ async def _resolve_builtin_connector(
     *,
     tenant_id: uuid.UUID,
     connector_id: str,
-    connector: tuple[str, str, str] | None = None,
 ) -> tuple[str, str, str]:
     """Return the connector triple; refuse where a call does not run the built-in rows.
 
-    The id is read as a call reads it (:func:`_connector_of_a_call`, which
-    refuses an id that names two stored connectors). *connector* is
-    ``(product, version, impl_id)`` of the copy the console review drawer
-    loaded; the drawer writes for that copy.
+    The connector is found by :func:`connector_of_a_call`, which refuses an
+    id that names no stored connector, or more than one.
 
     Which rows a call of the tenant uses is asked from the predicate of
     dispatch itself
@@ -284,8 +332,9 @@ async def _resolve_builtin_connector(
     * The built-in rows: the triple is returned. So a tenant that a call
       runs a built-in operation for can always turn that operation off.
     """
-    called = await _connector_of_a_call(session, tenant_id=tenant_id, connector_id=connector_id)
-    product, version, impl_id = connector or called
+    product, version, impl_id = await connector_of_a_call(
+        session, tenant_id=tenant_id, connector_id=connector_id
+    )
     used_by_a_call = await session.execute(
         select(EndpointDescriptor.tenant_id)
         .where(
@@ -449,7 +498,6 @@ async def set_operation_setting(
     connector_id: str,
     op_id: str,
     enabled: bool | None,
-    connector: tuple[str, str, str] | None = None,
     session: AsyncSession | None = None,
     shown: ShownSetting | None = None,
 ) -> TenantOperationSettingItem:
@@ -457,9 +505,8 @@ async def set_operation_setting(
 
     ``enabled=None`` removes the setting, so the tenant uses the install
     default again. The caller has already checked that *operator* may act
-    on *tenant_id*. Returns the operation with both values. *connector* is
-    the ``(product, version, impl_id)`` of the copy the console review
-    drawer loaded; without it the id is read as a call reads it.
+    on *tenant_id*. Returns the operation with both values. The connector
+    is the one :func:`connector_of_a_call` finds for *connector_id*.
     With *session*, the write and its audit row go into the caller's
     transaction, and the caller commits (the console review drawer).
     With *shown* (the values a page showed), the write stores nothing and
@@ -474,14 +521,13 @@ async def set_operation_setting(
                 connector_id=connector_id,
                 op_id=op_id,
                 enabled=enabled,
-                connector=connector,
                 session=own,
                 shown=shown,
             )
             await own.commit()
         return item
     triple = await _resolve_builtin_connector(
-        session, tenant_id=tenant_id, connector_id=connector_id, connector=connector
+        session, tenant_id=tenant_id, connector_id=connector_id
     )
     ops = await _load_builtin_ops(
         session,
@@ -534,7 +580,6 @@ async def set_group_setting(
     connector_id: str,
     group_key: str,
     enabled: bool | None,
-    connector: tuple[str, str, str] | None = None,
     session: AsyncSession | None = None,
 ) -> list[TenantOperationSettingItem]:
     """Set *tenant_id*'s own setting for every built-in operation in one group.
@@ -543,8 +588,8 @@ async def set_group_setting(
     operation in the group, the way the install-default group enable
     cascades onto each operation. ``enabled=None`` removes the settings.
     One audit row covers the whole group. Returns the group's operations.
-    *connector* is the ``(product, version, impl_id)`` of the copy the
-    console review drawer loaded; without it the id is read as a call reads it.
+    The connector is the one :func:`connector_of_a_call` finds for
+    *connector_id*.
     With *session*, the write and its audit row go into the caller's
     transaction, and the caller commits (the console review drawer).
     """
@@ -556,13 +601,12 @@ async def set_group_setting(
                 connector_id=connector_id,
                 group_key=group_key,
                 enabled=enabled,
-                connector=connector,
                 session=own,
             )
             await own.commit()
         return items
     product, version, impl_id = await _resolve_builtin_connector(
-        session, tenant_id=tenant_id, connector_id=connector_id, connector=connector
+        session, tenant_id=tenant_id, connector_id=connector_id
     )
     group_id = (
         await session.execute(

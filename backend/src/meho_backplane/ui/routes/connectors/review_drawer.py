@@ -82,6 +82,7 @@ from meho_backplane.operations.ingest.payload import (
     ConnectorReviewOp,
     ConnectorReviewPayload,
 )
+from meho_backplane.operations.tenant_operation_settings import tenant_setting_reaches
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
 from meho_backplane.ui.reason import clean_reason
@@ -175,6 +176,21 @@ def op_id_of_form(op_id: str | None) -> str:
     if not op_id:
         raise HTTPException(status_code=422, detail="send op_id: the operation of the row")
     return op_id
+
+
+async def _tenant_switches_reach(
+    connector_id: str, operator: Operator, payload: ConnectorReviewPayload
+) -> bool:
+    """Whether a tenant setting under *connector_id* is one for the connector of *payload*.
+
+    The drawer shows its tenant switches only then
+    (:func:`~meho_backplane.operations.tenant_operation_settings.tenant_setting_reaches`).
+    """
+    return await tenant_setting_reaches(
+        tenant_id=operator.tenant_id,
+        connector_id=connector_id,
+        connector=(payload.product, payload.version, payload.impl_id),
+    )
 
 
 def _copy_context(prefer: CopyName | None) -> dict[str, Any]:
@@ -448,6 +464,8 @@ async def render_group_body(
     show the risk level and the approval setting read-only: they hold for
     both copies of the operation, and the switches of the tenant's own
     setting are not shown: the tenant's own copy is the one MEHO calls.
+    They are not shown either when a tenant setting under this id is not
+    one for the loaded connector (:func:`_tenant_switches_reach`).
     """
     _validate_connector_id(connector_id)
     _validate_group_key(group_key)
@@ -495,7 +513,11 @@ async def render_group_body(
         "attributes": attributes,
         "is_tenant_admin": is_tenant_admin and writable,
         "tenant_settable": (
-            is_tenant_admin and writable and payload.tenant_id is None and not shared
+            is_tenant_admin
+            and writable
+            and payload.tenant_id is None
+            and not shared
+            and await _tenant_switches_reach(connector_id, operator, payload)
         ),
         "can_confirm": writable and (is_tenant_admin or operator.platform_admin),
         "op_policy_shared": shared,
@@ -725,14 +747,21 @@ async def _render_edited_row(
     and the re-read) renders a 404 panel rather than a blank row. The row
     keeps MEHO's suggestion of the attributes, as the group body shows it.
     *state_changed* is the line of a tenant switch that stored nothing.
+    A connector the drawer cannot read now gets the same panel as an
+    operation that is gone.
     """
-    payload = await get_review_endpoint(
-        connector_id=connector_id,
-        operator=operator,
-        prefer=prefer,
-    )
-    edited = _find_op(payload, op_id)
-    if edited is None:
+    try:
+        payload: ConnectorReviewPayload | None = await get_review_endpoint(
+            connector_id=connector_id,
+            operator=operator,
+            prefer=prefer,
+        )
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        payload = None
+    edited = _find_op(payload, op_id) if payload is not None else None
+    if payload is None or edited is None:
         what = "was not changed and" if state_changed else "was edited but"
         return _render_error_panel(
             request,
@@ -751,7 +780,11 @@ async def _render_edited_row(
         is_tenant_admin=True,
         csrf_token=csrf_token,
         warnings=warnings,
-        tenant_settable=payload.tenant_id is None and not shared,
+        tenant_settable=(
+            payload.tenant_id is None
+            and not shared
+            and await _tenant_switches_reach(connector_id, operator, payload)
+        ),
         group_key=group_key,
         prefer=picked_copy(prefer, connector_id, payload.tenant_id, payload.product),
         op_policy_shared=shared,

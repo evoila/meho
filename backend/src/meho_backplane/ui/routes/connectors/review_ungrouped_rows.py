@@ -31,7 +31,10 @@ from meho_backplane.operations.ingest.exceptions import (
 )
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.ingest.ungrouped_confirm import UngroupedOperation
-from meho_backplane.operations.tenant_operation_settings import load_tenant_settings
+from meho_backplane.operations.tenant_operation_settings import (
+    load_tenant_settings,
+    tenant_setting_reaches,
+)
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import mint_csrf_token
 from meho_backplane.ui.routes.connectors.review_copy import (
@@ -69,13 +72,22 @@ async def _row_rights(
     under a former product name. The install switch of an install-wide
     import also needs a platform admin, because the edit of an install-wide
     operation does. The tenant setting is for an install-wide import only,
-    and not while the tenant holds its own copy of the connector.
+    not while the tenant holds its own copy of the connector, and only when
+    a tenant setting under this id is one for the loaded connector
+    (:func:`~meho_backplane.operations.tenant_operation_settings.tenant_setting_reaches`).
     """
     if operator.tenant_role is not TenantRole.TENANT_ADMIN or loaded == "legacy":
         return False, False
     if scope.tenant_id is not None:
         return True, False
-    return operator.platform_admin, not await op_policy_shared(connector_id, operator)
+    tenant_settable = not await op_policy_shared(
+        connector_id, operator
+    ) and await tenant_setting_reaches(
+        tenant_id=operator.tenant_id,
+        connector_id=connector_id,
+        connector=(scope.product, scope.version, scope.impl_id),
+    )
+    return operator.platform_admin, tenant_settable
 
 
 async def ungrouped_rows_context(

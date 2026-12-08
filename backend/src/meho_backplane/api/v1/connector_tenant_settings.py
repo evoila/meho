@@ -27,18 +27,21 @@ Tenant scoping: every route acts on the caller's own tenant. The optional
 ``platform_admin`` (403 ``cross_tenant_requires_platform_admin`` otherwise,
 :func:`~meho_backplane.auth.rbac.authorize_tenant_scope`).
 
-``connector_id`` is read with the function a call uses
-(:func:`~meho_backplane.operations._lookup.parse_connector_id`), so a
-setting written here is the one a call of the same id obeys.
+``connector_id`` names the connector that a call of the same id runs. One
+function finds it for these routes and for the console review drawer
+(:func:`~meho_backplane.operations.tenant_operation_settings.connector_of_a_call`),
+so a setting written here is the one a call obeys, and the one the drawer
+shows.
 
-Errors: 404 when the connector has no built-in operations or the operation /
-group does not exist; 409 ``tenant_owns_connector`` when the tenant has an
+Errors: 404 when no stored connector has this id as a call reads it, when
+the connector has no built-in operations, or when the operation / group
+does not exist; 409 ``tenant_owns_connector`` when the tenant has an
 operation row of its own for the connector (a call then runs the tenant's
 rows, and its own rows are the switch); 409 ``connector_id_ambiguous`` when
-operations are stored under two readings of the id (the message names
-both, and nothing is stored). A tenant that a call runs a built-in
-operation for can always turn it off here. Every change writes one audit
-row (``meho_connector_tenant_setting``).
+two or more stored connectors have this id text (the message names each
+of them, and nothing is read or stored). A tenant that a call runs a
+built-in operation for can always turn it off here. Every change writes
+one audit row (``meho_connector_tenant_setting``).
 """
 
 from __future__ import annotations
@@ -52,7 +55,7 @@ from pydantic import BaseModel, ConfigDict
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import authorize_tenant_scope, require_role
 from meho_backplane.operations.tenant_operation_settings import (
-    ConnectorIdTwoReadingsError,
+    ConnectorIdAmbiguousError,
     TenantOperationSettingItem,
     TenantOperationSettingNotFoundError,
     TenantOperationSettingsResponse,
@@ -103,23 +106,21 @@ class TenantGroupSettingResponse(BaseModel):
 #: The refusals of the tenant-settings logic that a route maps to an answer.
 _SERVICE_ERRORS = (
     TenantOwnsConnectorError,
-    ConnectorIdTwoReadingsError,
+    ConnectorIdAmbiguousError,
     TenantOperationSettingNotFoundError,
 )
 
 
 def _http_error(
-    exc: TenantOwnsConnectorError
-    | ConnectorIdTwoReadingsError
-    | TenantOperationSettingNotFoundError,
+    exc: TenantOwnsConnectorError | ConnectorIdAmbiguousError | TenantOperationSettingNotFoundError,
 ) -> HTTPException:
-    """Map a service error to 409 (the tenant's own rows, or an id with two readings) or 404."""
+    """Map a service error to 409 (the tenant's own rows, or an id of two connectors) or 404."""
     if isinstance(exc, TenantOwnsConnectorError):
         return HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
             detail={"detail": "tenant_owns_connector", "message": exc.message},
         )
-    if isinstance(exc, ConnectorIdTwoReadingsError):
+    if isinstance(exc, ConnectorIdAmbiguousError):
         return HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
             detail={"detail": "connector_id_ambiguous", "message": exc.message},

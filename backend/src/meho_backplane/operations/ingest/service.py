@@ -207,6 +207,7 @@ from meho_backplane.operations.op_policy import (
 from meho_backplane.operations.tenant_operation_settings import (
     ShownSetting,
     TenantOwnsConnectorError,
+    connector_of_a_call,
     load_tenant_settings,
     set_group_setting,
     set_operation_setting,
@@ -1003,8 +1004,12 @@ class ReviewService:
         prefer: CopyName | None,
         *,
         policy_edit: bool = False,
+        scope: ConnectorScope | None = None,
     ) -> None:
         """Refuse a console write (*one_copy_only*), before its commit, that the copies forbid.
+
+        *scope* is the tenant scope of a write that found its connector
+        already; without it the id is read here (:meth:`_resolve_scope`).
 
         * *prefer* is ``None``: the write named no copy, and the id has more
           than one copy. :class:`AmbiguousConnectorScopeError` rolls the write
@@ -1019,7 +1024,7 @@ class ReviewService:
         """
         if not one_copy_only or (prefer is not None and not policy_edit):
             return
-        scope = self._resolve_scope(connector_id, tenant_id)
+        scope = scope or self._resolve_scope(connector_id, tenant_id)
         copies = await find_copies(session, scope)
         if len(copies) < 2:
             return
@@ -2018,9 +2023,13 @@ class ReviewService:
         :class:`ValueError`. Without *op_id*: the setting of every operation
         of the group *group_key*. ``enabled=None`` removes the setting.
 
-        One transaction does all of it, after it takes the lock of an import
-        of the connector: it finds the copy (*prefer*, else the only copy of
-        the id, :meth:`_resolve_writable_scope`), refuses while the tenant
+        One transaction does all of it. It finds the connector with the one
+        function every reader and writer of a tenant setting uses
+        (:func:`~meho_backplane.operations.tenant_operation_settings.connector_of_a_call`:
+        the connector a call of the id runs), so this method splits no id
+        itself. Then it takes the lock of an import of that connector, picks
+        the copy (*prefer*, else the only copy of the id,
+        :meth:`_resolve_picked_copy`), refuses while the tenant
         holds its own copy of the connector (a group or an operation of its
         own, :func:`~meho_backplane.operations.ingest.connector_copies.tenant_holds_copy`:
         the drawer shows no tenant switch then), checks that the operation
@@ -2037,17 +2046,17 @@ class ReviewService:
             raise ValueError("a switch of one operation needs the values the page showed")
         tenant_id = self._operator.tenant_id
         async with self._sessionmaker()() as session:
-            scope = await self._resolve_writable_scope(
-                connector_id,
-                tenant_id,
-                session,
-                probe=scope_has_rows,
-                builtin_needs_platform_admin=False,
-                prefer=prefer,
-                one_copy_only=True,
+            product, version, impl_id = await connector_of_a_call(
+                session, tenant_id=tenant_id, connector_id=connector_id
             )
-            connector = (scope.product, scope.version, scope.impl_id)
-            if await tenant_holds_copy(session, replace(scope, tenant_id=tenant_id)):
+            own = ConnectorScope(
+                product=product, version=version, impl_id=impl_id, tenant_id=tenant_id
+            )
+            await self._lock_copies_for_console_write(session, own, True)
+            scope = await self._resolve_picked_copy(
+                connector_id, own, session, prefer, scope_has_rows, False
+            )
+            if await tenant_holds_copy(session, own):
                 raise TenantOwnsConnectorError(connector_id)
             if op_id is not None:
                 await require_row_as_shown(session, scope, op_id, group_key)
@@ -2057,7 +2066,6 @@ class ReviewService:
                     connector_id=connector_id,
                     op_id=op_id,
                     enabled=enabled,
-                    connector=connector,
                     session=session,
                     shown=shown,
                 )
@@ -2068,10 +2076,11 @@ class ReviewService:
                     connector_id=connector_id,
                     group_key=group_key,
                     enabled=enabled,
-                    connector=connector,
                     session=session,
                 )
-            await self._check_copies_before_commit(connector_id, tenant_id, session, True, prefer)
+            await self._check_copies_before_commit(
+                connector_id, tenant_id, session, True, prefer, scope=own
+            )
             await session.commit()
 
     async def ungrouped_operations(

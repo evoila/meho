@@ -40,7 +40,6 @@ from meho_backplane.db.models import (
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations import dispatch
 from meho_backplane.operations._lookup import parse_connector_id
-from meho_backplane.operations.ingest.parser import parse_connector_id as read_as_the_drawer
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.meta_tools import list_operation_groups, search_operations
 from meho_backplane.operations.tenant_operation_settings import (
@@ -569,59 +568,129 @@ async def test_a_rest_write_for_an_id_with_two_stored_readings_is_refused_and_na
     assert call.status == "ok", call.error
 
 
-#: Parts of a generated connector id: words, then numbers with dots.
-_ID_WORDS = ("acme", "robot")
-_ID_NUMBERS = ("2026", "04", "3.x")
-
-
-def _generated_ids() -> list[tuple[str, int]]:
-    """Connector ids built from parts with dashes and dots, each with a second way to split it.
-
-    An id is one or two words, then two numbers, joined by dashes. The
-    second item is the dash where the second stored copy splits the id into
-    implementation and version; the first copy splits it the way a call
-    does.
-    """
-    ids: list[tuple[str, int]] = []
-    for words in (_ID_WORDS[:1], _ID_WORDS):
-        for numbers in itertools.permutations(_ID_NUMBERS, 2):
-            connector_id = "-".join((*words, *numbers))
-            called = parse_connector_id(connector_id)
-            dashes = [at for at, sign in enumerate(connector_id) if sign == "-"]
-            ids += [(connector_id, at) for at in dashes if connector_id[:at] != called[2]]
-    return ids
-
-
-def _split(connector_id: str, at: int) -> tuple[str, str, str]:
-    """The ``(product, version, impl_id)`` of *connector_id* split at the dash *at*."""
-    impl_id = connector_id[:at]
-    return impl_id.split("-", 1)[0], connector_id[at + 1 :], impl_id
-
-
-@pytest.mark.parametrize(("connector_id", "at"), _generated_ids())
 @pytest.mark.asyncio
-async def test_a_rest_write_for_a_generated_id_changes_what_a_call_runs_or_is_refused(
-    embedding_service: AsyncMock, connector_id: str, at: int
+async def test_a_rest_write_for_two_stored_connectors_with_one_id_text_is_refused(
+    embedding_service: AsyncMock,
 ) -> None:
     await _register(embedding_service)
-    called = parse_connector_id(connector_id)
-    other = _split(connector_id, at)
-    await _copy_of_the_list_op(called)
-    await _copy_of_the_list_op(other)
+    connector_id = "acme-2-2026-04"
+    # Two stored connectors: "acme-2" with version "2026-04", and "acme-2-2026"
+    # with version "04". The id text of both is "acme-2-2026-04".
+    await _copy_of_the_list_op(("acme", "2026-04", "acme-2"))
+    await _copy_of_the_list_op(("acme", "04", "acme-2-2026"))
 
-    write = _api("PUT", connector_id, f"/operations/{_LIST_OP}", {"enabled": False})
+    one = _api("PUT", connector_id, f"/operations/{_LIST_OP}", {"enabled": False})
+    group = _api("PUT", connector_id, f"/groups/{_GROUP}", {"enabled": False})
+    listed = _api("GET", connector_id)
     call = await _call_of(connector_id)
-    stored = await _stored_settings()
 
-    if write.status_code == 200:
-        # The write changed the connector that the call then used, and only that one.
-        assert (call.status, call.extras["error_code"]) == ("error", "unknown_op")
-        assert stored == {(called[2], called[1], False)}
-    else:
-        # Refused: nothing is stored, and the call runs as before.
-        assert write.status_code == 409, write.text
-        assert write.json()["detail"]["detail"] == "connector_id_ambiguous"
+    for refused in (one, group, listed):
+        assert refused.status_code == 409, refused.text
+        detail = refused.json()["detail"]
+        assert detail["detail"] == "connector_id_ambiguous"
+        for part in ("'acme-2'", "'2026-04'", "'acme-2-2026'", "'04'"):
+            assert part in detail["message"]
+    # Neither connector changed, and the call runs as it did.
+    assert await _stored_settings() == set()
+    assert await _audit_rows() == []
+    assert call.status == "ok", call.error
+
+
+#: Parts of a generated connector: names and versions with dashes, dots and digits.
+_NAMES = ("acme", "acme-2", "acme-2-2026", "acme.2")
+_VERSIONS = ("04", "2026-04", "2026.04", "2-2026-04")
+
+
+def id_text(connector: tuple[str, str]) -> str:
+    """The id text of a stored connector ``(name, version)``."""
+    return "-".join(connector)
+
+
+def stored_triple(connector: tuple[str, str]) -> tuple[str, str, str]:
+    """The ``(product, version, impl_id)`` a connector ``(name, version)`` is stored under."""
+    name, version = connector
+    return name.split("-", 1)[0], version, name
+
+
+def connector_pairs() -> list[tuple[tuple[str, str], tuple[str, str]]]:
+    """Every pair of generated connectors whose id texts are equal or differ by one sign."""
+
+    def close(one: str, other: str) -> bool:
+        return len(one) == len(other) and sum(a != b for a, b in zip(one, other, strict=True)) < 2
+
+    connectors = list(itertools.product(_NAMES, _VERSIONS))
+    return [
+        (one, other)
+        for one, other in itertools.combinations(connectors, 2)
+        if close(id_text(one), id_text(other))
+    ]
+
+
+def expected_answer(
+    connector_id: str, stored: tuple[tuple[str, str], ...]
+) -> tuple[str, tuple[str, str, str] | None]:
+    """What every reader of *connector_id* must answer, and the connector it then means.
+
+    ``refused``: two or more of the *stored* connectors have this id text.
+    ``this one``: one has it, and it is the connector a call of the id reads.
+    ``not found``: any other case.
+    """
+    named = [connector for connector in stored if id_text(connector) == connector_id]
+    if len(named) > 1:
+        return "refused", None
+    called = parse_connector_id(connector_id)
+    if named and stored_triple(named[0]) == called:
+        return "this one", called
+    return "not found", None
+
+
+def _pair_id(pair: tuple[tuple[str, str], tuple[str, str]]) -> str:
+    return " + ".join(f"{name}@{version}" for name, version in pair)
+
+
+@pytest.mark.parametrize("pair", connector_pairs(), ids=_pair_id)
+@pytest.mark.asyncio
+async def test_the_rest_routes_and_a_call_agree_on_every_generated_connector_id(
+    embedding_service: AsyncMock, pair: tuple[tuple[str, str], tuple[str, str]]
+) -> None:
+    await _register(embedding_service)
+    for connector in pair:
+        await _copy_of_the_list_op(stored_triple(connector))
+
+    for connector_id in dict.fromkeys(id_text(connector) for connector in pair):
+        answer, called = expected_answer(connector_id, pair)
+        before = await _call_of(connector_id)
+        write = _api("PUT", connector_id, f"/operations/{_LIST_OP}", {"enabled": False})
+        listed = _api("GET", connector_id)
+        after = await _call_of(connector_id)
+        stored = await _stored_settings()
+
+        if answer == "this one":
+            # The write changed the connector that the call runs, and only that one.
+            assert called is not None
+            assert (write.status_code, listed.status_code) == (200, 200), write.text
+            assert [item["op_id"] for item in listed.json()["items"]] == [_LIST_OP]
+            assert before.status == "ok", before.error
+            assert (after.status, after.extras["error_code"]) == ("error", "unknown_op")
+            assert stored == {(called[2], called[1], False)}
+            back = _api("PUT", connector_id, f"/operations/{_LIST_OP}", {"enabled": None})
+            assert back.status_code == 200, back.text
+            continue
+        code = 409 if answer == "refused" else 404
+        assert (write.status_code, listed.status_code) == (code, code), (answer, write.text)
+        if answer == "refused":
+            for refused in (write, listed):
+                detail = refused.json()["detail"]
+                assert detail["detail"] == "connector_id_ambiguous"
+                for name, version in pair:
+                    assert repr(name) in detail["message"]
+                    assert repr(version) in detail["message"]
+        else:
+            # A call of the id finds no connector either.
+            assert before.status == "error"
+        # Nothing is stored, and the call answers as it did.
         assert stored == set()
-        assert call.status == "ok", call.error
-    # The id is refused exactly when the second copy is the reading of the review drawer.
-    assert (write.status_code == 409) == (other == read_as_the_drawer(connector_id))
+        assert (after.status, after.extras.get("error_code")) == (
+            before.status,
+            before.extras.get("error_code"),
+        )

@@ -37,6 +37,12 @@ builds no second write.
 **Each write is one step.** One transaction takes the lock of an import of
 the connector, and then:
 
+* finds the connector of a tenant setting with the function the REST
+  routes of the tenant settings use
+  (:func:`~meho_backplane.operations.tenant_operation_settings.connector_of_a_call`):
+  the connector that a call of the id runs. An id that no call reaches
+  finds no connector, and an id that two stored connectors have is
+  refused with a line that names each of them.
 * finds the copy: the one the ``prefer`` value of the drawer names
   (:mod:`~meho_backplane.ui.routes.connectors.review_copy`), else the only
   copy of the id. A request that names no copy of an id stored in more than
@@ -93,7 +99,7 @@ from meho_backplane.operations.ingest.exceptions import (
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.ingest.shown_rows import RowNotAsShownError
 from meho_backplane.operations.tenant_operation_settings import (
-    ConnectorIdTwoReadingsError,
+    ConnectorIdAmbiguousError,
     ShownSetting,
     TenantOperationSettingNotFoundError,
     TenantOwnsConnectorError,
@@ -141,7 +147,7 @@ _UNGROUPED_RESULT_SLOT: Final[str] = "next [data-ungrouped-op-result]"
 #: The refusals of a tenant setting; nothing is stored.
 _SETTING_REFUSALS: Final = (
     TenantOwnsConnectorError,
-    ConnectorIdTwoReadingsError,
+    ConnectorIdAmbiguousError,
     TenantOperationSettingNotFoundError,
     RowNotAsShownError,
     AmbiguousConnectorScopeError,
@@ -249,8 +255,8 @@ async def submit_op_tenant_setting(
     one step
     (:meth:`~meho_backplane.operations.ingest.service.ReviewService.set_shown_tenant_setting`).
     A refusal (a tenant with its own copy of the connector, a connector id
-    that names two stored connectors, an operation that is not where the
-    page showed it, an unknown operation) is a panel
+    that no call reaches or that two stored connectors have, an operation
+    that is not where the page showed it, an unknown operation) is a panel
     in the row, and nothing is stored. When the stored state is not the
     shown one, nothing is stored either, and the answer is the row again
     with the stored state and one line that says so.
@@ -325,6 +331,8 @@ async def submit_group_tenant_setting(
     The write is one step
     (:meth:`~meho_backplane.operations.ingest.service.ReviewService.set_shown_tenant_setting`).
     A refusal is a panel next to the group's switches, and nothing is stored.
+    When the setting is stored and the drawer cannot read the group now, a
+    panel says that the setting is stored.
     """
     _validate_connector_id(connector_id)
     _validate_group_key(group_key)
@@ -347,7 +355,7 @@ async def submit_group_tenant_setting(
         tenant_id=str(operator.tenant_id),
         operator_sub=operator.sub,
     )
-    return await render_group_body(
+    body = await render_group_body(
         request,
         connector_id=connector_id,
         group_key=group_key,
@@ -355,6 +363,17 @@ async def submit_group_tenant_setting(
         operator=operator,
         is_tenant_admin=True,
         prefer=prefer,
+    )
+    if body.status_code != 404:
+        return body
+    return confirm_panel(
+        request,
+        title="Switched",
+        message=(
+            f"The setting of the group {group_key!r} is stored, but the review drawer "
+            f"cannot show the group of {connector_id!r} now. Open the drawer again."
+        ),
+        target=_GROUP_RESULT_SLOT,
     )
 
 

@@ -170,8 +170,8 @@ def test_page_lists_the_risk_level_edits(monkeypatch: pytest.MonkeyPatch) -> Non
     with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, csrf):
         empty = client.get("/ui/policy")
         edit = client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"safety_level": "dangerous", "reason": "touches shared storage"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "safety_level": "dangerous", "reason": "touches shared storage"},
             headers=_edit_headers(csrf),
         )
         page = client.get("/ui/policy")
@@ -197,8 +197,8 @@ def test_page_has_no_save_and_no_form(monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
     with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, csrf):
         client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"safety_level": "dangerous"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "safety_level": "dangerous"},
             headers=_edit_headers(csrf),
         )
         response = client.get("/ui/policy")

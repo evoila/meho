@@ -9,16 +9,6 @@
 //
 //   - `meho secret move --from <kind>:<ref> --to <kind>:<ref> --reason R`
 //     → secret.move
-//   - `meho secret read --target <vault> <mount> <path> --field <f>`
-//     → vault.kv.read (client-side field extraction)
-//
-// The `read` verb is the odd one out in this tree: it does NOT dispatch
-// against the synthetic secret-broker connector. It is a thin, pipe-only
-// wrapper over the existing audited `vault.kv.read` op (connector
-// `vault-1.x`) that extracts one field client-side and writes only its raw
-// value to stdout — the emergency credential path (#2146). It binds its
-// own package-local dispatch.New("vault-1.x") in read.go, separate from
-// this package's secret-broker `conn`.
 //
 // The move is references-not-values: the operator names a `--from` and a
 // `--to` `<kind>:<ref>` reference and a `--reason`; the backplane reads
@@ -75,6 +65,15 @@ var conn = dispatch.New(ConnectorID)
 // this onto the top-level command tree alongside the other built-in verb
 // trees. The parent itself takes no args and prints its own help; the
 // behaviour lives in the `move` sub-command's RunE closure.
+//
+// The parent has its own RunE so that cobra checks its arguments: a word
+// that is no sub-command gets cobra's "unknown command" error and a
+// non-zero exit code. Without a RunE, cobra prints the help on stdout
+// and exits 0 for such a word, and a script would read the help text as
+// the answer. The same error is the answer when such a word comes with
+// --help, or after `meho help secret`: the root command sees to that for
+// every group with an argument check (installUsageErrors in
+// cli/internal/cmd/usage_errors.go).
 func NewRootCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "secret",
@@ -91,19 +90,18 @@ func NewRootCmd() *cobra.Command {
 			"passed on the command line, so it never lands in shell history, ps\n" +
 			"output, or the op params; the response returns only the move\n" +
 			"status, the value's SHA-256, and its byte length.\n\n" +
-			"`read` is the pipe-only emergency credential path: it dispatches\n" +
-			"the audited vault.kv.read op (connector vault-1.x, NOT the broker),\n" +
-			"extracts one --field client-side, and writes only that raw value to\n" +
-			"stdout. It refuses to run when stdout is a terminal.\n\n" +
 			"move is change-class (it requires approval): an unapproved\n" +
 			"dispatch parks at status=awaiting_approval until a human approves\n" +
 			"through the approval queue.\n\n" +
 			"Per CLAUDE.md postulate 5 these alias verbs are operator-only —\n" +
 			"agents reach secret.move via search_operations / call_operation.",
+		Args:         cobra.NoArgs,
 		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
+		},
 	}
 	cmd.AddCommand(newMoveCmd())
-	cmd.AddCommand(newReadCmd())
 	return cmd
 }
 

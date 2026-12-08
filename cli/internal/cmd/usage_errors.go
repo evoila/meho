@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/evoila/meho/cli/internal/output"
 )
@@ -33,7 +34,110 @@ func installUsageErrors(root *cobra.Command, args []string) {
 	root.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
 		return renderUsageError(c, err, args)
 	})
+	argCheckWinsOverHelpFlag(root, args)
 	wrapArgErrors(root, args)
+	argCheckWinsOverHelpCommand(root)
+}
+
+// argCheckWinsOverHelpFlag makes the argument check of a command group
+// answer the command line args, also when args asks for help.
+//
+// cobra answers --help before it checks the arguments. So for a word
+// that is no sub-command, `meho secret nosuch --help` would print the
+// help of `meho secret` and exit 0, as if the command were there. When
+// the group refuses the words of args, it reads no flags for this
+// command line, so cobra goes on to the argument check and its error
+// is the answer.
+func argCheckWinsOverHelpFlag(root *cobra.Command, args []string) {
+	c, words := groupWords(root, args)
+	if c == nil {
+		return
+	}
+	check := c.Args
+	if check(c, words) == nil {
+		return
+	}
+	c.DisableFlagParsing = true
+	c.Args = func(cc *cobra.Command, _ []string) error {
+		return check(cc, words)
+	}
+}
+
+// argCheckWinsOverHelpCommand does the same for `meho help <group>
+// <word>`: cobra's help command would print the help of the group.
+// Call it after wrapArgErrors, so the check prints its own error.
+func argCheckWinsOverHelpCommand(root *cobra.Command) {
+	// cobra adds its help command only when it runs. Add it now to
+	// wrap it, and take it out again, so the tree stays as it was;
+	// cobra keeps the command and adds it again when it runs.
+	root.InitDefaultHelpCmd()
+	for _, help := range root.Commands() {
+		if help.Name() != "help" || help.Run == nil {
+			continue
+		}
+		show := help.Run
+		help.RunE = func(hc *cobra.Command, topic []string) error {
+			if c, words := groupWords(root, topic); c != nil {
+				if err := c.Args(c, words); err != nil {
+					hc.SilenceErrors = true
+					return err
+				}
+			}
+			show(hc, topic)
+			return nil
+		}
+		root.RemoveCommand(help)
+		return
+	}
+}
+
+// groupWords finds the command that line runs. When it is a command
+// group with its own argument check (for example cobra.NoArgs), it
+// returns the group and the words of line that this check gets: the
+// words after the group that are no flag and no value of a flag. For
+// every other command it returns nil.
+func groupWords(root *cobra.Command, line []string) (*cobra.Command, []string) {
+	c, rest, err := root.Find(line)
+	if err != nil || c == root || !c.HasSubCommands() || c.Args == nil || !c.Runnable() {
+		return nil, nil
+	}
+	// cobra adds --help to a command only when it runs it. Add it now,
+	// so the word after --help is not read as its value.
+	c.InitDefaultHelpFlag()
+	var words []string
+	for i := 0; i < len(rest); i++ {
+		switch a := rest[i]; {
+		case a == "--":
+			return c, append(words, rest[i+1:]...)
+		case strings.HasPrefix(a, "-"):
+			if readsNextWord(c, a) {
+				i++
+			}
+		default:
+			words = append(words, a)
+		}
+	}
+	return c, words
+}
+
+// readsNextWord reports whether cobra reads the word after the flag a
+// as its value when it looks for a sub-command of c. That is every
+// flag written without "=" (--name or -n), but not a known flag of c
+// that needs no value (every bool flag). So the word after an unknown
+// flag counts as its value.
+func readsNextWord(c *cobra.Command, a string) bool {
+	if strings.Contains(a, "=") {
+		return false
+	}
+	var f *pflag.Flag
+	if name, long := strings.CutPrefix(a, "--"); long {
+		f = c.Flags().Lookup(name)
+	} else if len(a) == 2 {
+		f = c.Flags().ShorthandLookup(a[1:])
+	} else {
+		return false
+	}
+	return f == nil || f.NoOptDefVal == ""
 }
 
 // wrapArgErrors wraps the argument check of c and of all its children.

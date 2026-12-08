@@ -3522,13 +3522,12 @@ caller gives.</p>
   agent or a service account sends it, at every risk level and with any
   grant. MEHO's built-in operations that write or make a credential wait
   for a person from every caller.</li>
-<li>A credential read that shows the secret value (for example
-  <code>vault.kv.read</code> with <code>reveal_secret</code>) waits for a person when a person
-  or a service account sends it.</li>
-<li>A service account's call that asks to show hidden values waits for a
-  person on any read.</li>
-<li>MEHO refuses every call from an agent that asks to show hidden values,
-  also in a hosted agent run.</li>
+<li>MEHO shows secret values only in the web console, to a signed-in
+  person. A call that asks to show hidden values (<code>reveal_secret</code>) from
+  a person's token, a service account or an agent is refused and does
+  not run, also in a hosted agent run.</li>
+<li>In the web console, a credential read that shows the secret value (for
+  example <code>vault.kv.read</code>) waits for a second person.</li>
 </ul>
 <h2 id="rules-for-every-kind-of-caller">Rules for every kind of caller<a class="headerlink" href="#rules-for-every-kind-of-caller" title="Permanent link">&para;</a></h2>
 <ul>
@@ -3548,12 +3547,12 @@ caller gives.</p>
   is an install in sandbox mode: there, a delete grant can let a service
   account delete with no person. See
   <a href="../approvals-and-break-glass/#sandbox-mode-one-exception-for-disposable-test-systems-only">Sandbox mode</a>.</li>
-<li>A credential read that shows the secret value (for example
-  <code>vault.kv.read</code> with <code>reveal_secret</code>) waits for a person when a person
-  or a service account sends it. A service account's call that asks to
-  show hidden values waits for a person on any read. MEHO refuses every
-  call from an agent that asks to show hidden values, also in a hosted
-  agent run.</li>
+<li>MEHO shows secret values only in the web console, to a signed-in
+  person. A call that asks to show hidden values (<code>reveal_secret</code>) from
+  a person's token, a service account or an agent is refused and does
+  not run, also in a hosted agent run. In the web console, a credential
+  read that shows the secret value (for example <code>vault.kv.read</code>) waits
+  for a second person.</li>
 <li>A call that writes or makes a credential waits for a person when an
   agent or a service account sends it, at every risk level and with any
   grant. MEHO's built-in operations that write or make a credential wait

@@ -199,14 +199,13 @@ shows another kind (for example `principal_kind: user`), this holds also
 when the answer or the audit row differs from the plan: that line is
 "not covered", not failed. A read or a call that fails stays a failure.
 
-**A failed read comes first.** When the read of a call's request or of
-its audit row fails (for example with HTTP 503), the call line is
-"fail", and its note names the failed read, for example "the request of
-the call could not be read (HTTP 503)". This is decided before the kind
-of login is looked at. So a kind that an earlier request showed never
-makes such a line "not covered". The line keeps the answer and its
-audit ID. The same holds in the set-up of an agent-rule case, and for a
-"who approves" case that needs that request.
+**A failed step comes first.** When a step of a call fails, for example
+the read of its request or of its audit row with HTTP 503, the call
+line is "fail", and its note names that step, for example "the request
+of the call could not be read (HTTP 503)". This is decided before the
+kind of login is looked at. So a kind that an earlier request showed
+never makes such a line "not covered". The line keeps the answer and
+its audit ID. See "One record for each call".
 
 When the proof fails, the case is "not covered", with the reason, for
 example "no active delete grant of callers.service_agent_with_grant
@@ -305,6 +304,49 @@ the operation.
 
 The cell tests in CI test the same cells with made-up operations inside
 the test process. This test runs them on a whole running install.
+
+## One record for each call
+
+Every call that can run (REST, MCP `call_operation`) goes through one
+function of the runner. It keeps one record of the call, with one line
+for each step:
+
+| Step | What it is |
+| --- | --- |
+| `token` | Get the token of the login, or renew it. |
+| `session` | Start the MCP session (an MCP call only). |
+| `preview` | The preview that prepares the call. |
+| `check` | The runner's own checks: `may_run`, and the grants read of a standing-grant check. |
+| `send` | The call itself. |
+| `request` | The admin login reads the request that the call saved. |
+| `audit` | The read of the call's audit row. |
+
+A "who approves" case adds one step: the approver's login reads the
+request. Each step is "not tried", "done" or "failed". A failed step
+keeps its own reason: the HTTP code, why there was no HTTP answer, or
+"HTTP 200, but not the expected JSON".
+
+Every result line, every note and the clean-up are made from this
+record. So:
+
+- **Every failed step is named**, with its reason, also when two or
+  three steps failed. An example: MEHO saves the request and then fails
+  the call, and the read of that request fails too. The note is then
+  "the call answered HTTP 200 with status error; the request of the call
+  could not be read (HTTP 503)". This holds for a call line, for the
+  set-up of an agent-rule case, and for a "who approves" case that needs
+  the request.
+- **A call counts as sent only when it went out.** When the token cannot
+  be renewed, the MCP session does not start, or the preview fails, the
+  note starts with "not sent:", for example "not sent: the MCP session
+  did not start (HTTP 503)". Such a call made no request. So the
+  clean-up looks for none, and no `[left]` line names the call.
+- **The retry after HTTP 401 stays.** MEHO did not take a call that it
+  answered with HTTP 401. A login with a refresh token gets a new token
+  and one more attempt, and the record then holds the steps of that
+  attempt. When its MCP session does not start, the note says "not sent:
+  the MCP session did not start, with the token renewed after HTTP 401
+  (HTTP 503)".
 
 ## Proven by test
 
@@ -425,7 +467,8 @@ answers.
 - A reject counts only when its answer says `rejected` for that request
   ID, and a read afterwards shows the request rejected.
 - Everything else is a `[left]` line, and the exit code is 1:
-  - a call with no clear answer (for example after a client timeout).
+  - a call that was sent and has no clear answer (for example after a
+    client timeout).
     The runner looks up its work reference and names each request it
     finds, so a person can reject it. It never rejects it: the request
     may also be made after the lookup. An empty lookup is a `[left]` line
@@ -538,6 +581,10 @@ says which login's token could not be renewed, and ends with exit code
   a standing-grant check it reads the grants again first.
 - When a renewal fails just before a call, the call is not sent. Then
   no `[left]` line names its work reference.
+- When the MCP session of the new token does not start, the call is not
+  sent again. The line fails with "not sent: the MCP session did not
+  start, with the token renewed after HTTP 401 (...)", and no `[left]`
+  line names its work reference.
 
 ## An install with a CA of its own
 
@@ -676,7 +723,12 @@ plan.
 `scripts/tests/test_policy_plan_e2e.py` runs the generator on the real data
 file, and the runner against a made-up install on 127.0.0.1
 (`scripts/tests/policy_plan_e2e_fixture.py`). The tests of an install with
-a CA of its own make a made-up CA with `openssl`. The CI job `policy-plan-e2e`
+a CA of its own make a made-up CA with `openssl`. The class
+`CallRecordTest` is made from a table: it fails each step of a call in
+five ways (HTTP 401, 403, 503, a timeout, an answer that is not JSON),
+on REST and on MCP, alone and together with another step. Each time it
+checks that the report names exactly the failed steps and their reasons,
+and that a call counts as sent exactly when it went out. The CI job `policy-plan-e2e`
 in `.github/workflows/linux-server-test.yml` runs them:
 
 ```bash

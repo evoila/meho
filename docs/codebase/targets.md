@@ -416,7 +416,7 @@ everything of the two operations by itself when it is imported.
   waits for a person, needs a preview first (`preview_operation`, then the
   call with its `preview_hash`), and no standing grant or run approval
   covers it.
-- The role floor is `tenant_admin` for both (`register_role_floor`): a
+- The set has the role floor `tenant_admin` (`register_role_floor`): a
   person below it is refused, and so is an approver below it. An agent
   login or a service login below the role waits for a person.
 - The take-off has a requester check (`unmark_requester_refusal`): a
@@ -430,7 +430,22 @@ everything of the two operations by itself when it is imported.
   command line and REST). That is the one place of the check; every
   approve path runs it (`_check_approver_group` in
   `operations/approval_queue.py`).
-- The target is named by its id, never by its name.
+- The role a Platform Admin has in the tenant does not limit a take-off.
+  The take-off has no role floor of its own, because both of its checks
+  ask for more than the Admin role. And it is registered with
+  `in_any_tenant_role=True`, so a Platform Admin approves another person's
+  take-off also with the Operator role in the tenant
+  (`platform_admin_decides`). Every other approver is refused as before.
+- The target is named by its id, never by its name. It is found only when
+  the caller may see it (`_find`): a target of another tenant, and for a
+  hosted agent with a list of connectors a target of a connector outside
+  the list (`targets_within_limit`), counts as not there. That holds in the
+  preview, before the call waits and when it runs.
+- **An id that names no target the caller may see.** The preview answers
+  `ok`, shows no target, and says "no live target with this id in your
+  tenant". It holds no "what else is affected" block, so a call with its
+  hash does not wait: MEHO refuses it. A run fails with "no live target".
+  A target the caller may not see gets exactly these answers.
 - **Refused for everyone** (`take_off_refusal`): a take-off of a mark with
   the source `meho`, of a target that is one of MEHO's own components now
   (`meho_own_reason`, also when MEHO cannot read its settings), and of
@@ -451,7 +466,22 @@ everything of the two operations by itself when it is imported.
   `target_now` it holds the target as it is at the request: name, product,
   `host`, `port`, `fqdn`, `tls_server_name` and the stored mark. Right
   before an approved call runs, MEHO reads the target again and refuses
-  the run when one of these changed (`register_state_pin`).
+  the run when one of these changed (`register_state_pin`). The handler
+  compares once more, on the locked row and in the transaction that
+  changes the mark (`_refuse_if_changed_since_approval`, with the card
+  from `approved_preview`). So a change of the target that commits between
+  the first check and the lock changes nothing: the run is refused.
+- **Can the earlier state be brought back?** The preview says it for the
+  target of the call, in `undo` and in the `irreversibility` of the block.
+  A set on a plain target: "A Platform Admin can take the mark off again"
+  (`reversible`). A set on a Keycloak target, and on one of MEHO's own
+  components: it cannot be undone, because MEHO refuses the take-off there
+  (`permanent`). A take-off: "An Admin can set the mark again".
+- **The audit row of a run** names the target in `target_id`, also for a
+  refused run, so an audit query for the target finds it. The dispatcher
+  runs both operations with no target of their own; the handler names the
+  target with `name_changed_target`
+  (`operations/audit_changed_target.py`), and the audit writer stores it.
 
 Ways in: `call_operation` on MCP and REST (no own MCP tool), the commands
 `meho targets mark-high-risk <name, alias or id>` and

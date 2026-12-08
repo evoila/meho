@@ -2143,11 +2143,17 @@ switch off both columns stay empty and the line is not shown.
 
 A request whose level in force (`proposed_effect.safety_level`) is above
 the level of its operation's own row (`proposed_effect.registered_level`)
-shows one more line in the console request details: "Raised: the target is
-high risk", or "Raised: inside MEHO" for an operation of one of MEHO's own
-connectors. `raised_line` in `ui/routes/approvals/raised_level.py` reads the
-two levels and the connector id; nothing more is stored. A request made
-before the card had both levels shows no line. The answers that an agent
+shows one more line in the console request details, for example "Raised:
+the target is high risk", "Raised: inside MEHO" or "Raised: the call cannot
+be undone". The line is the reason that the policy decision recorded when
+the call was made: the `wait_reason` of the request's `approval.request`
+audit row names the rules that set the level
+(`recorded_level_reasons` in `operations/decide_call.py`). The console reads
+that record (`read_recorded_reasons` in `ui/routes/approvals/raised_level.py`,
+called by `operations_for` in `render.py`) and `raised_line` gives the line.
+Nothing is worked out a second time, and nothing more is stored. A request
+made before the card had both levels, and one whose record names no reason
+with a line, shows no line. The answers that an agent
 reads have no new field. See `docs/codebase/policy.md`, "The default
 policy", part "High-risk targets".
 

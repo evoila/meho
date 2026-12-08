@@ -1198,14 +1198,17 @@ grant covers it. A take-off is refused for a mark that MEHO set and for a
 Keycloak target. The rules, the checks and the ways in are in
 `docs/codebase/targets.md`, "Setting the mark and taking it off".
 
-The approval card of a call whose level was raised says why, in one line:
-"Raised: the target is high risk" or "Raised: inside MEHO". The card stores
-the level in force (`safety_level`) and the level of the operation's own
-row (`registered_level`), and no list of reasons. So the line shows when
-the first is above the second, and the reason comes from the connector:
-`inside_meho` for one of `MEHO_OWN_CONNECTORS`, else `high_risk_target`
-(`ui/routes/approvals/raised_level.py`). The `approval.request` audit row
-keeps the reasons of the level in force in its `wait_reason`.
+The approval card of a call whose level was raised says why, in one line,
+for example "Raised: the target is high risk", "Raised: inside MEHO" or
+"Raised: the call cannot be undone". The card stores the level in force
+(`safety_level`) and the level of the operation's own row
+(`registered_level`), and no list of reasons. The line shows when the first
+is above the second. The reason is the one the policy decision recorded:
+the `approval.request` audit row keeps the reasons of the level in force in
+its `wait_reason`, and the console reads them from there
+(`recorded_level_reasons` in `operations/decide_call.py`,
+`ui/routes/approvals/raised_level.py`). So the card and the audit row
+always name the same reason.
 
 <!-- policy-plan:high-risk -->
 

@@ -46488,6 +46488,21 @@
             "nullable": true,
             "title": "Target"
           },
+          "graph_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Graph Node Id",
+            "x-omitempty": true
+          },
+          "graph_node": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "nullable": true,
+            "title": "Graph Node",
+            "x-omitempty": true
+          },
           "params": {
             "additionalProperties": true,
             "type": "object",
@@ -46629,6 +46644,13 @@
             "type": "object",
             "nullable": true,
             "title": "Target"
+          },
+          "graph_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Graph Node Id",
+            "x-omitempty": true
           },
           "params": {
             "additionalProperties": true,
@@ -46999,6 +47021,27 @@
           "severity": {
             "$ref": "#/components/schemas/SensorSeverity",
             "nullable": true
+          },
+          "graph_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Graph Node Id",
+            "x-omitempty": true
+          },
+          "graph_node": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "nullable": true,
+            "title": "Graph Node",
+            "x-omitempty": true
+          },
+          "clear_graph_node": {
+            "type": "boolean",
+            "nullable": true,
+            "title": "Clear Graph Node",
+            "x-omitempty": true
           },
           "status": {
             "type": "string",

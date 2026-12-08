@@ -97,6 +97,7 @@ from meho_backplane.checks.sensor_run import (
 from meho_backplane.checks.service import (
     SensorAdminService,
     SensorConnectorMismatchError,
+    SensorGraphNodeNotFoundError,
     SensorIdentitySubForbiddenError,
     SensorNameConflictError,
     SensorOperationNotFoundError,
@@ -127,6 +128,12 @@ register_error(
     status=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
     type_tag=SensorTargetNeverAnsweredError.error_code,
     loc=("body", "target"),
+)
+register_error(
+    SensorGraphNodeNotFoundError,
+    status=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+    type_tag=SensorGraphNodeNotFoundError.error_code,
+    loc=("body", "graph_node"),
 )
 
 #: Canonical operation identifiers bound into ``audit_op_id`` per route.
@@ -257,6 +264,8 @@ async def create_sensor(
     except SensorTargetNeverAnsweredError as exc:
         # 422 -- the target's last probe failed and no call to it has
         # worked yet, and the body did not set force. Same list shape.
+        raise http_for(exc) from exc
+    except SensorGraphNodeNotFoundError as exc:
         raise http_for(exc) from exc
     except SensorRunnerBindingError as exc:
         # 422 -- the runner is unknown in this tenant, or runner checks are off.
@@ -412,6 +421,8 @@ async def edit_sensor(
             status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=exc.error_code,
         ) from exc
+    except SensorGraphNodeNotFoundError as exc:
+        raise http_for(exc) from exc
     except SensorNameConflictError as exc:
         raise HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,

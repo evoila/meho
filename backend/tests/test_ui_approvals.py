@@ -71,6 +71,8 @@ from meho_backplane.db.models import (
     ApprovalRequestStatus,
     AuditLog,
     EndpointDescriptor,
+    GraphEdge,
+    GraphNode,
     Target,
     Tenant,
 )
@@ -193,6 +195,7 @@ def _seed_request(
     request_id: uuid.UUID | None = None,
     op_id: str = "vsphere.vm.create",
     connector_id: str = "vsphere-1.x",
+    target_id: uuid.UUID | None = None,
     principal_sub: str = _REQUESTER_SUB,
     status_value: str = ApprovalRequestStatus.PENDING.value,
     proposed_effect: dict[str, object] | None = None,
@@ -238,7 +241,7 @@ def _seed_request(
                     principal_sub=principal_sub,
                     op_id=op_id,
                     connector_id=connector_id,
-                    target_id=None,
+                    target_id=target_id,
                     params_hash="0" * 64,
                     params={"flavor": "small"},
                     proposed_effect=effect,
@@ -4958,3 +4961,170 @@ def test_a_ticket_with_an_extra_path_segment_stays_plain_text() -> None:
     assert region, "the change-ticket region is gone"
     assert "<a" not in region.group(0), "a reference outside the known shape was linked"
     assert "gh:team/project/subgroup#12" in region.group(0)
+
+
+def _seed_target_topology_dependent(
+    *,
+    tenant_id: uuid.UUID,
+    target_id: uuid.UUID,
+    target_name: str,
+    vm_name: str,
+) -> None:
+    """Seed a target root topology node and one dependent VM node."""
+    now = datetime.now(UTC)
+    root_node_id = uuid.uuid4()
+    vm_node_id = uuid.uuid4()
+
+    async def _do() -> None:
+        sessionmaker = get_sessionmaker()
+        async with sessionmaker() as session, session.begin():
+            session.add_all(
+                [
+                    GraphNode(
+                        id=root_node_id,
+                        tenant_id=tenant_id,
+                        kind="target",
+                        name=target_name,
+                        target_id=target_id,
+                        source="auto",
+                        properties={},
+                        discovered_by="test",
+                        first_seen=now,
+                        last_seen=now,
+                    ),
+                    GraphNode(
+                        id=vm_node_id,
+                        tenant_id=tenant_id,
+                        kind="vm",
+                        name=vm_name,
+                        target_id=target_id,
+                        source="auto",
+                        properties={},
+                        discovered_by="test",
+                        first_seen=now,
+                        last_seen=now,
+                    ),
+                    GraphEdge(
+                        id=uuid.uuid4(),
+                        tenant_id=tenant_id,
+                        from_node_id=vm_node_id,
+                        to_node_id=root_node_id,
+                        kind="runs-on",
+                        source="auto",
+                        properties={},
+                        discovered_by="test",
+                        first_seen=now,
+                        last_seen=now,
+                    ),
+                ]
+            )
+
+    asyncio.run(_do())
+
+
+def test_approval_modal_resolves_target_id_for_affected_systems_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An approval row with ``target_id`` (and no ``proposed_effect['target']``) renders
+    the affected-systems banner only when ``TOPOLOGY_ESTATE_GRAPH=true``."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    target_id = uuid.uuid4()
+    _seed_target_sync(
+        tenant_id=_TENANT_A,
+        target_id=target_id,
+        name="vc-prod-01",
+        product="vmware",
+        version="9.0",
+    )
+    _seed_target_topology_dependent(
+        tenant_id=_TENANT_A,
+        target_id=target_id,
+        target_name="vc-prod-01",
+        vm_name="db-prod-01",
+    )
+    request_id = _seed_request(
+        tenant_id=_TENANT_A,
+        target_id=target_id,
+        op_id="vsphere.host.reboot",
+        proposed_effect={
+            "op_id": "vsphere.host.reboot",
+            "connector_id": "vsphere-1.x",
+            "safety_level": "dangerous",
+        },
+    )
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    reviewer = _operator(tenant_id=_TENANT_A)
+
+    # Off by default: no affected-systems banner.
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
+    with (
+        respx.mock(assert_all_called=False),
+        patch(_RESOLVE_OPERATOR, AsyncMock(return_value=reviewer)),
+    ):
+        client = _authenticated_client(session_id)
+        off_resp = client.get(f"/ui/approvals/{request_id}", headers=_HX_HEADERS)
+    assert off_resp.status_code == 200, off_resp.text
+    assert 'data-testid="approval-topology-impact"' not in off_resp.text
+
+    # Enabled: resolves saved approval.target_id and renders plain-language heading.
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    with (
+        respx.mock(assert_all_called=False),
+        patch(_RESOLVE_OPERATOR, AsyncMock(return_value=reviewer)),
+    ):
+        client = _authenticated_client(session_id)
+        on_resp = client.get(f"/ui/approvals/{request_id}", headers=_HX_HEADERS)
+    assert on_resp.status_code == 200, on_resp.text
+    assert 'data-testid="approval-topology-impact"' in on_resp.text
+    assert "Affected systems" in on_resp.text
+    assert "Topology blast radius" not in on_resp.text
+    assert "vc-prod-01" in on_resp.text
+    assert "1 downstream" in on_resp.text
+
+
+def test_approval_modal_target_id_is_tenant_isolated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``target_id`` owned by another tenant must never surface in the modal banner."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    other_target_id = uuid.uuid4()
+    _seed_target_sync(
+        tenant_id=_TENANT_B,
+        target_id=other_target_id,
+        name="vc-tenant-b",
+        product="vmware",
+        version="9.0",
+    )
+    _seed_target_topology_dependent(
+        tenant_id=_TENANT_B,
+        target_id=other_target_id,
+        target_name="vc-tenant-b",
+        vm_name="secret-vm-b",
+    )
+    request_id = _seed_request(
+        tenant_id=_TENANT_A,
+        target_id=other_target_id,
+        op_id="vsphere.host.reboot",
+        proposed_effect={
+            "op_id": "vsphere.host.reboot",
+            "connector_id": "vsphere-1.x",
+            "safety_level": "dangerous",
+        },
+    )
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    reviewer = _operator(tenant_id=_TENANT_A)
+
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    with (
+        respx.mock(assert_all_called=False),
+        patch(_RESOLVE_OPERATOR, AsyncMock(return_value=reviewer)),
+    ):
+        client = _authenticated_client(session_id)
+        resp = client.get(f"/ui/approvals/{request_id}", headers=_HX_HEADERS)
+    assert resp.status_code == 200, resp.text
+    assert 'data-testid="approval-topology-impact"' not in resp.text
+    assert "vc-tenant-b" not in resp.text

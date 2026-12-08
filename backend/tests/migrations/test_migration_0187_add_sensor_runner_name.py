@@ -78,7 +78,8 @@ def test_upgrade_adds_the_column_and_the_index(
     copy_migrated_db(cfg, _REVISION)
 
     columns, indexes = _schema(sync_url)
-    assert columns == set(Sensor.__table__.columns.keys())
+    # ``graph_node_id`` was added later in migration 0205.
+    assert columns == set(Sensor.__table__.columns.keys()) - {"graph_node_id"}
     assert {"runner_name", "runner_produced_at"} <= columns
     assert _INDEX in indexes
 

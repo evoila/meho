@@ -121,6 +121,17 @@ def hide_runner_name(value: str | None) -> bool:
     return value is None or not get_settings().runner_checks_enabled
 
 
+#: Schema mark that makes the generated Go client leave an unset field out
+#: of the JSON it sends and prints (``omitempty``), so the field appears on
+#: the wire only when it has a value.
+OMIT_WHEN_UNSET: dict[str, Any] = {"x-omitempty": True}
+
+
+def _estate_graph_off(_value: object) -> bool:
+    """``True`` while ``TOPOLOGY_ESTATE_GRAPH`` is off: the answer leaves the field out."""
+    return not get_settings().topology_estate_graph
+
+
 class SensorCreate(BaseModel):
     """Request body for ``POST /api/v1/sensors``.
 
@@ -155,6 +166,10 @@ class SensorCreate(BaseModel):
     connector_id: Annotated[str, Field(min_length=1, max_length=_CONNECTOR_ID_MAX_LENGTH)]
     op_id: Annotated[str, Field(min_length=1, max_length=_OP_ID_MAX_LENGTH)]
     target: dict[str, object] | None = None
+    graph_node_id: Annotated[uuid.UUID | None, Field(json_schema_extra=OMIT_WHEN_UNSET)] = None
+    graph_node: Annotated[
+        str | None, Field(min_length=1, max_length=256, json_schema_extra=OMIT_WHEN_UNSET)
+    ] = None
     params: SensorParams = Field(default_factory=dict)
     assertion: AssertionSpec
     cadence_kind: SensorCadenceKind
@@ -217,6 +232,8 @@ class SensorCreate(BaseModel):
             raise ValueError(
                 f"assertion exceeds the {_ASSERTION_MAX_SERIALIZED_BYTES}-byte serialized cap",
             )
+        if self.graph_node_id is not None and self.graph_node is not None:
+            raise ValueError("pass either graph_node_id or graph_node, not both")
         return self
 
 
@@ -261,6 +278,10 @@ class SensorRead(BaseModel):
     connector_id: str
     op_id: str
     target: dict[str, object] | None
+    graph_node_id: Annotated[
+        uuid.UUID | None,
+        Field(exclude_if=_estate_graph_off, json_schema_extra=OMIT_WHEN_UNSET),
+    ] = None
     params: dict[str, object]
     assertion: dict[str, object]
     status: SensorStatus

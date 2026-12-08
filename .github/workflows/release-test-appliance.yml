@@ -476,6 +476,8 @@ jobs:
           awk '{ n[$1]++ } END { for (r in n) printf "%s %d\n", r, n[r] }' "${RUNNER_TEMP}/cis-fresh.txt"
 
       - name: "Update part: read the Secrets before the update"
+        # The file holds only names and sha256 checksums, never a value:
+        # release-test.sh secrets hashes each Secret's data on the appliance.
         if: ${{ env.UPDATE == '1' }}
         run: |
           set -euo pipefail

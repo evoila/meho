@@ -764,6 +764,7 @@ class ReleaseTestScriptTests(unittest.TestCase):
             ("pass a\npass b\npass c\n", 0, "passes every CIS rule the fresh one passes"),
             ("pass a\nfail b\nfail c\n", 1, "pass on the fresh appliance and not on the updated one: b: fail"),
             ("pass a\nerror b\n", 1, "b: error"),
+            ("pass a\nfail c\n", 1, "b: missing"),
         ]
         for updated, code, message in cases:
             with self.subTest(updated=updated):
@@ -850,6 +851,18 @@ class ReleaseTestScriptTests(unittest.TestCase):
 
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertFalse(any("systemctl reboot" in line for line in self.logged()))
+
+    def test_a_failed_restart_check_is_not_no_restart(self) -> None:
+        self.stub_update()
+        ssh = self.bin / "ssh"
+        before = ssh.read_text()
+        ssh.write_text(before.replace('reboot-required"*) exit 0', 'reboot-required"*) exit 255'))
+        self.assertNotEqual(before, ssh.read_text())
+        result = self.run_script("update", "192.0.2.10", "/dl/meho-linux-0.50.0-amd64.tar", "/dl/p.tar")
+
+        self.assertEqual(1, result.returncode)
+        self.assertIn("could not check whether 192.0.2.10 asks for a restart", result.stderr)
+        self.assertFalse(any("meho-host check" in line for line in self.logged()))
 
     def test_a_failed_update_stops(self) -> None:
         self.stub_update(install_rc=1)
@@ -938,7 +951,6 @@ class ReleaseTestScriptTests(unittest.TestCase):
                 self.assertEqual(2, self.run_script(*args).returncode)
 
 
-@unittest.skipUnless(shutil.which("expect"), "expect is not installed")
 class PreviousReleaseTests(unittest.TestCase):
     """previous_release.py against a stand-in bucket that cannot be listed:
     a missing file is 403, as on Google Cloud Storage."""
@@ -965,6 +977,8 @@ class PreviousReleaseTests(unittest.TestCase):
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Bucket)
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        # Cleanups run last first: stop serving, then close the socket.
+        self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         return f"http://127.0.0.1:{server.server_port}/bucket/", asked
 
@@ -1003,6 +1017,7 @@ class PreviousReleaseTests(unittest.TestCase):
         self.assertEqual(2, self.find("latest", "", "http://x").returncode)
 
 
+@unittest.skipUnless(shutil.which("expect"), "expect is not installed")
 class FirstLoginExpectTests(unittest.TestCase):
     """first-login.exp against a stand-in ssh that prints what Ubuntu 24.04's
     sshd and passwd print for an expired password."""

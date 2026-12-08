@@ -446,7 +446,7 @@ jobs:
 
       - name: Sign in to Google Cloud
         # Workload identity federation: no stored key. The provider and the
-        # service account are secrets of the environment "release", not
+        # service account are secrets of the environment "release-upload", not
         # variables: the job log prints the inputs of an action, and GitHub
         # masks only secrets there. The service account may only create and
         # read objects in the release bucket. The provider's condition must

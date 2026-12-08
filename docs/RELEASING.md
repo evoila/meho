@@ -208,7 +208,7 @@ A run without a signed OS-package file (any run that is not a release
 run) skips the update part and says so in the log. So does the first
 appliance release, which has no earlier release in the bucket.
 
-It deletes both test VMs at the end when the test passed or was stopped.
+It deletes every test VM at the end when the test passed or was stopped.
 After a failure they stay, so someone can read the console in vCenter;
 the job log names them, and someone deletes them by hand. While they are
 there, the next test run stops at its start (they hold the test

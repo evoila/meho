@@ -235,8 +235,11 @@ command_cis() {
 command_not_worse() {
     (($# == 2)) || usage
     local worse
+    # A rule that passes on the fresh appliance and is missing from the
+    # updated one's list counts as worse too.
     worse=$(awk 'NR == FNR { if ($1 == "pass") passed[$2] = 1; next }
-        ($2 in passed) && $1 != "pass" { print $2 ": " $1 }' "$1" "$2")
+        { seen[$2] = 1 } ($2 in passed) && $1 != "pass" { print $2 ": " $1 }
+        END { for (rule in passed) if (!(rule in seen)) print rule ": missing" }' "$1" "$2")
     [[ -z $worse ]] ||
         fail "these CIS rules pass on the fresh appliance and not on the updated one: $(xargs <<<"$worse")"
     ok "the updated appliance passes every CIS rule the fresh one passes"
@@ -278,7 +281,12 @@ command_update() {
     ((rc == 0)) || fail "install.sh --os-packages failed on $address; its output is above, with the addresses hidden."
     ok "install.sh --os-packages updated $address"
     deadline=$((SECONDS + UPDATE_WAIT))
-    if command_root "$address" test -e "$REBOOT_REQUIRED_FILE"; then
+    # test -e: 0 a restart is asked for, 1 not; anything else (255: SSH
+    # failed) is no answer.
+    rc=0
+    command_root "$address" test -e "$REBOOT_REQUIRED_FILE" || rc=$?
+    ((rc <= 1)) || fail "could not check whether $address asks for a restart."
+    if ((rc == 0)); then
         # A new boot id shows the restart is done; before it, a check could
         # still reach the old boot. The connection drops while it goes down.
         boot=$(command_root "$address" cat "$BOOT_ID_FILE") || fail "could not read the boot id of $address."

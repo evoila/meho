@@ -213,6 +213,7 @@ from meho_backplane.operations.grant_approval import (
     grant_facts,
     is_rights_change,
     nobody_approves_reason,
+    platform_admin_decides,
 )
 from meho_backplane.operations.op_class_of import request_op_class
 from meho_backplane.operations.people_behind import (
@@ -5107,6 +5108,9 @@ def _check_approver_group(
       admin (:func:`_check_requester_known`).
     * Own change, also as one of the people behind the login that asked:
       :func:`_check_self_approval`.
+    * A request that only a platform admin approves, of an operation
+      registered so: a platform admin approves it in any tenant role
+      (:func:`~meho_backplane.operations.grant_approval.platform_admin_decides`).
     * Another person's ``dangerous`` or ``destructive`` change: only a
       tenant admin may approve it, as the decision
       record ``docs/decisions/approval-groups-and-self-approval.md`` says.
@@ -5127,6 +5131,10 @@ def _check_approver_group(
     self_rule = _check_self_approval(operator, request, log_break_glass=log_break_glass)
     if self_rule is not None:
         return self_rule
+    if platform_admin_decides(operator, request):
+        # Only a platform admin approves this request, and this person is
+        # one: the role they have in the tenant does not limit them.
+        return ApprovalRule.SA_OPERATOR_OR_ADMIN
     level = approval_risk_level(request)
     if not is_high_risk_level(level):
         return ApprovalRule.REVIEWER

@@ -136,6 +136,7 @@ __all__ = [
     "is_rights_change_op",
     "may_make_alone",
     "nobody_approves_reason",
+    "platform_admin_decides",
     "platform_admin_reason",
     "register_grant_op",
     "register_harmless_keys_rule",
@@ -298,15 +299,29 @@ def register_rights_change_check(op_id: str, check: Callable[[dict[str, Any]], b
 _PLATFORM_ADMIN_APPROVES: dict[str, Callable[[dict[str, Any]], str | None]] = {}
 
 
+#: Operations whose platform admin approver is not limited by a role in the tenant.
+_IN_ANY_TENANT_ROLE: set[str] = set()
+
+
 def register_platform_admin_approves(
-    op_id: str, check: Callable[[dict[str, Any]], str | None]
+    op_id: str,
+    check: Callable[[dict[str, Any]], str | None],
+    *,
+    in_any_tenant_role: bool = False,
 ) -> None:
     """Record *check*: why only a platform admin approves a request of *op_id*.
 
     *check* reads the approval card that was stored when the request was
     made. :func:`check_rights_change_approval` refuses any other approver.
+    With *in_any_tenant_role*, a platform admin approves such a request of
+    another person whatever role they have in the tenant
+    (:func:`platform_admin_decides`).
     """
     _PLATFORM_ADMIN_APPROVES[op_id] = check
+    if in_any_tenant_role:
+        _IN_ANY_TENANT_ROLE.add(op_id)
+    else:
+        _IN_ANY_TENANT_ROLE.discard(op_id)
 
 
 #: A check of a call that may wait: (approval card, params, tenant, whether the card
@@ -485,6 +500,21 @@ def check_rights_change_approval(operator: Operator, request: ApprovalRequest) -
         return
     raise RightsChangeApprovalError(
         request.id, operator_sub=operator.sub, role=operator.tenant_role.value, reason=reason
+    )
+
+
+def platform_admin_decides(operator: Operator, request: ApprovalRequest) -> bool:
+    """True when *operator* approves *request* as a platform admin, in any tenant role.
+
+    Only for an operation registered with ``in_any_tenant_role``, and only
+    when the card says that only a platform admin approves the request.
+    :func:`check_rights_change_approval` runs first: it lets only a person
+    through, with a click in the web console.
+    """
+    return (
+        operator.platform_admin
+        and request.op_id in _IN_ANY_TENANT_ROLE
+        and _card_check(_PLATFORM_ADMIN_APPROVES, request) is not None
     )
 
 

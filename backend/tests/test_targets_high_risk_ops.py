@@ -15,7 +15,14 @@
 * **Grants** -- no standing grant covers a take-off.
 * **Bad input** -- a target of another tenant, a missing target, a missing
   reason and a reason that looks like a secret.
-* **Approval** -- a target that changed while the call waited is not changed.
+* **A target the caller may not see** -- a hosted agent with a list of
+  connectors gets the answer of a missing target in the preview, before the
+  call waits and when it runs.
+* **Approval** -- a target that changed while the call waited is not changed,
+  also when the change commits right before the handler locks the row.
+* **Platform Admin** -- the role a Platform Admin has in the tenant does not
+  limit a take-off.
+* **Audit** -- the row of a run names the target in ``target_id``.
 """
 
 from __future__ import annotations
@@ -32,10 +39,14 @@ from sqlalchemy import select
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.targets.high_risk_ops import (
+    MARK_CAN_BE_TAKEN_OFF,
     MARK_CHANGE,
+    MARK_STAYS_ON_KEYCLOAK,
+    MARK_STAYS_ON_MEHO_OWN,
     ONLY_PLATFORM_ADMIN_APPROVES,
     TARGETS_MARK_HIGH_RISK_OP_ID,
     TARGETS_UNMARK_HIGH_RISK_OP_ID,
+    UNMARK_CAN_BE_SET_AGAIN,
     UNMARK_CHANGE,
     register_targets_high_risk_operations,
 )
@@ -50,17 +61,19 @@ from meho_backplane.db.models import (
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._preview import has_blast_radius_preview
+from meho_backplane.operations._target_connector_limit import connector_limit
 from meho_backplane.operations.approval_queue import (
     ApprovalGroupForbiddenError,
     ApprovalRoleFloorError,
     RightsChangeApprovalError,
     approve_request,
+    composite_resume_binding,
     resume_dispatch_after_approval,
 )
 from meho_backplane.operations.change_reason import REASON_HOLDS_SECRET
 from meho_backplane.operations.grant_approval import RIGHTS_CHANGE_CONSOLE_ONLY
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
-from meho_backplane.operations.role_floors import role_floor_for
+from meho_backplane.operations.role_floors import has_requester_check, role_floor_for
 from meho_backplane.operations.service_grants import cover_refusal_by_level
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.high_risk import is_high_risk
@@ -262,7 +275,13 @@ async def test_both_operations_are_destructive_with_the_affected_preview(op_id: 
     assert row.parameter_schema["additionalProperties"] is False
     assert "name" not in row.parameter_schema["properties"]
     assert has_blast_radius_preview(op_id) is True
-    assert role_floor_for(op_id) is TenantRole.TENANT_ADMIN
+
+
+async def test_the_set_needs_the_admin_role_and_the_take_off_a_platform_admin() -> None:
+    assert role_floor_for(_MARK) is TenantRole.TENANT_ADMIN
+    # The take-off asks for more than the Admin role, in its own check.
+    assert role_floor_for(_UNMARK) is None
+    assert has_requester_check(_UNMARK) is True
 
 
 async def test_the_take_off_needs_a_reason_and_the_set_does_not() -> None:
@@ -510,27 +529,102 @@ async def test_no_standing_grant_covers_a_take_off() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _shown(preview: dict[str, Any]) -> dict[str, Any]:
+    """The preview body of a ``preview_operation`` answer."""
+    assert preview["status"] == "ok", preview
+    assert preview.get("preview_hash")
+    body = preview["proposed_effect"]["preview"]
+    assert isinstance(body, dict)
+    return body
+
+
+def _assert_no_target_shown(preview: dict[str, Any], row: TargetORM) -> None:
+    """The preview says that no target has the id, and names nothing of *row*."""
+    body = _shown(preview)
+    assert body["target"] is None
+    assert body["result_if_run"] == "fails"
+    assert "no live target" in body["note"]
+    assert "blast_radius" not in body
+    for value in (row.name, row.host, row.product):
+        assert value not in str(preview)
+
+
 @pytest.mark.parametrize("op_id", [_MARK, _UNMARK])
 async def test_a_target_of_another_tenant_is_not_found(op_id: str) -> None:
-    row = await _marked("other-tenant", tenant_id=_OTHER_TENANT_ID)
+    row = await _marked("other-tenant", tenant_id=_OTHER_TENANT_ID, product="vault")
     params = {"reason": _REASON} if op_id == _UNMARK else {}
     platform_admin = _platform_admin()
 
-    call = await call_operation(platform_admin, _args(op_id, row.id, **params))
+    preview = await preview_operation(platform_admin, _args(op_id, row.id, **params))
     ran = await _run_approved(platform_admin, op_id, row.id, **params)
 
-    assert call["extras"]["error_code"] == "refused_before_approval", call
-    assert "no live target" in str(call.get("error"))
+    _assert_no_target_shown(preview, row)
     assert ran.status == "error", ran
-    assert await _approval_rows() == []
+    assert "no live target" in str(ran.extras.get("exception_message") or ran.error)
     assert await _mark_of(row.id) == (True, "admin")
 
 
-async def test_an_unknown_target_id_is_refused_before_the_call_waits() -> None:
-    call = await call_operation(_admin(), _args(_MARK, uuid.uuid4()))
+@pytest.mark.parametrize("target_id", [str(uuid.uuid4()), "not-a-uuid"], ids=["unknown", "no_uuid"])
+async def test_the_preview_of_an_id_with_no_target_says_so(target_id: str) -> None:
+    preview = await preview_operation(_admin(), _args(_MARK, target_id))
 
-    assert call["extras"]["error_code"] == "refused_before_approval", call
+    body = _shown(preview)
+    assert body["target"] is None
+    assert body["result_if_run"] == "fails"
+
+
+async def test_a_call_for_an_id_with_no_target_does_not_wait() -> None:
+    call = await _ask(_admin(), _MARK, uuid.uuid4())
+
+    assert call["status"] == "denied", call
     assert await _approval_rows() == []
+
+
+# ---------------------------------------------------------------------------
+# A target the caller may not see
+# ---------------------------------------------------------------------------
+
+#: A hosted agent with this list may use the target registry, and no target
+#: of these tests: their products pick other connectors.
+_REGISTRY_ONLY = frozenset({TARGETS_REGISTRY_CONNECTOR_ID})
+
+
+@pytest.mark.parametrize("op_id", [_MARK, _UNMARK])
+async def test_a_hosted_agent_gets_the_answer_of_a_missing_target_for_a_hidden_one(
+    op_id: str,
+) -> None:
+    # MEHO's own secret store: a take-off on it is refused for a caller who sees it.
+    row = await _marked(f"hidden-{op_id}", product="vault")
+    params = {"reason": _REASON} if op_id == _UNMARK else {}
+    agent = _agent(TenantRole.TENANT_ADMIN)
+    await give_known_person(agent)
+    args = _args(op_id, row.id, **params)
+
+    missing = _args(op_id, uuid.uuid4(), **params)
+
+    seen = await preview_operation(agent, args)
+    with connector_limit(_REGISTRY_ONLY):
+        preview = await preview_operation(agent, args)
+        call = await call_operation(agent, {**args, "preview_hash": preview.get("preview_hash")})
+        ran = await _run_approved(agent, op_id, row.id, **params)
+        no_target_preview = await preview_operation(agent, missing)
+        no_target_call = await call_operation(
+            agent, {**missing, "preview_hash": no_target_preview.get("preview_hash")}
+        )
+
+    # Without the list the agent sees the target, or the refusal of its take-off.
+    assert (row.name if op_id == _MARK else "MEHO's own components") in str(seen)
+    # The preview: the same as for an id with no target.
+    _assert_no_target_shown(preview, row)
+    assert _shown(preview) == _shown(no_target_preview)
+    # Before the wait: refused like a call for an id with no target; nothing waits.
+    assert call["status"] == no_target_call["status"] == "denied", call
+    assert call["error"] == no_target_call["error"]
+    assert await _approval_rows() == []
+    # The run: no target, and nothing changed.
+    assert ran.status == "error", ran
+    assert "no live target" in str(ran.extras.get("exception_message") or ran.error)
+    assert await _mark_of(row.id) == (True, "admin")
 
 
 async def test_a_target_id_that_is_no_uuid_is_an_error_that_names_the_field() -> None:
@@ -643,3 +737,181 @@ async def test_an_executed_call_writes_an_audit_row_that_names_the_target() -> N
     assert audit.method == "DISPATCH"
     assert audit.path == _MARK
     assert audit.payload["result_status"] == "ok"
+    assert audit.target_id == row.id
+
+
+async def test_a_refused_run_writes_an_audit_row_that_names_the_target() -> None:
+    row = await _marked("audited-refusal", source="meho")
+
+    result = await _run_approved(_platform_admin(), _UNMARK, row.id, reason=_REASON)
+
+    assert result.status == "error", result
+    (audit,) = [r for r in await _audit_rows() if (r.payload or {}).get("op_id") == _UNMARK]
+    assert audit.target_id == row.id
+
+
+async def test_the_audit_row_of_the_next_call_does_not_name_the_target() -> None:
+    row = await _seed("audited-first")
+
+    await _run_approved(_admin(), _MARK, row.id)
+    await _run_approved(_admin(), _MARK, uuid.uuid4())
+
+    audits = [r for r in await _audit_rows() if (r.payload or {}).get("op_id") == _MARK]
+    assert sorted(str(a.target_id) for a in audits) == sorted([str(row.id), "None"])
+
+
+# ---------------------------------------------------------------------------
+# A change that commits right before the handler locks the row
+# ---------------------------------------------------------------------------
+
+
+async def _run_as_approved_request(request: ApprovalRequest, approver: Operator) -> Any:
+    """Run the handler with the approval card bound, as the run after an approval does.
+
+    The checks that run before the handler are left out on purpose: the test
+    changes the target after them, right before the handler locks the row.
+    """
+    assert isinstance(request.params, dict)
+    with composite_resume_binding(
+        subop_op_id=request.op_id,
+        subop_params_hash=request.params_hash,
+        resume_parent=None,
+        proposed_effect=request.proposed_effect,
+    ):
+        return await dispatch(
+            operator=approver,
+            connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
+            op_id=request.op_id,
+            target=None,
+            params=dict(request.params),
+            _approved=True,
+        )
+
+
+@pytest.mark.parametrize(
+    ("op_id", "field", "value"),
+    [
+        (_MARK, "host", "moved-late.example.test"),
+        (_UNMARK, "host", "moved-late.example.test"),
+        (_MARK, "product", "linux"),
+        (_UNMARK, "tls_server_name", "other.example.test"),
+    ],
+)
+async def test_a_change_that_commits_right_before_the_lock_changes_nothing(
+    op_id: str, field: str, value: str
+) -> None:
+    row = await _seed(f"late-{op_id}-{field}", high_risk=op_id == _UNMARK)
+    await _set(row.id, "high_risk_source", "admin" if op_id == _UNMARK else None)
+    params = {"reason": _REASON} if op_id == _UNMARK else {}
+    await _park(_agent(TenantRole.TENANT_ADMIN), op_id, row.id, **params)
+    (request,) = await _approval_rows()
+    before = await _mark_of(row.id)
+    await _set(row.id, field, value)
+
+    result = await _run_as_approved_request(request, _platform_admin())
+
+    assert result.status == "error", result
+    assert "changed after the approval" in str(
+        result.extras.get("exception_message") or result.error
+    )
+    assert await _mark_of(row.id) == before
+
+
+@pytest.mark.parametrize("op_id", [_MARK, _UNMARK])
+async def test_the_handler_runs_on_the_target_of_the_approval_card(op_id: str) -> None:
+    row = await _seed(f"same-{op_id}", high_risk=op_id == _UNMARK)
+    await _set(row.id, "high_risk_source", "admin" if op_id == _UNMARK else None)
+    params = {"reason": _REASON} if op_id == _UNMARK else {}
+    await _park(_agent(TenantRole.TENANT_ADMIN), op_id, row.id, **params)
+    (request,) = await _approval_rows()
+
+    result = await _run_as_approved_request(request, _platform_admin())
+
+    assert result.status == "ok", result
+    assert result.result["changed"] is True
+
+
+# ---------------------------------------------------------------------------
+# What the preview says about bringing the earlier state back
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("fields", "undo", "irreversibility"),
+    [
+        ({}, MARK_CAN_BE_TAKEN_OFF, "reversible"),
+        (
+            {"product": "keycloak", "high_risk": False, "high_risk_source": "admin"},
+            MARK_STAYS_ON_KEYCLOAK,
+            "permanent",
+        ),
+        ({"product": "keycloak"}, MARK_STAYS_ON_KEYCLOAK, "permanent"),
+        ({"product": "vault"}, MARK_STAYS_ON_MEHO_OWN, "permanent"),
+    ],
+    ids=["plain", "keycloak_lowered", "keycloak", "mehos_own"],
+)
+async def test_the_preview_of_a_set_says_when_the_mark_cannot_be_taken_off_again(
+    fields: dict[str, Any], undo: str, irreversibility: str
+) -> None:
+    row = await _seed(f"undo-{irreversibility}-{len(fields)}", **fields)
+
+    preview = await preview_operation(_admin(), _args(_MARK, row.id))
+
+    body = _shown(preview)
+    assert body["undo"] == undo
+    assert body["blast_radius"]["irreversibility"] == irreversibility
+
+
+async def test_the_preview_of_a_take_off_says_that_the_mark_can_be_set_again() -> None:
+    row = await _marked("undo-take-off")
+
+    preview = await preview_operation(_platform_admin(), _args(_UNMARK, row.id, reason=_REASON))
+
+    body = _shown(preview)
+    assert body["undo"] == UNMARK_CAN_BE_SET_AGAIN
+    assert body["blast_radius"]["irreversibility"] == "reversible"
+
+
+def _platform_admin_with_operator_role(sub: str = "p-platform-operator") -> Operator:
+    return _login(sub, role=TenantRole.OPERATOR, platform_admin=True, web_session=True)
+
+
+async def test_a_platform_admin_with_the_operator_role_asks_for_a_take_off() -> None:
+    row = await _marked("pa-operator-asks")
+
+    call = await _ask(_platform_admin_with_operator_role(), _UNMARK, row.id, reason=_REASON)
+
+    assert call["status"] == "awaiting_approval", call
+    assert await _mark_of(row.id) == (True, "admin")
+
+
+async def test_a_platform_admin_with_the_operator_role_approves_another_persons_take_off() -> None:
+    row = await _marked("pa-operator-approves")
+    request_id = await _park(_platform_admin("p-other-platform"), _UNMARK, row.id, reason=_REASON)
+
+    # The same role without the Platform Admin right is refused, as before.
+    await _refused_approve(request_id, _operator_person(web_session=True))
+    result = await _approve(request_id, _platform_admin_with_operator_role())
+
+    assert result.status == "ok", result
+    assert await _mark_of(row.id) == (False, None)
+
+
+async def test_an_operator_who_is_no_platform_admin_cannot_ask_for_a_take_off() -> None:
+    row = await _marked("operator-asks-take-off")
+
+    call = await _ask(_operator_person(web_session=True), _UNMARK, row.id, reason=_REASON)
+
+    assert call["status"] == "denied", call
+    assert "Platform Admin" in str(call.get("error"))
+    assert await _approval_rows() == []
+
+
+async def test_the_role_in_the_tenant_still_limits_a_platform_admin_on_a_set() -> None:
+    """The set keeps its Admin role floor: only the take-off rule changed."""
+    row = await _seed("pa-operator-sets")
+
+    call = await _ask(_platform_admin_with_operator_role(), _MARK, row.id)
+
+    assert call["status"] == "denied", call
+    assert await _approval_rows() == []

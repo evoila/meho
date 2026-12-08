@@ -25,8 +25,11 @@ Who may ask, and who approves:
 * **Take off.** A person needs to be a Platform Admin
   (:func:`unmark_requester_refusal`), and only a Platform Admin approves
   (:func:`~meho_backplane.operations.grant_approval.register_platform_admin_approves`).
-  The take-off is registered as a change of rights, so the approve needs a
-  click in the web console; the command line and REST refuse every approver.
+  The role a Platform Admin has in the tenant does not count: the take-off
+  has no role floor of its own, because both checks ask for more than the
+  Admin role. The take-off is registered as a change of rights, so the
+  approve needs a click in the web console; the command line and REST
+  refuse every approver.
 * A person below the role is refused. An agent login or a service login
   waits for a person, as for every operation.
 
@@ -41,11 +44,25 @@ What a take-off refuses, for everyone (:func:`take_off_refusal`):
 The refusal comes before the call waits (the park check), and again when
 an approved call runs: the target can change while the call waits.
 
-The target is named by its id, never by name. The approval card holds the
-target as it is at the request (:data:`STATE_KEY`): its name, product,
-address and stored mark. Right before an approved call runs, MEHO reads the
-target again and refuses the run when one of them changed
+The target is named by its id, never by name. It is found only when the
+caller may see it (:func:`_find`): a target of another tenant, and for a
+hosted agent a target of a connector outside the agent's list, counts as
+not there, in the preview, before the call waits and when it runs. The
+preview of an id that names no such target says so and shows no target. It
+has no "what else is affected" block, so a call with its hash does not
+wait: MEHO refuses it.
+
+The approval card holds the target as it is at the request
+(:data:`STATE_KEY`): its name, product, address and stored mark. Right
+before an approved call runs, MEHO reads the target again and refuses the
+run when one of them changed
 (:func:`~meho_backplane.operations.approval_state_pin.register_state_pin`).
+The handler compares once more, on the locked row and in the transaction
+that changes the mark (:func:`_refuse_if_changed_since_approval`), so a
+change that commits in between changes nothing.
+
+The audit row of a run names the target in ``target_id``
+(:func:`~meho_backplane.operations.audit_changed_target.name_changed_target`).
 """
 
 from __future__ import annotations
@@ -59,9 +76,15 @@ from meho_backplane.auth.operator import TenantRole, is_human_principal
 from meho_backplane.connectors.targets.ops import _GROUP_KEY, _GROUP_WHEN_TO_USE, _parse_target_id
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations._park_check import register_park_check
-from meho_backplane.operations._preview import BLAST_RADIUS_KEY, register_preview_builder
+from meho_backplane.operations._preview import (
+    BLAST_RADIUS_KEY,
+    approved_preview,
+    register_preview_builder,
+)
+from meho_backplane.operations._target_connector_limit import targets_within_limit
 from meho_backplane.operations._validate import params_problem, register_params_check
 from meho_backplane.operations.approval_state_pin import register_state_pin
+from meho_backplane.operations.audit_changed_target import name_changed_target
 from meho_backplane.operations.change_reason import reason_refusal
 from meho_backplane.operations.grant_approval import (
     register_platform_admin_approves,
@@ -84,6 +107,10 @@ from meho_backplane.targets.high_risk import (
 from meho_backplane.targets.resolver import resolve_target_by_id
 
 if TYPE_CHECKING:
+    import uuid
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from meho_backplane.auth.operator import Operator
     from meho_backplane.operations._preview import PreviewContext
     from meho_backplane.retrieval.embedding import EmbeddingService
@@ -117,6 +144,18 @@ UNMARK_CHANGE: Final[str] = (
     "credential, will no longer need an Admin to approve it."
 )
 
+#: What the preview says about bringing the earlier state back.
+MARK_CAN_BE_TAKEN_OFF: Final[str] = "A Platform Admin can take the mark off again."
+MARK_STAYS_ON_KEYCLOAK: Final[str] = (
+    "This cannot be undone: MEHO refuses to take the high risk mark off a Keycloak "
+    "target, so this target stays high risk after the call."
+)
+MARK_STAYS_ON_MEHO_OWN: Final[str] = (
+    "This cannot be undone: the target is one of MEHO's own components, so MEHO stores "
+    "its own mark, and nobody can take that mark off."
+)
+UNMARK_CAN_BE_SET_AGAIN: Final[str] = "An Admin can set the mark again."
+
 #: The card key that holds the target as it is at the request. An approved
 #: call runs only while the target still has these values.
 STATE_KEY: Final[str] = "target_now"
@@ -137,6 +176,10 @@ _MEHO_OWN: Final[str] = (
 _KEYCLOAK_KEYS_UNREADABLE: Final[str] = (
     "MEHO cannot read the login keys of a Keycloak target yet, so it cannot check that "
     "this target is not MEHO's own login system. The target stays high risk; nothing was changed"
+)
+_CHANGED_SINCE_APPROVAL: Final[str] = (
+    "the target changed after the approval: its name, product, address or stored mark "
+    "is not the one on the approval card. Nothing was changed; send a new request"
 )
 _REASON_MAX_LENGTH: Final[int] = 500
 
@@ -294,6 +337,68 @@ def _no_target(target_id: object) -> str:
     return f"no live target with id {target_id} in your tenant; nothing was changed"
 
 
+def _state(row: Any) -> dict[str, Any]:
+    """The stored values of *row* that an approved run compares with the approval card."""
+    return {
+        "name": row.name,
+        "product": row.product,
+        "host": row.host,
+        "port": row.port,
+        "fqdn": row.fqdn,
+        "tls_server_name": row.tls_server_name,
+        "high_risk": bool(row.high_risk),
+        "high_risk_source": row.high_risk_source,
+    }
+
+
+async def _find(
+    session: AsyncSession, operator: Operator, target_id: uuid.UUID, *, lock: bool = False
+) -> Any:
+    """The live target with *target_id* that *operator* may see, or ``None``.
+
+    The row is found by id in the operator's tenant only. A hosted agent
+    with a list of connectors sees only the targets of those connectors, as
+    in every other call (``targets_within_limit``); a target outside the
+    list counts as not there. *lock* locks the row until the transaction
+    ends.
+    """
+    row = await resolve_target_by_id(session, operator.tenant_id, target_id, for_update=lock)
+    if row is None or not await targets_within_limit([row]):
+        return None
+    return row
+
+
+def _refuse_if_changed_since_approval(op_id: str, row: Any) -> None:
+    """Refuse the approved run of *op_id* when *row* is not the target on the approval card.
+
+    The caller holds the lock of *row*, so no other change can come between
+    this comparison and the change of the mark. A card that does not show
+    the target is refused too. A call that is not the approved run of a
+    request has no card and is not compared.
+    """
+    card = approved_preview(op_id)
+    if card is None:
+        return
+    if card.get(f"{STATE_KEY}_available") is not True or card.get(STATE_KEY) != _state(row):
+        raise ValueError(_CHANGED_SINCE_APPROVAL)
+
+
+async def _locked_target(
+    session: AsyncSession, operator: Operator, op_id: str, target_id: uuid.UUID
+) -> Any:
+    """The locked row a run of *op_id* changes; a :class:`ValueError` when it must not run.
+
+    The audit row of the run gets the id of the target.
+    """
+    row = await _find(session, operator, target_id, lock=True)
+    if row is None:
+        raise ValueError(_no_target(target_id))
+    name_changed_target(row.id)
+    structlog.contextvars.bind_contextvars(target_id=str(row.id), target_name=row.name)
+    _refuse_if_changed_since_approval(op_id, row)
+    return row
+
+
 def _answer(row: Any, *, changed: bool) -> dict[str, Any]:
     return {
         "target_id": str(row.id),
@@ -311,19 +416,17 @@ async def targets_mark_high_risk(
 ) -> dict[str, Any]:
     """Store the high risk mark on one target of the operator's tenant.
 
-    Op-id: ``targets.mark_high_risk``. The row is found by id in the
-    operator's tenant only and locked until the change commits. A target
-    that is one of MEHO's own components gets the source ``meho``; every
-    other target gets ``admin``. A stored mark is kept as it is. A missing
-    or deleted target is a :class:`ValueError`.
+    Op-id: ``targets.mark_high_risk``. The row is found by id, among the
+    targets the operator may see, and locked until the change commits. A
+    target that is one of MEHO's own components gets the source ``meho``;
+    every other target gets ``admin``. A stored mark is kept as it is. A
+    missing or deleted target, and a target that is not the one on the
+    approval card, is a :class:`ValueError`.
     """
     del target  # targetless: the target is named by target_id
     target_id = _parse_target_id(params)
     async with get_sessionmaker()() as session, session.begin():
-        row = await resolve_target_by_id(session, operator.tenant_id, target_id, for_update=True)
-        if row is None:
-            raise ValueError(_no_target(target_id))
-        structlog.contextvars.bind_contextvars(target_id=str(row.id), target_name=row.name)
+        row = await _locked_target(session, operator, TARGETS_MARK_HIGH_RISK_OP_ID, target_id)
         before = (row.high_risk, row.high_risk_source)
         mark_meho_own(row)
         if not row.high_risk:
@@ -337,11 +440,12 @@ async def targets_unmark_high_risk(
 ) -> dict[str, Any]:
     """Take the high risk mark off one target of the operator's tenant.
 
-    Op-id: ``targets.unmark_high_risk``. The row is found by id in the
-    operator's tenant only and locked until the change commits. The checks
-    of :func:`take_off_refusal` run again on the locked row; a refusal, a
-    missing reason and a missing or deleted target are a
-    :class:`ValueError`, and nothing is changed then.
+    Op-id: ``targets.unmark_high_risk``. The row is found by id, among the
+    targets the operator may see, and locked until the change commits. The
+    checks of :func:`take_off_refusal` run again on the locked row; a
+    refusal, a missing reason, a missing or deleted target and a target
+    that is not the one on the approval card are a :class:`ValueError`, and
+    nothing is changed then.
     """
     del target  # targetless: the target is named by target_id
     target_id = _parse_target_id(params)
@@ -349,10 +453,7 @@ async def targets_unmark_high_risk(
     if problem is not None:
         raise ValueError(f"reason: {problem['remediation']}")
     async with get_sessionmaker()() as session, session.begin():
-        row = await resolve_target_by_id(session, operator.tenant_id, target_id, for_update=True)
-        if row is None:
-            raise ValueError(_no_target(target_id))
-        structlog.contextvars.bind_contextvars(target_id=str(row.id), target_name=row.name)
+        row = await _locked_target(session, operator, TARGETS_UNMARK_HIGH_RISK_OP_ID, target_id)
         refusal = take_off_refusal(row)
         if refusal is not None:
             raise ValueError(refusal)
@@ -364,27 +465,37 @@ async def targets_unmark_high_risk(
 
 
 async def _load(ctx: PreviewContext) -> Any:
-    target_id = _parse_target_id(ctx.params)
+    """The target the call names, as the caller may see it, or ``None``.
+
+    ``None`` also for an id that is not a UUID: no target has it.
+    """
+    try:
+        target_id = _parse_target_id(ctx.params)
+    except ValueError:
+        return None
     async with get_sessionmaker()() as session:
-        return await resolve_target_by_id(session, ctx.operator.tenant_id, target_id)
+        return await _find(session, ctx.operator, target_id)
 
 
-async def _park_check(ctx: PreviewContext) -> str | None:
-    """Refuse a call that cannot run, before it waits for approval."""
+async def _take_off_park_check(ctx: PreviewContext) -> str | None:
+    """Refuse a take-off that MEHO never does, before the call waits for approval.
+
+    An id that names no target the caller may see is not refused here: the
+    preview says that there is no such target, and shows none.
+    """
     row = await _load(ctx)
-    if row is None:
-        # The id is shown as the UUID MEHO read, never as the text that was sent.
-        return _no_target(_parse_target_id(ctx.params))
-    if ctx.descriptor.op_id == TARGETS_UNMARK_HIGH_RISK_OP_ID:
-        return take_off_refusal(row)
-    return None
+    return None if row is None else take_off_refusal(row)
 
 
-def _preview(op_id: str, row: Any, *, change: str, result_if_run: str) -> dict[str, Any]:
+def _preview(
+    op_id: str, row: Any, *, change: str, result_if_run: str, undo: str, permanent: bool
+) -> dict[str, Any]:
     """The preview of *op_id* for the target *row*, with the "what else is affected" block.
 
     :data:`STATE_KEY` holds the stored values an approved run compares: the
-    name, the product, the address and the stored mark.
+    name, the product, the address and the stored mark. *undo* says whether
+    the earlier state of this target can be brought back; *permanent* is
+    true when it cannot.
     """
     marked, source = high_risk_view(row)
     target = {
@@ -400,24 +511,29 @@ def _preview(op_id: str, row: Any, *, change: str, result_if_run: str) -> dict[s
         "high_risk_now": marked,
         "high_risk_source_now": source,
         f"{STATE_KEY}_available": True,
-        STATE_KEY: {
-            "name": row.name,
-            "product": row.product,
-            "host": row.host,
-            "port": row.port,
-            "fqdn": row.fqdn,
-            "tls_server_name": row.tls_server_name,
-            "high_risk": bool(row.high_risk),
-            "high_risk_source": row.high_risk_source,
-        },
+        STATE_KEY: _state(row),
         "change": change,
+        "undo": undo,
         "result_if_run": result_if_run,
         BLAST_RADIUS_KEY: {
             "object": {"kind": "target", **target},
             "children": [],
-            "irreversibility": "reversible",
+            "irreversibility": "permanent" if permanent else "reversible",
         },
     }
+
+
+def _mark_undo(row: Any) -> str:
+    """What the preview of a set says about taking the mark of *row* off again.
+
+    MEHO never takes the mark off one of its own components or off a
+    Keycloak target (:func:`take_off_refusal`), so a set there stays.
+    """
+    if row.high_risk_source == SOURCE_MEHO or meho_own_reason(row, read_settings()) is not None:
+        return MARK_STAYS_ON_MEHO_OWN
+    if is_keycloak_target(row):
+        return MARK_STAYS_ON_KEYCLOAK
+    return MARK_CAN_BE_TAKEN_OFF
 
 
 def _missing_target_preview(op_id: str) -> dict[str, Any]:
@@ -434,11 +550,14 @@ async def build_mark_high_risk_preview(ctx: PreviewContext) -> dict[str, Any] | 
     row = await _load(ctx)
     if row is None:
         return _missing_target_preview(TARGETS_MARK_HIGH_RISK_OP_ID)
+    undo = _mark_undo(row)
     return _preview(
         TARGETS_MARK_HIGH_RISK_OP_ID,
         row,
         change=MARK_CHANGE,
         result_if_run="already marked" if row.high_risk else "marked",
+        undo=undo,
+        permanent=undo != MARK_CAN_BE_TAKEN_OFF,
     )
 
 
@@ -452,6 +571,8 @@ async def build_unmark_high_risk_preview(ctx: PreviewContext) -> dict[str, Any] 
         row,
         change=UNMARK_CHANGE,
         result_if_run="mark taken off" if row.high_risk else "no mark to take off",
+        undo=UNMARK_CAN_BE_SET_AGAIN,
+        permanent=False,
     )
     preview["reason"] = ctx.params.get("reason")
     preview["approver"] = ONLY_PLATFORM_ADMIN_APPROVES
@@ -468,55 +589,42 @@ def _platform_admin_approves(card: dict[str, Any]) -> str | None:
     return ONLY_PLATFORM_ADMIN_APPROVES
 
 
-async def _register(
-    *,
-    op_id: str,
-    handler: Any,
-    parameter_schema: dict[str, Any],
-    summary: str,
-    description: str,
-    llm_instructions: dict[str, Any],
-    turns_off_safeguard: bool,
-    level_reason: str,
-    embedding_service: EmbeddingService | None,
-) -> None:
-    """Upsert one of the two operations. Both use the ``registry`` group of ``targets.*``."""
-    await register_typed_operation(
-        product="targets",
-        version="1.x",
-        impl_id="targets-registry",
-        op_id=op_id,
-        effect="change",
-        deletes=False,
-        cannot_be_undone=False,
-        runs_caller_code=False,
-        turns_off_safeguard=turns_off_safeguard,
-        interrupts_service=False,
-        credential="none",
-        caller_address=False,
-        handler=handler,
-        group_key=_GROUP_KEY,
-        when_to_use=_GROUP_WHEN_TO_USE,
-        summary=summary,
-        description=description,
-        parameter_schema=parameter_schema,
-        response_schema=_RESPONSE_SCHEMA,
-        tags=["targets", "write", "registry", "high-risk"],
-        safety_level="destructive",
-        level_reason=level_reason,
-        requires_approval=True,
-        changes_rights=True,
-        llm_instructions=llm_instructions,
-        embedding_service=embedding_service,
-    )
+#: What both operations are, for the rows of ``endpoint_descriptor``.
+_SHARED: Final[dict[str, Any]] = {
+    "product": "targets",
+    "version": "1.x",
+    "impl_id": "targets-registry",
+    "group_key": _GROUP_KEY,
+    "when_to_use": _GROUP_WHEN_TO_USE,
+    "response_schema": _RESPONSE_SCHEMA,
+    "tags": ["targets", "write", "registry", "high-risk"],
+    "safety_level": "destructive",
+    "requires_approval": True,
+}
+
+#: The marks both operations have. Each register call adds ``turns_off_safeguard``.
+_SHARED_MARKS: Final[dict[str, Any]] = {
+    "effect": "change",
+    "hard_to_undo": None,
+    "changes_rights": True,
+    "deletes": False,
+    "cannot_be_undone": False,
+    "runs_caller_code": False,
+    "interrupts_service": False,
+    "credential": "none",
+    "caller_address": False,
+}
 
 
 async def register_targets_high_risk_operations(
     *,
     embedding_service: EmbeddingService | None = None,
 ) -> None:
-    """Upsert the two operations into ``endpoint_descriptor``. Safe to run twice."""
-    await _register(
+    """Upsert the two operations into ``endpoint_descriptor``. Safe to run twice.
+
+    Both use the ``registry`` group of ``targets.*``.
+    """
+    await register_typed_operation(
         op_id=TARGETS_MARK_HIGH_RISK_OP_ID,
         handler=targets_mark_high_risk,
         parameter_schema=_MARK_PARAMETER_SCHEMA,
@@ -533,8 +641,10 @@ async def register_targets_high_risk_operations(
             "It decides who must approve calls on the target, so an Admin approves each call."
         ),
         embedding_service=embedding_service,
+        **_SHARED_MARKS,
+        **_SHARED,
     )
-    await _register(
+    await register_typed_operation(
         op_id=TARGETS_UNMARK_HIGH_RISK_OP_ID,
         handler=targets_unmark_high_risk,
         parameter_schema=_UNMARK_PARAMETER_SCHEMA,
@@ -549,6 +659,8 @@ async def register_targets_high_risk_operations(
         turns_off_safeguard=True,
         level_reason="It takes a safeguard off a target, so a Platform Admin approves each call.",
         embedding_service=embedding_service,
+        **_SHARED_MARKS,
+        **_SHARED,
     )
 
 
@@ -557,16 +669,21 @@ for _op_id, _builder in (
     (TARGETS_MARK_HIGH_RISK_OP_ID, build_mark_high_risk_preview),
     (TARGETS_UNMARK_HIGH_RISK_OP_ID, build_unmark_high_risk_preview),
 ):
-    # A person below the Admin role is refused; an approver below it too.
-    register_role_floor(_op_id, TenantRole.TENANT_ADMIN)
     # A destructive call waits only with a preview that says what else is affected.
     register_preview_builder(_op_id, _builder, blast_radius=True)
-    register_park_check(_op_id, _park_check)
     # An approved call runs only on the target the approver saw.
     register_state_pin(_op_id, STATE_KEY)
-register_params_check(TARGETS_UNMARK_HIGH_RISK_OP_ID, _unmark_params_problem)
+# The set: a person below the Admin role is refused, and an approver below it too.
+register_role_floor(TARGETS_MARK_HIGH_RISK_OP_ID, TenantRole.TENANT_ADMIN)
+# The take-off: a person must be a Platform Admin to ask and to approve. Both
+# checks ask for more than the Admin role, so the take-off has no role floor:
+# the role a Platform Admin has in the tenant never refuses them.
 register_requester_check(TARGETS_UNMARK_HIGH_RISK_OP_ID, unmark_requester_refusal)
+register_params_check(TARGETS_UNMARK_HIGH_RISK_OP_ID, _unmark_params_problem)
+register_park_check(TARGETS_UNMARK_HIGH_RISK_OP_ID, _take_off_park_check)
 # A change of rights: only an admin approves it, in the web console. The
 # check below then lets only a Platform Admin through.
 register_rights_change_op(TARGETS_UNMARK_HIGH_RISK_OP_ID)
-register_platform_admin_approves(TARGETS_UNMARK_HIGH_RISK_OP_ID, _platform_admin_approves)
+register_platform_admin_approves(
+    TARGETS_UNMARK_HIGH_RISK_OP_ID, _platform_admin_approves, in_any_tenant_role=True
+)

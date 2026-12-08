@@ -237,6 +237,7 @@ def isolated_registry() -> Iterator[None]:
         topology_bulk_import,
         topology_create_node,
         topology_delete_node,
+        topology_refresh,
     )
     from meho_backplane.mcp.tools import automation as automation_tools
     from meho_backplane.mcp.tools import broadcast as broadcast_tools
@@ -332,6 +333,7 @@ def isolated_registry() -> Iterator[None]:
     # above would otherwise leave it unregistered in any test file that
     # imports this fixture after the first one runs in the process.
     importlib.reload(topology_bulk_import)
+    importlib.reload(topology_refresh)
     # #2861: the target-registry admin write tool (``meho_targets_register``)
     # lives in its own module (mirroring ``topology_create_node``) so it joins
     # the reload list for the same reason every other tool module does -- the

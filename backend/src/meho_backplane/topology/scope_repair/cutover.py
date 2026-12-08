@@ -236,7 +236,8 @@ def _apply_existing_node(row: GraphNode, planned: PlannedNode, provenance: str) 
     if planned.action == "adopt":
         if row.source == "auto" and planned.target_id is not None:
             row.target_id = planned.target_id
-        row.last_seen = planned.observed_at
+        if planned.observed_at is not None:
+            row.last_seen = planned.observed_at
     elif planned.action == "legacy" and row.source == "auto":
         row.last_seen = None
 
@@ -318,7 +319,8 @@ def _new_edge(planned: PlannedEdge, now: datetime) -> GraphEdge:
 def _apply_existing_edge(row: GraphEdge, planned: PlannedEdge) -> None:
     """``adopt`` re-marks the edge as seen; ``quarantine`` retires a probe edge."""
     if planned.action == "adopt":
-        row.last_seen = planned.observed_at
+        if planned.observed_at is not None:
+            row.last_seen = planned.observed_at
     elif row.source == "auto":
         row.last_seen = None
 

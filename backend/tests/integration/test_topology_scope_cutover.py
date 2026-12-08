@@ -38,6 +38,12 @@ Coverage:
 * **Old edge to another target** -- when a target stops reporting a
   shared row, its old edge to that row is deleted with a tombstone, so
   no path joins the two targets.
+* **Switch off** -- a target whose discovery needs
+  ``TOPOLOGY_ESTATE_GRAPH`` is not asked; its stored nodes and edges stay
+  in its scope, keep their own times, and the cut-over goes through. Two
+  such targets that shared a realm row each keep their path to it. A
+  shared node counts for a target when the target's own node links to it;
+  a node further away counts only for the target that reported it last.
 """
 
 from __future__ import annotations
@@ -45,7 +51,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
 
 import pytest
@@ -66,6 +72,7 @@ from meho_backplane.db.models import (
     Target,
 )
 from meho_backplane.operations._handler_resolve import reset_connector_instance_cache
+from meho_backplane.settings import get_settings
 from meho_backplane.topology.nodes import create_or_get_node
 from meho_backplane.topology.query import (
     AmbiguousNodeError,
@@ -205,7 +212,10 @@ async def scope_db(pg_engine: None) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        await _run_sql("TRUNCATE graph_edge, graph_edge_history, graph_node, graph_node_history")
+        await _run_sql(
+            "TRUNCATE graph_edge, graph_edge_history, graph_node_identity, "
+            "graph_node, graph_node_history CASCADE"
+        )
         await _run_sql(*_RESET_SQL)
 
 
@@ -378,7 +388,10 @@ async def test_reversed_discovery_order_gives_the_same_scoped_graph(scope_db: No
         }
 
     first = await _scoped_shape(low, high)
-    await _run_sql("TRUNCATE graph_edge, graph_edge_history, graph_node, graph_node_history")
+    await _run_sql(
+        "TRUNCATE graph_edge, graph_edge_history, graph_node_identity, "
+        "graph_node, graph_node_history CASCADE"
+    )
     await _run_sql(*_RESET_SQL)
     second = await _scoped_shape(high, low)
 
@@ -680,3 +693,269 @@ async def test_old_edge_to_a_target_that_stopped_reporting_the_row_is_removed(
         assert await find_path(_operator(), src, dst, from_kind="target", to_kind="target") is None
     closure = await find_dependents(_operator(), "cluster-b", kind="target")
     assert {n.name for n in closure} == {"cluster-b", "only-b"}
+
+
+class _SwitchedCluster(_FakeCluster):
+    """A populator that needs ``TOPOLOGY_ESTATE_GRAPH``, like Keycloak and Proxmox."""
+
+    product = "fakeswitched"
+    topology_requires_estate_graph_switch = True
+
+
+async def test_switch_off_cutover_keeps_the_stored_nodes_of_a_switched_target(
+    scope_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    register_connector_v2(product="fakeswitched", version="", impl_id="", cls=_SwitchedCluster)
+    target = Target(
+        id=uuid.uuid4(),
+        tenant_id=TENANT,
+        name="switched-a",
+        aliases=[],
+        product="fakeswitched",
+        host="switched-a.example.test",
+    )
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(target)
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    await _refresh(target, _cluster("switched-a", "realm-users"))
+
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
+    # With the switch off the target is never asked.
+    _FakeCluster.answers[target.id] = RuntimeError("discovery must not run")
+    manifest = await stage_scope_repair()
+    assert manifest.status == "staged"
+    result = await cut_over(manifest.id)
+
+    assert result.nodes.get("legacy", 0) == 0
+    nodes = {(n.source_scope, n.kind, n.name): n for n in await _nodes()}
+    kept = nodes[(f"target:{target.id}", "namespace", "realm-users")]
+    assert kept.last_seen is not None
+    closure = await find_dependents(_operator(), "switched-a", kind="target")
+    assert {n.name for n in closure} == {"switched-a", "realm-users"}
+
+
+async def _switched_target(name: str) -> Target:
+    target = Target(
+        id=uuid.uuid4(),
+        tenant_id=TENANT,
+        name=name,
+        aliases=[],
+        product="fakeswitched",
+        host=f"{name}.example.test",
+    )
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(target)
+    return target
+
+
+async def test_switch_off_cutover_keeps_both_paths_to_a_realm_two_targets_shared(
+    scope_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two switched targets reported a realm of the same name: each keeps its path."""
+    register_connector_v2(product="fakeswitched", version="", impl_id="", cls=_SwitchedCluster)
+    first = await _switched_target("switched-1")
+    second = await _switched_target("switched-2")
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    await _refresh(first, _cluster("switched-1", "realm-shared"))
+    await _refresh(second, _cluster("switched-2", "realm-shared"))
+
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
+    for target in (first, second):
+        _FakeCluster.answers[target.id] = RuntimeError("discovery must not run")
+    manifest = await stage_scope_repair()
+    assert manifest.status == "staged"
+    await cut_over(manifest.id)
+
+    for target in (first, second):
+        closure = await find_dependents(_operator(), target.name, kind="target")
+        assert {(n.name, n.source_scope) for n in closure if n.kind == "namespace"} == {
+            ("realm-shared", f"target:{target.id}")
+        }
+
+
+async def test_switch_off_cutover_keeps_the_times_of_the_stored_rows(
+    scope_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stored node and edge keep their own last_seen; the target was not asked."""
+    register_connector_v2(product="fakeswitched", version="", impl_id="", cls=_SwitchedCluster)
+    target = await _switched_target("switched-old")
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    await _refresh(target, _cluster("switched-old", "realm-old"))
+    week_ago = datetime.now(UTC) - timedelta(days=7)
+    async with get_sessionmaker()() as session, session.begin():
+        await session.execute(
+            sa.update(GraphNode).where(GraphNode.tenant_id == TENANT).values(last_seen=week_ago)
+        )
+        await session.execute(
+            sa.update(GraphEdge).where(GraphEdge.tenant_id == TENANT).values(last_seen=week_ago)
+        )
+
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
+    _FakeCluster.answers[target.id] = RuntimeError("discovery must not run")
+    await cut_over((await stage_scope_repair()).id)
+
+    nodes = {(n.kind, n.name): n for n in await _nodes()}
+    assert nodes[("namespace", "realm-old")].last_seen == week_ago
+    assert nodes[("target", "switched-old")].last_seen == week_ago
+    async with get_sessionmaker()() as session:
+        (edge,) = (await session.execute(sa.select(GraphEdge))).scalars()
+    assert edge.last_seen == week_ago
+
+
+def _with(name: str, nodes: list[tuple[str, str]], edges: list[tuple[str, ...]]) -> TopologyHints:
+    """A switched target's answer: its own node, *nodes*, and the *edges* between them."""
+    return TopologyHints(
+        discovered_at=datetime.now(UTC),
+        nodes=(NodeHint(kind="target", name=name), *(NodeHint(kind=k, name=n) for k, n in nodes)),
+        edges=tuple(
+            EdgeHint(from_kind=a, from_name=b, to_kind=c, to_name=d, kind=kind)
+            for a, b, c, d, kind in edges
+        ),
+    )
+
+
+def _realm(name: str, *, provider: bool) -> TopologyHints:
+    nodes = [("namespace", "apps")]
+    edges = [("namespace", "apps", "target", name, "belongs-to")]
+    if provider:
+        nodes.append(("service", "google"))
+        edges.append(("service", "google", "namespace", "apps", "belongs-to"))
+    return _with(name, nodes, edges)
+
+
+async def _cut_over_switched(
+    monkeypatch: pytest.MonkeyPatch, answers: list[tuple[str, TopologyHints]]
+) -> dict[str, Target]:
+    """Refresh switched targets in order with the switch on, then cut over with it off."""
+    register_connector_v2(product="fakeswitched", version="", impl_id="", cls=_SwitchedCluster)
+    targets = {name: await _switched_target(name) for name, _ in answers}
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    get_settings.cache_clear()
+    for name, hints in answers:
+        await _refresh(targets[name], hints)
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
+    for target in targets.values():
+        _FakeCluster.answers[target.id] = RuntimeError("discovery must not run")
+    await cut_over((await stage_scope_repair()).id)
+    return targets
+
+
+async def _scoped_names(target: Target) -> set[tuple[str, str]]:
+    return {
+        (n.kind, n.name)
+        for n in await _nodes()
+        if n.source_scope == f"target:{target.id}" and n.last_seen is not None
+    }
+
+
+async def test_switch_off_cutover_gives_no_target_a_node_only_another_reported(
+    scope_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two targets share a realm; only the first has the provider; the second refreshed last."""
+    targets = await _cut_over_switched(
+        monkeypatch,
+        [
+            ("realm-1", _realm("realm-1", provider=True)),
+            ("realm-2", _realm("realm-2", provider=False)),
+        ],
+    )
+
+    assert await _scoped_names(targets["realm-1"]) == {("namespace", "apps"), ("service", "google")}
+    assert await _scoped_names(targets["realm-2"]) == {("namespace", "apps")}
+
+
+async def test_switch_off_cutover_gives_no_target_the_vms_of_another_on_a_shared_host(
+    scope_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two Proxmox-like targets report a host of the same name; each keeps its own VMs."""
+
+    def host(name: str, vm: str) -> TopologyHints:
+        return _with(
+            name,
+            [("host", "pve"), ("vm", vm)],
+            [("host", "pve", "target", name, "belongs-to"), ("vm", vm, "host", "pve", "runs-on")],
+        )
+
+    targets = await _cut_over_switched(
+        monkeypatch, [("pve-1", host("pve-1", "vm-1")), ("pve-2", host("pve-2", "vm-2"))]
+    )
+
+    assert await _scoped_names(targets["pve-1"]) == {("host", "pve"), ("vm", "vm-1")}
+    assert await _scoped_names(targets["pve-2"]) == {("host", "pve"), ("vm", "vm-2")}
+
+
+async def test_switch_off_cutover_keeps_a_shared_node_further_away_only_for_the_last_target(
+    scope_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pins what happens: both targets report the realm and the provider; the second is last.
+
+    The stored rows cannot show that the first target reported the provider:
+    the provider row carries the second target's id, and its one edge goes to
+    the shared realm, not to the first target's own node. So the provider is
+    kept only for the second target, and the first target loses it at the
+    cut-over. The first target keeps its path to the realm.
+    """
+    targets = await _cut_over_switched(
+        monkeypatch,
+        [("both-1", _realm("both-1", provider=True)), ("both-2", _realm("both-2", provider=True))],
+    )
+
+    assert await _scoped_names(targets["both-1"]) == {("namespace", "apps")}
+    assert await _scoped_names(targets["both-2"]) == {("namespace", "apps"), ("service", "google")}
+
+
+async def _scoped_edges(target: Target) -> set[tuple[str, str, str]]:
+    """The live edges between two live nodes of *target*'s scope, by node name."""
+    nodes = {
+        n.id: n.name
+        for n in await _nodes()
+        if n.source_scope == f"target:{target.id}" and n.last_seen is not None
+    }
+    async with get_sessionmaker()() as session:
+        edges = (await session.execute(sa.select(GraphEdge))).scalars().all()
+    return {
+        (nodes[e.from_node_id], e.kind, nodes[e.to_node_id])
+        for e in edges
+        if e.last_seen is not None and e.from_node_id in nodes and e.to_node_id in nodes
+    }
+
+
+async def test_switch_off_cutover_keeps_an_edge_between_shared_nodes_only_for_the_last_target(
+    scope_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pins what happens: both targets report a host that mounts its datastore; the second is last.
+
+    The host and the datastore are shared rows that carry the second target's
+    id. Both link to each target's own node, so both targets keep them. The
+    edge between them touches no node of the first target, so the stored rows
+    cannot show that the first target reported it: only the second target
+    keeps the ``mounts`` edge.
+    """
+
+    def host(name: str) -> TopologyHints:
+        return _with(
+            name,
+            [("host", "pve"), ("datastore", "pve:local")],
+            [
+                ("host", "pve", "target", name, "belongs-to"),
+                ("datastore", "pve:local", "target", name, "belongs-to"),
+                ("host", "pve", "datastore", "pve:local", "mounts"),
+            ],
+        )
+
+    targets = await _cut_over_switched(
+        monkeypatch, [("pve-1", host("pve-1")), ("pve-2", host("pve-2"))]
+    )
+
+    shared = {("host", "pve"), ("datastore", "pve:local")}
+    assert await _scoped_names(targets["pve-1"]) == shared
+    assert await _scoped_names(targets["pve-2"]) == shared
+    assert ("pve", "mounts", "pve:local") not in await _scoped_edges(targets["pve-1"])
+    assert ("pve", "mounts", "pve:local") in await _scoped_edges(targets["pve-2"])

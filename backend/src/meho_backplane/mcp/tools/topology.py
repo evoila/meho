@@ -95,6 +95,7 @@ rejected at the schema layer before the handler runs.
 
 from __future__ import annotations
 
+import copy
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -118,6 +119,7 @@ from meho_backplane.db.models import GraphEdgeKind, Tenant
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.mcp.profiles import profile_connectors, profile_target_denial
 from meho_backplane.mcp.registry import (
+    MCP_ADMIN_SCOPE,
     READ_ONLY,
     ToolDefinition,
     ToolSurface,
@@ -130,7 +132,11 @@ from meho_backplane.mcp.server import (
 )
 from meho_backplane.mcp.short_texts import with_short_text
 from meho_backplane.mcp.tools._short_tool_texts import LIST_TARGETS_SHORT, QUERY_TOPOLOGY_SHORT
-from meho_backplane.mcp.tools._topology_answer import COMPLETENESS_SCHEMA, bounded_answer
+from meho_backplane.mcp.tools._topology_answer import (
+    COMPLETENESS_SCHEMA,
+    AnswerLimit,
+    bounded_answer,
+)
 from meho_backplane.operations._lookup import connector_product_known, parse_connector_id
 from meho_backplane.operations._target_connector_limit import (
     allowed_connectors_var,
@@ -155,6 +161,11 @@ from meho_backplane.topology.evidence import (
     Freshness,
     classify_freshness,
     stale_rows_evidence,
+)
+from meho_backplane.topology.explore import (
+    analyze_impact,
+    inspect_node,
+    search_nodes,
 )
 from meho_backplane.topology.query import (
     AmbiguousNodeError,
@@ -470,6 +481,201 @@ _QUERY_TOPOLOGY_DESCRIPTION: Final[str] = (
     "`result_query`."
 )
 
+_ESTATE_GRAPH_KINDS_AFTER: Final[str] = "- `history`: every change of one node (`target`).\n"
+_ESTATE_GRAPH_KINDS_EXTRA: Final[str] = (
+    "- `search`: find nodes by name, IP, MAC, FQDN, BIOS UUID (`q`), `node_kind`, "
+    "`target_name`, `health` (`unhealthy`/`critical`/`warning`/`ok`), or property.\n"
+    "- `inspect`: full properties, canonical identities, live attached sensors, and "
+    "1-hop neighbors for `target` (accepts name or IP/FQDN/UUID).\n"
+    "- `impact`: health-enriched blast radius for `target` (dependents grouped by kind, "
+    "high-risk targets, and unhealthy upstream root causes).\n"
+)
+
+_ESTATE_GRAPH_INPUT_PROPERTIES: Final[dict[str, Any]] = {
+    "q": {
+        "type": ["string", "null"],
+        "description": "`search` only: match node name, IP, MAC, FQDN, BIOS UUID, or properties.",
+        "maxLength": 256,
+    },
+    "target_name": {
+        "type": ["string", "null"],
+        "description": "`search` only: narrow results to nodes discovered on this target.",
+        "maxLength": 256,
+    },
+    "health": {
+        "type": ["string", "null"],
+        "enum": [None, "unhealthy", "critical", "warning", "degraded", "ok", "unknown", "none"],
+        "description": "`search` only: filter by live/propagated sensor health state.",
+    },
+    "property_key": {
+        "type": ["string", "null"],
+        "description": "`search` only: match nodes whose `properties` contain this key.",
+        "maxLength": 128,
+    },
+    "property_value": {
+        "type": ["string", "null"],
+        "description": "`search` only: match value for `property_key` (case-insensitive).",
+        "maxLength": 256,
+    },
+}
+
+
+def estate_graph_for_settings(definition: ToolDefinition) -> ToolDefinition:
+    """Expose estate-graph ``query_topology`` facets only while ``TOPOLOGY_ESTATE_GRAPH`` is on."""
+    if not get_settings().topology_estate_graph:
+        return definition
+    input_schema = copy.deepcopy(definition.inputSchema)
+    input_schema["properties"]["kind"]["enum"] = [
+        *input_schema["properties"]["kind"]["enum"],
+        "search",
+        "inspect",
+        "impact",
+    ]
+    input_schema["properties"]["target"]["description"] = (
+        "Node name (or canonical IP/FQDN/UUID for `inspect`). Required for "
+        "`dependents`, `dependencies`, `history`, `inspect`, and `impact`."
+    )
+    input_schema["properties"].update(_ESTATE_GRAPH_INPUT_PROPERTIES)
+    input_schema["allOf"] = [
+        *input_schema["allOf"],
+        {
+            "if": {"properties": {"kind": {"const": "inspect"}}},
+            "then": {"required": ["target"]},
+        },
+        {
+            "if": {"properties": {"kind": {"const": "impact"}}},
+            "then": {"required": ["target"]},
+        },
+    ]
+    output_schema = (
+        copy.deepcopy(definition.outputSchema) if definition.outputSchema is not None else None
+    )
+    if output_schema is not None:
+        output_schema["properties"]["kind"]["enum"] = [
+            *output_schema["properties"]["kind"]["enum"],
+            "search",
+            "inspect",
+            "impact",
+        ]
+    description = definition.description.replace(
+        _ESTATE_GRAPH_KINDS_AFTER,
+        _ESTATE_GRAPH_KINDS_AFTER + _ESTATE_GRAPH_KINDS_EXTRA,
+        1,
+    )
+    return definition.model_copy(
+        update={
+            "description": description,
+            "inputSchema": input_schema,
+            "outputSchema": output_schema,
+        }
+    )
+
+
+#: Most sensor rows an ``inspect`` answer carries inline for an
+#: ``mcp:admin`` session. ``health.sensor_count`` gives the total.
+_INSPECT_SENSOR_ROWS_MAX: Final[int] = 50
+
+
+def _required_target(arguments: dict[str, Any], kind: str) -> str:
+    """The non-blank ``target`` of an ``inspect`` / ``impact`` call, or the input error."""
+    target = arguments.get("target")
+    if not isinstance(target, str) or not target.strip():
+        raise McpInvalidParamsError(
+            f"query_topology(kind={kind!r}) requires `target`: a node name, ID, "
+            "or canonical IP/FQDN/UUID"
+        )
+    return target
+
+
+async def _inspect_facet(operator: Operator, arguments: dict[str, Any]) -> dict[str, Any]:
+    """``inspect``: one node with identities, neighbors and live health.
+
+    Neighbors and identities go out through :func:`bounded_answer`, so a
+    large answer keeps them behind a result handle. Sensor rows never go
+    there: an ``mcp:admin`` session gets at most
+    :data:`_INSPECT_SENSOR_ROWS_MAX` of them inline under ``health``, any
+    other session gets the counts and states only.
+    """
+    can_see_sensor_rows = MCP_ADMIN_SCOPE in operator.scopes
+    res = await inspect_node(
+        operator,
+        _required_target(arguments, "inspect"),
+        kind=arguments.get("node_kind"),
+        include_stale=bool(arguments.get("include_stale", False)),
+        include_sensor_details=can_see_sensor_rows,
+    )
+    deps_rows = res.pop("dependencies")
+    dependents_rows = res.pop("dependents")
+    identities_rows = res.pop("identities", [])
+    health = dict(res.get("health") or {})
+    sensor_rows = list(health.pop("sensors", None) or [])
+    if can_see_sensor_rows:
+        health["sensors"] = sensor_rows[:_INSPECT_SENSOR_ROWS_MAX]
+        health["sensors_truncated"] = len(sensor_rows) > _INSPECT_SENSOR_ROWS_MAX
+    res["health"] = health
+    detail_rows: list[dict[str, Any]] = (
+        [{"section": "neighbor", "direction": "dependency", **row} for row in deps_rows]
+        + [{"section": "neighbor", "direction": "dependent", **row} for row in dependents_rows]
+        + [{"section": "identity", **row} for row in identities_rows]
+    )
+    answer = await bounded_answer(
+        operator,
+        {
+            "kind": "inspect",
+            "dependency_count": len(deps_rows),
+            "dependent_count": len(dependents_rows),
+            "identity_count": len(identities_rows),
+            **res,
+        },
+        "details",
+        detail_rows,
+        query_limit=None,
+        limits={},
+    )
+    if "details" in answer and "handle" not in answer:
+        inline_details = answer.pop("details")
+        answer["neighbors"] = [
+            {k: v for k, v in row.items() if k != "section"}
+            for row in inline_details
+            if row.get("section") == "neighbor"
+        ]
+        answer["identities"] = [
+            {k: v for k, v in row.items() if k != "section"}
+            for row in inline_details
+            if row.get("section") == "identity"
+        ]
+    return answer
+
+
+async def _impact_facet(operator: Operator, arguments: dict[str, Any]) -> dict[str, Any]:
+    """``impact``: health-enriched blast radius, with counts and states only.
+
+    When another dependent lies past ``depth``, ``completeness`` names
+    ``hop_limit`` and the answer is incomplete.
+    """
+    depth_arg = int(arguments.get("depth") or _DEPTH_DEFAULT)
+    res = await analyze_impact(
+        operator,
+        _required_target(arguments, "impact"),
+        kind=arguments.get("node_kind"),
+        depth=depth_arg,
+        include_stale=bool(arguments.get("include_stale", False)),
+    )
+    dependent_rows = res.pop("dependents")
+    query_limit: AnswerLimit | None = None
+    if res.get("depth_limit_reached"):
+        query_limit = "hop_limit"
+    elif res.get("dependents_truncated"):
+        query_limit = "row_limit"
+    return await bounded_answer(
+        operator,
+        {"kind": "impact", **res},
+        "dependents",
+        dependent_rows,
+        query_limit=query_limit,
+        limits={"depth": depth_arg},
+    )
+
 
 async def _query_topology_handler(
     operator: Operator,
@@ -521,6 +727,38 @@ async def _query_topology_answer(
             return await _diff_facet(operator, arguments)
         if kind == "history":
             return await _history_facet(operator, arguments)
+        if kind in ("search", "inspect", "impact") and not get_settings().topology_estate_graph:
+            raise McpInvalidParamsError(
+                f"query_topology(kind={kind!r}) requires the TOPOLOGY_ESTATE_GRAPH switch"
+            )
+        if kind == "search":
+            search_limit = int(arguments.get("limit") or 50)
+            async with get_sessionmaker()() as session:
+                res = await search_nodes(
+                    session,
+                    operator.tenant_id,
+                    q=arguments.get("q"),
+                    kind=arguments.get("node_kind"),
+                    target_name=arguments.get("target_name"),
+                    health=arguments.get("health"),
+                    property_key=arguments.get("property_key"),
+                    property_value=arguments.get("property_value"),
+                    include_stale=bool(arguments.get("include_stale", False)),
+                    limit=search_limit,
+                )
+            nodes_rows = res.pop("nodes")
+            return await bounded_answer(
+                operator,
+                {"kind": kind, **res},
+                "nodes",
+                nodes_rows,
+                query_limit="row_limit" if res.get("truncated") else None,
+                limits={"limit": search_limit},
+            )
+        if kind == "inspect":
+            return await _inspect_facet(operator, arguments)
+        if kind == "impact":
+            return await _impact_facet(operator, arguments)
         # kind == "path" — the enum + schema guarantee no other value.
         return await _path_facet(operator, arguments)
     except AmbiguousNodeError as exc:
@@ -1081,7 +1319,7 @@ register_mcp_tool(
         name=_QUERY_TOPOLOGY_NAME,
         annotations=READ_ONLY,
         surface=ToolSurface.WORKING,
-        for_settings=with_short_text(QUERY_TOPOLOGY_SHORT),
+        for_settings=with_short_text(QUERY_TOPOLOGY_SHORT, then=estate_graph_for_settings),
         description=_QUERY_TOPOLOGY_DESCRIPTION,
         inputSchema=_QUERY_TOPOLOGY_INPUT_SCHEMA,
         outputSchema={

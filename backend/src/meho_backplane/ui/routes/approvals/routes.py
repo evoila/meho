@@ -1098,6 +1098,28 @@ async def _render_script_page(
     )
 
 
+async def _resolve_live_target_name(
+    tenant_id: uuid.UUID,
+    target_id: uuid.UUID,
+) -> str | None:
+    """Resolve an active target's name by ID, strictly scoped to *tenant_id*."""
+    from sqlalchemy import select
+
+    from meho_backplane.db.models import Target
+
+    async with get_sessionmaker()() as db_session:
+        row = (
+            await db_session.execute(
+                select(Target.name).where(
+                    Target.id == target_id,
+                    Target.tenant_id == tenant_id,
+                    Target.deleted_at.is_(None),
+                )
+            )
+        ).one_or_none()
+    return str(row[0]) if row is not None else None
+
+
 async def _render_detail_modal(
     request: Request,
     session: UISessionContext,
@@ -1149,6 +1171,36 @@ async def _render_detail_modal(
     operations = await operations_for(
         get_sessionmaker(), tenant_id=session.tenant_id, rows=[approval]
     )
+    from meho_backplane.settings import get_settings
+    from meho_backplane.topology.advisory import build_operation_topology_advisory
+
+    topology_impact: dict[str, object] | None = None
+    if get_settings().topology_estate_graph:
+        raw_target_id = getattr(approval, "target_id", None)
+        approval_target_id = raw_target_id if isinstance(raw_target_id, uuid.UUID) else None
+        approval_target_name = getattr(approval, "target_name", None)
+        if approval_target_id is not None:
+            if not approval_target_name:
+                approval_target_name = await _resolve_live_target_name(
+                    session.tenant_id, approval_target_id
+                )
+        elif not approval_target_name and isinstance(
+            getattr(approval, "proposed_effect", None), dict
+        ):
+            raw_t = approval.proposed_effect.get("target")
+            if isinstance(raw_t, str):
+                approval_target_name = raw_t
+            elif isinstance(raw_t, dict) and isinstance(raw_t.get("name"), str):
+                approval_target_name = raw_t["name"]
+        # Strictly anchor on the approval's bound target (never agent-chosen params)
+        # so an agent cannot steer what the approver sees in the affected-systems banner.
+        if approval_target_id is not None or approval_target_name:
+            topology_impact = await build_operation_topology_advisory(
+                session.tenant_id,
+                target_id=approval_target_id,
+                target_name=approval_target_name,
+                allow_param_anchor=False,
+            )
     context: dict[str, object] = {
         "request": project_request_to_view(
             approval,
@@ -1158,6 +1210,7 @@ async def _render_detail_modal(
             chain_blocks=blocked,
             reader=operator,
         ),
+        "topology_impact": topology_impact,
         # Redacted reviewer context (#3353), resolved from the shared
         # resolver so the modal renders the same substance ``meho approvals
         # show`` does. Always present in this context (StrictUndefined-safe)

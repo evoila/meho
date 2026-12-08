@@ -21,6 +21,12 @@ targets were asked against.
 A target that fails to answer is recorded with the exception class name
 only (never the message, which may carry connection details). Such a
 manifest is ``incomplete`` and the cut-over refuses it.
+
+With ``TOPOLOGY_ESTATE_GRAPH`` off, a target whose discovery needs the
+switch (Keycloak, Proxmox) is not asked. Its live stored nodes and edges
+stand in for its answer, so the plan keeps them in the target's scope:
+they are not set aside as not found again, and the target does not make
+the cut-over refuse.
 """
 
 from __future__ import annotations
@@ -31,17 +37,19 @@ from typing import Any
 
 import sqlalchemy as sa
 import structlog
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.resolver import resolve_connector
+from meho_backplane.connectors.schemas import EdgeHint, NodeHint, TopologyHints
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import Target
+from meho_backplane.db.models import GraphEdge, GraphNode, Target
 from meho_backplane.operations._handler_resolve import (
     forget_target_if_changed,
     get_or_create_connector_instance,
 )
 from meho_backplane.topology.identity_mode import lock_identity_mode
-from meho_backplane.topology.refresh import _invoke_discover_topology
+from meho_backplane.topology.refresh import _invoke_discover_topology, _switch_holds_discovery
 from meho_backplane.topology.scope_repair.plan import (
     TargetDiscovery,
     build_plan,
@@ -83,8 +91,93 @@ def system_operator(tenant_id: uuid.UUID) -> Operator:
     )
 
 
-async def _discover_one(target: Any) -> TargetDiscovery:
-    """Ask one target for its topology; record a failure instead of raising."""
+async def _stored_hints(session: AsyncSession, target: Any) -> TopologyHints:
+    """The live probe-made nodes of *target* and the edges between them, as hints.
+
+    A shared node counts for a target when the target's own node links to
+    it; a node further away counts only for the target that reported it
+    last. A node two targets of one product shared carries the id of the
+    last one; an edge of the product between it and this target's own
+    ``target`` node proves that this target reported it too, because only
+    this target writes that edge. The node ids stay in the database
+    (subqueries), so a large target stays under the limit of bind
+    parameters.
+    """
+    product = getattr(target, "product", None)
+    own = sa.select(GraphNode.id).where(
+        GraphNode.tenant_id == target.tenant_id,
+        GraphNode.target_id == target.id,
+        GraphNode.source == "auto",
+        GraphNode.last_seen.is_not(None),
+    )
+    product_edge = (
+        GraphEdge.tenant_id == target.tenant_id,
+        GraphEdge.source == "auto",
+        GraphEdge.last_seen.is_not(None),
+        GraphEdge.discovered_by == product,
+    )
+    edge_filter = (
+        *product_edge,
+        sa.or_(GraphEdge.from_node_id.in_(own), GraphEdge.to_node_id.in_(own)),
+    )
+    own_target_node = own.where(GraphNode.kind == "target")
+    linked_to_own_target_node = (
+        *product_edge,
+        sa.or_(
+            GraphEdge.from_node_id.in_(own_target_node),
+            GraphEdge.to_node_id.in_(own_target_node),
+        ),
+    )
+    ends = sa.union(
+        sa.select(GraphEdge.from_node_id).where(*linked_to_own_target_node),
+        sa.select(GraphEdge.to_node_id).where(*linked_to_own_target_node),
+    )
+    nodes = (
+        (
+            await session.execute(
+                sa.select(GraphNode).where(
+                    GraphNode.tenant_id == target.tenant_id,
+                    GraphNode.source == "auto",
+                    GraphNode.last_seen.is_not(None),
+                    sa.or_(
+                        GraphNode.id.in_(own),
+                        sa.and_(
+                            GraphNode.id.in_(ends),
+                            GraphNode.discovered_by == product,
+                            GraphNode.kind != "target",
+                        ),
+                    ),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    by_id = {n.id: n for n in nodes}
+    edges = (await session.execute(sa.select(GraphEdge).where(*edge_filter))).scalars().all()
+    return TopologyHints(
+        nodes=tuple(NodeHint(kind=n.kind, name=n.name) for n in nodes),
+        edges=tuple(
+            EdgeHint(
+                from_kind=by_id[e.from_node_id].kind,
+                from_name=by_id[e.from_node_id].name,
+                to_kind=by_id[e.to_node_id].kind,
+                to_name=by_id[e.to_node_id].name,
+                kind=e.kind,
+            )
+            for e in edges
+            if e.from_node_id in by_id and e.to_node_id in by_id
+        ),
+        discovered_at=datetime.now(UTC),
+    )
+
+
+async def _discover_one(target: Any, session: AsyncSession | None = None) -> TargetDiscovery:
+    """Ask one target for its topology; record a failure instead of raising.
+
+    With *session*, a target whose discovery the switch turns off answers
+    with its stored nodes (see the module docstring).
+    """
     observed_at = datetime.now(UTC)
     base = {
         "tenant_id": target.tenant_id,
@@ -95,6 +188,8 @@ async def _discover_one(target: Any) -> TargetDiscovery:
     try:
         connector = get_or_create_connector_instance(resolve_connector(target))
         await forget_target_if_changed(target)
+        if session is not None and _switch_holds_discovery(type(connector)):
+            return TargetDiscovery(**base, hints=await _stored_hints(session, target), stored=True)
         hints = await _invoke_discover_topology(
             connector, target, system_operator(target.tenant_id)
         )
@@ -133,7 +228,7 @@ async def stage_scope_repair(*, created_by: str = SCOPE_REPAIR_SUB) -> StoredMan
             .scalars()
             .all()
         )
-        discoveries = [await _discover_one(t) for t in targets]
+        discoveries = [await _discover_one(t, session) for t in targets]
         nodes, edges = await load_graph(session)
         plan = build_plan(nodes, edges, discoveries)
         stored = await save_manifest(

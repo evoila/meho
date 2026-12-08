@@ -49,6 +49,7 @@ from kubernetes_asyncio.client.models import (
     V1NamespaceList,
     V1NamespaceStatus,
     V1Node,
+    V1NodeAddress,
     V1NodeCondition,
     V1NodeList,
     V1NodeSpec,
@@ -259,6 +260,84 @@ def test_node_node_hint_shares_node_row_shape() -> None:
     assert hint.properties["version"] == "v1.32.5+rke2r1"
     assert hint.properties["kernel"] == "6.1.0-test"
     assert hint.properties["status"] == "Ready"
+
+
+@pytest.mark.asyncio
+async def test_k8s_node_provider_id_and_external_ip_gated_by_estate_graph_switch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With ``TOPOLOGY_ESTATE_GRAPH=false`` node properties and identities stay unchanged."""
+    bios_uuid = "422e9999-1111-2222-3333-444455556666"
+    provider_id = f"vsphere://{bios_uuid}"
+    node = V1Node(
+        metadata=V1ObjectMeta(
+            name="worker-1.example.test",
+            creation_timestamp=datetime(2026, 5, 1, tzinfo=UTC),
+            labels={"node-role.kubernetes.io/worker": ""},
+        ),
+        status=V1NodeStatus(
+            conditions=[V1NodeCondition(type="Ready", status="True")],
+            node_info=V1NodeSystemInfo(
+                architecture="amd64",
+                boot_id="b",
+                container_runtime_version="containerd://1.7",
+                kernel_version="6.1.0-test",
+                kube_proxy_version="v1.32.5+rke2r1",
+                kubelet_version="v1.32.5+rke2r1",
+                machine_id="m",
+                operating_system="Linux",
+                os_image="SLES Micro",
+                system_uuid=bios_uuid,
+            ),
+            addresses=[
+                V1NodeAddress(type="InternalIP", address="192.0.2.60"),
+                V1NodeAddress(type="ExternalIP", address="198.51.100.42"),
+                V1NodeAddress(type="Hostname", address="worker-1.example.test"),
+            ],
+        ),
+        spec=V1NodeSpec(provider_id=provider_id, taints=[]),
+    )
+
+    # Switch OFF (default): no provider_id, no external_ip, no extra identities.
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
+    off_hint = node_node_hint(node)
+    assert "provider_id" not in off_hint.properties
+    assert "external_ip" not in off_hint.properties
+    assert off_hint.identities == ()
+
+    connector = _make_connector()
+    with (
+        patch("meho_backplane.connectors.kubernetes.connector.client.VersionApi") as mock_version,
+        patch("meho_backplane.connectors.kubernetes.connector.client.CoreV1Api") as mock_core,
+        patch(
+            "kubernetes_asyncio.config.new_client_from_config_dict",
+            new=AsyncMock(return_value=MagicMock()),
+        ),
+    ):
+        mock_version.return_value.get_code = AsyncMock(return_value=_make_version())
+        mock_core.return_value.list_namespace = AsyncMock(return_value=V1NamespaceList(items=[]))
+        mock_core.return_value.list_node = AsyncMock(return_value=V1NodeList(items=[node]))
+
+        off_snapshot = await connector.discover_topology(_TARGET, operator=_make_operator())
+        off_node = next(n for n in off_snapshot.nodes if n.kind == "node")
+        assert "provider_id" not in off_node.properties
+        assert "external_ip" not in off_node.properties
+        assert off_node.identities == ()
+
+        # Switch ON: provider_id, external_ip, and canonical identities are emitted.
+        monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+        get_settings.cache_clear()
+        on_snapshot = await connector.discover_topology(_TARGET, operator=_make_operator())
+        on_node = next(n for n in on_snapshot.nodes if n.kind == "node")
+        assert on_node.properties["provider_id"] == provider_id
+        assert on_node.properties["external_ip"] == "198.51.100.42"
+        ident_pairs = {(i.key_type, i.key_value) for i in on_node.identities}
+        assert ("cloud-id", provider_id) in ident_pairs
+        assert ("bios-uuid", bios_uuid) in ident_pairs
+        assert ("ip", "192.0.2.60") in ident_pairs
+        assert ("ip", "198.51.100.42") in ident_pairs
+        assert ("fqdn", "worker-1.example.test") in ident_pairs
 
 
 # ---------------------------------------------------------------------------

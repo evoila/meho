@@ -118,7 +118,11 @@ async def _waiting_import() -> ApprovalRequest:
             target=None,
             params=params,
             params_hash=compute_params_hash(params),
-            proposed_effect={"safety_level": "caution", "preview": card},
+            proposed_effect={
+                "safety_level": "caution",
+                "registered_level": "caution",
+                "preview": card,
+            },
         )
         await session.commit()
     return request

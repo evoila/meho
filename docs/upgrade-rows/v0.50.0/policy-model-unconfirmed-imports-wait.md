@@ -1,0 +1,5 @@
+## Note
+**Action needed.** An imported operation whose facts nobody confirmed waits for a person on every call, and no grant covers it. A multi-step operation whose step is such an imported operation, or an operation MEHO does not have stored, waits too, also for a service login that a grant covered before. On a target marked high risk, a call of such an imported operation with no preview is refused.
+
+## Action
+After the upgrade, confirm the facts of the groups of your imported connectors in the review drawer of the console (the step that confirms many groups at once).

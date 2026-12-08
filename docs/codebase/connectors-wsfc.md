@@ -53,8 +53,7 @@ approval, also a person's call in the web console. The paragraph "When
 `wsfc.groups.move` waits for approval" below gives the rule for the move. An
 agent's call of any op that is not `safe` waits
 for a person (`auth/permissions.py`). An op with a caller-address field
-(`wsfc.witness.set`) waits for a person on every call, and no standing grant
-covers it (`operations/caller_address.py`).
+(`wsfc.witness.set`) counts by its risk level since release 0.50: a standing grant or a run approval covers it by its risk level, up to `dangerous` ([policy.md](policy.md), "The decision of a call").
 
 | op | safety | approval | cmdlet(s) |
 | --- | --- | --- | --- |

@@ -164,7 +164,7 @@ async def test_read_with_the_switch_off_every_view_shows_the_limits_part(
     assert _LIMIT_KEY in pages["detail"].text
     for name, page in pages.items():
         assert "planned_with_custom_policy" not in page.text, name
-    (row,) = await requests()
+    row = next(found for found in await requests() if found.id == request_id)
     assert row.proposed_effect["preview"] == stored
 
 
@@ -215,7 +215,7 @@ async def test_a_click_with_the_switch_off_writes_no_policy_and_keeps_the_card(
     assert clicked.status_code == 200, clicked.text
     assert await stored_install() == before
     assert (before or {}).get("limits") == {"personal_agent_up_to": "dangerous"}
-    (row,) = await requests()
+    row = next(found for found in await requests() if found.id == request_id)
     assert row.proposed_effect["preview"] == stored
 
 

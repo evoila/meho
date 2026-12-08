@@ -271,14 +271,9 @@ plan with the `plan_note`. The policy gate (dispatch Step 4) runs in **decide-on
 mode (#4923): it returns the verdict and writes nothing — no audit row, no
 approval request, and no standing-grant use. A service principal whose
 standing grant would clear the call sees `auto-execute`, but the grant is
-not used until the real call. In sandbox mode a delete grant is consulted
-without building its evidence (that may read the target). A live delete
-grant on a `destructive` delete previews as `auto-execute` too (#5492);
-the reason names the grant and says that the call must send the
-`preview_hash` of this preview, because the real call checks the hash and
-the blast radius before it uses the grant. Without a live grant, the
-reason says that no delete grant covers the call and that it waits for
-approval.
+not used until the real call. Since release 0.50 MEHO makes no sandbox
+delete grant, so no grant covers a `destructive` call, and its preview
+says that it waits for approval.
 
 **Steps (#5492).** A multi-step operation checks MEHO policy again before
 each write step, so a grant on the operation alone does not let it run.

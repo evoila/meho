@@ -192,7 +192,8 @@ async def _both_paths() -> tuple[tuple[int, Any], dict[str, Any]]:
         except HTTPException as exc:
             rest = (exc.status_code, exc.detail)
     operation = await call_operation(
-        _operator(PrincipalKind.AGENT),
+        # ``targets.probe`` is ``caution``: a person in the web console runs it at once.
+        _operator().model_copy(update={"web_session": True}),
         {
             "connector_id": TARGETS_REGISTRY_CONNECTOR_ID,
             "op_id": TARGETS_PROBE_OP_ID,

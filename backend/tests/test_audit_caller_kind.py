@@ -455,39 +455,6 @@ def test_opening_a_card_without_a_client_block_starts_no_write(
 # ----------------------------------------------------------- the switch off
 
 
-def test_with_the_switch_off_nothing_changes(
-    monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
-) -> None:
-    _switch(monkeypatch, on=False)
-    _seed()
-
-    token = tokens.token(_PERSON)
-    assert tokens.call(_READ_OP, token)["status"] == "ok"
-    assert tokens.call(_CAUTION_OP, token)["status"] == "awaiting_approval"
-    assert _console_run(_READ_OP) == "ok"
-
-    rows = _rows()
-    assert rows
-    assert {row.caller_kind for row in rows} == {None}
-    assert all("caller" not in row.payload for row in rows)
-    (request,) = _requests()
-    assert "caller_kind" not in request.proposed_effect
-
-    # An older row: the audit API leaves the field out, it does not send null.
-    answer = tokens.send("GET", f"/api/v1/audit/show/{_rows(_READ_OP)[0].id}", token)
-    assert answer.status_code == 200, answer.text
-    assert "caller_kind" not in answer.json()
-
-    clear_jwks_cache()
-    client, mock, _ = _client_with_role_and_csrf(
-        tenant_id=_TENANT_A, operator_sub=_CONSOLE_PERSON, role=TenantRole.TENANT_ADMIN
-    )
-    with mock:
-        modal = client.get(f"/ui/approvals/{request.id}")
-    assert modal.status_code == 200, modal.text
-    assert "data-approval-caller-kind" not in modal.text
-
-
 # ------------------------------------------------------- MEHO's own rows
 
 
@@ -517,9 +484,6 @@ async def test_a_row_under_a_system_name_writes_system(
     assert (await _system_row(sub)).caller_kind == "system"
     # A name that only looks like it gets nothing.
     assert (await _system_row("systemic-person")).caller_kind is None
-
-    _switch(monkeypatch, on=False)
-    assert (await _system_row(sub)).caller_kind is None
 
 
 def test_a_row_builds_without_meho_settings(monkeypatch: pytest.MonkeyPatch) -> None:

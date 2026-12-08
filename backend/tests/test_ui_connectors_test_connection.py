@@ -62,6 +62,7 @@ from meho_backplane.targets.ssrf_guard import (
     assert_public_destination,
 )
 from meho_backplane.ui.error_pages import web_http_exception_handler, web_server_error_handler
+from tests._confirmed_facts import confirmed_facts
 from tests._log_marker import SYSTEM_TEXT, as_uvicorn_serves, marker_check, system_text_error
 from tests.test_ui_operations import (  # noqa: F401  (_bff_env is an autouse fixture)
     _OP_ADMIN,
@@ -163,6 +164,8 @@ def _op_row(
         safety_level=safety_level,
         requires_approval=requires_approval,
         is_enabled=is_enabled,
+        # A person confirmed its facts, so the call does not wait for that.
+        **confirmed_facts("GET"),
     )
 
 

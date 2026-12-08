@@ -9,12 +9,8 @@ a preview builder that states the blast radius, and three listed steps (one
 read, one delete, one plain write). It runs on the migrated SQLite engine
 with the embedding stub.
 
-* With a delete grant for the operation and a grant for each listed write
-  step, the preview says ``auto-execute`` and names the grant; the real call
-  with the preview's hash then runs with no approval request.
-* Without a grant, the preview says the call waits for approval.
-* With a grant for the operation but not for its steps, the preview does
-  not read as covered.
+* Since release 0.50 no grant covers a ``destructive`` call, and MEHO makes
+  no delete grant: the preview says the call waits, with or without one.
 * The preview uses no grant: no grant-use row, no auto-approval event.
 * With sandbox mode off, a ``destructive`` operation keeps its answer.
 * The step check: reads are skipped, a denied step denies, an operation
@@ -49,7 +45,7 @@ from meho_backplane.operations.governed_subops import (
     register_governed_subops,
     reset_governed_subop_registry,
 )
-from meho_backplane.operations.meta_tools import call_operation, preview_operation
+from meho_backplane.operations.meta_tools import preview_operation
 from meho_backplane.operations.typed_register import register_composite_operation
 from meho_backplane.settings import get_settings
 from tests._oidc_jwt_helpers import DEFAULT_TENANT_ID
@@ -232,31 +228,6 @@ async def _auto_approved_events() -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_live_delete_grant_previews_auto_execute_and_names_it(
-    stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    await _ready(stub_embedding_service)
-    op_grant = await _grant_op_and_steps()
-    service = _service()
-
-    preview = await preview_operation(service, _ARGS)
-
-    assert preview["status"] == "ok", preview
-    assert preview["policy_verdict"] == "auto-execute"
-    assert str(op_grant) in preview["policy_reason"]
-    assert "preview_hash" in preview["policy_reason"]
-    # The preview used no grant.
-    assert await grant_use_rows() == []
-    assert await _auto_approved_events() == []
-
-    # The real call agrees: it runs at once.
-    call = await call_operation(service, {**_ARGS, "preview_hash": preview["preview_hash"]})
-    assert call["status"] == "ok", call
-    assert await _pending_count() == 0
-
-
-@pytest.mark.asyncio
 async def test_no_grant_previews_that_the_call_waits(
     stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -266,8 +237,7 @@ async def test_no_grant_previews_that_the_call_waits(
     preview = await preview_operation(_service(), _ARGS)
 
     assert preview["policy_verdict"] == "needs-approval"
-    assert "no live delete grant covers this call" in preview["policy_reason"]
-    assert "may cover it" not in preview["policy_reason"]
+    assert "model:destructive_waits" in preview["policy_reason"]
     assert await grant_use_rows() == []
 
 
@@ -289,26 +259,6 @@ async def test_expired_or_revoked_grant_does_not_read_as_covered(
 
 
 @pytest.mark.asyncio
-async def test_grant_on_the_operation_alone_does_not_read_as_covered(
-    stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    await _ready(stub_embedding_service)
-    op_grant = await seed_delete_grant(op_id=_OP_ID, **_GRANT_FIELDS)
-
-    preview = await preview_operation(_service(), _ARGS)
-
-    assert preview["policy_verdict"] == "needs-approval"
-    reason = preview["policy_reason"]
-    assert str(op_grant) in reason
-    assert _DELETE_STEP in reason
-    assert _WRITE_STEP in reason
-    # The read of the thing is not a write step.
-    assert _READ_STEP not in reason
-    assert await grant_use_rows() == []
-
-
-@pytest.mark.asyncio
 async def test_mode_off_keeps_the_destructive_answer(
     stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -319,8 +269,7 @@ async def test_mode_off_keeps_the_destructive_answer(
     preview = await preview_operation(_service(), _ARGS)
 
     assert preview["policy_verdict"] == "needs-approval"
-    assert "no standing grant can pre-clear it" in preview["policy_reason"]
-    assert "sandbox" not in preview["policy_reason"]
+    assert "model:destructive_waits" in preview["policy_reason"]
     assert await grant_use_rows() == []
 
 

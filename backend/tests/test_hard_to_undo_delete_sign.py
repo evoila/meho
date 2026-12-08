@@ -242,28 +242,6 @@ async def test_switch_off_a_new_grant_for_it_is_made(monkeypatch: pytest.MonkeyP
 # --- Sandbox mode: the delete exception stays ---------------------------------------
 
 
-@pytest.mark.parametrize("kind", _KINDS)
-async def test_sandbox_switch_on_a_delete_grant_covers_it(
-    monkeypatch: pytest.MonkeyPatch, client: tuple[httpx.AsyncClient, Any], kind: str
-) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    custom_policy(monkeypatch, on=True)
-    await _register(kind)
-    await _seed_target()
-    grant_id = await seed_delete_grant(
-        tenant_id=TENANT,
-        principal_sub=SERVICE,
-        op_id=_OP,
-        connector_id=_CONNECTOR,
-        target_product="undo",
-    )
-
-    result = await _call(client)
-    assert result["status"] == "ok", result
-    assert len(RUNS) == 1
-    assert len(await grant_use_rows(grant_id)) == 1
-
-
 async def test_sandbox_switch_on_an_ordinary_grant_does_not_cover_it(
     monkeypatch: pytest.MonkeyPatch, client: tuple[httpx.AsyncClient, Any]
 ) -> None:

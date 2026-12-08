@@ -302,7 +302,8 @@ the operation answers with an invalid-parameters error that names the
 Every target stores `high_risk` (yes or no) and `high_risk_source`:
 who set the mark, `meho` or `admin`. Migration `0199` adds both
 columns; a CHECK allows only `meho`, `admin` or `NULL` as the source.
-The code is in `targets/high_risk.py`. No decision reads the mark yet.
+The code is in `targets/high_risk.py`. Since release 0.50 the decision of
+every call reads the mark (`decide_call`, through `level_in_force`).
 
 **MEHO marks its own components by itself**, with the source `meho`
 (`meho_own_reason`):
@@ -836,22 +837,17 @@ params={"target_id": "<target-uuid>"})`. It is the opposite of
   the same rule as the REST route. Any other role gets an error and the
   target stays. A call that waits for approval runs, once approved, under
   the login of the person who approved it, so that person's role counts.
-  One exception (#5480): in sandbox mode a service principal whose call
-  runs at once needs no `tenant_admin`. For this op that happens only under
-  a live delete grant. A service login has the `operator` role on purpose,
-  so without the exception the delete grant could never help. The handler
-  checks `sandbox_mode_active()`, the principal kind and the gate's verdict
-  (`policy_decision_var` is `auto-execute`). A call that ran after approval
-  keeps the role check.
+  The sandbox exception of #5480 (a service login under a live delete
+  grant) no longer happens: since release 0.50 MEHO makes no delete
+  grant.
 - **Approval.** `dangerous` with `requires_approval=True`; the name ends in
   `.remove`, so the delete rules apply. A second person must approve every
   call. See [`mcp.md`](mcp.md#admin-registry-writes-route-through-the-dispatcher).
 - **A change of rights.** A removal counts as a change of rights inside
   MEHO (`changes_rights=True`): a target's address and sign-in settings
-  decide where MEHO sends its logins. With the switch `CUSTOM_POLICY` on,
-  the fixed rule `target_rights_waits` holds it. In sandbox mode a live
-  delete grant still lets a service login run it at once, also with the
-  switch on; a person's call and an agent's call still wait.
+  decide where MEHO sends its logins. Since release 0.50 it is
+  `destructive` (inside MEHO): every call waits for a person, and no grant
+  covers it.
 - **Preview.** `preview_operation` shows the target (id, name, host), its
   product and the `graph_node` count, and says whether the call would
   remove the target, fail, or return `unchanged`.
@@ -1108,10 +1104,9 @@ with a token becomes a call of this op.
 
 - **A change of rights.** A change of a target counts as a change of
   rights inside MEHO (`changes_rights=True`): its address and sign-in
-  settings decide where MEHO sends its logins. With the switch
-  `CUSTOM_POLICY` on, the fixed rule `target_rights_waits` holds it, also
-  in sandbox mode: no grant covers it there either. Only the removal of a
-  target keeps the delete grant of sandbox mode.
+  settings decide where MEHO sends its logins. Since release
+  0.50 it is `destructive` (inside MEHO): every call waits for a person,
+  and no grant covers it.
 - **One code path.** The handler finds the target by id in the caller's
   tenant (`resolve_target_by_id` with `for_update=True`, which locks the
   row until the change commits) and hands that row to

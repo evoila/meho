@@ -114,6 +114,8 @@ async def _register_ops() -> None:
         safety_level="safe",
         requires_approval=True,
         embedding_service=embedding,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
     async with get_sessionmaker()() as session:
         await _insert_composite_descriptor(

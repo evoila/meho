@@ -232,6 +232,8 @@ async def _insert_composite_descriptor(
             custom_notes=None,
             created_at=datetime.now(UTC),
             updated_at=datetime.now(UTC),
+            # A high-risk target: the made-up operation declares no change of rights.
+            changes_rights=False,
         )
     )
     await session.commit()
@@ -281,6 +283,8 @@ async def test_composite_substeps_under_one_parent_trace(
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
     await _insert_composite_descriptor(
         session=session,
@@ -340,6 +344,8 @@ async def test_composite_returning_error_result_writes_parent_row(
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
     await _insert_composite_descriptor(
         session=session,
@@ -411,6 +417,8 @@ async def test_jsonflux_reduction_span_recorded(
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     result = await dispatch(
@@ -453,6 +461,8 @@ async def test_trace_header_keeps_the_request_id_and_the_caller(
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
     request_id = uuid.uuid4()
     structlog.contextvars.bind_contextvars(request_id=str(request_id))
@@ -508,6 +518,8 @@ async def test_trace_of_an_approved_call_belongs_to_the_agent_that_asked(
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
     request = ApprovalRequest(
         id=uuid.uuid4(),
@@ -580,6 +592,8 @@ async def test_f7_forced_record_trace_failure_leaves_dispatch_and_audit_intact(
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     async def _boom(**_kwargs: Any) -> None:

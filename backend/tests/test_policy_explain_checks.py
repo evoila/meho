@@ -278,6 +278,15 @@ async def _seed_ingested_delete(
                 },
                 safety_level=safety_level,
                 requires_approval=safety_level != "safe",
+                # A person confirmed its facts, so the gate does not refuse it on
+                # the high-risk Keycloak target before the connector's own check.
+                effect="read" if method == "GET" else "change",
+                deletes=method == "DELETE",
+                changes_rights=False,
+                cannot_be_undone=False,
+                runs_caller_code=False,
+                turns_off_safeguard=False,
+                interrupts_service=False,
                 is_enabled=True,
                 embedding=[0.1] * 384,
                 created_at=now,

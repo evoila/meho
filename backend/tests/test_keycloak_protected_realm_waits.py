@@ -1,0 +1,338 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""A Keycloak write in a protected realm waits for a person, for every caller.
+
+The protected realms are MEHO's own login realm, ``master`` and the admin
+realm of the target. The table below is generated: every kind of caller,
+three policies, a target that is high risk and one whose mark an admin
+lowered, four realms and the five Keycloak writes that a person does not
+approve call by call everywhere. Each cell goes through the real call path
+(REST and MCP ``call_operation``; the web console and a hosted agent run
+in process) against a stand-in Keycloak.
+
+* In a protected realm no cell runs, and the stand-in gets no write.
+* In another realm the answer follows the policy: on a lowered target the
+  stored agent rules let an Admin's token, service login and hosted agent
+  run run a ``dangerous`` write; every other cell waits.
+
+Fixture values are made up.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import AsyncIterator, Iterator
+from typing import Any
+
+import httpx
+import pytest
+import respx
+from httpx import ASGITransport
+from sqlalchemy import select
+
+from meho_backplane.auth.delegation import actor_delegation
+from meho_backplane.auth.jwt import clear_jwks_cache
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.connectors.keycloak import KeycloakConnector
+from meho_backplane.connectors.keycloak.session import (
+    KeycloakAdminCredentials,
+    KeycloakClientCredentials,
+)
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import AuditLog, TenantPolicy
+from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.main import app
+from meho_backplane.operations import reset_dispatcher_caches
+from meho_backplane.operations.dispatcher import set_default_reducer
+from meho_backplane.operations.meta_tools import call_operation
+from meho_backplane.operations.reducer import PassThroughReducer
+from meho_backplane.policy.document import document_of, parse_policy_file
+from meho_backplane.settings import get_settings
+from tests._hard_to_undo_helpers import TENANT
+from tests._oidc_jwt_helpers import (
+    AUDIENCE,
+    ISSUER,
+    make_rsa_keypair,
+    mint_token,
+    mock_discovery_and_jwks,
+    public_jwks,
+)
+
+_CONNECTOR = "keycloak-admin-26.x"
+_MCP = "https://testserver/mcp"
+_HOST = "kc-protected.example.invalid"
+_LOGIN_REALMS = "meho_backplane.connectors.keycloak.ops_write_grant._backplane_login_realms"
+_OWN = "meho"
+_USER = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+_GROUP = "77777777-7777-7777-7777-777777777777"
+
+#: The five writes and their params.
+_WRITES: dict[str, dict[str, Any]] = {
+    "keycloak.group.create": {"name": "ops-team"},
+    "keycloak.group.member.remove": {"group_id": _GROUP, "user_id": _USER},
+    "keycloak.user.check_login": {"username": "alice", "password_secret_ref": "secret/x#v"},
+    "keycloak.user.disable": {"id": _USER},
+    "keycloak.user.logout": {"id": _USER},
+}
+
+#: realm case -> (target extras, protected)
+_REALMS: dict[str, tuple[dict[str, str], bool]] = {
+    "own_login_realm": ({"managed_realm": _OWN}, True),
+    "master": ({"managed_realm": "master"}, True),
+    "admin_realm": ({"managed_realm": "ops-admin", "admin_realm": "ops-admin"}, True),
+    "normal_realm": ({"managed_realm": "team-realm"}, False),
+}
+
+_DEFAULT = "default"
+_AGENTS_UP_TO_DANGEROUS = "agents_up_to_dangerous"
+_POLICIES: dict[str, tuple[str, str] | None] = {
+    _DEFAULT: None,
+    _AGENTS_UP_TO_DANGEROUS: (
+        "policy: v1\nlimits: {personal_agent: dangerous, service_agent: dangerous}\n",
+        "policy: v1\nagents:\n"
+        "  - {name: tools, caller: personal_agent, roles: [Admin, Operator], up_to: dangerous}\n"
+        "  - {name: bots, caller: service_agent, roles: [Admin, Operator], up_to: dangerous}\n",
+    ),
+}
+
+#: caller -> door: REST and MCP for a token, in process for the console and a hosted run.
+_CALLERS: list[tuple[str, str]] = [
+    ("person_token", "rest"),
+    ("person_token", "mcp"),
+    ("agent_login", "rest"),
+    ("agent_login", "mcp"),
+    ("service_login", "rest"),
+    ("service_login", "mcp"),
+    ("person_console", "in_process"),
+    ("hosted_run", "in_process"),
+]
+
+
+def _stub_loader(_target: Any, _operator: Any) -> Any:
+    async def _load() -> KeycloakAdminCredentials:
+        return KeycloakClientCredentials(client_id="meho-admin", client_secret="-".join("ab"))
+
+    return _load()
+
+
+def _keycloak(request: httpx.Request) -> httpx.Response:
+    """The stand-in Keycloak: a realm read names the realm, a write succeeds."""
+    path, method = request.url.path, request.method
+    if method == "POST" and path.endswith("/token"):
+        return httpx.Response(200, json={"access_token": "kc-token", "expires_in": 300})
+    if method == "GET":
+        realm = re.fullmatch(r"/admin/realms/([^/]+)", path)
+        if realm:
+            return httpx.Response(200, json={"id": "r", "realm": realm[1], "enabled": True})
+        if re.search(r"/users/[^/]+$", path):
+            return httpx.Response(200, json={"id": _USER, "username": "alice", "enabled": True})
+        if re.search(r"/groups/[^/]+$", path):
+            return httpx.Response(200, json={"id": _GROUP, "name": "ops", "path": "/ops"})
+        return httpx.Response(200, json=[])
+    if method == "POST":
+        return httpx.Response(201, headers={"Location": f"https://{_HOST}{path}/new-id"})
+    return httpx.Response(204)
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", ISSUER)
+    monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
+    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    monkeypatch.setenv("MCP_RESOURCE_URI", _MCP)
+    monkeypatch.setattr(_LOGIN_REALMS, lambda: {_OWN})
+    get_settings.cache_clear()
+    clear_jwks_cache()
+    reset_dispatcher_caches()
+    yield
+    get_settings.cache_clear()
+    clear_jwks_cache()
+    reset_dispatcher_caches()
+
+
+@pytest.fixture
+async def keycloak() -> AsyncIterator[None]:
+    set_default_reducer(PassThroughReducer())
+    await KeycloakConnector.register_operations()
+    from meho_backplane.operations._handler_resolve import _CONNECTOR_INSTANCE_CACHE
+
+    instance = KeycloakConnector(credentials_loader=_stub_loader)
+    _CONNECTOR_INSTANCE_CACHE[KeycloakConnector] = instance
+    yield
+    await instance.aclose()
+
+
+async def _seed_target(name: str, extras: dict[str, str], *, lowered: bool) -> None:
+    async with get_sessionmaker()() as session, session.begin():
+        row = TargetORM(
+            tenant_id=TENANT,
+            name=name,
+            aliases=[],
+            product="keycloak",
+            host=_HOST,
+            port=443,
+            fqdn=None,
+            secret_ref="example-site/keycloak/admin",
+            auth_model="shared_service_account",
+            vpn_required=False,
+            extras=dict(extras),
+            fingerprint={"version": "26.0.5"},
+            notes="seeded by test_keycloak_protected_realm_waits",
+        )
+        if lowered:
+            row.high_risk = False
+            row.high_risk_source = "admin"
+        session.add(row)
+
+
+async def _store(policy: str) -> None:
+    files = _POLICIES[policy]
+    if files is None:
+        return
+
+    def _doc(text: str) -> dict[str, Any]:
+        parsed = parse_policy_file(text.encode())
+        assert parsed.model is not None, parsed.mistakes
+        return document_of(parsed.model)
+
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(TenantPolicy(tenant_id=None, document=_doc(files[0]), set_by_sub="admin"))
+        session.add(TenantPolicy(tenant_id=TENANT, document=_doc(files[1]), set_by_sub="admin"))
+
+
+def _person(*, web: bool) -> Operator:
+    return Operator(
+        sub="person-admin",
+        raw_jwt="header.payload.signature",
+        tenant_id=TENANT,
+        tenant_role=TenantRole.TENANT_ADMIN,
+        principal_kind=PrincipalKind.USER,
+        web_session=web,
+        token_checked=True,
+    )
+
+
+def _token(key: Any, caller: str, door: str) -> str:
+    claims: dict[str, Any] = {
+        "tenant_id": str(TENANT),
+        "tenant_role": TenantRole.TENANT_ADMIN.value,
+    }
+    if door == "mcp":
+        claims["audience"] = _MCP
+    if caller == "agent_login":
+        return mint_token(
+            key,
+            sub="agent:realm-agent",
+            principal_kind="agent",
+            extra_claims={"client_id": "agent:realm-agent"},
+            **claims,
+        )
+    if caller == "service_login":
+        return mint_token(
+            key,
+            sub="svc:realm-bot",
+            principal_kind="service",
+            extra_claims={"client_id": "svc-realm-bot"},
+            **claims,
+        )
+    return mint_token(key, sub="person-admin", **claims)
+
+
+async def _call(
+    ac: httpx.AsyncClient, key: Any, caller: str, door: str, body: dict[str, Any]
+) -> str:
+    """The status of one call: ``ok`` or ``error`` (it ran), ``awaiting_approval``, ``denied``."""
+    if door == "in_process":
+        if caller == "hosted_run":
+            with actor_delegation("agent:hosted"):
+                answer = await call_operation(_person(web=False), body)
+        else:
+            answer = await call_operation(_person(web=True), body)
+        return str(answer["status"])
+    headers = {"Authorization": f"Bearer {_token(key, caller, door)}"}
+    if door == "rest":
+        response = await ac.post("/api/v1/operations/call", json=body, headers=headers)
+        assert response.status_code == 200, response.text
+        return str(response.json()["status"])
+    response = await ac.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "call_operation", "arguments": body},
+        },
+        headers=headers,
+    )
+    answer = response.json()
+    assert "error" not in answer, answer
+    return str(answer["result"]["structuredContent"]["status"])
+
+
+def _expected(policy: str, lowered: bool, protected: bool, caller: str) -> str:
+    """``run`` or ``wait`` for one cell."""
+    if protected or not lowered or policy == _DEFAULT:
+        return "wait"
+    # A person waits at ``dangerous``; an agent login gets the role limit of an agent.
+    return "wait" if caller in ("person_console", "agent_login") else "run"
+
+
+async def _rules(op_id: str) -> list[str | None]:
+    async with get_sessionmaker()() as session:
+        rows = (await session.scalars(select(AuditLog).order_by(AuditLog.occurred_at))).all()
+    return [
+        r.policy_rule for r in rows if r.path == op_id or (r.payload or {}).get("op_id") == op_id
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("realm", list(_REALMS))
+@pytest.mark.parametrize("lowered", [False, True], ids=["high_risk", "lowered"])
+@pytest.mark.parametrize("policy", list(_POLICIES))
+@pytest.mark.parametrize("op_id", list(_WRITES))
+async def test_a_keycloak_write_in_a_protected_realm_waits_for_a_person(
+    keycloak: None, op_id: str, policy: str, lowered: bool, realm: str
+) -> None:
+    del keycloak
+    extras, protected = _REALMS[realm]
+    target = f"kc-{realm.replace('_', '-')}"
+    await _seed_target(target, extras, lowered=lowered)
+    await _store(policy)
+    params = dict(_WRITES[op_id])
+    if op_id == "keycloak.user.check_login":
+        params["realm"] = extras["managed_realm"]
+    body = {"connector_id": _CONNECTOR, "op_id": op_id, "target": target, "params": params}
+    key = make_rsa_keypair("kid-protected-realm")
+    got: dict[str, str] = {}
+    with respx.mock(assert_all_called=False) as mock:
+        mock_discovery_and_jwks(mock, public_jwks(key))
+        route = mock.route(host=_HOST).mock(side_effect=_keycloak)
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app), base_url="https://testserver"
+        ) as ac:
+            for caller, door in _CALLERS:
+                status = await _call(ac, key, caller, door, body)
+                got[f"{caller}/{door}"] = (
+                    "wait"
+                    if status == "awaiting_approval"
+                    else ("refuse" if status == "denied" else "run")
+                )
+        writes = [
+            call.request.url.path
+            for call in route.calls
+            if call.request.method != "GET" and not call.request.url.path.endswith("/token")
+        ]
+    expected = {
+        f"{caller}/{door}": _expected(policy, lowered, protected, caller)
+        for caller, door in _CALLERS
+    }
+    assert got == expected
+    if protected:
+        assert writes == []
+        assert set(await _rules(op_id)) <= {
+            "model:protected_realm_waits",
+            "model:waits_for_person",
+            "model:above_limit_waits",
+            "model:destructive_waits",
+        }

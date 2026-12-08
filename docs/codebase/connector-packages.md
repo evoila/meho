@@ -871,8 +871,11 @@ The decisions that read `changes_rights` read an empty value of a pack
 operation as no: `changes_rights_in_force` (`policy/fixed_rules.py`), and
 through it the fixed rules, the rules for personal agents and the step
 rules of a run. `level_in_force` (`policy/level.py`) reads an empty value
-as yes for the high-risk raise, and no decision of MEHO calls it in this
-version.
+as yes for the high-risk raise. Since release 0.50 the decision of every
+call uses it (`decide_call`). A pack operation that leaves out a fact is
+an open row: no agent rule counts for it, and its approval mark, a
+credential class, an address parameter or the root shell mark make it at
+least `dangerous`.
 
 From kit 1.17 `register_preview_builder` takes the optional
 `blast_radius` (given only by name, default `False`). A package sets it to

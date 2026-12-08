@@ -365,8 +365,10 @@ def test_ops_table_is_the_expected_set() -> None:
 @pytest.mark.parametrize("op_id", sorted(_EXPECTED_OP_IDS))
 def test_every_op_is_safe_read_only_and_tagged(op_id: str) -> None:
     op = next(o for o in RABBITMQ_OPS if o.op_id == op_id)
-    assert op.safety_level == "safe"
-    assert op.requires_approval is False
+    # The passthrough declares a change (one GET path declares a queue), so
+    # the rule table gives it ``caution``.
+    assert op.safety_level == ("caution" if op_id == "rabbitmq.request" else "safe")
+    assert op.requires_approval is (op_id == "rabbitmq.request")
     assert "read-only" in op.tags
     # Exactly one RabbitMQ user tag documents the required broker tag.
     assert len(_USER_TAGS & set(op.tags)) == 1
@@ -407,7 +409,7 @@ def test_redacted_op_ids_match_credential_bearing_surfaces() -> None:
 def test_no_write_or_mutating_op_is_registered() -> None:
     """This connector ships read-only — no write/mutating op."""
     for op in RABBITMQ_OPS:
-        assert op.safety_level == "safe"
+        assert op.safety_level == ("caution" if op.op_id == "rabbitmq.request" else "safe")
         assert "write" not in op.tags
         assert not any(tok in op.op_id for tok in (".create", ".delete", ".set", ".update"))
 

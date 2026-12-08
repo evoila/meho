@@ -42,21 +42,16 @@ from meho_backplane.connectors.targets.update import (
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor
 from meho_backplane.operations._preview import has_blast_radius_preview
-from meho_backplane.operations._validate import _fixed_rule_blocks_grants
 from meho_backplane.operations.attribute_rules import LEVELS, facts_of
 from meho_backplane.operations.composite import approved_run_var
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.op_policy import OpPolicyEditError, apply_policy_edit
 from meho_backplane.operations.run_step_rules import step_wait_reason_after_approval
-from meho_backplane.operations.typed_register import clear_typed_op_snapshot
 from meho_backplane.policy.approve_rule import may_approve
 from meho_backplane.policy.level import LevelInForce, level_in_force
-from meho_backplane.policy.meho_itself import MEHO_OWN_CONNECTORS
 from meho_backplane.policy.model import AgentLimits, PolicyCells, decide
-from meho_backplane.policy.store import connector_id_of
 from meho_backplane.settings import get_settings
-from tests._sandbox_mode_helpers import turn_sandbox_mode_off, turn_sandbox_mode_on
-from tests.approval_table import register_all_descriptors
+from tests._sandbox_mode_helpers import turn_sandbox_mode_off
 
 from ._oidc_jwt_helpers import DEFAULT_TENANT_ID
 from ._targets_helpers import _insert_target, _settings_env  # noqa: F401
@@ -189,7 +184,7 @@ async def test_with_the_switch_on_a_call_waits_by_target_rights_waits(
 
     request_audit = await _request_audit_row(call)
     assert request_audit.path == "approval.request"
-    assert "floor:target_rights_waits" in request_audit.payload["wait_reason"]
+    assert "rule model:destructive_waits" in request_audit.payload["wait_reason"]
 
     token = approved_run_var.set(True)
     try:
@@ -248,45 +243,3 @@ async def test_with_the_switch_on_approval_off_for_targets_update_names_the_fixe
 
     assert caught.value.code == "approval_off_fixed_rule"
     assert "the fixed rule target_rights_waits holds" in str(caught.value)
-
-
-async def test_in_sandbox_mode_only_the_removal_of_a_target_is_freed_from_the_hold(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """With ``CUSTOM_POLICY`` on, every other change of rights of MEHO's own connectors stays held.
-
-    The operations come from the registry of built-in operations. Each one
-    stays held also when it declares a delete sign: the exception names
-    ``targets.remove`` alone.
-    """
-    from tests.cross.test_approval_table_snapshot import _use_built_in_settings
-
-    _use_built_in_settings(monkeypatch)
-    turn_sandbox_mode_on(monkeypatch)
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
-    get_settings.cache_clear()
-    clear_typed_op_snapshot()
-    try:
-        descriptors = await register_all_descriptors()
-    finally:
-        clear_typed_op_snapshot()
-    own = [
-        d
-        for d in descriptors
-        if d.tenant_id is None
-        and connector_id_of(d) in MEHO_OWN_CONNECTORS
-        and facts_of(d).changes_rights
-    ]
-    (removal,) = [d for d in own if d.op_id == TARGETS_REMOVE_OP_ID]
-    others = [d for d in own if d is not removal]
-    assert others
-    caller = _service_login()
-
-    assert _fixed_rule_blocks_grants(caller, removal) is None
-    freed = [d.op_id for d in others if _fixed_rule_blocks_grants(caller, d) is None]
-    assert freed == []
-    for descriptor in others:
-        descriptor.hard_to_undo = "deletes"
-        descriptor.tags = [*(descriptor.tags or []), "delete"]
-    freed = [d.op_id for d in others if _fixed_rule_blocks_grants(caller, d) is None]
-    assert freed == []

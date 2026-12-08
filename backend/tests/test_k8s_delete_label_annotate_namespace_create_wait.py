@@ -8,12 +8,13 @@ Every call of ``k8s.delete``, ``k8s.label``, ``k8s.annotate`` and
 grant, no run approval and no approval override covers it, for any login,
 as a direct call and as a step of a multi-step run.
 
-In sandbox mode a live delete grant still covers ``k8s.delete``, and only
-that one of the four. A delete grant covers no other call that always
-waits. ``k8s.scale``, ``k8s.rollout.restart``, ``k8s.cordon`` and
-``k8s.cronjob.run`` keep their rules: a standing grant and a run approval
-still cover them. ``k8s.secret.delete`` and ``k8s.finalizer.remove`` keep
-their rules too.
+Sandbox mode changes none of this (release 0.50): a delete grant row
+covers no call, and MEHO makes no delete grant. ``k8s.scale``,
+``k8s.rollout.restart`` and ``k8s.cordon`` keep their rules: a standing
+grant and a run approval still cover them. ``k8s.cronjob.run`` cannot be
+undone and has no preview with the "what else is affected" block, so
+every call of it waits. ``k8s.secret.delete`` and ``k8s.finalizer.remove``
+are ``destructive`` and always wait.
 """
 
 from __future__ import annotations
@@ -65,7 +66,6 @@ from meho_backplane.operations.service_grant_schemas import ServiceGrantCreate
 from meho_backplane.operations.service_grants import (
     CREDENTIAL_CARD_LINE,
     CREDENTIAL_CLASSES,
-    DeleteGrantConsoleOnlyError,
     GrantValidationError,
     ServicePrincipalGrantService,
     credential_call_waits,
@@ -140,9 +140,9 @@ _KEEP: list[tuple[str, dict[str, Any]]] = [
     ("k8s.rollout.restart", {"name": "web", "namespace": "apps"}),
     ("k8s.cordon", {"name": "node-1"}),
     ("k8s.cordon", {"name": "node-1", "uncordon": True}),
-    ("k8s.cronjob.run", {"cronjob": "nightly", "namespace": "apps"}),
 ]
-_KEEP_IDS = ["scale", "rollout-restart", "cordon", "uncordon", "cronjob-run"]
+_KEEP_IDS = ["scale", "rollout-restart", "cordon", "uncordon"]
+_CRONJOB_RUN = ("k8s.cronjob.run", {"cronjob": "nightly", "namespace": "apps"})
 
 #: Calls that always wait and that a delete grant never covers, in sandbox mode too.
 _NOT_FOR_A_DELETE_GRANT: list[tuple[str, dict[str, Any]]] = [
@@ -158,9 +158,8 @@ _NOT_FOR_A_DELETE_GRANT: list[tuple[str, dict[str, Any]]] = [
         },
     ),
     ("k8s.exec", {"pod": "web-1", "namespace": "apps", "command": ["id"]}),
-    ("k8s.secret.create", {"name": "db", "namespace": "apps"}),
 ]
-_NOT_FOR_A_DELETE_GRANT_IDS = ["label", "annotate", "namespace-create", "apply", "exec", "secret"]
+_NOT_FOR_A_DELETE_GRANT_IDS = ["label", "annotate", "namespace-create", "apply", "exec"]
 _INGESTED_POD_DELETE = "DELETE:/api/v1/namespaces/{namespace}/pods/{name}"
 
 #: Deletes whose rules do not change, and valid params for each.
@@ -393,59 +392,46 @@ async def test_a_delete_grant_row_covers_nothing_outside_sandbox_mode() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("sandbox")
-async def test_a_delete_grant_covers_k8s_delete_in_sandbox_mode() -> None:
+async def test_a_delete_grant_row_covers_nothing_in_sandbox_mode() -> None:
     row = _row(await _register_all(), _DELETE)
     grant_id = await _delete_grant_for(row)
 
     verdict, reason = await _gate(_service(), row, dict(_POD))
-    assert verdict is PermissionVerdict.AUTO_EXECUTE, reason
-    assert reason == f"auto-granted by standing grant {grant_id}"
-    assert await grant_use_rows(grant_id) == []
-
-    assert await _explained(row, dict(_POD)) is Verdict.RUN
+    assert verdict is PermissionVerdict.NEEDS_APPROVAL, reason
+    assert "auto-granted" not in reason
+    assert await _explained(row, dict(_POD)) is Verdict.WAIT
 
     verdict, reason = await _gate(_service(), row, dict(_POD), decide_only=False)
-    assert verdict is PermissionVerdict.AUTO_EXECUTE, reason
-    assert str(grant_id) in reason
-    assert len(await grant_use_rows(grant_id)) == 1
+    assert verdict is PermissionVerdict.NEEDS_APPROVAL, reason
+    assert await grant_use_rows(grant_id) == []
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("sandbox")
-async def test_a_delete_grant_covers_k8s_delete_as_a_step_in_sandbox_mode() -> None:
+async def test_a_delete_grant_row_covers_no_step_in_sandbox_mode() -> None:
     row = _row(await _register_all(), _DELETE)
     grant_id = await _delete_grant_for(row)
     result = await _step(_service(), _DELETE, dict(_POD))
-    assert result is None
-    assert len(await grant_use_rows(grant_id)) == 1
+    assert result is not None and result.status == "awaiting_approval"
+    assert await grant_use_rows(grant_id) == []
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("sandbox")
-async def test_delete_grant_create_and_renewal_accept_k8s_delete_in_sandbox_mode() -> None:
+@pytest.mark.parametrize("from_console", [True, False], ids=["console", "api"])
+async def test_no_delete_grant_is_made_for_k8s_delete_in_sandbox_mode(from_console: bool) -> None:
     row = _row(await _register_all(), _DELETE)
-    service = ServicePrincipalGrantService()
-    entry = await service.create(
-        _TENANT,
-        "op-admin",
-        _create(_DELETE, connector_id_of(row), expires_at=soon()),
-        from_console=True,
-        creator_role=TenantRole.TENANT_ADMIN,
-    )
-    assert entry.delete_grant is True
-    assert await rows_in(SandboxDeleteGrant) == 1
+    with pytest.raises(GrantValidationError) as refused:
+        await ServicePrincipalGrantService().create(
+            _TENANT,
+            "op-admin",
+            _create(_DELETE, connector_id_of(row), expires_at=soon()),
+            from_console=from_console,
+            creator_role=TenantRole.TENANT_ADMIN,
+        )
+    assert str(refused.value) == f"{credential_grant_reason(_DELETE)} Leave it out."
+    assert await rows_in(SandboxDeleteGrant) == 0
     assert await rows_in(ServicePrincipalGrant) == 0
-
-    renewed = await service.renew_delete_grants(
-        _TENANT,
-        _SERVICE,
-        "op-admin",
-        expires_at=soon(14),
-        from_console=True,
-        creator_role=TenantRole.TENANT_ADMIN,
-    )
-    assert [new.op_id for new in renewed] == [_DELETE]
-    assert all(new.delete_grant for new in renewed)
 
 
 @pytest.mark.asyncio
@@ -460,17 +446,8 @@ async def test_no_other_grant_covers_k8s_delete_in_sandbox_mode() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("sandbox")
-async def test_only_a_delete_grant_can_be_made_for_k8s_delete_in_sandbox_mode() -> None:
+async def test_no_agent_grant_and_no_run_approval_is_made_for_k8s_delete_in_sandbox_mode() -> None:
     row = _row(await _register_all(), _DELETE)
-    with pytest.raises(DeleteGrantConsoleOnlyError):
-        await ServicePrincipalGrantService().create(
-            _TENANT,
-            "op-admin",
-            _create(_DELETE, connector_id_of(row), expires_at=soon()),
-            creator_role=TenantRole.TENANT_ADMIN,
-        )
-    assert await rows_in(ServicePrincipalGrant) == 0
-    assert await rows_in(SandboxDeleteGrant) == 0
     with pytest.raises(AgentGrantValidationError):
         await AgentGrantService().grant(
             _TENANT, "op-admin", _agent_grant(_DELETE, PermissionVerdict.AUTO_EXECUTE)
@@ -596,11 +573,12 @@ def test_a_credential_class_declared_after_the_mark_ends_the_exception() -> None
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("op_id", "params"), _OTHER_DELETES, ids=_OTHER_DELETE_IDS)
-async def test_other_kubernetes_deletes_keep_their_verdict(
+async def test_the_destructive_kubernetes_deletes_wait_under_every_grant(
     monkeypatch: pytest.MonkeyPatch, op_id: str, params: dict[str, Any]
 ) -> None:
+    """A ``destructive`` delete waits under a delete grant row and a standing grant."""
     row = _row(await _register_all(), op_id)
-    grant_id = await _delete_grant_for(row)
+    await _delete_grant_for(row)
     await _seed_standing_grant(row)
 
     verdict, reason = await _gate(_service(), row, params)
@@ -612,11 +590,8 @@ async def test_other_kubernetes_deletes_keep_their_verdict(
         verdict, reason = await _gate(_service(), row, params)
     finally:
         turn_sandbox_mode_off(monkeypatch)
-    assert verdict is PermissionVerdict.AUTO_EXECUTE, reason
-    assert reason == (
-        f"auto-granted by delete grant {grant_id}, when the call sends the "
-        "preview_hash of this preview"
-    )
+    assert verdict is PermissionVerdict.NEEDS_APPROVAL, reason
+    assert "model:destructive_waits" in reason
 
 
 # ---------------------------------------------------------------------------
@@ -647,6 +622,19 @@ async def test_a_run_approval_still_covers_the_daily_writes(
     verdict, reason = await _gate(_service(), row, params)
     assert verdict is PermissionVerdict.AUTO_EXECUTE, reason
     assert reason.startswith("auto-approved by run approval "), reason
+
+
+@pytest.mark.asyncio
+async def test_a_cronjob_run_waits_under_a_standing_grant_and_a_run_approval() -> None:
+    """It cannot be undone and has no "what else is affected" preview: every call waits."""
+    op_id, params = _CRONJOB_RUN
+    assert call_always_waits(op_id, params) is False
+    row = _row(await _register_all(), op_id)
+    await _seed_standing_grant(row)
+    await _seed_run_approval(row)
+    verdict, reason = await _gate(_service(), row, params)
+    assert verdict is PermissionVerdict.NEEDS_APPROVAL, reason
+    assert "no_blast_radius_preview" in reason, reason
 
 
 @pytest.mark.asyncio

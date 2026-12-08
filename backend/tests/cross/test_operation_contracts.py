@@ -156,18 +156,10 @@ NOT_OPERATION_IDS: Final[Mapping[str, str]] = {
 #: decision record that says why. Their connector marks them as safe writes
 #: (``meho_backplane.op_classes``), so no health check and no satellite runner
 #: takes them as reads. The live test fails when an entry is no longer a
-#: registered ``safe`` operation or is not marked as a safe write.
-_TICKET_WRITES_DECISION: Final[str] = (
-    "a GitHub ticket write inside the target's repository and board; "
-    "docs/decisions/2026-11-02-github-ticket-writes-are-safe.md"
-)
-SAFE_WRITES_ON_PURPOSE: Final[Mapping[str, str]] = {
-    "gh.composite.issue_create": _TICKET_WRITES_DECISION,
-    "gh.composite.issue_comment": _TICKET_WRITES_DECISION,
-    "gh.composite.sub_issue_add": _TICKET_WRITES_DECISION,
-    "gh.composite.project_item_add": _TICKET_WRITES_DECISION,
-    "gh.composite.project_item_set_field": _TICKET_WRITES_DECISION,
-}
+#: registered ``safe`` operation or is not marked as a safe write. Empty since
+#: the switch to the new policy model: the five GitHub ticket writes now
+#: register at ``caution``, the level the rule table gives a change.
+SAFE_WRITES_ON_PURPOSE: Final[Mapping[str, str]] = {}
 
 SUMMARY_MAX: Final[int] = 120
 DESCRIPTION_MAX: Final[int] = 300

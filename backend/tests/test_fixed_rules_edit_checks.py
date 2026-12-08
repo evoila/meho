@@ -58,7 +58,7 @@ from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.operations.grant_approval import _RIGHTS_CHANGE_OPS
 from meho_backplane.operations.ingest import service as ingest_service
 from meho_backplane.operations.typed_register import register_typed_operation
-from meho_backplane.policy.fixed_rules import FIXED_RULES, fixed_rule_of_operation
+from meho_backplane.policy.fixed_rules import fixed_rule_of_operation, rule_sentence
 from meho_backplane.settings import get_settings
 from tests._oidc_jwt_helpers import (
     AUDIENCE,
@@ -306,7 +306,7 @@ async def test_with_the_switch_on_approval_off_is_refused_with_the_rule_id(
     assert response.status_code == 400, response.text
     detail = response.json()["detail"]
     assert f"the fixed rule {rule} holds" in detail
-    assert FIXED_RULES[rule] in detail  # type: ignore[index]
+    assert rule_sentence(rule) in detail
     assert await _stored(op_id) == ([], [])
 
 
@@ -325,8 +325,9 @@ async def test_with_the_switch_off_approval_off_is_refused_only_where_it_was(
 
     if old_code is None:
         assert response.status_code == 200, response.text
+        # The edit passes its checks; MEHO stores no "approval off".
         overrides, edits = await _stored(op_id)
-        assert [o.requires_approval for o in overrides] == [False]
+        assert overrides == []
         assert len(edits) == 1
         return
     assert response.status_code == 400, response.text
@@ -358,8 +359,9 @@ async def test_an_operation_with_no_fixed_rule_may_still_lose_its_approval(
         assert await _stored(_PLAIN_OP) == ([], [])
         return
     assert response.status_code == 200, response.text
+    # The edit passes its checks; MEHO stores no "approval off".
     overrides, edits = await _stored(_PLAIN_OP)
-    assert [o.requires_approval for o in overrides] == [False]
+    assert overrides == []
     assert len(edits) == 1
 
 
@@ -382,25 +384,19 @@ _COPIES = {
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("copy", sorted(_COPIES))
-async def test_an_install_wide_approval_off_asks_the_rule_of_each_tenant_copy(
+async def test_an_install_wide_approval_off_ends_the_approval_of_no_tenant_copy(
     monkeypatch: pytest.MonkeyPatch, copy: str
 ) -> None:
-    """With the switch on, the edit is refused with the copy's rule id; with it off, allowed."""
-    facts, rule = _COPIES[copy]
+    """The edit stores no "approval off", so it ends the approval of no tenant copy."""
+    facts, _ = _COPIES[copy]
     await _register(_PLAIN_OP)
     await _add_tenant_copy(_PLAIN_OP, **facts)
-
-    _switch(monkeypatch, on=True)
-    response = _turn_off(_PLAIN_OP)
-
-    assert response.status_code == 400, response.text
-    assert f"the fixed rule {rule} holds" in response.json()["detail"]
-    assert await _stored(_PLAIN_OP) == ([], [])
 
     _switch(monkeypatch, on=False)
     response = _turn_off(_PLAIN_OP)
 
     assert response.status_code == 200, response.text
+    # The edit passes its checks; MEHO stores no "approval off".
     overrides, edits = await _stored(_PLAIN_OP)
-    assert [o.requires_approval for o in overrides] == [False]
+    assert overrides == []
     assert len(edits) == 1

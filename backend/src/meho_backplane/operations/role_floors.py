@@ -168,10 +168,11 @@ def asks_for_change(descriptor: EndpointDescriptor, params: dict[str, Any] | Non
     (:func:`~meho_backplane.operations.governed_subops.register_governed_subops`).
     A multi-step operation with no step list counts by its own class.
 
-    A ``safe`` read is not a change. A credential read is raised to at least
-    ``caution`` when the operation is looked up, so it counts as a change,
-    unless its connector marks it as a read whose answer holds no secret
-    value.
+    A ``safe`` read is not a change. An operation that declares the effect
+    ``read`` is no change at any level (also a credential read), unless it
+    changes rights or its params write a credential: a Reader's call of it
+    gets the answer of its level. Every other operation is judged as above,
+    by its level and its class.
     """
     from meho_backplane.broadcast.events import resolve_op_class
     from meho_backplane.op_classes import is_credential_capable, is_safe_write
@@ -181,6 +182,9 @@ def asks_for_change(descriptor: EndpointDescriptor, params: dict[str, Any] | Non
 
     op_id = descriptor.op_id
     if descriptor.safety_level != "safe" or descriptor.requires_approval:
+        if getattr(descriptor, "effect", None) == "read":
+            # A declared read above safe (a credential read, for example) asks for no change.
+            return is_rights_change_op(op_id) or params_write_credential(op_id, params)
         return True
     if getattr(descriptor, "policy_always_wait", False):
         return True

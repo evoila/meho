@@ -32,6 +32,7 @@ from meho_backplane.main import app
 from meho_backplane.mcp import registry as mcp_registry
 from meho_backplane.settings import get_settings
 
+from ._confirmed_facts import confirmed_facts
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import ISSUER as _ISSUER
 from ._oidc_jwt_helpers import make_rsa_keypair, mint_token, mock_discovery_and_jwks, public_jwks
@@ -84,6 +85,9 @@ async def _descriptors(_settings_env: None) -> None:
                     requires_approval=False,
                     parameter_schema={},
                     tenant_id=None,
+                    # A person confirmed its facts. Without them every call of an imported
+                    # operation waits for a person, and no run approval may list it.
+                    **confirmed_facts("POST"),
                 )
             )
         await session.commit()

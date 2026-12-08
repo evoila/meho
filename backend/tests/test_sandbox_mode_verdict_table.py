@@ -16,8 +16,8 @@ session), so only ``safe`` runs at once for them (#3980).
   (``tests/data/sandbox_mode_verdict_table_off.json``), a delete grant
   counts as no grant, and the delete-grant table is never queried (the
   test counts the queries: zero).
-* **Mode on:** only cells with "service principal, delete grant" may
-  change, and only from ``waits`` to ``runs``. Every other cell is equal.
+* **Mode on:** every cell is equal to the same cell with the mode off
+  (release 0.50): a delete grant row covers nothing.
 * **``MEHO_SANDBOX_DELETE_GRANTS_FROM_API`` (#5251):** with the setting on,
   every cell equals the same cell with it off, in both modes. The setting
   changes only who may create a delete grant, not what a grant allows.
@@ -243,21 +243,9 @@ async def test_verdict_table(monkeypatch: pytest.MonkeyPatch) -> None:
 
     turn_sandbox_mode_on(monkeypatch)
     on = await _table()
-    changed: list[str] = []
-    for key, before in off.items():
-        after = on[key]
-        if after == before:
-            continue
-        changed.append(key)
-        assert "|grant=delete|" in key and key.startswith("service|"), key
-        assert (before, after) == ("waits", "runs"), (key, before, after)
-    # The mode changes something: a delete below ``destructive`` under a
-    # delete grant runs for a service principal. (A ``destructive`` direct
-    # call needs a preview hash, which the gate alone does not have.)
-    assert changed, "sandbox mode changed no cell"
-    assert all("|destructive|" not in key for key in changed)
-    for sign in ("verb", "tag", "name"):
-        assert _key("service", "dangerous", "no", sign, "delete", "direct") in changed
+    # Sandbox mode changes no cell (release 0.50): a delete grant row covers
+    # nothing, and MEHO makes none.
+    assert on == off
 
     # The setting that lets REST create delete grants changes no verdict.
     monkeypatch.setenv("MEHO_SANDBOX_DELETE_GRANTS_FROM_API", "true")

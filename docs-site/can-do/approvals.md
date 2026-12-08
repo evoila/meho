@@ -11,20 +11,19 @@ system. The request runs only after a person approves it. The approver
 sees what will run, on which system and at which risk level. The audit
 log records who approved, how, and when.
 
-What waits depends on how the call arrives:
+What waits depends on the risk level of the call and on how the call
+arrives. With the default policy:
 
 - **Web interface:** `safe` and `caution` operations run at once.
-  `dangerous` and `destructive` operations wait, and so does any
-  operation marked `requires_approval`.
+  `dangerous` and `destructive` operations wait.
 - **A token, and every agent** (MCP, the `meho` command line and REST):
-  only `safe` operations run at once. Every other change waits.
+  only `safe` operations run at once. Every other change waits. An admin
+  can write agent rules in the policy file that let agents run
+  `caution` or `dangerous` changes.
 - **Service principals** (fixed automation, for example a build
-  pipeline) keep a rule of their own. A standing grant, which a person
-  makes in advance, lets their `caution` and `dangerous` changes run. A
-  `destructive` change waits for a person. The one exception is an
-  instance in sandbox mode, which holds only disposable test systems.
-  There a tenant admin may give a service principal a standing grant
-  that also covers deletes.
+  pipeline): a standing grant, which a person makes in advance, or a run
+  approval lets their `caution` and `dangerous` changes run.
+- A `destructive` change always waits for a person, for every caller.
 
 Which kind of caller you are, and its name, is on
 [Who is calling](../guides/who-is-calling.md).
@@ -43,7 +42,8 @@ More rules:
   own change in three cases only:
     - A member of the `MEHO-Admins` group may approve their own change at every risk level. A
       change of rights is approved only with a click in the web console, by an admin, who may
-      be the person who asked. An admin's own change of rights in the web console runs at once.
+      be the person who asked. An admin's own change of rights in the web console waits like
+      every other call; the admin then approves it there.
       See [Approvals and break-glass](../guides/approvals-and-break-glass.md#changes-of-rights).
     - An operator or an admin may approve their own `caution` change
       when it waited only because they sent it with a token. This works

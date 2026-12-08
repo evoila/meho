@@ -239,6 +239,8 @@ def _seed_vault_descriptor() -> None:
                     safety_level="safe",
                     requires_approval=False,
                     is_enabled=True,
+                    # A high-risk target: the made-up operation declares no change of rights.
+                    changes_rights=False,
                 ),
             )
 
@@ -618,7 +620,8 @@ def _approve(request_id: str) -> None:
             sub="op-reviewer",
             raw_jwt="header.payload.signature",
             tenant_id=_TENANT_A,
-            tenant_role=TenantRole.OPERATOR,
+            # ``vault.kv.read`` is ``dangerous``: an Admin approves another person's call.
+            tenant_role=TenantRole.TENANT_ADMIN,
             principal_kind=PrincipalKind.USER,
         )
         async with get_sessionmaker()() as session:

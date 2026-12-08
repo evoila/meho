@@ -303,6 +303,7 @@ __all__ = [
     "refuse_resume_if_preview_changed",
     "refuse_resume_if_release_changed",
     "refuse_resume_if_target_changed",
+    "registered_level",
     "rehydrate_resume_target",
     "reject_request",
     "request_waits_only_for_token_call",
@@ -5287,16 +5288,30 @@ def _check_destructive_preview_binding(request: ApprovalRequest) -> None:
 
     The approve-time half of the preview-result-hash binding (#3197,
     decision requirement 2). Extends the params-hash swap-defence: a
-    ``destructive``-tier request (``proposed_effect.safety_level ==
-    "destructive"``) must carry a ``preview_hash``. The dispatcher already
+    request whose operation is ``destructive`` by its own row
+    (:func:`registered_level`) must carry a ``preview_hash``. The dispatcher already
     refuses to park one without a *verified* binding, so this is the
     fail-closed re-verification at the decision point — an unbound
     destructive row can never be approved into execution. Non-destructive
     requests are unaffected (they legitimately carry no binding).
     """
-    effect = request.proposed_effect or {}
-    if effect.get("safety_level") == "destructive" and not request.preview_hash:
+    if registered_level(request) == "destructive" and not request.preview_hash:
         raise PreviewBindingMissingError(request.id)
+
+
+def registered_level(request: ApprovalRequest) -> str | None:
+    """The level of the operation's own row when *request* was made, or ``None``.
+
+    The card holds two levels. ``safety_level`` is the level in force of the
+    call: who may approve reads it (:func:`approval_risk_level`).
+    ``registered_level`` is the level of the operation's row with the stored
+    raises of an edit: the preview binding reads it, here and when the call
+    was stored. A card made before the two keys has only ``safety_level``,
+    which then was the row's level.
+    """
+    effect = request.proposed_effect or {}
+    level = effect.get("registered_level", effect.get("safety_level"))
+    return level if isinstance(level, str) else None
 
 
 def _require_operator_tenant(operator: Operator, request: ApprovalRequest) -> None:

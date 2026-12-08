@@ -544,9 +544,7 @@ class Operator(BaseModel):
         """Return ``True`` when this person is an admin who may make a change of rights.
 
         The one place that decides who is an admin for a change of rights,
-        for every path: the approve, the "may I approve?" sign, and a
-        change of rights that runs at once in the web console
-        (:mod:`~meho_backplane.operations.rights_change_console`). True
+        for every path: the approve and the "may I approve?" sign. True
         only for a person in a chosen current tenant who is an admin there
         (the ``tenant_admin`` role or a platform admin). The admin may be
         the person who asked, or a person behind the agent, service or

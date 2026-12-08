@@ -11,11 +11,13 @@ MEHO's own login realm. Such an operation registers a check with
 :class:`~meho_backplane.operations._preview.PreviewContext` the preview
 hooks get and answers ``True`` when no grant may clear this call.
 
-:func:`grant_cover_refusal` runs it in the policy gate, right before a
-standing grant or a run approval is looked up
-(``_validate._service_grant_verdict``). When it answers ``True``, no grant
-is looked up and the call waits for a person's approval. The check is
-fail-closed: a call without params, and a check that raises, also wait.
+:func:`grant_cover_refusal` runs it in the policy gate
+(:mod:`meho_backplane.operations.decide_call`) twice: right before a
+standing grant or a run approval is looked up, and before any rule lets
+the call run at once. When it answers ``True``, no grant is looked up and
+the call waits for a person's approval, for every kind of caller. The
+check is fail-closed: a call without params, and a check that raises,
+also wait.
 """
 
 from __future__ import annotations

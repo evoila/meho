@@ -428,11 +428,12 @@ def _imports(path: Path) -> set[str]:
     return found
 
 
-def test_no_code_in_src_imports_the_new_model() -> None:
+def test_only_the_decision_of_a_call_imports_the_new_model() -> None:
+    """The model decides through ``decide_call`` and ``call_level``, and nowhere else."""
     users = sorted(
         str(path.relative_to(_SRC))
         for path in _SRC.rglob("*.py")
         if path.stem not in {"level", "model", "approve_rule"} or path.parent.name != "policy"
         if _imports(path) & _NEW_MODEL
     )
-    assert users == []
+    assert users == ["operations/call_level.py", "operations/decide_call.py"]

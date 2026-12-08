@@ -18794,7 +18794,7 @@
           "ui-policy"
         ],
         "summary": "Ui Policy Classify Request",
-        "description": "Make the change. A tenant admin's change of rights in the console runs at once.",
+        "description": "Ask for the change. It is a change of rights, so it waits for an admin's approval.",
         "operationId": "ui_policy_classify_request_ui_policy_classify_request_post",
         "requestBody": {
           "content": {
@@ -38925,49 +38925,6 @@
         "title": "ExplainEntry",
         "description": "One classification entry that matches the operation."
       },
-      "ExplainEvaluator": {
-        "properties": {
-          "verdict": {
-            "type": "string",
-            "enum": [
-              "run",
-              "wait",
-              "deny"
-            ],
-            "title": "Verdict"
-          },
-          "rule": {
-            "$ref": "#/components/schemas/ExplainRule",
-            "description": "The rule that decided."
-          },
-          "floor": {
-            "$ref": "#/components/schemas/ExplainRule",
-            "nullable": true,
-            "description": "The floor that decided, when a floor decided."
-          },
-          "rules": {
-            "items": {
-              "$ref": "#/components/schemas/ExplainRule"
-            },
-            "type": "array",
-            "title": "Rules",
-            "description": "Every rule the evaluator matched, in order."
-          },
-          "same_as_today": {
-            "type": "boolean",
-            "title": "Same As Today"
-          }
-        },
-        "type": "object",
-        "required": [
-          "verdict",
-          "rule",
-          "rules",
-          "same_as_today"
-        ],
-        "title": "ExplainEvaluator",
-        "description": "The answer of the policy evaluator. It decides nothing yet (shadow mode)."
-      },
       "ExplainOwnApproval": {
         "properties": {
           "web": {
@@ -39002,48 +38959,6 @@
         ],
         "title": "ExplainOwnApproval",
         "description": "May the person who asked approve the request that the call makes?\n\nThe answer of the approve step for that request, once for each way to\napprove: a click in the web console (``web``), and the command line or\nREST (``token``). Each reason is the text the approve step shows.\n\nFor an agent login or a service login, ``web`` and ``token`` are\n``false`` for every operation, with the text of the approve sign: only\na person approves. For a person, ``web`` and ``token`` are ``null``\nwhen the approve step reads facts that only the call has (its values,\nor what MEHO reads from them or from the target). Then both reasons\nsay so."
-      },
-      "ExplainRule": {
-        "properties": {
-          "source": {
-            "type": "string",
-            "title": "Source",
-            "description": "floor, role_floor, default, agent_grant, standing_grant, ..."
-          },
-          "rule_id": {
-            "type": "string",
-            "title": "Rule Id"
-          },
-          "text": {
-            "type": "string",
-            "title": "Text"
-          },
-          "verdict": {
-            "type": "string",
-            "enum": [
-              "run",
-              "wait",
-              "deny"
-            ],
-            "nullable": true,
-            "title": "Verdict",
-            "description": "The answer of this step."
-          },
-          "path": {
-            "type": "string",
-            "nullable": true,
-            "title": "Path",
-            "description": "Place in the policy, for example tenant:classifications[2]."
-          }
-        },
-        "type": "object",
-        "required": [
-          "source",
-          "rule_id",
-          "text"
-        ],
-        "title": "ExplainRule",
-        "description": "One rule. ``path`` is its place in the policy, when the policy set it."
       },
       "ExplainStoredRequest": {
         "properties": {
@@ -39124,7 +39039,7 @@
           "policy_verdict"
         ],
         "title": "ExplainToday",
-        "description": "Today's answer: what the policy gate does with the call now."
+        "description": "The answer of the policy gate: what MEHO does with the call now."
       },
       "FeatureStatus": {
         "properties": {
@@ -43150,11 +43065,6 @@
           "today": {
             "$ref": "#/components/schemas/ExplainToday",
             "nullable": true
-          },
-          "evaluator": {
-            "$ref": "#/components/schemas/ExplainEvaluator",
-            "nullable": true,
-            "description": "Null while CUSTOM_POLICY and POLICY_ENGINE_SHADOW are off."
           },
           "classification": {
             "$ref": "#/components/schemas/ExplainClassification",

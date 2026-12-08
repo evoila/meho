@@ -459,20 +459,6 @@ const (
 	ExplainAskerViaWeb   ExplainAskerVia = "web"
 )
 
-// Defines values for ExplainEvaluatorVerdict.
-const (
-	ExplainEvaluatorVerdictDeny ExplainEvaluatorVerdict = "deny"
-	ExplainEvaluatorVerdictRun  ExplainEvaluatorVerdict = "run"
-	ExplainEvaluatorVerdictWait ExplainEvaluatorVerdict = "wait"
-)
-
-// Defines values for ExplainRuleVerdict.
-const (
-	ExplainRuleVerdictDeny ExplainRuleVerdict = "deny"
-	ExplainRuleVerdictRun  ExplainRuleVerdict = "run"
-	ExplainRuleVerdictWait ExplainRuleVerdict = "wait"
-)
-
 // Defines values for ExplainTodayVerdict.
 const (
 	ExplainTodayVerdictDeny ExplainTodayVerdict = "deny"
@@ -7196,23 +7182,6 @@ type ExplainEntry struct {
 	Risk       *string            `json:"risk"`
 }
 
-// ExplainEvaluator The answer of the policy evaluator. It decides nothing yet (shadow mode).
-type ExplainEvaluator struct {
-	// Floor One rule. ``path`` is its place in the policy, when the policy set it.
-	Floor *ExplainRule `json:"floor,omitempty"`
-
-	// Rule One rule. ``path`` is its place in the policy, when the policy set it.
-	Rule ExplainRule `json:"rule"`
-
-	// Rules Every rule the evaluator matched, in order.
-	Rules       []ExplainRule           `json:"rules"`
-	SameAsToday bool                    `json:"same_as_today"`
-	Verdict     ExplainEvaluatorVerdict `json:"verdict"`
-}
-
-// ExplainEvaluatorVerdict defines model for ExplainEvaluator.Verdict.
-type ExplainEvaluatorVerdict string
-
 // ExplainOwnApproval May the person who asked approve the request that the call makes?
 //
 // The answer of the approve step for that request, once for each way to
@@ -7239,23 +7208,6 @@ type ExplainOwnApproval struct {
 	WebReason string `json:"web_reason"`
 }
 
-// ExplainRule One rule. “path“ is its place in the policy, when the policy set it.
-type ExplainRule struct {
-	// Path Place in the policy, for example tenant:classifications[2].
-	Path   *string `json:"path"`
-	RuleId string  `json:"rule_id"`
-
-	// Source floor, role_floor, default, agent_grant, standing_grant, ...
-	Source string `json:"source"`
-	Text   string `json:"text"`
-
-	// Verdict The answer of this step.
-	Verdict *ExplainRuleVerdict `json:"verdict"`
-}
-
-// ExplainRuleVerdict The answer of this step.
-type ExplainRuleVerdict string
-
 // ExplainStoredRequest The rule stored on an approval request.
 type ExplainStoredRequest struct {
 	// Approvers The login groups that may approve another person's call, and the rule that says so.
@@ -7271,7 +7223,7 @@ type ExplainStoredRequest struct {
 	Status        string                  `json:"status"`
 }
 
-// ExplainToday Today's answer: what the policy gate does with the call now.
+// ExplainToday The answer of the policy gate: what MEHO does with the call now.
 type ExplainToday struct {
 	// PolicyVerdict auto-execute, needs-approval or deny.
 	PolicyVerdict string              `json:"policy_verdict"`
@@ -9620,10 +9572,7 @@ type PolicyExplainResponse struct {
 	// Engine off: the evaluator does not run. shadow: it runs, but today's checks decide.
 	Engine PolicyExplainResponseEngine `json:"engine"`
 	Error  *string                     `json:"error"`
-
-	// Evaluator The answer of the policy evaluator. It decides nothing yet (shadow mode).
-	Evaluator *ExplainEvaluator       `json:"evaluator,omitempty"`
-	Extras    *map[string]interface{} `json:"extras"`
+	Extras *map[string]interface{}     `json:"extras"`
 
 	// File True when a policy file that is not imported was asked.
 	File *bool `json:"file,omitempty"`
@@ -9651,7 +9600,7 @@ type PolicyExplainResponse struct {
 	Status  PolicyExplainResponseStatus `json:"status"`
 	Target  *string                     `json:"target"`
 
-	// Today Today's answer: what the policy gate does with the call now.
+	// Today The answer of the policy gate: what MEHO does with the call now.
 	Today *ExplainToday `json:"today,omitempty"`
 }
 

@@ -125,14 +125,15 @@ async def _approve(request_id: Any, approver: Operator) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_platform_admin_in_the_web_console_runs_it_at_once(
+async def test_a_platform_admin_s_own_call_in_the_web_console_waits(
     runs: list[dict[str, Any]],
 ) -> None:
     result = await _call(_admin("platform-admin-a"))
 
-    assert result["status"] == "ok", result
-    assert runs == [_PARAMS]
-    assert await _requests() == []
+    assert result["status"] == "awaiting_approval", result
+    assert runs == []
+    (request,) = await _requests()
+    assert request.status == ApprovalRequestStatus.PENDING.value
 
 
 @pytest.mark.asyncio

@@ -222,18 +222,6 @@ async def test_session_without_a_chosen_tenant_writes_no_row(
         assert list(result.scalars().all()) == []
 
 
-@pytest.mark.asyncio
-async def test_switch_off_writes_no_row(
-    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
-) -> None:
-    client, _op = client_with_operator
-    response = post_mcp(client, _initialize({"name": "claude-code", "version": "2.1.0"}))
-
-    assert response.status_code == 200
-    assert response.headers.get("mcp-session-id")
-    assert await _session_open_rows() == []
-
-
 @pytest.fixture
 def mail_client() -> Iterator[TestClient]:
     """A login with an e-mail address."""

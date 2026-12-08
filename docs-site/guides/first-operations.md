@@ -161,8 +161,8 @@ Two honest limits:
   With the backplane switch `PREVIEW_TYPED_WRITES` on (off by default),
   every typed or composite write previews, also one that waits for
   approval only for some callers, and `targets.register`. There are two
-  exceptions. A write that is marked `safe` and needs no approval (for
-  example `gh.composite.issue_create`) stays `status: "unavailable"`. A
+  exceptions. A write that is marked `safe` and needs no approval stays
+  `status: "unavailable"`. A
   typed or composite operation that writes, makes, reads or uses a
   credential, is not destructive and has no safe preview of its own
   stays `status: "unavailable"` and gives no `preview_hash`. One with its

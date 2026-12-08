@@ -72,6 +72,7 @@ from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations.meta_tools import preview_operation
 from meho_backplane.redaction import clear_overrides, parse_policy, register_policy
 from meho_backplane.settings import get_settings
+from tests._confirmed_facts import confirmed_facts
 
 _TENANT: UUID = UUID("00000000-0000-0000-0000-0000000016b3")
 
@@ -323,6 +324,9 @@ async def _insert_ingested_descriptor(
         custom_notes=None,
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
+        # A person confirmed its facts, so the call does not wait for that: a
+        # read when the test stores the row as ``safe``, else by its method.
+        **confirmed_facts("GET" if safety_level == "safe" else method),
     )
     session.add(descriptor)
     await session.commit()
@@ -1541,7 +1545,7 @@ async def test_preview_caution_op_waits_for_a_person_with_a_token(
     )
 
     assert envelope["policy_verdict"] == "needs-approval"
-    assert "token" in (envelope["policy_reason"] or "")
+    assert "rule model:waits_for_person" in (envelope["policy_reason"] or "")
     assert result.status == "awaiting_approval", result.error
     assert connector.calls == []
 
@@ -1572,7 +1576,8 @@ async def test_preview_dangerous_op_with_approval_waits_for_a_person(
     assert envelope["safety_level"] == "dangerous"
     assert envelope["requires_approval"] is True
     assert envelope["policy_verdict"] == "needs-approval"
-    assert envelope["policy_reason"] == "the operation is set to always wait for approval"
+    assert "level in force: dangerous" in envelope["policy_reason"]
+    assert "rule model:waits_for_person" in envelope["policy_reason"]
     assert result.status == "awaiting_approval", result.error
     assert connector.calls == []
 
@@ -1635,7 +1640,8 @@ async def test_preview_verdict_for_an_agent_follows_its_grants(
     assert envelope["status"] == "ok"
     assert envelope["safety_level"] == safety_level
     assert envelope["policy_verdict"] == expected_verdict
-    assert envelope["policy_reason"]  # the agent gate always says why
+    if expected_verdict != "auto-execute":
+        assert envelope["policy_reason"]  # a wait and a refusal always say why
     assert result.status == expected_status, result.error
     assert len(connector.calls) == (1 if expected_status == "ok" else 0)
 
@@ -1746,10 +1752,10 @@ async def test_preview_names_the_rule_and_who_may_approve_a_waiting_call(
     await _assert_no_audit_rows(_GH_ISSUE_OP)
     assert envelope["policy_verdict"] == "needs-approval"
     assert envelope["policy_rule"] == {
-        "source": "floor",
-        "rule_id": "token_runs_only_safe",
+        "source": "model",
+        "rule_id": "waits_for_person",
         "text": envelope["policy_rule"]["text"],
-        "decided": False,
+        "decided": True,
     }
     assert envelope["approvers"] == [
         "MEHO-Operators",
@@ -1775,17 +1781,17 @@ async def test_preview_of_a_call_that_runs_has_no_approvers(
     )
     envelope = await _preview_gh_write(_make_operator().model_copy(update={"web_session": True}))
     assert envelope["policy_verdict"] == "auto-execute"
-    assert envelope["policy_rule"]["rule_id"] == "person.web.caution"
+    assert envelope["policy_rule"]["rule_id"] == "person_runs_caution"
     assert envelope["approvers"] == []
 
 
 @pytest.mark.asyncio
-async def test_preview_policy_rule_is_null_when_the_evaluator_fails(
+async def test_preview_policy_rule_does_not_depend_on_the_shadow_evaluator(
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A failed evaluator gives no rule, never a wrong one; the verdict stays today's."""
+    """The rule is the policy model's deciding rule, also when the shadow evaluator fails."""
     from meho_backplane.policy import shadow
 
     async def _broken(**_: Any) -> Any:
@@ -1801,5 +1807,5 @@ async def test_preview_policy_rule_is_null_when_the_evaluator_fails(
     )
     envelope = await _preview_gh_write(_make_operator())
     assert envelope["policy_verdict"] == "needs-approval"
-    assert envelope["policy_rule"] is None
+    assert envelope["policy_rule"]["rule_id"] == "waits_for_person"
     assert envelope["approvers"][0] == "MEHO-Operators"

@@ -6,7 +6,7 @@ G11.2-T6 (#819) under Initiative #803 (the P3 agent identity + RBAC + approval g
 
 A newly-registered agent starts with the rows of the starting grant set a person picked (see "Starting grant sets" below), or with **no** `agent_permission` rows. What an agent may do without a matching grant depends on the switch `AGENT_GRANT_REQUIRED` (#6189):
 
-- `off` (the default): the `safety_level` defaults. Safe ops auto-execute; caution, dangerous and destructive ops wait for a person's approval (#3980).
+- `off` (the default): the policy model decides by the level in force and the agent rules of the tenant's policy file. With the default policy, safe ops run at once; caution, dangerous and destructive ops wait for a person's approval.
 - `on`: the call is refused on every level, also `safe`, with the code `agent_no_grant`. The agent runs nothing until it has a grant.
 - `observe`: the same as `off`, and MEHO logs `agent_no_grant_would_deny` for each call that `on` would refuse.
 
@@ -120,35 +120,30 @@ For time-bounded elevations: same path, plus `expires_at` set on the row. The gr
 
 ## Default model
 
-| Agent state | Writes | Admin-class ops |
-|---|---|---|
-| No grants, switch `off` or `observe` | Safety-level default: `safe` runs at once; `caution`, `dangerous` and `destructive` wait for a person's approval | Deny |
-| No grants, switch `on` | Refused on every level, also `safe` (`agent_no_grant`) | Deny |
-| Permanent grant on `*` | Verdict from grant row | Only if explicit auto-execute grant (`caution`, `dangerous` and `destructive` still capped at waiting for approval) |
-| Elevation active | As granted until expiry | Only if explicit grant (same cap) |
-| Elevation expired | Reverts to baseline | Denied |
+Since release 0.50, an agent grant counts in two cases. A `deny` row
+refuses the call (rule `model:agent_grant_refused`). A `needs-approval`
+row makes a call wait that would run at once at level `safe` (rule
+`model:agent_grant_waits`). An `auto-execute` row makes no call run, and
+above `safe` a `needs-approval` row changes nothing: the policy model
+decides that by the level in force and the agent rules of the tenant's
+policy file (`decide_call`, see [policy.md](policy.md), "The decision of a
+call" and "The default policy").
 
-A call that reads, writes or makes a credential always waits for a
-person. No standing grant, no agent grant and no run approval covers it
-(the one rule: `service_grants.never_covered_reason`, see
-[service-principal-grants.md](service-principal-grants.md#credential-calls)).
-For an agent:
+| Agent state | What happens |
+|---|---|
+| No grants, switch `off` or `observe` | The policy model decides: with the default policy, `safe` runs at once; `caution`, `dangerous` and `destructive` wait for a person's approval |
+| No grants, switch `on` | Refused on every level, also `safe` (`agent_no_grant`) |
+| A `deny` row matches | Refused |
+| A `needs-approval` row matches | A `safe` call waits for a person; above `safe` the policy model decides |
+| An `auto-execute` row matches | The policy model decides, as with no grant |
 
-- `_agent_verdict` (`operations/_validate.py`) makes such a call at least
-  `needs-approval`, also at level `safe`, whatever the grant rows say
-  (`service_grants.credential_call_waits`). The check sits there and not
-  in `resolve_verdict`, because only the row there carries the class a
-  connector's floor stored on an ingested operation. A credential read
-  marked in code as one that returns no secret value still runs at once.
-- `AgentGrantService.grant` (create and elevate) refuses an
-  `auto-execute` row whose `op_pattern` is exactly the op id of such a
-  call, with the reason "A standing grant, an agent grant or a run
-  approval never covers 'OP': it reads, writes or makes a credential, so a
-  person approves each call. Leave it out." A pattern with `*`, `?` or
-  `[` is not refused: the gate keeps the credential calls it matches
-  waiting. A `needs-approval` or `deny` row is not refused either, because
-  it never runs a call at once, and with `AGENT_GRANT_REQUIRED=on` an
-  agent needs a row to call the operation at all.
+A call that reads, writes or makes a credential counts at least as
+`dangerous`, so with the default policy an agent's call of it waits for a
+person. `AgentGrantService.grant` (create and elevate) still refuses an
+`auto-execute` row whose `op_pattern` is exactly the op id of such a call.
+A pattern with `*`, `?` or `[` is not refused. A `needs-approval` or
+`deny` row is not refused either, and with `AGENT_GRANT_REQUIRED=on` an
+agent needs a row to call the operation at all.
 
 A call with no target (for example a `net.*` operation) matches only a grant for every target (`target_scope` `*` or empty), never a grant for named targets, so with `AGENT_GRANT_REQUIRED=on` a `read-targets` agent cannot run it.
 
@@ -163,7 +158,7 @@ example a person's agent login), per tenant. A sub that already has the
 `*`/`*` key is skipped, so the step is safe to run twice.
 
 The row gives the same answers as having no row: `safe` runs at once, and
-the risk-level ceiling makes every other level wait for approval. A more
+the default policy makes every other level wait for approval. A more
 specific row still wins, and a `*` row on one target ties with it, so the
 stricter verdict wins. The row matters only when a later switch makes
 "no grant" mean "no access": then existing agents keep working. The
@@ -180,7 +175,7 @@ definition, they pick the agent's first grants in the field
 | `set` | Rows written | What the agent can do |
 |---|---|---|
 | `none` | no row | Nothing runs until an admin adds a grant (with `AGENT_GRANT_REQUIRED=on`). Discovery tools still work. |
-| `read-everything` | one row: `op_pattern="*"`, `target_scope="*"`, `auto-execute` | `safe` operations run at once on every target in this tenant, also on targets added later. Everything above `safe` waits for a person (the risk-level ceiling). |
+| `read-everything` | one row: `op_pattern="*"`, `target_scope="*"`, `auto-execute` | `safe` operations run at once on every target in this tenant, also on targets added later. Everything above `safe` waits for a person under the default policy (the agent rules of the policy file decide it). |
 | `read-targets` | one row per named target: `op_pattern="*"`, `target_scope=<target id>`, `auto-execute` | The same, but only on those targets (with `AGENT_GRANT_REQUIRED=on`). |
 
 The limits of `none` and `read-targets` hold only with
@@ -462,10 +457,9 @@ expected:
   explicit `tenant_admin` + human opt-in, tenant-scoped like every grant. The
   default (`agent`) rejects an unregistered sub to catch typos.
 
-Ceilings are unchanged by this matching: `deny` beats everything, and a
-granted `auto-execute` on a `caution` / `dangerous` / `destructive` op is
-still clamped to `needs-approval` (a `destructive` op is never grantable). #3795 changes
-only **which rows match**, never the verdict math.
+#3795 changes only **which rows match**. Since release 0.50 only a `deny`
+row changes the answer of a call; the policy model decides the rest (see
+"Default model").
 
 To deny an agent a connector family (e.g. `vault.*`), an operator runs, for a
 registered agent principal `agent:<name>`:

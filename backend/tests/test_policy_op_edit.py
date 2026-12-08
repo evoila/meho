@@ -372,12 +372,12 @@ async def test_a_platform_admins_approval_off_from_the_cli_waits_for_a_platform_
         assert asked.json()["message"].endswith("A platform admin approves it in the web console.")
         assert await _overrides(_STOP) == []
         (request,) = await h.requests()
-        assert request.proposed_effect["preview"]["ends_approval"] is True
+        # The edit stores no "approval off", so the card says that approval stays.
+        assert request.proposed_effect["preview"]["ends_approval"] is False
 
         clicked = await h.console_approve(client, key, request_id, sub="platform-b")
         assert clicked.status_code == 200, clicked.text
-    (override,) = await _overrides(_STOP)
-    assert (override.tenant_id, override.requires_approval) == (None, False)
+    assert await _overrides(_STOP) == []
 
 
 @pytest.mark.asyncio
@@ -570,7 +570,8 @@ async def test_the_approved_run_refuses_when_the_policy_changed(
         )
         await h.console_approve(client, key, request_id, sub="admin-b", platform_admin=False)
     (override,) = await _overrides(_RESTART)
-    assert (override.safety_level, override.requires_approval) == (None, True)
+    # "Approval on" is stored as a raise to ``destructive``.
+    assert (override.safety_level, override.requires_approval) == ("destructive", None)
     (request,) = await h.requests()
     _refused_as_changed(request)
 
@@ -592,30 +593,6 @@ async def test_a_second_waiting_request_is_refused_after_the_first_is_approved(
     (override,) = await _overrides(_RESTART)
     assert override.safety_level == "dangerous"
     _refused_as_changed(next(r for r in await h.requests() if r.id == second))
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("switch_on")
-async def test_an_approval_off_kept_by_an_install_override_is_refused_when_it_goes(
-    client: TestClient, embedding: AsyncMock
-) -> None:
-    """The card says approval stays off; the install override goes; the click writes nothing."""
-    await _setup(embedding)
-    await _install_approval_off(_STOP)
-    key = make_rsa_keypair("kid-opedit-install-gone")
-    with respx.mock as r:
-        mock_discovery_and_jwks(r, public_jwks(key))
-        request_id = _waits(_patch(client, _token(key, **_fresh()), _STOP, _OFF))
-        (request,) = await h.requests()
-        card = request.proposed_effect["preview"]
-        assert (card["scope"], card["ends_approval"]) == ("tenant", False)
-        await ReviewService(h.person("platform-c")).remove_op_override(
-            _CONNECTOR, _STOP, override_tenant_id=None, reason="back to code", person_present=True
-        )
-        await h.console_approve(client, key, request_id, sub="platform-b")
-    assert await _overrides(_STOP) == []
-    (request,) = await h.requests()
-    _refused_as_changed(request)
 
 
 @pytest.mark.asyncio
@@ -884,7 +861,7 @@ async def test_a_removal_that_ends_approval_held_by_a_fixed_rule_is_refused_at_t
     assert "the fixed rule delete_waits holds" in refused.json()["detail"]
     assert await h.requests() == []
     (override,) = await _overrides(_RESTART)
-    assert (override.tenant_id, override.requires_approval) == (None, True)
+    assert (override.tenant_id, override.safety_level) == (None, "destructive")
 
 
 @pytest.mark.asyncio

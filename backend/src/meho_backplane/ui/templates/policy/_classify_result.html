@@ -11,9 +11,9 @@
                        with the same fields (``form``).
     * ``requested`` -- dict: {status, approval_request_id, error,
                        matched_operations, approval_note}: the answer to
-                       the request: ``ok`` when it ran at once (a tenant
-                       admin in the console), ``awaiting_approval`` when
-                       it waits. ``approval_note`` (#6641) is a sentence
+                       the request: ``awaiting_approval`` when it waits
+                       for an admin's approval, ``ok`` when it ran.
+                       ``approval_note`` (#6641) is a sentence
                        about the wait, or ``None``.
 
   The ask button's form has no ``hx-headers``, and it does not inherit the

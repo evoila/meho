@@ -56,11 +56,9 @@ func newExplainCmd() *cobra.Command {
 			"whether the target's connector takes ingested operations. The " +
 			"last line names each check after the policy rules that explain " +
 			"does not ask and that can still refuse the call.\n\n" +
-			"explain works with CUSTOM_POLICY and POLICY_ENGINE_SHADOW off: it then " +
-			"shows today's answer only. Today's checks decide while the policy " +
-			"evaluator is off or in shadow mode. With CUSTOM_POLICY or " +
-			"POLICY_ENGINE_SHADOW on, the answer also lists every rule the " +
-			"evaluator matched, in order, and the floor that decided. Each older " +
+			"The answer comes from the policy gate, the code that decides the " +
+			"call itself. With --file the gate decides with that file in the " +
+			"place of the stored policy. Each older " +
 			"switch (POLICY_CLASSIFICATION, POLICY_ENGINE_SHADOW, " +
 			"POLICY_APPROVER_ROUTING) still turns on its own part alone.\n\n" +
 			"Who may approve is a list of MEHO group kinds (MEHO-<kind>), not " +
@@ -235,11 +233,6 @@ func printExplain(w io.Writer, a api.PolicyExplainResponse) {
 		}
 		fmt.Fprintf(w, "Today: %s\n", sanitize(line))
 	}
-	if a.Evaluator == nil {
-		fmt.Fprintln(w, "Policy evaluator: off (CUSTOM_POLICY and POLICY_ENGINE_SHADOW are off)")
-	} else {
-		printEvaluator(w, *a.Evaluator)
-	}
 	if a.Classification != nil {
 		printClassification(w, *a.Classification)
 	}
@@ -285,36 +278,6 @@ func yesNo(b *bool) string {
 		return "yes"
 	default:
 		return "no"
-	}
-}
-
-func ruleLine(r api.ExplainRule) string {
-	line := fmt.Sprintf("%s %s", r.Source, r.RuleId)
-	if r.Verdict != nil {
-		line += ": " + string(*r.Verdict)
-	}
-	if r.Text != "" {
-		line += " (" + r.Text + ")"
-	}
-	if p := deref(r.Path); p != "" {
-		line += " at " + p
-	}
-	return sanitize(line)
-}
-
-func printEvaluator(w io.Writer, e api.ExplainEvaluator) {
-	same := "same as today"
-	if !e.SameAsToday {
-		same = "differs from today"
-	}
-	fmt.Fprintf(w, "Policy evaluator (shadow): %s, %s\n", e.Verdict, same)
-	fmt.Fprintf(w, "Decided by: %s\n", ruleLine(e.Rule))
-	if e.Floor != nil {
-		fmt.Fprintf(w, "Floor: %s\n", ruleLine(*e.Floor))
-	}
-	fmt.Fprintln(w, "Rules in order:")
-	for i, r := range e.Rules {
-		fmt.Fprintf(w, "  %d. %s\n", i+1, ruleLine(r))
 	}
 }
 

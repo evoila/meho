@@ -45,7 +45,7 @@ from meho_backplane.operations.approval_queue import (
 from meho_backplane.operations.composite import enforce_subop_policy
 from meho_backplane.operations.deny_reasons import AGENT_GRANT_DENIED, POLICY_DENIED
 from meho_backplane.operations.governed_subops import register_governed_subops
-from tests._composite_wait_audit_helpers import register_composite
+from tests._composite_wait_audit_helpers import register_composite, store_step_rows
 from tests._people_behind_helpers import give_known_person
 from tests.test_agent_grant_required import (
     _AGENT,
@@ -119,12 +119,17 @@ async def _register(stub: AsyncMock, handler: Any = _multi_step_handler) -> None
         requires_approval=True,
         when_to_use=None,
         embedding_service=stub,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
     register_governed_subops(
         composite_op_id=_OP,
         connector_id="vault-1.x",
         sub_op_ids=("GET:/v1/secret/data/{path}", _WRITE_STEP),
     )
+    # Each step has a stored row, as on an install: a step with none counts as destructive,
+    # and then the approval card says destructive and only an Admin approves it.
+    await store_step_rows("vault-1.x", ("GET:/v1/secret/data/{path}", _WRITE_STEP))
 
 
 async def _register_single(stub: AsyncMock) -> None:
@@ -142,6 +147,8 @@ async def _register_single(stub: AsyncMock) -> None:
         requires_approval=True,
         when_to_use=None,
         embedding_service=stub,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
 
@@ -429,6 +436,8 @@ async def test_approved_step_is_checked_for_the_agent_before_it_clears(
     register_governed_subops(
         composite_op_id=_STEP_PARENT, connector_id="vault-1.x", sub_op_ids=(_WAITING_STEP,)
     )
+    # The step has a stored row: a step with none counts as destructive.
+    await store_step_rows("vault-1.x", (_WAITING_STEP,))
     await _grant(_STEP_PARENT, "auto-execute")
     await _grant(_WAITING_STEP, "needs-approval")
     target = await _seed_vault_target()

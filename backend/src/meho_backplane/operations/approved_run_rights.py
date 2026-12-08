@@ -134,13 +134,15 @@ _approved_run_var: ContextVar[ApprovedRun | None] = ContextVar("approved_run", d
 
 def _approved_run_of(request: ApprovalRequest) -> ApprovedRun:
     """The fields of *request* the rights check reads."""
-    level = (request.proposed_effect or {}).get("safety_level")
+    from meho_backplane.operations.approval_queue import registered_level
+
+    # The row's level at the request: the check compares it with the row's level now.
     return ApprovedRun(
         request_id=request.id,
         tenant_id=request.tenant_id,
         request_audit_id=request.request_audit_id,
         op_id=request.op_id,
-        approved_level=level if isinstance(level, str) else None,
+        approved_level=registered_level(request),
     )
 
 

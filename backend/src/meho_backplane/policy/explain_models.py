@@ -17,9 +17,7 @@ __all__ = [
     "ExplainAsker",
     "ExplainClassification",
     "ExplainEntry",
-    "ExplainEvaluator",
     "ExplainOwnApproval",
-    "ExplainRule",
     "ExplainStoredRequest",
     "ExplainToday",
     "PolicyExplainResponse",
@@ -32,32 +30,8 @@ class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True)
 
 
-class ExplainRule(_Frozen):
-    """One rule. ``path`` is its place in the policy, when the policy set it."""
-
-    source: str = Field(description="floor, role_floor, default, agent_grant, standing_grant, ...")
-    rule_id: str
-    text: str
-    verdict: Answer | None = Field(default=None, description="The answer of this step.")
-    path: str | None = Field(
-        default=None, description="Place in the policy, for example tenant:classifications[2]."
-    )
-
-
-class ExplainEvaluator(_Frozen):
-    """The answer of the policy evaluator. It decides nothing yet (shadow mode)."""
-
-    verdict: Answer
-    rule: ExplainRule = Field(description="The rule that decided.")
-    floor: ExplainRule | None = Field(
-        default=None, description="The floor that decided, when a floor decided."
-    )
-    rules: list[ExplainRule] = Field(description="Every rule the evaluator matched, in order.")
-    same_as_today: bool
-
-
 class ExplainToday(_Frozen):
-    """Today's answer: what the policy gate does with the call now."""
+    """The answer of the policy gate: what MEHO does with the call now."""
 
     verdict: Answer
     policy_verdict: str = Field(description="auto-execute, needs-approval or deny.")
@@ -234,9 +208,6 @@ class PolicyExplainResponse(_Frozen):
         "the person who asked may approve their own request. Left out otherwise.",
     )
     today: ExplainToday | None = None
-    evaluator: ExplainEvaluator | None = Field(
-        default=None, description="Null while CUSTOM_POLICY and POLICY_ENGINE_SHADOW are off."
-    )
     classification: ExplainClassification | None = None
     request: ExplainStoredRequest | None = None
     not_checked: list[str] | None = Field(

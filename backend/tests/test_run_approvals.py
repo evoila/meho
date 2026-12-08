@@ -62,6 +62,7 @@ from meho_backplane.operations.run_approvals import (
 )
 from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION
 from meho_backplane.settings import get_settings
+from tests._confirmed_facts import confirmed_facts
 from tests._people_behind_helpers import give_service_a_known_person
 
 _TENANT_A = uuid.UUID("00000000-0000-0000-0000-00000000412a")
@@ -110,6 +111,8 @@ async def _seed_descriptor(
                 requires_approval=False,
                 parameter_schema={},
                 tenant_id=None,
+                # A person confirmed its facts, so the call does not wait for that.
+                **confirmed_facts("POST"),
             )
         )
         await s.commit()
@@ -173,6 +176,8 @@ def _descriptor(
         safety_level=safety_level,
         requires_approval=False,
         parameter_schema={},
+        # A person confirmed its facts, so the call does not wait for that.
+        **confirmed_facts(method),
     )
 
 
@@ -565,41 +570,6 @@ async def test_request_without_a_root_command_is_accepted(root_op: str) -> None:
     assert read.status == "pending"
 
 
-@pytest.mark.asyncio
-async def test_root_command_waits_even_when_it_is_on_the_list(run_ref: str, root_op: str) -> None:
-    # Written straight to the table, past the request check, as a row stored
-    # before the connector marked the operation would be.
-    approval_id = uuid.uuid4()
-    now = datetime.now(UTC)
-    async with get_sessionmaker()() as s:
-        s.add(
-            RunApproval(
-                id=approval_id,
-                tenant_id=_TENANT_A,
-                principal_sub=_PRINCIPAL,
-                work_ref=_RUN,
-                entries=[
-                    {"connector_id": _CONNECTOR, "op_id": root_op},
-                    {"connector_id": _CONNECTOR, "op_id": _WRITE_OP},
-                ],
-                reason="fix the host",
-                requested_at=now,
-                expires_at=now + timedelta(hours=1),
-                approved_at=now,
-                approved_by_sub="person-approver",
-            )
-        )
-        await s.commit()
-
-    root = _descriptor(root_op, safety_level="dangerous")
-    assert (await _verdict(None, descriptor=root))[0] is PermissionVerdict.NEEDS_APPROVAL
-    assert await _use_rows(approval_id) == []
-    # The unmarked entry on the same list is still covered.
-    verdict, _ = await _verdict(None)
-    assert verdict is PermissionVerdict.AUTO_EXECUTE
-    assert len(await _use_rows(approval_id)) == 1
-
-
 _SNAPSHOT_OP = "rke2.etcd-snapshot.save"
 _RKE2_CONNECTOR = "rke2-ssh"
 
@@ -670,7 +640,8 @@ async def test_safe_root_command_waits_even_when_it_is_on_the_list(
     )
 
     assert verdict is PermissionVerdict.NEEDS_APPROVAL
-    assert reason is not None and "runs a command as root on the host" in reason
+    # The operation leaves out a fact, so its root mark keeps it at least dangerous.
+    assert reason is not None and "open_row_floor" in reason
     assert await _use_rows(approval_id) == []
 
 

@@ -11,7 +11,7 @@
   makes a request that waits; nothing changes yet. No admin approves it
   with a token; an admin approves it in the web console (also the
   importer), and then the policy is stored and listed in the history.
-* An admin's import in the web console runs at once; the same admin's
+* An admin's import in the web console waits like every other call; the same admin's
   import with a token waits.
 * The same file again is "No change.": nothing waits.
 * When the stored policy changed after the plan, the approved import does
@@ -52,21 +52,30 @@ from meho_backplane.connectors.policy.apply import (
     register_policy_apply_operation,
 )
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, PolicyRevision, TenantPolicy
+from meho_backplane.db.models import (
+    ApprovalRequest,
+    PermissionVerdict,
+    PolicyRevision,
+    TenantPolicy,
+)
 from meho_backplane.main import app
+from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 from meho_backplane.operations._request_preview import preview_dispatch
+from meho_backplane.operations._validate import policy_gate
 from meho_backplane.operations.approval_queue import (
     RightsChangeApprovalError,
     approve_request,
     resume_dispatch_after_approval,
 )
 from meho_backplane.operations.approval_rerun import rerun_failed_request
+from meho_backplane.operations.call_level import call_level
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.grant_approval import is_rights_change_op
 from meho_backplane.operations.role_floors import role_floor_for
 from meho_backplane.operations.typed_register import register_typed_operation
-from meho_backplane.policy.fixed_rules import FIXED_RULES, POLICY_CHANGE_WAITS
+from meho_backplane.policy.fixed_rules import POLICY_CHANGE_WAITS, rule_sentence
 from meho_backplane.policy.service import NO_CHANGE, POLICY_CHANGED, build_plan
+from meho_backplane.policy.stamp import take_rule
 from meho_backplane.settings import get_settings
 
 from ._oidc_jwt_helpers import (
@@ -459,7 +468,9 @@ async def _import_params() -> dict[str, Any]:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch")
-async def test_an_admin_import_in_the_console_runs_at_once(embedding: AsyncMock) -> None:
+async def test_an_admin_import_in_the_console_waits_and_the_admin_approves_it(
+    embedding: AsyncMock,
+) -> None:
     await _setup(embedding)
 
     result = await dispatch(
@@ -470,9 +481,14 @@ async def test_an_admin_import_in_the_console_runs_at_once(embedding: AsyncMock)
         params=await _import_params(),
     )
 
-    assert result.status == "ok", result
+    assert result.status == "awaiting_approval", result
+    assert await _stored() is None
+    (request,) = await _requests()
+    assert request.rights_change is True
+
+    approved = await _approve(request.id, _admin("admin-a"))
+    assert approved.status == "ok", approved
     assert (await _stored() or {})["description"] == "Network team"
-    assert await _requests() == []
     async with get_sessionmaker()() as session:
         (revision,) = (await session.execute(select(PolicyRevision))).scalars().all()
     assert (revision.imported_by_sub, revision.approved_by_sub) == ("admin-a", "admin-a")
@@ -497,34 +513,65 @@ async def test_the_same_admin_import_with_a_token_waits(embedding: AsyncMock) ->
     assert request.rights_change is True
 
 
-#: Two days: older than any fresh sign-in the web console accepts for a change of rights.
+#: Two days: older than any fresh sign-in the web console accepts for an approve.
 _OLD_SIGN_IN_AGE = 2 * 24 * 3600
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch")
+@pytest.mark.parametrize("web", [True, False], ids=["console", "token"])
+async def test_the_gate_makes_an_admin_s_own_policy_change_wait_at_destructive(
+    embedding: AsyncMock, web: bool
+) -> None:
+    """``policy.apply`` is inside MEHO, so its level in force is ``destructive``.
+
+    A destructive operation always waits for a person: an Admin's own change
+    in the web console waits like the same Admin's call with a token.
+    """
+    await _setup(embedding)
+    params = await _import_params()
+    product, version, impl_id = parse_connector_id("policy-registry-1.x")
+    descriptor = await lookup_descriptor(
+        tenant_id=_TENANT,
+        product=product,
+        version=version,
+        impl_id=impl_id,
+        op_id=POLICY_APPLY_OP_ID,
+    )
+    assert descriptor is not None
+    assert (await call_level(_TENANT, descriptor, None, params)).level == "destructive"
+
+    verdict, _ = await policy_gate(
+        operator=_admin("admin-a", web=web),
+        descriptor=descriptor,
+        target=None,
+        connector_id="policy-registry-1.x",
+        params=params,
+        decide_only=True,
+    )
+    assert verdict is PermissionVerdict.NEEDS_APPROVAL
+    stamp = take_rule()
+    assert stamp is not None and stamp.label() == "model:destructive_waits"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch")
 @pytest.mark.parametrize(
-    ("caller", "status", "waits"),
+    ("caller", "status"),
     [
-        pytest.param({}, "ok", False, id="console-admin-fresh-sign-in"),
-        pytest.param({"web": False}, "awaiting_approval", True, id="admin-with-a-token"),
-        pytest.param({"role": TenantRole.OPERATOR}, "denied", False, id="console-operator"),
+        pytest.param({}, "awaiting_approval", id="console-admin-fresh-sign-in"),
+        pytest.param({"web": False}, "awaiting_approval", id="admin-with-a-token"),
+        pytest.param({"role": TenantRole.OPERATOR}, "denied", id="console-operator"),
         pytest.param(
-            {"sign_in_age": _OLD_SIGN_IN_AGE},
-            "awaiting_approval",
-            True,
-            id="console-admin-old-sign-in",
+            {"sign_in_age": _OLD_SIGN_IN_AGE}, "awaiting_approval", id="console-admin-old-sign-in"
         ),
     ],
 )
-async def test_a_policy_change_runs_at_once_only_for_a_console_admin_with_a_fresh_sign_in(
-    embedding: AsyncMock, caller: dict[str, Any], status: str, waits: bool
+async def test_a_policy_change_waits_for_every_admin_and_is_refused_below_the_role(
+    embedding: AsyncMock, caller: dict[str, Any], status: str
 ) -> None:
-    """The two sides of the sentence of ``policy_change_waits``."""
-    assert FIXED_RULES[POLICY_CHANGE_WAITS] == (
-        "A change of the policy waits for a person, except an Admin's own change in the "
-        "web console after a fresh sign-in."
-    )
+    """The sentence of ``policy_change_waits`` has no exception."""
+    assert rule_sentence(POLICY_CHANGE_WAITS) == "A change of the policy waits for a person."
     await _setup(embedding)
 
     result = await dispatch(
@@ -536,8 +583,8 @@ async def test_a_policy_change_runs_at_once_only_for_a_console_admin_with_a_fres
     )
 
     assert result.status == status, result
-    assert (await _stored() is not None) == (status == "ok")
-    assert len(await _requests()) == (1 if waits else 0)
+    assert await _stored() is None
+    assert len(await _requests()) == (1 if status == "awaiting_approval" else 0)
 
 
 @pytest.mark.asyncio

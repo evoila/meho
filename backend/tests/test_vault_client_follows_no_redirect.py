@@ -224,12 +224,15 @@ def _caller(kind: str) -> Operator:
 
 
 async def _read(kind: str) -> OperationResult:
+    # ``vault.kv.read`` is ``dangerous`` and waits for a person, so this is
+    # the run after the approval.
     return await dispatch(
         operator=_caller(kind),
         connector_id="vault-1.x",
         op_id="vault.kv.read",
         target=None,
         params={"path": _ITEM},
+        _approved=True,
     )
 
 

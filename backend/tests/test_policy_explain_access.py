@@ -156,9 +156,7 @@ def _me(op_id: str) -> dict[str, Any]:
 
 def _paths(body: dict[str, Any]) -> list[str]:
     """Every place in the policy the answer names."""
-    rules = body["evaluator"]["rules"] if body["evaluator"] else []
-    found = [rule["path"] for rule in rules if rule["path"]]
-    found += [entry["path"] for entry in body["classification"]["entries"]]
+    found = [entry["path"] for entry in body["classification"]["entries"]]
     if body["approvers"] and body["approvers"]["rule"]:
         found.append(body["approvers"]["rule"])
     return found
@@ -208,7 +206,7 @@ async def test_only_an_admin_sees_the_policy_entries(
         assert _paths(body) == []
     operator_body = operator.json()
     assert operator_body["approvers"] == {"groups": ["MEHO-Admins"], "rule": None, "floor": None}
-    assert operator_body["evaluator"]["rules"], operator_body
+    assert "evaluator" not in operator_body
 
 
 # ---------------------------------------------------------------------------

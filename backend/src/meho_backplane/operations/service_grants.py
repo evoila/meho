@@ -19,8 +19,8 @@ table:
   that no longer points at a live target (:func:`classify_orphaned_grants`).
 
 * **Enforcement** — :func:`consult_and_record_grant`, called by the
-  non-agent policy gate
-  (:func:`meho_backplane.operations._validate._non_agent_verdict`) for a
+  policy gate's decision
+  (:func:`meho_backplane.operations.decide_call.decide_call`) for a
   **service** principal whose op would otherwise park. It looks up a live
   matching grant and, when one exists, records the use in the **approvals
   audit ledger** ("auto-granted by standing grant ``<id>``") with the same
@@ -113,6 +113,7 @@ from meho_backplane.op_classes import (
     sandbox_delete_grant_allowed,
 )
 from meho_backplane.operations._target_connector_limit import target_picks_other_connector
+from meho_backplane.operations.attribute_rules import leaves_out_a_fact
 from meho_backplane.operations.caller_address import has_caller_address
 from meho_backplane.operations.credential_read import has_credential_read_floor
 from meho_backplane.operations.role_floors import role_floor_denial
@@ -135,6 +136,7 @@ __all__ = [
     "classify_orphaned_grants",
     "consult_and_record_grant",
     "count_live_grants_for_principal",
+    "cover_refusal_by_level",
     "credential_call_waits",
     "credential_grant_reason",
     "credential_refusal",
@@ -720,6 +722,118 @@ def _hard_to_undo_reason(descriptor: EndpointDescriptor) -> str | None:
     )
 
 
+def _check_creator_role(payload: ServiceGrantCreate, creator_role: TenantRole) -> None:
+    """Refuse a grant whose maker lacks the role the operation needs."""
+    floor_denial = role_floor_denial(payload.op_id, creator_role)
+    if floor_denial is not None:
+        raise GrantRoleFloorError(
+            f"a standing grant for {payload.op_id!r} lets the service principal run it "
+            f"with no approval, so the person who makes it needs the op's role: "
+            f"{floor_denial}"
+        )
+
+
+async def _named_target(tenant_id: uuid.UUID, target_id: uuid.UUID | None) -> Any:
+    """The live target a grant names, or ``None`` for a grant that names none.
+
+    Raises :class:`GrantValidationError` when *tenant_id* has no live
+    target with that id.
+    """
+    if target_id is None:
+        return None
+    from meho_backplane.targets.resolver import resolve_target_by_id
+
+    async with get_sessionmaker()() as session:
+        target = await resolve_target_by_id(session, tenant_id, target_id)
+    if target is None:
+        raise GrantValidationError(
+            f"target {target_id} was not found in this tenant, so a grant cannot name it"
+        )
+    return target
+
+
+def _marked_refusal(op_id: str, descriptor: EndpointDescriptor) -> str | None:
+    """Why a mark of its connector keeps every cover from *op_id*, or ``None``."""
+    per_call_reason = per_call_approval_grant_reason(op_id, descriptor)
+    if per_call_reason is not None:
+        return per_call_reason
+    if is_credential_capable(op_id):
+        return credential_refusal(op_id) or ""
+    return None
+
+
+async def _level_refusal(
+    tenant_id: uuid.UUID, op_id: str, descriptor: EndpointDescriptor, target: Any, cover: str
+) -> str | None:
+    """Why the level in force keeps a *cover* from *op_id* on *target*, or ``None``."""
+    from meho_backplane.operations.call_level import call_level
+
+    level = await call_level(tenant_id, descriptor, target)
+    if level.level == "destructive":
+        where = " on this target" if target is not None else ""
+        return (
+            f"op {op_id!r} is destructive{where} ({', '.join(level.reasons)}); a "
+            f"destructive call always waits for a person, so no {cover} covers it"
+        )
+    if level.always_waits:
+        return (
+            f"every call of op {op_id!r} waits for a person "
+            f"({', '.join(level.reasons)}), so no {cover} covers it"
+        )
+    return None
+
+
+async def cover_refusal_by_level(
+    tenant_id: uuid.UUID,
+    op_id: str,
+    descriptor: EndpointDescriptor,
+    target: Any = None,
+    *,
+    cover: str = "standing grant",
+) -> str | None:
+    """Why no *cover* can cover a call of *op_id*, or ``None``; for a fully declared operation.
+
+    The one check for making a standing grant and for asking for a run
+    approval. A cover is refused when the level in force is
+    ``destructive``, when every call of the operation waits for a person
+    (:attr:`~meho_backplane.policy.level.LevelInForce.always_waits`), and
+    when its connector marked it "a person approves each call"
+    (:func:`per_call_approval_grant_reason`) or as credential capable. A
+    ``dangerous`` operation, also one with a credential or an address the
+    caller gives, may get a cover. *target* is the one target the cover
+    names, so its high-risk mark counts.
+    """
+    marked = _marked_refusal(op_id, descriptor)
+    if marked is not None:
+        return marked
+    return await _level_refusal(tenant_id, op_id, descriptor, target, cover)
+
+
+async def _review_by_level(
+    tenant_id: uuid.UUID,
+    payload: ServiceGrantCreate,
+    descriptor: EndpointDescriptor,
+    creator_role: TenantRole,
+) -> None:
+    """The create check for an operation that declares all nine facts.
+
+    Refused when the maker lacks the operation's role, and when no grant
+    can cover a call of the operation (:func:`cover_refusal_by_level`). A
+    grant that names one target is checked with that target, so its
+    high-risk mark counts; a target the maker's tenant does not have is
+    refused.
+    """
+    marked = _marked_refusal(payload.op_id, descriptor)
+    if marked is not None:
+        raise GrantValidationError(marked)
+    _check_creator_role(payload, creator_role)
+    _validate_expires_at(payload.expires_at)
+    target = await _named_target(tenant_id, payload.target_id)
+    refusal = await _level_refusal(tenant_id, payload.op_id, descriptor, target, "standing grant")
+    if refusal is not None:
+        raise GrantValidationError(refusal)
+
+
 async def _resolve_descriptor_for_classification(
     tenant_id: uuid.UUID,
     connector_id: str,
@@ -958,24 +1072,21 @@ class ServicePrincipalGrantService:
         if payload.principal_sub == WHAT_IF_SUB:
             raise GrantValidationError(WHAT_IF_SUB_REFUSAL)
         _reject_wildcards(payload)
+        descriptor = await _resolve_descriptor_for_classification(
+            tenant_id, payload.connector_id, payload.op_id
+        )
+        if descriptor is not None and not leaves_out_a_fact(descriptor):
+            await _review_by_level(tenant_id, payload, descriptor, creator_role)
+            return ServicePrincipalGrant
         credential_reason = credential_refusal(payload.op_id)
         if credential_reason is not None and not _sandbox_delete_exception(
             payload.op_id, None, None
         ):
             raise GrantValidationError(credential_reason)
-        descriptor = await _resolve_descriptor_for_classification(
-            tenant_id, payload.connector_id, payload.op_id
-        )
         per_call_reason = per_call_approval_grant_reason(payload.op_id, descriptor)
         if per_call_reason is not None:
             raise GrantValidationError(per_call_reason)
-        floor_denial = role_floor_denial(payload.op_id, creator_role)
-        if floor_denial is not None:
-            raise GrantRoleFloorError(
-                f"a standing grant for {payload.op_id!r} lets the service principal run it "
-                f"with no approval, so the person who makes it needs the op's role: "
-                f"{floor_denial}"
-            )
+        _check_creator_role(payload, creator_role)
         _validate_expires_at(payload.expires_at)
 
         stored_op_class = getattr(descriptor, "op_class", None)
@@ -999,23 +1110,8 @@ class ServicePrincipalGrantService:
                     "only a delete grant in sandbox mode can cover it"
                 )
             return ServicePrincipalGrant
-        if not sandbox_mode_active():
-            raise GrantValidationError(delete_reason)
-        if not from_console:
-            if not get_settings().sandbox_delete_grants_from_api:
-                raise DeleteGrantConsoleOnlyError(
-                    f"op {payload.op_id!r} has a delete sign, so this is a delete grant. "
-                    "A delete grant is made in the web console, by a tenant admin, "
-                    "and only on an instance in sandbox mode. REST and the CLI refuse it "
-                    "unless MEHO_SANDBOX_DELETE_GRANTS_FROM_API is on."
-                )
-            if creator_role is not TenantRole.TENANT_ADMIN:
-                raise DeleteGrantNeedsTenantAdminError(
-                    f"op {payload.op_id!r} has a delete sign, so this is a delete grant. "
-                    "Only a tenant admin creates a delete grant."
-                )
-        _validate_delete_grant_expires_at(payload.expires_at)
-        return SandboxDeleteGrant
+        # Since the policy model of release 0.50 MEHO makes no delete grant.
+        raise GrantValidationError(delete_reason)
 
     async def _insert(
         self,
@@ -1604,11 +1700,9 @@ async def count_live_grants_for_principal(
     Liveness matches :func:`find_live_grant` (``revoked_at IS NULL`` and
     (``expires_at IS NULL`` or ``expires_at > now``)) but ignores the
     op/connector/target scope — it answers only "does this ``sub`` hold any
-    grant that *should* be evaluated". Used solely by the misclassification
-    WARN in :func:`~meho_backplane.operations._validate._non_agent_verdict`
-    (#3178): a non-service principal holding a live grant is almost
-    certainly a service account whose token missed the service-account
-    marker. Never on the auto-execute hot path.
+    grant that *should* be evaluated" (#3178): a non-service principal
+    holding a live grant is almost certainly a service account whose token
+    missed the service-account marker. Never on the auto-execute hot path.
     """
     cutoff = now or datetime.now(UTC)
     stmt = (
@@ -1661,6 +1755,13 @@ async def consult_and_record_grant(
     A grant names one connector. When the target picks another connector
     (:func:`~meho_backplane.operations._target_connector_limit.target_picks_other_connector`),
     no grant is looked up and the call waits for a person.
+
+    An operation that declares all nine facts is covered by level only: the
+    policy gate asks for a cover only when the level in force is below
+    ``destructive``, and no class, mark or delete sign refuses the lookup.
+    The rules below hold only for an operation that leaves out a fact
+    (:func:`~meho_backplane.operations.attribute_rules.leaves_out_a_fact`),
+    as before the policy model.
 
     The refusals before any lookup come from :func:`never_covered_reason`,
     the same rule the run approval gate uses.
@@ -1721,6 +1822,19 @@ async def consult_and_record_grant(
         )
         return None
 
+    if not leaves_out_a_fact(descriptor):
+        # The policy model decided the level: the gate asks for a cover only
+        # below ``destructive``, so no class refuses the lookup here. A mark
+        # "a person approves each call" still does.
+        if per_call_approval_grant_reason(descriptor.op_id, descriptor) is not None:
+            return None
+        return await _consult_live_grant(
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            connector_id=connector_id,
+            record=record,
+        )
     never = never_covered_reason(descriptor)
     if (
         never is not None
@@ -1789,6 +1903,24 @@ async def consult_and_record_grant(
         )
         return None
 
+    return await _consult_live_grant(
+        operator=operator,
+        descriptor=descriptor,
+        target=target,
+        connector_id=connector_id,
+        record=record,
+    )
+
+
+async def _consult_live_grant(
+    *,
+    operator: Operator,
+    descriptor: EndpointDescriptor,
+    target: Any,
+    connector_id: str,
+    record: bool,
+) -> uuid.UUID | None:
+    """A live standing grant for the call. On a hit its use is recorded, unless *record* is off."""
     target_id, target_product, target_name = _target_fields(target)
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:

@@ -3904,6 +3904,12 @@
 <td>Hard-delete a manually-seeded <code>graph_node</code> row by <code>node_id</code> (tenant_admin only), writing a <code>removed</code> history tombstone so the delete stays visible in <code>query_topology {kind: timeline}</code>.</td>
 </tr>
 <tr>
+<td><code>meho_topology_refresh</code></td>
+<td>beta</td>
+<td>—</td>
+<td>Refresh the live topology snapshot for one registered target on demand; listed only when <code>TOPOLOGY_ESTATE_GRAPH=true</code> (read-only discovery against the target's connector, followed by identity indexing and cross-layer auto-stitching).</td>
+</tr>
+<tr>
 <td><code>meho_topology_unannotate</code></td>
 <td>beta</td>
 <td>—</td>

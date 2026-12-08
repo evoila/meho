@@ -3462,6 +3462,21 @@ lists and calls it only when it asks for the <code>mcp:admin</code> scope
 every other session shorter. The CLI and REST routes do not change.</p>
 </div>
 <div class="admonition note">
+<p class="admonition-title">Estate-graph features (<code>TOPOLOGY_ESTATE_GRAPH</code>, off by default)</p>
+<p>Set <code>TOPOLOGY_ESTATE_GRAPH=true</code> on the backplane to enable the
+cross-connector estate graph: canonical identity indexing
+(<code>graph_node_identity</code>), cross-target auto-stitching (matched on strong
+hardware/UUID/MAC/FQDN identities — never on IP address alone), passive
+harvesting on non-secret reads, Proxmox VE and Keycloak topology
+populators, <code>query_topology</code> <code>search</code> / <code>inspect</code> / <code>impact</code> facets
+(bounded via <code>result_query</code> handles), <code>meho_topology_refresh</code> on the
+elevated MCP surface, <code>graph_node</code> / <code>graph_node_id</code> inputs on
+<code>meho_sensor_create</code>, and target-scoped <code>topology_impact</code> advisories in
+<code>preview_operation</code> and the Approval Review modal. With the switch off
+(the default), agent tool lists, <code>query_topology</code> traversal outputs,
+<code>preview_operation</code> responses, and the approval modal stay unchanged.</p>
+</div>
+<div class="admonition note">
 <p class="admonition-title">Prerequisites, roles, and maturity</p>
 <ul>
 <li>A running backplane and an authenticated session

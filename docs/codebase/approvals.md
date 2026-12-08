@@ -2962,7 +2962,7 @@ for the person who asked, not a run. The code is in
 - **The person who asked fetches the value.** `POST
   /api/v1/approvals/{id}/reveal` (`api/v1/approval_reveal.py`), the
   console's value page (`POST /ui/secret-values/{id}`, see the next
-  point), `meho secret read --approval <id>` and, with `MCP_REVEAL_FETCH` on,
+  point) and, with `MCP_REVEAL_FETCH` on,
   `call_operation` with `approval_request_id` on MCP
   ([mcp.md](mcp.md#getting-an-approved-secret-value-on-mcp-mcp_reveal_fetch-off-by-default))
   call `fetch_approved_reveal`. It runs the

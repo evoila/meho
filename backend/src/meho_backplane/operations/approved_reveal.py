@@ -19,8 +19,8 @@ person who asked:
   (``/ui/secret-values/{id}``), for every operation, and only after a
   fresh second sign-in (:mod:`meho_backplane.ui.routes.secret_values`).
   A fetch from any other place (``POST /api/v1/approvals/{id}/reveal``,
-  ``meho secret read --approval <id>``, ``call_operation`` with
-  ``approval_request_id`` on MCP) is refused and uses up nothing. The
+  ``call_operation`` with ``approval_request_id`` on MCP) is refused and
+  uses up nothing. The
   texts of this module name only the value page. The value goes
   only to that person, in that one answer, and the answer says
   ``Cache-Control: no-store`` (:mod:`meho_backplane.no_store`).

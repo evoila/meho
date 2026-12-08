@@ -243,7 +243,7 @@ func (r *inOrderRunner) runStep(ctx context.Context, item *api.ApprovalRequestVi
 				"approved earlier and not run yet. If it asked to show secret values, it runs "+
 					"only when the person who asked gets the value (%s), "+
 					"and this run cannot go past it before that. To go on now, approve the later "+
-					"steps by id", revealWays(step.ID, item))}
+					"steps by id", revealWay(step.ID))}
 		}
 		if waitsForStepApproval(item) {
 			return &stepStop{detail: "approved earlier. " + stepWaitsStop}

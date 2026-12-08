@@ -178,7 +178,9 @@ class LinuxWriteSafetyError(ValueError):
 #: floor reads ``/var/log`` and a few named ``/proc`` / ``/sys`` files, but
 #: writing there is a footgun (``/proc`` / ``/sys`` are the sysctl op's job;
 #: ``/var/log`` is not a config surface), so those are excluded here. Confinement is lexical (the
-#: bind9 mold): a resolved path must descend one of these roots.
+#: bind9 mold): a resolved path must descend one of these roots. The script of
+#: ``linux.file.write`` also checks the real folder of the file on the host
+#: against these roots (:func:`_file_write_real_folder_lines`).
 LINUX_WRITE_ROOTS: tuple[str, ...] = (
     "/etc",
     "/var/lib",

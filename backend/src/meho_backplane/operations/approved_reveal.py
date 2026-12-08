@@ -87,6 +87,7 @@ if TYPE_CHECKING:
     from meho_backplane.db.models import ApprovalRequest
 
 __all__ = [
+    "SHOW_VALUE_STEP",
     "WAITING_FOR_REQUESTER",
     "RevealFetchRefusedError",
     "fetch_approved_reveal",
@@ -261,7 +262,7 @@ def result_waiting_for_requester(request: ApprovalRequest) -> OperationResult:
 def _reveal_next_step(request: ApprovalRequest, minutes: int) -> str:
     return (
         f"Approved. The operation did not run. It runs once, when the person "
-        f"who asked opens {_value_page(request)}, within {minutes} minutes."
+        f"who asked {_show_value_step(request)}, within {minutes} minutes."
     )
 
 
@@ -681,13 +682,20 @@ def _claim_outcome(result: OperationResult) -> str:
     return "run"
 
 
-def _value_page(request: ApprovalRequest) -> str:
-    """The one place that gives the answer of *request*, a request stored with ``reveal_secret``.
+#: What the person who asked does to run an approved request stored with
+#: ``reveal_secret``. Opening the value page runs nothing: the button on it
+#: sends the ``POST`` that runs the operation.
+SHOW_VALUE_STEP: Final[str] = 'presses "Show value" on its value page in the web console'
 
-    It is the value page of the web console. The answer of an approve and the
-    refusal of ``run_approved_request`` both name it, and no other way.
+
+def _show_value_step(request: ApprovalRequest) -> str:
+    """:data:`SHOW_VALUE_STEP` with the address of the value page of *request*.
+
+    The page is the one place that gives the answer of a request stored with
+    ``reveal_secret``. The answer of an approve and the refusal of
+    ``run_approved_request`` both name it, and no other way.
     """
-    return f"its value page in the web console (`/ui/secret-values/{request.id}`)"
+    return f"{SHOW_VALUE_STEP} (`/ui/secret-values/{request.id}`)"
 
 
 def _is_a_reveal_text(request: ApprovalRequest) -> str:
@@ -696,7 +704,7 @@ def _is_a_reveal_text(request: ApprovalRequest) -> str:
     return (
         "This approval is for a secret value; it is not run with "
         "`run_approved_request`. Nothing ran and the approval is still usable. "
-        f"It runs once, when the person who asked opens {_value_page(request)}, "
+        f"It runs once, when the person who asked {_show_value_step(request)}, "
         f"within {minutes} minutes."
     )
 

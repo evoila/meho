@@ -8,14 +8,18 @@ The rule is one sentence with one home in the code:
 These tests fail when:
 
 * the sentence is written a second time in the source, in place of the
-  constant;
+  constant: in a text, in a docstring, or in a text of the published API
+  description that is not built from the constant;
 * a text in the source, outside the pages of the web console, says that a
-  secret value is returned, shown, seen, read or fetched;
+  secret value is returned, shown, seen, read or fetched, also when the
+  sentence names the web console next to the command line, REST or MCP;
 * a tool text that names ``reveal_secret`` does not say the rule, under any
   mix of the switches that change a tool text;
 * the call flow guide, the answer to a call with ``async``, the texts of an
-  approved request or the REST route text do not say the rule, or name a
-  way to a value outside the web console.
+  approved request or the texts of the two REST routes do not say the
+  rule, or name a way to a value outside the web console;
+* a text of ``vault.kv.read`` says that the values are always hidden, or
+  that every call with the flag is refused.
 
 The texts of the console pages (``ui/``) may say that a value is shown: a
 person who is signed in there sees it. The text an agent gets for a refused
@@ -28,6 +32,7 @@ from __future__ import annotations
 import ast
 import functools
 import itertools
+import json
 import re
 import uuid
 from pathlib import Path
@@ -36,18 +41,22 @@ from typing import Any, Final
 
 import pytest
 
+from meho_backplane.api.v1.approval_reveal import router as approval_reveal_router
 from meho_backplane.api.v1.operations import router as operations_router
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.connectors.vault import ops as vault_ops
 from meho_backplane.mcp.call_flow_guide import call_flow_guide
 from meho_backplane.mcp.handlers import handle_tools_list
 from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE
 from meho_backplane.operations import approved_reveal
 from meho_backplane.operations._secret_values import REVEAL_NOT_IN_BACKGROUND
+from meho_backplane.operations.approved_reveal import SHOW_VALUE_STEP
 from meho_backplane.operations.reveal_console_only import (
     AGENT_REVEAL_REFUSED_TEXT,
     REVEAL_CONSOLE_ONLY_TEXT,
     REVEAL_FLAG_SHORT_TEXT,
     REVEAL_FLAG_TEXT,
+    REVEAL_OUTSIDE_CONSOLE_TEXT,
     REVEAL_RULE_TEXT,
     reveal_refusal_text,
 )
@@ -59,6 +68,14 @@ from tests.mcp_test_fixtures import (
 )
 
 _SOURCE: Final[Path] = Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
+
+#: The published API description, made from the routes by ``make snapshot-openapi``.
+_PUBLISHED_API: Final[Path] = Path(__file__).resolve().parents[3] / "cli" / "api" / "openapi.json"
+
+#: The two REST routes whose text talks about ``reveal_secret``: the call
+#: route, and the route that once fetched an approved value.
+_CALL_ROUTE: Final[str] = "/api/v1/operations/call"
+_FETCH_ROUTE: Final[str] = "/api/v1/approvals/{request_id}/reveal"
 
 #: The home of the sentence.
 _HOME: Final[str] = "operations/reveal_console_only.py"
@@ -85,9 +102,20 @@ _GIVES: Final[re.Pattern[str]] = re.compile(
     re.I,
 )
 
-#: A sentence with one of these says "no", or names the web console as the place.
-_SAYS_NO_OR_CONSOLE: Final[re.Pattern[str]] = re.compile(
-    r"\b(?:never|not|no|cannot|refused|refuses|without)\b|web console", re.I
+#: A sentence with one of these says "no".
+_SAYS_NO: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:never|not|no|cannot|refused|refuses|without)\b", re.I
+)
+
+#: A sentence with these words names the web console as the place.
+_NAMES_THE_CONSOLE: Final[re.Pattern[str]] = re.compile(r"web console", re.I)
+
+#: The places outside the web console. A sentence that gives a value there is
+#: a promise, also when it names the web console too.
+_OUTSIDE_THE_CONSOLE: Final[re.Pattern[str]] = re.compile(
+    r"command line|\bCLI\b|`meho\b|\bREST\b|\bAPI\b|\bMCP\b|call_operation|"
+    r"\b(?:with|over|by|from) a token\b",
+    re.I,
 )
 
 _SENTENCE_END: Final[re.Pattern[str]] = re.compile(r"(?<=[.!?;])\s+")
@@ -109,6 +137,14 @@ _NOT_A_PROMISE: Final[dict[str, str]] = {
     "checks/schemas.py": "with secret values hidden",
 }
 
+#: The same for the published API description: the path to the text, and the
+#: words of the sentence that is no promise.
+_NOT_A_PROMISE_PUBLISHED: Final[dict[str, str]] = {
+    # The health answer: "the value" is the content of a status field. It
+    # says which credential store MEHO checked, and it holds no secret.
+    "components/schemas/VaultStatus/description": "the value reflects whichever backend",
+}
+
 #: The switches that change a tool text about the flag.
 _TEXT_SWITCHES: Final[tuple[str, ...]] = (
     "MCP_SHORT_TOOL_TEXTS",
@@ -126,13 +162,19 @@ def promises_a_value(text: str) -> list[str]:
     """The sentences of *text* that say a value is given outside the web console."""
     if not _ABOUT.search(text) or text in _RELEASED_AGENT_TEXTS:
         return []
-    return [
+    return [sentence for sentence in _sentences(text) if _is_a_promise(sentence)]
+
+
+def _is_a_promise(sentence: str) -> bool:
+    """True when *sentence* gives a value, and not only in the web console."""
+    if not (_NAMES_A_VALUE.search(sentence) and _GIVES.search(sentence)):
+        return False
+    if _SAYS_NO.search(sentence):
+        return False
+    only_in_the_console = _NAMES_THE_CONSOLE.search(sentence) and not _OUTSIDE_THE_CONSOLE.search(
         sentence
-        for sentence in _sentences(text)
-        if _NAMES_A_VALUE.search(sentence)
-        and _GIVES.search(sentence)
-        and not _SAYS_NO_OR_CONSOLE.search(sentence)
-    ]
+    )
+    return not only_in_the_console
 
 
 def _docstrings(tree: ast.AST) -> set[int]:
@@ -146,21 +188,64 @@ def _docstrings(tree: ast.AST) -> set[int]:
 
 
 @functools.cache
-def _source_texts() -> tuple[tuple[str, int, str], ...]:
-    """Every text in the source that is not a docstring: file, line, text."""
-    texts: list[tuple[str, int, str]] = []
+def _source_strings() -> tuple[tuple[str, int, str, bool], ...]:
+    """Every text in the source: file, line, text, and whether it is a docstring."""
+    texts: list[tuple[str, int, str, bool]] = []
     for path in sorted(_SOURCE.rglob("*.py")):
         name = path.relative_to(_SOURCE).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
         docstrings = _docstrings(tree)
         texts += [
-            (name, node.lineno, node.value)
+            (name, node.lineno, node.value, id(node) in docstrings)
             for node in ast.walk(tree)
-            if isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and id(node) not in docstrings
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
         ]
     return tuple(texts)
+
+
+@functools.cache
+def _source_texts() -> tuple[tuple[str, int, str], ...]:
+    """Every text in the source that is not a docstring: file, line, text."""
+    return tuple(
+        (name, line, text) for name, line, text, docstring in _source_strings() if not docstring
+    )
+
+
+def _one_line(text: str) -> str:
+    """*text* with every run of spaces and line ends as one space."""
+    return " ".join(text.split())
+
+
+@functools.cache
+def _published_api() -> dict[str, Any]:
+    published: dict[str, Any] = json.loads(_PUBLISHED_API.read_text(encoding="utf-8"))
+    return published
+
+
+def _published_route_text(path: str) -> str:
+    text: str = _published_api()["paths"][path]["post"]["description"]
+    return text
+
+
+def _published_texts(node: Any, path: str = "") -> list[tuple[str, str]]:
+    """Every text of the published API description, with the path to it."""
+    if isinstance(node, str):
+        return [(path, node)]
+    if isinstance(node, dict):
+        return [
+            found
+            for key, value in node.items()
+            for found in _published_texts(value, f"{path}/{key}" if path else str(key))
+        ]
+    if isinstance(node, list):
+        return [found for value in node for found in _published_texts(value, path)]
+    return []
+
+
+def _route_text(router: Any, path: str) -> str:
+    """The text of the ``POST`` route *path*, as the app puts it into its API description."""
+    (route,) = [route for route in router.routes if getattr(route, "path", "") == path]
+    return str(getattr(route, "description", ""))
 
 
 def _strings(node: Any) -> list[str]:
@@ -202,10 +287,64 @@ def _elevated_admin() -> Operator:
         "A `reveal_secret: true` call differs. Call again to get the value.",
         "It runs once, when the person who asked gets the value.",
         "The person who asked gets the value in the MEHO console or command line.",
+        "The person who asked gets the value in the web console or on the command line.",
+        "Run an approved secret reveal once and return the value to the person who asked.",
     ],
 )
 def test_the_word_check_finds_a_promise(text: str) -> None:
     assert promises_a_value(text), text
+
+
+#: The places outside the web console, as a text may name them.
+_OUTSIDE_PLACES: Final[tuple[str, ...]] = (
+    "on the command line",
+    "with the CLI",
+    "with `meho secret read`",
+    "over REST",
+    "over the API",
+    "over MCP",
+    "with `call_operation`",
+    "with a token",
+)
+
+#: The verbs for getting a value: "the person who asked ... the value".
+_PERSON_VERBS: Final[tuple[str, ...]] = ("gets", "sees", "reads", "fetches")
+
+#: The verbs for giving a value: "MEHO ... the value".
+_MEHO_VERBS: Final[tuple[str, ...]] = ("returns", "shows", "reveals")
+
+#: The same, said of the value: "the value is ...".
+_VALUE_VERBS: Final[tuple[str, ...]] = ("returned", "shown", "revealed", "fetched", "seen")
+
+
+def _sentences_that_give_a_value(where: str) -> list[str]:
+    """One sentence for each verb that gives a value *where*."""
+    return [
+        *(f"The person who asked {verb} the value {where}." for verb in _PERSON_VERBS),
+        *(f"MEHO {verb} the secret value {where}." for verb in _MEHO_VERBS),
+        *(f"The secret value is {verb} {where}." for verb in _VALUE_VERBS),
+    ]
+
+
+@pytest.mark.parametrize("place", _OUTSIDE_PLACES)
+def test_the_word_check_finds_a_value_promised_outside_the_console(place: str) -> None:
+    """Each verb with each place, alone and next to the web console."""
+    for where in (
+        place,
+        f"in the web console or {place}",
+        f"{place} or in the web console",
+        f"in the web console, and also {place}",
+    ):
+        for sentence in _sentences_that_give_a_value(where):
+            assert promises_a_value(sentence) == [sentence], sentence
+
+
+def test_the_word_check_passes_a_value_given_only_in_the_console() -> None:
+    for sentence in _sentences_that_give_a_value("in the web console"):
+        assert promises_a_value(sentence) == [], sentence
+    for place in _OUTSIDE_PLACES:
+        sentence = f"A call {place} is refused and returns no secret value."
+        assert promises_a_value(sentence) == [], sentence
 
 
 @pytest.mark.parametrize(
@@ -214,6 +353,7 @@ def test_the_word_check_finds_a_promise(text: str) -> None:
         REVEAL_RULE_TEXT,
         REVEAL_FLAG_TEXT,
         REVEAL_FLAG_SHORT_TEXT,
+        REVEAL_OUTSIDE_CONSOLE_TEXT,
         REVEAL_CONSOLE_ONLY_TEXT,
         REVEAL_NOT_IN_BACKGROUND,
         AGENT_REVEAL_REFUSED_TEXT,
@@ -231,14 +371,42 @@ def test_the_word_check_passes_a_text_that_promises_nothing(text: str) -> None:
 
 
 def test_the_sentence_is_written_once_in_the_source() -> None:
-    written = sorted({name for name, _, text in _source_texts() if _RULE_WORDS in text})
+    """Texts and docstrings; a copy that is broken over two lines counts too."""
+    written = sorted(
+        {name for name, _, text, _ in _source_strings() if _RULE_WORDS in _one_line(text)}
+    )
     assert written == [_HOME]
+
+
+def test_the_published_api_description_holds_the_sentence_only_as_built() -> None:
+    """Each published text with the words of the sentence has it word for word.
+
+    The texts are those of the two routes, and each is the text the route
+    has now. No docstring holds the sentence (the test above), so each of
+    them is built from the constant.
+    """
+    published = _published_api()
+    with_the_words = {
+        path: _one_line(text)
+        for path, text in _published_texts(published)
+        if _RULE_WORDS in _one_line(text)
+    }
+
+    assert sorted(with_the_words) == sorted(
+        f"paths/{route}/post/description" for route in (_CALL_ROUTE, _FETCH_ROUTE)
+    )
+    for path, text in with_the_words.items():
+        assert REVEAL_RULE_TEXT in text, path
+        assert text.count(_RULE_WORDS) == 1, path
+    assert _published_route_text(_CALL_ROUTE) == _route_text(operations_router, _CALL_ROUTE)
+    assert _published_route_text(_FETCH_ROUTE) == _route_text(approval_reveal_router, _FETCH_ROUTE)
 
 
 def test_every_form_is_built_from_the_sentence() -> None:
     assert _RULE_WORDS in REVEAL_RULE_TEXT
     assert f"{REVEAL_RULE_TEXT} Nothing ran. Open the console:" == REVEAL_CONSOLE_ONLY_TEXT
     assert REVEAL_FLAG_TEXT.endswith(REVEAL_RULE_TEXT)
+    assert REVEAL_OUTSIDE_CONSOLE_TEXT.endswith(REVEAL_RULE_TEXT)
     assert reveal_refusal_text().startswith(REVEAL_RULE_TEXT)
     # The shorter form says the same rule in fewer words.
     assert len(REVEAL_FLAG_SHORT_TEXT) < len(REVEAL_FLAG_TEXT)
@@ -248,7 +416,12 @@ def test_every_form_is_built_from_the_sentence() -> None:
 
 def test_the_tool_forms_are_true_for_an_operation_that_changes_something() -> None:
     """They say "refused" and "does not run", and nothing about reading."""
-    for text in (REVEAL_FLAG_TEXT, REVEAL_FLAG_SHORT_TEXT, REVEAL_RULE_TEXT):
+    for text in (
+        REVEAL_FLAG_TEXT,
+        REVEAL_FLAG_SHORT_TEXT,
+        REVEAL_OUTSIDE_CONSOLE_TEXT,
+        REVEAL_RULE_TEXT,
+    ):
         words = set(re.findall(r"[a-z_]+", text.lower()))
         assert words.isdisjoint({"read", "reads", "reading"}), text
     assert "is refused and does not run" in REVEAL_FLAG_TEXT
@@ -282,6 +455,9 @@ def test_the_list_of_exceptions_has_no_old_entry() -> None:
         ), name
     source = {text for _, _, text in texts}
     assert source >= _RELEASED_AGENT_TEXTS
+    published = dict(_published_texts(_published_api()))
+    for path, words in _NOT_A_PROMISE_PUBLISHED.items():
+        assert any(words in sentence for sentence in promises_a_value(published[path])), path
 
 
 # ---------------------------------------------------------------------------
@@ -315,6 +491,8 @@ async def test_every_tool_text_about_the_flag_says_the_rule(
             assert "web console" in text, f"{name}: {text}"
     rule = REVEAL_FLAG_SHORT_TEXT if switches[0] else REVEAL_FLAG_TEXT
     assert any(rule in text for text in about_the_flag["call_operation"])
+    # Opening the value page runs nothing: the text names the button that does.
+    assert any(SHOW_VALUE_STEP in text for text in about_the_flag["meho_approvals_get"])
     # No other tool text promises a value either.
     for name, texts in tools.items():
         for text in texts:
@@ -349,20 +527,80 @@ def test_the_texts_of_an_approved_request_name_only_the_value_page() -> None:
     ):
         assert page in text
         assert "web console" in text
+        assert SHOW_VALUE_STEP in text
         assert promises_a_value(text) == []
         for other_way in ("/reveal", "secret read", "call_operation", "MCP"):
             assert other_way not in text
 
 
-def test_the_rest_route_text_says_the_rule() -> None:
-    (route,) = [
-        route
-        for route in operations_router.routes
-        if getattr(route, "path", "").endswith("/operations/call")
-    ]
-    text = " ".join(str(getattr(route, "description", "")).split())
+def test_the_step_names_the_button_and_not_the_opening_of_the_page() -> None:
+    assert '"Show value"' in SHOW_VALUE_STEP
+    assert "web console" in SHOW_VALUE_STEP
+    assert "open" not in SHOW_VALUE_STEP
 
-    assert REVEAL_RULE_TEXT in text
-    assert "is refused and does not run" in text
+
+def test_the_call_route_text_says_the_rule() -> None:
+    text = _one_line(_route_text(operations_router, _CALL_ROUTE))
+
+    assert REVEAL_FLAG_TEXT in text
     assert "runs at once" not in text
     assert promises_a_value(text) == []
+
+
+def test_the_fetch_route_text_says_that_the_route_gives_no_value() -> None:
+    """The route refuses every fetch today, so its text promises no value."""
+    text = _one_line(_route_text(approval_reveal_router, _FETCH_ROUTE))
+
+    assert REVEAL_RULE_TEXT in text
+    assert "gives no secret value" in text
+    assert "409" in text
+    assert SHOW_VALUE_STEP in text
+    assert promises_a_value(text) == []
+
+
+def test_no_text_of_the_published_api_description_promises_a_value() -> None:
+    found = [
+        f"{path}: {sentence}"
+        for path, text in _published_texts(_published_api())
+        if not path.startswith("paths//ui/")
+        for sentence in promises_a_value(text)
+        if _NOT_A_PROMISE_PUBLISHED.get(path, "\0") not in sentence
+    ]
+    assert found == []
+
+
+# ---------------------------------------------------------------------------
+# The texts of the Vault secret read
+# ---------------------------------------------------------------------------
+
+
+def _vault_read_texts() -> dict[str, str]:
+    """The texts of ``vault.kv.read``. An agent's search and the Operations page show them."""
+    (spec,) = [spec for spec in vault_ops._KV_OP_SPECS if spec["op_id"] == "vault.kv.read"]
+    return {
+        "description": spec["description"],
+        "when_to_use": spec["llm_instructions"]["when_to_use"],
+        "output_shape": spec["llm_instructions"]["output_shape"],
+        "answer schema": spec["response_schema"]["properties"]["data"]["description"],
+    }
+
+
+def test_the_vault_read_text_says_where_the_flag_is_refused_and_where_it_works() -> None:
+    """The same text shows in the web console, where a signed-in person can ask."""
+    description = _vault_read_texts()["description"]
+
+    assert REVEAL_RULE_TEXT in description
+    assert "outside the web console is refused" in description
+    assert REVEAL_OUTSIDE_CONSOLE_TEXT in description
+    assert "can ask for the values in the web console" in description
+    assert 'presses "Show value" on the value page' in description
+    # The plain tool form says "is refused" of every call. That is true on
+    # MCP, and false on the Operations page of the web console.
+    assert REVEAL_FLAG_TEXT not in description
+
+
+def test_no_vault_read_text_says_that_the_values_are_always_hidden() -> None:
+    for name, text in _vault_read_texts().items():
+        assert "always hidden" not in text, name
+        assert "by default" in text.lower(), name
+        assert promises_a_value(text) == [], name

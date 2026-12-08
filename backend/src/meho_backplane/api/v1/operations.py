@@ -37,7 +37,9 @@ route layer is a thin Pydantic + Depends wrapper.
 
 from __future__ import annotations
 
+import inspect
 import uuid
+from collections.abc import Callable
 from typing import Annotated, Any
 
 import structlog
@@ -101,6 +103,7 @@ from meho_backplane.operations.result_query import (
     read_result_window,
     run_result_query,
 )
+from meho_backplane.operations.reveal_console_only import REVEAL_FLAG_TEXT
 
 #: Shared OpenAPI metadata for the ``connector_id`` query param on the
 #: ``/groups`` and ``/search`` routes. The format is ``<impl_id>-<version>``
@@ -378,7 +381,33 @@ async def _exact_op_search(operator: Operator, connector_id: str, op_id: str) ->
         ) from exc
 
 
+#: What the text of ``POST /api/v1/operations/call`` says about
+#: ``reveal_secret``. It is built from the one sentence, so it is not part of
+#: the docstring: :func:`_with_reveal_text` adds it.
+_CALL_ROUTE_REVEAL_TEXT = (
+    f"``reveal_secret``: {REVEAL_FLAG_TEXT} "
+    'The answer is ``status: "denied"`` with the reason code '
+    "``reveal_console_only`` (``agent_reveal_refused`` for an agent). "
+    "With ``async: true`` such a call is refused as bad input "
+    '(``error_code="reveal_secret_with_async"``). An answer that is marked '
+    "as one that holds a secret value says ``Cache-Control: no-store`` and "
+    "``Pragma: no-cache`` (:mod:`meho_backplane.no_store`)."
+)
+
+
+def _with_reveal_text[Route: Callable[..., Any]](route: Route) -> Route:
+    """Add :data:`_CALL_ROUTE_REVEAL_TEXT` to the docstring of *route*, as its last part.
+
+    FastAPI publishes the docstring of a route as its text in the API
+    description. Used under ``@router.post``, so the published text holds
+    the part too.
+    """
+    route.__doc__ = f"{inspect.cleandoc(route.__doc__ or '')}\n\n{_CALL_ROUTE_REVEAL_TEXT}"
+    return route
+
+
 @router.post("/call")
+@_with_reveal_text
 async def post_call(
     body: CallOperationBody,
     request: Request,
@@ -420,15 +449,6 @@ async def post_call(
     Caller gone (#3696): on the synchronous path a client that disconnects
     does not stop the operation. It runs to the end, and its audit row
     carries ``payload.caller_gone_at``. Use ``async: true`` for long work.
-
-    ``reveal_secret``: a call with ``reveal_secret: true`` is refused and
-    does not run. MEHO shows secret values only in the web console, to a
-    signed-in person. The answer is ``status: "denied"`` with the reason
-    code ``reveal_console_only`` (``agent_reveal_refused`` for an agent).
-    With ``async: true`` such a call is refused as bad input
-    (``error_code="reveal_secret_with_async"``). An answer that is marked
-    as one that holds a secret value says ``Cache-Control: no-store`` and
-    ``Pragma: no-cache`` (:mod:`meho_backplane.no_store`).
     """
     # Drop the transport-only ``async_`` control before it reaches the
     # dispatch arguments (``call_operation`` reads connector_id / op_id /

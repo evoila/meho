@@ -40,6 +40,7 @@ from meho_backplane.db.engine import get_engine, get_sessionmaker, reset_engine_
 from meho_backplane.db.models import ApprovalRequest, AuditLog, Base, Tenant
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.no_store import mark_answer_holds_secret
+from meho_backplane.operations import approved_reveal as approved_reveal_texts
 from meho_backplane.operations import dispatch, register_typed_operation, reset_dispatcher_caches
 from meho_backplane.operations._secret_values import register_caller_only_fields
 from meho_backplane.operations.approval_queue import approve_request, resume_dispatch_after_approval
@@ -341,6 +342,49 @@ def test_page_shows_the_value_with_a_fresh_sign_in(
     assert "fields" not in row
     assert ("client" in row) is client_identity
     assert SECRET_VALUE not in _all_visible_payloads()
+
+
+def _request(request_id: uuid.UUID) -> ApprovalRequest:
+    async def _do() -> ApprovalRequest:
+        async with get_sessionmaker()() as session:
+            return (
+                await session.execute(
+                    select(ApprovalRequest).where(ApprovalRequest.id == request_id)
+                )
+            ).scalar_one()
+
+    return asyncio.run(_do())
+
+
+def test_the_approval_texts_name_the_button_that_runs_the_operation() -> None:
+    """Opening the value page runs nothing: "Show value" sends the POST that runs it.
+
+    So the answer to an approve, and the refusal of ``run_approved_request``,
+    name the button, and not the opening of the page.
+    """
+    request_id = asyncio.run(approved_reveal(_requester()))
+    console = _Console(second_sign_in_age=120)
+
+    page = console.page(request_id)
+    assert page.status_code == 200, page.text
+    assert "Show value" in page.text
+    assert SECRET_VALUE not in page.text
+    opened = _request(request_id)
+    assert opened.resumed_at is None
+    assert _rows() == []
+
+    button = 'presses "Show value" on its value page in the web console'
+    for text in (
+        approved_reveal_texts.result_waiting_for_requester(opened).extras["next_step"],
+        approved_reveal_texts._is_a_reveal_text(opened),
+    ):
+        assert f"{button} (`/ui/secret-values/{request_id}`)" in text
+        assert "opens" not in text
+
+    shown = console.show(request_id)
+    assert SECRET_VALUE in shown.text
+    assert _request(request_id).resumed_at is not None
+    assert _outcomes() == [("released", None)]
 
 
 def test_old_sign_in_shows_the_link_then_the_value_after_a_new_sign_in() -> None:

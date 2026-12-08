@@ -746,8 +746,8 @@ registered `safe`, so a call without the flag runs at
 once with no approval. A call with the flag from the Vault page of the
 console is at least `caution` and
 waits for a second person's approval (`operations/credential_read.py`).
-Approving runs nothing. After the approval, the person who asked opens
-the value page of the request in the console ("Show value"): the read
+Approving runs nothing. After the approval, the person who asked presses
+"Show value" on the value page of the request in the console: the read
 runs then,
 once, within 15 minutes of the approval, and MEHO stores no value
 ([approvals.md](approvals.md#an-approved-secret-reveal-runs-when-the-person-who-asked-fetches-it)).

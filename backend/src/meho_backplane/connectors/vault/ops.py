@@ -92,7 +92,7 @@ from meho_backplane.connectors.vault.ops_userpass_lifecycle import (
 )
 from meho_backplane.connectors.vault.target_auth import vault_client_for_target
 from meho_backplane.connectors.vault.tenant_scope import enforce_tenant_scope
-from meho_backplane.operations.reveal_console_only import REVEAL_FLAG_TEXT
+from meho_backplane.operations.reveal_console_only import REVEAL_OUTSIDE_CONSOLE_TEXT
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.retrieval.embedding import EmbeddingService
 
@@ -265,6 +265,18 @@ VAULT_KV_READ_PARAMETER_SCHEMA: dict[str, Any] = {
 }
 
 
+#: What the description of ``vault.kv.read`` says about ``reveal_secret``.
+#: The Operations page of the web console shows this description too, and a
+#: person who is signed in there can ask for the values. So the text says
+#: where the call is refused, and how the person gets the values.
+_KV_READ_REVEAL_TEXT: str = (
+    REVEAL_OUTSIDE_CONSOLE_TEXT
+    + " A signed-in person can ask for the values in the web console: after a "
+    'second person approves, that person presses "Show value" on the value page '
+    "of the request in the web console and sees the values once."
+)
+
+
 #: JSON Schema for the ``vault.kv.read`` response payload. Informational
 #: (the dispatcher's default reducer does not validate outbound payloads
 #: against them); declared so the meta-tools (T8 #399) can surface
@@ -276,8 +288,8 @@ _VAULT_KV_READ_RESPONSE_SCHEMA: dict[str, Any] = {
         "data": {
             "type": "object",
             "description": (
-                "KV v2 secret data dict. It holds the key names, and every "
-                "value is [REDACTED:secret_value]."
+                "KV v2 secret data dict. By default it holds the key names, "
+                "and every value is [REDACTED:secret_value]."
             ),
         },
         "version": {
@@ -297,8 +309,8 @@ _VAULT_KV_READ_LLM_INSTRUCTIONS: dict[str, Any] = {
     "when_to_use": (
         "Read a single KV v2 secret from HashiCorp Vault. Use when the "
         "operator's question names a specific secret path and needs the "
-        "key names or the version of that secret. The answer holds "
-        "the key names and hides every value. Read-only — never "
+        "key names or the version of that secret. By default the answer "
+        "holds the key names and hides every value. Read-only — never "
         "mutates the secret store. Operator identity is forwarded to "
         "Vault via OIDC, so every read shows up in Vault's audit log "
         "attributed to the calling operator."
@@ -317,7 +329,7 @@ _VAULT_KV_READ_LLM_INSTRUCTIONS: dict[str, Any] = {
     },
     "output_shape": (
         "On success: {'data': {<key name>: '[REDACTED:secret_value]', ...}, "
-        "'version': <int|null>}. The values are always hidden. "
+        "'version': <int|null>}. The values are hidden by default. "
         "On failure: the dispatcher wraps the raised exception into a "
         "connector_error OperationResult with extras.exception_class set "
         "to the Vault-side error type ('VaultUnreachableError', "
@@ -1490,9 +1502,9 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "description": (
             "Reads the secret at the supplied KV v2 path via the operator's "
             "OIDC-forwarded JWT. Returns the key names of the secret plus "
-            "the KV v2 metadata version; every value is hidden as "
-            "[REDACTED:secret_value]. " + REVEAL_FLAG_TEXT + " Read-only — never mutates the "
-            "secret store. Login-side failures (Vault unreachable, role "
+            "the KV v2 metadata version; by default every value is hidden as "
+            "[REDACTED:secret_value]. " + _KV_READ_REVEAL_TEXT + " Read-only — never "
+            "mutates the secret store. Login-side failures (Vault unreachable, role "
             "denied) raise VaultClientError subclasses; read-side "
             "failures (KV miss, malformed payload, hvac raise) raise "
             "the underlying exception. Either failure mode lands as a "

@@ -2966,7 +2966,9 @@ for the person who asked, not a run. The code is in
   ([redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-for-people-and-service-principals)).
   So the answer to the approver (`next_step`) and the refusal of
   `run_approved_request` name only the value page,
-  `/ui/secret-values/{id}`.
+  `/ui/secret-values/{id}`, and its "Show value" button: opening the
+  page runs nothing. The text of the REST route in the OpenAPI file says
+  that the route gives no value.
 - **The value page of the web console.** `/ui/secret-values/{id}`
   (`ui/routes/secret_values/`) shows the value of an approved request
   with `reveal_secret`, for every operation. It is the console's one
@@ -3104,8 +3106,9 @@ for the person who asked, not a run. The code is in
     call ... --approval <id>` as the step. The approve and decide answers
     on REST carry the step in `dispatch_next_step`, and the command line
     prints that step. For a request stored with `reveal_secret`, the step
-    names the value page of the web console, as the `is_a_reveal` refusal
-    above does (one function, `_value_page`).
+    names the value page of the web console and its "Show value" button,
+    as the `is_a_reveal` refusal above does (one function,
+    `_show_value_step`).
   - **Audit.** Each try writes one `approval.requester_run` audit row that
     names the request and the outcome; the run writes its own audit row.
     A try by another login of the same tenant writes a row with the

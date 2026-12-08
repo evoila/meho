@@ -986,30 +986,48 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   - the refusal of a person's token and a service login
     (`REVEAL_CONSOLE_ONLY_TEXT`: the sentence, "Nothing ran." and the
     address of the console);
-  - the `params` text of `call_operation`, the text of `vault.kv.read` and
-    the approval step of the call flow guide (`REVEAL_FLAG_TEXT`: "A call
-    with `reveal_secret: true` is refused and does not run." and the
-    sentence);
+  - the `params` text of `call_operation` and the approval step of the
+    call flow guide (`REVEAL_FLAG_TEXT`: "A call with `reveal_secret: true`
+    is refused and does not run." and the sentence);
+  - the description of `vault.kv.read` (`REVEAL_OUTSIDE_CONSOLE_TEXT`: "A
+    call with `reveal_secret: true` outside the web console is refused: it
+    does not run and returns no value." and the sentence). The Operations
+    page of the web console shows this description too, so it also says
+    that a signed-in person can ask there, and that after the approval
+    "Show value" on the value page shows the values once. The other texts
+    of the operation say that the values are hidden by default;
   - the short `params` text of `call_operation` under
     `MCP_SHORT_TOOL_TEXTS` (`REVEAL_FLAG_SHORT_TEXT`, a shorter form,
     because that text has a size limit);
   - the answer to a call with the flag and `async: true`
     (`_secret_values.REVEAL_NOT_IN_BACKGROUND`), and the text of the
     `approval_request_id` input while `MCP_REVEAL_FETCH` is on;
-  - the text of `POST /api/v1/operations/call` in the OpenAPI file. It is
-    a docstring, so a test compares it with the constant.
+  - the texts of `POST /api/v1/operations/call` and of `POST
+    /api/v1/approvals/{id}/reveal` in the OpenAPI file. Both are built
+    from the constant: the part of the call route is added to its
+    docstring (`_with_reveal_text` in `api/v1/operations.py`), and the
+    fetch route has a `description` that says the route gives no value;
+  - the note of a run approval that lists `vault.kv.read`
+    (`operations/run_approval_notes.py`).
 
   The forms say "refused" and "does not run", and nothing about reading,
   so they are true for every operation, also for one that changes
   something. The texts of an approved request (the answer to the approver,
   the refusal of `run_approved_request`, the status answer on MCP and the
   text of `meho_approvals_get`) name only the value page of the web
-  console. The text an agent gets for a refused call stays the one of
-  release v0.49.0. `tests/cross/test_reveal_secret_texts.py` reads every
-  text in the source outside the console pages, and every tool text under
-  each mix of the four switches that change it, and fails when a text
-  says that a value is returned, shown, seen, read or fetched outside the
-  web console, or when the sentence is written a second time.
+  console, and the button on it: the operation runs when the person who
+  asked presses "Show value" there, not when the page is opened
+  (`approved_reveal.SHOW_VALUE_STEP`). The text an agent gets for a
+  refused call stays the one of release v0.49.0.
+  `tests/cross/test_reveal_secret_texts.py` reads every text in the source
+  outside the console pages, every tool text under each mix of the four
+  switches that change it, and every text of the published API
+  description (`cli/api/openapi.json`). It fails when a text says that a
+  value is returned, shown, seen, read or fetched outside the web
+  console, also when the sentence names the web console next to the
+  command line, REST or MCP. It also fails when the sentence is written a
+  second time: in a text or a docstring of the source, or in a published
+  text that is not the one the route has now.
 - **Audit stamp.** `reveal_secret_var` (bound with the same token/finally
   discipline as `policy_decision_var`) lands as `payload['reveal_secret']`
   on the audit row of every secret read (`True` = values asked for,

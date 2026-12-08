@@ -37,6 +37,7 @@ __all__ = [
     "REVEAL_CONSOLE_ONLY_TEXT",
     "REVEAL_FLAG_SHORT_TEXT",
     "REVEAL_FLAG_TEXT",
+    "REVEAL_OUTSIDE_CONSOLE_TEXT",
     "REVEAL_RULE_TEXT",
     "console_address",
     "may_return_secret_values",
@@ -45,7 +46,8 @@ __all__ = [
 ]
 
 #: The rule, in one sentence. Every text about ``reveal_secret`` says it:
-#: the refusal, the tool texts, the call flow guide and the answer texts.
+#: the refusal, the tool texts, the call flow guide, the answer texts and
+#: the texts of the REST routes.
 REVEAL_RULE_TEXT: Final[str] = (
     "MEHO shows secret values only in the web console, to a signed-in person."
 )
@@ -57,6 +59,14 @@ REVEAL_CONSOLE_ONLY_TEXT: Final[str] = f"{REVEAL_RULE_TEXT} Nothing ran. Open th
 #: for one that changes something: the call does not run.
 REVEAL_FLAG_TEXT: Final[str] = (
     f"A call with `reveal_secret: true` is refused and does not run. {REVEAL_RULE_TEXT}"
+)
+
+#: What the text of an operation says about the flag. An agent's search and
+#: the Operations page of the web console show the same text, so it says
+#: where the call is refused.
+REVEAL_OUTSIDE_CONSOLE_TEXT: Final[str] = (
+    "A call with `reveal_secret: true` outside the web console is refused: it does "
+    f"not run and returns no value. {REVEAL_RULE_TEXT}"
 )
 
 #: The shorter form of :data:`REVEAL_FLAG_TEXT`, for a text with a size limit.

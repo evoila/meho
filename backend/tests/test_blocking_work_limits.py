@@ -510,8 +510,10 @@ async def test_a_flow_kept_again_after_a_pop_holds_the_cap(
     await store.put("s5", code_verifier="v", return_to="/ui/", browser_binding="b")
     await store.put_back("s2", taken)
     assert store.size() == 5
-    assert await store.pop("s0") is None
-    assert await store.pop("s2") == taken
+    oldest = await store.pop("s0")
+    kept = await store.pop("s2")
+    assert oldest is None
+    assert kept == taken
 
 
 async def test_repeated_state_does_not_grow_the_store() -> None:

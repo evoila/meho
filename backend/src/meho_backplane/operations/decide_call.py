@@ -48,9 +48,12 @@ The order:
    no rule, no agent rule and no cover lets it run. It waits for a person
    and names the rule ``model:protected_realm_waits``, for every kind of
    caller and every policy file, also when the policy alone makes it wait.
-   A call with no params (the import card, ``meho policy explain``) waits
-   by this check when the policy lets it run; when the policy makes it
-   wait, it keeps the rule of the policy.
+   A call with no params (the import card, the pre-check of a step, the
+   check of a second target) waits by this check when the policy lets it
+   run, and its reason says both cases in one line
+   (:data:`REALM_NOT_KNOWN`); when the policy makes it wait, it keeps the
+   rule of the policy. ``meho policy explain`` asks with empty params, so
+   the check reads the realm of the target, as for a call.
 
 An **open row** is a typed or multi-step operation that leaves out one of
 the nine facts (:func:`~meho_backplane.operations.attribute_rules.leaves_out_a_fact`).
@@ -114,6 +117,8 @@ from meho_backplane.policy.stamp import RuleStamp, keep_rule
 from meho_backplane.targets.high_risk import is_high_risk
 
 __all__ = [
+    "REALM_NOT_KNOWN",
+    "REALM_RULE",
     "ROLE_WAIT_NOTE",
     "RULE_TEXTS",
     "CallDecision",
@@ -153,6 +158,17 @@ RULE_TEXTS: Final[dict[str, str]] = {
         "master, or the admin realm of the target), so a person approves it"
     ),
 }
+
+#: The rule of a call that waits by the check of its input.
+REALM_RULE: Final[str] = "model:protected_realm_waits"
+
+#: The text of that rule for an asker that gives no params: the policy lets the
+#: call run, and the realm it writes is not known.
+REALM_NOT_KNOWN: Final[str] = (
+    "this check does not know the realm of the write: in an ordinary realm it runs at "
+    "once; in a protected realm (MEHO's own login realm, master, or the admin realm of "
+    "the target) a person approves it"
+)
 
 #: The end of the wait reason of an agent, a service login or a hosted run below the role.
 ROLE_WAIT_NOTE: Final[str] = (
@@ -260,8 +276,8 @@ def _ask(inputs: _Inputs, column: str, cover: Cover | None = None) -> ModelAnswe
     )
 
 
-def _reason(rule: str, level: LevelInForce) -> str:
-    text = RULE_TEXTS.get(rule, rule)
+def _reason(rule: str, level: LevelInForce, text: str | None = None) -> str:
+    text = text or RULE_TEXTS.get(rule, rule)
     return f"{text} (level in force: {level.level}; {', '.join(level.reasons)}; rule {rule})"
 
 
@@ -277,13 +293,13 @@ def _card_level(level: LevelInForce | None) -> str | None:
     return level.level
 
 
-def _stamp(rule: str, verdict: str, level: LevelInForce | None) -> None:
+def _stamp(rule: str, verdict: str, level: LevelInForce | None, text: str | None = None) -> None:
     source, _, rule_id = rule.partition(":")
     keep_rule(
         RuleStamp(
             source=source,
             rule_id=rule_id,
-            text=RULE_TEXTS.get(rule, rule),
+            text=text or RULE_TEXTS.get(rule, rule),
             decided=True,
             verdict=verdict,
             level=_card_level(level),
@@ -435,7 +451,7 @@ def _coverable(answer: ModelAnswer) -> bool:
         "model:destructive_waits",
         "model:always_waits",
         "model:operation_waits",
-        "model:protected_realm_waits",
+        REALM_RULE,
     )
 
 
@@ -488,7 +504,9 @@ async def _wait(facts: CallFacts, answer: ModelAnswer, inputs: _Inputs) -> CallD
     from meho_backplane.operations._validate import CREDENTIAL_WAIT_NOTE, _null_target_park_hint
 
     level = inputs.level
-    reason = _reason(answer.rule, level)
+    # With no params only a call that the policy lets run waits by the realm rule.
+    text = REALM_NOT_KNOWN if answer.rule == REALM_RULE and facts.params is None else None
+    reason = _reason(answer.rule, level, text)
     if "credential_call" in level.reasons:
         reason = f"{reason}; {CREDENTIAL_WAIT_NOTE}"
     if inputs.below_role:
@@ -506,7 +524,7 @@ async def _wait(facts: CallFacts, answer: ModelAnswer, inputs: _Inputs) -> CallD
         )
         if hint is not None:
             reason = f"{reason}; {hint}"
-    _stamp(answer.rule, "wait", level)
+    _stamp(answer.rule, "wait", level, text)
     return CallDecision(PermissionVerdict.NEEDS_APPROVAL, reason, answer.rule, level)
 
 
@@ -572,7 +590,7 @@ async def decide_call(facts: CallFacts) -> CallDecision:
         # Below the operation's role no rule lets a machine login run, also not a safe read.
         answer = ModelAnswer("wait", "model:waits_for_person")
     if (answer.answer == "run" or facts.params is not None) and await _input_needs_person(facts):
-        answer = ModelAnswer("wait", "model:protected_realm_waits")
+        answer = ModelAnswer("wait", REALM_RULE)
     if answer.answer == "run":
         return await _run(facts, answer, cover_reason, inputs.level)
     return await _wait(facts, answer, inputs)

@@ -578,8 +578,17 @@ What `decide_call` reads, in this order:
    a person, and only a platform admin approves it. Its audit row names
    the rule `model:protected_realm_waits` with every policy, also when the
    policy alone makes the call wait (the default policy). A call with no
-   params (the import card, `meho policy explain`) keeps the rule of the
-   policy when the policy makes it wait. The check is
+   params (the import card, the pre-check of a step in a preview, the
+   check of a second target) keeps the rule of the policy when the policy
+   makes it wait. `meho policy explain` asks with empty params, so the
+   check reads the realm of the target, as for a call. When the policy lets it run, MEHO
+   cannot tell the realm: the answer is "wait" under
+   `model:protected_realm_waits`, and its reason says both cases in one
+   line (`REALM_NOT_KNOWN` in `operations/decide_call.py`): in an ordinary
+   realm it runs at once, in a protected realm a person approves it. The
+   step pre-check (`preview_step_verdict`) names such steps with that
+   line. The step gate and the call have the params, so they give the
+   answer for the realm of the call. The check is
    `grant_cover_refusal` in `operations/grant_cover_check.py`, the same one
    that keeps a grant and a run approval from covering the call.
 

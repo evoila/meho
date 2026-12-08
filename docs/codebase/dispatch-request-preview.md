@@ -294,7 +294,13 @@ The list has every step the operation may run, also reads sent as `POST`
 and the steps of every way the connector can do the work. The preview
 cannot tell which ones the call will run, because it never contacts the
 target. So it can say "waits" for a call that then does not need a step,
-but it never says "runs at once" for a call whose step would wait. Both
+but it never says "runs at once" for a call whose step would wait.
+The preview does not know the params of a step either. A step that is a
+Keycloak write waits only in a protected realm (MEHO's own login realm,
+`master`, the admin realm of the target). When the policy lets such a
+step run, the preview says "waits", and the reason names the step and
+says both cases in one line: in an ordinary realm it runs at once, in a
+protected realm a person approves it. Both
 surfaces stay `OPERATOR`-gated at the route / tool layer.
 
 ## Envelope shape

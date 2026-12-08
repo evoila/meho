@@ -50,7 +50,7 @@ from meho_backplane.operations._lookup import (
     visible_scope_clause,
 )
 from meho_backplane.operations.call_level import call_level
-from meho_backplane.operations.decide_call import CallFacts, PolicyDocuments
+from meho_backplane.operations.decide_call import REALM_RULE, CallFacts, PolicyDocuments
 from meho_backplane.policy.agent_rules import (
     RULE_ROLES,
     AgentRule,
@@ -73,9 +73,6 @@ PROTECTED_REALM_NOTE = (
     "It starts to run in an ordinary realm. In a protected realm (MEHO's own login "
     "realm, master, the admin realm of the target) it still waits for a person."
 )
-
-#: The rule of a call that runs by the policy and waits by the realm check alone.
-_REALM_RULE = "model:protected_realm_waits"
 
 #: The card's answer for a call that runs in an ordinary realm only.
 _ORDINARY_REALM = "runs_in_an_ordinary_realm"
@@ -181,7 +178,8 @@ async def _card_answer(facts: CallFacts) -> str | None:
     """How the card counts the gate's answer: ``"runs"``, :data:`_ORDINARY_REALM` or ``None``.
 
     :data:`_ORDINARY_REALM` when the policy lets the call run and only the
-    gate's realm check makes it wait (:data:`_REALM_RULE`). ``None`` when
+    gate's realm check makes it wait
+    (:data:`~meho_backplane.operations.decide_call.REALM_RULE`). ``None`` when
     it does not run.
     """
     from meho_backplane.operations._validate import gate_decision
@@ -189,7 +187,7 @@ async def _card_answer(facts: CallFacts) -> str | None:
     decision = await gate_decision(facts)
     if decision.verdict is PermissionVerdict.AUTO_EXECUTE:
         return "runs"
-    if decision.verdict is PermissionVerdict.NEEDS_APPROVAL and decision.rule == _REALM_RULE:
+    if decision.verdict is PermissionVerdict.NEEDS_APPROVAL and decision.rule == REALM_RULE:
         return _ORDINARY_REALM
     return None
 

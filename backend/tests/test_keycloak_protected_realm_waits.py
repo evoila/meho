@@ -21,6 +21,10 @@ in process) against a stand-in Keycloak.
 * The card of a policy import that lets an Admin's token run ``dangerous``
   writes names ``keycloak.group.create`` as a write that starts to run in
   an ordinary realm, with the line that it waits in a protected realm.
+* The pre-check of a step and the check of a second target ask with no
+  params, so they do not know the realm. When the policy lets the write
+  run, they say "waits" and both cases in one line; the step with its
+  params runs in an ordinary realm and waits in ``master``.
 
 Fixture values are made up.
 """
@@ -46,13 +50,22 @@ from meho_backplane.connectors.keycloak.session import (
     KeycloakClientCredentials,
 )
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditLog, TenantPolicy
+from meho_backplane.db.models import AuditLog, PermissionVerdict, TenantPolicy
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.main import app
-from meho_backplane.operations import reset_dispatcher_caches
+from meho_backplane.operations import governed_subops, reset_dispatcher_caches
+from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
+from meho_backplane.operations._preview_steps import preview_step_verdict
+from meho_backplane.operations._validate import policy_gate
+from meho_backplane.operations.composite import enforce_subop_policy
+from meho_backplane.operations.decide_call import REALM_NOT_KNOWN
 from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.reducer import PassThroughReducer
+from meho_backplane.operations.secondary_target_policy import (
+    SecondaryTargetWrite,
+    secondary_target_refusal,
+)
 from meho_backplane.policy.agent_rules_plan import PROTECTED_REALM_NOTE
 from meho_backplane.policy.document import document_of, parse_policy_file
 from meho_backplane.settings import get_settings
@@ -397,3 +410,142 @@ async def test_the_import_card_names_a_keycloak_write_that_starts_to_run_in_an_o
     assert got["normal_realm"] in ("ok", "error"), got
     assert got["master"] == "awaiting_approval", got
     assert "model:protected_realm_waits" in await _rules(op_id)
+
+
+def _service() -> Operator:
+    return Operator(
+        sub="svc:realm-bot",
+        raw_jwt="header.payload.signature",
+        tenant_id=TENANT,
+        tenant_role=TenantRole.TENANT_ADMIN,
+        principal_kind=PrincipalKind.SERVICE,
+        client_id="svc-realm-bot",
+        token_checked=True,
+    )
+
+
+async def _target(name: str) -> TargetORM:
+    async with get_sessionmaker()() as session:
+        found = await session.scalar(select(TargetORM).where(TargetORM.name == name))
+        session.expunge_all()
+    assert found is not None
+    return found
+
+
+#: A made-up multi-step operation whose one write step is a Keycloak write.
+_ONBOARD = "keycloak.example.team_onboard"
+_STEP = "keycloak.group.create"
+
+
+@pytest.mark.asyncio
+async def test_the_pre_check_of_a_step_says_both_realm_cases_in_one_line(
+    keycloak: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A step that is a Keycloak write, for a service login of an Admin, on lowered targets.
+
+    With the default policy the step waits by the policy, and the pre-check
+    says so as for every other step. With agent rules up to ``dangerous``
+    the policy lets the step run, and only the realm decides. The pre-check
+    has no params: it says "waits" and both cases in one line. The step
+    gate has the params: the step goes ahead in an ordinary realm and waits
+    in ``master``.
+    """
+    del keycloak
+    monkeypatch.setitem(
+        governed_subops._REGISTRY,
+        _ONBOARD,
+        governed_subops.GovernedSubopSurface(connector_id=_CONNECTOR, sub_op_ids=(_STEP,)),
+    )
+    for realm in ("normal_realm", "master"):
+        await _seed_target(f"kc-{realm.replace('_', '-')}", _REALMS[realm][0], lowered=True)
+    ordinary, master = await _target("kc-normal-realm"), await _target("kc-master")
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(host=_HOST).mock(side_effect=_keycloak)
+
+        by_policy = await preview_step_verdict(
+            operator=_service(), op_id=_ONBOARD, connector_id=_CONNECTOR, target=ordinary
+        )
+        assert by_policy is not None and by_policy[0] is PermissionVerdict.NEEDS_APPROVAL
+        assert by_policy[1].startswith(f"these steps have no grant: {_STEP}")
+        assert REALM_NOT_KNOWN not in by_policy[1]
+
+        await _store(_AGENTS_UP_TO_DANGEROUS)
+        for target in (ordinary, master):
+            answer = await preview_step_verdict(
+                operator=_service(), op_id=_ONBOARD, connector_id=_CONNECTOR, target=target
+            )
+            assert answer == (
+                PermissionVerdict.NEEDS_APPROVAL,
+                f"for the steps {_STEP}, {REALM_NOT_KNOWN}",
+            )
+
+        step = {
+            "operator": _service(),
+            "connector_id": _CONNECTOR,
+            "op_id": _STEP,
+            "safety_level": "dangerous",
+            "requires_approval": False,
+            "params": dict(_WRITES[_STEP]),
+        }
+        assert await enforce_subop_policy(**step, target=ordinary) is None
+        waits = await enforce_subop_policy(**step, target=master)
+    assert waits is not None and waits.status == "awaiting_approval", waits
+
+
+@pytest.mark.asyncio
+async def test_the_check_of_a_second_target_says_both_realm_cases_in_one_line(
+    keycloak: None,
+) -> None:
+    """A Keycloak write on a second target, for a service login whose rules let it run.
+
+    The check has no params, so the write is not let through without an
+    approval, and the refusal says both cases in one line.
+    """
+    del keycloak
+    await _seed_target("kc-normal-realm", _REALMS["normal_realm"][0], lowered=True)
+    await _store(_AGENTS_UP_TO_DANGEROUS)
+    write = SecondaryTargetWrite(
+        connector_id=_CONNECTOR, op_ids=(_STEP,), target_label="Keycloak target"
+    )
+    refusal = await secondary_target_refusal(_service(), write, await _target("kc-normal-realm"))
+    assert refusal is not None
+    assert "needs approval" in refusal
+    assert REALM_NOT_KNOWN in refusal
+    assert "rule model:protected_realm_waits" in refusal
+
+
+@pytest.mark.asyncio
+async def test_an_asker_with_empty_params_gets_the_answer_for_the_realm_of_the_target(
+    keycloak: None,
+) -> None:
+    """``meho policy explain`` asks the gate with empty params, not with none.
+
+    The check then reads the realm of the target: the write runs in an
+    ordinary realm and waits in ``master``, with the reason of a call.
+    """
+    del keycloak
+    for realm in ("normal_realm", "master"):
+        await _seed_target(f"kc-{realm.replace('_', '-')}", _REALMS[realm][0], lowered=True)
+    await _store(_AGENTS_UP_TO_DANGEROUS)
+    product, version, impl_id = parse_connector_id(_CONNECTOR)
+    descriptor = await lookup_descriptor(
+        tenant_id=TENANT, product=product, version=version, impl_id=impl_id, op_id=_STEP
+    )
+    assert descriptor is not None
+    got: dict[str, tuple[PermissionVerdict, str | None]] = {}
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(host=_HOST).mock(side_effect=_keycloak)
+        for name in ("kc-normal-realm", "kc-master"):
+            got[name] = await policy_gate(
+                operator=_service(),
+                descriptor=descriptor,
+                target=await _target(name),
+                connector_id=_CONNECTOR,
+                params={},
+                decide_only=True,
+            )
+    assert got["kc-normal-realm"][0] is PermissionVerdict.AUTO_EXECUTE, got
+    verdict, reason = got["kc-master"]
+    assert verdict is PermissionVerdict.NEEDS_APPROVAL
+    assert reason is not None and "rule model:protected_realm_waits" in reason
+    assert REALM_NOT_KNOWN not in reason

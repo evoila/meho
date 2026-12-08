@@ -706,6 +706,7 @@ without a `validate_command`.
   second write waits for up to 5 seconds. Then it is refused, and the file
   is not changed: the error says that another `linux.file.write` to this
   host is running, and its `remediation` says to send the same call again.
+  A call that is sent again is a new call and waits for approval again.
 - The target host needs the tool `flock` (in util-linux and in busybox). A
   host without it is refused with a fixed sentence, and the file is not
   changed.
@@ -714,8 +715,7 @@ without a `validate_command`.
   and the file is not changed.
 - The `validate_command` does not get the lock. A process that it leaves
   running does not hold it.
-- MEHO keeps its own `linux.file.write` calls apart. It does not protect
-  against other writers on the host.
+- MEHO keeps its own `linux.file.write` calls apart.
 
 **The real folder of the file.** Right after the script has the lock, it
 finds the real folder of the file one time: the folder of the path, with

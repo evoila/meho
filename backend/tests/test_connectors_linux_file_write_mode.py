@@ -1499,6 +1499,41 @@ def test_a_folder_whose_name_only_starts_like_a_write_root_is_outside(tmp_path: 
     assert _names(neighbour) == []
 
 
+@pytest.mark.parametrize("validate_command", [None, "false"])
+def test_a_path_that_is_a_write_root_itself_is_not_a_regular_file(
+    tmp_path: Path, validate_command: str | None
+) -> None:
+    """A write to ``/etc`` itself: a folder, not a link that leads outside the write roots."""
+    root = tmp_path / "etc"
+    root.mkdir()
+    (root / "a.conf").write_text("a\n")
+
+    proc = _run(
+        build_file_write_script(
+            str(root),
+            "new\n",
+            backup=True,
+            validate_command=validate_command,
+            write_roots=(str(root),),
+        )
+    )
+
+    assert proc.returncode == 4
+    assert proc.stdout.splitlines() == ["===MEHO_WRITE_NOT_A_REGULAR_FILE==="]
+    assert root.is_dir()
+    assert _names(root) == ["a.conf"]
+    assert (root / "a.conf").read_text() == "a\n"
+    with pytest.raises(LinuxWriteOwnMessageError) as raised:
+        parse_file_write_output(
+            str(root),
+            proc.stdout,
+            proc.returncode,
+            backup=True,
+            validated=validate_command is not None,
+        )
+    assert str(raised.value) == _NOT_REGULAR_SENTENCE
+
+
 def test_a_parent_link_to_another_folder_inside_the_write_roots_writes_in_the_real_folder(
     tmp_path: Path, folder: Path
 ) -> None:

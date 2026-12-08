@@ -528,11 +528,15 @@ def _file_write_real_folder_lines(write_roots: tuple[str, ...]) -> list[str]:
         'file="./$name"',
         f'backup="$file{_BACKUP_SUFFIX}"',
         "inside=0",
+        "is_root=0",
         f"for root in {q_roots}; do",
         '  real_of "$root" || continue',
         f"  {control}",
         '  case "$real/" in "$got"/*) inside=1 ;; esac',
+        # The path is a write root itself (for example /etc): a folder, not a regular file.
+        '  if [ "$file" -ef "$got" ]; then is_root=1; fi',
         "done",
+        f'if [ "$is_root" = 1 ]; then echo "{_FILE_WRITE_NOT_A_REGULAR_FILE}"; exit 4; fi',
         f'if [ "$inside" != 1 ]; then echo "{_FILE_WRITE_OUTSIDE_ROOTS}"; exit 4; fi',
         'lock_real=""',
         'if real_of "$(dirname -- "$lock")"; then lock_real="$got"; fi',
@@ -1754,8 +1758,10 @@ _FILE_WRITE_OP = LinuxOp(
         "Writes CONTENT to a single file whose path is confined under the "
         "write-root allow-list (/etc, /var/lib, /run, /opt, /srv, /usr/local); "
         "a path outside every root, or one using traversal, is rejected before "
-        "any SSH command runs. A path that is a folder is refused and nothing "
-        "changes. Flow: back up the existing file (unless "
+        "any SSH command runs. A path that is a link, a folder or another thing "
+        "that is not a regular file is refused, and nothing changes. One "
+        "linux.file.write runs per host at a time: a second one is refused while "
+        "one runs, and nothing changes. Flow: back up the existing file (unless "
         "backup=false), write the new content atomically (umask 077, temp + "
         "rename) as root, then -- if validate_command is set -- run it and put "
         "the old content back when it fails, also with backup=false, so a bad "
@@ -1767,7 +1773,10 @@ _FILE_WRITE_OP = LinuxOp(
         "human before anything changes. Returns {written, path, backup_path, "
         "validated, rolled_back}; backup_path names the backup only when one "
         "was made and is still there, so it is null for a new file and after a "
-        "rollback. A failed backup is an error and the file is not changed. "
+        "rollback. A backup that cannot be made before the write is an error "
+        "and the file is not changed. When the saved copy cannot be put in its "
+        "place after a passed check, the new content stays and the call is an "
+        "error that says where the old content is. "
         "When validate fails and the old content cannot be put back, the call "
         "is an error that says where the old content is. The content is never "
         "echoed."

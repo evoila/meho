@@ -31,7 +31,10 @@ from meho_backplane.operations.ingest.exceptions import (
 )
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.ingest.ungrouped_confirm import UngroupedOperation
-from meho_backplane.operations.tenant_operation_settings import load_tenant_settings
+from meho_backplane.operations.tenant_operation_settings import (
+    load_tenant_settings,
+    tenant_setting_reaches,
+)
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import mint_csrf_token
 from meho_backplane.ui.routes.connectors.review_copy import (
@@ -69,13 +72,22 @@ async def _row_rights(
     under a former product name. The install switch of an install-wide
     import also needs a platform admin, because the edit of an install-wide
     operation does. The tenant setting is for an install-wide import only,
-    and not while the tenant holds its own copy of the connector.
+    not while the tenant holds its own copy of the connector, and only when
+    a tenant setting under this id is one for the loaded connector
+    (:func:`~meho_backplane.operations.tenant_operation_settings.tenant_setting_reaches`).
     """
     if operator.tenant_role is not TenantRole.TENANT_ADMIN or loaded == "legacy":
         return False, False
     if scope.tenant_id is not None:
         return True, False
-    return operator.platform_admin, not await op_policy_shared(connector_id, operator)
+    tenant_settable = not await op_policy_shared(
+        connector_id, operator
+    ) and await tenant_setting_reaches(
+        tenant_id=operator.tenant_id,
+        connector_id=connector_id,
+        connector=(scope.product, scope.version, scope.impl_id),
+    )
+    return operator.platform_admin, tenant_settable
 
 
 async def ungrouped_rows_context(
@@ -149,8 +161,15 @@ async def render_ungrouped_row(
     operator: Operator,
     session_ctx: UISessionContext,
     prefer: CopyName | None,
+    state_changed: str | None = None,
 ) -> HTMLResponse:
-    """Render the row of one operation in no group again, from a new read of the picked copy."""
+    """Render the row of one operation in no group again, from a new read of the picked copy.
+
+    *state_changed* is the line of a tenant switch that stored nothing
+    because the stored state is not the one the page showed. When the
+    setting is stored and the list no longer has the row, a panel says
+    that the setting is stored.
+    """
     try:
         scope, operations = await ReviewService(operator).ungrouped_operations(
             connector_id, operator.tenant_id, prefer=prefer
@@ -158,20 +177,33 @@ async def render_ungrouped_row(
     except READ_REFUSALS:
         operations = []
     row = next((op for op in operations if op.op_id == op_id), None)
-    if row is None:
+    if row is None and state_changed:
         return _render_error_panel(
             request,
             title="Operation not found",
             message=(
-                f"The setting of {op_id!r} was stored, but the operation is no longer "
-                f"in no group of {connector_id!r}. Open the drawer again."
+                "Nothing was stored, but the operation is not in the list of operations "
+                f"in no group of {connector_id!r} now. Open the drawer again."
             ),
             status_code=404,
+        )
+    if row is None:
+        return _render_error_panel(
+            request,
+            title="Switched",
+            message=(
+                f"The setting of {op_id!r} is stored, but the review drawer cannot show "
+                f"its row in the operations in no group of {connector_id!r} now. "
+                "Open the drawer again."
+            ),
+            status_code=200,
         )
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context = await ungrouped_rows_context(connector_id, scope, operator, prefer, csrf_token)
     response = get_templates().TemplateResponse(
-        request, "connectors/_review_ungrouped_switch.html", {**context, "op": row}
+        request,
+        "connectors/_review_ungrouped_switch.html",
+        {**context, "op": row, "state_changed": state_changed},
     )
     _set_csrf_cookie(response, csrf_token)
     return response

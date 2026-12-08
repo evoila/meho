@@ -383,8 +383,8 @@ class Console:
 
     def policy(self) -> Any:
         return self.client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"safety_level": "dangerous"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "safety_level": "dangerous"},
             headers=self.headers,
         )
 

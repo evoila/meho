@@ -12,7 +12,8 @@ The tests check this in three ways:
 
 * the routes: which values an approval route takes from the address, and
   which routes take a reason;
-* the pages: every form that sends a typed text is a POST;
+* the pages: every form that sends a typed text is a POST, for the page
+  script and for the browser itself (``method="post"``);
 * the flow: a typed reason is stored with the decision, with the passkey
   touch on (``observe``) and off, and a reason in the address is not read.
 """
@@ -20,6 +21,7 @@ The tests check this in three ways:
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import uuid
 from html.parser import HTMLParser
@@ -119,6 +121,17 @@ def _stored_reason(request_id: uuid.UUID) -> object:
                 if payload.get("approval_request_id") == str(request_id):
                     return payload.get("reason")
         raise AssertionError("no approval.decision audit row")
+
+    return asyncio.run(_do())
+
+
+def _audit_rows_with(text: str) -> int:
+    """How many audit rows hold *text* anywhere in their payload."""
+
+    async def _do() -> int:
+        async with get_sessionmaker()() as session:
+            rows = await session.execute(select(AuditLog.payload))
+            return sum(text in json.dumps(payload) for payload in rows.scalars())
 
     return asyncio.run(_do())
 
@@ -234,10 +247,19 @@ def test_every_route_that_takes_a_typed_text_is_a_post() -> None:
 # The pages
 # ---------------------------------------------------------------------------
 
-_TEMPLATES = templates_dir() / "approvals"
+_ALL_TEMPLATES = templates_dir()
+_TEMPLATES = _ALL_TEMPLATES / "approvals"
 _FORM = re.compile(r"<form\b(?P<attrs>[^>]*)>(?P<body>.*?)</form>", re.DOTALL)
-#: A form sends a typed text when it has such a field, or pulls the shared reason field in.
-_SENDS_TYPED_TEXT = re.compile(r'name="(?:reason|note)"|hx-include="#meho-approval-reason"')
+#: A form sends a typed text when it has a text area or a field with
+#: "reason" or "note" in its name, or pulls such a field in.
+_SENDS_TYPED_TEXT = re.compile(
+    r"""<textarea\b|(?:name|hx-include)=["'][^"']*(?:reason|note)[^"']*["']""", re.IGNORECASE
+)
+#: A form of another folder is a form of an approval when it sends to an approval route.
+_TO_AN_APPROVAL_ROUTE = re.compile(r"""(?:hx-[a-z]+|action)=["']/ui/approvals\b""")
+#: The method of the form in HTML. The browser uses it when it sends the
+#: form itself, so the fields go in the request body.
+_HTML_POST = re.compile(r"""(?:^|\s)method=["']post["'](?:\s|$)""", re.IGNORECASE)
 
 
 _TEMPLATE_COMMENT = re.compile(r"\{#.*?#\}", re.DOTALL)
@@ -249,25 +271,78 @@ def _markup(template: Path) -> str:
 
 
 def _forms_with_a_typed_text() -> list[tuple[str, str]]:
-    """``(the template, the attributes of the form)`` for each form that sends a typed text."""
+    """``(the template, the attributes of the form)`` for each approval form with a typed text.
+
+    Every console template is read. A form counts when it sends a typed
+    text and is in a template of the approval window, or sends to an
+    approval route from a template of another folder.
+    """
     found = []
-    for template in sorted(_TEMPLATES.glob("*.html")):
+    for template in sorted(_ALL_TEMPLATES.rglob("*.html")):
+        name = template.relative_to(_ALL_TEMPLATES).as_posix()
         for form in _FORM.finditer(_markup(template)):
-            if _SENDS_TYPED_TEXT.search(form.group(0)):
-                found.append((template.name, form.group("attrs")))
+            if not _SENDS_TYPED_TEXT.search(form.group(0)):
+                continue
+            attrs = form.group("attrs")
+            if template.parent == _TEMPLATES or _TO_AN_APPROVAL_ROUTE.search(attrs):
+                found.append((name, attrs))
     return found
 
 
 def test_every_form_that_sends_a_typed_text_is_a_post() -> None:
+    """A new approval form with a reason or a note and no ``method="post"`` fails here.
+
+    The page script sends the form with ``hx-post``. The HTML method is
+    for a submit that the browser sends itself: the typed text is then in
+    the request body too.
+    """
     forms = _forms_with_a_typed_text()
-    # Deny, the touch card step, approve, the two forms of the card, the
-    # in-order approve and the outcome check.
-    assert {name for name, _attrs in forms} == {"_modal.html", "_touch.html", "_in_order.html"}
-    assert len(forms) >= 7
     for name, attrs in forms:
+        assert _HTML_POST.search(attrs), (
+            f'a form of {name} sends a typed text and has no method="post": {attrs}'
+        )
         assert "hx-post=" in attrs, f"a form of {name} sends a typed text without a POST: {attrs}"
         assert "hx-get=" not in attrs, f"a form of {name} sends a typed text in the address"
         assert "X-CSRF-Token" in attrs, f"a POST form of {name} sends no CSRF token"
+    # Deny, the touch card step, approve and the outcome check; the two
+    # forms of the card; the in-order approve.
+    assert sorted(name for name, _attrs in forms) == [
+        "approvals/_in_order.html",
+        *["approvals/_modal.html"] * 4,
+        *["approvals/_touch.html"] * 2,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("attrs", "is_post"),
+    [
+        ('method="post" hx-post="/ui/approvals/1/approve"', True),
+        ('\n  class="mt-2"\n  method="post"\n  hx-post="/ui/approvals/1/approve"\n', True),
+        ("method='POST'", True),
+        ('hx-post="/ui/approvals/1/approve"', False),
+        ('method="get" hx-post="/ui/approvals/1/approve"', False),
+        ('method="dialog"', False),
+        ('data-method="post" hx-post="/ui/approvals/1/approve"', False),
+    ],
+)
+def test_the_form_check_reads_the_html_method(attrs: str, is_post: bool) -> None:
+    assert bool(_HTML_POST.search(attrs)) is is_post
+
+
+@pytest.mark.parametrize(
+    ("form", "counts"),
+    [
+        ('<form><input type="hidden" name="reason" value=""></form>', True),
+        ("<form><textarea name='note'></textarea></form>", True),
+        ('<form><input type="text" name="deny_reason"></form>', True),
+        ('<form><textarea name="comment"></textarea></form>', True),
+        ('<form hx-include="#meho-approval-reason"><button>Go</button></form>', True),
+        ('<form method="dialog"><button>close</button></form>', False),
+        ('<form><input type="hidden" name="step_id" value="1"></form>', False),
+    ],
+)
+def test_the_form_check_finds_a_form_with_a_typed_text(form: str, counts: bool) -> None:
+    assert bool(_SENDS_TYPED_TEXT.search(form)) is counts
 
 
 def test_the_shared_reason_field_is_pulled_in_only_by_forms() -> None:
@@ -294,6 +369,7 @@ def test_with_the_touch_on_a_typed_reason_is_stored_and_is_in_no_address(
     # The approval window sends the reason to the card with a POST.
     to_card, _hidden = _form(_modal(touch), f"/ui/approvals/{touch.rid}/touch")
     assert to_card["hx-post"] == f"/ui/approvals/{touch.rid}/touch"
+    assert to_card["method"] == "post"
     assert to_card["hx-include"] == "#meho-approval-reason"
     assert "hx-get" not in to_card
 
@@ -302,6 +378,7 @@ def test_with_the_touch_on_a_typed_reason_is_stored_and_is_in_no_address(
     assert card.status_code == 200, card.text
     to_start, hidden = _form(card.text, f"/ui/approvals/{touch.rid}/touch/start")
     assert "hx-post" in to_start
+    assert to_start["method"] == "post"
     assert hidden["reason"] == _REASON
     (challenge,) = _challenges()
     assert hidden["challenge_id"] == str(challenge.id)
@@ -333,6 +410,7 @@ def test_with_the_touch_on_an_approve_without_a_passkey_stores_the_typed_reason(
     address = f"/ui/approvals/{touch.rid}/approve"
     to_approve, hidden = _form(card.text, address)
     assert to_approve["hx-post"] == address
+    assert to_approve["method"] == "post"
     assert hidden == {"reason": _REASON}
     response = _decide(touch, address, hidden)
     assert response.status_code == 200, response.text
@@ -349,6 +427,7 @@ def test_with_the_touch_off_a_typed_reason_is_stored_with_the_approve(
     address = f"/ui/approvals/{touch.rid}/approve"
     to_approve, _hidden = _form(_modal(touch), address)
     assert to_approve["hx-post"] == address
+    assert to_approve["method"] == "post"
     assert to_approve["hx-include"] == "#meho-approval-reason"
     response = _decide(touch, address, {"reason": _REASON})
     assert response.status_code == 200, response.text
@@ -361,6 +440,7 @@ def test_a_typed_reason_is_stored_with_a_deny(touch_setting: str) -> None:
     address = f"/ui/approvals/{touch.rid}/reject"
     to_deny, _hidden = _form(_modal(touch), address)
     assert to_deny["hx-post"] == address
+    assert to_deny["method"] == "post"
     assert to_deny["hx-include"] == "#meho-approval-reason"
     response = _decide(touch, address, {"reason": _REASON})
     assert response.status_code == 200, response.text
@@ -452,6 +532,28 @@ def test_a_get_of_the_card_address_makes_no_card_and_reads_no_reason(
     assert _IN_ADDRESS not in page.text
     assert _challenges() == []
     assert _request_status(touch.rid) == ApprovalRequestStatus.PENDING.value
+
+
+@pytest.mark.parametrize("step", ["approve", "reject", "touch/start", "outcome-check"])
+def test_a_get_of_a_decision_address_with_a_reason_decides_nothing(
+    touch_setting: str, step: str
+) -> None:
+    """The routes that take a reason or a note answer a POST only."""
+    touch = _Touch()
+    with (
+        respx.mock(assert_all_called=False),
+        touch.signed_in(),
+        patch(_RESUME_DISPATCH, touch.resume),
+    ):
+        response = touch.client.get(
+            f"/ui/approvals/{touch.rid}/{step}?reason={_IN_ADDRESS}&note={_IN_ADDRESS}",
+            headers=_HX_HEADERS,
+        )
+    assert response.status_code == 405, response.status_code
+    assert _IN_ADDRESS not in response.text
+    assert _request_status(touch.rid) == ApprovalRequestStatus.PENDING.value
+    assert _challenges() == []
+    assert _audit_rows_with(_IN_ADDRESS) == 0
 
 
 def test_the_in_order_approve_does_not_read_a_reason_from_the_address(touch_setting: str) -> None:

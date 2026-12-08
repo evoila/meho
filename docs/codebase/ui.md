@@ -1500,6 +1500,11 @@ With the setting `off`, no touch starts and none is accepted.
 The reason a person typed travels in the form body of a POST, never in
 the address of a request. The same holds for every text a person types
 in the approval window (`tests/test_ui_approvals_reason_in_body.py`).
+Each form that sends such a text sets `hx-post` for the page script and
+`method="post"` for the browser. So the text is in the request body also
+when the browser sends the form itself. The same test reads every
+console template and fails on an approval form with a reason or a note
+and no `method="post"`.
 
 - `POST /ui/approvals/{id}/touch`: the step from the approval window to
   the touch card. It checks the session, the role and the CSRF token,

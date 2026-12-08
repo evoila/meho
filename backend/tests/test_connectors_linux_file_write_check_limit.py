@@ -494,6 +494,6 @@ def test_the_description_says_what_the_error_gives_about_the_saved_copy() -> Non
     """The same words as in the error: the start of the name of the copy, not its full name."""
     description = " ".join(ops_write._FILE_WRITE_OP.description.split())
 
-    assert f"It says that {_KEPT_WORDS}" in description
+    assert f"an error that says that {_KEPT_WORDS}" in description
+    assert "the error gives only this start of the name" in description
     assert "or that this saved copy is gone" in description
-    assert "It gives only this start of the name" in description

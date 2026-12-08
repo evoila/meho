@@ -282,10 +282,10 @@ the release notes of release M.
      `MEHO_OS_PACKAGES_KEY_FINGERPRINT`, and a pull request leaves only K2
      in `os-packages-key.asc`. K2 signs, and the keyring holds K2 only.
      After that, a file signed with K1 is refused.
-- *Leaked key.* The same two steps, as two releases right one after the
-  other, with a new key K2. Until an appliance takes release M, it still
-  accepts a file signed with the leaked key, so tell the admins to update
-  at once and to check `SHA256SUMS` with cosign ("Check the signature")
+- *A key that is no longer secret.* The same two steps, as two releases
+  right one after the other, with a new key K2. Until an appliance takes
+  release M, it still accepts a file signed with K1, so tell the admins to
+  update at once and to check `SHA256SUMS` with cosign ("Check the signature")
   before they use an OS-package file.
 - *Lost key* (the secret key is gone). No one can sign a file that the
   installed appliances accept, so option A cannot help. The release owner

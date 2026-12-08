@@ -205,11 +205,15 @@ func TestRunExportPrintsNothingForAnAnswerThatIsNotASetupFile(t *testing.T) {
 }
 
 // exportRefusalBody is the 422 answer of the backplane when a guidance key of
-// GET /items is an API file address: the operation and the top-level field.
-const exportRefusalBody = `{"detail":{"error":"setup_file_text_refused",` +
-	`"where":"operation GET /items","field":"llm_instructions","kind":"an API file address",` +
-	`"message":"The text llm_instructions of operation GET /items holds an API file address, ` +
-	`which a setup file must not carry. Correct the text and export again."}}`
+// GET /items is an API file address: the operation and the top-level field,
+// in the one 422 shape of the API description.
+const exportRefusalBody = `{"detail":[{"loc":[],"type":"setup_file_text_refused",` +
+	`"msg":"The text llm_instructions of operation GET /items holds an API file address, ` +
+	`which a setup file must not carry. Correct the text and export again."}]}`
+
+// exportBadPreferBody is FastAPI's own 422 answer for a prefer value it does not know.
+const exportBadPreferBody = `{"detail":[{"loc":["query","prefer"],"type":"enum",` +
+	`"msg":"Input should be 'tenant', 'builtin' or 'legacy'","input":"other"}]}`
 
 func TestConnectorExportShowsWhichTextToCorrect(t *testing.T) {
 	var query url.Values
@@ -228,7 +232,7 @@ func TestConnectorExportShowsWhichTextToCorrect(t *testing.T) {
 	if err := cmd.Execute(); err == nil {
 		t.Fatal("want an error for a refused export")
 	}
-	for _, want := range []string{"refused the export", "llm_instructions", "operation GET /items", "an API file address"} {
+	for _, want := range []string{"HTTP 422", "setup_file_text_refused", "llm_instructions", "operation GET /items", "an API file address"} {
 		if !strings.Contains(errBuf.String(), want) {
 			t.Fatalf("stderr %q does not hold %q", errBuf.String(), want)
 		}
@@ -242,5 +246,24 @@ func TestConnectorExportShowsWhichTextToCorrect(t *testing.T) {
 	}
 	if string(got) != earlier {
 		t.Fatalf("the earlier file changed: %q", got)
+	}
+}
+
+func TestConnectorExportShowsTheValidationAnswerOfTheBackplane(t *testing.T) {
+	var query url.Values
+	backplane := exportBackplane(t, 422, exportBadPreferBody, &query)
+	cmd, out, errBuf := newConfirmGroupTestCmd()
+
+	err := runExport(cmd, exportOptions{ConnectorID: "example-rest-1.0", BackplaneOverride: backplane})
+	if err == nil {
+		t.Fatal("want an error for a 422")
+	}
+	if out.Len() != 0 {
+		t.Fatalf("stdout should be empty, got %q", out.String())
+	}
+	for _, want := range []string{"HTTP 422", "prefer", "Input should be"} {
+		if !strings.Contains(errBuf.String(), want) {
+			t.Fatalf("stderr %q does not hold %q", errBuf.String(), want)
+		}
 	}
 }

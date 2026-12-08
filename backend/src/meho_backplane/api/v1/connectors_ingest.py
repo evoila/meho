@@ -199,6 +199,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi import status as http_status
 from fastapi.responses import JSONResponse, Response
 
+from meho_backplane.api.v1._errors import http_for, register_error
 from meho_backplane.api.v1.operations import connector_not_ingested_404
 from meho_backplane.api.v1.policy_classification import (
     CLASSIFICATION_PATCH_RESPONSES,
@@ -293,8 +294,6 @@ from meho_backplane.operations.ingest.api_schemas import (
     ConnectorStatusFilter,
     GroupingResultModel,
     IngestionResultModel,
-    SetupFileRefusal,
-    SetupFileRefusalDetail,
 )
 from meho_backplane.operations.ingest.error_envelopes import build_attributes_not_confirmable_detail
 from meho_backplane.operations.ingest.exceptions import (
@@ -1530,19 +1529,22 @@ def _review_read_error(
 
 
 #: The OpenAPI answer of the setup-file read: a JSON file, sent as a download.
+#: Its ``422`` is FastAPI's one validation shape, also for a refused text.
 _SETUP_FILE_RESPONSES: dict[int | str, dict[str, Any]] = {
     200: {
         "description": "The setup file (JSON). See docs/codebase/connector-setup-file.md.",
         "content": {"application/json": {"schema": {"type": "object"}}},
     },
-    422: {
-        "model": SetupFileRefusal,
-        "description": (
-            "A text of the file holds a value of this install or a credential. The "
-            "answer names the operation or group and the top-level field, not the value."
-        ),
-    },
 }
+
+#: A refused text answers ``422`` in the validation list shape: ``type``
+#: ``setup_file_text_refused``, no ``loc``, and the sentence in ``msg``.
+register_error(
+    InstallValueInTextError,
+    status=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+    type_tag="setup_file_text_refused",
+    loc=(),
+)
 
 
 #: The role check of the operation detail read (``GET /api/v1/operations/{id}``),
@@ -1584,11 +1586,14 @@ async def get_setup_file_endpoint(
 
     The role and the way the connector is found are those of the review
     read, with the same ``409`` and ``404`` answers. A connector without
-    imported operations answers ``404``. A text that holds an API file
-    address, the tenant id, the login id of one of the tenant's people, the
-    name, id or secret path of one of the tenant's targets, or what looks
-    like a credential answers ``422``. The answer names the operation or
-    group and the top-level field, never the value.
+    imported operations answers ``404``. A text, a group key or an
+    operation path that holds an API file address, the tenant id, a login
+    id of one of the tenant's people or on the install rows of the
+    connector, the name, id or secret path of one of the tenant's targets,
+    or what looks like a credential answers ``422``. The answer is the
+    validation list shape with ``type`` ``setup_file_text_refused`` and a
+    ``msg`` that names the operation or group and the top-level field,
+    never the value.
     """
     service = ReviewService(operator)
     try:
@@ -1607,13 +1612,7 @@ async def get_setup_file_endpoint(
     except NoImportedOperationsError as exc:
         raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except InstallValueInTextError as exc:
-        refusal = SetupFileRefusalDetail(
-            where=exc.where, field=exc.field, kind=exc.kind, message=str(exc)
-        )
-        raise HTTPException(
-            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=refusal.model_dump(mode="json"),
-        ) from exc
+        raise http_for(exc) from exc
     return Response(
         content=content,
         media_type="application/json",

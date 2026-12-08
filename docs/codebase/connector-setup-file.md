@@ -36,7 +36,7 @@ The export is on REST and on the command line. Both need the role Operator
 | Way | What |
 |---|---|
 | REST | `GET /api/v1/connectors/{connector_id}/setup-file[?prefer=tenant\|builtin\|legacy]` (`api/v1/connectors_ingest.py`, `get_setup_file_endpoint`) |
-| CLI | `meho connector export <connector_id> [-o file] [--prefer ...]` (`cli/internal/cmd/connector/export.go`). Without `-o` the file goes to stdout. The CLI first checks that the answer is a JSON object with the format name `meho-connector-setup` and version 1. Any other answer (for example a sign-in page with status 200) is an error, and nothing is written. With `-o` it writes through `privatefile.Write`: a private file (mode 600) in the same folder first, which then replaces the earlier file in one step. The CLI writes the bytes as the backplane sent them. When the backplane refuses the export (`422`), the CLI prints the operation or group and the field to correct, and writes nothing. |
+| CLI | `meho connector export <connector_id> [-o file] [--prefer ...]` (`cli/internal/cmd/connector/export.go`). Without `-o` the file goes to stdout. The CLI first checks that the answer is a JSON object with the format name `meho-connector-setup` and version 1. Any other answer (for example a sign-in page with status 200) is an error, and nothing is written. With `-o` it writes through `privatefile.Write`: a private file (mode 600) in the same folder first, which then replaces the earlier file in one step. The CLI writes the bytes as the backplane sent them. When the backplane refuses the export (`422`), the CLI prints the sentence of the answer, which names the operation or group and the field to correct, and writes nothing. |
 
 There is no MCP tool, no setting and no migration.
 
@@ -56,12 +56,13 @@ There is no MCP tool, no setting and no migration.
     The REST read answers `404`.
   - `InstallValueInTextError`: a free text holds a value of this install or
     what looks like a credential (see "What is never in the file"). The REST
-    read answers `422` with the body `SetupFileRefusal`
-    (`operations/ingest/api_schemas.py`, in the API description, so the Go
-    client decodes it): `detail.where` (the operation or group),
-    `detail.field` (the top-level field), `detail.kind` (what was found) and
-    `detail.message`. It never holds the value, nor a key inside the field,
-    because a key can hold the value too.
+    read answers `422` in the one validation shape of the API description
+    (`register_error` and `http_for` in `api/v1/_errors.py`):
+    `{"detail": [{"loc": [], "msg": "<sentence>", "type":
+    "setup_file_text_refused"}]}`. A wrong `prefer` gets FastAPI's own
+    answer in the same shape, so the Go client reads both. The sentence never
+    holds the value, nor a key inside the field, because a key can hold the
+    value too.
 - `ReviewService.get_setup_file` (`operations/ingest/service.py`) finds the
   connector the same way as the review read, with the same `409` (the id
   matches a tenant connector and a built-in one) and `404` answers.
@@ -162,8 +163,8 @@ A test reads the file and checks each one
 
 People write free text, and a person can type such a value into it. So
 before the export answers, it checks each free text it writes: the group
-`name`, `when_to_use`, `category` and `labels`, and per operation
-`custom_description`, `llm_instructions` (at every depth, keys too),
+`key`, `name`, `when_to_use`, `category` and `labels`, and per operation
+`path`, `custom_description`, `llm_instructions` (at every depth, keys too),
 `category` and `labels`. It looks for the values of this install it knows:
 
 - the address of each API file of the connector (`spec_provenance.uri`);
@@ -173,20 +174,32 @@ before the export answers, it checks each free text it writes: the group
 - the login id of each person of the tenant MEHO holds: the caller, and the
   ids in the audit rows of the tenant, in the API file and sign-in records
   of its imports, in the group confirmations (not a connector package), in
-  the overrides and in the policy document.
+  the overrides and in the policy document;
+- the login id on each install row (no tenant) of the same connector
+  (product, version and implementation): its API file and sign-in records,
+  group confirmations and overrides. So a built-in import does not carry the
+  login id of the person who imported it to another tenant.
 
 Each text also passes MEHO's check for a credential: `find_secret` in
 `kb/secret_check.py`, the same check an exported knowledge page passes. It
 uses the one list of secret shapes (bearer tokens, signed tokens, labelled
-passwords and keys, key blocks and more).
+passwords and keys, key blocks and more). Each field as a whole also passes
+MEHO's rule for secret-named fields (`scrub_secret_fields` in
+`redaction/secret_fields.py`): `{"password": "..."}` counts as a credential,
+although neither the key nor the value looks like one alone.
 
 A value counts as a whole word, not as part of a longer word, in any case.
 When one is found, the export is refused with `422`. The answer names the
 operation (or group) and the top-level field, for example
 `The text custom_description of operation GET /items holds an API file
 address`, so the person corrects the text and exports again. It names
-`llm_instructions`, not the key inside it. MEHO never
-cuts or changes the text itself.
+`llm_instructions`, not the key inside it. The group key and the operation
+path are checked first, for every value but the names of targets: a path
+segment or a key such as `vcenter` comes from the API file and is often also
+the name of a target. When the key or the path holds a value, the answer
+names the place in the file instead, for example `The text path of
+operation 4 of the file holds the tenant id`. MEHO never cuts or changes the
+text itself.
 
 ## Dependencies
 
@@ -195,6 +208,9 @@ cuts or changes the text itself.
 - `policy/classification.py` (`RISK_LEVELS`, `has_wildcard`,
   `entries_from_document`, `ClassificationEntry`, `OpCoordinates`).
 - `kb/secret_check.py` (`find_secret`, the check for a credential).
+- `redaction/secret_fields.py` (`scrub_secret_fields`, the rule for
+  secret-named fields).
+- `api/v1/_errors.py` (`register_error`, `http_for`, the one `422` shape).
 - `auth/rbac.py` (`require_role(TenantRole.TENANT_ADMIN)`, the role check of
   the operation detail read).
 - The tables `endpoint_descriptor`, `operation_group`,

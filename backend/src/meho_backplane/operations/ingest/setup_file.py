@@ -9,12 +9,14 @@ texts for agents, its category and labels, a stricter risk level or approval,
 its on/off state and its nine attributes. It also holds the SHA-256 checksum
 of each API file. It never holds the API file, its address, a tenant id, a
 login id, a target, a credential or a secret path. Before it answers, it
-checks each free text it writes for the values of the install it knows: the
-addresses of the API files, the tenant id, the login ids of the tenant's
-people, and the names, ids and secret paths of the tenant's targets. Each
-text also passes MEHO's check for a credential
+checks each free text it writes, and the key of each group and the path of
+each operation, for the values of the install it knows: the addresses of the
+API files, the tenant id, the login ids of the tenant's people and of the
+install rows of the connector, and the names, ids and secret paths of the
+tenant's targets. Each text also passes MEHO's check for a credential
 (:func:`~meho_backplane.kb.secret_check.find_secret`, the check of an
-exported knowledge page). A text with one of them stops the export
+exported knowledge page), and each field as a whole passes MEHO's rule for
+secret-named fields. A text with one of them stops the export
 (:class:`InstallValueInTextError`); MEHO never changes the text itself.
 
 The agent instructions of an operation go into the file only for a reader
@@ -41,7 +43,7 @@ from datetime import UTC, datetime
 from typing import Any, Final
 from uuid import UUID
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import (
@@ -66,6 +68,7 @@ from meho_backplane.policy.classification import (
     entries_from_document,
     has_wildcard,
 )
+from meho_backplane.redaction.secret_fields import scrub_secret_fields
 
 __all__ = [
     "KIND_CREDENTIAL",
@@ -92,14 +95,24 @@ NOTE_APPROVAL_OFF: Final[str] = "approval_turned_off_at_source"
 #: What the check calls a text that MEHO's credential check refuses.
 KIND_CREDENTIAL: Final[str] = "what looks like a credential"
 
-#: The tables that hold the login id of a person, with the tenant column of the row.
+#: What the check calls the name or other name of a target.
+_KIND_TARGET_NAME: Final[str] = "the name of a target"
+
+#: The tables that hold the login id of a person, with the column of the login id.
 _LOGIN_ID_COLUMNS: Final[tuple[tuple[Any, Any], ...]] = (
-    (AuditLog.tenant_id, AuditLog.operator_sub),
-    (SpecProvenance.tenant_id, SpecProvenance.operator_sub),
-    (IngestedAuthProfile.tenant_id, IngestedAuthProfile.operator_sub),
-    (OperationGroup.tenant_id, OperationGroup.attributes_confirmed_by),
-    (OperationPolicyOverride.tenant_id, OperationPolicyOverride.set_by_sub),
-    (TenantPolicy.tenant_id, TenantPolicy.set_by_sub),
+    (AuditLog, AuditLog.operator_sub),
+    (SpecProvenance, SpecProvenance.operator_sub),
+    (IngestedAuthProfile, IngestedAuthProfile.operator_sub),
+    (OperationGroup, OperationGroup.attributes_confirmed_by),
+    (OperationPolicyOverride, OperationPolicyOverride.set_by_sub),
+    (TenantPolicy, TenantPolicy.set_by_sub),
+)
+#: Of those, the tables whose rows belong to one connector (product, version, impl id).
+_CONNECTOR_TABLES: Final[tuple[Any, ...]] = (
+    SpecProvenance,
+    IngestedAuthProfile,
+    OperationGroup,
+    OperationPolicyOverride,
 )
 #: The start of the confirming id of a connector package; it is no person.
 _PACKAGE_ID_PREFIX: Final[str] = "pack:"
@@ -131,10 +144,11 @@ class InstallValueInTextError(ValueError):
     """A text the export would write holds a value of this install or a credential.
 
     *where* names the operation (``operation GET /items``) or the group
-    (``group reads``), *field* the top-level field (``llm_instructions``),
-    *kind* what was found (``an API file address``). Neither the value nor
-    a key inside the field is in the message, because a key can hold the
-    value too.
+    (``group reads``), or its place in the file (``operation 3 of the
+    file``) when its path or key holds the value. *field* is the top-level
+    field (``llm_instructions``), *kind* what was found (``an API file
+    address``). Neither the value nor a key inside the field is in the
+    message, because a key can hold the value too.
     """
 
     def __init__(self, *, where: str, field: str, kind: str) -> None:
@@ -338,11 +352,25 @@ async def _overrides(
     return found
 
 
-async def _login_ids(session: AsyncSession, tenants: set[UUID]) -> set[str]:
-    """The login ids MEHO holds for the people of *tenants*."""
+async def _login_ids(session: AsyncSession, tenants: set[UUID], scope: ConnectorScope) -> set[str]:
+    """The login ids MEHO holds for the people of *tenants* and on the install rows of *scope*.
+
+    An install row (no tenant) of the connector of *scope*, for example the
+    import record of a built-in import, holds the login id of the person
+    who made it.
+    """
     found: set[str] = set()
-    for tenant_column, column in _LOGIN_ID_COLUMNS:
-        stmt = select(column).where(tenant_column.in_(tenants), column.is_not(None)).distinct()
+    for model, column in _LOGIN_ID_COLUMNS:
+        rows = model.tenant_id.in_(tenants)
+        if model in _CONNECTOR_TABLES:
+            install_rows = and_(
+                model.product == scope.product,
+                model.version == scope.version,
+                model.impl_id == scope.impl_id,
+                model.tenant_id.is_(None),
+            )
+            rows = or_(rows, install_rows)
+        stmt = select(column).where(rows, column.is_not(None)).distinct()
         found.update((await session.execute(stmt)).scalars())
     return {value for value in found if not value.startswith(_PACKAGE_ID_PREFIX)}
 
@@ -353,20 +381,21 @@ async def _install_values(
     api_file_addresses: Iterable[str],
     tenant_ids: Iterable[UUID | None],
     reading_sub: str | None,
+    scope: ConnectorScope,
 ) -> list[tuple[str, str]]:
     """``(value, kind)`` of each value of the install the file must not carry."""
     values = [(uri, "an API file address") for uri in api_file_addresses]
     tenants = {t for t in tenant_ids if t is not None}
     values += [(str(t), "the tenant id") for t in tenants]
     logins = {reading_sub} if reading_sub else set()
+    logins |= await _login_ids(session, tenants, scope)
     if tenants:
-        logins |= await _login_ids(session, tenants)
         stmt = select(Target.id, Target.name, Target.aliases, Target.secret_ref).where(
             Target.tenant_id.in_(tenants)
         )
         for target_id, name, aliases, secret_ref in (await session.execute(stmt)).all():
             values.append((str(target_id), "the id of a target"))
-            values += [(n, "the name of a target") for n in [name, *(aliases or [])]]
+            values += [(n, _KIND_TARGET_NAME) for n in [name, *(aliases or [])]]
             values.append((secret_ref, "the secret path of a target"))
     values += [(login, "the login id of a person") for login in sorted(logins)]
     return [(value, kind) for value, kind in values if isinstance(value, str) and value.strip()]
@@ -402,28 +431,60 @@ def _found_kind(text: str, patterns: Sequence[tuple[re.Pattern[str], str]]) -> s
     return KIND_CREDENTIAL if find_secret(text) is not None else None
 
 
-def _check_no_install_values(content: Mapping[str, Any], values: Sequence[tuple[str, str]]) -> None:
-    """Raise :class:`InstallValueInTextError` for the first free text that holds one of *values*.
+def _field_kind(value: object, patterns: Sequence[tuple[re.Pattern[str], str]]) -> str | None:
+    """What the field *value* holds that a setup file must not carry, or ``None``.
 
-    A text MEHO's credential check refuses stops the export too.
+    Each text inside it is checked, and the whole value passes MEHO's rule
+    for secret-named fields (:func:`~meho_backplane.redaction.secret_fields.scrub_secret_fields`),
+    so ``{"password": "..."}`` counts as a credential although neither its
+    key nor its value does alone.
+    """
+    for found in _texts(value):
+        kind = _found_kind(found, patterns)
+        if kind is not None:
+            return kind
+    if scrub_secret_fields(value, hide_numbers=True) != value:
+        return KIND_CREDENTIAL
+    return None
+
+
+def _check_no_install_values(content: Mapping[str, Any], values: Sequence[tuple[str, str]]) -> None:
+    """Raise :class:`InstallValueInTextError` for the first text that holds one of *values*.
+
+    A text MEHO's credential check refuses stops the export too. The key of
+    a group and the path of an operation are checked first, for every value
+    but the names of targets: a path segment or a key such as ``vcenter``
+    comes from the API file and is often also the name of a target. The
+    refusal names a group or an operation by its key or path when that is
+    clean, and else by its place in the file (``operation 3 of the file``),
+    so it never repeats the value.
     """
     patterns = [
         (re.compile(_BEFORE + re.escape(value) + _AFTER, re.IGNORECASE), kind)
         for value, kind in values
     ]
-    places: list[tuple[str, Mapping[str, Any], tuple[str, ...]]] = [
-        (f"group {g['key']}", g, _GROUP_TEXT_FIELDS) for g in content["groups"]
+    name_patterns = [(pattern, kind) for pattern, kind in patterns if kind != _KIND_TARGET_NAME]
+    places: list[tuple[str, str, Mapping[str, Any], tuple[str, ...]]] = [
+        (f"group {number} of the file", "key", g, _GROUP_TEXT_FIELDS)
+        for number, g in enumerate(content["groups"], start=1)
     ]
     places += [
-        (f"operation {o['method']} {o['path']}", o, _OPERATION_TEXT_FIELDS)
-        for o in content["operations"]
+        (f"operation {number} of the file", "path", o, _OPERATION_TEXT_FIELDS)
+        for number, o in enumerate(content["operations"], start=1)
     ]
-    for where, item, fields in places:
+    for place, name_field, item, fields in places:
+        kind = _field_kind(item.get(name_field), name_patterns)
+        if kind is not None:
+            raise InstallValueInTextError(where=place, field=name_field, kind=kind)
+        where = (
+            f"group {item['key']}"
+            if name_field == "key"
+            else f"operation {item['method']} {item['path']}"
+        )
         for name in fields:
-            for found in _texts(item.get(name)):
-                kind = _found_kind(found, patterns)
-                if kind is not None:
-                    raise InstallValueInTextError(where=where, field=name, kind=kind)
+            kind = _field_kind(item.get(name), patterns)
+            if kind is not None:
+                raise InstallValueInTextError(where=where, field=name, kind=kind)
 
 
 async def _auth_scheme(session: AsyncSession, scope: ConnectorScope) -> str | None:
@@ -523,6 +584,7 @@ async def build_setup_file(
         api_file_addresses=[p.uri for p in provenance],
         tenant_ids=[scope.tenant_id, reading_tenant_id],
         reading_sub=reading_sub,
+        scope=scope,
     )
     _check_no_install_values(content, values)
     return content

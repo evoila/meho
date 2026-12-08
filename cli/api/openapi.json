@@ -5860,7 +5860,7 @@
           "connectors"
         ],
         "summary": "Get Setup File Endpoint",
-        "description": "Return the setup file of the imported operations of *connector_id*.\n\nThe file holds what people added after the import: groups and their\ntexts, and per imported operation its group, texts, category, labels,\na stricter risk level or approval, its on/off state and its nine\nattributes. It holds the SHA-256 of each API file, never the API file\nor its address, and no tenant id, login id, target or secret. The same\nstored state gives the same bytes. Typed operations are left out.\n\nThe agent instructions of the operations are in the file only for a\ntenant Admin, as in the operation detail read. For an Operator the file\nleaves them out and its ``left_out`` field says so.\n\nThe role and the way the connector is found are those of the review\nread, with the same ``409`` and ``404`` answers. A connector without\nimported operations answers ``404``. A text that holds an API file\naddress, the tenant id, the login id of one of the tenant's people, the\nname, id or secret path of one of the tenant's targets, or what looks\nlike a credential answers ``422``. The answer names the operation or\ngroup and the top-level field, never the value.",
+        "description": "Return the setup file of the imported operations of *connector_id*.\n\nThe file holds what people added after the import: groups and their\ntexts, and per imported operation its group, texts, category, labels,\na stricter risk level or approval, its on/off state and its nine\nattributes. It holds the SHA-256 of each API file, never the API file\nor its address, and no tenant id, login id, target or secret. The same\nstored state gives the same bytes. Typed operations are left out.\n\nThe agent instructions of the operations are in the file only for a\ntenant Admin, as in the operation detail read. For an Operator the file\nleaves them out and its ``left_out`` field says so.\n\nThe role and the way the connector is found are those of the review\nread, with the same ``409`` and ``404`` answers. A connector without\nimported operations answers ``404``. A text, a group key or an\noperation path that holds an API file address, the tenant id, a login\nid of one of the tenant's people or on the install rows of the\nconnector, the name, id or secret path of one of the tenant's targets,\nor what looks like a credential answers ``422``. The answer is the\nvalidation list shape with ``type`` ``setup_file_text_refused`` and a\n``msg`` that names the operation or group and the top-level field,\nnever the value.",
         "operationId": "get_setup_file_endpoint_api_v1_connectors__connector_id__setup_file_get",
         "parameters": [
           {
@@ -5912,11 +5912,11 @@
             }
           },
           "422": {
-            "description": "A text of the file holds a value of this install or a credential. The answer names the operation or group and the top-level field, not the value.",
+            "description": "Validation Error",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SetupFileRefusal"
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -48162,58 +48162,6 @@
         ],
         "title": "SettingsRevision",
         "description": "One ``instance_settings_revision`` row, with its diff worked out on read."
-      },
-      "SetupFileRefusal": {
-        "properties": {
-          "detail": {
-            "$ref": "#/components/schemas/SetupFileRefusalDetail"
-          }
-        },
-        "type": "object",
-        "required": [
-          "detail"
-        ],
-        "title": "SetupFileRefusal",
-        "description": "The ``422`` body of ``GET /api/v1/connectors/{connector_id}/setup-file``."
-      },
-      "SetupFileRefusalDetail": {
-        "properties": {
-          "error": {
-            "type": "string",
-            "const": "setup_file_text_refused",
-            "title": "Error",
-            "default": "setup_file_text_refused"
-          },
-          "where": {
-            "type": "string",
-            "title": "Where",
-            "description": "The operation (`operation GET /items`) or group (`group reads`)."
-          },
-          "field": {
-            "type": "string",
-            "title": "Field",
-            "description": "The top-level field of the text, e.g. `custom_description`."
-          },
-          "kind": {
-            "type": "string",
-            "title": "Kind",
-            "description": "What the text holds, e.g. `an API file address`."
-          },
-          "message": {
-            "type": "string",
-            "title": "Message",
-            "description": "The whole sentence for a person."
-          }
-        },
-        "type": "object",
-        "required": [
-          "where",
-          "field",
-          "kind",
-          "message"
-        ],
-        "title": "SetupFileRefusalDetail",
-        "description": "Why MEHO refused to write a setup file: which text to correct.\n\nIt names the operation or group and the top-level field, never the\nvalue it found and never a key inside the field."
       },
       "ShowTemplateResponse": {
         "properties": {

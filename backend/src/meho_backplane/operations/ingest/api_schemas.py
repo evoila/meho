@@ -100,8 +100,6 @@ __all__ = [
     "OperationOverrideList",
     "OperationOverrideRow",
     "SafetyChangeModel",
-    "SetupFileRefusal",
-    "SetupFileRefusalDetail",
     "SpecSource",
 ]
 
@@ -1457,29 +1455,3 @@ class IngestJobStatusResponse(BaseModel):
     grouping: GroupingResultModel | None = None
     error: str | None = None
     error_class: str | None = None
-
-
-class SetupFileRefusalDetail(BaseModel):
-    """Why MEHO refused to write a setup file: which text to correct.
-
-    It names the operation or group and the top-level field, never the
-    value it found and never a key inside the field.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    error: Literal["setup_file_text_refused"] = "setup_file_text_refused"
-    where: str = Field(
-        description="The operation (`operation GET /items`) or group (`group reads`)."
-    )
-    field: str = Field(description="The top-level field of the text, e.g. `custom_description`.")
-    kind: str = Field(description="What the text holds, e.g. `an API file address`.")
-    message: str = Field(description="The whole sentence for a person.")
-
-
-class SetupFileRefusal(BaseModel):
-    """The ``422`` body of ``GET /api/v1/connectors/{connector_id}/setup-file``."""
-
-    model_config = ConfigDict(frozen=True)
-
-    detail: SetupFileRefusalDetail

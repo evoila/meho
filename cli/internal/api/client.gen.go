@@ -12309,35 +12309,6 @@ type SettingsRevision struct {
 	Ts           time.Time               `json:"ts"`
 }
 
-// SetupFileRefusal The “422“ body of “GET /api/v1/connectors/{connector_id}/setup-file“.
-type SetupFileRefusal struct {
-	// Detail Why MEHO refused to write a setup file: which text to correct.
-	//
-	// It names the operation or group and the top-level field, never the
-	// value it found and never a key inside the field.
-	Detail SetupFileRefusalDetail `json:"detail"`
-}
-
-// SetupFileRefusalDetail Why MEHO refused to write a setup file: which text to correct.
-//
-// It names the operation or group and the top-level field, never the
-// value it found and never a key inside the field.
-type SetupFileRefusalDetail struct {
-	Error *string `json:"error,omitempty"`
-
-	// Field The top-level field of the text, e.g. `custom_description`.
-	Field string `json:"field"`
-
-	// Kind What the text holds, e.g. `an API file address`.
-	Kind string `json:"kind"`
-
-	// Message The whole sentence for a person.
-	Message string `json:"message"`
-
-	// Where The operation (`operation GET /items`) or group (`group reads`).
-	Where string `json:"where"`
-}
-
 // ShowTemplateResponse Full template surface returned by “meho_runbook_show_template“.
 //
 // The complete template including the ordered :attr:`steps` and the
@@ -62890,7 +62861,7 @@ type GetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON200      *map[string]interface{}
-	JSON422      *SetupFileRefusal
+	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
@@ -81400,7 +81371,7 @@ func ParseGetSetupFileEndpointApiV1ConnectorsConnectorIdSetupFileGetResponse(rsp
 		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
-		var dest SetupFileRefusal
+		var dest HTTPValidationError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

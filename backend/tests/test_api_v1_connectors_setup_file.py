@@ -61,6 +61,7 @@ _SPEC_URI = "https://specs.example.test/private/example-api.yaml"
 _SPEC_SHA = "a" * 64
 _SECRET_FIELD = "example_api_token_field"
 _REASON = "the reason text of turning approval off"
+_REFUSED = "setup_file_text_refused"
 #: One key for the module: the JWKS cache keeps the first key of a kid.
 _KEY = _make_rsa_keypair("kid-setup-file")
 _FACTS: dict[str, Any] = {
@@ -599,13 +600,21 @@ async def _set_description(tenant: uuid.UUID, op_id: str, **values: Any) -> None
         await session.commit()
 
 
-def _refusal(response: Any) -> dict[str, Any]:
-    """The ``detail`` of a refused export, in the shape of the API description."""
+def _refusal(response: Any) -> str:
+    """The sentence of a refused export, from the one ``422`` shape of the API description."""
     assert response.status_code == 422, response.text
-    detail: dict[str, Any] = response.json()["detail"]
-    assert detail["error"] == "setup_file_text_refused"
-    assert set(detail) == {"error", "where", "field", "kind", "message"}
-    return detail
+    body = response.json()
+    assert body == {"detail": [{"loc": [], "msg": body["detail"][0]["msg"], "type": _REFUSED}]}
+    sentence: str = body["detail"][0]["msg"]
+    return sentence
+
+
+def _said(where: str, field: str, kind: str) -> str:
+    """The sentence a refusal says for *field* of *where* holding *kind*."""
+    return (
+        f"The text {field} of {where} holds {kind}, which a setup file must not carry. "
+        "Correct the text and export again."
+    )
 
 
 async def _add_target(tenant: uuid.UUID, **values: Any) -> None:
@@ -624,13 +633,9 @@ async def test_an_api_file_address_in_a_description_stops_the_export(
         tenant, "GET:/items", custom_description=f"Lists the items. Spec: {_SPEC_URI}"
     )
 
-    detail = _refusal(_get(client, tenant_id=tenant))
+    sentence = _refusal(_get(client, tenant_id=tenant))
 
-    assert detail["where"] == "operation GET /items"
-    assert detail["field"] == "custom_description"
-    assert detail["kind"] == "an API file address"
-    assert "custom_description" in detail["message"]
-    assert "operation GET /items" in detail["message"]
+    assert sentence == _said("operation GET /items", "custom_description", "an API file address")
 
 
 @pytest.mark.asyncio
@@ -646,15 +651,19 @@ async def test_a_refusal_for_a_guidance_key_holds_neither_the_value_nor_the_key(
 
     response = _get(client, tenant_id=tenant, role="tenant_admin")
 
-    assert _refusal(response) == {
-        "error": "setup_file_text_refused",
-        "where": "operation GET /items",
-        "field": "llm_instructions",
-        "kind": "an API file address",
-        "message": (
-            "The text llm_instructions of operation GET /items holds an API file address, "
-            "which a setup file must not carry. Correct the text and export again."
-        ),
+    assert response.status_code == 422, response.text
+    assert response.json() == {
+        "detail": [
+            {
+                "loc": [],
+                "msg": (
+                    "The text llm_instructions of operation GET /items holds an API file "
+                    "address, which a setup file must not carry. Correct the text and export "
+                    "again."
+                ),
+                "type": "setup_file_text_refused",
+            }
+        ]
     }
     assert _SPEC_URI not in response.text
     assert "specs.example.test" not in response.text
@@ -693,12 +702,7 @@ async def test_a_target_or_the_tenant_in_the_agent_instructions_stops_the_export
 
     response = _get(client, tenant_id=tenant, role="tenant_admin")
 
-    detail = _refusal(response)
-    assert (detail["where"], detail["field"], detail["kind"]) == (
-        "operation GET /items",
-        "llm_instructions",
-        kind,
-    )
+    assert _refusal(response) == _said("operation GET /items", "llm_instructions", kind)
     for value in ("example-target-01", str(target_id), str(tenant), "secret/example/creds"):
         assert value not in response.text.lower(), value
 
@@ -715,8 +719,9 @@ async def test_a_login_id_of_a_person_in_a_description_stops_the_export(
 
     response = _get(client, tenant_id=tenant)
 
-    detail = _refusal(response)
-    assert (detail["field"], detail["kind"]) == ("custom_description", "the login id of a person")
+    assert _refusal(response) == _said(
+        "operation GET /items", "custom_description", "the login id of a person"
+    )
     assert login not in response.text
 
 
@@ -740,9 +745,11 @@ async def test_a_login_id_from_the_audit_of_the_tenant_stops_the_export(
         await session.commit()
     await _set_description(tenant, "GET:/items", custom_description=f"Ask {login} first.")
 
-    detail = _refusal(_get(client, tenant_id=tenant))
+    sentence = _refusal(_get(client, tenant_id=tenant))
 
-    assert detail["kind"] == "the login id of a person"
+    assert sentence == _said(
+        "operation GET /items", "custom_description", "the login id of a person"
+    )
 
 
 @pytest.mark.asyncio
@@ -759,11 +766,8 @@ async def test_a_credential_in_nested_guidance_stops_the_export(client: TestClie
 
     response = _get(client, tenant_id=tenant, role="tenant_admin")
 
-    detail = _refusal(response)
-    assert (detail["where"], detail["field"], detail["kind"]) == (
-        "operation GET /items",
-        "llm_instructions",
-        "what looks like a credential",
+    assert _refusal(response) == _said(
+        "operation GET /items", "llm_instructions", "what looks like a credential"
     )
     assert credential.split()[1] not in response.text
 
@@ -788,9 +792,107 @@ async def test_a_target_name_in_a_label_stops_the_export(client: TestClient) -> 
     await _seed(tenant)
     await _add_target(tenant, name="storage", host="s.example.test")
 
-    detail = _refusal(_get(client, tenant_id=tenant))
+    sentence = _refusal(_get(client, tenant_id=tenant))
 
-    assert (detail["where"], detail["field"]) == ("operation POST /items/create", "labels")
+    assert sentence == _said("operation POST /items/create", "labels", "the name of a target")
+
+
+@pytest.mark.asyncio
+async def test_a_secret_named_field_in_nested_guidance_stops_the_export(
+    client: TestClient,
+) -> None:
+    """A plain word under a secret-named key counts, although neither alone looks like one."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    key = "pass" + "word"
+    value = "".join(["kq7", "wLm", "3zR"])
+    await _set_description(
+        tenant, "GET:/items", llm_instructions={"steps": [{"login": {key: value}}]}
+    )
+
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    assert _refusal(response) == _said(
+        "operation GET /items", "llm_instructions", "what looks like a credential"
+    )
+    assert value not in response.text
+
+
+@pytest.mark.asyncio
+async def test_a_path_that_holds_the_tenant_id_is_named_by_its_place_in_the_file(
+    client: TestClient,
+) -> None:
+    """The path is checked first, and the refusal names the operation by its place."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    await _set_description(
+        tenant,
+        "GET:/loose",
+        path=f"/loose/{tenant}",
+        custom_description=f"Only for {tenant}.",
+    )
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == _said("operation 4 of the file", "path", "the tenant id")
+    assert str(tenant) not in response.text
+    assert "/loose" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_a_group_key_that_holds_the_tenant_id_is_named_by_its_place_in_the_file(
+    client: TestClient,
+) -> None:
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(OperationGroup)
+            .where(OperationGroup.tenant_id == tenant, OperationGroup.group_key == "writes")
+            .values(group_key=f"writes.{tenant}")
+        )
+        await session.commit()
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == _said("group 2 of the file", "key", "the tenant id")
+    assert str(tenant) not in response.text
+    assert "writes" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_a_login_id_on_a_builtin_import_stops_the_export_for_another_tenant(
+    client: TestClient,
+) -> None:
+    """The import record of a built-in import has no tenant; its login id counts too."""
+    login = "builtin-importer-4d2a"
+    group = _group("reads", tenant_id=None)
+    async with get_sessionmaker()() as session:
+        session.add(group)
+        await session.flush()
+        session.add_all(
+            [
+                _op(group.id, "items", tenant_id=None, custom_description=f"Ask {login}."),
+                SpecProvenance(
+                    tenant_id=None,
+                    product=_PRODUCT,
+                    version=_VERSION,
+                    impl_id=_IMPL_ID,
+                    uri=_SPEC_URI,
+                    sha256=_SPEC_SHA,
+                    origin="fetched",
+                    operator_sub=login,
+                ),
+            ]
+        )
+        await session.commit()
+
+    response = _get(client, tenant_id=uuid.uuid4())
+
+    assert _refusal(response) == _said(
+        "operation GET /items", "custom_description", "the login id of a person"
+    )
+    assert login not in response.text
 
 
 async def _set_policy(tenant: uuid.UUID, classifications: list[dict[str, Any]]) -> None:

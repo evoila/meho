@@ -4626,7 +4626,7 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
-<td><code>msad.ou.move</code> moves from risk level <code>caution</code> to <code>dangerous</code>, approval no to no (rule <code>changes_rights</code>): the moved object takes the rights it inherits from its new parent. A person's call of it in the web interface waits for approval; it ran at once in release 0.49. Another person's call at <code>dangerous</code> is approved only by a tenant admin, and a satellite runner never runs it. With <code>CUSTOM_POLICY</code> on, a service call of <code>msad.ou.move</code> under a standing grant waits for approval, and the agent preview of <code>msad.ou.move</code> opens, as for every change of rights in a target system. A waiting request of <code>msad.ou.move</code> that an Operator approved ahead of the upgrade is refused after the upgrade. The <code>path</code> input of <code>hyperv.disks.vhd.get</code>, <code>hyperv.disks.vhd.chain</code> and <code>hyperv.export.vm</code> takes a path that starts with a drive letter, a colon and a slash, such as <code>C:\VMs\disk0.vhdx</code>. Any other path is refused with <code>invalid_params</code>, and nothing goes to the host. These three operations keep their risk levels. <code>hyperv.disks.vhd.chain</code> reads a parent only when its path starts with a drive letter, a colon and a slash; at any other parent the call is refused with an error that names this rule, and a chain of drive letter paths gives the fields of release 0.49. A Hyper-V request that was approved ahead of the upgrade and whose path does not start with a drive letter, a colon and a slash is refused after the upgrade. For a VM whose disk path does not start with a drive letter (for example a disk on a file share), <code>hyperv.disks.vhd.get</code> and <code>hyperv.disks.vhd.chain</code> are refused, and <code>hyperv.migration.inventory</code> stores <code>not_supported</code> for that disk. A path under <code>C:\ClusterStorage</code> is read.</td>
+<td><code>msad.ou.move</code> moves from risk level <code>caution</code> to <code>dangerous</code>, approval no to no (rule <code>changes_rights</code>): the moved object takes the rights it inherits from its new parent. A person's call of it in the web interface waits for approval; it ran at once in release 0.49. Another person's call at <code>dangerous</code> is approved only by a tenant admin, and a satellite runner never runs it. A standing grant or a run approval of a service login covers a call of <code>msad.ou.move</code>; on a target marked high risk it is <code>destructive</code> and always waits, as for every change of rights. A waiting request of <code>msad.ou.move</code> that an Operator approved ahead of the upgrade is refused after the upgrade. The <code>path</code> input of <code>hyperv.disks.vhd.get</code>, <code>hyperv.disks.vhd.chain</code> and <code>hyperv.export.vm</code> takes a path that starts with a drive letter, a colon and a slash, such as <code>C:\VMs\disk0.vhdx</code>. Any other path is refused with <code>invalid_params</code>, and nothing goes to the host. These three operations keep their risk levels. <code>hyperv.disks.vhd.chain</code> reads a parent only when its path starts with a drive letter, a colon and a slash; at any other parent the call is refused with an error that names this rule, and a chain of drive letter paths gives the fields of release 0.49. A Hyper-V request that was approved ahead of the upgrade and whose path does not start with a drive letter, a colon and a slash is refused after the upgrade. For a VM whose disk path does not start with a drive letter (for example a disk on a file share), <code>hyperv.disks.vhd.get</code> and <code>hyperv.disks.vhd.chain</code> are refused, and <code>hyperv.migration.inventory</code> stores <code>not_supported</code> for that disk. A path under <code>C:\ClusterStorage</code> is read.</td>
 <td>Check the run approvals and standing grants of the automation accounts that call <code>msad.ou.move</code>, and plan a tenant admin to approve a person's calls of it in the web interface. Change scripts and agent prompts that pass <code>hyperv.export.vm</code>, <code>hyperv.disks.vhd.get</code> or <code>hyperv.disks.vhd.chain</code> a path that does not start with a drive letter, a colon and a slash: export to a folder on the host, and copy the folder to its final place in a separate step.</td>
 </tr>
 <tr>
@@ -4646,8 +4646,8 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
-<td>Every built-in operation declares the three facts in its code: the credential kind, "changes rights" and "address from the caller". For nine built-in operations, one of these facts is an open question, each on its own Task. No level and no approval mark changes. Five operations that can store a credential the caller gives declare <code>credential="write"</code>: <code>proxmox.api.write</code>, <code>keycloak.client.create</code>, <code>keycloak.client.update</code>, <code>bind9.config.apply_file</code> and <code>bind9.config.apply_views</code>. Five operations mark an input as an address from the caller, because the target connects to it: the <code>path</code> of <code>mssql.backup.database</code> and <code>mssql.backup.restore</code> (it can be a network share), the <code>ip_addresses</code> of <code>windns.forwarder.set</code>, the <code>peers</code> of <code>winsrv.time.set</code> and the <code>issuer_uri</code> of <code>gcloud.iam.workload_identity_pools.providers.create</code>. Connector kit 1.16 adds the optional keywords <code>credential</code> (<code>none</code>, <code>read</code>, <code>mint</code>, <code>write</code> or <code>use</code>) and <code>caller_address</code> to <code>register_typed_operation</code>; <code>changes_rights</code> keeps the default <code>False</code>. A connector package operation that leaves <code>credential</code> or <code>caller_address</code> out keeps its level and its approval mark, and MEHO writes one warning <code>operation_facts_warning</code> that names the missing facts.</td>
-<td>Plan a person to approve calls of five operations: <code>mssql.backup.database</code>, <code>mssql.backup.restore</code>, <code>windns.forwarder.set</code>, <code>winsrv.time.set</code> and <code>gcloud.iam.workload_identity_pools.providers.create</code>. After the upgrade, a standing grant on one of them does not cover its calls. Where an override turns their approval off, the call waits for a person and the agent preview opens. A person approves each call. A connector package author can declare the three facts to stop the warning.</td>
+<td>Every built-in operation declares the three facts in its code: the credential kind, "changes rights" and "address from the caller". For nine built-in operations, one of these facts is an open question; they are tracked in two groups. No level and no approval mark changes. The operations that can store a credential the caller gives declare <code>credential="write"</code>: <code>proxmox.api.write</code>, <code>keycloak.client.create</code>, <code>keycloak.client.update</code>, <code>bind9.config.apply_file</code>, <code>bind9.config.apply_views</code>, <code>k8s.apply</code>, <code>secret.move</code> and <code>argocd.app.set</code>. <code>k8s.label</code> declares <code>changes_rights=True</code>. Five operations mark an input as an address from the caller, because the target connects to it: the <code>path</code> of <code>mssql.backup.database</code> and <code>mssql.backup.restore</code> (it can be a network share), the <code>ip_addresses</code> of <code>windns.forwarder.set</code>, the <code>peers</code> of <code>winsrv.time.set</code> and the <code>issuer_uri</code> of <code>gcloud.iam.workload_identity_pools.providers.create</code>. Connector kit 1.16 adds the optional keywords <code>credential</code> (<code>none</code>, <code>read</code>, <code>mint</code>, <code>write</code> or <code>use</code>) and <code>caller_address</code> to <code>register_typed_operation</code>; <code>changes_rights</code> keeps the default <code>False</code>. A connector package operation that leaves <code>credential</code> or <code>caller_address</code> out keeps its level and its approval mark, and MEHO writes one warning <code>operation_facts_warning</code> that names the missing facts.</td>
+<td>For the built-in operations, their risk level decides when a call waits, as the other rows of this release say. A connector package author can declare the three facts to stop the warning.</td>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
@@ -4681,6 +4681,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>Every new MCP session writes one audit row, <code>mcp.session_open</code>, with the event class <code>security_event</code>. It holds the name the client tool gives for itself, marked as self-declared, so a filter on security events returns these rows too. If the row cannot be written, the session does not start.</td>
+<td>If you read security events, expect one <code>mcp.session_open</code> row for each new MCP session.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>A built-in operation that makes a new credential stores it and answers with the place, never the value: <code>harbor.robot.create</code> needs <code>vault_target</code>, <code>vault.auth.approle.generate_secret_id</code> needs <code>store.vault_kv</code>, and <code>vault.token.create</code> refuses every call and names <code>vault.token.create_and_store</code>; secret fields in the answer of such an operation are hidden, like in every other answer.</td>
 <td>A script or agent prompt that calls <code>harbor.robot.create</code> sets <code>vault_target</code>, one that calls <code>vault.auth.approle.generate_secret_id</code> sets <code>store.vault_kv</code>, and one that calls <code>vault.token.create</code> calls <code>vault.token.create_and_store</code>; the machine that needs the credential reads it from that Vault place.</td>
 </tr>
@@ -4701,8 +4706,78 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
-<td>The policy file accepts the parts <code>limits</code> and <code>agents</code> also with the setting <code>CUSTOM_POLICY</code> off, and the diff and the export show them. <code>limits</code> gets one key for each kind of agent (<code>personal_agent</code>, <code>service_agent</code>; the old <code>personal_agent_up_to</code> still works), <code>agents</code> takes rules for <code>service_agent</code>, and a new part <code>approvals</code> makes approval stricter by risk level or for one operation. No call decision reads these parts in this version, so no run-or-wait answer and no approval answer changes. With the setting off, the card of a policy import shows its <code>limits</code>, <code>agents</code> and <code>approvals</code> parts. A stored <code>limits</code> or <code>agents</code> part that MEHO ignored while the setting was off now shows in the export. With the setting off, an import stores the <code>limits</code> and <code>agents</code> parts as the file has them. A file without such a part removes the stored part: <code>limits</code> in the install's file, <code>agents</code> in a tenant's file. The plan of the import lists each removed entry before the import. Up to 0.49, an import with the setting off kept the stored parts.</td>
+<td>The answer of <code>meho policy explain</code> (<code>POST /api/v1/policy/explain</code>) has no <code>evaluator</code> part. The policy gate alone gives the answer, and <code>today.reason</code> names the rule that decided. With <code>--file</code>, the gate decides with that file in the place of the stored policy. Nothing of the file is stored.</td>
+<td>If a script reads the <code>evaluator</code> part of the answer, change it to read <code>answer</code> and <code>today</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>The policy file accepts the parts <code>limits</code> and <code>agents</code> also with the setting <code>CUSTOM_POLICY</code> off, and the diff and the export show them. <code>limits</code> gets one key for each kind of agent (<code>personal_agent</code>, <code>service_agent</code>; the old <code>personal_agent_up_to</code> still works), <code>agents</code> takes rules for <code>service_agent</code>, and a new part <code>approvals</code> makes approval stricter by risk level or for one operation. The decision of every call reads these three parts, with no switch. With the setting off, the card of a policy import shows its <code>limits</code>, <code>agents</code> and <code>approvals</code> parts. A stored <code>limits</code> or <code>agents</code> part that MEHO ignored while the setting was off now shows in the export. With the setting off, an import stores the <code>limits</code> and <code>agents</code> parts as the file has them. A file without such a part removes the stored part: <code>limits</code> in the install's file, <code>agents</code> in a tenant's file. The plan of the import lists each removed entry before the import. Up to 0.49, an import with the setting off kept the stored parts.</td>
 <td>Before you import a policy file with the setting <code>CUSTOM_POLICY</code> off, export the stored policy first (<code>meho policy export</code>) and start from that file, so it holds the stored <code>limits</code> and <code>agents</code> parts.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>The approval request of a waiting call stores the risk level in force of that call. So a call that its target raises to <code>destructive</code> (a change of rights or a credential write on a target marked high risk, or inside MEHO) is approved only by an Admin. The card keeps the level of the operation itself in <code>registered_level</code>. An agent login or a service login whose role is below the role an operation needs waits for a person who has that role: no rule lets such a call run, also not for a <code>safe</code> read (for example an Operator's service login calling <code>policy.classify_preview</code>).</td>
+<td>Nothing to do. When an Operator can no longer approve a request, ask an Admin.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>At the first start of 0.50, a per-operation edit with "approval on" becomes a raise of the risk level to <code>destructive</code>, so every call of that operation needs a person. A <code>destructive</code> call must send the hash of its preview: a call of an operation that has no preview with the "what else is affected" part is refused while the raise is there. A new "approval on" edit is stored the same way. An edit with "approval off" is cleared; its risk level stays. A new "approval off" edit stores nothing and ends the raise.</td>
+<td>Check your per-operation edits after the upgrade. Where <code>destructive</code> is too strict, set the risk level you want instead, or name the operation under <code>approvals.operations</code> of the policy file: then every call of it waits for a person at its own level.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>A risk level or an "always wait" set in the old classification part of a policy file no longer changes whether a call waits. The decision reads only the <code>agents</code>, <code>limits</code> and <code>approvals</code> parts of a stored policy file. With no stored file, the install uses the default policy file.</td>
+<td>For each operation whose level you raised in the classification part, make a per-operation raise instead (<code>meho connector edit-op</code>). For each operation that must wait on every call, name it under <code>approvals.operations</code> of the policy file.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>An Admin's own change of rights in the web console waits for approval, like every other call of its risk level. This holds for the Keycloak writes that change rights, a policy import and a classification change. The Admin who asked approves the waiting request in the web console. In MEHO's own login realm only a platform admin approves it. A Keycloak write in a protected realm (MEHO's own login realm, <code>master</code>, or the admin realm of the target) never runs at once: it waits for a person for every kind of caller and with every policy file, also on a target whose high-risk mark a Platform Admin lowered.</td>
+<td>After you ask for a change of rights in the web console, open the request on the Approvals page and approve it there.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>A standing grant and a run approval now cover a call by its risk level only: up to <code>dangerous</code>, never <code>destructive</code>. They can cover a <code>dangerous</code> operation that reads, writes or makes a credential, or that takes an address from the caller. Three kinds of call wait for a person on every call, as before, and no grant and no run approval covers them: a Keycloak write in MEHO's own login realm (only a platform admin approves it); a call with a rule for the call itself (a parameter marked "wait when set", or a call that handles a credential by its input, for example a read inside a guest machine through a generic call); and an operation that its connector marked "a person approves each call". MEHO refuses to make a grant when the person who makes it does not have the role the operation needs, when the operation id, the connector id or the login has a wildcard, and when no grant can cover the operation: its risk level in force is <code>destructive</code>, or every call of it waits. A grant that names one target is checked with that target: on a target marked high risk a change of rights is <code>destructive</code>, so MEHO refuses the grant. A target name pattern is stored as before. A request for a run approval passes the same check, so it can list a <code>dangerous</code> operation that reads a credential.</td>
+<td>When you make a grant again, give it only the operations the automation needs.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td><strong>Action needed.</strong> At the first start of 0.50, MEHO ends every live standing grant and every live run approval. Each ended row keeps the reason <code>policy model of release 0.50: make it again</code>. Agent grants stay as they are. Requests that wait for approval already end at the first start of a new release. Every call now follows the policy model of release 0.50, with no switch. See https://github.com/evoila/meho/blob/main/docs/codebase/policy.md.</td>
+<td>Before the upgrade, list the live standing grants (<code>meho service-principals grants list</code>) and run approvals. After the upgrade, make again the ones you still need.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>For an operation that declares its facts, the root shell mark no longer decides whether a call waits. The risk level in force decides. The mark "a person approves each call" keeps its effect: every call of such an operation waits for a person, and no agent rule, no standing grant and no run approval covers it. A connector package operation that leaves out one of its facts keeps the old rule: its marks make it at least <code>dangerous</code>.</td>
+<td>Where an operation must wait on every call, name it in the <code>approvals</code> part of the policy file.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>MEHO no longer makes sandbox delete grants. At the first start of 0.50, every live sandbox delete grant ends. A delete waits by its risk level, like every other call.</td>
+<td>Use a standing grant or the agent rules where an automation must run deletes that are not <code>destructive</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>The policy gate lets an agent that acts for a person with the Reader role run <code>safe</code> operations at once. The REST and MCP call routes still ask for the Operator role, as before, so this holds where a call reaches the gate: a hosted agent run of a Reader. A Reader and the agent of a Reader still may not ask for a change. An operation that declares its effect as a read is no change at any level: a Reader's call of it gets the answer of its level. For example a Reader's <code>vault.kv.read</code> in the web console waits for a person.</td>
+<td>Nothing to do.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>The key <code>rights_changes</code> of an agent rule has no effect any more. A stored policy file with it stays valid. A change of rights is now <code>dangerous</code> on a normal target, and <code>destructive</code> on a target marked high risk and inside MEHO. The risk level and the agent rules decide when it runs. See https://evoila.github.io/meho/latest/guides/policy-file/.</td>
+<td>Remove <code>rights_changes</code> from your policy file when you edit it next. Check the agent rules that should let agents change rights.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td><strong>Action needed.</strong> Seven operations move from risk level <code>safe</code> to <code>caution</code>: <code>gh.composite.issue_create</code>, <code>gh.composite.issue_comment</code>, <code>gh.composite.project_item_add</code>, <code>gh.composite.project_item_set_field</code>, <code>gh.composite.sub_issue_add</code>, <code>rabbitmq.request</code> and <code>targets.probe</code>. A person in the web console still runs them at once; an agent or a service login waits for a person unless the agent rules, a standing grant or a run approval let it run.</td>
+<td>If an agent or a service login runs one of these operations without a person, add an agent rule for <code>caution</code>, or make a standing grant for it.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td><strong>Action needed.</strong> An imported operation whose facts nobody confirmed waits for a person on every call, and no grant covers it. A multi-step operation whose step is such an imported operation, or an operation MEHO does not have stored, waits too, also for a service login that a grant covered before. On a target marked high risk, a call of such an imported operation with no preview is refused.</td>
+<td>After the upgrade, confirm the facts of the groups of your imported connectors in the review drawer of the console (the step that confirms many groups at once).</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>A delete that can be undone counts at least as <code>dangerous</code>. It waits like every other <code>dangerous</code> call, unless the agent rules, a standing grant or a run approval let it run.</td>
+<td>Nothing to do. Check the agent rules of your policy file if agents should run such deletes at once.</td>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
@@ -4741,8 +4816,8 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
-<td><strong>Action needed.</strong> <code>rke2.etcd-snapshot.save</code> is risk level <code>caution</code> and waits for a person to approve each call: from the web console, a person's token, an agent login and a hosted agent run. The snapshot runs as root and writes a file with all cluster data, Secrets too, on the server node. A standing grant of a service login still covers it. A run approval does not cover it.</td>
-<td>Tell the teams whose agents or runbooks save RKE2 snapshots that each call now waits for a person. Plan for a person to approve each call in the console or the CLI. A scheduled snapshot job of a service login needs a standing grant for <code>rke2.etcd-snapshot.save</code> (<code>meho service-principals grants list</code>). No schema action.</td>
+<td><strong>Action needed.</strong> <code>rke2.etcd-snapshot.save</code> is risk level <code>caution</code>. The snapshot runs as root and writes a file with all cluster data, Secrets too, on the server node. Its risk level decides when a call waits: a person in the web console runs it at once, an agent runs it when the agent rules let it, and a service login runs it under a standing grant or a run approval. Otherwise a person approves the call.</td>
+<td>Tell the teams whose agents or runbooks save RKE2 snapshots. A scheduled snapshot job of a service login needs a standing grant for <code>rke2.etcd-snapshot.save</code> (<code>meho service-principals grants list</code>). No schema action.</td>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
@@ -4848,6 +4923,11 @@ Rows of the next release are in this table at once.</p>
 <td><strong>v0.50.0</strong></td>
 <td>The new operation <code>vault.kv.read_hidden</code> returns the key names and version of a secret and never a value.</td>
 <td>Nothing to do.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td><strong>Action needed.</strong> <code>vault.kv.read</code> moves from risk level <code>safe</code> to <code>dangerous</code>, so a call of it waits for a person unless the agent rules, a standing grant or a run approval let it run. <code>vault.kv.read_hidden</code> returns the key names and version of a secret and never a value. The health check behind <code>meho status</code> reads its proof secret with <code>vault.kv.read_hidden</code>, so it runs at once as before.</td>
+<td>Tell the teams whose agents read Vault secrets to use <code>vault.kv.read_hidden</code> when they need only the key names.</td>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>

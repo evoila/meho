@@ -3656,8 +3656,8 @@ wire.</p>
   With the backplane switch <code>PREVIEW_TYPED_WRITES</code> on (off by default),
   every typed or composite write previews, also one that waits for
   approval only for some callers, and <code>targets.register</code>. There are two
-  exceptions. A write that is marked <code>safe</code> and needs no approval (for
-  example <code>gh.composite.issue_create</code>) stays <code>status: "unavailable"</code>. A
+  exceptions. A write that is marked <code>safe</code> and needs no approval stays
+  <code>status: "unavailable"</code>. A
   typed or composite operation that writes, makes, reads or uses a
   credential, is not destructive and has no safe preview of its own
   stays <code>status: "unavailable"</code> and gives no <code>preview_hash</code>. One with its

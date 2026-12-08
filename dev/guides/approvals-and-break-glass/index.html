@@ -3701,33 +3701,35 @@ silently. A change that needs approval does <strong>not</strong> run when you ca
 it. It <strong>waits</strong> in an approval queue and returns <code>awaiting_approval</code>.
 It runs only after a person approves it. What waits depends on how the
 call arrives:</p>
+<p>MEHO decides by the risk level in force of the call and by the kind of
+caller. With the default policy:</p>
 <ul>
 <li><strong>In the web interface:</strong> <code>safe</code> and <code>caution</code> operations run at once.
-  <code>dangerous</code> and <code>destructive</code> operations, and operations marked
-  <code>requires_approval</code>, wait for an approval click.</li>
+  <code>dangerous</code> and <code>destructive</code> operations wait for an approval click.</li>
 <li><strong>With a token, and for every agent:</strong> MCP (for example an AI tool),
   the <code>meho</code> command line and REST calls. This also holds for your own
   token. Only <code>safe</code> operations run at once. <code>caution</code>, <code>dangerous</code> and
   <code>destructive</code> operations wait for an approval click. MEHO does not try
   to tell who is behind a token, because an AI tool can use a person's
-  login.</li>
+  login. An admin's agent rules in the policy file may let agents run
+  <code>caution</code> or <code>dangerous</code> operations at once (see
+  <a href="../policy-file/">The policy file</a>).</li>
 <li><strong>Service principals</strong> (fixed automation, for example a build
-  pipeline) keep their own rule. A standing grant (a person's approval,
-  given in advance) lets their <code>caution</code> and <code>dangerous</code> changes run.
-  Without one, they wait. Their <code>destructive</code> changes always wait for a
-  person. Only a person makes a standing grant. For an operation that
-  needs the <strong>tenant_admin</strong> role (registering a target, changing the
-  topology), that person needs the <strong>tenant_admin</strong> role too.</li>
+  pipeline): a standing grant (a person's approval, given in advance) or
+  a run approval lets their <code>caution</code> and <code>dangerous</code> calls run. Without
+  one, they wait. <code>destructive</code> calls always wait for a person. Only a
+  person makes a standing grant. For an operation that needs the
+  <strong>tenant_admin</strong> role (registering a target, changing the topology),
+  that person needs the <strong>tenant_admin</strong> role too.</li>
 </ul>
-<p><strong>With the switch <code>CUSTOM_POLICY</code> on</strong>, the risk level decides, not the
-plain mark. A <code>safe</code> or <code>caution</code> operation marked <code>requires_approval</code>,
-with no other reason to wait, counts as <code>dangerous</code>. So it still waits for
-every caller as before, and search, the call contract and the preview show
-<code>dangerous</code>. Only an Admin approves another person's request for it. When
-a platform admin turned approval off for the operation, it keeps its
-level. An operation that waits for a reason (it reads or writes a
-credential, changes rights, connects to an address you give, or deletes)
-keeps its level and its wait.</p>
+<p><code>destructive</code> always waits, for every caller. An operation that the
+policy file names in <code>approvals.operations</code> waits for every caller. The
+risk level in force can be higher than the registered level: an admin's
+raise, a target marked high risk, a step of a multi-step operation, or
+the facts of an imported operation can raise it. A call whose input makes
+it a credential call or a delete counts at least as <code>dangerous</code>.
+An imported operation whose facts nobody confirmed waits on every call,
+and no grant covers it.</p>
 <p>Which kind of caller you are, and its name, is on
 <a href="../who-is-calling/">Who is calling</a>.</p>
 <p>Who may approve depends on the person's login group (see
@@ -3985,23 +3987,15 @@ own request.</p>
 such a change, these rules hold in every realm a Keycloak target
 manages, not only in MEHO's own login realm:</p>
 <ul>
-<li><strong>An admin makes it alone in the web console.</strong> An admin is a tenant
-  admin (<code>MEHO-Admins</code>) or a platform admin (<code>MEHO-Platform-Admins</code>).
-  When an admin starts the change with a click in the web console after
-  a fresh sign-in, it runs at once. No request waits. MEHO asks for the
-  same sign-in as for an approval in the web console. Without it, and
-  when MEHO cannot show on the approval card who the change gives rights
-  to, the call waits for an approval. In MEHO's own login realm only a
-  platform admin makes a change of rights alone (see below). The audit
-  row of the call says that it was a change of rights that an admin ran
-  at once in the web console, also in its main columns
-  (<code>policy_rule: default:rights_change.admin_in_web_console</code> and
-  <code>rights_change_run: admin_in_web_console</code>), so no second person
-  approved it.</li>
-<li><strong>Every other call waits.</strong> A call with a token waits: the command
-  line, REST and MCP, also the admin's own token. A call of an agent, a
-  service account or a hosted agent run waits. An Operator's call waits
-  too, also in the web console.</li>
+<li><strong>Every call follows its risk level, also an admin's own call in the
+  web console.</strong> An admin is a tenant admin (<code>MEHO-Admins</code>) or a platform
+  admin (<code>MEHO-Platform-Admins</code>). A change of rights is
+  <code>dangerous</code> on a normal target, and <code>destructive</code> on a target marked
+  high risk and inside MEHO. With the default policy every call of it
+  waits: a click in the web console, a call with a token (the command
+  line, REST and MCP), and a call of an agent, a service account or a
+  hosted agent run. An admin who started the change in the web console
+  approves the waiting request there (see the next point).</li>
 <li><strong>Only an admin approves a waiting change of rights, and only with a
   click in the web console.</strong> The admin may be the person who asked.
   MEHO then records it as a self-approval. In MEHO's own login realm
@@ -4014,9 +4008,9 @@ manages, not only in MEHO's own login realm:</p>
   as their own change. An Operator behind it never approves a change of
   rights. In MEHO's own login realm only a platform admin behind it may.</li>
 <li>An Operator cannot approve it.</li>
-<li>A standing grant or a run approval never covers it. Each call that
-  waits needs its own approval, also the call of an agent or a service
-  account.</li>
+<li>A standing grant or a run approval of a service account covers it
+  only while it is <code>dangerous</code>, never on a target marked high risk or
+  inside MEHO, and never a write in MEHO's own login realm.</li>
 <li>The break-glass switch never covers it.</li>
 </ul>
 <p>Some changes of rights always wait, also for an admin in the web console:
@@ -4301,54 +4295,10 @@ written to the audit log. Concretely:</p>
   delete can read that result.</li>
 </ul>
 <h2 id="sandbox-mode-one-exception-for-disposable-test-systems-only">Sandbox mode: one exception, for disposable test systems only<a class="headerlink" href="#sandbox-mode-one-exception-for-disposable-test-systems-only" title="Permanent link">&para;</a></h2>
-<p>A MEHO instance can run in <strong>sandbox mode</strong>. It is only for an instance
-that holds disposable test systems: systems built for one test and
-deleted after it. On such an instance a tenant admin may give a service
-principal a standing grant that also covers deletes, a <strong>delete grant</strong>.
-So an automated test run can build, change and delete its own test
-systems with no wait for a person. Every other instance keeps the rules
-above; it shows <code>"sandbox_mode": "off"</code> on <code>/ready</code> and in
-<code>meho status --json</code>. The normal <code>meho status</code> output shows a line only
-when sandbox mode is on.</p>
-<p>What stays the same on a sandbox:</p>
-<ul>
-<li>A person's delete still waits for approval under the group rules. An
-  agent's delete still waits for a person. A satellite runner never gets
-  a delete.</li>
-<li>A permanent delete under a delete grant still needs the preview hash
-  of its own preview and a blast-radius statement. MEHO checks both
-  before it records the grant as used, so a refused call leaves no
-  "auto-approved" record. The record of a used grant holds the hash and
-  the blast radius.</li>
-</ul>
-<p>How delete grants work:</p>
-<ul>
-<li>Only a tenant admin creates one, in the web console. The REST API and
-  the CLI refuse it, also with a person's token, unless the instance has
-  the chart value <code>sandboxMode.deleteGrantsFromApi: true</code>. Then a tenant
-  admin who signed in with <code>meho login</code> may create one through REST or
-  <code>meho service-principals grants create</code>, with the same checks.</li>
-<li>Every delete grant expires within 30 days. MEHO never renews one by
-  itself; the banner on every console page counts the delete grants that
-  expire within 7 days. A tenant admin renews the delete grants of one
-  service principal as a set, on the grant page: one new expiry for all
-  of them, and each one is checked like a new grant.</li>
-<li>Delete grants are kept in their own table. An older MEHO build never
-  reads it, so after a rollback every delete waits for a person again.</li>
-</ul>
-<p>How the mode is set:</p>
-<ul>
-<li>At install time, with the chart values <code>sandboxMode.enabled: true</code> and
-  <code>sandboxMode.confirmHost</code> equal to the instance's host name. The host
-  name must have a part that is exactly <code>sandbox</code> (for example
-  <code>meho.sandbox.example</code>). MEHO refuses to start otherwise.</li>
-<li>MEHO stores the mode in the database at the first start and refuses to
-  start when the stored mode differs from the setting. To change the
-  mode, install a new instance with a new database.</li>
-<li>Keep a sandbox on its own site: its own MEHO, Keycloak and Vault, only
-  disposable systems as targets, and no network route to any other
-  system. Those walls take the place of a person's approval.</li>
-</ul>
+<p>Since release 0.50, MEHO makes no delete grant, also in sandbox mode. At
+the first start of 0.50, every delete grant ended. A delete waits by its
+risk level, like every other call. For a test install, use test mode
+(below).</p>
 <h2 id="test-mode-one-switch-for-a-test-install">Test mode: one switch for a test install<a class="headerlink" href="#test-mode-one-switch-for-a-test-install" title="Permanent link">&para;</a></h2>
 <p>Test mode is for a test install only. It is off by default and holds for
 the whole install. With it on, one robot login approves waiting requests
@@ -4377,8 +4327,8 @@ refuses to start when test mode is on and no robot login is named.</p>
   <code>rule: test_mode:robot_approval</code>.</li>
 <li>The robot login keeps its role. A robot login with the Reader role
   cannot approve. The rules of <a href="#who-may-approve">Who may approve</a> hold.</li>
-<li>A direct console run of a dangerous setting (turning approval off, an
-  admin's own change of rights, a change of the policy) still asks the
+<li>A direct console run of a dangerous setting (for example turning
+  approval off) still asks the
   robot login for a fresh sign-in.</li>
 <li>Every other person keeps every sign-in rule.</li>
 <li>A decision made on someone else's instruction (<code>Instructed-by:</code>) is
@@ -4492,7 +4442,7 @@ pending. Add the missing line and try again. A reason can be at most
 </tr>
 <tr>
 <td>Solo deploy, a change of rights</td>
-<td><strong>MEHO-Admin</strong>: make it in the web console, where it runs at once, or approve your own waiting request there. See <a href="#changes-of-rights">Changes of rights</a></td>
+<td><strong>MEHO-Admin</strong>: ask for it, then approve your own waiting request in the web console. See <a href="#changes-of-rights">Changes of rights</a></td>
 </tr>
 <tr>
 <td>Genuine emergency, <code>safe</code> or <code>caution</code> change, and nobody in MEHO-Admins</td>

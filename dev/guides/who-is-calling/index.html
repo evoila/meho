@@ -2323,10 +2323,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#when-approval-is-turned-off-for-an-operation" class="md-nav__link">
+  <a href="#when-approval-is-turned-on-or-off-for-one-operation" class="md-nav__link">
     <span class="md-ellipsis">
       
-        When approval is turned off for an operation
+        When approval is turned on or off for one operation
       
     </span>
   </a>
@@ -3334,10 +3334,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#when-approval-is-turned-off-for-an-operation" class="md-nav__link">
+  <a href="#when-approval-is-turned-on-or-off-for-one-operation" class="md-nav__link">
     <span class="md-ellipsis">
       
-        When approval is turned off for an operation
+        When approval is turned on or off for one operation
       
     </span>
   </a>
@@ -3433,28 +3433,27 @@ whether a call runs at once or waits until a person approves it.</p>
 both get one name: service agent. The grants of the identity say what
 it may do.</p>
 <div class="admonition note">
-<p class="admonition-title">The names change nothing today</p>
+<p class="admonition-title">The names decide since release 0.50</p>
 <p>The three names come from the decision record
 <a href="https://github.com/evoila/meho/blob/main/docs/decisions/2026-11-25-custom-policy-model.md">The custom policy model</a>.
-Today they are names only. The rules in the table below are the
-rules MEHO uses now.</p>
+Since release 0.50, MEHO decides every call by the risk level in
+force and the kind of caller. The table below shows the default
+policy. An admin's agent rules in the policy file can let agents do
+more (see <a href="../policy-file/">The policy file</a>).</p>
 </div>
 <h2 id="the-kinds-of-caller">The kinds of caller<a class="headerlink" href="#the-kinds-of-caller" title="Permanent link">&para;</a></h2>
 <p>MEHO refuses some calls at once, with no approval request. Examples:
-the person's role is lower than the role the operation needs
-(registering a target needs <code>tenant_admin</code>), or the operation's own
-check of who may ask says no (for example an agent or an Operator who
-asks to sign a tool out). The table is about calls the caller may make.</p>
-<p>An operation marked <code>requires_approval</code> waits for approval, unless a
-row of the table names a case where it runs (for example a service
-account with a standing grant or a run approval for it), or a platform
-admin has turned approval off for it.</p>
+a person's role is lower than the role the operation needs
+(registering a target needs <code>tenant_admin</code>),
+or the operation's own check of who may ask says no (for example an
+agent or an Operator who asks to sign a tool out). The table is about
+calls the caller may make.</p>
 <table>
 <thead>
 <tr>
 <th>Who calls</th>
 <th>How MEHO knows</th>
-<th>What runs at once today</th>
+<th>What runs at once with the default policy</th>
 <th>Name</th>
 </tr>
 </thead>
@@ -3462,73 +3461,64 @@ admin has turned approval off for it.</p>
 <tr>
 <td>A person in the web console</td>
 <td>The person signed in to the web console. Only the console's own sign-in marks a call as "web console". No token can do that.</td>
-<td><code>safe</code> and <code>caution</code>. <code>dangerous</code> and <code>destructive</code> operations wait. So do operations marked <code>requires_approval</code>. A change of rights by an admin can run at once only when the admin starts it with a click in the web console after a fresh sign-in. In MEHO's own login realm only a platform admin's call can run at once. Every other change of rights waits for approval, for example a call with a token (also the admin's own), a call by an Operator in the web console, a call by an agent or in a hosted agent run, a call by a tenant admin in MEHO's own login realm, and a call whose approval card cannot be built. A <code>destructive</code> change of rights never runs at once. See <a href="../approvals-and-break-glass/#changes-of-rights">Changes of rights</a>.</td>
+<td><code>safe</code> and <code>caution</code>. <code>dangerous</code> and <code>destructive</code> operations wait. A change of rights waits also when an admin starts it with a click in the web console; the admin approves it there. See <a href="../approvals-and-break-glass/#changes-of-rights">Changes of rights</a>.</td>
 <td>person</td>
 </tr>
 <tr>
 <td>A person's tool: MCP (for example an AI assistant), the <code>meho</code> command line, or REST</td>
 <td>The person's own login, used by a tool. The token comes from the person's own sign-in.</td>
-<td>Only <code>safe</code> operations that need no approval run at once. A <code>safe</code> operation marked <code>requires_approval</code> waits too. Everything else waits.</td>
+<td>Only <code>safe</code> operations. Agent rules for <code>personal_agent</code> can let <code>caution</code> or <code>dangerous</code> run, but never above the person's role: Reader <code>safe</code>, Operator <code>caution</code>, Admin <code>dangerous</code>.</td>
 <td>personal agent</td>
 </tr>
 <tr>
 <td>An agent login</td>
 <td>An identity that an admin registered for an AI agent (<code>meho agent-principal register</code>). It has its own login and its own grants.</td>
-<td>Only <code>safe</code> operations that need no approval run at once. A <code>safe</code> operation marked <code>requires_approval</code> waits too. No grant lets a higher level run at once. A grant with the verdict <code>deny</code> refuses the call. A grant with the verdict <code>needs-approval</code> makes a <code>safe</code> call wait. An agent with the role <code>read_only</code> waits on a <code>safe</code> call, also with an <code>auto-execute</code> grant. The setting <code>AGENT_GRANT_REQUIRED</code> has three values: <code>off</code> (the default), <code>observe</code> (MEHO only logs the call that it would refuse) and <code>on</code> (a call that no grant covers is refused, also a <code>safe</code> one).</td>
+<td>Only <code>safe</code> operations. Agent rules for <code>service_agent</code> can let <code>caution</code> or <code>dangerous</code> run. A grant with the verdict <code>deny</code> refuses the call; no other grant makes a call run. The setting <code>AGENT_GRANT_REQUIRED</code> has three values: <code>off</code> (the default), <code>observe</code> (MEHO only logs the call that it would refuse) and <code>on</code> (a call that no grant covers is refused, also a <code>safe</code> one).</td>
 <td>service agent</td>
 </tr>
 <tr>
 <td>A service account</td>
 <td>An identity for a program that is not an AI, for example a build pipeline. It has its own login.</td>
-<td><code>safe</code> operations and <code>caution</code> operations that only read run at once, unless the operation is marked <code>requires_approval</code>. A call that writes or makes a credential, and an operation that runs a command as root on the host, wait also at the level <code>safe</code>. A person can limit the targets a service account may read. Then MEHO refuses each call of that account that would run at once (a <code>safe</code> call or a <code>caution</code> read) on a target outside the limit. A call with no target is refused the same way when the limit has no "no target" entry. A call that waits for approval (for example an operation marked <code>requires_approval</code>, or a change) still waits outside the limit. A <code>caution</code> change or a <code>dangerous</code> change runs at once when a standing grant covers it, or when a person approved the operation list of this automation run (a run approval). A standing grant and a run approval also let an operation marked <code>requires_approval</code> run at once. No grant and no run approval covers a call that shows a secret value, writes a credential or makes one; such a call waits. A read that hides every value or returns only names runs like any read of its risk level. A standing grant and a run approval also never cover: an operation that needs a person for each call; an operation that connects to an address the caller gives; an operation with the always-wait mark; an operation with a delete sign (for example the HTTP verb <code>DELETE</code>, also at level <code>dangerous</code>). Each of these waits for a person. A standing grant does cover an operation that runs a command as root on the host; a run approval does not. <code>destructive</code> always waits.</td>
+<td>Only <code>safe</code> operations, unless agent rules for <code>service_agent</code> let more run. A waiting <code>caution</code> or <code>dangerous</code> call runs when a standing grant covers it, or when a person approved the operation list of this automation run (a run approval). A person can limit the targets a service account may read. Then MEHO refuses each call of that account that would run at once on a target outside the limit, unless a grant or a run approval covers it. A call with no target is refused the same way when the limit has no "no target" entry.</td>
 <td>service agent</td>
 </tr>
 <tr>
 <td>A hosted agent run (experimental)</td>
-<td>MEHO runs the agent on its own server. A run started by hand (<code>meho agent run</code>) acts for the person who started it. MEHO checks the agent's grants and that person's rights. The stricter answer wins. A run that MEHO starts on its own (by the scheduler) uses the agent's own login and its grants, as in the agent login row. See <a href="../hosted-agents/#who-the-grants-apply-to">Who the grants apply to</a>.</td>
-<td>In both kinds of run, only <code>safe</code> operations that need no approval run at once. With <code>AGENT_GRANT_REQUIRED</code> on, a call that no grant of the agent covers is refused, also in a run started by hand.</td>
+<td>MEHO runs the agent on its own server. A run started by hand (<code>meho agent run</code>) acts for the person who started it. MEHO asks for the agent and for that person, and the stricter answer wins. A run that MEHO starts on its own (by the scheduler) uses the agent's own login, as in the agent login row. See <a href="../hosted-agents/#who-the-grants-apply-to">Who the grants apply to</a>.</td>
+<td>Only <code>safe</code> operations, unless agent rules for <code>service_agent</code> let more run. With <code>AGENT_GRANT_REQUIRED</code> on, a call that no grant of the agent covers is refused, also in a run started by hand.</td>
 <td>service agent</td>
 </tr>
 </tbody>
 </table>
-<h3 id="when-approval-is-turned-off-for-an-operation">When approval is turned off for an operation<a class="headerlink" href="#when-approval-is-turned-off-for-an-operation" title="Permanent link">&para;</a></h3>
-<p>Only a platform admin can turn approval off for an operation marked
-<code>requires_approval</code>, for the whole install or for one tenant's own copy
-of the operation.</p>
+<p>For every kind of caller:</p>
 <ul>
-<li>In the web console the platform admin gives a reason.</li>
-<li>On the command line and over REST the platform admin gives a reason
-  and must have signed in again a short time before (5 minutes by
-  default, the setting <code>PER_ACTION_SIGN_IN_MAX_AGE_SECONDS</code>).</li>
-<li>An AI tool over MCP cannot turn approval off.</li>
+<li><code>destructive</code> always waits for a person. No grant covers it.</li>
+<li>An operation named under <code>approvals.operations</code> of the policy file
+  always waits.</li>
+<li>A call whose input makes it a delete counts at least as <code>dangerous</code>.</li>
+<li>Some calls wait for a person on every call, and no agent rule, no
+  standing grant and no run approval covers them: a call that sets a
+  parameter marked "wait when set"; a call that handles a credential by
+  its input (for example a read inside a guest machine, a console, or a
+  read of stored secrets through a generic call); and an operation that
+  its connector marked "a person approves each call".</li>
+<li>An imported operation whose facts nobody confirmed waits on every
+  call, until a person confirms its group.</li>
 </ul>
-<p>With approval off, each row of the table applies as for an operation
-with no mark. For example:</p>
+<h3 id="when-approval-is-turned-on-or-off-for-one-operation">When approval is turned on or off for one operation<a class="headerlink" href="#when-approval-is-turned-on-or-off-for-one-operation" title="Permanent link">&para;</a></h3>
+<p>Since release 0.50, an edit of one operation stores only a risk level.</p>
 <ul>
-<li>a <code>safe</code> operation then runs at once;</li>
-<li>a <code>caution</code> operation runs at once for a person in the web console,
-  and a <code>caution</code> read also for a service account;</li>
-<li>at <code>caution</code>, a call by token, by an agent or in a hosted agent run
-  still waits;</li>
-<li>a <code>dangerous</code> operation still waits, except for a service account that
-  a standing grant or a run approval covers.</li>
+<li>"Approval on" is stored as a raise of the risk level to <code>destructive</code>.
+  Every call of the operation then needs a person. A <code>destructive</code> call
+  must send the hash of its preview, so a call of an operation that has
+  no preview with the "what else is affected" part is refused while the
+  raise is there. The upgrade converted the earlier edits the same way.</li>
+<li>"Approval off" stores nothing. It ends the raise to <code>destructive</code> of
+  the same scope, with the checks of who may do that. The upgrade cleared
+  every earlier "approval off" edit.</li>
 </ul>
-<p>Approval cannot be turned off for a <code>destructive</code> operation, for a
-change of rights, or for an operation that connects to an address the
-caller gives.</p>
-<p>With approval off, nothing of this changes:</p>
-<ul>
-<li>A call that writes or makes a credential waits for a person when an
-  agent or a service account sends it, at every risk level and with any
-  grant. MEHO's built-in operations that write or make a credential wait
-  for a person from every caller.</li>
-<li>MEHO shows secret values only in the web console, to a signed-in
-  person. A call that asks to show hidden values (<code>reveal_secret</code>) from
-  a person's token, a service account or an agent is refused and does
-  not run, also in a hosted agent run.</li>
-<li>In the web console, a credential read that shows the secret value (for
-  example <code>vault.kv.read</code>) waits for a second person.</li>
-</ul>
+<p>To make an operation wait for a person without that raise, name it under
+<code>approvals.operations</code> of the policy file.</p>
 <h2 id="rules-for-every-kind-of-caller">Rules for every kind of caller<a class="headerlink" href="#rules-for-every-kind-of-caller" title="Permanent link">&para;</a></h2>
 <ul>
 <li>A person approves in the web console, or on the command line after a
@@ -3543,20 +3533,14 @@ caller gives.</p>
   See <a href="../approvals-and-break-glass/#changes-of-rights">Changes of rights</a>.</li>
 <li>An agent, a service account and a runner never approve, on no path.
   Approve and reject have no MCP tool.</li>
-<li>A <code>destructive</code> operation always waits for a person. The one exception
-  is an install in sandbox mode: there, a delete grant can let a service
-  account delete with no person. See
-  <a href="../approvals-and-break-glass/#sandbox-mode-one-exception-for-disposable-test-systems-only">Sandbox mode</a>.</li>
+<li>A <code>destructive</code> operation always waits for a person, for every caller.
+  No grant covers it.</li>
 <li>MEHO shows secret values only in the web console, to a signed-in
   person. A call that asks to show hidden values (<code>reveal_secret</code>) from
   a person's token, a service account or an agent is refused and does
   not run, also in a hosted agent run. In the web console, a credential
   read that shows the secret value (for example <code>vault.kv.read</code>) waits
   for a second person.</li>
-<li>A call that writes or makes a credential waits for a person when an
-  agent or a service account sends it, at every risk level and with any
-  grant. MEHO's built-in operations that write or make a credential wait
-  for a person from every caller.</li>
 <li>A read that hides every value follows the normal rules.</li>
 <li>Who may approve which request is in
   <a href="../approvals-and-break-glass/#who-may-approve">Who may approve</a>.</li>
@@ -3583,8 +3567,7 @@ own. It has none of the three names.</p>
   starts and the caller has chosen a tenant. The row holds the name and
   version that the tool sends about itself. They are empty when the tool
   sends none.</li>
-<li>With the setting <code>CUSTOM_POLICY</code> on, the audit row names the kind of
-  caller in <code>caller_kind</code>: <code>person</code>, <code>personal_agent</code>, <code>service_agent</code>,
+<li>The audit row names the kind of caller in <code>caller_kind</code>: <code>person</code>, <code>personal_agent</code>, <code>service_agent</code>,
   <code>runner</code> or <code>system</code> (MEHO's own work). The row of a personal agent
   also has the block <code>caller</code>: the login client (<code>azp</code>) and, in an MCP
   session, the tool name. The tool name is what the tool reports about

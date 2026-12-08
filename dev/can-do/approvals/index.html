@@ -3360,20 +3360,19 @@ the request, answers <code>awaiting_approval</code>, and changes nothing on the
 system. The request runs only after a person approves it. The approver
 sees what will run, on which system and at which risk level. The audit
 log records who approved, how, and when.</p>
-<p>What waits depends on how the call arrives:</p>
+<p>What waits depends on the risk level of the call and on how the call
+arrives. With the default policy:</p>
 <ul>
 <li><strong>Web interface:</strong> <code>safe</code> and <code>caution</code> operations run at once.
-  <code>dangerous</code> and <code>destructive</code> operations wait, and so does any
-  operation marked <code>requires_approval</code>.</li>
+  <code>dangerous</code> and <code>destructive</code> operations wait.</li>
 <li><strong>A token, and every agent</strong> (MCP, the <code>meho</code> command line and REST):
-  only <code>safe</code> operations run at once. Every other change waits.</li>
+  only <code>safe</code> operations run at once. Every other change waits. An admin
+  can write agent rules in the policy file that let agents run
+  <code>caution</code> or <code>dangerous</code> changes.</li>
 <li><strong>Service principals</strong> (fixed automation, for example a build
-  pipeline) keep a rule of their own. A standing grant, which a person
-  makes in advance, lets their <code>caution</code> and <code>dangerous</code> changes run. A
-  <code>destructive</code> change waits for a person. The one exception is an
-  instance in sandbox mode, which holds only disposable test systems.
-  There a tenant admin may give a service principal a standing grant
-  that also covers deletes.</li>
+  pipeline): a standing grant, which a person makes in advance, or a run
+  approval lets their <code>caution</code> and <code>dangerous</code> changes run.</li>
+<li>A <code>destructive</code> change always waits for a person, for every caller.</li>
 </ul>
 <p>Which kind of caller you are, and its name, is on
 <a href="../../guides/who-is-calling/">Who is calling</a>.</p>
@@ -3391,7 +3390,8 @@ log records who approved, how, and when.</p>
   own change in three cases only:<ul>
 <li>A member of the <code>MEHO-Admins</code> group may approve their own change at every risk level. A
   change of rights is approved only with a click in the web console, by an admin, who may
-  be the person who asked. An admin's own change of rights in the web console runs at once.
+  be the person who asked. An admin's own change of rights in the web console waits like
+  every other call; the admin then approves it there.
   See <a href="../../guides/approvals-and-break-glass/#changes-of-rights">Approvals and break-glass</a>.</li>
 <li>An operator or an admin may approve their own <code>caution</code> change
   when it waited only because they sent it with a token. This works

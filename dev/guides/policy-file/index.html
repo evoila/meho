@@ -3691,6 +3691,11 @@ tenant's own file cannot set <code>taxonomy.default</code>.</p>
   operation, or a mix. <code>*</code> is any text, <code>?</code> is one character.</li>
 <li>An entry sets one or more of: <code>category</code>, <code>labels</code>, <code>risk</code>
   (<code>safe</code>, <code>caution</code>, <code>dangerous</code>, <code>destructive</code>) and <code>always_wait</code>.</li>
+<li>Since release 0.50, <code>risk</code> and <code>always_wait</code> no longer decide whether a
+  call runs or waits. The decision reads only the parts <code>agents</code>,
+  <code>limits</code> and <code>approvals</code>. To raise the level of an operation, make a
+  raise for it (<code>meho connector edit-op</code>). To make it wait on every call,
+  name it under <code>approvals.operations</code>.</li>
 <li><code>labels</code> follow the same rules as a single label change: at most 32
   labels, a key of 1 to 63 characters, a value of 1 to 255 characters.</li>
 </ul>
@@ -3932,16 +3937,16 @@ agent:</p>
   platform admin sets the outer limit; a tenant's file stays inside it."</li>
 <li>Only a platform admin imports the install's file:
   <code>meho policy import FILE --scope install</code>. The import is a change of the
-  policy. In the web console it runs at once after a fresh sign-in. With
-  a token it waits until a platform admin approves it in the web console.
+  policy. It waits until a platform admin approves it in the web console,
+  also when a platform admin asked for it there.
   An agent, a service login or a hosted agent run cannot ask for it.</li>
 <li><code>meho policy export --scope install</code> writes the <code>limits</code> part. An
   exported file imports again with "No change.".</li>
 <li>If MEHO cannot read a stored limit, it uses <code>safe</code>, the strictest
   limit, and logs one warning that names the place. Import the install's
   file again to fix it.</li>
-<li>No call decision reads the limit: every call gets the same answer as
-  without it.</li>
+<li>Since release 0.50, the decision of every call reads the limit: an
+  agent rule counts only up to it.</li>
 </ul>
 <p>The <code>limits</code> part is accepted with the setting <code>CUSTOM_POLICY</code> on or off.</p>
 <h2 id="rules-for-agents">Rules for agents<a class="headerlink" href="#rules-for-agents" title="Permanent link">&para;</a></h2>
@@ -3981,9 +3986,14 @@ service agent is an agent login, a service login or a hosted agent run.</p>
 <li>A rule with <code>connectors</code> counts only for those connectors, and wins
   over a rule without <code>connectors</code>. Between two rules that fit equally,
   the stricter one wins.</li>
-<li>An operation that gives or takes rights in a target system waits. It
-  runs at once only under a rule with <code>connectors</code> and
-  <code>rights_changes: allow</code>, and only for those connectors.</li>
+<li>The key <code>rights_changes</code> has no effect any more (since release 0.50).
+  A stored file with it stays valid. A change of rights is <code>dangerous</code> on
+  a normal target, and <code>destructive</code> on a target marked high risk and
+  inside MEHO. So a rule that lets <code>dangerous</code> run can let it run on a
+  normal target.</li>
+<li>When MEHO decides a call, a rule counts for a risk level only when the
+  rules let every role that can reach that level run it, on every
+  connector. A rule with <code>connectors</code> can only make that stricter.</li>
 <li>The part holds at most 200 rules. A file with more is refused.</li>
 <li>With the setting <code>CUSTOM_POLICY</code> on, the import plan (the preview and
   the approval card) shows, for each role, the operations that a personal
@@ -4018,10 +4028,9 @@ service agent is an agent login, a service login or a hosted agent run.</p>
   the recorded value with the install's stored policy and refuses the run
   when they differ: "The install's policy changed since this request was
   planned. Ask again." Nothing is stored.</li>
-<li>Setting the rules is a change of the policy. In the web console, an
-  Admin who signed in again just before runs the import in the Run
-  window, and it runs at once. With a token it waits until an Admin
-  approves it in the web console. An agent, a service login or a hosted
+<li>Setting the rules is a change of the policy. The import waits until an
+  Admin approves it in the web console, also when the Admin asked for it
+  in the Run window there. An agent, a service login or a hosted
   agent run cannot ask for it.</li>
 <li><code>meho policy export</code> writes the <code>agents</code> part. An exported file imports
   again with "No change.", with or without stored bindings.</li>
@@ -4037,8 +4046,10 @@ service agent is an agent login, a service login or a hosted agent run.</p>
 <li>If MEHO cannot read the stored rules, no rule counts, and MEHO logs one
   warning. Import the tenant's file again to fix it: the plan shows each
   stored rule it cannot read as removed.</li>
-<li>Every call gets the same answer with or without the rules. A personal
-  agent runs only <code>safe</code> operations at once.</li>
+<li>Since release 0.50, the decision of every call reads the rules. With
+  no rule, an agent runs only <code>safe</code> operations at once. An operation
+  whose code leaves out one of its facts (every connector package
+  operation today) reads no rule: it runs as with no rule.</li>
 </ul>
 <p>The <code>agents</code> part is accepted, shown in the plan and exported with the
 setting <code>CUSTOM_POLICY</code> on or off. The list of what runs at once needs the
@@ -4076,13 +4087,18 @@ risk level or for one operation:</p>
 <li><code>meho policy diff</code> prints each entry the file adds, changes or removes,
   and <code>meho policy export</code> writes the part.</li>
 <li>The part is accepted with the setting <code>CUSTOM_POLICY</code> on or off.</li>
-<li>No call decision reads the part yet: every call gets the same answer
-  with or without it.</li>
+<li>Since release 0.50, the decision of every call reads <code>operations</code>: a
+  named operation waits for every caller, and no rule, standing grant or
+  run approval lets it run.</li>
 </ul>
 <h2 id="risk-level-edits-in-the-file">Risk-level edits in the file<a class="headerlink" href="#risk-level-edits-in-the-file" title="Permanent link">&para;</a></h2>
 <p>An admin can raise the risk level of one operation, or make it ask for
 approval, in the web console or with <code>meho connector edit-op</code>. Each such
-change is a risk-level edit. With the setting <code>CUSTOM_POLICY</code> on,
+change is a risk-level edit. Since release 0.50 an edit stores only a risk
+level: "approval on" is stored as a raise to <code>destructive</code> (every call
+needs a person, and a call must send the hash of its preview), and
+"approval off" stores nothing and ends that raise. To make one operation
+wait for a person at its own level, name it under <code>approvals.operations</code>. With the setting <code>CUSTOM_POLICY</code> on,
 <code>meho policy export</code> also writes these edits, in the part <code>risk_levels</code>.
 So you keep them in the file, next to the rest of the policy.</p>
 <div class="highlight"><pre><span></span><code><span class="nt">risk_levels</span><span class="p">:</span>
@@ -4243,8 +4259,8 @@ meho<span class="w"> </span>policy<span class="w"> </span>explain<span class="w"
 <li><code>operation_param_check</code>: the operation's own check of its parameters
     before the call waits (for example, a user write that names two
     different users).</li>
-<li><code>destructive_preview_binding</code>: a <code>destructive</code> call waits, or runs
-    at once with a delete grant, only with the hash of a matching preview.</li>
+<li><code>destructive_preview_binding</code>: a call of an operation registered as
+    <code>destructive</code> waits only with the hash of a matching preview.</li>
 <li><code>permission_preflight</code>: the operation asks the vendor whether its
     login may do the write.</li>
 <li><code>idempotency_key</code>: another waiting call holds the same idempotency
@@ -4317,9 +4333,9 @@ meho<span class="w"> </span>policy<span class="w"> </span>carry-over<span class=
   warning. As
   <code>destructive</code>, a step is refused, not held for approval, so such a run
   stops at that step;</li>
-<li>a warning when the install is in sandbox mode. There a delete grant of
-  a service login can cover some <code>destructive</code> operations, but not every
-  one;</li>
+<li>a warning when the install is in sandbox mode. Before release 0.50, a
+  delete grant of a service login could cover some <code>destructive</code>
+  operations there; MEHO makes no delete grant any more;</li>
 <li>that, as <code>destructive</code>, a call needs a matching preview first. A call
   without one is refused.</li>
 </ul>

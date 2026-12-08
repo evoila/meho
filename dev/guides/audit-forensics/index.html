@@ -3464,7 +3464,7 @@ behind a single dispatch — one level below the audit row — see the
 </tr>
 <tr>
 <td><code>policy_rule</code></td>
-<td>the rule behind the verdict, as <code>&lt;source&gt;:&lt;rule id&gt;</code>, for example <code>floor:destructive_waits</code>. With <code>CUSTOM_POLICY</code> on, it names the rule that decided. When the policy evaluator gave another answer, it is <code>gate:&lt;verdict&gt;</code> (<code>run</code>, <code>wait</code> or <code>deny</code>), and <code>payload.policy_rule_shadow</code> holds the evaluator's rule. With <code>CUSTOM_POLICY</code> off, it is filled only while <code>POLICY_ENGINE_SHADOW</code> is on, and then ends with <code>(shadow)</code>: the evaluator matched the rule, but it did not decide. All rule ids: <a href="https://github.com/evoila/meho/blob/main/docs/codebase/policy-evaluator.md#the-rule-ids-on-the-audit-row"><code>docs/codebase/policy-evaluator.md</code></a></td>
+<td>the rule behind the verdict, as <code>&lt;source&gt;:&lt;rule id&gt;</code>, for example <code>model:destructive_waits</code>. Since release 0.50 it names the rule of the policy model that decided, on every row, with no switch. An older row can hold a rule of the evaluator (<code>floor:...</code>, <code>gate:&lt;verdict&gt;</code>, or a rule that ends with <code>(shadow)</code>). All rule ids: <a href="https://github.com/evoila/meho/blob/main/docs/codebase/policy-evaluator.md#the-rule-ids-on-the-audit-row"><code>docs/codebase/policy-evaluator.md</code></a></td>
 </tr>
 <tr>
 <td><code>agent_session_id</code></td>
@@ -3492,7 +3492,7 @@ behind a single dispatch — one level below the audit row — see the
 </tr>
 <tr>
 <td><code>caller_kind</code></td>
-<td>the kind of caller, written only while <code>CUSTOM_POLICY</code> is on: <code>person</code> (the web console), <code>personal_agent</code> (a person's token: the command line, REST or MCP), <code>service_agent</code> (an agent or service login, and every hosted or scheduled agent run), <code>runner</code>, or <code>system</code> (MEHO's own work). A <code>personal_agent</code> row also has <code>payload.caller</code>: the login client (<code>azp</code>) and the <code>tool</code> name that an MCP client reports about itself (empty outside MCP). The row of a call that runs after an approval names the kind of who runs it, the same login as <code>principal_sub</code>. The answer has no <code>caller_kind</code> field for a row without a kind (an older row, or the switch was off)</td>
+<td>the kind of caller, written on every row since release 0.50: <code>person</code> (the web console), <code>personal_agent</code> (a person's token: the command line, REST or MCP), <code>service_agent</code> (an agent or service login, and every hosted or scheduled agent run), <code>runner</code>, or <code>system</code> (MEHO's own work). A <code>personal_agent</code> row also has <code>payload.caller</code>: the login client (<code>azp</code>) and the <code>tool</code> name that an MCP client reports about itself (empty outside MCP). The row of a call that runs after an approval names the kind of who runs it, the same login as <code>principal_sub</code>. The answer has no <code>caller_kind</code> field for a row without a kind (an older row)</td>
 </tr>
 <tr>
 <td><code>method</code> / <code>path</code> / <code>status_code</code> / <code>duration_ms</code> / <code>payload</code></td>

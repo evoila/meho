@@ -45,14 +45,14 @@ from tests._hard_to_undo_helpers import TENANT, add_connector, seed_target
 from tests._policy_doors_helpers import (
     CALLER_KIND,
     DOOR_ROLE_REFUSAL,
-    READER_CHANGE,
+    DOOR_ROLE_REFUSAL_HTTP,
     Doors,
     check_call_row,
     doors_env,
     seed_tenant,
 )
 from tests.approval_table import register_all_descriptors
-from tests.test_policy_doors_grid import READER_DOOR_REFUSAL_UNTIL_7977
+from tests.test_policy_doors_grid import READER_CHANGE, READER_DOOR_REFUSAL_UNTIL_7977
 from tests.test_policy_doors_grid import _grid as grid_cells
 from tests.test_policy_switch_cells import _CONNECTOR, _NONE, _PRODUCT, _register
 
@@ -129,11 +129,13 @@ def test_a_reader_s_read_above_safe(
 ) -> None:
     doors = Doors(column, "Reader")
     got = doors.ask(door, _call(built_in, op_id))
+    found = (got.answer, got.reason, got.http_status)
+    by_role = DOOR_ROLE_REFUSAL_HTTP[door]
     if (op_id, column, "Reader", door) in READER_DOOR_REFUSAL_UNTIL_7977:
-        assert (got.answer, got.reason) == ("refuse", DOOR_ROLE_REFUSAL[door]), got
+        assert found == ("refuse", DOOR_ROLE_REFUSAL[door], by_role), got
         return
     if op_id == "targets.probe":
-        assert (got.answer, got.reason) == ("refuse", READER_CHANGE), got
+        assert found == ("refuse", READER_CHANGE, by_role), got
         return
     assert (got.answer, got.reason) == ("wait", ""), got
     check_call_row(

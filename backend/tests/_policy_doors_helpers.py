@@ -20,12 +20,14 @@ and ``/preview`` (what the command line sends), MCP ``call_operation`` and
 ``/ui/operations/preview``.
 
 Every door gives an :class:`Answer`: ``run``, ``wait`` or ``refuse``, and for
-a refusal the reason code of the door. Only the exact statuses of the routes
-count. Every other answer (an error status, a failed operation, an unknown
-HTTP code) comes back as ``error: ...`` with its text, so it never equals an
-expected answer. The console preview page shows the request, not the answer,
-so that door gives ``shown``; the audit row of the preview request names the
-rule that decided.
+a refusal the reason code of the door, with the HTTP code of the answer.
+Only the exact values of the routes count. Every other answer (an error
+status, a failed operation, an unknown HTTP code, a value the route does not
+define, an MCP result whose ``isError`` flag does not fit its status) comes
+back as ``error: ...`` with its text, so it never equals an expected answer.
+The console preview page shows the request, not the answer, so that door
+gives ``shown``; the audit row of the preview request names the rule that
+decided.
 
 :func:`check_call_row` and :func:`check_preview_row` read the audit row of
 one request: the row the door names, with the caller, the kind of caller
@@ -54,7 +56,6 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import ApprovalRequest, AuditLog, Tenant
 from meho_backplane.main import app as main_app
-from meho_backplane.operations.role_floors import READER_CHANGE_SENTENCE
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
 from meho_backplane.ui.auth.flow import clear_discovery_cache, reset_verifier_store_for_testing
@@ -105,11 +106,21 @@ DOOR_ROLE_REFUSAL: Final[dict[str, str]] = {
     "mcp_preview": "forbidden: 'preview_operation' requires a higher role",
 }
 
-#: The refusal of a Reader's call that asks for a change: the code and its sentence.
-READER_CHANGE: Final[str] = f"insufficient_role: {READER_CHANGE_SENTENCE}"
+#: The HTTP code of a door's refusal by role. An MCP tool refuses inside an HTTP 200 answer.
+DOOR_ROLE_REFUSAL_HTTP: Final[dict[str, int]] = {
+    "console_call": 403,
+    "console_preview": 403,
+    "rest_call": 403,
+    "rest_preview": 403,
+    "rest_explain": 403,
+    "mcp_call": 200,
+    "mcp_preview": 200,
+}
 
 #: How an MCP tool error starts when the tool refuses the caller's role.
 _MCP_ROLE_REFUSALS: Final[tuple[str, ...]] = ("forbidden: ", "insufficient_role: ")
+#: The statuses of a result that an MCP tool marks as a tool error (``isError``).
+_MCP_TOOL_ERRORS: Final[frozenset[str]] = frozenset({"error", "denied", "rate_limited"})
 #: The ``sub`` of each machine login; the switch's token helper uses these.
 _SUB: Final = {"agent_login": _AGENT, "service_login": _SERVICE}
 
@@ -121,18 +132,25 @@ class Answer:
     ``answer`` is ``run``, ``wait``, ``refuse`` or ``shown``. Any other text
     starts with ``error:`` and is never an expected answer. ``reason`` is
     the reason code of a refusal. ``audit_id`` is the audit row the door
-    names for the call, ``request_id`` the id of the HTTP request.
+    names for the call, ``request_id`` the id of the HTTP request and
+    ``http_status`` its HTTP code; a call in process has neither.
     """
 
     answer: str
     reason: str = ""
     audit_id: str | None = None
     request_id: str | None = None
+    http_status: int | None = None
     body: Any = field(default=None, repr=False)
 
     @property
     def preview_hash(self) -> str:
-        """The preview hash a preview door gave, or an empty text."""
+        """The preview hash a preview door gave, or an empty text.
+
+        An error has none, also when its body holds a hash.
+        """
+        if self.answer.startswith("error:"):
+            return ""
         if isinstance(self.body, dict):
             return str(self.body.get("preview_hash") or "")
         found = re.search(r'name="preview_hash" value="([0-9a-f]{64})"', str(self.body))
@@ -263,20 +281,10 @@ class Doors:
             },
             mcp=True,
         )
-        request_id = response.headers.get("x-request-id")
         body = _json(response)
-        if response.status_code != 200 or not isinstance(body, dict):
-            return _error(f"mcp http {response.status_code}", body)
-        if "error" in body:
-            message = str((body["error"] or {}).get("message", ""))
-            if message.startswith(_MCP_ROLE_REFUSALS):
-                # The tool refuses the role: the same as a 403 on REST.
-                return Answer("refuse", message, request_id=request_id, body=body)
-            return _error("mcp error", body)
-        content = (body.get("result") or {}).get("structuredContent")
-        if not isinstance(content, dict):
-            return _error("mcp result", body)
-        return replace(read(content), request_id=request_id)
+        if response.status_code != 200:
+            return _of(response, _error(f"mcp http {response.status_code}", body))
+        return _of(response, read_mcp(body, read))
 
     def approve(self, request_id: str) -> tuple[int, Any]:
         """This login approves the stored request over REST, as an approver.
@@ -348,17 +356,13 @@ class Doors:
         headers = {"X-CSRF-Token": csrf, "HX-Request": "true"}
         path = "/ui/operations/call" if door == "console_call" else "/ui/operations/preview"
         response = self.client.post(path, data=form, headers=headers)
-        request_id = response.headers.get("x-request-id")
         if response.status_code == 403:
-            return _door_refusal(_json(response), request_id)
+            return _of(response, _door_refusal(_json(response)))
         if response.status_code != 200:
-            return _error(f"http {response.status_code}", response.text)
+            return _of(response, _error(f"http {response.status_code}", response.text))
         read = _read_run_page if door == "console_call" else _read_preview_page
-        return replace(
-            read(response.text),
-            request_id=request_id,
-            audit_id=response.headers.get("meho-audit-id"),
-        )
+        answer = replace(read(response.text), audit_id=response.headers.get("meho-audit-id"))
+        return _of(response, answer)
 
 
 def _json(response: Any) -> Any:
@@ -368,24 +372,59 @@ def _json(response: Any) -> Any:
         return response.text
 
 
+def _of(response: Any, answer: Answer) -> Answer:
+    """*answer* with the id and the HTTP code of the request that gave it."""
+    return replace(
+        answer,
+        request_id=response.headers.get("x-request-id"),
+        http_status=int(response.status_code),
+    )
+
+
 def _rest(response: Any, read: Callable[[dict[str, Any]], Answer]) -> Answer:
-    request_id = response.headers.get("x-request-id")
     body = _json(response)
     if response.status_code == 403:
-        return _door_refusal(body, request_id)
+        return _of(response, _door_refusal(body))
     if response.status_code != 200 or not isinstance(body, dict):
-        return _error(f"http {response.status_code}", body)
-    return replace(read(body), request_id=request_id)
+        return _of(response, _error(f"http {response.status_code}", body))
+    return _of(response, read(body))
 
 
-def _door_refusal(body: Any, request_id: str | None) -> Answer:
+def _door_refusal(body: Any) -> Answer:
     """A 403 of a route: its ``detail`` code, with the sentence when the route gives one."""
     if not isinstance(body, dict) or not isinstance(body.get("detail"), str):
         return _error("http 403", body)
     reason = body["detail"]
     if body.get("message"):
         reason = f"{reason}: {body['message']}"
-    return Answer("refuse", reason, request_id=request_id, body=body)
+    return Answer("refuse", reason, body=body)
+
+
+def read_mcp(body: Any, read: Callable[[dict[str, Any]], Answer]) -> Answer:
+    """The answer of an MCP ``tools/call``; *read* reads the result of the tool.
+
+    The tool sets ``isError`` for a result with the status ``denied``,
+    ``error`` or ``rate_limited``, and for no other. A result whose flag
+    does not fit its status is an error, never an answer.
+    """
+    if not isinstance(body, dict):
+        return _error("mcp answer", body)
+    if "error" in body:
+        error = body["error"]
+        message = str(error.get("message", "")) if isinstance(error, dict) else ""
+        if message.startswith(_MCP_ROLE_REFUSALS):
+            # The tool refuses the role: the same as a 403 on REST.
+            return Answer("refuse", message, body=body)
+        return _error("mcp error", body)
+    result = body.get("result")
+    content = result.get("structuredContent") if isinstance(result, dict) else None
+    if not isinstance(result, dict) or not isinstance(content, dict):
+        return _error("mcp result", body)
+    flag = result.get("isError")
+    failed = content.get("status") in _MCP_TOOL_ERRORS
+    if flag is not failed:
+        return _error(f"mcp isError {flag!r} with status {content.get('status')}", body)
+    return read(content)
 
 
 def read_call(body: dict[str, Any]) -> Answer:
@@ -420,12 +459,13 @@ def read_preview(body: dict[str, Any]) -> Answer:
 
 
 def read_explain(body: dict[str, Any]) -> Answer:
+    """The answer of explain: the route gives ``run``, ``wait`` or ``deny``, and no other value."""
     if body.get("status") != "ok" or body.get("error") is not None:
         return _error(f"explain status {body.get('status')}", body)
     answer = body.get("answer")
     if answer in ("run", "wait"):
         return Answer(str(answer), body=body)
-    if answer == "refuse":
+    if answer == "deny":
         return Answer("refuse", str((body.get("today") or {}).get("reason") or ""), body=body)
     return _error(f"explain answer {answer}", body)
 

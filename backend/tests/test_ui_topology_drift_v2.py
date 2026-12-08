@@ -728,6 +728,102 @@ async def test_compute_graph_drift_enforces_ghost_caps_and_scan_truncation(
     assert len(drift.removed_edges) == 2
 
 
+@pytest.mark.asyncio
+async def test_compute_graph_drift_marks_window_capped_when_only_ghost_limits_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The removed-node and removed-edge limits alone set the capped mark."""
+    now = datetime.now(UTC)
+    since = now - timedelta(hours=24)
+    tenant_id = uuid.uuid4()
+    anchor_id = uuid.uuid4()
+
+    monkeypatch.setattr(drift_mod, "_MAX_GHOST_NODES", 3)
+    monkeypatch.setattr(drift_mod, "_MAX_GHOST_EDGES", 2)
+
+    removed_node_ids = [uuid.uuid4() for _ in range(6)]
+    maker = get_sessionmaker()
+    async with maker() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug=f"drift-lim-{tenant_id.hex[:6]}", name="Drift Lim"))
+        await session.flush()
+        session.add(
+            GraphNode(
+                id=anchor_id,
+                tenant_id=tenant_id,
+                kind="host",
+                name="host-lim",
+                source="auto",
+                properties={},
+                discovered_by="vmware",
+                first_seen=now - timedelta(days=1),
+                last_seen=now,
+            )
+        )
+        await session.flush()
+        for idx, rid in enumerate(removed_node_ids):
+            session.add(
+                GraphNodeHistory(
+                    tenant_id=tenant_id,
+                    node_id=None,
+                    change_kind=GraphHistoryChangeKind.REMOVED.value,
+                    valid_from=now - timedelta(minutes=60 - idx),
+                    snapshot={
+                        "before": {"id": str(rid), "name": f"vm-lim-{idx}", "kind": "vm"},
+                        "after": None,
+                    },
+                )
+            )
+        for idx, rid in enumerate(removed_node_ids[-3:]):
+            session.add(
+                GraphEdgeHistory(
+                    tenant_id=tenant_id,
+                    edge_id=None,
+                    change_kind=GraphHistoryChangeKind.REMOVED.value,
+                    valid_from=now - timedelta(minutes=10 - idx),
+                    snapshot={
+                        "before": {
+                            "id": str(uuid.uuid4()),
+                            "from_node_id": str(rid),
+                            "to_node_id": str(anchor_id),
+                            "kind": "runs-on",
+                        },
+                        "after": None,
+                    },
+                )
+            )
+
+    async def _drift() -> Any:
+        async with maker() as session:
+            return await compute_graph_drift(
+                session,
+                tenant_id=tenant_id,
+                live_node_ids={anchor_id},
+                live_edge_ids=set(),
+                window="24h",
+                since=since,
+                target_group_by_id={},
+            )
+
+    # Both limits cut; the history scan limit (2000) is far away.
+    drift = await _drift()
+    assert drift.summary["removed"] == 3
+    assert drift.summary["edges_removed"] == 2
+    assert drift.truncated is True
+
+    # Only the removed-edge limit cuts.
+    monkeypatch.setattr(drift_mod, "_MAX_GHOST_NODES", 10)
+    drift = await _drift()
+    assert drift.summary["removed"] == 6
+    assert drift.summary["edges_removed"] == 2
+    assert drift.truncated is True
+
+    # No limit cuts: no mark.
+    monkeypatch.setattr(drift_mod, "_MAX_GHOST_EDGES", 10)
+    drift = await _drift()
+    assert drift.summary["edges_removed"] == 3
+    assert drift.truncated is False
+
+
 # ---------------------------------------------------------------------------
 # End-to-end HTTP TestClient tests
 # ---------------------------------------------------------------------------

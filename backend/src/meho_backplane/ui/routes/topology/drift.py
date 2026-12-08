@@ -468,13 +468,16 @@ def _build_removed_node_elements(
     *,
     excluded_ids: set[uuid.UUID],
     target_group_by_id: dict[uuid.UUID, str],
-) -> tuple[list[dict[str, object]], set[uuid.UUID]]:
+) -> tuple[list[dict[str, object]], set[uuid.UUID], bool]:
+    """Return the removed-node elements, their ids, and whether the limit cut the list."""
     removed_nodes: list[dict[str, object]] = []
     ghost_node_ids: set[uuid.UUID] = set()
+    cut = False
     for nid, (before, removed_at, _) in candidates.items():
         if nid in excluded_ids:
             continue
         if len(removed_nodes) >= _MAX_GHOST_NODES:
+            cut = True
             break
         node_kind = str(before.get("kind") or "resource")
         node_name = str(before.get("name") or str(nid))
@@ -507,7 +510,7 @@ def _build_removed_node_elements(
             }
         )
         ghost_node_ids.add(nid)
-    return removed_nodes, ghost_node_ids
+    return removed_nodes, ghost_node_ids, cut
 
 
 def _fold_live_edge_history(
@@ -572,12 +575,15 @@ def _build_removed_edge_elements(
     candidates: dict[uuid.UUID, _RemovedCandidate],
     *,
     excluded_ids: set[uuid.UUID],
-) -> list[dict[str, object]]:
+) -> tuple[list[dict[str, object]], bool]:
+    """Return the removed-edge elements and whether the limit cut the list."""
     removed_edges: list[dict[str, object]] = []
+    cut = False
     for eid, (before, _, _) in candidates.items():
         if eid in excluded_ids:
             continue
         if len(removed_edges) >= _MAX_GHOST_EDGES:
+            cut = True
             break
         src_id = uuid.UUID(str(before.get("from_node_id")))
         tgt_id = uuid.UUID(str(before.get("to_node_id")))
@@ -600,7 +606,7 @@ def _build_removed_edge_elements(
                 "classes": classes,
             }
         )
-    return removed_edges
+    return removed_edges, cut
 
 
 async def _compute_node_drift(
@@ -636,12 +642,13 @@ async def _compute_node_drift(
     resurrected = await _find_resurrected_node_ids(
         db_session, tenant_id=tenant_id, candidates=remaining, since=since
     )
-    removed_nodes, ghost_node_ids = _build_removed_node_elements(
+    removed_nodes, ghost_node_ids, cut = _build_removed_node_elements(
         candidates,
         excluded_ids=live_candidates | resurrected,
         target_group_by_id=target_group_by_id,
     )
-    return node_status, node_changed_keys, removed_nodes, ghost_node_ids, (trunc_nr or trunc_rem)
+    truncated = trunc_nr or trunc_rem or cut
+    return node_status, node_changed_keys, removed_nodes, ghost_node_ids, truncated
 
 
 async def _compute_edge_drift(
@@ -669,10 +676,10 @@ async def _compute_edge_drift(
     resurrected = await _find_resurrected_edge_ids(
         db_session, tenant_id=tenant_id, candidates=remaining, since=since
     )
-    removed_edges = _build_removed_edge_elements(
+    removed_edges, cut = _build_removed_edge_elements(
         candidates, excluded_ids=live_candidates | resurrected
     )
-    return edge_status, removed_edges, (trunc_nr or trunc_rem)
+    return edge_status, removed_edges, (trunc_nr or trunc_rem or cut)
 
 
 async def compute_graph_drift(

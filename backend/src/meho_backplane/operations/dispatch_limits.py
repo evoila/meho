@@ -73,6 +73,8 @@ __all__ = [
     "DISPATCH_RATE_LIMIT_WINDOW_SECONDS",
     "acquire_dispatch_slot",
     "check_dispatch_rate_limit",
+    "dispatch_rate_retry_after",
+    "dispatch_slots_retry_after",
     "rate_limited_read_envelope",
     "release_dispatch_slot",
     "resolve_dispatch_concurrency_cap",
@@ -255,6 +257,22 @@ async def check_dispatch_rate_limit(
     return None
 
 
+async def dispatch_rate_retry_after(tenant_id: UUID, principal_sub: str, limit: int) -> int | None:
+    """The retry-after a new call would get from the per-minute limit now, else ``None``.
+
+    Reads the counter of this minute and counts nothing: the preview of a
+    call asks this. A *limit* of ``0`` (or negative) is off, with no Valkey
+    round-trip.
+    """
+    if limit <= 0:
+        return None
+    window = DISPATCH_RATE_LIMIT_WINDOW_SECONDS
+    now = int(time.time())
+    key = _rate_window_key(tenant_id, principal_sub, now // window)
+    count = await get_broadcast_client().get(key)
+    return window - (now % window) if int(count or 0) >= limit else None
+
+
 async def acquire_dispatch_slot(
     tenant_id: UUID,
     principal_sub: str,
@@ -296,6 +314,18 @@ async def acquire_dispatch_slot(
         DISPATCH_CONCURRENCY_LIMITED_TOTAL.inc()
         return DISPATCH_CONCURRENCY_RETRY_AFTER_SECONDS, None
     return None, key
+
+
+async def dispatch_slots_retry_after(tenant_id: UUID, principal_sub: str, cap: int) -> int | None:
+    """The retry-after a new call would get from the concurrent-op cap now, else ``None``.
+
+    Reads the counter and takes no slot: the preview of a call asks this. A
+    *cap* of ``0`` (or negative) is off, with no Valkey round-trip.
+    """
+    if cap <= 0:
+        return None
+    in_flight = await get_broadcast_client().get(_concurrency_key(tenant_id, principal_sub))
+    return DISPATCH_CONCURRENCY_RETRY_AFTER_SECONDS if int(in_flight or 0) >= cap else None
 
 
 async def release_dispatch_slot(key: str | None) -> None:

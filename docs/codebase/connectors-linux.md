@@ -687,17 +687,36 @@ A path that is a folder (or a link to a folder) is refused before any
 step. The op ends as an error with a fixed sentence, and nothing in the
 folder changes.
 
+**One write at a time.** The script first takes a lock on the folder of the
+file, with `flock`, and holds it until its last step. So two writes to one
+file never run at the same time, with or without a `validate_command`.
+
+- The lock makes no file. It ends when the script ends, so a write that
+  died never blocks the folder.
+- A second write to the same file, or to a file in the same folder, waits
+  for up to 5 seconds. Then it is refused with a fixed sentence, and it
+  changes nothing on the host. The caller runs it again when the first
+  write has ended.
+- The target host needs the tool `flock` (in util-linux and in busybox). A
+  host without it is refused with a fixed sentence before any change.
+- The `validate_command` does not get the lock. A process that it leaves
+  running does not hold the folder.
+
+Every move in the script names the exact path (`mv -T`). So a file is never
+moved into a folder that is at its destination.
+
 **The old file during a check.** With a `validate_command`, the script first
 copies the old file to a name of its own in the same folder
 (`.meho-keep.XXXXXX`, made by `mktemp`). It does this also with
 `backup: false`. Each write has its own name, so two writes to one file
 never use each other's copy.
 
-- The check fails: the kept copy is moved back over the file, and only then
-  the answer says `rolled_back: true`. A new file is removed.
+- The check fails: the kept copy is moved back to the exact path of the
+  file, and only then the answer says `rolled_back: true`. A new file is
+  removed.
 - The check passes: with `backup: true` the kept copy is moved to
-  `<file>.meho.bak`. With `backup: false` it is removed, so no extra file
-  stays.
+  `<file>.meho.bak`. With `backup: false` it is removed, and the script
+  checks that it is gone, so no extra file stays.
 
 Without a `validate_command`, a backup is copied to `<file>.meho.bak` before
 the write, and no other copy is made.
@@ -721,11 +740,15 @@ or as a named backup:
 
 - The check fails and the kept copy cannot be moved back: the file holds
   the new content, and a file whose name starts with `.meho-keep.` in the
-  same folder holds the old content.
+  same folder holds the old content. This is also the answer when the path
+  is a folder after the check: the kept copy is not moved into that folder.
 - The check fails and the new file cannot be removed: the file holds the
   new content.
 - The check passes and the kept copy cannot be moved to the backup name:
   the new content is written, and a file whose name starts with
+  `.meho-keep.` in the same folder holds the old content.
+- The check passes, no backup was asked, and the kept copy cannot be
+  removed: the new content is in place, and a file whose name starts with
   `.meho-keep.` in the same folder holds the old content.
 
 The fixed sentences name no path, so no file name from the request reaches

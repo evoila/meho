@@ -597,6 +597,24 @@ async def _file_write_backup_not_placed(
     )
 
 
+async def _file_write_no_lock_tool(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_NO_LOCK_TOOL===\n", 4
+    )
+
+
+async def _file_write_busy(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
+    return await _file_write_with_host_output(operator, target, "===MEHO_WRITE_BUSY===\n", 4)
+
+
+async def _file_write_keep_not_removed(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_KEEP_NOT_REMOVED===\n", 6
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_dispatch_env")
 @pytest.mark.parametrize(
@@ -635,6 +653,22 @@ async def _file_write_backup_not_placed(
             "put in its place: a file whose name starts with .meho-keep. in the same folder "
             "holds the old content",
         ),
+        (
+            _file_write_no_lock_tool,
+            "the host has no flock tool, and a write needs it to keep two writes to one file "
+            "apart, so nothing was changed",
+        ),
+        (
+            _file_write_busy,
+            "another write to this file, or to a file in the same folder, is running, so "
+            "nothing was changed",
+        ),
+        (
+            _file_write_keep_not_removed,
+            "the new content is in place and the check passed, but a copy of the old content "
+            "could not be removed: a file whose name starts with .meho-keep. in the same "
+            "folder holds the old content",
+        ),
     ],
     ids=[
         "backup-copy-failed",
@@ -644,6 +678,9 @@ async def _file_write_backup_not_placed(
         "keep-failed",
         "remove-failed",
         "backup-not-placed",
+        "no-lock-tool",
+        "busy",
+        "keep-not-removed",
     ],
 )
 async def test_dispatch_of_file_write_errors_shows_the_fixed_sentence_and_no_path(

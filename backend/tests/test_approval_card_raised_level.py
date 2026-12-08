@@ -3,12 +3,17 @@
 
 """The approval card says when the level of a call was raised, and why.
 
-* The line is read from the two levels of the card and from the connector:
-  no line when the levels are equal, when one is missing or unknown.
+* The card shows the reason the policy decision recorded for the request
+  (the wait reason of the request's audit row). It does not work the reason
+  out again: a row with no record shows no line.
+* No line when the two levels of the card are equal, or one is missing or
+  unknown.
 * A call that a high-risk target raises to ``destructive`` waits, also when
   its operation has no preview; only an Admin approves it; the card says
   "Raised: the target is high risk" and the audit row of the request names
   the same reason. The same call on a plain target shows no line.
+* A call on a plain target that is raised because it cannot be undone says
+  that, and not that the target is high risk.
 * A change of a target is raised because it works inside MEHO.
 """
 
@@ -31,23 +36,39 @@ from meho_backplane.connectors.targets.update import (
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog
 from meho_backplane.db.models import Target as TargetORM
-from meho_backplane.operations import register_typed_operation
-from meho_backplane.operations._preview import has_blast_radius_preview
+from meho_backplane.operations import _preview, register_typed_operation
+from meho_backplane.operations._preview import (
+    BLAST_RADIUS_KEY,
+    PreviewContext,
+    has_blast_radius_preview,
+    register_preview_builder,
+)
 from meho_backplane.operations.approval_queue import (
     ApprovalGroupForbiddenError,
     approve_request,
     resume_dispatch_after_approval,
 )
-from meho_backplane.operations.meta_tools import call_operation
-from meho_backplane.ui.routes.approvals.raised_level import raise_reason, raised_line
-from meho_backplane.ui.routes.approvals.render import project_request_to_view
+from meho_backplane.operations.decide_call import recorded_level_reasons
+from meho_backplane.operations.meta_tools import call_operation, preview_operation
+from meho_backplane.ui.routes.approvals.raised_level import (
+    RAISED_LINES,
+    raised_line,
+    read_recorded_reasons,
+)
+from meho_backplane.ui.routes.approvals.render import (
+    operation_of,
+    operations_for,
+    project_request_to_view,
+)
 from tests._hard_to_undo_helpers import TENANT, add_connector, finish, seed_target, start
 from tests._people_behind_helpers import give_known_person
 
 _CONNECTOR = "riskbox-1.x"
 _OP = "riskbox.member.add"
+_NO_UNDO_OP = "riskbox.disk.wipe"
 _HIGH_RISK_LINE = "Raised: the target is high risk"
 _INSIDE_MEHO_LINE = "Raised: inside MEHO"
+_NO_UNDO_LINE = "Raised: the call cannot be undone"
 
 
 def _embedding() -> AsyncMock:
@@ -132,46 +153,95 @@ async def _wait_reason(request: ApprovalRequest) -> str:
     return str(audit.payload["wait_reason"])
 
 
+async def _card(request: ApprovalRequest) -> dict[str, Any]:
+    """The card of *request*, built as every approvals page builds it."""
+    operations = await operations_for(get_sessionmaker(), tenant_id=TENANT, rows=[request])
+    return project_request_to_view(request, operation=operation_of(operations, request))
+
+
 # ---------------------------------------------------------------------------
-# The line, from the two levels and the connector
+# The line, from the record of the policy decision
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("effect", "connector_id", "expected"),
+    ("wait_reason", "expected"),
     [
         (
-            {"safety_level": "destructive", "registered_level": "dangerous"},
-            "keycloak-26.x",
-            "high_risk_target",
+            "a destructive call waits (level in force: destructive; code_level, "
+            "high_risk_target; rule model:destructive_waits)",
+            ("code_level", "high_risk_target"),
         ),
         (
-            {"safety_level": "destructive", "registered_level": "caution"},
-            TARGETS_REGISTRY_CONNECTOR_ID,
-            "inside_meho",
+            "it waits (level in force: destructive; cannot_be_undone; rule model:destructive_waits)"
+            "; a person with the role must approve",
+            ("cannot_be_undone",),
         ),
-        ({"safety_level": "destructive", "registered_level": "destructive"}, "keycloak-26.x", None),
-        ({"safety_level": "dangerous", "registered_level": "destructive"}, "keycloak-26.x", None),
-        ({"safety_level": "destructive"}, "keycloak-26.x", None),
-        ({"registered_level": "dangerous"}, "keycloak-26.x", None),
-        ({"safety_level": "extreme", "registered_level": "dangerous"}, "keycloak-26.x", None),
-        ({"safety_level": "destructive", "registered_level": 3}, "keycloak-26.x", None),
-        ({}, "keycloak-26.x", None),
-        (None, None, None),
+        ("it waits for a person", ()),
+        ("", ()),
+        (None, ()),
     ],
 )
-def test_the_reason_comes_from_the_two_levels_and_the_connector(
-    effect: dict[str, Any] | None, connector_id: str | None, expected: str | None
+def test_the_recorded_reasons_are_read_back_from_the_wait_reason(
+    wait_reason: str | None, expected: tuple[str, ...]
 ) -> None:
-    assert raise_reason(effect, connector_id) == expected
+    assert recorded_level_reasons(wait_reason) == expected
 
 
-def test_each_reason_has_its_line() -> None:
+def _stored_request(effect: dict[str, Any] | None, audit_id: uuid.UUID | None) -> ApprovalRequest:
+    return ApprovalRequest(
+        id=uuid.uuid4(),
+        tenant_id=TENANT,
+        principal_sub="p-asker",
+        op_id=_OP,
+        connector_id=_CONNECTOR,
+        params_hash="0" * 64,
+        proposed_effect=effect or {},
+        request_audit_id=audit_id,
+    )
+
+
+async def _read(request: ApprovalRequest) -> str | None:
+    async with get_sessionmaker()() as session:
+        await read_recorded_reasons(session, tenant_id=TENANT, rows=[request])
+    return raised_line(request)
+
+
+@pytest.mark.parametrize(
+    "effect",
+    [
+        {"safety_level": "destructive", "registered_level": "destructive"},
+        {"safety_level": "dangerous", "registered_level": "destructive"},
+        {"safety_level": "destructive"},
+        {"registered_level": "dangerous"},
+        {"safety_level": "extreme", "registered_level": "dangerous"},
+        {"safety_level": "destructive", "registered_level": 3},
+        {},
+        None,
+    ],
+)
+async def test_a_card_whose_level_was_not_raised_shows_no_line(
+    effect: dict[str, Any] | None,
+) -> None:
+    assert await _read(_stored_request(effect, uuid.uuid4())) is None
+
+
+@pytest.mark.parametrize("connector_id", [_CONNECTOR, TARGETS_REGISTRY_CONNECTOR_ID])
+async def test_a_raised_card_with_no_record_shows_no_line(connector_id: str) -> None:
+    """Nothing is worked out from the levels or the connector when the record is missing."""
     raised = {"safety_level": "destructive", "registered_level": "dangerous"}
+    request = _stored_request(raised, None)
+    request.connector_id = connector_id
 
-    assert raised_line(raised, "keycloak-26.x") == _HIGH_RISK_LINE
-    assert raised_line(raised, TARGETS_REGISTRY_CONNECTOR_ID) == _INSIDE_MEHO_LINE
-    assert raised_line({"safety_level": "dangerous", "registered_level": "dangerous"}, "x") is None
+    assert raised_line(request) is None
+    assert await _read(request) is None
+    assert project_request_to_view(request)["level_raised"] is None
+
+
+def test_each_reason_of_the_task_has_its_line() -> None:
+    assert RAISED_LINES["high_risk_target"] == _HIGH_RISK_LINE
+    assert RAISED_LINES["inside_meho"] == _INSIDE_MEHO_LINE
+    assert RAISED_LINES["cannot_be_undone"] == _NO_UNDO_LINE
 
 
 # ---------------------------------------------------------------------------
@@ -194,7 +264,7 @@ async def test_a_call_raised_by_the_mark_waits_for_an_admin_and_the_card_says_wh
     assert request.proposed_effect is not None
     assert request.proposed_effect["safety_level"] == "destructive"
     assert request.proposed_effect["registered_level"] == "dangerous"
-    assert project_request_to_view(request)["level_raised"] == _HIGH_RISK_LINE
+    assert (await _card(request))["level_raised"] == _HIGH_RISK_LINE
     assert "high_risk_target" in await _wait_reason(request)
 
     async with get_sessionmaker()() as session:
@@ -222,8 +292,74 @@ async def test_the_same_call_on_a_plain_target_shows_no_line() -> None:
     request = await _request(call["extras"]["approval_request_id"])
     assert request.proposed_effect is not None
     assert request.proposed_effect["safety_level"] == "dangerous"
-    assert project_request_to_view(request)["level_raised"] is None
+    assert (await _card(request))["level_raised"] is None
     assert "high_risk_target" not in await _wait_reason(request)
+
+
+async def _what_else_is_affected(ctx: PreviewContext) -> dict[str, Any]:
+    del ctx
+    return {
+        "action": _NO_UNDO_OP,
+        BLAST_RADIUS_KEY: {
+            "object": {"kind": "disk", "name": "disk-1"},
+            "children": [],
+            "irreversibility": "permanent",
+        },
+    }
+
+
+async def test_a_call_raised_because_it_cannot_be_undone_says_that_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plain target: the card must not say that the target is high risk."""
+    # The test gets copies of the builder table and the mark set, so the
+    # made-up operation is gone from both when the test ends.
+    monkeypatch.setattr(_preview, "_PREVIEW_BUILDERS", dict(_preview._PREVIEW_BUILDERS))
+    monkeypatch.setattr(_preview, "_BLAST_RADIUS_PREVIEWS", set(_preview._BLAST_RADIUS_PREVIEWS))
+    register_preview_builder(_NO_UNDO_OP, _what_else_is_affected, blast_radius=True)
+    await register_typed_operation(
+        product="riskbox",
+        version="1.x",
+        impl_id="riskbox",
+        op_id=_NO_UNDO_OP,
+        handler=_handler,
+        summary="Wipe a disk.",
+        description="Wipes one disk of a made-up product.",
+        parameter_schema={"type": "object"},
+        when_to_use=None,
+        safety_level="dangerous",
+        requires_approval=False,
+        effect="change",
+        changes_rights=False,
+        credential="none",
+        caller_address=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+        deletes=False,
+        cannot_be_undone=True,
+        embedding_service=_embedding(),
+    )
+    await seed_target("plain-box-02", product="riskbox", version="1.x")
+    args = {
+        "connector_id": _CONNECTOR,
+        "op_id": _NO_UNDO_OP,
+        "target": "plain-box-02",
+        "params": {},
+    }
+    asker = _person("p-asker")
+
+    preview = await preview_operation(asker, args)
+    call = await call_operation(asker, {**args, "preview_hash": preview.get("preview_hash")})
+
+    assert call["status"] == "awaiting_approval", call
+    request = await _request(call["extras"]["approval_request_id"])
+    assert request.proposed_effect is not None
+    assert request.proposed_effect["safety_level"] == "destructive"
+    assert request.proposed_effect["registered_level"] == "dangerous"
+    assert "cannot_be_undone" in await _wait_reason(request)
+    assert "high_risk_target" not in await _wait_reason(request)
+    assert (await _card(request))["level_raised"] == _NO_UNDO_LINE
 
 
 async def test_a_change_of_a_target_is_raised_because_it_works_inside_meho() -> None:
@@ -251,5 +387,5 @@ async def test_a_change_of_a_target_is_raised_because_it_works_inside_meho() -> 
 
     assert call["status"] == "awaiting_approval", call
     request = await _request(call["extras"]["approval_request_id"])
-    assert project_request_to_view(request)["level_raised"] == _INSIDE_MEHO_LINE
+    assert (await _card(request))["level_raised"] == _INSIDE_MEHO_LINE
     assert "inside_meho" in await _wait_reason(request)

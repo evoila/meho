@@ -79,6 +79,7 @@ approval card (:func:`~meho_backplane.policy.stamp.keep_rule`).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from typing import Any, Final, NamedTuple, cast
 
@@ -117,6 +118,7 @@ __all__ = [
     "PolicyDocuments",
     "decide_call",
     "model_role",
+    "recorded_level_reasons",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -259,6 +261,25 @@ def _ask(inputs: _Inputs, column: str, cover: Cover | None = None) -> ModelAnswe
 def _reason(rule: str, level: LevelInForce) -> str:
     text = RULE_TEXTS.get(rule, rule)
     return f"{text} (level in force: {level.level}; {', '.join(level.reasons)}; rule {rule})"
+
+
+#: The part of a wait reason that :func:`_reason` writes.
+_LEVEL_PART: Final[re.Pattern[str]] = re.compile(
+    r"\(level in force: [a-z]+; (?P<reasons>[^;()]*); rule "
+)
+
+
+def recorded_level_reasons(wait_reason: str | None) -> tuple[str, ...]:
+    """The ids of the rules that set the level, read back from a stored wait reason.
+
+    The policy decision writes them into the wait reason (:func:`_reason`),
+    and the audit row of the request keeps that text. Empty for a text with
+    no such part.
+    """
+    found = _LEVEL_PART.search(wait_reason or "")
+    if found is None:
+        return ()
+    return tuple(part.strip() for part in found.group("reasons").split(",") if part.strip())
 
 
 def _card_level(level: LevelInForce | None) -> str | None:

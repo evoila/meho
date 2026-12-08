@@ -99,6 +99,9 @@ REASONS: Final[dict[str, tuple[str, int]]] = {
     "window_passed": (REFUSED, 409),
     "params_changed": (REFUSED, 409),
     "connector_not_allowed": (REFUSED, 409),
+    # The fetch refused the kind of caller: a service login, or an agent.
+    "console_only": (REFUSED, 403),
+    "agent_refused": (REFUSED, 403),
     # The run ended with this status and no value.
     "run_denied": (REFUSED, 409),
     "run_awaiting_approval": (REFUSED, 409),

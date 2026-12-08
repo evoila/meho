@@ -25,14 +25,15 @@ Two behaviours on one tool, split on ``dry_run``:
   :mod:`meho_backplane.connectors.topology.ops`) through
   :func:`~meho_backplane.mcp.tools.topology.dispatch_topology_write`, so
   the exact same #2537 substrate that gates the single writes gates the
-  batch: an AGENT principal parks the whole batch as **one**
+  batch: every caller's batch waits as **one**
   :class:`~meho_backplane.db.models.ApprovalRequest` carrying the batch
-  params, and a human ``tenant_admin`` executes immediately. On approve,
+  params until a person approves it, unless a standing grant or a run
+  approval covers it. On approve,
   the stored batch applies atomically (all-or-nothing transaction).
 
 Why the two paths are not both dispatched: the dry-run is read-shaped
-and must never park, but the typed op carries the agents-park safety
-dial — routing dry-run through it would park an agent's harmless plan
+and must never park, but a call of the typed op waits for approval —
+routing dry-run through it would park a harmless plan
 request. So dry-run bypasses the dispatcher and the apply-only typed op
 carries no ``dry_run`` param (the parked request is exactly the batch to
 apply).
@@ -164,8 +165,9 @@ async def _bulk_import_handler(
     if dry_run:
         return await _bulk_import_dry_run(operator, rows_params)
     # Gated apply — dispatch the apply-only typed op. dispatch_topology_write
-    # returns the executed plan (human) or the awaiting_approval envelope
-    # (agent park), and maps BulkImportValidationError → -32602.
+    # returns the awaiting_approval envelope (the call waits), or the
+    # executed plan when a standing grant or a run approval covers the
+    # call, and maps BulkImportValidationError → -32602.
     return await dispatch_topology_write(
         operator, TOPOLOGY_BULK_IMPORT_OP_ID, {"rows": rows_params}
     )

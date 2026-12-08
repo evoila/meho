@@ -845,7 +845,12 @@ async def _render_preview(
         "params": parsed_params,
     }
     # This page also sends the call, so a preview with ``reveal_secret: true``
-    # says what that call does here.
+    # says what that call does here. Without a fresh second sign-in the call
+    # does not run and shows the link to sign in again; so does its preview.
+    if asks_reveal(parsed_params) and not await has_fresh_secret_sign_in(
+        operator, session.session_id
+    ):
+        return _render_sign_in_needed(request, connector_id, op_id, _form_target(target))
     envelope = await preview_operation(operator, arguments, console_value_page=True)
     # #136: target-resolution failures now ride the envelope (``target_required``
     # / ``no_target``) instead of raising. Render them as the drawer's inline

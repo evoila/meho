@@ -110,15 +110,15 @@ from meho_backplane.operations._preview_steps import (
     agent_step_refusal,
     preview_step_verdict,
 )
-from meho_backplane.operations._secret_values import split_reveal_secret
+from meho_backplane.operations._secret_values import asks_reveal, split_reveal_secret
 from meho_backplane.operations._target_connector_limit import not_allowed_preview_envelope
 from meho_backplane.operations._target_connector_match import mismatch_preview_envelope
 from meho_backplane.operations._target_version_range import version_range_preview_envelope
 from meho_backplane.operations._validate import (
     InvalidOpSchemaError,
     _is_mutating,
+    compute_audit_params_hash,
     compute_params_hash,
-    ingested_schema_for_validation,
     params_errors,
     policy_gate,
     validate_params,
@@ -171,6 +171,9 @@ _PREVIEW_HASH_KEYS: Final[tuple[str, ...]] = (
 #: value. Hashed only when present: an ingested preview has no digest, and
 #: its hash stays what it was.
 PARAMS_DIGEST_KEY: Final[str] = "params_digest"
+
+#: The fields of a ``rate_limited`` preview that stand beside ``extras`` too.
+_RATE_LIMITED_KEYS: Final[tuple[str, ...]] = ("error_code", "kind", "limit", "retry_after_seconds")
 
 
 def compute_preview_hash(envelope: Mapping[str, Any], *, params_digest: str | None = None) -> str:
@@ -334,10 +337,13 @@ def _is_previewable(descriptor: EndpointDescriptor) -> bool:
 
 
 def _refused_envelope(
-    result: Any, *, op_id: str, connector_id: str, source_kind: str
+    result: Any, *, op_id: str, connector_id: str, source_kind: str | None = None
 ) -> dict[str, Any]:
-    """The preview envelope of a dispatch error result that stops before the policy gate."""
-    return {
+    """The preview envelope of a dispatch error result that stops before the policy gate.
+
+    Without *source_kind* (the op is not looked up yet) the key is left out.
+    """
+    envelope = {
         "status": "error",
         "op_id": op_id,
         "connector_id": connector_id,
@@ -345,6 +351,9 @@ def _refused_envelope(
         "error": result.error,
         "extras": dict(result.extras),
     }
+    if source_kind is None:
+        del envelope["source_kind"]
+    return envelope
 
 
 async def _profile_target_envelope(
@@ -404,8 +413,9 @@ async def _resolve_descriptor(
     connector (:mod:`._target_connector_limit`). Returns the ``denied``
     envelope when the target's connector is outside the session's MCP
     profile (#6099). With *profile_check* ``False`` this last check is left
-    out: ``dispatch`` makes it in the policy gate, and a call that is refused
-    before the gate (:func:`_refused_reveal_envelope`) never gets there.
+    out here: ``dispatch`` makes it in the policy gate, so the preview of a
+    call that asks for ``reveal_secret`` makes it after the checks before the
+    gate (:func:`_stop_of_the_call`).
     """
     product, version, impl_id = parse_connector_id(connector_id)
 
@@ -588,19 +598,11 @@ def _validate_params_envelope(
     connector_id: str,
     op_id: str,
     params: dict[str, Any],
-    as_the_call: bool = False,
 ) -> dict[str, Any] | None:
-    """Dispatch Step 3: the ``invalid_params`` / ``invalid_op_schema`` envelope, or ``None``.
-
-    With *as_the_call*, an ingested op is checked against the schema that
-    ``dispatch`` uses, which also refuses a param the op does not declare.
-    """
+    """Dispatch Step 3: the ``invalid_params`` / ``invalid_op_schema`` envelope, or ``None``."""
     # --- Step 3: parameter_schema validation (mirrors dispatch) -----------
-    schema = schema_for_checks(descriptor)
-    if as_the_call and descriptor.source_kind == "ingested":
-        schema = ingested_schema_for_validation(schema)
     try:
-        validation_errors = validate_params(schema, params)
+        validation_errors = validate_params(schema_for_checks(descriptor), params)
     except InvalidOpSchemaError as exc:
         return _invalid_op_schema_envelope(
             op_id=op_id,
@@ -619,49 +621,82 @@ def _validate_params_envelope(
     return None
 
 
-def _refused_reveal_envelope(
+async def _not_started_envelope(
+    operator: Operator, connector_id: str, op_id: str
+) -> dict[str, Any] | None:
+    """The refusal of a new call of a blocked login, or while MEHO stops; else ``None``."""
+    # Imported lazily: the dispatcher imports this module at load time.
+    from meho_backplane.operations.dispatcher import new_call_refusal
+
+    refused = await new_call_refusal(op_id, operator)
+    if refused is None:
+        return None
+    return _refused_envelope(refused, op_id=op_id, connector_id=connector_id)
+
+
+async def _stop_of_the_call(
     *,
     operator: Operator,
     descriptor: EndpointDescriptor,
     connector_id: str,
-    op_id: str,
+    target: Any,
     params: dict[str, Any],
-) -> dict[str, Any]:
-    """The preview of a ``reveal_secret: true`` call that ``dispatch`` refuses.
+    refuses_reveal: bool,
+) -> dict[str, Any] | None:
+    """What ends the preview of a call that asks for ``reveal_secret`` before the gate.
 
-    The same answer and the same order as ``dispatch``: after the checks of
-    the op, the target and the params, before the policy gate. Params that
-    fail the schema get the ``invalid_params`` (or ``invalid_op_schema``)
-    envelope, as the call does. Else the envelope carries the refusal of the
-    call (:func:`~meho_backplane.operations.reveal_console_only.reveal_refusal`):
-    the same ``error`` text, and in ``extras`` the same ``error_code``,
-    ``reason_code`` and ``reason``. An agent gets ``agent_reveal_refused``,
-    a person's token and a service login get ``reveal_console_only``.
+    The preview asks the call's own function
+    (:func:`~meho_backplane.operations.dispatcher.stop_before_gate`), so the
+    first check that stops the call is the answer, with the ``error`` text
+    and the ``extras`` of the call. A preview uses up nothing: it is not
+    counted by the per-minute limit, takes no slot of the limit on calls at
+    the same time, and writes nothing.
 
-    The policy gate does not run, as it does not run for the call. So
-    ``policy_verdict`` is ``deny`` and ``policy_reason`` is the text of the
-    refusal. ``safety_level`` and ``requires_approval`` are the ones of the
-    op. Nothing is written.
+    A limit answers ``rate_limited``, with the fields of a preview over the
+    per-minute limit. Every other stop answers ``error``: when the reveal
+    would be refused (*refuses_reveal*), with ``policy_verdict`` ``deny``
+    and the text of that refusal as ``policy_reason``, else with the gate's
+    answer. ``None`` when the call would reach the gate and the session's
+    MCP profile, which the call checks in the gate, allows the target.
     """
-    code, text = reveal_refusal(operator)
-    envelope = _validate_params_envelope(
+    # Imported lazily: the dispatcher imports this module at load time.
+    from meho_backplane.operations.dispatcher import stop_before_gate
+
+    op_id = descriptor.op_id
+    stop, _ = await stop_before_gate(
+        operator=operator,
         descriptor=descriptor,
-        connector_id=connector_id,
         op_id=op_id,
         params=params,
-        as_the_call=True,
-    ) or _refused_envelope(
-        result_denied(op_id, text, 0.0, reason_code=code),
-        op_id=op_id,
-        connector_id=connector_id,
-        source_kind=descriptor.source_kind,
+        params_hash=compute_audit_params_hash(params),
+        started=time.monotonic(),
+        reveal_refused=refuses_reveal,
+        preview=True,
     )
+    if stop is None:
+        return await _profile_target_envelope(operator, descriptor, connector_id, target)
+    envelope = _refused_envelope(
+        stop.result, op_id=op_id, connector_id=connector_id, source_kind=descriptor.source_kind
+    )
+    if stop.kind in ("rate", "concurrency"):
+        flat = {key: stop.result.extras[key] for key in _RATE_LIMITED_KEYS}
+        return {**envelope, "status": "rate_limited", **flat}
+    if not refuses_reveal:
+        with agent_no_grant_log_scope():
+            governance = await _governance_fields(
+                operator=operator,
+                descriptor=descriptor,
+                target=target,
+                connector_id=connector_id,
+                params=params,
+            )
+        return {**envelope, **governance}
     return {
         **envelope,
         "safety_level": descriptor.safety_level,
         "requires_approval": descriptor.requires_approval,
         "policy_verdict": PermissionVerdict.DENY.value,
-        "policy_reason": text,
+        "policy_reason": reveal_refusal(operator)[1],
     }
 
 
@@ -1114,15 +1149,16 @@ async def preview_dispatch(
     Never raises for operator-input faults — they ride the ``error`` envelope,
     mirroring the dispatcher's never-raises contract.
 
-    A preview with ``reveal_secret: true`` answers as the call does. The
-    call returns the hidden values only from a value page of the web console
-    (:mod:`.reveal_console_only`) and refuses every other such call. So the
-    preview of a call that would be refused carries the same refusal, at
-    the same place in the order of checks
-    (:func:`_refused_reveal_envelope`). *console_value_page* is ``True``
-    only when the Operations page of the web console sends the preview, the
-    page that also sends the call.
+    A preview that asks for ``reveal_secret`` answers as the call does: it
+    runs the checks of the call before the policy gate, in the call's order
+    (:func:`_not_started_envelope`, then the op and the target, then
+    :func:`_stop_of_the_call`). The call
+    returns the hidden values only from a value page of the web console
+    (:mod:`.reveal_console_only`); *console_value_page* is ``True`` only
+    when the Operations page, which also sends the call, sends the preview.
     """
+    # Also true for an op that forbids the flag: its schema refuses it.
+    asked = asks_reveal(params)
     # ``reveal_secret`` is a dispatch control, not an op param: the
     # dispatcher strips it before the schema check and the hash, and a call
     # that asks for the hidden values of a secret read gets the floor.
@@ -1130,24 +1166,30 @@ async def preview_dispatch(
     refuses_reveal = reveal_secret and not may_return_secret_values(
         operator, console_value_page=console_value_page
     )
+    not_started = await _not_started_envelope(operator, connector_id, op_id) if asked else None
+    if not_started is not None:
+        return not_started
     resolved = await _resolve_descriptor(
         operator=operator,
         connector_id=connector_id,
         op_id=op_id,
         target=target,
-        profile_check=not refuses_reveal,
+        profile_check=not asked,
     )
     if isinstance(resolved, dict):
         return resolved  # the op or the target did not resolve (see _resolve_descriptor)
     descriptor, connector_id = resolved
-    if refuses_reveal:
-        return _refused_reveal_envelope(
+    if asked:
+        stopped = await _stop_of_the_call(
             operator=operator,
             descriptor=descriptor,
             connector_id=connector_id,
-            op_id=op_id,
+            target=target,
             params=params,
+            refuses_reveal=refuses_reveal,
         )
+        if stopped is not None:
+            return stopped
     raise_descriptor_for_reveal(descriptor, reveal_secret=reveal_secret)
     return await _preview_with_governance(
         operator=operator,

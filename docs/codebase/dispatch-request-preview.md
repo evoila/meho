@@ -193,12 +193,15 @@ preview_dispatch(operator, connector_id, op_id, target, params)
         │       (same reason and target fields as dispatch, no audit row, #4984;
         │       a composite is refused here when the target is outside its
         │       connector's composite_supported_version_range)
-        ├─ params carry reveal_secret: true and the call would be refused
-        │       (may_return_secret_values says no) ? → validate_params as the
-        │       call does → errors ? → status=error error_code=invalid_params
-        │       → else status=error error_code=denied, with the reason code
-        │       and text of the call's refusal (same answer and order as /call:
-        │       before the policy gate; see "A preview with reveal_secret")
+        ├─ params carry reveal_secret: true ? → the checks of the call before
+        │       its policy gate, with the call's own function
+        │       (dispatcher.stop_before_gate): wrong params → the audit row
+        │       cannot be stored → over the per-minute limit → all slots of
+        │       the limit on calls at the same time are taken → the reveal
+        │       does not come from a console value page. The first one that
+        │       stops the call is the answer (same answer and order as /call;
+        │       no audit row, both limits only read; see "A preview with
+        │       reveal_secret")
         ├─ not previewable (see _is_previewable: ingested, OR destructive,
         │       OR requires_approval AND not credential-class) ?
         │       → status=unavailable (not_ingested)     ◄── governed tiers pass (#3198/#3312)
@@ -323,33 +326,63 @@ does not accept ingested operations answers `error` with
 **A preview with `reveal_secret`.** A call with `reveal_secret: true`
 returns secret values only from a value page of the web console, and every
 other such call is refused (see [redaction.md](redaction.md)). The preview
-of such a call gives the same answer as the call, at the same place in the
-order of checks (`_refused_reveal_envelope` in
-`operations/_request_preview.py`):
+of such a call gives the answer of the call. It runs the checks that the
+call runs before its policy gate, in the order of the call, with the
+functions the call uses:
 
-- The checks of the op and the target come first, as for every preview.
-- Then the params are checked with the schema the call uses. Wrong params
-  answer `invalid_params` (or `invalid_op_schema`), as the call does.
-- Then the preview answers `error` with `extras.error_code=denied` and the
-  `error` text, `extras.reason_code` and `extras.reason` of the call's
-  refusal: `agent_reveal_refused` for an agent and a hosted agent run,
-  `reveal_console_only` for a person's token and a service login.
-- The policy gate does not run, as it does not run for the call. So
-  `policy_verdict` is `deny` and `policy_reason` is the text of the
-  refusal. `safety_level` and `requires_approval` are the ones of the op,
-  without the raise of a reveal that waits. The check of the session's MCP
-  profile is part of the gate of the call, so it does not run here either.
-- A caller over the per-minute limit gets `rate_limited` first, from the
-  preview and from the call.
-- The preview writes no audit row and makes no approval request. The MCP
-  answer gets no team knowledge block for `reveal_console_only`, like the
-  call.
+1. An `op_id` whose answer could not be delivered: `receipt_too_large`.
+2. A blocked login, then a MEHO instance that stops
+   (`dispatcher.new_call_refusal`): `principal_blocked`,
+   `meho_shutting_down`.
+3. The op and the target, as for every preview.
+4. The checks between the catalog choice and the policy gate
+   (`dispatcher.stop_before_gate`, the one function of the call and of this
+   preview):
+   - wrong params: `invalid_params` (or `invalid_op_schema`), with the
+     call's text, the first ten errors and `validation_errors_suppressed`.
+     An op that forbids the flag (`vault.kv.read_hidden`) answers here;
+   - an audit row that cannot be stored: `audit_row_invalid`;
+   - the per-minute limit: `rate_limited` with `kind: "rate"`;
+   - the limit on calls at the same time: `rate_limited` with
+     `kind: "concurrency"`;
+   - a reveal that does not come from a console value page: `denied`, with
+     the `error` text, `extras.reason_code` and `extras.reason` of the
+     call's refusal (`agent_reveal_refused` for an agent and a hosted agent
+     run, `reveal_console_only` for a person's token and a service login).
+5. The check of the session's MCP profile. The call makes it in its policy
+   gate, so it comes after the checks above.
+
+The first check that stops the call is the answer of the preview, with the
+`error` text and the `extras` of the call (`_stop_of_the_call` in
+`operations/_request_preview.py`). What is different from the call:
+
+- A preview has no status `denied`. A refused preview answers `error`, and
+  `extras.error_code` says what refused the call. A limit answers
+  `rate_limited`, with `error_code`, `kind`, `limit` and
+  `retry_after_seconds` also beside `extras`, as every preview over the
+  per-minute limit has them.
+- The preview writes no audit row and makes no approval request.
+- The preview uses up nothing. A call is counted as one request by the
+  per-minute limit (`check_dispatch_rate_limit`) and takes one slot of the
+  limit on calls at the same time (`acquire_dispatch_slot`). The preview
+  only reads the two counters (`dispatch_rate_retry_after`,
+  `dispatch_slots_retry_after`) and answers what a call would get now.
+
+When the reveal would be refused, the policy gate does not run, as it does
+not run for the call. So `policy_verdict` is `deny` and `policy_reason` is
+the text of the refusal, also when wrong params or the audit row stop the
+call first. `safety_level` and `requires_approval` are the ones of the op,
+without the raise of a reveal that waits. The MCP answer gets no team
+knowledge block for `reveal_console_only`, like the call.
 
 The Operations page of the web console sends the call that may return the
 values. So its preview passes `console_value_page=True`, and a signed-in
-person there gets the preview as before: the verdict of the gate, with the
-raised level of a reveal of a secret read. A preview without
-`reveal_secret`, or with `reveal_secret: false`, is not changed.
+person there gets the verdict of the gate, with the raised level of a
+reveal of a secret read. The page runs such a call only with a second
+sign-in of at most 5 minutes; without one the call shows the link to sign
+in again, and so does the preview (`_render_preview` in
+`ui/routes/operations/routes.py`). A preview without `reveal_secret`, or
+with `reveal_secret: false`, is not changed.
 
 When the op has its own check that runs before the wait for approval
 (`_park_check_envelope` in `operations/_request_preview.py`), the preview

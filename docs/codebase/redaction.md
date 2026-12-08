@@ -964,8 +964,10 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   nothing runs. A call that is rate-limited, or has wrong params, gets that
   answer first. A call from a value page keeps the verdict of the gate.
   A preview of a call with the flag (`preview_operation`) gives the answer
-  of the call: the same refusal with the same reason code and text, at
-  the same place in the order of checks, and it writes no audit row
+  of the call: it runs the call's checks before the policy gate with the
+  call's own function, so it gets the same refusal with the same reason
+  code and text, at the same place in the order of checks. It writes no
+  audit row
   ([dispatch-request-preview.md](dispatch-request-preview.md), "A preview
   with `reveal_secret`").
   On a credential read that hides its values by

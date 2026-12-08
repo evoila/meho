@@ -8,10 +8,11 @@ refuses every other such call. These tests check that the preview of such a
 call carries the same refusal: the same text, the same reason code. They
 check it on REST and MCP, for a person's token, an agent and a service
 login, on an operation that runs at once and on one that would wait for
-approval. They also check the cases where the call answers something else
-first: wrong parameters and the rate limit. A preview from the Operations
-page of the web console, and a preview without ``reveal_secret``, are not
-refused. A preview writes no audit row and makes no approval request.
+approval. They also check that wrong parameters come first, as in the call;
+``tests/test_reveal_preview_same_checks.py`` goes through every check of the
+call before the policy gate. A preview from the Operations page of the web
+console, and a preview without ``reveal_secret``, are not refused. A preview
+writes no audit row and makes no approval request.
 """
 
 from __future__ import annotations
@@ -21,7 +22,6 @@ from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, Final
-from unittest.mock import AsyncMock
 
 import pytest
 import structlog
@@ -38,8 +38,7 @@ from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.mcp.tools import _operation_recall
 from meho_backplane.mcp.tools._operation_recall import with_recall
 from meho_backplane.middleware import verify_jwt_and_bind
-from meho_backplane.operations import dispatch, dispatch_limits, reset_dispatcher_caches
-from meho_backplane.operations import dispatcher as dispatcher_module
+from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
 from meho_backplane.operations.reveal_console_only import (
@@ -247,28 +246,6 @@ async def test_wrong_params_come_first_in_the_preview_and_in_the_call(
     # The call with good params is refused, and the preview says so.
     assert preview["policy_verdict"] == "deny"
     assert await _requests() == []
-
-
-@_DOORS
-@_KINDS
-@pytest.mark.usefixtures("reads")
-async def test_the_rate_limit_comes_first_in_the_preview_and_in_the_call(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, door: str, kind: PrincipalKind
-) -> None:
-    """A caller over the per-minute limit gets ``rate_limited`` from both, not the refusal."""
-    for module in (dispatcher_module, dispatch_limits):
-        monkeypatch.setattr(module, "resolve_dispatch_rate_limit", lambda _settings, _tenant: 5)
-        monkeypatch.setattr(module, "check_dispatch_rate_limit", AsyncMock(return_value=30))
-    _Caller.operator = _as(kind)
-
-    preview = _send(client, door, "preview", PLAIN_OP, {"reveal_secret": True})
-    call = _send(client, door, "call", PLAIN_OP, {"reveal_secret": True})
-
-    assert (preview["status"], call["status"]) == ("rate_limited", "rate_limited")
-    assert preview["retry_after_seconds"] == call["extras"]["retry_after_seconds"] == 30
-    for answer in (preview, call):
-        assert reveal_refusal_text() not in str(answer)
-        assert AGENT_REVEAL_REFUSED_TEXT not in str(answer)
 
 
 @pytest.mark.parametrize(

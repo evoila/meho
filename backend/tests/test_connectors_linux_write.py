@@ -73,6 +73,7 @@ from meho_backplane.connectors.linux.ops_write import (
     linux_script_run,
     linux_service_control,
     linux_sysctl_write,
+    parse_file_write_output,
 )
 from meho_backplane.operations._preview import _PREVIEW_BUILDERS
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer, _detect_collection
@@ -260,17 +261,119 @@ def test_file_write_script_backup_write_validate_rollback_shape() -> None:
     assert "nginx -t" in decoded
     # Backup, atomic write, validate, and a rollback branch are all present.
     assert ".meho.bak" in script
-    assert 'mktemp "$dir/.meho-write.XXXXXX"' in script
+    assert 'mktemp "./.meho-write.XXXXXX"' in script
     assert "===MEHO_WRITE_VALIDATE_FAILED===" in script
-    assert 'mktemp "$dir/.meho-keep.XXXXXX"' in script  # the old file is kept for the check
-    assert 'mv -fT "$keep" "$path"' in script  # rollback puts the kept file back
+    assert 'mktemp "./.meho-keep.XXXXXX"' in script  # the old file is kept for the check
+    assert 'mv -fT "$keep" "$file"' in script  # rollback puts the kept file back
     # The lock of the host is a file in root's home, opened for writing. The script
     # takes it before it looks at the path.
     assert "lock=/root/.meho-file-write.lock\n" in script
     assert 'exec 9>>"$lock"' in script
-    assert script.index("flock -n 9") < script.index('[ -d "$path" ]')
+    assert script.index("flock -n 9") < script.index('cd -P -- "$(dirname -- "$path")"')
     # The path is shlex.quoted into the assignment.
     assert f"path={shlex.quote('/etc/app/conf.yaml')}" in script
+
+
+@pytest.mark.parametrize("validate_command", [None, "nginx -t"])
+@pytest.mark.parametrize("backup", [True, False])
+def test_file_write_script_reads_the_path_text_only_to_find_the_real_folder(
+    validate_command: str | None, backup: bool
+) -> None:
+    script = build_file_write_script(
+        "/etc/app/conf.yaml", "x", backup=backup, validate_command=validate_command
+    )
+    found, later = script.split("\nunset path\n")
+    # With the lock, the script enters the real folder one time and forgets the path text.
+    assert found.index("flock -n 9") < found.index('cd -P -- "$(dirname -- "$path")"')
+    assert "$path" not in later
+    assert "${path" not in later
+    assert "/etc/app" not in later
+    # Every later step names the file inside the real folder.
+    assert 'file="./$name"' in later
+    assert 'mv -fT "$tmp" "$file"' in later
+
+
+def test_file_write_script_gets_the_write_roots_and_checks_the_real_folder_first() -> None:
+    script = build_file_write_script("/etc/app/conf.yaml", "x", backup=True, validate_command=None)
+    assert "for root in /etc /var/lib /run /opt /srv /usr/local; do" in script
+    refused = script.index('echo "===MEHO_WRITE_OUTSIDE_ROOTS==="; exit 4')
+    lock_refused = script.index('echo "===MEHO_WRITE_IS_LOCK_FILE==="; exit 4')
+    # Both refusals come before the first step that makes or changes a file.
+    assert refused < lock_refused < script.index("mktemp")
+    quoted = build_file_write_script(
+        "/srv/a/x", "x", backup=True, validate_command=None, write_roots=("/srv/a b", "/srv/$c")
+    )
+    assert "for root in '/srv/a b' '/srv/$c'; do" in quoted
+
+
+@pytest.mark.asyncio
+async def test_file_write_passes_the_write_roots_to_the_script() -> None:
+    connector = _connector_with_secret()
+    proc = MagicMock(stdout="===MEHO_WRITE_OK===\n", stderr="", exit_status=0)
+    run_mock = AsyncMock(return_value=proc)
+    with patch("meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo", run_mock):
+        await linux_file_write(connector, _TARGET, {"path": "/etc/app/conf.yaml", "content": "x"})
+    script = run_mock.await_args.args[2]
+    assert "for root in /etc /var/lib /run /opt /srv /usr/local; do" in script
+
+
+def _real_folder_status(raw: bytes) -> str:
+    line = "===MEHO_WRITE_REAL_FOLDER===" + base64.b64encode(raw).decode()
+    return f"{line}\n===MEHO_WRITE_RESTORE_FAILED_FOLDER===\n"
+
+
+@pytest.mark.parametrize(
+    "folder", ["/srv/app/release-a", "/etc", "/opt/app_1/conf.d", "/var/lib/a+b@c:d=e,f~g"]
+)
+def test_file_write_error_names_a_plain_real_folder(folder: str) -> None:
+    with pytest.raises(LinuxWriteOwnMessageError) as raised:
+        parse_file_write_output(
+            "/etc/app/conf.yaml",
+            _real_folder_status(f"{folder}\n".encode()),
+            5,
+            backup=False,
+            validated=True,
+        )
+    assert f"in the real folder of the file ({folder}), a folder has the name" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"/srv/app/a folder with words\n",
+        b"/srv/app/two\nlines\n",
+        b"/srv/app/../../root\n",
+        b"/srv/./app\n",
+        b"//srv/app\n",
+        b"/srv/app/\n",
+        b"srv/app\n",
+        b"/\n",
+        b"\n",
+        b"/srv/app/$(id)\n",
+        b"/srv/app/\xff\n",
+        b"/" + b"a" * 4096 + b"\n",
+    ],
+)
+def test_file_write_error_does_not_show_a_real_folder_that_is_not_a_plain_path(raw: bytes) -> None:
+    with pytest.raises(LinuxWriteOwnMessageError) as raised:
+        parse_file_write_output(
+            "/etc/app/conf.yaml", _real_folder_status(raw), 5, backup=False, validated=True
+        )
+    assert str(raised.value) == (
+        "validate failed and the old content could not be put back: in the real folder of "
+        "the file, a folder has the name of the file now, and a file whose name starts with "
+        ".meho-keep. there holds the old content"
+    )
+
+
+def test_file_write_error_does_not_show_a_real_folder_line_that_is_not_base64() -> None:
+    stdout = "===MEHO_WRITE_REAL_FOLDER===/srv/app\n===MEHO_WRITE_REMOVE_FAILED===\n"
+    with pytest.raises(LinuxWriteOwnMessageError) as raised:
+        parse_file_write_output("/etc/app/conf.yaml", stdout, 5, backup=False, validated=True)
+    assert str(raised.value) == (
+        "validate failed and the new file could not be removed: in the real folder of the "
+        "file, MEHO has not checked what the file holds now"
+    )
 
 
 def test_file_write_script_no_validate_no_rollback_branch() -> None:

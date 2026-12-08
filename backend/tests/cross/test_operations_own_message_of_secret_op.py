@@ -12,6 +12,7 @@ plain error type and every vendor field stay hidden as before.
 from __future__ import annotations
 
 import ast
+import base64
 import json
 import uuid
 from collections.abc import Iterator
@@ -645,6 +646,50 @@ async def _file_write_keep_not_removed(
     )
 
 
+async def _file_write_outside_roots(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_OUTSIDE_ROOTS===\n", 4
+    )
+
+
+async def _file_write_is_lock_file(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_IS_LOCK_FILE===\n", 4
+    )
+
+
+def _real_folder_line(folder: str) -> str:
+    return "===MEHO_WRITE_REAL_FOLDER===" + base64.b64encode(folder.encode()).decode() + "\n"
+
+
+async def _file_write_restore_failed_in_a_named_folder(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    stdout = _real_folder_line("/srv/app/release-a\n") + "===MEHO_WRITE_RESTORE_FAILED_FOLDER===\n"
+    return await _file_write_with_host_output(operator, target, stdout, 5)
+
+
+async def _file_write_restore_failed_copy_gone(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    stdout = (
+        _real_folder_line("/srv/app/release-a\n")
+        + "===MEHO_WRITE_KEPT_GONE===\n===MEHO_WRITE_RESTORE_FAILED_NOTHING===\n"
+    )
+    return await _file_write_with_host_output(operator, target, stdout, 5)
+
+
+async def _file_write_restore_failed_in_a_folder_with_other_text(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    # A folder name that is not a plain path is never put into the message.
+    stdout = (
+        _real_folder_line("/srv/app/a folder with words\n")
+        + "===MEHO_WRITE_RESTORE_FAILED_FOLDER===\n"
+    )
+    return await _file_write_with_host_output(operator, target, stdout, 5)
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_dispatch_env")
 @pytest.mark.parametrize(
@@ -660,21 +705,21 @@ async def _file_write_keep_not_removed(
         ),
         (
             _file_write_restore_failed,
-            "validate failed and the old content could not be put back: a file is at the "
-            "path and MEHO has not checked what it holds, and a file whose name starts with "
-            ".meho-keep. in the same folder holds the old content",
+            "validate failed and the old content could not be put back: in the real folder "
+            "of the file, MEHO has not checked what the file holds now, and a file whose "
+            "name starts with .meho-keep. there holds the old content",
         ),
         (
             _file_write_restore_failed_folder,
-            "validate failed and the old content could not be put back: the path is a "
-            "folder now, and a file whose name starts with .meho-keep. in the same folder "
-            "holds the old content",
+            "validate failed and the old content could not be put back: in the real folder "
+            "of the file, a folder has the name of the file now, and a file whose name "
+            "starts with .meho-keep. there holds the old content",
         ),
         (
             _file_write_restore_failed_nothing,
-            "validate failed and the old content could not be put back: nothing is at the "
-            "path now, and a file whose name starts with .meho-keep. in the same folder "
-            "holds the old content",
+            "validate failed and the old content could not be put back: in the real folder "
+            "of the file, nothing has the name of the file now, and a file whose name "
+            "starts with .meho-keep. there holds the old content",
         ),
         (
             _file_write_path_is_a_folder,
@@ -687,18 +732,19 @@ async def _file_write_keep_not_removed(
         ),
         (
             _file_write_remove_failed,
-            "validate failed and the new file could not be removed: MEHO has not checked what "
-            "the path holds now",
+            "validate failed and the new file could not be removed: in the real folder of "
+            "the file, MEHO has not checked what the file holds now",
         ),
         (
             _file_write_remove_failed_folder,
-            "validate failed and the new file could not be removed: the path is a folder now",
+            "validate failed and the new file could not be removed: in the real folder of "
+            "the file, a folder has the name of the file now",
         ),
         (
             _file_write_backup_not_placed,
             "the new content is written and the check passed, but the backup could not be "
-            "put in its place: a file whose name starts with .meho-keep. in the same folder "
-            "holds the old content",
+            "put in its place: in the real folder of the file, a file whose name starts with "
+            ".meho-keep. there holds the old content",
         ),
         (
             _file_write_no_lock_tool,
@@ -717,8 +763,35 @@ async def _file_write_keep_not_removed(
         (
             _file_write_keep_not_removed,
             "the new content is in place and the check passed, but a copy of the old content "
-            "could not be removed: a file whose name starts with .meho-keep. in the same "
-            "folder holds the old content",
+            "could not be removed: in the real folder of the file, a file whose name starts "
+            "with .meho-keep. there holds the old content",
+        ),
+        (
+            _file_write_outside_roots,
+            "a link in the path leads to a folder outside the write roots, so nothing was changed",
+        ),
+        (
+            _file_write_is_lock_file,
+            "the path leads to the lock file of linux.file.write or to its folder, so nothing "
+            "was changed",
+        ),
+        (
+            _file_write_restore_failed_in_a_named_folder,
+            "validate failed and the old content could not be put back: in the real folder "
+            "of the file (/srv/app/release-a), a folder has the name of the file now, and a "
+            "file whose name starts with .meho-keep. there holds the old content",
+        ),
+        (
+            _file_write_restore_failed_copy_gone,
+            "validate failed and the old content could not be put back: in the real folder "
+            "of the file (/srv/app/release-a), nothing has the name of the file now, and the "
+            "copy of the old content that MEHO saved there is gone",
+        ),
+        (
+            _file_write_restore_failed_in_a_folder_with_other_text,
+            "validate failed and the old content could not be put back: in the real folder "
+            "of the file, a folder has the name of the file now, and a file whose name "
+            "starts with .meho-keep. there holds the old content",
         ),
     ],
     ids=[
@@ -736,6 +809,11 @@ async def _file_write_keep_not_removed(
         "no-lock-file",
         "busy",
         "keep-not-removed",
+        "outside-roots",
+        "is-lock-file",
+        "restore-failed-named-folder",
+        "restore-failed-copy-gone",
+        "restore-failed-folder-name-not-shown",
     ],
 )
 async def test_dispatch_of_file_write_errors_shows_the_fixed_sentence_and_no_path(

@@ -713,7 +713,35 @@ without a `validate_command`.
 - MEHO keeps its own `linux.file.write` calls apart. It does not protect
   against other writers on the host.
 
-Every move in the script names the exact path (`mv -T`). So a file is never
+**The real folder of the file.** Right after the script has the lock, it
+finds the real folder of the file one time: the folder of the path, with
+every link resolved (`cd -P`). The script stays in that folder. Every later
+step works on that folder and the file name in it: the new file, the saved
+copy, the rename, the check, the rollback and a removal. No later step reads
+the path text of the call again. So a link in the path that points somewhere
+else during the write changes nothing: no file outside the real folder is
+changed or removed.
+
+- MEHO passes the write roots to the script. The real folder must be inside
+  one of them. Each root is resolved the same way, and the compare keeps the
+  folder boundary. A write whose real folder is outside the write roots is
+  refused with a fixed sentence, also when a link inside a write root points
+  there. Nothing is changed. The check of the path text in MEHO, before any
+  SSH command, stays as it is.
+- A path that leads to the lock file, or to a file in the folder of the lock
+  file, is refused with a fixed sentence. Nothing is changed, and the lock
+  file stays the same file.
+- The `validate_command` gets the real path of the file as `MEHO_FILE`. It
+  runs in the folder where the script started.
+- The answer says `rolled_back: true` only when the old state is back in
+  the real folder.
+- A message that says where the old content is names the real folder, by
+  the name the folder has at that time. MEHO puts the name into the message
+  only when it is a plain absolute path (letters, digits and
+  `. _ + @ : = , ~ -`). With any other name the message says "the real
+  folder of the file" without the name.
+
+Every move in the script names the exact file (`mv -T`). So a file is never
 moved into a folder that is at its destination.
 
 **The old file during a check.** With a `validate_command`, the script first
@@ -722,9 +750,9 @@ copies the old file to a name of its own in the same folder
 `backup: false`. Each write has its own name, so two writes to one file
 never use each other's copy.
 
-- The check fails: the kept copy is moved back to the exact path of the
-  file, and only then the answer says `rolled_back: true`. A new file is
-  removed.
+- The check fails: the kept copy is moved back to the exact name of the
+  file in the real folder, and only then the answer says
+  `rolled_back: true`. A new file is removed.
 - The check passes: with `backup: true` the kept copy is moved to
   `<file>.meho.bak`. With `backup: false` it is removed, and the script
   checks that it is gone, so no extra file stays.
@@ -749,22 +777,27 @@ The script says what happened only after the step has worked. So these
 cases end as an error with a fixed sentence, never as `rolled_back: true`
 or as a named backup:
 
-- The check fails and the kept copy cannot be moved back: the error says
-  what is at the path now, as far as the script can tell (a folder,
-  nothing, or a file whose content MEHO has not checked). It also says that a
-  file whose name starts with `.meho-keep.` in the same folder holds the old
-  content. The kept copy is never moved into a folder at the path.
-- The check fails and the new file cannot be removed: the error says that
-  the path is a folder now, or that MEHO has not checked what the path holds.
+- The check fails and the kept copy cannot be moved back: the error names
+  the real folder and says what has the name of the file there now, as far
+  as the script can tell (a folder, nothing, or a file whose content MEHO
+  has not checked). It also says that a file whose name starts with
+  `.meho-keep.` there holds the old content. When the script does not find
+  that copy any more, the error says that the copy is gone. The kept copy is
+  never moved into a folder that has the name of the file.
+- The check fails and the new file cannot be removed: the error names the
+  real folder and says that a folder has the name of the file now, or that
+  MEHO has not checked what the file holds.
 - The check passes and the kept copy cannot be moved to the backup name:
-  the new content is written, and a file whose name starts with
-  `.meho-keep.` in the same folder holds the old content.
+  the new content is written, and the error names the real folder, where a
+  file whose name starts with `.meho-keep.` holds the old content.
 - The check passes, no backup was asked, and the kept copy cannot be
-  removed: the new content is in place, and a file whose name starts with
-  `.meho-keep.` in the same folder holds the old content.
+  removed: the new content is in place, and the error names the real
+  folder, where a file whose name starts with `.meho-keep.` holds the old
+  content.
 
-The fixed sentences name no path of the request, so no file name from the
-request reaches the answer or the audit row.
+The sentences never name the file, so no file name from the request reaches
+the answer or the audit row. The name of the real folder is the only text
+from the host in them.
 
 The validate command writes to stderr. So nothing it prints can look like a
 status line of the script.

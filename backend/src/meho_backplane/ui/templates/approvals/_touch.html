@@ -80,6 +80,7 @@
     <p class="mt-3 text-sm text-muted">
       The button opens the sign-in page, which asks for your passkey: Face ID,
       Touch ID, Windows Hello or a security key. Then you come back here.
+      <span data-testid="approval-touch-cancel">If you cancel on the sign-in page, MEHO approves with the sign-in check.</span>
       {% if waits_for_requester %}
         <span data-testid="approval-touch-waits-for-requester">
           {% if calls_again %}

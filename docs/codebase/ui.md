@@ -1447,8 +1447,13 @@ The web console is the one place where MEHO shows a secret value.
 ## Passkey touch routes
 
 With `APPROVAL_PRESENCE_TOUCH=observe`, the approve of a `dangerous` or
-`destructive` request in the console goes through a passkey touch
-(`ui/routes/approvals/touch.py`, `touch_return.py`, `touch_result.py`).
+`destructive` request in the approval window of the console goes through
+a passkey touch (`ui/routes/approvals/touch.py`, `touch_return.py`,
+`touch_result.py`). The in-order approve of a change ticket
+(`/ui/approvals/in-order`) runs no touch in this step, and its audit row
+has no `presence_observe`. So an approve with no `presence_observe` is
+either "Approve without a passkey" or an in-order approve. Task #6216
+builds the touch on that path.
 The full description is in [`approvals.md`](approvals.md), "Passkey
 touch in the console".
 

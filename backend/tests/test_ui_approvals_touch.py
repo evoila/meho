@@ -18,6 +18,7 @@ from respx, and the token endpoint answers with an ID token the test signs.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import json
 import re
@@ -38,6 +39,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from starlette.middleware import Middleware
+from structlog.testing import capture_logs
 
 from meho_backplane.audit import AuditMiddleware
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -439,6 +441,14 @@ def test_a_person_with_no_passkey_reads_how_to_add_one_and_approves_as_today() -
     assert touch.recorded() is None
 
 
+def test_the_card_says_that_a_cancel_on_the_sign_in_page_approves_with_the_sign_in_check() -> None:
+    card = _Touch().card()
+    assert (
+        '<span data-testid="approval-touch-cancel">If you cancel on the sign-in page, '
+        "MEHO approves with the sign-in check.</span>"
+    ) in card.text
+
+
 def test_the_card_of_a_person_who_may_not_approve_is_the_normal_window() -> None:
     """The requester opens the card address of their own change: no challenge is made."""
     touch = _Touch()
@@ -638,6 +648,17 @@ def test_the_start_asks_keycloak_for_the_touch_level_with_the_binding_hash_as_no
     # max_age=0 would ask for the password again, not for the passkey.
     assert "max_age" not in query
     assert "prompt" not in query
+
+
+def test_the_start_log_holds_a_hash_of_the_flow_id() -> None:
+    touch = _Touch()
+    with capture_logs() as logs:
+        touch.begin()
+    state = touch.query["state"][0]
+    (line,) = [entry for entry in logs if entry["event"] == "ui_approval_touch_redirect"]
+    assert "state" not in line
+    assert line["state_ref"] == hashlib.sha256(state.encode("utf-8")).hexdigest()[:12]
+    assert state not in json.dumps(logs, default=str)
 
 
 def test_the_start_needs_the_csrf_token() -> None:

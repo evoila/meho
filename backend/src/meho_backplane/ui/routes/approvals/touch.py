@@ -41,6 +41,7 @@ before the switch went off.
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from typing import Annotated, Final
 
@@ -102,6 +103,11 @@ _NOT_STARTED_NOTICE: Final[dict[str, str]] = {
         "MEHO is not set up for the passkey touch. You can approve without it below."
     ),
 }
+
+
+def _state_ref(state: str) -> str:
+    """The log holds a hash of the flow id: the first 12 hex characters of its SHA-256."""
+    return hashlib.sha256(state.encode("utf-8")).hexdigest()[:12]
 
 
 def _account_url() -> str:
@@ -261,7 +267,7 @@ async def _start(
     forget_failed_start(session.session_id, request_id)
     log.info(
         "ui_approval_touch_redirect",
-        state=state,
+        state_ref=_state_ref(state),
         challenge_id=str(challenge.id),
         approval_request_id=str(request_id),
         session_ref=session_ref(session.session_id),

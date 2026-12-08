@@ -4702,9 +4702,13 @@ removes them (used rows stay for good). The rows hold only hashes.
 
 ## Passkey touch in the console (`APPROVAL_PRESENCE_TOUCH=observe`, #6215)
 
-With `APPROVAL_PRESENCE_TOUCH=observe`, a console approve of a
-`dangerous` or `destructive` request also runs a passkey touch. The
-sign-in check of today still decides. The touch is only recorded: a
+With `APPROVAL_PRESENCE_TOUCH=observe`, an approve of a `dangerous` or
+`destructive` request in the approval window of the console also runs a
+passkey touch. The in-order approve of a change ticket ("Approve step k
+and go on") runs no touch in this step: it approves with the sign-in
+check only, and its audit row has no `presence_observe`. Task #6216
+builds the touch on that path. The sign-in check decides. The touch is
+only recorded: a
 failed touch never blocks the approval, and the audit row says why it
 failed. `safe` and `caution` approvals do not change. With the setting
 `off` (the default) nothing changes for anyone. Any other value stops
@@ -4847,12 +4851,14 @@ start on the server, for the console session and the request
 (`touch_attempts.py`, in memory like the pending login flows, for one
 hour). The audit row of that approve then gets `presence_observe` with a
 `not_started_...` reason and the id of the challenge. So the audit tells
-an outage from a person who chose to approve without the touch: an
-approve with "Approve without a passkey" and no failed start has no
-`presence_observe`. A start that works drops the failed one.
+an outage from a person who chose to approve without the touch. An
+approve with no `presence_observe` is one of two: "Approve without a
+passkey" with no failed start, or an in-order approve of a change
+ticket. A start that works drops the failed one.
 
 Tests: `tests/test_ui_approvals_touch.py` (a fake Keycloak that signs
-ID tokens).
+ID tokens). `tests/test_ui_approvals_in_order.py` pins that the in-order
+approve runs no touch.
 
 ## Catalog `safety_level` on every envelope (#1855)
 

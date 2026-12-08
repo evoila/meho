@@ -37,9 +37,14 @@ from sqlalchemy import select, update
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
+from meho_backplane.db.models import (
+    ApprovalPresenceChallenge,
+    ApprovalRequest,
+    ApprovalRequestStatus,
+)
 from meho_backplane.operations.approval_rights import WEB_APPROVAL_HINT
 from meho_backplane.operations.approved_reveal import WAITING_FOR_REQUESTER
+from meho_backplane.settings import get_settings
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRF_HEADER_NAME
 from meho_backplane.ui.routes.approvals import in_order
 from meho_backplane.ui.routes.approvals.in_order import group_warnings
@@ -51,6 +56,7 @@ from tests.test_ui_approvals import (
     _authenticated_client,
     _bff_env,  # noqa: F401 -- autouse fixture: pins the BFF env for these tests
     _csrf_token,
+    _decision_approval_auth,
     _operator,
     _request_status,
     _seed_session_sync,
@@ -713,6 +719,38 @@ def test_group_larger_than_one_page_is_read_completely() -> None:
     assert [call.kwargs["request"].op_id for call in resume.await_args_list] == [
         f"op.step{page + 1}"
     ]
+
+
+def test_an_in_order_approve_of_a_dangerous_step_runs_no_passkey_touch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the touch setting ``observe``, the in-order yes approves with the sign-in check only.
+
+    It shows no touch card, makes no touch challenge, and its audit row has
+    no ``presence_observe``. Task #6216 builds the touch on this path.
+    """
+    monkeypatch.setenv("APPROVAL_PRESENCE_TOUCH", "observe")
+    get_settings.cache_clear()
+    assert get_settings().approval_presence_touch == "observe"
+    session_id = _session()
+    s1 = _seed(1, "dangerous")
+    resume = _fake_resume(failing_ops=set())
+
+    response = _post(session_id, resume, confirm_id=str(s1))
+
+    assert response.status_code == 200, response.text
+    assert "Done. Approved 1 step in order." in response.text
+    assert "approval-touch-card" not in response.text
+    assert _request_status(s1) == "approved"
+    auth = _decision_approval_auth(s1)
+    assert isinstance(auth, dict)
+    assert "presence_observe" not in auth
+
+    async def _count_challenges() -> int:
+        async with get_sessionmaker()() as session:
+            return len(list(await session.scalars(select(ApprovalPresenceChallenge))))
+
+    assert asyncio.run(_count_challenges()) == 0
 
 
 def test_a_yes_for_another_request_does_not_approve_the_risky_step() -> None:

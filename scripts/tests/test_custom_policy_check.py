@@ -563,7 +563,7 @@ class AnswerForAnotherReasonTest(DryRunTestCase):
     def test_checks_8_and_9_count_only_the_edits_of_the_named_operation(self) -> None:
         other_pages = rows(
             post_row("c8-x", "/ui/approvals/req-2/approve", "admin-1", 400),
-            post_row("c8-y", "/ui/connectors/registry/k8s/operations/k8s.scale", "admin-1", 400),
+            post_row("c8-y", "/ui/connectors/registry/vault/review/operation", "admin-1", 400),
         )
         cases = {
             "c8-console-rows": (other_pages, "check 8 (an Admin, a person, web console)"),
@@ -1245,7 +1245,7 @@ class Check8ConsoleRowTest(DryRunTestCase):
     """Check 8 in the console counts only the Admin's refused edit of the named write."""
 
     def test_counts_only_a_400_row_of_the_admin_of_the_token(self) -> None:
-        path = "/ui/connectors/registry/k8s/operations/k8s.annotate"
+        path = "/ui/connectors/registry/k8s/review/operation"
         cases = {
             "another Admin": post_row("c8-console", path, "admin-1", 400, "PATCH"),
             "not found": post_row("c8-console", path, "admin-0", 404, "PATCH"),

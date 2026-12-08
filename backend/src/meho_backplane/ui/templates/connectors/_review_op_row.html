@@ -8,7 +8,7 @@
   edit submit (``hx-swap="outerHTML"`` on this ``<li>``).
 
   Each control PATCHes
-  ``/ui/connectors/registry/{connector_id}/operations/{op_id}`` and swaps
+  ``/ui/connectors/registry/{connector_id}/review/operation`` and swaps
   THIS row's outerHTML with the re-rendered row. The forms find their row
   with ``hx-target="closest [data-review-op-row]"``, never with an id built
   from the op id: an op id with dots (``vault.kv.read``) would read as CSS
@@ -19,11 +19,11 @@
   form carries ``data-review-op-edit``, so ``review-op-edit-refused.js``
   puts that panel into the row's ``data-review-op-error`` slot. The row
   stays as it was, because the edit did not land. The ``op_id`` is the
-  natural key ``f"{method}:{path}"`` (e.g. ``GET:/repos/{owner}/{repo}/issues``)
-  which CONTAINS slashes. Every URL of the row has it in encoded form
-  (``| urlencode``): the slashes stay, so the ``{op_id:path}`` converter
-  on the route captures the whole segment, and a ``?`` or ``#`` of the op
-  id is part of the path, so the request reaches exactly this operation.
+  natural key ``f"{method}:{path}"`` (e.g. ``GET:/repos/{owner}/{repo}/issues``),
+  and the path of an imported API can hold any sign. No URL of the row
+  holds the op id: every form sends it as the hidden field ``op_id``, so
+  the request reaches exactly this operation, also for an op id with a
+  ``./``, a ``//``, a ``%2F``, a ``?`` or a ``#`` in it.
 
   Governance footgun (loosening confirms): a LOOSENING edit widens the
   safety boundary, so it is confirm-gated via ``hx-confirm``
@@ -80,7 +80,7 @@
 -#}
 
 {% from "_components.html" import badge %}
-{%- set patch_url = "/ui/connectors/registry/" ~ connector_id ~ "/operations/" ~ (op.op_id | urlencode) ~ (copy_query | default("")) -%}
+{%- set patch_url = "/ui/connectors/registry/" ~ connector_id ~ "/review/operation" ~ (copy_query | default("")) -%}
 {%- set row_id = "review-op-row-" ~ op.op_id -%}
 <li
   id="{{ row_id }}"
@@ -112,7 +112,8 @@
     {#- ---- Edit controls (tenant_admin) ----
         Each control is its own micro-form so a change to one field does
         not bundle the others; the handler treats an omitted field as "no
-        edit". All four PATCH the same route + swap this row's outerHTML. -#}
+        edit". All four PATCH the same route with the op id of the row as
+        the hidden field ``op_id``, and swap this row's outerHTML. -#}
     <div
       class="flex flex-wrap items-center gap-3 text-xs"
       data-op-edit-controls
@@ -143,6 +144,7 @@
         hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
         hx-confirm="Change the safety level of {{ op.op_id }}? Relaxing it widens what agents may call without extra gating."
       >
+        <input type="hidden" name="op_id" value="{{ op.op_id }}" />
         <label class="text-subtle" for="safety-{{ row_id }}">safety</label>
         <select
           id="safety-{{ row_id }}"
@@ -177,6 +179,7 @@
         {% endif %}
         data-control-form="requires_approval"
       >
+        <input type="hidden" name="op_id" value="{{ op.op_id }}" />
         <input type="hidden" name="requires_approval" value="{{ "false" if op.requires_approval else "true" }}" />
         {% if op.requires_approval %}
           {#- #4711: turning approval off is a platform-admin act with a
@@ -218,6 +221,7 @@
         {% endif %}
         data-control-form="is_enabled"
       >
+        <input type="hidden" name="op_id" value="{{ op.op_id }}" />
         <input type="hidden" name="is_enabled" value="{{ "false" if op.is_enabled else "true" }}" />
         <button
           type="submit"
@@ -240,6 +244,7 @@
         hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
         data-control-form="custom_description"
       >
+        <input type="hidden" name="op_id" value="{{ op.op_id }}" />
         <input
           type="text"
           name="custom_description"

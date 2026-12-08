@@ -289,7 +289,7 @@ def test_a_tenant_admin_picks_the_tenant_copy_and_confirms_it(
         assert f'hx-get="{_REVIEW}/groups/resources?prefer=tenant"' in drawer.text
         body = person.get(f"{_REVIEW}/groups/resources?prefer=tenant").text
         assert f'hx-post="{_REVIEW}/groups/resources/confirm-attributes?prefer=tenant"' in body
-        assert "/operations/GET%3A/api/v1/resource?prefer=tenant" in body
+        assert f'hx-patch="{_REVIEW}/operation?prefer=tenant"' in body
 
         group, line = person.confirm_group_and_line("tenant")
         assert group.status_code == 200, group.text

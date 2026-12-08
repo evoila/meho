@@ -1361,12 +1361,13 @@ WRITE_FLOOR_MISTAKE=""
 # The mistakes of two other rules, with the same words "at least caution".
 OTHER_FLOOR_MISTAKES=("shows a secret, so it stays at least caution" "connects to an address the caller gives")
 
-# console_edit_rows SINCE OP_VAR: the audit rows of the console's edit of one
-# operation (its own path); sets CONSOLE_EDITS, a JSON list.
+# console_edit_rows SINCE OP_VAR: the audit rows of the console's edit of an
+# operation of the connector of OP_VAR. The path of the edit names the
+# connector; the op id travels in the form. Sets CONSOLE_EDITS, a JSON list.
 CONSOLE_EDITS="[]"
 console_edit_rows() {
     local path
-    path="/ui/connectors/registry/$(op_part "$3" 1)/operations/$(op_part "$3" 2)"
+    path="/ui/connectors/registry/$(op_part "$3" 1)/review/operation"
     audit_rows "$1" "$(since_filter "$2")"
     CONSOLE_EDITS="$(jq -c --arg p "$path" '[.[] | select((.path // "") == $p)]' <<<"$ROWS")"
 }

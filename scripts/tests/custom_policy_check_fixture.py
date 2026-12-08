@@ -388,7 +388,7 @@ def _person_steps(a: dict[str, dict[str, Any]]) -> None:
     )
     a["c8-console-rows"] = rows(
         post_row(
-            "c8-console", "/ui/connectors/registry/k8s/operations/k8s.annotate", "admin-0", 400,
+            "c8-console", "/ui/connectors/registry/k8s/review/operation", "admin-0", 400,
             "PATCH",
         )
     )  # fmt: skip

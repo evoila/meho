@@ -7,7 +7,7 @@
   returned alone after a tenant setting, so the row shows the stored state.
 
   * The install switch (``can_switch``) PATCHes
-    ``.../review/ungrouped/{op_id}``. Switching on asks first, with the
+    ``.../review/ungrouped/operation``. Switching on asks first, with the
     prompt of the "disabled" button of an operation row; switching off
     does not. The answer is the whole "not confirmed" section
     (``_review_bulk_confirm.html``) with this list open: the line has its
@@ -16,7 +16,7 @@
   * On an install-wide import, an Admin of the tenant (``tenant_settable``)
     sees the tenant's own setting and three switches: on for this tenant,
     off for this tenant, use the install default. Each PUTs
-    ``.../review/tenant-setting/operations/{op_id}`` with ``row=ungrouped``
+    ``.../review/tenant-setting/operation`` with ``row=ungrouped``
     and the two values this row shows (``shown_default``,
     ``shown_setting``). MEHO stores the switch only while the stored values
     are the shown ones; else the row renders again with the stored state
@@ -25,8 +25,11 @@
 
   The switches are buttons, not forms: the list sits inside the form of
   the "not confirmed" table. ``hx-params`` sends only the switch's own
-  values. Every URL has the op id in encoded form, then the picked copy. A
-  refused switch answers with a panel in ``data-ungrouped-op-result``.
+  values. One of them is ``op_id``, the op id of the row: no URL holds the
+  op id, so a sign of it that a browser or a proxy changes in a path
+  (``./``, ``//``, ``%2F``) reaches the server as it is. Every URL ends
+  with the picked copy. A refused switch answers with a panel in
+  ``data-ungrouped-op-result``.
 
   Context contract:
     * ``connector_id``    -- str: the ``<impl_id>-<version>`` key.
@@ -51,9 +54,9 @@
     <button
       type="button"
       class="btn btn-xs {{ 'btn-ghost' if op.is_enabled else 'btn-outline' }}"
-      hx-patch="/ui/connectors/registry/{{ connector_id }}/review/ungrouped/{{ op.op_id | urlencode }}{{ copy_query }}"
-      hx-vals='{"is_enabled": "{{ "false" if op.is_enabled else "true" }}"}'
-      hx-params="is_enabled"
+      hx-patch="/ui/connectors/registry/{{ connector_id }}/review/ungrouped/operation{{ copy_query }}"
+      hx-vals='{{ {"op_id": op.op_id, "is_enabled": "false" if op.is_enabled else "true"} | tojson }}'
+      hx-params="op_id,is_enabled"
       hx-target="closest [data-bulk-confirm-section]"
       hx-swap="outerHTML"
       hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
@@ -75,9 +78,9 @@
         <button
           type="button"
           class="btn btn-xs {{ 'btn-active' if value == tenant_state else 'btn-ghost' }}"
-          hx-put="/ui/connectors/registry/{{ connector_id }}/review/tenant-setting/operations/{{ op.op_id | urlencode }}{{ copy_query }}"
-          hx-vals='{"enabled": "{{ value }}", "row": "ungrouped", "shown_default": "{{ "on" if op.is_enabled else "off" }}", "shown_setting": "{{ tenant_state }}"}'
-          hx-params="enabled,row,shown_default,shown_setting"
+          hx-put="/ui/connectors/registry/{{ connector_id }}/review/tenant-setting/operation{{ copy_query }}"
+          hx-vals='{{ {"op_id": op.op_id, "enabled": value, "row": "ungrouped", "shown_default": "on" if op.is_enabled else "off", "shown_setting": tenant_state} | tojson }}'
+          hx-params="op_id,enabled,row,shown_default,shown_setting"
           hx-target="closest [data-ungrouped-op-switch]"
           hx-swap="outerHTML"
           hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'

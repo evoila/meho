@@ -45,13 +45,13 @@ The operations are made by importing a small API file through the importer
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import re
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
-from urllib.parse import quote
 
 import pytest
 import respx
@@ -64,7 +64,12 @@ from meho_backplane.audit import AuditMiddleware
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditLog, EndpointDescriptor, TenantOperationSetting
+from meho_backplane.db.models import (
+    AuditLog,
+    EndpointDescriptor,
+    OperationPolicyOverride,
+    TenantOperationSetting,
+)
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations.ingest._internals import OP_EDIT_OP
 from meho_backplane.operations.ingest.api_schemas import SpecSource
@@ -98,15 +103,15 @@ _TENANT_B = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
 _REVIEW = f"/ui/connectors/registry/{_CONNECTOR_ID}/review"
 
 
-def _in_path(op_id: str) -> str:
-    """The op id as the pages put it into an address."""
-    return quote(op_id, safe="/")
-
-
-_OP_SETTING = f"{_REVIEW}/tenant-setting/operations/{_in_path(_OP_ID)}"
-_LOOSE_SETTING = f"{_REVIEW}/tenant-setting/operations/{_in_path(_NO_GROUP_OP)}"
+#: The address of each control of one operation. The op id travels in the form.
+_SETTING = f"{_REVIEW}/tenant-setting/operation"
 _GROUP_SETTING = f"{_REVIEW}/tenant-setting/groups/resources"
-_SWITCH = f"{_REVIEW}/ungrouped/{_in_path(_NO_GROUP_OP)}"
+_SWITCH = f"{_REVIEW}/ungrouped/operation"
+_EDIT = f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation"
+
+#: The op id of a row, as each of its controls sends it.
+_GROUPED = {"op_id": _OP_ID}
+_LOOSE = {"op_id": _NO_GROUP_OP}
 
 #: What the tenant switch of a row sends next to ``enabled``: where the page showed the row.
 _IN_GROUP = {"group": "resources"}
@@ -346,8 +351,8 @@ def test_admin_switches_an_operation_on_and_off_for_the_tenant(
     )
     try:
         set_b = client_b.put(
-            _OP_SETTING,
-            data={"enabled": "on", **_IN_GROUP, **_AS_IMPORTED},
+            _SETTING,
+            data={**_GROUPED, "enabled": "on", **_IN_GROUP, **_AS_IMPORTED},
             headers=_edit_headers(csrf_b),
         )
     finally:
@@ -355,9 +360,14 @@ def test_admin_switches_an_operation_on_and_off_for_the_tenant(
     assert set_b.status_code == 200, set_b.text
     person = _person(monkeypatch)
     try:
-        on = _send(person, "PUT", _OP_SETTING, {"enabled": "on", **_IN_GROUP, **_AS_IMPORTED})
+        on = _send(
+            person, "PUT", _SETTING, {**_GROUPED, "enabled": "on", **_IN_GROUP, **_AS_IMPORTED}
+        )
         off = _send(
-            person, "PUT", _OP_SETTING, {"enabled": "off", **_IN_GROUP, **_shown(tenant="on")}
+            person,
+            "PUT",
+            _SETTING,
+            {**_GROUPED, "enabled": "off", **_IN_GROUP, **_shown(tenant="on")},
         )
     finally:
         person.stop()
@@ -383,9 +393,12 @@ def test_use_the_install_default_removes_the_tenant_setting(
     _install_import()
     person = _person(monkeypatch)
     try:
-        _send(person, "PUT", _OP_SETTING, {"enabled": "on", **_IN_GROUP, **_AS_IMPORTED})
+        _send(person, "PUT", _SETTING, {**_GROUPED, "enabled": "on", **_IN_GROUP, **_AS_IMPORTED})
         back = _send(
-            person, "PUT", _OP_SETTING, {"enabled": "default", **_IN_GROUP, **_shown(tenant="on")}
+            person,
+            "PUT",
+            _SETTING,
+            {**_GROUPED, "enabled": "default", **_IN_GROUP, **_shown(tenant="on")},
         )
     finally:
         person.stop()
@@ -459,10 +472,14 @@ def test_an_operator_sees_no_switch_and_a_hand_made_request_stores_nothing(
         body = person.get(f"{_REVIEW}/groups/resources")
         listed = person.get(f"{_REVIEW}/ungrouped")
         refused = [
-            _send(person, "PUT", _OP_SETTING, {"enabled": "on", **_IN_GROUP, **_AS_IMPORTED}),
+            _send(
+                person, "PUT", _SETTING, {**_GROUPED, "enabled": "on", **_IN_GROUP, **_AS_IMPORTED}
+            ),
             _send(person, "PUT", _GROUP_SETTING, {"enabled": "on"}),
-            _send(person, "PUT", _LOOSE_SETTING, {"enabled": "on", **_IN_NO_GROUP, **_AS_IMPORTED}),
-            _send(person, "PATCH", _SWITCH, {"is_enabled": "true"}),
+            _send(
+                person, "PUT", _SETTING, {**_LOOSE, "enabled": "on", **_IN_NO_GROUP, **_AS_IMPORTED}
+            ),
+            _send(person, "PATCH", _SWITCH, {**_LOOSE, "is_enabled": "true"}),
         ]
     finally:
         person.stop()
@@ -490,7 +507,7 @@ def test_a_tenant_import_has_no_tenant_switch_and_a_hand_made_one_stores_nothing
         body = person.get(f"{_REVIEW}/groups/resources").text
         listed = person.get(f"{_REVIEW}/ungrouped").text
         refused_op = _send(
-            person, "PUT", _OP_SETTING, {"enabled": "off", **_IN_GROUP, **_AS_IMPORTED}
+            person, "PUT", _SETTING, {**_GROUPED, "enabled": "off", **_IN_GROUP, **_AS_IMPORTED}
         )
         refused_group = _send(person, "PUT", _GROUP_SETTING, {"enabled": "off"})
     finally:
@@ -510,13 +527,20 @@ def test_a_tenant_import_has_no_tenant_switch_and_a_hand_made_one_stores_nothing
 @pytest.mark.parametrize(
     ("method", "url", "data"),
     [
-        ("PUT", _OP_SETTING, {"enabled": "true", **_IN_GROUP, **_AS_IMPORTED}),
-        ("PUT", _OP_SETTING, {"enabled": "", **_IN_GROUP, **_AS_IMPORTED}),
-        ("PUT", _OP_SETTING, {"enabled": "on", **_AS_IMPORTED}),
-        ("PUT", _OP_SETTING, {"enabled": "on", **_IN_GROUP, **_IN_NO_GROUP, **_AS_IMPORTED}),
-        ("PUT", _LOOSE_SETTING, {"enabled": "on", "row": "group", **_AS_IMPORTED}),
-        ("PATCH", _SWITCH, {"is_enabled": "on"}),
-        ("PATCH", _SWITCH, {"is_enabled": ""}),
+        ("PUT", _SETTING, {**_GROUPED, "enabled": "true", **_IN_GROUP, **_AS_IMPORTED}),
+        ("PUT", _SETTING, {**_GROUPED, "enabled": "", **_IN_GROUP, **_AS_IMPORTED}),
+        ("PUT", _SETTING, {**_GROUPED, "enabled": "on", **_AS_IMPORTED}),
+        (
+            "PUT",
+            _SETTING,
+            {**_GROUPED, "enabled": "on", **_IN_GROUP, **_IN_NO_GROUP, **_AS_IMPORTED},
+        ),
+        ("PUT", _SETTING, {**_LOOSE, "enabled": "on", "row": "group", **_AS_IMPORTED}),
+        ("PATCH", _SWITCH, {**_LOOSE, "is_enabled": "on"}),
+        ("PATCH", _SWITCH, {**_LOOSE, "is_enabled": ""}),
+        ("PUT", _SETTING, {"enabled": "on", **_IN_GROUP, **_AS_IMPORTED}),
+        ("PATCH", _SWITCH, {"is_enabled": "true"}),
+        ("PATCH", _EDIT, {"is_enabled": "true"}),
     ],
 )
 def test_a_switch_with_another_value_is_refused(
@@ -547,15 +571,18 @@ def test_a_tenant_admin_sets_and_clears_the_tenant_setting_of_an_operation_in_no
     person = _person(monkeypatch)
     try:
         listed = person.get(f"{_REVIEW}/ungrouped").text
-        url = _hx(listed, "put", _LOOSE_SETTING)
-        on = _send(person, "PUT", url, {"enabled": "on", "row": "ungrouped", **_AS_IMPORTED})
+        url = _hx(listed, "put", _SETTING)
+        on = _send(person, "PUT", url, {**_LOOSE, "enabled": "on", **_IN_NO_GROUP, **_AS_IMPORTED})
         on_settings = _settings(_TENANT_A)
         off = _send(
-            person, "PUT", url, {"enabled": "off", "row": "ungrouped", **_shown(tenant="on")}
+            person, "PUT", url, {**_LOOSE, "enabled": "off", **_IN_NO_GROUP, **_shown(tenant="on")}
         )
         off_settings = _settings(_TENANT_A)
         back = _send(
-            person, "PUT", url, {"enabled": "default", "row": "ungrouped", **_shown(tenant="off")}
+            person,
+            "PUT",
+            url,
+            {**_LOOSE, "enabled": "default", **_IN_NO_GROUP, **_shown(tenant="off")},
         )
     finally:
         person.stop()
@@ -563,7 +590,7 @@ def test_a_tenant_admin_sets_and_clears_the_tenant_setting_of_an_operation_in_no
     # A tenant Admin may not switch the install-wide row, but sets the tenant's own choice.
     assert 'data-control="ungrouped_is_enabled"' not in listed
     assert listed.count('data-control="tenant_setting"') == 3
-    assert 'hx-params="enabled,row,shown_default,shown_setting"' in listed
+    assert 'hx-params="op_id,enabled,row,shown_default,shown_setting"' in listed
     for response, state in ((on, "on"), (off, "off"), (back, "default")):
         assert response.status_code == 200, response.text
         assert f'data-op-tenant-setting="{state}"' in response.text
@@ -592,13 +619,13 @@ def test_admin_switches_an_operation_in_no_group_on_and_off(
     try:
         listed = person.get(f"{_REVIEW}/ungrouped").text
         url = _hx(listed, "patch", _SWITCH)
-        on = _send(person, "PATCH", url, {"is_enabled": "true"})
+        on = _send(person, "PATCH", url, {**_LOOSE, "is_enabled": "true"})
         on_state = _enabled(_TENANT_A)
-        off = _send(person, "PATCH", url, {"is_enabled": "false"})
+        off = _send(person, "PATCH", url, {**_LOOSE, "is_enabled": "false"})
     finally:
         person.stop()
 
-    assert 'hx-params="is_enabled"' in listed
+    assert 'hx-params="op_id,is_enabled"' in listed
     assert 'hx-target="closest [data-bulk-confirm-section]"' in listed
     assert f'hx-confirm="Enable {_NO_GROUP_OP} for dispatch?' in listed
     assert on.status_code == 200, on.text
@@ -620,9 +647,11 @@ def test_the_switch_in_no_group_shows_the_warnings_of_the_edit(
     person = _person(monkeypatch)
     try:
         on = _send(
-            person, "PATCH", f"{base}/review/ungrouped/{_NO_GROUP_OP}", {"is_enabled": "true"}
+            person, "PATCH", f"{base}/review/ungrouped/operation", {**_LOOSE, "is_enabled": "true"}
         )
-        grouped = _send(person, "PATCH", f"{base}/operations/{_OP_ID}", {"is_enabled": "true"})
+        grouped = _send(
+            person, "PATCH", f"{base}/review/operation", {**_GROUPED, "is_enabled": "true"}
+        )
     finally:
         person.stop()
 
@@ -640,13 +669,15 @@ def test_an_install_import_in_no_group_needs_a_platform_admin(
     _install_import()
     admin = _person(monkeypatch)
     try:
-        refused = _send(admin, "PATCH", _SWITCH, {"is_enabled": "true"})
+        refused = _send(admin, "PATCH", _SWITCH, {**_LOOSE, "is_enabled": "true"})
     finally:
         admin.stop()
     platform = _person(monkeypatch, platform_admin=True)
     try:
         listed = platform.get(f"{_REVIEW}/ungrouped").text
-        stored = _send(platform, "PATCH", _hx(listed, "patch", _SWITCH), {"is_enabled": "true"})
+        stored = _send(
+            platform, "PATCH", _hx(listed, "patch", _SWITCH), {**_LOOSE, "is_enabled": "true"}
+        )
     finally:
         platform.stop()
 
@@ -666,7 +697,7 @@ def test_a_switch_answers_with_the_table_and_a_line_that_is_not_ticked(
     try:
         table = person.get(f"{_REVIEW}/waiting-groups").text
         old = _check(table)
-        switched = _send(person, "PATCH", _SWITCH, {"is_enabled": "true"})
+        switched = _send(person, "PATCH", _SWITCH, {**_LOOSE, "is_enabled": "true"})
         new = _check(switched.text)
         confirmed = person.post(f"{_REVIEW}/confirm-groups", {"ungrouped": new})
     finally:
@@ -698,7 +729,9 @@ def test_an_import_between_the_list_and_a_switch_gives_the_new_list_and_no_tick(
         old = _check(person.get(f"{_REVIEW}/waiting-groups").text)
         listed = person.get(f"{_REVIEW}/ungrouped").text
         _import(_TENANT_A, spec=_MORE_SPEC, more={_MORE_OP: "none"}, again=True)
-        switched = _send(person, "PATCH", _hx(listed, "patch", _SWITCH), {"is_enabled": "true"})
+        switched = _send(
+            person, "PATCH", _hx(listed, "patch", _SWITCH), {**_LOOSE, "is_enabled": "true"}
+        )
         refused = person.post(f"{_REVIEW}/confirm-groups", {"ungrouped": old})
         nothing_stored = _audit(OP_CONFIRM_UNGROUPED_ATTRIBUTES)
         confirmed = person.post(f"{_REVIEW}/confirm-groups", {"ungrouped": _check(switched.text)})
@@ -727,7 +760,7 @@ def test_a_confirm_from_an_old_page_is_refused_after_a_switch(
     person = _person(monkeypatch)
     try:
         old = _check(person.get(f"{_REVIEW}/waiting-groups").text)
-        switched = _send(person, "PATCH", _SWITCH, {"is_enabled": "true"})
+        switched = _send(person, "PATCH", _SWITCH, {**_LOOSE, "is_enabled": "true"})
         refused = person.post(f"{_REVIEW}/confirm-groups", {"ungrouped": old})
         table = person.get(f"{_REVIEW}/waiting-groups").text
     finally:
@@ -749,8 +782,10 @@ def test_after_every_operation_in_no_group_is_confirmed_the_list_still_opens(
         table = person.get(f"{_REVIEW}/waiting-groups").text
         confirmed = person.post(f"{_REVIEW}/confirm-groups", {"ungrouped": _check(table)})
         listed = person.get(_hx(confirmed.text, "get", f"{_REVIEW}/ungrouped")).text
-        on = _send(person, "PATCH", _hx(listed, "patch", _SWITCH), {"is_enabled": "true"})
-        off = _send(person, "PATCH", _hx(on.text, "patch", _SWITCH), {"is_enabled": "false"})
+        on = _send(person, "PATCH", _hx(listed, "patch", _SWITCH), {**_LOOSE, "is_enabled": "true"})
+        off = _send(
+            person, "PATCH", _hx(on.text, "patch", _SWITCH), {**_LOOSE, "is_enabled": "false"}
+        )
     finally:
         person.stop()
 
@@ -775,7 +810,7 @@ def test_a_switch_of_an_operation_an_import_moved_into_a_group_is_refused(
     try:
         url = _hx(person.get(f"{_REVIEW}/ungrouped").text, "patch", _SWITCH)
         _import(_TENANT_A, loose_in_group=True)
-        refused = _send(person, "PATCH", url, {"is_enabled": "true"})
+        refused = _send(person, "PATCH", url, {**_LOOSE, "is_enabled": "true"})
     finally:
         person.stop()
 
@@ -793,9 +828,11 @@ def test_a_tenant_switch_of_an_operation_an_import_moved_into_a_group_is_refused
     _install_import()
     person = _person(monkeypatch)
     try:
-        url = _hx(person.get(f"{_REVIEW}/ungrouped").text, "put", _LOOSE_SETTING)
+        url = _hx(person.get(f"{_REVIEW}/ungrouped").text, "put", _SETTING)
         _import(None, loose_in_group=True)
-        refused = _send(person, "PUT", url, {"enabled": "on", **_IN_NO_GROUP, **_AS_IMPORTED})
+        refused = _send(
+            person, "PUT", url, {**_LOOSE, "enabled": "on", **_IN_NO_GROUP, **_AS_IMPORTED}
+        )
     finally:
         person.stop()
 
@@ -815,9 +852,21 @@ def test_a_tenant_switch_that_names_another_group_than_the_row_has_is_refused(
     person = _person(monkeypatch)
     try:
         refused = [
-            _send(person, "PUT", _LOOSE_SETTING, {"enabled": "on", **_IN_GROUP, **_AS_IMPORTED}),
-            _send(person, "PUT", _OP_SETTING, {"enabled": "on", "group": "other", **_AS_IMPORTED}),
-            _send(person, "PUT", _OP_SETTING, {"enabled": "on", **_IN_NO_GROUP, **_AS_IMPORTED}),
+            _send(
+                person, "PUT", _SETTING, {**_LOOSE, "enabled": "on", **_IN_GROUP, **_AS_IMPORTED}
+            ),
+            _send(
+                person,
+                "PUT",
+                _SETTING,
+                {**_GROUPED, "enabled": "on", "group": "other", **_AS_IMPORTED},
+            ),
+            _send(
+                person,
+                "PUT",
+                _SETTING,
+                {**_GROUPED, "enabled": "on", **_IN_NO_GROUP, **_AS_IMPORTED},
+            ),
         ]
     finally:
         person.stop()
@@ -852,9 +901,9 @@ def test_a_switch_of_an_operation_the_list_leaves_out_stores_nothing(
     person = _person(monkeypatch, platform_admin=True)
     try:
         listed = person.get(f"{_REVIEW}/ungrouped").text
-        switch = _send(person, "PATCH", _SWITCH, {"is_enabled": "true"})
+        switch = _send(person, "PATCH", _SWITCH, {**_LOOSE, "is_enabled": "true"})
         setting = _send(
-            person, "PUT", _LOOSE_SETTING, {"enabled": "on", **_IN_NO_GROUP, **_AS_IMPORTED}
+            person, "PUT", _SETTING, {**_LOOSE, "enabled": "on", **_IN_NO_GROUP, **_AS_IMPORTED}
         )
     finally:
         person.stop()
@@ -880,10 +929,20 @@ def test_a_switch_of_an_operation_the_list_leaves_out_stores_nothing(
 @pytest.mark.parametrize(
     ("page", "verb", "path", "data"),
     [
-        ("/groups/resources", "put", _OP_SETTING, {"enabled": "on", **_IN_GROUP, **_AS_IMPORTED}),
+        (
+            "/groups/resources",
+            "put",
+            _SETTING,
+            {**_GROUPED, "enabled": "on", **_IN_GROUP, **_AS_IMPORTED},
+        ),
         ("/groups/resources", "put", _GROUP_SETTING, {"enabled": "on"}),
-        ("/ungrouped", "put", _LOOSE_SETTING, {"enabled": "on", **_IN_NO_GROUP, **_AS_IMPORTED}),
-        ("/ungrouped", "patch", _SWITCH, {"is_enabled": "true"}),
+        (
+            "/ungrouped",
+            "put",
+            _SETTING,
+            {**_LOOSE, "enabled": "on", **_IN_NO_GROUP, **_AS_IMPORTED},
+        ),
+        ("/ungrouped", "patch", _SWITCH, {**_LOOSE, "is_enabled": "true"}),
     ],
 )
 def test_a_switch_that_names_no_copy_is_refused_after_a_second_copy_comes(
@@ -919,7 +978,7 @@ def test_the_switch_in_no_group_changes_only_the_picked_copy(
     try:
         listed = person.get(f"{_REVIEW}/ungrouped?prefer={prefer}").text
         url = _hx(listed, "patch", _SWITCH)
-        on = _send(person, "PATCH", url, {"is_enabled": "true"})
+        on = _send(person, "PATCH", url, {**_LOOSE, "is_enabled": "true"})
     finally:
         person.stop()
 
@@ -945,15 +1004,15 @@ def test_a_picked_install_copy_shows_no_tenant_switch_while_the_tenant_has_its_o
             _send(
                 person,
                 "PUT",
-                f"{_OP_SETTING}?prefer=builtin",
-                {"enabled": "on", **_IN_GROUP, **_AS_IMPORTED},
+                f"{_SETTING}?prefer=builtin",
+                {**_GROUPED, "enabled": "on", **_IN_GROUP, **_AS_IMPORTED},
             ),
             _send(person, "PUT", f"{_GROUP_SETTING}?prefer=builtin", {"enabled": "on"}),
             _send(
                 person,
                 "PUT",
-                f"{_LOOSE_SETTING}?prefer=builtin",
-                {"enabled": "on", **_IN_NO_GROUP, **_AS_IMPORTED},
+                f"{_SETTING}?prefer=builtin",
+                {**_LOOSE, "enabled": "on", **_IN_NO_GROUP, **_AS_IMPORTED},
             ),
         ]
     finally:
@@ -982,17 +1041,19 @@ def test_the_tenant_switches_of_a_picked_install_copy_name_the_copy(
         body = person.get(f"{_REVIEW}/groups/resources?prefer=builtin").text
         listed = person.get(f"{_REVIEW}/ungrouped?prefer=builtin").text
         urls = [
-            _hx(body, "put", _OP_SETTING),
+            _hx(body, "put", _SETTING),
             _hx(body, "put", _GROUP_SETTING),
-            _hx(listed, "put", _LOOSE_SETTING),
+            _hx(listed, "put", _SETTING),
         ]
-        row = _send(person, "PUT", urls[0], {"enabled": "on", **_IN_GROUP, **_AS_IMPORTED})
+        row = _send(
+            person, "PUT", urls[0], {**_GROUPED, "enabled": "on", **_IN_GROUP, **_AS_IMPORTED}
+        )
     finally:
         person.stop()
 
     assert all(url.endswith("?prefer=builtin") for url in urls)
     assert row.status_code == 200, row.text
-    assert _hx(row.text, "put", _OP_SETTING).endswith("?prefer=builtin")
+    assert _hx(row.text, "put", _SETTING).endswith("?prefer=builtin")
     assert _settings(_TENANT_A) == {_OP_ID: True}
 
 
@@ -1011,13 +1072,14 @@ def test_a_switch_of_an_op_id_with_a_question_mark_reaches_that_operation_and_co
     person = _person(monkeypatch, platform_admin=True)
     try:
         listed = person.get(f"{_REVIEW}/ungrouped?prefer={prefer}").text
-        url = _hx(listed, "patch", f"{_REVIEW}/ungrouped/{_in_path(_QUERY_LOOSE)}")
-        on = _send(person, "PATCH", url, {"is_enabled": "true"})
+        row = _loose_row(listed, _QUERY_LOOSE)
+        url = _hx(row, "patch", _SWITCH)
+        on = _click(person, row, 'data-control="ungrouped_is_enabled"')
     finally:
         person.stop()
 
     other = None if tenant_id is not None else _TENANT_A
-    assert url.endswith(f"/loose/list%3Faction%3Dstart?prefer={prefer}")
+    assert url == f"{_SWITCH}?prefer={prefer}"
     assert on.status_code == 200, on.text
     assert _enabled(tenant_id, _QUERY_LOOSE)
     assert not _enabled(tenant_id, _NO_GROUP_OP)
@@ -1032,20 +1094,18 @@ def test_a_tenant_switch_of_an_op_id_with_a_question_mark_reaches_that_operation
     _seed_tenant(_TENANT_A, "tenant-a")
     _import(None, spec=_QUERY_SPEC, more=_QUERY_ASSIGN)
     person = _person(monkeypatch)
-    setting = f"{_REVIEW}/tenant-setting/operations"
     try:
-        body = person.get(f"{_REVIEW}/groups/resources?prefer=builtin").text
-        listed = person.get(f"{_REVIEW}/ungrouped?prefer=builtin").text
-        grouped_url = _hx(body, "put", f"{setting}/{_in_path(_QUERY_GROUPED)}")
-        loose_url = _hx(listed, "put", f"{setting}/{_in_path(_QUERY_LOOSE)}")
-        grouped = _send(person, "PUT", grouped_url, {"enabled": "on", **_IN_GROUP, **_AS_IMPORTED})
+        body = _row(person.get(f"{_REVIEW}/groups/resources?prefer=builtin").text, _QUERY_GROUPED)
+        listed = _loose_row(person.get(f"{_REVIEW}/ungrouped?prefer=builtin").text, _QUERY_LOOSE)
+        grouped_url = _hx(body, "put", _SETTING)
+        loose_url = _hx(listed, "put", _SETTING)
+        grouped = _click(person, body, 'name="enabled" value="on"')
         after_grouped = _settings(_TENANT_A)
-        loose = _send(person, "PUT", loose_url, {"enabled": "off", **_IN_NO_GROUP, **_AS_IMPORTED})
+        loose = _click(person, listed, '"enabled": "off"')
     finally:
         person.stop()
 
-    assert grouped_url.endswith("/resource%3Faction%3Dstart?prefer=builtin")
-    assert loose_url.endswith("/loose/list%3Faction%3Dstart?prefer=builtin")
+    assert grouped_url == loose_url == f"{_SETTING}?prefer=builtin"
     assert grouped.status_code == 200, grouped.text
     assert f'data-op-id="{_QUERY_GROUPED}"' in grouped.text
     assert after_grouped == {_QUERY_GROUPED: True}
@@ -1073,8 +1133,8 @@ def test_the_tenant_switches_work_on_a_connector_whose_version_has_a_hyphen(
         op = _send(
             person,
             "PUT",
-            _hx(body, "put", f"{review}/tenant-setting/operations/"),
-            {"enabled": "on", **_IN_GROUP, **_AS_IMPORTED},
+            _hx(body, "put", f"{review}/tenant-setting/operation"),
+            {**_GROUPED, "enabled": "on", **_IN_GROUP, **_AS_IMPORTED},
         )
         group = _send(
             person, "PUT", _hx(body, "put", f"{review}/tenant-setting/groups/"), {"enabled": "off"}
@@ -1083,8 +1143,8 @@ def test_the_tenant_switches_work_on_a_connector_whose_version_has_a_hyphen(
         loose = _send(
             person,
             "PUT",
-            _hx(listed, "put", f"{review}/tenant-setting/operations/"),
-            {"enabled": "on", "row": "ungrouped", **_AS_IMPORTED},
+            _hx(listed, "put", f"{review}/tenant-setting/operation"),
+            {**_LOOSE, "enabled": "on", "row": "ungrouped", **_AS_IMPORTED},
         )
     finally:
         person.stop()
@@ -1203,21 +1263,20 @@ def test_the_install_switch_of_a_grouped_op_id_with_a_question_mark_changes_only
     try:
         body = person.get(f"{_REVIEW}/groups/resources?prefer=builtin").text
         row = _row(body, _QUERY_GROUPED)
-        url = _hx(row, "patch", "/ui/connectors/registry/")
-        on = _send(person, "PATCH", url, {"is_enabled": "true"})
+        on = _click(person, row, 'data-control-form="is_enabled"')
     finally:
         person.stop()
 
     assert on.status_code == 200, on.text
     assert (_enabled(None, _QUERY_GROUPED), _enabled(None, _OP_ID)) == (True, False)
     assert [entry["op_id"] for entry in _audit(OP_EDIT_OP)] == [_QUERY_GROUPED]
-    # Every address of the row: four edit forms and three tenant switches.
+    # Every address of the row: four edit forms and three tenant switches. None
+    # holds the op id; each form sends it as the field ``op_id``.
     urls = re.findall(r'hx-(?:patch|put|post)="([^"]+)"', row)
-    assert len(urls) == 7, urls
-    assert {address.rsplit("/operations/", 1)[1] for address in urls} == {
-        f"{_in_path(_QUERY_GROUPED)}?prefer=builtin"
-    }
-    assert url.endswith("/resource%3Faction%3Dstart?prefer=builtin")
+    assert sorted(urls) == sorted(
+        [f"{_EDIT}?prefer=builtin"] * 4 + [f"{_SETTING}?prefer=builtin"] * 3
+    )
+    assert row.count(f'name="op_id" value="{_QUERY_GROUPED}"') == 7
 
 
 @pytest.mark.parametrize(
@@ -1256,7 +1315,7 @@ def test_a_tenant_switch_of_a_row_that_shows_an_older_state_stores_nothing(
     person = _person(monkeypatch)
     try:
         row = find_row(person.get(f"{_REVIEW}{page}").text, op_id)
-        url = _hx(row, "put", f"{_REVIEW}/tenant-setting/operations/")
+        url = _hx(row, "put", _SETTING)
         form, asked = _tenant_switch(row, value)
         # Another session changes the stored state after the page was shown.
         _set_install_default(op_id, stored[0])
@@ -1293,10 +1352,10 @@ def test_a_tenant_switch_of_a_row_that_shows_an_older_state_stores_nothing(
 
 
 @pytest.mark.parametrize(
-    ("url", "place"),
+    "place",
     [
-        pytest.param(_OP_SETTING, _IN_GROUP, id="row-of-a-group"),
-        pytest.param(_LOOSE_SETTING, _IN_NO_GROUP, id="row-in-no-group"),
+        pytest.param({**_GROUPED, **_IN_GROUP}, id="row-of-a-group"),
+        pytest.param({**_LOOSE, **_IN_NO_GROUP}, id="row-in-no-group"),
     ],
 )
 @pytest.mark.parametrize(
@@ -1310,12 +1369,12 @@ def test_a_tenant_switch_of_a_row_that_shows_an_older_state_stores_nothing(
     ],
 )
 def test_a_tenant_switch_without_the_two_shown_values_is_refused(
-    monkeypatch: pytest.MonkeyPatch, url: str, place: dict[str, str], shown: dict[str, str]
+    monkeypatch: pytest.MonkeyPatch, place: dict[str, str], shown: dict[str, str]
 ) -> None:
     _install_import()
     person = _person(monkeypatch)
     try:
-        refused = _send(person, "PUT", url, {"enabled": "on", **place, **shown})
+        refused = _send(person, "PUT", _SETTING, {"enabled": "on", **place, **shown})
     finally:
         person.stop()
 
@@ -1336,8 +1395,8 @@ def test_the_rest_routes_find_the_connector_of_a_setting_the_drawer_stored_on_a_
         stored = _send(
             person,
             "PUT",
-            _hx(body, "put", f"{review}/tenant-setting/operations/"),
-            {"enabled": "on", **_IN_GROUP, **_AS_IMPORTED},
+            _hx(body, "put", f"{review}/tenant-setting/operation"),
+            {**_GROUPED, "enabled": "on", **_IN_GROUP, **_AS_IMPORTED},
         )
     finally:
         person.stop()
@@ -1386,8 +1445,8 @@ def test_a_tenant_whose_own_copy_has_a_group_and_no_operation_gets_no_tenant_set
         one = _send(
             person,
             "PUT",
-            f"{_OP_SETTING}?prefer=builtin",
-            {"enabled": "on", **_IN_GROUP, **_AS_IMPORTED},
+            f"{_SETTING}?prefer=builtin",
+            {**_GROUPED, "enabled": "on", **_IN_GROUP, **_AS_IMPORTED},
         )
     finally:
         person.stop()
@@ -1411,14 +1470,14 @@ def test_a_tenant_whose_own_copy_has_a_group_and_no_operation_gets_no_tenant_set
     [
         pytest.param(
             "PUT",
-            _OP_SETTING,
-            {"enabled": "off", **_IN_GROUP, **_AS_IMPORTED},
+            _SETTING,
+            {**_GROUPED, "enabled": "off", **_IN_GROUP, **_AS_IMPORTED},
             id="tenant-switch",
         ),
         pytest.param(
             "PATCH",
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_in_path(_OP_ID)}",
-            {"is_enabled": "true"},
+            _EDIT,
+            {**_GROUPED, "is_enabled": "true"},
             id="install-switch",
         ),
     ],
@@ -1439,3 +1498,164 @@ def test_a_switch_on_a_row_of_a_group_keeps_the_suggestion_of_the_row(
     assert after.status_code == 200, after.text
     assert f'data-op-id="{_OP_ID}"' in after.text
     assert re.findall(r"<p[^>]*data-op-suggested>([^<]+)</p>", after.text) == [suggested.group(1)]
+
+
+# ---------------------------------------------------------------------------
+# Op ids with signs that a browser or a proxy changes in an address
+# ---------------------------------------------------------------------------
+
+#: The two operations of one API file that differ only by a ``./`` in the path.
+_DOT_OP = "GET:/items/./list"
+_PLAIN_OP = "GET:/items/list"
+
+#: Signs that a browser or a proxy drops, folds, decodes or cuts at in a path.
+_PATH_SIGNS = ("./", "../", "//", "%2F", "%2f", "?", "#", " ", ".")
+
+
+def _paths_with_signs() -> list[str]:
+    """The plain path, then one path per sign in the middle and one per sign at the end."""
+    paths = ["/items/list"]
+    for sign in _PATH_SIGNS:
+        paths += [f"/items/{sign}list", f"/items/list{sign}x", f"/items/list{sign}"]
+    return [path for path in dict.fromkeys(paths) if path == path.strip()]
+
+
+_SIGN_OPS = [f"GET:{path}" for path in _paths_with_signs()]
+
+
+def _sign_spec() -> str:
+    """The API file of the tests, plus one read per path of :func:`_paths_with_signs`."""
+    return _SPEC + "".join(
+        f"  {json.dumps(path)}:\n"
+        "    get:\n"
+        f"      operationId: listItems{index}\n"
+        f"      summary: List the items {index}\n"
+        '      responses: {"200": {description: The items.}}\n'
+        for index, path in enumerate(_paths_with_signs())
+    )
+
+
+def _install_state() -> dict[str, tuple[bool, bool, bool | None]]:
+    """Per install-wide operation: switched on, approval asked for, the setting of ``_TENANT_A``."""
+
+    async def _do() -> dict[str, tuple[bool, bool, bool | None]]:
+        async with get_sessionmaker()() as session:
+            switched = await session.execute(
+                select(EndpointDescriptor.op_id, EndpointDescriptor.is_enabled).where(
+                    EndpointDescriptor.tenant_id.is_(None)
+                )
+            )
+            approval = await session.execute(
+                select(OperationPolicyOverride.op_id).where(
+                    OperationPolicyOverride.requires_approval.is_(True)
+                )
+            )
+            asked = set(approval.scalars())
+            settings = await session.execute(
+                select(TenantOperationSetting.op_id, TenantOperationSetting.enabled).where(
+                    TenantOperationSetting.tenant_id == _TENANT_A
+                )
+            )
+            stored = dict(settings.tuples().all())
+            return {
+                op_id: (bool(is_enabled), op_id in asked, stored.get(op_id))
+                for op_id, is_enabled in switched.tuples()
+            }
+
+    return asyncio.run(_do())
+
+
+def _click(person: _Person, part: str, marker: str) -> Any:
+    """Send what a click on the control with *marker* in *part* of a page sends, as the page has it.
+
+    The control is a form with hidden fields (a row of a group) or a button
+    with ``hx-vals`` (a row in no group).
+    """
+    at = part.index(marker)
+    form_start = part.rfind("<form", 0, at)
+    if form_start != -1 and "</form>" not in part[form_start:at]:
+        control = part[form_start : part.index("</form>", at)]
+        fields = dict(re.findall(r'name="(\w+)" value="([^"]*)"', control))
+    else:
+        control = part[part.rindex("<button", 0, at) :]
+        control = control[: control.index("</button>")]
+        sent = re.search(r"hx-vals='([^']+)'", control)
+        assert sent is not None, control
+        fields = json.loads(sent.group(1))
+    address = re.search(r'hx-(patch|put)="([^"]+)"', control)
+    assert address is not None, control
+    return _send(
+        person,
+        address.group(1).upper(),
+        html.unescape(address.group(2)),
+        {name: html.unescape(value) for name, value in fields.items()},
+    )
+
+
+def test_a_click_on_the_row_with_a_dot_part_changes_only_that_operation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _import(None, spec=_sign_spec(), more=dict.fromkeys(_SIGN_OPS, "resources"))
+    person = _person(monkeypatch, platform_admin=True)
+    try:
+        row = _row(person.get(f"{_REVIEW}/groups/resources?prefer=builtin").text, _DOT_OP)
+        switched = _click(person, row, 'data-control-form="is_enabled"')
+        approval = _click(person, switched.text, 'data-control-form="requires_approval"')
+        setting = _click(person, approval.text, 'name="enabled" value="off"')
+    finally:
+        person.stop()
+
+    for answer in (switched, approval, setting):
+        assert answer.status_code == 200, answer.text
+        assert f'data-op-id="{_DOT_OP}"' in answer.text
+    state = _install_state()
+    assert state[_DOT_OP] == (True, True, False)
+    assert state[_PLAIN_OP] == (False, False, None)
+    assert [entry["op_id"] for entry in _audit(OP_EDIT_OP)] == [_DOT_OP, _DOT_OP]
+    assert [entry["op_id"] for entry in _audit(OP_TENANT_OPERATION_SETTING)] == [_DOT_OP]
+
+
+@pytest.mark.parametrize("place", ["resources", "none"])
+def test_a_click_on_a_row_whose_op_id_has_a_path_sign_changes_only_that_operation(
+    monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _import(None, spec=_sign_spec(), more=dict.fromkeys(_SIGN_OPS, place))
+    page = "/ungrouped" if place == "none" else "/groups/resources"
+    find_row = _loose_row if place == "none" else _row
+    install_switch = (
+        'data-control="ungrouped_is_enabled"'
+        if place == "none"
+        else 'data-control-form="is_enabled"'
+    )
+    tenant_off = '"enabled": "off"' if place == "none" else 'name="enabled" value="off"'
+    person = _person(monkeypatch, platform_admin=True)
+    changed: dict[str, dict[str, tuple[bool, bool, bool | None]]] = {}
+    try:
+        shown = person.get(f"{_REVIEW}{page}?prefer=builtin").text
+        rows = {op_id: find_row(shown, html.escape(op_id)) for op_id in _SIGN_OPS}
+        addresses = set(re.findall(r'hx-(?:patch|put|post)="([^"]+)"', "".join(rows.values())))
+        for op_id, row in rows.items():
+            before = _install_state()
+            # Each click is on the row as the answer before it drew it.
+            answers = [_click(person, row, install_switch)]
+            row = find_row(answers[-1].text, html.escape(op_id))
+            if place != "none":
+                answers.append(_click(person, row, 'data-control-form="requires_approval"'))
+                row = answers[-1].text
+            answers.append(_click(person, row, tenant_off))
+            assert [answer.status_code for answer in answers] == [200] * len(answers), op_id
+            after = _install_state()
+            changed[op_id] = {key: value for key, value in after.items() if before[key] != value}
+    finally:
+        person.stop()
+
+    # The API file kept every path as an operation of its own.
+    assert len(set(_SIGN_OPS)) == len(_SIGN_OPS) == len(rows)
+    # Each click changed its own operation, and no other one.
+    expected = (True, place != "none", False)
+    assert changed == {op_id: {op_id: expected} for op_id in _SIGN_OPS}
+    # No address of a row holds a part of an op id: the op id travels in the form.
+    assert addresses
+    assert not [address for address in addresses if "items" in address or "list" in address]

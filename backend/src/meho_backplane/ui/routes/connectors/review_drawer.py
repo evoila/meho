@@ -38,16 +38,18 @@ never an HTTP call back to ``/api/v1``. The read drawer calls
 :func:`~meho_backplane.api.v1.connectors_ingest.get_review_endpoint` the
 same way.
 
-``op_id`` round-trip
---------------------
+The op id travels in the form
+-----------------------------
 
 ``connector_id`` (``<impl_id>-<version>``) and ``group_key`` (snake_case,
 max 64) are slash-free, so the drawer + group-body routes use plain
 string path params. ``op_id`` is the natural key ``f"{method}:{path}"``
-(e.g. ``GET:/repos/{owner}/{repo}/issues``) which CONTAINS slashes, so the per-op
-PATCH route uses the ``{op_id:path}`` converter -- the only param here
-that needs it -- and this module passes the captured ``op_id`` straight
-through to ``apply_op_edit`` intact.
+(e.g. ``GET:/repos/{owner}/{repo}/issues``), and the path of an imported
+API can hold any sign: ``./``, ``//``, ``%2F``, ``?``, ``#``. A browser
+and a proxy change such signs in the path of a URL, so no route of the
+drawer takes an op id as a part of its path. Every control of a row sends
+the op id as the form field ``op_id`` (:func:`op_id_of_form`), and this
+module passes it straight through to ``apply_op_edit``.
 
 Governance footgun
 ------------------
@@ -99,6 +101,7 @@ __all__ = [
     "GROUP_KEY_MAX",
     "OP_ID_MAX",
     "REVIEW_EDIT_REFUSED_HEADER",
+    "op_id_of_form",
     "render_group_body",
     "render_op_row",
     "render_review_drawer",
@@ -117,7 +120,7 @@ CONNECTOR_ID_MAX = 256
 GROUP_KEY_MAX = 64
 
 #: ``op_id`` is ``f"{method}:{path}"``; an HTTP path can be long, but a
-#: segment past this is not a real op -- bound it before any DB work.
+#: value past this is not a real op -- bound it before any DB work.
 OP_ID_MAX = 2048
 
 #: Set on the "Edit rejected" panel of a refused edit (400 / 403), so
@@ -158,9 +161,20 @@ def _validate_group_key(group_key: str) -> None:
 
 
 def _validate_op_id(op_id: str) -> None:
-    """Reject an over-long ``op_id`` segment with 404 before any work."""
+    """Reject an over-long ``op_id`` with 404 before any work."""
     if not op_id or len(op_id) > OP_ID_MAX:
         raise HTTPException(status_code=404, detail=f"operation {op_id!r} not found")
+
+
+def op_id_of_form(op_id: str | None) -> str:
+    """The op id a control of a row sent in its form field ``op_id``.
+
+    Every control of a row sends it; a request without one is hand-made
+    and gets ``422``.
+    """
+    if not op_id:
+        raise HTTPException(status_code=422, detail="send op_id: the operation of the row")
+    return op_id
 
 
 def _copy_context(prefer: CopyName | None) -> dict[str, Any]:
@@ -591,9 +605,8 @@ async def submit_op_edit(
 
     Builds an :class:`EditOpBody` from the submitted controls and calls
     :func:`apply_op_edit` in-process (TENANT_ADMIN -- the route gates
-    it). The ``op_id`` arrives intact from the ``{op_id:path}`` route (a
-    key like ``GET:/repos/{owner}/{repo}/issues`` round-trips without URL-encoding
-    breakage) and is passed straight through.
+    it). The ``op_id`` is the form field of the row
+    (:func:`op_id_of_form`) and is passed straight through.
 
     On success the response's ``warnings`` (the ``unreplaced_auto_shim``
     enable-time advisory) ride into the re-rendered row -- the edit landed,

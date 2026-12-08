@@ -17,11 +17,14 @@ operations in the web console:
 
 Route inventory::
 
-    PUT   /ui/connectors/registry/{connector_id}/review/tenant-setting/operations/{op_id:path}
+    PUT   /ui/connectors/registry/{connector_id}/review/tenant-setting/operation
     PUT   /ui/connectors/registry/{connector_id}/review/tenant-setting/groups/{group_key}
-    PATCH /ui/connectors/registry/{connector_id}/review/ungrouped/{op_id:path}
+    PATCH /ui/connectors/registry/{connector_id}/review/ungrouped/operation
 
 The routes are console routes: they stay out of the generated API schema.
+The two routes of one operation read the op id from the form field
+``op_id`` of the row, never from the path: a browser and a proxy change
+signs like ``./``, ``//`` and ``%2F`` in a path.
 
 Each route asks for what the "enabled / disabled" button of an operation
 row asks for: a console session, the CSRF token, and the Admin role of the
@@ -67,7 +70,7 @@ check value is refused.
 A tenant setting form sends ``enabled`` as ``on``, ``off`` or ``default``;
 the switch in no group sends ``is_enabled`` as ``true`` or ``false``. Any
 other value is a hand-made request and gets ``422``, and so does a switch
-of one operation without the two shown values.
+of one operation without its op id or without the two shown values.
 """
 
 from __future__ import annotations
@@ -112,6 +115,7 @@ from meho_backplane.ui.routes.connectors.review_drawer import (
     _validate_connector_id,
     _validate_group_key,
     _validate_op_id,
+    op_id_of_form,
     render_group_body,
 )
 from meho_backplane.ui.routes.connectors.review_ungrouped_rows import render_ungrouped_row
@@ -436,7 +440,7 @@ def _refusal_text(exc: HTTPException) -> str:
 async def _op_tenant_setting_handler(
     request: Request,
     connector_id: str,
-    op_id: str,
+    op_id: str | None = Form(default=None),
     enabled: str | None = Form(default=None),
     row: str | None = Form(default=None),
     group: str | None = Form(default=None),
@@ -446,11 +450,11 @@ async def _op_tenant_setting_handler(
     session_ctx: UISessionContext = _require_operator_dep,
     operator: Operator = _require_admin_dep,
 ) -> HTMLResponse:
-    """``PUT .../review/tenant-setting/operations/{op_id:path}`` -- one operation."""
+    """``PUT .../review/tenant-setting/operation`` -- one operation, named in the form."""
     return await submit_op_tenant_setting(
         request,
         connector_id=connector_id,
-        op_id=op_id,
+        op_id=op_id_of_form(op_id),
         enabled=_parse_tenant_setting(enabled),
         shown_group=_parse_shown_group(row, group),
         shown=_parse_shown(shown_default, shown_setting),
@@ -484,17 +488,17 @@ async def _group_tenant_setting_handler(
 async def _ungrouped_switch_handler(
     request: Request,
     connector_id: str,
-    op_id: str,
+    op_id: str | None = Form(default=None),
     is_enabled: str | None = Form(default=None),
     prefer: CopyName | None = _prefer_query,
     session_ctx: UISessionContext = _require_operator_dep,
     operator: Operator = _require_admin_dep,
 ) -> HTMLResponse:
-    """``PATCH .../review/ungrouped/{op_id:path}`` -- one operation in no group."""
+    """``PATCH .../review/ungrouped/operation`` -- one operation in no group, named in the form."""
     return await submit_ungrouped_switch(
         request,
         connector_id=connector_id,
-        op_id=op_id,
+        op_id=op_id_of_form(op_id),
         is_enabled=_parse_is_enabled(is_enabled),
         session_ctx=session_ctx,
         operator=operator,
@@ -506,13 +510,13 @@ def build_review_switch_router() -> APIRouter:
     """Construct the router of the drawer's switches.
 
     The umbrella router includes it before the ``GET /ui/connectors/{name}``
-    detail route. Its paths start with ``.../{connector_id}/review/``, so
-    they never meet the per-op edit ``.../{connector_id}/operations/{op_id:path}``.
-    The routes are console routes and stay out of the generated API schema.
+    detail route. No path holds an op id: the two routes of one operation
+    read it from the form. The routes are console routes and stay out of
+    the generated API schema.
     """
     router = APIRouter(tags=["ui-connectors"])
     router.add_api_route(
-        "/ui/connectors/registry/{connector_id}/review/tenant-setting/operations/{op_id:path}",
+        "/ui/connectors/registry/{connector_id}/review/tenant-setting/operation",
         _op_tenant_setting_handler,
         methods=["PUT"],
         name="ui_connectors_registry_review_op_tenant_setting",
@@ -528,7 +532,7 @@ def build_review_switch_router() -> APIRouter:
         include_in_schema=False,
     )
     router.add_api_route(
-        "/ui/connectors/registry/{connector_id}/review/ungrouped/{op_id:path}",
+        "/ui/connectors/registry/{connector_id}/review/ungrouped/operation",
         _ungrouped_switch_handler,
         methods=["PATCH"],
         name="ui_connectors_registry_review_ungrouped_switch",

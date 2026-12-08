@@ -19758,14 +19758,14 @@
         }
       }
     },
-    "/ui/connectors/registry/{connector_id}/operations/{op_id}": {
+    "/ui/connectors/registry/{connector_id}/review/operation": {
       "patch": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Registry Op Edit",
-        "description": "``PATCH .../{connector_id}/operations/{op_id:path}`` -- one per-op edit.",
-        "operationId": "ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__operations__op_id__patch",
+        "description": "``PATCH .../{connector_id}/review/operation`` -- one per-op edit.",
+        "operationId": "ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__review_operation_patch",
         "parameters": [
           {
             "name": "connector_id",
@@ -19774,15 +19774,6 @@
             "schema": {
               "type": "string",
               "title": "Connector Id"
-            }
-          },
-          {
-            "name": "op_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Op Id"
             }
           },
           {
@@ -19805,7 +19796,7 @@
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__operations__op_id__patch"
+                "$ref": "#/components/schemas/Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__review_operation_patch"
               }
             }
           }
@@ -33125,8 +33116,13 @@
         "type": "object",
         "title": "Body_ui_connectors_registry_ingest_submit_ui_connectors_registry_ingest_post"
       },
-      "Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__operations__op_id__patch": {
+      "Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__review_operation_patch": {
         "properties": {
+          "op_id": {
+            "type": "string",
+            "nullable": true,
+            "title": "Op Id"
+          },
           "custom_description": {
             "type": "string",
             "maxLength": 4096,
@@ -33160,7 +33156,7 @@
           }
         },
         "type": "object",
-        "title": "Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__operations__op_id__patch"
+        "title": "Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__review_operation_patch"
       },
       "Body_ui_connectors_test_connection_ui_connectors__name__test_connection_post": {
         "properties": {

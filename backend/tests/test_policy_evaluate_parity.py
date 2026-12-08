@@ -491,6 +491,8 @@ _APPROVER_KINDS = ("person_web", "person_token", "agent", "service", "runner")
 _REQUEST_LEVELS = (*_LEVELS, None)
 
 #: The evaluator's refusal rule and today's refusal reason that mean the same.
+_APPROVE_RULE_REFUSALS = frozenset({ApproveRightReason.OWN_CHANGE, ApproveRightReason.WRONG_GROUP})
+
 _REFUSALS = {
     "only_a_person_approves": ApproveRightReason.NOT_A_PERSON,
     "no_approval_access": ApproveRightReason.NO_APPROVAL_ACCESS,
@@ -555,9 +557,14 @@ def _approval_differences() -> tuple[int, list[str]]:
         allowed, rule = may_approve(asker_of(approver), approval_ask_of(approver, request))
         cases += 1
         if allowed:
-            same = today.may_approve and today.rule is not None and today.rule.value == rule.rule_id
+            same = today.may_approve and today.rule is not None and today.rule.rule == rule.rule_id
         else:
-            same = not today.may_approve and _REFUSALS.get(rule.rule_id) is today.reason
+            same = not today.may_approve and (
+                _REFUSALS.get(rule.rule_id) is today.reason
+                # The approve rule refuses: own_change for the person's own request
+                # or their own agent's, wrong_group for every other one.
+                or (rule.rule_id.startswith("approve:") and today.reason in _APPROVE_RULE_REFUSALS)
+            )
         if not same:
             differences.append(
                 f"approver={kind} login={login} own={own} level={level} token_wait={token} "

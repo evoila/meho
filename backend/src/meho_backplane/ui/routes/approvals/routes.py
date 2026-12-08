@@ -93,12 +93,11 @@ the badge -- the projection in :mod:`.render` omits them by construction.
 The modal shows, for a pending request, whether this person may approve
 it and why not. The answer comes from
 :func:`~meho_backplane.operations.approval_rights.approve_right`, which
-runs the same service checks as ``approve_request``: a MEHO-Admin
-may approve their own change; another person's ``dangerous`` or
-``destructive`` change needs an admin; the
-break-glass switch covers only an own ``safe`` / ``caution`` change. The
-**Approve** button is disabled when the answer is no. **Deny** stays
-enabled (an operator withdrawing their own request is not an escalation).
+runs the same service checks as ``approve_request``: the role rules of a
+change of rights, then the one approve rule with the person's role, the
+level in force and the stricter entries of the stored policy files (read
+once per page). The **Approve** button is disabled when the answer is no.
+**Deny** stays enabled (an operator withdrawing their own request is not an escalation).
 
 This adds no new gate. The button state is UX only: the approve POST
 runs ``approve_request``, which checks again and answers 403
@@ -183,6 +182,7 @@ from meho_backplane.operations.approval_queue import (
     get_decision_delegation,
     get_request,
     list_pending,
+    load_approve_policy,
     parse_delegation,
     pending_chain_positions,
     record_approval_step_event,
@@ -201,7 +201,6 @@ from meho_backplane.operations.approval_script import (
     read_script_page,
 )
 from meho_backplane.policy.routing import routing_enabled
-from meho_backplane.policy.routing_floor import current_install_floor, load_install_floor
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.auth.refresh import (
@@ -522,7 +521,7 @@ async def _list_pending_waiting_first(
             offset=offset,
             size=_HISTORY_PAGE_SIZE,
             only_waiting=only_waiting,
-            floor=await load_install_floor(db_session),
+            policy=await load_approve_policy(operator.tenant_id, db_session),
         )
         last: ApprovalRequest | None = None
         while True:
@@ -553,7 +552,7 @@ async def _count_waiting_for(session: UISessionContext, operator: Operator) -> i
     count = 0
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as db_session:
-        floor = await load_install_floor(db_session)
+        policy = await load_approve_policy(operator.tenant_id, db_session)
         last: ApprovalRequest | None = None
         while True:
             batch = await list_pending(
@@ -564,7 +563,7 @@ async def _count_waiting_for(session: UISessionContext, operator: Operator) -> i
                 after=last,
             )
             count += sum(
-                1 for row in batch if approve_right(operator, row, floor=floor).may_approve
+                1 for row in batch if approve_right(operator, row, policy=policy).may_approve
             )
             if count >= _BADGE_COUNT_CAP or len(batch) < _WAITING_SCAN_BATCH:
                 return min(count, _BADGE_COUNT_CAP)
@@ -1171,7 +1170,7 @@ async def _render_detail_modal(
 
     # The same service checks as the approve (#3329): the sign and the
     # button state match what the POST decides. The POST checks again.
-    right = approve_right(operator, approval, floor=await current_install_floor())
+    right = approve_right(operator, approval, policy=await load_approve_policy(operator.tenant_id))
     self_approval_blocked = not right.may_approve and right.reason == ApproveRightReason.OWN_CHANGE
     approve_needs_sign_in, sign_in_url = await approve_sign_in_state(
         operator, session.session_id, _APPROVALS_PATH

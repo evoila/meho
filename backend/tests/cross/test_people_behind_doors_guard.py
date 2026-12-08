@@ -65,7 +65,7 @@ def test_no_new_function_writes_an_approval_without_the_check() -> None:
 
     assert found == _KNOWN_WRITERS, (
         "A function that writes an approval decision must use the people-behind check "
-        "(_check_approver_group, or _check_people_behind for run approvals). Add it to "
+        "(_check_approver_group, with _relation for run approvals). Add it to "
         f"_KNOWN_WRITERS and to the call checks below. Found: {sorted(found)}"
     )
 
@@ -87,20 +87,19 @@ def test_the_single_request_doors_reach_the_shared_check() -> None:
     assert "_right" in _calls(approval_rights.approve_right_any_status)
     assert "_check_approver_group" in _calls(approval_rights._right)
     shared = _calls(approval_queue._check_approver_group)
-    assert {"check_rights_change_approval", "_check_requester_known", "_check_self_approval"} <= (
-        shared
-    )
-    assert "is_person_behind" in _calls(approval_queue._check_self_approval)
-    assert "is_self_approval" in shared
+    assert {"check_rights_change_approval", "approval_relation", "may_approve"} <= shared
+    relation = _calls(approval_queue.approval_relation)
+    assert {"is_person_behind", "people_behind_unknown"} <= relation
 
 
 def test_the_run_approval_door_reaches_the_check() -> None:
-    calls = _calls(run_approvals.RunApprovalService.approve)
-    assert {"_check_people_behind", "_check_approver_group"} <= calls
+    assert "_check_approver_group" in _calls(run_approvals.RunApprovalService.approve)
+    assert {"_relation", "may_approve"} <= _calls(run_approvals._check_approver_group)
+    assert {"is_person_behind", "people_behind_unknown"} <= _calls(run_approvals._relation)
 
 
 def test_the_policy_evaluator_knows_the_people_behind() -> None:
-    source = inspect.getsource(policy_approve._group_rule)
+    source = inspect.getsource(policy_approve._relation)
     assert "people_behind" in source
     assert "requester_unknown" in source
-    assert "_is_own" in _calls(policy_approve._group_rule)
+    assert "_relation" in _calls(policy_approve._group_rule)

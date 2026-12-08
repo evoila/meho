@@ -178,6 +178,7 @@ async def _park(*, destructive: bool, tenant: uuid.UUID = _TENANT) -> uuid.UUID:
             proposed_effect={
                 "op_id": "vm.create",
                 "safety_level": "destructive" if destructive else "caution",
+                "registered_level": "destructive" if destructive else "caution",
             },
             preview_hash="preview-hash" if destructive else None,
         )

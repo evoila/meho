@@ -93,6 +93,19 @@ _CONNECTOR = "levelpack-1.x"
 _TARGET = "levelpack-target"
 _PARAMS: dict[str, Any] = {"name": "thing-1"}
 _REVIEWER = "reviewer-1"
+#: The nine facts of the operation. It changes rights, so a high-risk target raises it.
+_NINE_FACTS: dict[str, Any] = {
+    "effect": "change",
+    "credential": "none",
+    "caller_address": False,
+    "deletes": False,
+    "cannot_be_undone": False,
+    "runs_caller_code": False,
+    "turns_off_safeguard": False,
+    "interrupts_service": False,
+    "changes_rights": True,
+}
+
 _ROSE = "the risk level of this call rose since it was approved, from 'caution' to 'destructive'"
 
 #: Every run of the stand-in operation; the first one fails when asked to.
@@ -135,10 +148,11 @@ async def _handler(operator: Operator, target: Any, params: dict[str, Any]) -> d
 
 @pytest.fixture
 async def op(stub_embedding_service: AsyncMock) -> None:
-    """A ``caution`` pack operation with the approval mark that leaves out its facts.
+    """A ``caution`` pack operation with the approval mark that declares all nine facts.
 
-    It does not say whether it changes rights, so a high-risk target makes
-    it ``destructive``.
+    It declares a change of rights, so a high-risk target makes it
+    ``destructive``. With every fact declared, no floor lifts it: its card
+    says ``caution``.
     """
     register_connector_v2(product="levelpack", version="", impl_id="", cls=_PackConnector)
     await register_typed_operation(
@@ -154,6 +168,7 @@ async def op(stub_embedding_service: AsyncMock) -> None:
         requires_approval=True,
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        **_NINE_FACTS,
     )
 
 
@@ -299,7 +314,7 @@ async def _agent_wait(request_id: uuid.UUID) -> dict[str, Any]:
 
 
 async def _assert_card_says_caution(request_id: uuid.UUID) -> None:
-    """Only the floor raised the call: the card keeps the row's level."""
+    """The card holds the level in force of the call and the row's own level: both ``caution``."""
     effect = (await _request(request_id)).proposed_effect or {}
     assert effect["safety_level"] == "caution"
     assert effect["registered_level"] == "caution"
@@ -587,6 +602,28 @@ async def _store_run() -> None:
                 is_enabled=True,
                 embedding=EMBEDDING,
                 changes_rights=False,
+            )
+        )
+        # The step's stored row declares all nine facts, so no floor lifts it: its card
+        # says ``caution``. It declares a change of rights, so a high-risk target raises it.
+        session.add(
+            EndpointDescriptor(
+                id=uuid.uuid4(),
+                tenant_id=None,
+                product="levelpack",
+                version="1.x",
+                impl_id="levelpack",
+                op_id=_STEP,
+                source_kind="typed",
+                summary="The step.",
+                description="The step.",
+                tags=[],
+                parameter_schema={"type": "object"},
+                safety_level="caution",
+                requires_approval=True,
+                is_enabled=True,
+                embedding=EMBEDDING,
+                **_NINE_FACTS,
             )
         )
         await session.commit()

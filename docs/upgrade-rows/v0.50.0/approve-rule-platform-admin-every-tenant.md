@@ -1,0 +1,5 @@
+## Note
+A platform admin approves as the highest role, Platform Admin, in every tenant, whatever their role group there is. This widens who may approve: a platform admin whose group in a tenant is Operator or Reader approves every waiting request and every run approval there, also a `destructive` one, a change of rights, a request whose requester MEHO does not know, and an operation with an Admin role floor such as `policy.apply`. An approval is still a person's decision with a sign-in, and a change of rights is still approved only in the web console. A platform admin's own request follows the plan's rule for one's own request with the role Platform Admin: they approve it at every level, also `destructive`, as an Admin does. The same role check also opens two places outside the approvals pages to a platform admin with a lower group: the acknowledgement of a sensor finding (`POST /api/v1/sensors/{sensor_id}/acknowledgement`) and the explanation of a waiting request (`POST /api/v1/policy/explain` with a `request_id`).
+
+## Action
+None. Check who is in the platform admin group: every member approves in every tenant.

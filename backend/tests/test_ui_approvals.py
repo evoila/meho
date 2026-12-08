@@ -220,6 +220,7 @@ def _seed_request(
         "op_id": op_id,
         "connector_id": connector_id,
         "safety_level": "caution",
+        "registered_level": "caution",
     }
     # A live pending request carries a future deadline. The decision-time
     # deadline gate (F12 / #274) refuses an overdue row on the approve path,
@@ -521,7 +522,12 @@ def test_detail_modal_renders_request_fields() -> None:
         tenant_id=_TENANT_A,
         op_id="vsphere.vm.create",
         connector_id="vsphere-1.x",
-        proposed_effect={"op_id": "vsphere.vm.create", "host": "esx-3", "safety_level": "caution"},
+        proposed_effect={
+            "op_id": "vsphere.vm.create",
+            "host": "esx-3",
+            "safety_level": "caution",
+            "registered_level": "caution",
+        },
     )
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
     operator = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB)
@@ -557,6 +563,7 @@ def test_detail_modal_shows_the_realm_in_the_opening_summary(with_summary: bool)
         proposed_effect={
             "op_id": "keycloak.realm.update",
             "safety_level": "dangerous",
+            "registered_level": "dangerous",
             "target_realm": "example-realm",
         },
     )
@@ -595,6 +602,7 @@ def test_detail_modal_shows_the_realm_of_a_write_that_takes_no_realm_value() -> 
         proposed_effect={
             "op_id": "keycloak.user.create",
             "safety_level": "dangerous",
+            "registered_level": "dangerous",
             "target_realm": "example-realm",
         },
     )
@@ -787,35 +795,6 @@ def _assert_names_only_who_may_approve(text: str) -> None:
         assert word.lower() not in text.lower(), word
 
 
-def test_detail_modal_self_approval_disables_approve_but_not_deny() -> None:
-    """When the reviewer IS the requester, Approve is disabled (Deny stays enabled).
-
-    The disabled button's aria-label says who may approve and where to ask.
-    The page names no setting and no other way to approve the change.
-    """
-    _seed_tenant(_TENANT_A, "tenant-a")
-    # Requester == reviewer.
-    rid = _seed_request(tenant_id=_TENANT_A, principal_sub=_REVIEWER_SUB)
-    session_id = _seed_session_sync(tenant_id=_TENANT_A, operator_sub=_REVIEWER_SUB)
-    operator = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB)
-
-    with respx.mock(assert_all_called=False):
-        client = _authenticated_client(session_id)
-        with patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator):
-            response = client.get(f"/ui/approvals/{rid}")
-
-    assert response.status_code == 200, response.text
-    body = response.text
-    approve_button = body.split('data-action="approve"')[1].split("</button>")[0]
-    deny_button = body.split('data-action="reject"')[1].split("</button>")[0]
-    assert "disabled" in approve_button
-    assert "Ask another person in MEHO-Operators" in approve_button
-    assert "Approvals page" in approve_button
-    assert "disabled" not in deny_button
-    assert "You requested this" in body
-    _assert_names_only_who_may_approve(body)
-
-
 def test_detail_modal_unknown_id_is_404() -> None:
     """A detail request for an id in another tenant (or absent) is 404."""
     _seed_tenant(_TENANT_A, "tenant-a")
@@ -1001,6 +980,7 @@ def _seed_destructive_request() -> uuid.UUID:
             "op_id": "vsphere.vm.destroy",
             "connector_id": "vsphere-1.x",
             "safety_level": "destructive",
+            "registered_level": "destructive",
         },
         preview_hash="preview-hash",
     )
@@ -1221,49 +1201,11 @@ def test_approve_already_decided_surfaces_conflict_in_modal() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_forced_self_approve_is_rejected_server_side() -> None:
-    """A forged self-approve (bypassing the disabled button) 403s; the row stays pending.
-
-    The disabled Approve button is UX only; the BFF re-checks the
-    requester != approver invariant via ``approve_request``. The
-    re-render says who may approve and where to ask, and names no setting
-    and no other way to approve the change.
-    """
-    _seed_tenant(_TENANT_A, "tenant-a")
-    # Requester == reviewer, break-glass OFF (default).
-    rid = _seed_request(tenant_id=_TENANT_A, principal_sub=_REVIEWER_SUB)
-    session_id = _seed_session_sync(tenant_id=_TENANT_A, operator_sub=_REVIEWER_SUB)
-    csrf = _csrf_token(session_id)
-    operator = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB)
-    resume_mock = AsyncMock(return_value=_dispatch_result())
-
-    with respx.mock(assert_all_called=False):
-        client = _authenticated_client(session_id)
-        client.cookies.set(CSRF_COOKIE_NAME, csrf)
-        with (
-            patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator),
-            patch(_RESUME_DISPATCH, resume_mock),
-        ):
-            response = client.post(
-                f"/ui/approvals/{rid}/approve",
-                headers={CSRF_HEADER_NAME: csrf},
-            )
-
-    assert response.status_code == 200, response.text
-    body = response.text
-    assert "cannot approve your own request" in body.lower()
-    assert "Ask another person in MEHO-Operators" in body
-    assert "Approvals page" in body
-    _assert_names_only_who_may_approve(body)
-    # The row is NOT approved, and nothing was re-dispatched.
-    assert _request_status(rid) == ApprovalRequestStatus.PENDING.value
-    resume_mock.assert_not_awaited()
-
-
 _TOKEN_CAUTION_EFFECT: dict[str, object] = {
     "op_id": "vsphere.vm.create",
     "connector_id": "vsphere-1.x",
     "safety_level": "caution",
+    "registered_level": "caution",
     "waits_because": "token_call",
 }
 
@@ -1306,39 +1248,6 @@ def test_self_approve_of_token_caution_with_web_click_is_allowed() -> None:
     assert "Request approved" in response.text
     assert _request_status(rid) == ApprovalRequestStatus.APPROVED.value
     resume_mock.assert_awaited_once()
-
-
-def test_self_approve_of_requires_approval_caution_keeps_group_rules() -> None:
-    """#3980: without the token reason, the same web click is refused (#3328 rules)."""
-    _seed_tenant(_TENANT_A, "tenant-a")
-    rid = _seed_request(
-        tenant_id=_TENANT_A,
-        principal_sub=_REVIEWER_SUB,
-        proposed_effect={"op_id": "vsphere.vm.create", "safety_level": "caution"},
-    )
-    session_id = _seed_session_sync(tenant_id=_TENANT_A, operator_sub=_REVIEWER_SUB)
-    csrf = _csrf_token(session_id)
-    operator = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB).model_copy(
-        update={"web_session": True}
-    )
-    resume_mock = AsyncMock(return_value=_dispatch_result())
-
-    with respx.mock(assert_all_called=False):
-        client = _authenticated_client(session_id)
-        client.cookies.set(CSRF_COOKIE_NAME, csrf)
-        with (
-            patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator),
-            patch(_RESUME_DISPATCH, resume_mock),
-        ):
-            response = client.post(
-                f"/ui/approvals/{rid}/approve",
-                headers={CSRF_HEADER_NAME: csrf},
-            )
-
-    assert response.status_code == 200, response.text
-    assert "cannot approve your own request" in response.text.lower()
-    assert _request_status(rid) == ApprovalRequestStatus.PENDING.value
-    resume_mock.assert_not_awaited()
 
 
 def test_self_deny_is_allowed_server_side() -> None:
@@ -1406,21 +1315,14 @@ def test_self_approve_allowed_when_break_glass_enabled(
 
 @pytest.mark.parametrize(
     ("role", "approver"),
-    [
-        (TenantRole.OPERATOR, False),
-        (TenantRole.READ_ONLY, True),
-    ],
-    ids=["operator", "read_only+approver"],
+    [(TenantRole.OPERATOR, False)],
+    ids=["operator"],
 )
 def test_console_decide_admits_operator_or_approver(role: TenantRole, approver: bool) -> None:
-    """A console approve succeeds for either principal the #3243 gate admits.
+    """A console approve of an Operator succeeds and the parked op re-dispatches.
 
-    Parity with the REST decoupling: the BFF's approve path runs the shared
-    service gate ``_check_reviewer_role``, which admits ``operator``-or-higher
-    OR a ``read_only`` principal carrying the ``approver`` capability. The row
-    flips to approved and the parked op re-dispatches identically for both — so
-    a dedicated approver (``read_only`` role + ``approver=true``) clears a
-    four-eyes gate through the console exactly as an operator does.
+    A Reader approves nothing, also with the ``approver`` flag (the one
+    approve rule).
     """
     _seed_tenant(_TENANT_A, "tenant-a")
     rid = _seed_request(tenant_id=_TENANT_A, principal_sub=_REQUESTER_SUB)
@@ -1557,31 +1459,6 @@ def test_approver_read_only_cannot_self_approve_via_bff() -> None:
     assert "cannot approve your own request" in response.text.lower()
     assert _request_status(rid) == ApprovalRequestStatus.PENDING.value
     resume_mock.assert_not_awaited()
-
-
-def test_detail_modal_approve_enabled_for_approver() -> None:
-    """The detail modal shows an ENABLED Approve button for an approver principal.
-
-    Button visibility is computed from the self-approval guard alone, never the
-    tenant role, so a ``read_only`` + ``approver`` reviewer (not the requester)
-    sees an actionable Approve control — the console UX matches the capability
-    rather than hiding the action behind an operator-role assumption.
-    """
-    _seed_tenant(_TENANT_A, "tenant-a")
-    rid = _seed_request(tenant_id=_TENANT_A, principal_sub=_REQUESTER_SUB)
-    session_id = _seed_session_sync(tenant_id=_TENANT_A)
-    operator = _operator(
-        tenant_id=_TENANT_A, sub=_REVIEWER_SUB, role=TenantRole.READ_ONLY, approver=True
-    )
-
-    with respx.mock(assert_all_called=False):
-        client = _authenticated_client(session_id)
-        with patch(_RESOLVE_OPERATOR, new_callable=AsyncMock, return_value=operator):
-            response = client.get(f"/ui/approvals/{rid}")
-
-    assert response.status_code == 200, response.text
-    approve_button = response.text.split('data-action="approve"')[1].split("</button>")[0]
-    assert "disabled" not in approve_button
 
 
 def test_approver_read_only_sees_badge_and_history() -> None:
@@ -2576,6 +2453,7 @@ def test_modal_bespoke_preview_renders_as_a_field_table() -> None:
             },
             "preview_populated": True,
             "safety_level": "caution",
+            "registered_level": "caution",
         }
     )
     # The preview fields land in a structured table, not one opaque blob.
@@ -2601,6 +2479,7 @@ def test_modal_generic_params_echo_renders_as_a_field_table() -> None:
             "params_echo": {"name": "widget", "replicas": 3},
             "preview_populated": True,
             "safety_level": "caution",
+            "registered_level": "caution",
         }
     )
     assert 'aria-label="Proposed effect fields"' in body
@@ -2636,6 +2515,7 @@ def test_modal_k8s_apply_shows_manifest_and_subject() -> None:
             },
             "preview_populated": True,
             "safety_level": "dangerous",
+            "registered_level": "dangerous",
         },
     )
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
@@ -2669,6 +2549,7 @@ def test_modal_credential_redacted_shows_elevated_risk_notice_and_no_table() -> 
             "op_id": "vault.kv.put",
             "connector_id": "vault-1.x",
             "safety_level": "dangerous",
+            "registered_level": "dangerous",
             "preview_populated": False,
             "preview_reason": "credential_write_redacted",
         }
@@ -2690,6 +2571,7 @@ def test_modal_connector_did_not_populate_shows_a_plain_notice() -> None:
             "op_id": "some.op",
             "connector_id": "generic-1.x",
             "safety_level": "caution",
+            "registered_level": "caution",
             "preview_populated": False,
             "preview_reason": "connector_did_not_populate",
         }
@@ -2709,6 +2591,7 @@ def test_modal_write_capability_warning_renders_a_denial_alert() -> None:
             "preview": {"username": "alice"},
             "preview_populated": True,
             "safety_level": "caution",
+            "registered_level": "caution",
             "permission_preflight": {"will_be_denied": True, "missing": ["manage-users"]},
             "write_capability_warning": "connector_identity_may_lack_write",
         }
@@ -2725,6 +2608,7 @@ def test_modal_shows_the_classification() -> None:
             "op_id": "switch.port.disable",
             "connector_id": "switch-1.x",
             "safety_level": "caution",
+            "registered_level": "caution",
             "category": "network",
             "labels": {"team": "net", "env": "prod"},
             "classification_rule": "tenant:classifications[1]",
@@ -2744,6 +2628,7 @@ def test_modal_names_a_classification_conflict() -> None:
             "op_id": "switch.port.disable",
             "connector_id": "switch-1.x",
             "safety_level": "caution",
+            "registered_level": "caution",
             "category": None,
             "labels": {},
             "classification_rule": "tenant:classifications[0]",
@@ -2761,6 +2646,7 @@ def test_modal_says_in_one_line_why_a_credential_call_waits() -> None:
             "op_id": "k8s.exec",
             "connector_id": "kubernetes-1.x",
             "safety_level": "dangerous",
+            "registered_level": "dangerous",
             "credential_wait": CREDENTIAL_CARD_LINE,
         }
     )
@@ -2773,6 +2659,7 @@ def test_modal_says_in_one_line_why_a_credential_call_waits() -> None:
                 "op_id": "k8s.delete",
                 "connector_id": "kubernetes-1.x",
                 "safety_level": "dangerous",
+                "registered_level": "dangerous",
             },
         )
     )
@@ -2787,6 +2674,7 @@ def test_modal_says_in_one_line_why_a_call_that_deletes_waits() -> None:
             "op_id": "argocd.app.sync",
             "connector_id": "argocd-api-3.x",
             "safety_level": "dangerous",
+            "registered_level": "dangerous",
             "delete_wait": SYNC_PRUNE_LINE,
         }
     )
@@ -2799,6 +2687,7 @@ def test_modal_says_in_one_line_why_a_call_that_deletes_waits() -> None:
                 "op_id": "argocd.app.sync",
                 "connector_id": "argocd-api-3.x",
                 "safety_level": "dangerous",
+                "registered_level": "dangerous",
             },
         )
     )
@@ -2812,6 +2701,7 @@ def test_modal_names_what_each_container_runs_after_a_failed_dry_run() -> None:
             "op_id": "k8s.apply",
             "connector_id": "kubernetes-1.x",
             "safety_level": "dangerous",
+            "registered_level": "dangerous",
             "op_class": "kubernetes_write",
             "preview_unavailable": True,
             "preview_error": "dry run refused",
@@ -2845,6 +2735,7 @@ def test_modal_names_what_each_container_runs_after_a_failed_dry_run() -> None:
                 "op_id": "k8s.delete",
                 "connector_id": "kubernetes-1.x",
                 "safety_level": "dangerous",
+                "registered_level": "dangerous",
             },
         )
     )
@@ -2900,6 +2791,7 @@ def test_modal_summarises_each_object_of_an_apply() -> None:
             "op_id": "k8s.apply",
             "connector_id": "kubernetes-1.x",
             "safety_level": "dangerous",
+            "registered_level": "dangerous",
             "op_class": "kubernetes_write",
             "preview": {"dry_run": True, "object_summary": summary},
             "preview_populated": True,
@@ -2936,6 +2828,7 @@ def test_modal_keeps_the_manifest_and_says_the_summary_could_not_be_made() -> No
             "op_id": "k8s.apply",
             "connector_id": "kubernetes-1.x",
             "safety_level": "dangerous",
+            "registered_level": "dangerous",
             "op_class": "kubernetes_write",
             "preview_unavailable": True,
             "preview_error": "dry run refused",
@@ -2958,6 +2851,7 @@ def test_modal_of_another_failed_preview_has_no_apply_summary_line() -> None:
         {
             "op_id": "vsphere.vm.create",
             "safety_level": "dangerous",
+            "registered_level": "dangerous",
             "preview_unavailable": True,
             "preview_error": "builder failed",
         }
@@ -2968,7 +2862,12 @@ def test_modal_of_another_failed_preview_has_no_apply_summary_line() -> None:
 def test_modal_shows_no_classification_without_one() -> None:
     """A request made with the switch off has no classification block."""
     plain = _render_modal(
-        {"op_id": "switch.port.disable", "connector_id": "switch-1.x", "safety_level": "caution"}
+        {
+            "op_id": "switch.port.disable",
+            "connector_id": "switch-1.x",
+            "safety_level": "caution",
+            "registered_level": "caution",
+        }
     )
     assert 'data-testid="approval-classification"' not in plain
     assert 'title="Category"' not in plain
@@ -2982,6 +2881,7 @@ def test_modal_says_meho_could_not_build_the_preview() -> None:
             "connector_id": "argocd-1.x",
             "op_class": "config_write",
             "safety_level": "dangerous",
+            "registered_level": "dangerous",
             "preview_populated": False,
             "preview_failed": True,
         }
@@ -2998,6 +2898,7 @@ def test_modal_with_a_preview_has_no_preview_failed_notice() -> None:
             "op_id": "argocd.app.sync",
             "connector_id": "argocd-1.x",
             "safety_level": "caution",
+            "registered_level": "caution",
             "preview": {"would_change": ["app/web"]},
             "preview_populated": True,
         }
@@ -3016,6 +2917,7 @@ def test_modal_preview_unavailable_renders_blast_radius_unknown() -> None:
             "preview_error": "connector timed out",
             "preview_populated": False,
             "safety_level": "caution",
+            "registered_level": "caution",
         }
     )
     assert "Blast radius unknown" in body
@@ -3037,6 +2939,7 @@ def test_modal_dangerous_safety_level_is_an_error_badge() -> None:
             "op_id": "d.op",
             "connector_id": "c-1.x",
             "safety_level": "dangerous",
+            "registered_level": "dangerous",
             "preview_populated": False,
             "preview_reason": "connector_did_not_populate",
         }
@@ -3053,6 +2956,7 @@ def test_modal_caution_safety_level_is_a_warning_badge() -> None:
             "op_id": "c.op",
             "connector_id": "c-1.x",
             "safety_level": "caution",
+            "registered_level": "caution",
             "preview_populated": False,
             "preview_reason": "connector_did_not_populate",
         }
@@ -3108,6 +3012,7 @@ def test_modal_pending_shows_consequence_banner_naming_safety_level() -> None:
             "op_id": "vsphere.vm.delete",
             "connector_id": "vsphere-1.x",
             "safety_level": "dangerous",
+            "registered_level": "dangerous",
         }
     )
     assert 'data-approval-gate="confirm"' in body
@@ -3200,26 +3105,6 @@ def test_modal_confirm_posts_to_existing_routes_no_new_endpoints() -> None:
         ("/ui/approvals/{request_id}/approve", frozenset({"POST"})),
         ("/ui/approvals/{request_id}/reject", frozenset({"POST"})),
     }
-
-
-def test_modal_self_approval_blocks_approve_armer_and_confirm_state() -> None:
-    """AC4: a blocked self-approval keeps the Approve armer disabled with the
-    #1401 aria-label and renders NO approve confirm state; Deny still arms."""
-    body, _ = _render_pending_modal(self_approval=True)
-
-    approve_armer = _opening_tag(body, 'data-action="approve"')
-    assert "disabled" in approve_armer
-    assert "Approvals page" in approve_armer
-    _assert_names_only_who_may_approve(body)
-    # A blocked Approve never arms: no click-to-arm handler on it, and the
-    # approve confirm state is not rendered at all.
-    assert "armed = 'approve'" not in body
-    assert "x-show=\"armed === 'approve'\"" not in body
-    # Deny still arms (withdrawing your own request is not an escalation).
-    reject_armer = _opening_tag(body, 'data-action="reject"')
-    assert "disabled" not in reject_armer
-    assert "armed = 'reject'" in reject_armer
-    assert "x-show=\"armed === 'reject'\"" in body
 
 
 def test_modal_armed_deny_state_states_denial_is_terminal_and_refile() -> None:
@@ -4607,17 +4492,13 @@ def _badge_count_of(body: str) -> int:
 
 @pytest.mark.parametrize(
     ("routing", "tabs"),
-    [(False, ("pending",)), (True, ("pending", "for_you"))],
-    ids=["routing-off", "routing-on"],
+    [(False, ("pending",))],
+    ids=["routing-off"],
 )
 def test_list_baseline_is_the_bell_count_for_the_same_session(
     monkeypatch: pytest.MonkeyPatch, routing: bool, tabs: tuple[str, ...]
 ) -> None:
-    """The Pending and For you lists carry the bell's count as ``data-baseline``.
-
-    With routing on, the bell counts only what this person may approve, so
-    the own request below is left out of both numbers.
-    """
+    """The Pending list carries the bell's count as ``data-baseline``."""
     monkeypatch.setenv("POLICY_APPROVER_ROUTING", "true" if routing else "false")
     get_settings.cache_clear()
     _seed_tenant(_TENANT_A, "tenant-a")
@@ -5050,6 +4931,7 @@ def test_approval_modal_resolves_target_id_for_affected_systems_note(
             "op_id": "vsphere.host.reboot",
             "connector_id": "vsphere-1.x",
             "safety_level": "dangerous",
+            "registered_level": "dangerous",
         },
     )
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
@@ -5112,6 +4994,7 @@ def test_approval_modal_target_id_is_tenant_isolated(
             "op_id": "vsphere.host.reboot",
             "connector_id": "vsphere-1.x",
             "safety_level": "dangerous",
+            "registered_level": "dangerous",
         },
     )
     session_id = _seed_session_sync(tenant_id=_TENANT_A)

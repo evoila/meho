@@ -305,7 +305,8 @@ async def test_a_move_between_two_vault_places_is_not_a_change_of_rights(
 
     assert not row.rights_change
     assert not is_rights_change(row)
-    approved = await _approve(row.id, _PLAIN_REVIEWER)
+    # The move is destructive in force: an Admin approves it (Operator / destructive = no).
+    approved = await _approve(row.id, _OTHER_ADMIN)
     assert approved.status == ApprovalRequestStatus.APPROVED.value
 
 

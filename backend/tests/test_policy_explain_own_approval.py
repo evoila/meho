@@ -35,8 +35,12 @@ from meho_backplane.operations._preview import (
     register_preview_builder,
 )
 from meho_backplane.operations._request_preview import preview_dispatch
-from meho_backplane.operations.approval_queue import NonHumanApprovalError
-from meho_backplane.operations.approval_rights import approve_right
+from meho_backplane.operations.approval_queue import ApprovePolicy, NonHumanApprovalError
+from meho_backplane.operations.approval_rights import (
+    ApproveRight,
+    ApproveRightReason,
+    approve_right,
+)
 from meho_backplane.operations.grant_approval import register_rights_change_op
 from meho_backplane.policy.explain import CallQuestion, explain_call
 from meho_backplane.settings import get_settings
@@ -138,22 +142,18 @@ async def test_own_approval_says_what_the_approve_does(
         rows = await _rows(client, key, ALL_CALLERS, tuple(op(name) for name in OPS))
     print(f"\nAPPROVAL_ALLOW_SELF_APPROVAL={self_approval}\n{table(rows)}")
     assert [line for row in rows for line in agrees(row)] == []
-    on = self_approval == "true"
     by = {(row.caller.name, row.op_id): row.own for row in rows}
     # A call that runs at once has no part.
     assert by[(OPERATOR_WEB.name, op("caution"))] is None
-    # A caution call that waits only for its token: a click approves it.
-    token_wait = by[(OPERATOR_TOKEN.name, op("caution"))]
-    assert token_wait is not None and token_wait["web"] is True and token_wait["token"] is on
-    # The own-approval setting never covers dangerous or destructive.
-    for level in ("dangerous", "destructive"):
-        own = by[(OPERATOR_TOKEN.name, op(level))]
-        assert own is not None and not own["web"] and not own["token"]
-    # With CUSTOM_POLICY on, a safe change with only the plain mark counts as
-    # dangerous, so the own-approval setting does not cover it either.
-    marked = by[(OPERATOR_TOKEN.name, op(SAFE_MARKED))]
-    assert marked is not None and not marked["web"] and not marked["token"]
-    # A MEHO-Admin approves their own change at every level.
+    # The approve rule: an Operator approves their own caution and dangerous call,
+    # on both ways, whatever the old own-approval setting says.
+    for name in ("caution", "dangerous", SAFE_MARKED):
+        own = by[(OPERATOR_TOKEN.name, op(name))]
+        assert own is not None and own["web"] and own["token"], name
+    # An Operator never approves destructive, also their own.
+    own = by[(OPERATOR_TOKEN.name, op("destructive"))]
+    assert own is not None and not own["web"] and not own["token"]
+    # An Admin approves their own change at every level.
     admin = by[(ADMIN_TOKEN.name, op("destructive"))]
     assert admin is not None and admin["web"] and admin["token"]
 
@@ -190,7 +190,7 @@ async def test_a_machine_login_reads_the_refusal_of_the_approve(
                 "approval request — approval is a human decision (v0.1-spec §7; "
                 "rule floor:agent_never_approves)"
             )
-            sign = approve_right(caller.operator(web=web), request)
+            sign = approve_right(caller.operator(web=web), request, policy=ApprovePolicy())
             assert sign.may_approve is False
             assert row.own[way] is False, (row.where, way)
             assert row.own[f"{way}_reason"] == sign.message == NOT_A_PERSON, (row.where, way)
@@ -250,9 +250,9 @@ async def test_a_hosted_run_reads_what_the_approve_does(
         done = await approve(person, request_id, web=web)
         assert getattr(own, way) is done.accepted, (way, own)
         assert getattr(own, f"{way}_reason") == done.reason or done.accepted, (way, own)
-    # The safe change with only the plain mark counts as dangerous (CUSTOM_POLICY on).
-    expected = person is ADMIN_TOKEN or (self_approval == "true" and name == "caution")
-    assert own.web is own.token is expected, own
+    # The approve rule: an Operator and an Admin approve their own caution and
+    # dangerous call (the plain-marked safe change counts as dangerous).
+    assert own.web is own.token is True, own
 
 
 @pytest.mark.asyncio
@@ -264,7 +264,7 @@ async def test_the_preview_of_a_waiting_call_names_no_approver(
 ) -> None:
     """The preview reason of a waiting call is plain and true for every caller.
 
-    The admin may approve the own call and the Operator may not. The reason
+    The admin and the Operator may approve the own call. The reason
     promises no second person and holds no internal code, so it is true
     for both.
     """
@@ -285,7 +285,7 @@ async def test_the_preview_of_a_waiting_call_names_no_approver(
     request_id = await park(person, op(SAFE_MARKED))
     for web in (True, False):
         done = await approve(person, request_id, web=web)
-        assert done.accepted is (person is ADMIN_TOKEN), (web, done.reason)
+        assert done.accepted is True, (web, done.reason)
 
 
 @pytest.mark.parametrize("approver", [False, True])
@@ -308,14 +308,17 @@ def test_a_reader_cannot_ask_for_themselves(
 async def test_the_check_finds_a_part_that_differs_from_the_approve(
     client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """When the part forgets why a caution call waits, the comparison above fails."""
+    """When the part gives another answer than the approve, the comparison above fails."""
     switches(monkeypatch, CUSTOM_POLICY="true", APPROVAL_ALLOW_SELF_APPROVAL="false")
     await register_levels(embedding)
     key = make_rsa_keypair("kid-ownappr-broken")
+    refused = ApproveRight(
+        may_approve=False, reason=ApproveRightReason.WRONG_GROUP, rule=None, message="forced"
+    )
     with (
         patch(
-            "meho_backplane.policy.explain_own_approval.waits_only_for_token_call",
-            return_value=False,
+            "meho_backplane.policy.explain_own_approval.approve_right_any_status",
+            return_value=refused,
         ),
         respx.mock as r,
     ):

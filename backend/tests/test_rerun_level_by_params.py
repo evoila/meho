@@ -110,8 +110,8 @@ async def test_a_rerun_of_a_credential_call_by_its_params_runs(
     assert parked.status == "awaiting_approval", parked
     request_id = uuid.UUID(parked.extras["approval_request_id"])
     effect = (await _request(request_id)).proposed_effect or {}
-    # Only its params make the call a credential call: the card keeps the row's level.
-    assert (effect.get("safety_level"), effect.get("registered_level")) == ("safe", "safe")
+    # The card holds the level in force of the call and the row's own level.
+    assert (effect.get("safety_level"), effect.get("registered_level")) == ("dangerous", "safe")
 
     first = await ac.post(
         f"/api/v1/approvals/{request_id}/approve",

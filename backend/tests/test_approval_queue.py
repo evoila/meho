@@ -50,7 +50,7 @@ from starlette.requests import Request
 from structlog.testing import capture_logs
 
 from meho_backplane.auth.delegation import actor_delegation
-from meho_backplane.auth.operator import Operator, PrincipalKind, RoleGroup, TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus, AuditLog
 from meho_backplane.operations._audit import policy_rule_var, work_ref_var
@@ -696,7 +696,7 @@ async def test_approve_request_flips_status(session: AsyncSession) -> None:
         target=None,
         params=params,
         params_hash=params_hash,
-        proposed_effect={"safety_level": "caution"},
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     await session.commit()
 
@@ -727,7 +727,7 @@ async def test_approve_request_writes_decision_audit_row(session: AsyncSession) 
         target=None,
         params=params,
         params_hash=params_hash,
-        proposed_effect={"safety_level": "caution"},
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     await session.commit()
 
@@ -780,7 +780,7 @@ async def test_request_and_its_audit_row_name_the_policy_rule(session: AsyncSess
             target=None,
             params=params,
             params_hash=compute_params_hash(params),
-            proposed_effect={"safety_level": "caution"},
+            proposed_effect={"safety_level": "caution", "registered_level": "caution"},
         )
         await session.commit()
     finally:
@@ -871,39 +871,6 @@ async def test_platform_admin_decision_row_names_the_role_source(session: AsyncS
 
 
 @pytest.mark.asyncio
-async def test_a_decision_row_names_the_bound_kind_of_the_approver(session: AsyncSession) -> None:
-    """The approver's right came from a binding of the policy file."""
-    requester = _make_operator(sub="requester-sub")
-    reviewer = _make_operator(sub="reviewer-sub", role=TenantRole.READ_ONLY).model_copy(
-        update={"approver": True, "bound_kind": RoleGroup.APPROVERS}
-    )
-    params: dict[str, Any] = {}
-    pending = await create_pending_request(
-        session,
-        operator=requester,
-        connector_id="vault-1.x",
-        op_id="vault.kv.write",
-        target=None,
-        params=params,
-        params_hash=compute_params_hash(params),
-        proposed_effect={"safety_level": "caution"},
-    )
-    await session.commit()
-
-    async with get_sessionmaker()() as s2:
-        await approve_request(s2, pending.id, operator=reviewer, params=params)
-        await s2.commit()
-
-    async with get_sessionmaker()() as fresh:
-        rows = (
-            await fresh.execute(select(AuditLog).where(AuditLog.method == "APPROVAL"))
-        ).scalars()
-        by_path = {row.path: row.payload for row in rows}
-    assert by_path["approval.decision"]["bound_kind"] == "Approvers"
-    assert "bound_kind" not in by_path["approval.request"]
-
-
-@pytest.mark.asyncio
 async def test_approve_request_records_reason_in_decision_payload(
     session: AsyncSession,
 ) -> None:
@@ -923,7 +890,7 @@ async def test_approve_request_records_reason_in_decision_payload(
         target=None,
         params=params,
         params_hash=params_hash,
-        proposed_effect={"safety_level": "caution"},
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     without_reason = await create_pending_request(
         session,
@@ -933,7 +900,7 @@ async def test_approve_request_records_reason_in_decision_payload(
         target=None,
         params=params,
         params_hash=params_hash,
-        proposed_effect={"safety_level": "caution"},
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     await session.commit()
 
@@ -977,7 +944,7 @@ async def test_approve_and_reject_reason_payloads_are_symmetric(
         target=None,
         params=params,
         params_hash=params_hash,
-        proposed_effect={"safety_level": "caution"},
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     to_reject = await create_pending_request(
         session,
@@ -987,7 +954,7 @@ async def test_approve_and_reject_reason_payloads_are_symmetric(
         target=None,
         params=params,
         params_hash=params_hash,
-        proposed_effect={"safety_level": "caution"},
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     await session.commit()
 
@@ -1019,6 +986,8 @@ async def test_approve_and_reject_reason_payloads_are_symmetric(
     assert set(approve_payload) == set(reject_payload) | {
         "self_approved",
         "approval_rule",
+        "approver_role",
+        "approver_relation",
         "approver_may_approve_high_risk",
         "approver_platform_admin",
     }
@@ -1040,7 +1009,7 @@ async def test_approve_request_raises_on_hash_mismatch(session: AsyncSession) ->
         target=None,
         params=original_params,
         params_hash=params_hash,
-        proposed_effect={"safety_level": "caution"},
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     await session.commit()
 
@@ -1115,7 +1084,7 @@ async def test_approve_request_params_none_skips_hash_check(
         target=None,
         params=original_params,
         params_hash=params_hash,
-        proposed_effect={"safety_level": "caution"},
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     await session.commit()
 
@@ -1150,7 +1119,7 @@ async def test_approve_request_audit_id_matches_decision_row(
         target=None,
         params=original_params,
         params_hash=params_hash,
-        proposed_effect={"safety_level": "caution"},
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     await session.commit()
 
@@ -1182,7 +1151,7 @@ async def test_approve_request_raises_on_already_decided(session: AsyncSession) 
         target=None,
         params=params,
         params_hash=params_hash,
-        proposed_effect={"safety_level": "caution"},
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     await session.commit()
 
@@ -1417,41 +1386,6 @@ def test_check_reviewer_role_admits_human_operator() -> None:
 
 
 @pytest.mark.asyncio
-async def test_read_only_with_approver_can_approve(session: AsyncSession) -> None:
-    """A ``read_only`` reviewer carrying ``approver`` may approve (#3243).
-
-    The service-layer half of the decoupled gate: the orthogonal
-    ``approver`` capability clears :func:`_check_reviewer_role` even though
-    the tenant role is ``read_only``. The requester (an agent) has a
-    distinct ``sub``, so the self-approval guard is not in play here.
-    """
-    owner_op = _make_operator(sub="agent-requester")
-    params = {"name": "test"}
-    params_hash = compute_params_hash(params)
-
-    pending = await create_pending_request(
-        session,
-        operator=owner_op,
-        connector_id="vault-1.x",
-        op_id="vault.kv.put",
-        target=None,
-        params=params,
-        params_hash=params_hash,
-        proposed_effect={"safety_level": "caution"},
-    )
-    await session.commit()
-
-    approver_op = _make_operator(
-        sub="approve-only-principal", role=TenantRole.READ_ONLY, approver=True
-    )
-    async with get_sessionmaker()() as s2:
-        decided = await approve_request(s2, pending.id, operator=approver_op, params=params)
-        await s2.commit()
-    assert decided.status == ApprovalRequestStatus.APPROVED.value
-    assert decided.reviewed_by == "approve-only-principal"
-
-
-@pytest.mark.asyncio
 async def test_read_only_with_approver_can_reject(session: AsyncSession) -> None:
     """A ``read_only`` reviewer carrying ``approver`` may reject (#3243)."""
     owner_op = _make_operator(sub="agent-requester")
@@ -1583,7 +1517,7 @@ async def test_self_approval_allowed_under_break_glass(
         target=None,
         params=params,
         params_hash=params_hash,
-        proposed_effect={"safety_level": "caution"},
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     await session.commit()
 
@@ -1639,53 +1573,6 @@ async def test_self_reject_is_always_allowed(session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tier", ["dangerous", "destructive"])
-async def test_self_approval_refused_on_no_break_glass_tier_even_with_break_glass(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, tier: str
-) -> None:
-    """``dangerous`` + ``destructive`` self-approval is refused even under break-glass.
-
-    #3198 made the ``destructive`` tier ignore ``APPROVAL_ALLOW_SELF_APPROVAL``
-    so a governed delete is genuine four-eyes on every deployment; #3290
-    extends that to ``dangerous`` because a delete-class op can legitimately
-    register on the reversible ``dangerous`` tier (e.g. a KV secret-version
-    soft-delete) while still being the four-eyes-critical action #3198
-    protects. The tier is read off the durable ``proposed_effect`` envelope
-    the dispatcher stamps at park time. The self-approval guard fires before
-    the destructive preview-binding check, so no ``preview_hash`` is needed
-    to reach it for the ``destructive`` case.
-    """
-    monkeypatch.setenv("APPROVAL_ALLOW_SELF_APPROVAL", "true")
-    get_settings.cache_clear()
-
-    requester = _make_operator(sub="solo-operator", role=TenantRole.OPERATOR)
-    params = {"name": "test"}
-    params_hash = compute_params_hash(params)
-
-    pending = await create_pending_request(
-        session,
-        operator=requester,
-        connector_id="vault-1.x",
-        op_id="vault.kv.delete",
-        target=None,
-        params=params,
-        params_hash=params_hash,
-        proposed_effect={"op_id": "vault.kv.delete", "safety_level": tier},
-    )
-    await session.commit()
-
-    async with get_sessionmaker()() as s2:
-        with pytest.raises(SelfApprovalForbiddenError):
-            await approve_request(s2, pending.id, operator=requester, params=params)
-
-    # A refused self-approval is not a decision — the row stays pending.
-    async with get_sessionmaker()() as s3:
-        row = await s3.get(ApprovalRequest, pending.id)
-        assert row is not None
-        assert row.status == ApprovalRequestStatus.PENDING.value
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("tier", ["caution", "safe"])
 async def test_self_approval_still_honours_break_glass_for_low_tiers(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch, tier: str
@@ -1711,7 +1598,7 @@ async def test_self_approval_still_honours_break_glass_for_low_tiers(
         target=None,
         params=params,
         params_hash=params_hash,
-        proposed_effect={"op_id": "vault.kv.put", "safety_level": tier},
+        proposed_effect={"op_id": "vault.kv.put", "safety_level": tier, "registered_level": tier},
     )
     await session.commit()
 
@@ -1734,108 +1621,15 @@ async def _park_own_caution(
         target=None,
         params=params,
         params_hash=compute_params_hash(params),
-        proposed_effect={"op_id": "vault.kv.put", "safety_level": "caution", **effect},
-    )
-    await session.commit()
-    return pending.id, params
-
-
-@pytest.mark.asyncio
-async def test_self_approval_of_token_caution_with_web_click_is_allowed(
-    session: AsyncSession,
-) -> None:
-    """#3980: a person approves their own token-waiting ``caution`` change in the web interface.
-
-    The change waited only because it came with a token
-    (``waits_because="token_call"``). The same person, in the web interface
-    (``web_session=True``), may approve it. The decision records the rule.
-    """
-    requester = _make_operator(sub="solo-operator", role=TenantRole.OPERATOR)
-    request_id, params = await _park_own_caution(
-        session, requester, effect={"waits_because": "token_call"}
-    )
-    web_click = requester.model_copy(update={"web_session": True})
-    async with get_sessionmaker()() as s2:
-        row = await approve_request(s2, request_id, operator=web_click, params=params)
-        await s2.commit()
-    assert row.status == ApprovalRequestStatus.APPROVED.value
-    assert row.reviewed_by == requester.sub
-    async with get_sessionmaker()() as s3:
-        decision = (
-            (await s3.execute(select(AuditLog).where(AuditLog.path == "approval.decision")))
-            .scalars()
-            .one()
-        )
-    assert decision.payload["approval_rule"] == "token_call_self_approval"
-
-
-@pytest.mark.asyncio
-async def test_self_approval_of_token_caution_on_cli_or_rest_is_refused(
-    session: AsyncSession,
-) -> None:
-    """#3980: the same own approval through the command line or REST is refused.
-
-    The reviewer carries a fresh approval sign-in but no web session. The
-    message points to the web interface.
-    """
-    requester = _make_operator(sub="solo-operator", role=TenantRole.OPERATOR)
-    request_id, params = await _park_own_caution(
-        session, requester, effect={"waits_because": "token_call"}
-    )
-    async with get_sessionmaker()() as s2:
-        with pytest.raises(SelfApprovalForbiddenError) as excinfo:
-            await approve_request(s2, request_id, operator=requester, params=params)
-    assert "web interface" in excinfo.value.reason_text
-    async with get_sessionmaker()() as s3:
-        row = await s3.get(ApprovalRequest, request_id)
-        assert row is not None
-        assert row.status == ApprovalRequestStatus.PENDING.value
-
-
-@pytest.mark.asyncio
-async def test_self_approval_of_requires_approval_caution_keeps_group_rules(
-    session: AsyncSession,
-) -> None:
-    """#3980: a ``caution`` change without the token reason keeps the #3328 rules.
-
-    A change marked ``requires_approval`` waits on every path, so it carries
-    no token reason. A web click by the same person (not a MEHO-SA-Operator)
-    is refused.
-    """
-    requester = _make_operator(sub="solo-operator", role=TenantRole.OPERATOR)
-    request_id, params = await _park_own_caution(session, requester, effect={})
-    web_click = requester.model_copy(update={"web_session": True})
-    async with get_sessionmaker()() as s2:
-        with pytest.raises(SelfApprovalForbiddenError):
-            await approve_request(s2, request_id, operator=web_click, params=params)
-
-
-@pytest.mark.asyncio
-async def test_token_reason_on_a_dangerous_request_does_not_allow_self_approval(
-    session: AsyncSession,
-) -> None:
-    """The token rule covers only ``caution``; a ``dangerous`` request keeps the group rules."""
-    requester = _make_operator(sub="solo-operator", role=TenantRole.OPERATOR)
-    params = {"name": "test"}
-    pending = await create_pending_request(
-        session,
-        operator=requester,
-        connector_id="vault-1.x",
-        op_id="vault.kv.delete",
-        target=None,
-        params=params,
-        params_hash=compute_params_hash(params),
         proposed_effect={
-            "op_id": "vault.kv.delete",
-            "safety_level": "dangerous",
-            "waits_because": "token_call",
+            "op_id": "vault.kv.put",
+            "safety_level": "caution",
+            "registered_level": "caution",
+            **effect,
         },
     )
     await session.commit()
-    web_click = requester.model_copy(update={"web_session": True})
-    async with get_sessionmaker()() as s2:
-        with pytest.raises(SelfApprovalForbiddenError):
-            await approve_request(s2, pending.id, operator=web_click, params=params)
+    return pending.id, params
 
 
 @pytest.mark.asyncio
@@ -1860,7 +1654,11 @@ async def test_different_sub_approval_on_dangerous_tier_passes(
         target=None,
         params=params,
         params_hash=params_hash,
-        proposed_effect={"op_id": "vault.kv.delete", "safety_level": "dangerous"},
+        proposed_effect={
+            "op_id": "vault.kv.delete",
+            "safety_level": "dangerous",
+            "registered_level": "dangerous",
+        },
     )
     await session.commit()
 
@@ -2369,7 +2167,7 @@ async def test_approve_allows_request_within_deadline(
         params=params,
         params_hash=compute_params_hash(params),
         expires_at=datetime.now(UTC) + timedelta(hours=1),
-        proposed_effect={"safety_level": "caution"},
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     await session.commit()
 
@@ -3154,7 +2952,9 @@ async def _park_agent_run_request(monkeypatch: pytest.MonkeyPatch) -> uuid.UUID:
             params=params,
             params_hash=compute_params_hash(params),
             run_id=uuid.uuid4(),
-            proposed_effect={"safety_level": "caution"},
+            # As the park stamps it: the op leaves out facts, so the floor of the open
+            # row lifts the level in force to dangerous; the row's own level is caution.
+            proposed_effect={"safety_level": "dangerous", "registered_level": "caution"},
         )
         await s.commit()
     return pending.id
@@ -3321,6 +3121,16 @@ async def test_proposed_effect_carries_catalog_safety_level(
             requires_approval=True,
             when_to_use=None,
             embedding_service=stub_emb,
+            # It declares all nine facts, so no floor of an open row lifts its level.
+            effect="change",
+            credential="none",
+            changes_rights=False,
+            caller_address=False,
+            deletes=False,
+            cannot_be_undone=False,
+            runs_caller_code=False,
+            turns_off_safeguard=False,
+            interrupts_service=False,
         )
 
     # A human (USER) principal hitting a ``requires_approval`` op is
@@ -3506,7 +3316,7 @@ async def test_decision_audit_row_backlinks_and_inherits_session(
             target=None,
             params=params,
             params_hash=compute_params_hash(params),
-            proposed_effect={"safety_level": "caution"},
+            proposed_effect={"safety_level": "caution", "registered_level": "caution"},
         )
     finally:
         agent_session_id_var.reset(token)
@@ -4167,7 +3977,7 @@ async def _park_for_delegation(session: AsyncSession) -> uuid.UUID:
         target=None,
         params={"name": "test"},
         params_hash=compute_params_hash({"name": "test"}),
-        proposed_effect={"safety_level": "caution"},
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     await session.commit()
     return pending.id

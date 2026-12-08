@@ -248,7 +248,8 @@ async def test_a_stored_level_above_the_declared_one_is_on_the_step_request(
 ) -> None:
     """Switch on: the step's own request carries the stored level ``dangerous``.
 
-    So an Operator cannot approve it, and an Admin can; then the step runs once.
+    An Operator approves a ``dangerous`` request of an agent (the one approve
+    rule); then the step runs once.
     """
     c.switch(monkeypatch, on=True)
     await c.register(session, stub_embedding_service, _GROW, child=False, stored=True)
@@ -266,10 +267,8 @@ async def test_a_stored_level_above_the_declared_one_is_on_the_step_request(
     own = await _assert(_GROW, child=False, waits=True)
     assert own is not None
     operator = await _approve_as(client, own.id, TenantRole.OPERATOR)
-    assert operator.status_code == 403, operator.text
-    admin = await _approve_as(client, own.id, TenantRole.TENANT_ADMIN)
-    assert admin.status_code == 200, admin.text
-    assert admin.json()["dispatch_status"] == "ok"
+    assert operator.status_code == 200, operator.text
+    assert operator.json()["dispatch_status"] == "ok"
     _ran_once_after_the_admin(_GROW)
 
 

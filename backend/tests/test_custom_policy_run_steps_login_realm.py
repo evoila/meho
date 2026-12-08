@@ -127,7 +127,9 @@ def _approver(kind: str) -> Operator:
 async def _approved_run(approver: str) -> ApprovalRequest:
     """A run that a person approved: a real request and a real decision."""
     params = {"name": "demo"}
-    request_id = await _park(params, {"safety_level": "caution"}, op_id=_RUN_OP)
+    request_id = await _park(
+        params, {"safety_level": "caution", "registered_level": "caution"}, op_id=_RUN_OP
+    )
     await _approve(request_id, _approver(approver), params)
     return await _row(request_id)
 

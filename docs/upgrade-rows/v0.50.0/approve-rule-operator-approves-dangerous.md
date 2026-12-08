@@ -1,0 +1,5 @@
+## Note
+One approve rule decides who may approve a waiting request and a run approval. An Operator approves `safe`, `caution` and `dangerous`: their own request, their own agent's, any agent's and another person's. An Admin and a Platform Admin approve every level; `destructive` needs one of them. The level that counts is the level in force of the call, so a high-risk target can raise it. A request whose requester MEHO does not know needs an Admin. A request stored before this release has no row level on its card: it counts as `destructive` and needs an Admin. The card of a call that only the floor of an open operation raised now says `dangerous` in place of `caution`; with the default table this changes nothing in who may approve it, and a stricter `dangerous` entry of the policy file now also holds for it.
+
+## Action
+Ask an Admin to approve the requests that waited across the upgrade, or ask for them again. To ask for a higher role at a level, add an `approvals.levels` entry to the policy file.

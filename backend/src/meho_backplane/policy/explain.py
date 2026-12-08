@@ -54,6 +54,7 @@ from meho_backplane.auth.delegation import ACTOR_SUB_KEY
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor, PermissionVerdict
+from meho_backplane.operations.approval_queue import ApprovePolicy, load_approve_policy
 from meho_backplane.operations.decide_call import PolicyDocuments
 from meho_backplane.policy.classification import (
     ClassificationEntry,
@@ -459,7 +460,9 @@ async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
             descriptor=descriptor,
             connector_id=connector_id,
             approvers=found,
-            routes=routes,
+            policy=ApprovePolicy(*documents)
+            if documents is not None
+            else await load_approve_policy(question.asker.tenant_id),
         )
     return PolicyExplainResponse(
         status="ok",

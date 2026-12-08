@@ -540,6 +540,19 @@ class Operator(BaseModel):
         in_a_self_approval_group = self.self_approver or self.tenant_role == TenantRole.TENANT_ADMIN
         return in_a_self_approval_group and self.tenant_chosen and is_human_principal(self)
 
+    @property
+    def approval_tenant_role(self) -> TenantRole:
+        """The role this person approves with in the current tenant.
+
+        A platform admin approves as the highest role, ``tenant_admin``, in
+        every tenant, whatever their role group there is. Every other
+        caller approves with :attr:`tenant_role`. Their own request still
+        follows the approve rule for one's own request.
+        """
+        if self.platform_admin and self.tenant_chosen and is_human_principal(self):
+            return TenantRole.TENANT_ADMIN
+        return self.tenant_role
+
     def may_approve_rights_change(self) -> bool:
         """Return ``True`` when this person is an admin who may make a change of rights.
 

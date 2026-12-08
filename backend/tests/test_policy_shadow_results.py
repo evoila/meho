@@ -41,6 +41,7 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.middleware import RequestContextMiddleware
+from meho_backplane.operations.approval_queue import ApprovePolicy
 from meho_backplane.operations.approval_rights import approve_right
 from meho_backplane.policy import shadow, shadow_results
 from meho_backplane.policy.evaluate import Decision, RuleRef, Verdict
@@ -124,7 +125,11 @@ async def test_an_approval_difference_is_stored(monkeypatch: pytest.MonkeyPatch)
     )
     before = _metrics("approval")
 
-    right = approve_right(_operator("person"), _request(requester="other", level="caution"))
+    right = approve_right(
+        _operator("person"),
+        _request(requester="other", level="caution"),
+        policy=ApprovePolicy(),
+    )
     await _pending_writes()
 
     assert right.may_approve is True
@@ -149,7 +154,11 @@ async def test_an_approval_outside_an_event_loop_counts_a_failed_write() -> None
     before = _metrics("approval")
 
     def outside() -> None:
-        approve_right(_operator("person"), _request(requester="other", level="caution"))
+        approve_right(
+            _operator("person"),
+            _request(requester="other", level="caution"),
+            policy=ApprovePolicy(),
+        )
 
     await asyncio.to_thread(outside)
 

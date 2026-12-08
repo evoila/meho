@@ -160,9 +160,8 @@ async def test_a_retry_after_the_people_behind_changed_gets_its_own_request(
     assert rows[0].idempotency_key == _KEY
     assert rows[1].people_behind == _people("person-b")
 
-    with pytest.raises(approval_queue_module.SelfApprovalForbiddenError):
-        await _approve(retry, _person("person-b"))
-    await _approve(retry, _person("person-c", TenantRole.TENANT_ADMIN))
+    # The person behind the agent approves its dangerous request (Operator / own_agent = yes).
+    await _approve(retry, _person("person-b"))
     assert [row.status for row in await _rows()] == ["pending", "approved"]
 
 
@@ -222,8 +221,8 @@ async def test_two_logins_with_one_login_name_get_two_requests(
     rows = await _rows()
     assert [row.people_behind for row in rows] == [_people("person-a"), _people("person-b")]
     assert {row.principal_sub for row in rows} == {_LOGIN}
-    with pytest.raises(approval_queue_module.SelfApprovalForbiddenError):
-        await _approve(two, _person("person-b"))
+    await _approve(two, _person("person-b"))
+    assert [row.status for row in await _rows()] == ["pending", "approved"]
 
 
 @pytest.mark.asyncio
@@ -286,7 +285,7 @@ async def test_an_empty_short_or_long_key_follows_the_same_rule(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("vault_ops")
-async def test_a_persons_own_retry_gets_one_request_they_cannot_approve() -> None:
+async def test_a_persons_own_retry_gets_one_request_they_may_approve() -> None:
     requester = _person("requester")
     first = await _call(requester)
     assert await _call(requester) == first
@@ -294,8 +293,9 @@ async def test_a_persons_own_retry_gets_one_request_they_cannot_approve() -> Non
     rows = await _rows()
     assert len(rows) == 1
     assert rows[0].people_behind is None
-    with pytest.raises(approval_queue_module.SelfApprovalForbiddenError):
-        await _approve(first, requester)
+    # An Operator approves their own dangerous request (Operator / own = yes).
+    await _approve(first, requester)
+    assert [row.status for row in await _rows()] == ["approved"]
 
 
 @pytest.mark.asyncio

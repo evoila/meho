@@ -320,7 +320,8 @@ def require_approvals_access(
     parameter to bind), so it is used directly as
     ``Depends(require_approvals_access)`` rather than via a factory call.
     """
-    actual_rank = _ROLE_ORDER.index(operator.tenant_role)
+    # A platform admin approves as ``tenant_admin`` in every tenant (approval_tenant_role).
+    actual_rank = _ROLE_ORDER.index(operator.approval_tenant_role)
     if actual_rank >= _OPERATOR_RANK or operator.approver:
         return operator
     structlog.get_logger(__name__).warning(

@@ -106,6 +106,7 @@ def _seed_touch_request(level: str = "dangerous", tenant_id: uuid.UUID = _TENANT
             "op_id": "vsphere.vm.destroy",
             "connector_id": "vsphere-1.x",
             "safety_level": level,
+            "registered_level": level,
         },
         preview_hash="preview-hash" if level == "destructive" else None,
     )
@@ -450,8 +451,11 @@ def test_the_card_says_that_a_cancel_on_the_sign_in_page_approves_with_the_sign_
 
 
 def test_the_card_of_a_person_who_may_not_approve_is_the_normal_window() -> None:
-    """The requester opens the card address of their own change: no challenge is made."""
-    touch = _Touch()
+    """An Operator opens the card address of a ``destructive`` change: no challenge is made.
+
+    An Operator approves up to ``dangerous``, so they may not approve it.
+    """
+    touch = _Touch(level="destructive")
     touch.operator = _operator(tenant_id=_TENANT_A, sub=_REQUESTER_SUB)
     card = touch.card()
     assert 'data-testid="approval-touch-card"' not in card.text

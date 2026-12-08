@@ -167,6 +167,7 @@ from meho_backplane.operations.approval_queue import (
     get_decision_delegation,
     get_request,
     is_self_approval,
+    load_approve_policy,
     read_approval_result,
     record_approval_step_event,
     reject_request,
@@ -201,7 +202,6 @@ from meho_backplane.operations.people_behind import entries_of, people_behind_li
 from meho_backplane.operations.platform_admin_card import card_for_reader
 from meho_backplane.operations.role_floors import READER_CHANGE_CODE, reader_change_refusal
 from meho_backplane.operations.uncertain_outcome import UNCERTAIN_OUTCOME, envelope_is_uncertain
-from meho_backplane.policy.routing_floor import current_install_floor, load_install_floor
 from meho_backplane.settings import get_settings
 from meho_backplane.work_ref import (
     WORK_REF_FILTER_DESCRIPTION,
@@ -1160,9 +1160,9 @@ async def list_approvals(
                 offset=offset,
                 order=order,
             )
-            floor = await load_install_floor(session)
+            policy = await load_approve_policy(operator.tenant_id, session)
         return [
-            _view(r, right=approve_right(operator, r, floor=floor), operator=operator)
+            _view(r, right=approve_right(operator, r, policy=policy), operator=operator)
             for r in unknown_rows
         ]
     # Validate status value against the closed enum; "all" means no filter.
@@ -1195,10 +1195,10 @@ async def list_approvals(
             stmt = stmt.limit(limit)
         result = await session.execute(stmt)
         rows = list(result.scalars().all())
-        floor = await load_install_floor(session)
+        policy = await load_approve_policy(operator.tenant_id, session)
 
     return [
-        _view(r, right=approve_right(operator, r, floor=floor), operator=operator) for r in rows
+        _view(r, right=approve_right(operator, r, policy=policy), operator=operator) for r in rows
     ]
 
 
@@ -1237,12 +1237,12 @@ async def get_approval_request(
             shown = without_switched_object_field(row.op_id, reviewer_context.blast_radius)
             reviewer_context = reviewer_context.model_copy(update={"blast_radius": shown})
         delegation = await get_decision_delegation(session, row)
-        floor = await load_install_floor(session)
+        policy = await load_approve_policy(operator.tenant_id, session)
     return _view(
         row,
         reviewer_context,
         delegation,
-        approve_right(operator, row, floor=floor),
+        approve_right(operator, row, policy=policy),
         operator=operator,
     )
 
@@ -1495,8 +1495,8 @@ async def approve_approval_request(
       with ``max_age`` (RFC 9470). Approve in the web interface, or sign in
       again. The request stays pending.
     * 403 — caller lacks approvals-plane access (neither ``operator`` role
-      nor the ``approver`` capability, #3243), **or** the approver is the
-      requester and self-approval break-glass is disabled (G11.7-T1 #1401).
+      nor the ``approver`` capability, #3243), **or** the one approve rule
+      does not let the approver's role approve the request at its level.
     * 404 — request not found (or belongs to another tenant).
     * 409 — request is already decided.
     * 422 — params hash mismatch, a reason over 2000 characters, or a
@@ -1754,7 +1754,9 @@ async def mark_approval_outcome_checked(
         ) from exc
     return _view(
         request,
-        right=approve_right(operator, request, floor=await current_install_floor()),
+        right=approve_right(
+            operator, request, policy=await load_approve_policy(operator.tenant_id)
+        ),
         operator=operator,
     )
 
@@ -1993,9 +1995,9 @@ class DecideResponseBody(BaseModel):
 
     ``self_approved`` and ``approval_rule`` (#3329) are the same values the
     ``approval.decision`` audit row records: whether the person approved
-    their own change, and the rule that allowed the approval
-    (``sa_operator_self_approval``, ``break_glass_self_approval``,
-    ``sa_operator_or_admin`` or ``reviewer``). The command line prints a
+    their own change, and the rule of the one approve rule that allowed the
+    approval (for example ``approve:operator_up_to_dangerous`` or
+    ``approve:admin_all``). The command line prints a
     self-approval line from them. Both are ``None`` on a rejection.
 
     ``dispatch_execution_outcome`` (#5025) is ``uncertain`` when the run

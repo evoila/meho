@@ -40,6 +40,7 @@ from meho_backplane.db.models import (
     ServicePrincipalGrant,
 )
 from meho_backplane.operations._validate import policy_gate
+from meho_backplane.operations.approval_queue import ApprovePolicy
 from meho_backplane.operations.approval_rights import approve_right
 from meho_backplane.policy import shadow
 from meho_backplane.policy.evaluate import Decision, RuleRef, Verdict
@@ -275,7 +276,7 @@ def _request(*, requester: str, level: str) -> ApprovalRequest:
         principal_sub=requester,
         op_id=_OP_IDS["none"],
         status="pending",
-        proposed_effect={"safety_level": level},
+        proposed_effect={"safety_level": level, "registered_level": level},
     )
 
 
@@ -286,11 +287,14 @@ def test_approval_answers_agree() -> None:
             for requester in ("someone-else", approver.sub):
                 for kind in ("person", "agent", "service"):
                     approve_right(
-                        _operator(kind, "approver"), _request(requester=requester, level=level)
+                        _operator(kind, "approver"),
+                        _request(requester=requester, level=level),
+                        policy=ApprovePolicy(),
                     )
                 approve_right(
                     _operator("person", "approver", role=TenantRole.TENANT_ADMIN),
                     _request(requester=requester, level=level),
+                    policy=ApprovePolicy(),
                 )
     assert _mismatches(logs) == []
 
@@ -303,7 +307,11 @@ def test_a_forced_approval_difference_writes_one_line(monkeypatch: pytest.Monkey
     )
     before = _metric("approval")
     with capture_logs() as logs:
-        right = approve_right(_operator("person"), _request(requester="other", level="caution"))
+        right = approve_right(
+            _operator("person"),
+            _request(requester="other", level="caution"),
+            policy=ApprovePolicy(),
+        )
     assert right.may_approve is True
     lines = _mismatches(logs)
     assert len(lines) == 1
@@ -321,6 +329,10 @@ def test_approval_switch_off_does_not_run(monkeypatch: pytest.MonkeyPatch) -> No
 
     monkeypatch.setattr(shadow, "may_approve", boom)
     with capture_logs() as logs:
-        right = approve_right(_operator("person"), _request(requester="other", level="caution"))
+        right = approve_right(
+            _operator("person"),
+            _request(requester="other", level="caution"),
+            policy=ApprovePolicy(),
+        )
     assert right.may_approve is True
     assert _mismatches(logs) == []

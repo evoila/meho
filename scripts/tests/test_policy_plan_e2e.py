@@ -1801,6 +1801,94 @@ class RenewalTest(unittest.TestCase):
         for request in waiting:
             self.assertTrue(request["id"] in left or request["work_ref"] in left, request)
 
+    def test_a_failed_renewal_at_any_point_leaves_one_line_for_each_started_case(self) -> None:
+        # One case of each table, each with one way in: one line per case. After the
+        # n-th request of the run, every token ends and the token address answers
+        # HTTP 503: the next request answers HTTP 401 and its renewal fails.
+        all_cases = cases_module.generate(PLAN)
+        picked = []
+        for case_id, way in (
+            ("default_policy:dangerous:service_agent", "rest"),
+            ("default_policy:caution:personal_agent", "mcp_call"),
+            ("default_policy:safe:person", "mcp_preview"),
+            ("default_policy:dangerous:person", "explain"),
+            ("hard_limit:destructive:service_agent:standing_grant", "rest"),
+            ("hard_limit:destructive:service_agent:agent_rule", "mcp_call"),
+            ("approve:Admin:dangerous:unknown_requester", None),
+            ("rule_table:deletes", None),
+        ):
+            case = copy.deepcopy(next(x for x in all_cases["cases"] if x["id"] == case_id))
+            if way is not None:
+                case["ways"] = [way]
+            picked.append(case)
+        picked.append(next(x for x in all_cases["cases"] if x["table"] == "imported_level"))
+        all_cases["cases"] = picked
+        self.cases.write_text(json.dumps(all_cases), encoding="utf-8")
+
+        def one_rule(data: dict[str, Any]) -> None:
+            data["rules"] = {"deletes": data["rules"]["deletes"]}
+
+        edit = _with(with_covers, one_rule, with_renewal(self.install.url))
+        started: list[str] = []
+        in_set_up: list[bool] = []
+        real_check_covers = runner_module.Runner.check_covers
+
+        def check_covers(runner: Any) -> None:
+            in_set_up.append(True)
+            real_check_covers(runner)
+            in_set_up.clear()
+
+        patches = [unittest.mock.patch.object(runner_module.Runner, "check_covers", check_covers)]
+        for table in ("default_policy", "hard_limit", "approve", "rule_table", "imported_level"):
+            real = getattr(runner_module.Runner, f"_case_{table}")
+
+            def handler(runner: Any, case: dict[str, Any], real: Any = real) -> Any:
+                started.append(case["id"])
+                return real(runner, case)
+
+            patches.append(
+                unittest.mock.patch.object(runner_module.Runner, f"_case_{table}", handler)
+            )
+        sent = [0]
+        stop_at = [10**9]
+        fake = self.install
+
+        def open_(request: Any, ca_file: str | None = None) -> Any:
+            reply = _open(request, ca_file)
+            sent[0] += 1
+            if sent[0] == stop_at[0]:
+                fake.all_expired = True
+                fake.token_answer = (503, {"error": "temporarily_unavailable"})
+            return reply
+
+        patches.append(unittest.mock.patch("policy_plan_install._open", open_))
+        for one in patches:
+            self.enterContext(one)
+        code, text, err, lines = self.run_runner(edit=edit)
+        self.assertEqual(code, 0, text + err)
+        self.assertEqual(len(lines), len(picked))
+        total = sent[0]
+        stopped_in_cases = 0
+        for n in range(1, total + 1):
+            with self.subTest(stop_after=n):
+                started.clear()
+                in_set_up.clear()
+                sent[0], stop_at[0] = 0, n
+                fake.all_expired, fake.token_answer = False, None
+                fake.requests, fake.grants = {}, [grant()]
+                fake.refresh_of = {value: name for name, value in REFRESH.items()}
+                code, text, err, lines = self.run_runner(edit=edit)
+                self.assertEqual(code, 1, text)
+                cells = [x["cell"] for x in lines]
+                self.assertEqual(len(cells), len(set(cells)), cells)
+                # The case in the set-up of the covers has started too.
+                self.assertEqual(len(lines), len(started) + len(in_set_up), (cells, started))
+                if "the run stopped:" in err and lines:
+                    stopped_in_cases += 1
+                    self.assertEqual(lines[-1]["result"], "fail", lines[-1])
+                    self.assertIn("could not be renewed (HTTP 503)", lines[-1]["note"])
+        self.assertGreater(stopped_in_cases, len(picked))
+
     def test_no_token_or_refresh_token_reaches_any_output(self) -> None:
         for fail_after in (None, 8):
             with self.subTest(fail_after=fail_after):
@@ -3096,6 +3184,60 @@ class CallRecordTest(unittest.TestCase):
         # The request of the failed case is kept for the clean-up.
         self.assertEqual([r["status"] for r in self.install.requests.values()], ["rejected"])
         self.assertIn("requests of this run rejected at the end: 1; may still wait: 0", text)
+
+    def test_a_call_answer_that_differs_fails_whatever_its_audit_read_gives(self) -> None:
+        # Each kind of case whose line judges the call's answer, each way in, the
+        # call's answer (matches the plan, differs), and the read of its audit row
+        # (works, HTTP 403 insufficient_role, HTTP 503, a timeout).
+        refused = "a known role limit: the audit row could not be read (HTTP 403 insufficient_role)"
+        reads = {"works": None, "HTTP 403": None, "HTTP 503": "HTTP 503", "a timeout": "a timeout"}
+        count = 0
+        for user in ("a call line", "a standing-grant line"):
+            case_id, _, ways, _ = USERS[user]
+            expected = next(x for x in cases_module.generate(PLAN)["cases"] if x["id"] == case_id)
+            other = "ok" if expected["expect"]["answer"] != "run" else "awaiting_approval"
+            for way in ways:
+                for answer in ("matches", "differs"):
+                    for read, failure in reads.items():
+                        with self.subTest(user=user, way=way, answer=answer, read=read):
+                            count += 1
+                            self.install.override = (
+                                {"call": {"status": other}} if answer == "differs" else {}
+                            )
+                            self.install.refused_reads = {"audit"} if read == "HTTP 403" else set()
+                            fail = {} if failure is None else {"audit": FAILURES[failure][0]}
+                            _, wire, code, text, _, lines = self.run_one(user, way, fail)
+                            self.assertEqual(wire.fail, {})
+                            self.assertEqual([x["cell"] for x in lines], [case_id])
+                            result, note = lines[0]["result"], lines[0]["note"]
+                            if answer == "differs":
+                                # Never "not covered", never a pass, and the run fails.
+                                self.assertEqual(result, "fail", lines[0])
+                                self.assertEqual(code, 1, text)
+                                if read in ("works", "HTTP 403"):
+                                    self.assertIn(f"expected {expected['expect']['answer']}", note)
+                                if read == "HTTP 403":
+                                    self.assertIn(refused, note)
+                            elif read == "HTTP 403":
+                                # The answer matches: only then may the refused read count.
+                                self.assertEqual((result, note), ("not covered", refused))
+                            elif read == "works":
+                                self.assertNotEqual(result, "fail", lines[0])
+                            else:
+                                self.assertEqual(result, "fail", lines[0])
+        self.assertEqual(count, 2 * 2 * 2 * 4)
+
+    def test_a_refused_audit_read_does_not_hide_a_wrong_answer_in_a_whole_run(self) -> None:
+        # A REST call runs where the plan says it waits; every audit read answers
+        # HTTP 403 insufficient_role. Other lines pass, so only this line can fail the run.
+        self.install.wrong_rest_answer = ("dangerous", "service_agent")
+        self.install.refused_reads = {"audit"}
+        code, text, _, lines = self.run_runner()
+        cell = "default_policy:dangerous:service_agent"
+        found = [x for x in lines if x["cell"] == cell and x["way"] == "rest"]
+        self.assertEqual([(x["result"], x["got"]["answer"]) for x in found], [("fail", "run")])
+        self.assertTrue([x for x in lines if x["result"] == "pass"])
+        self.assertEqual(code, 1, text)
 
     def test_a_role_refusal_and_a_failed_audit_lookup_are_both_named(self) -> None:
         # MEHO refuses the call for the role (HTTP 403 insufficient_role), and

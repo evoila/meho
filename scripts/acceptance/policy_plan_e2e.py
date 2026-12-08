@@ -695,9 +695,12 @@ class Runner:
                 # Each way in saves its own line when it finishes.
                 for line in handler(case):
                     self._save(line)
-        except RenewalError:
-            # No token: the run stops. The line in work says which step failed.
-            if self._line is not None and self._faults():
+        except RenewalError as exc:
+            # No token: the run stops. The line in work fails and says which step failed;
+            # a step outside a call's record (a read, a preview line) is named here.
+            if self._line is not None:
+                if not self._faults():
+                    self._line.fail(f"the run stopped: {exc}")
                 self._save(self._line)
             raise
         finally:
@@ -1400,10 +1403,13 @@ class Runner:
         """Check the answer of a call and its audit row, from its record.
 
         The line keeps what MEHO answered and its audit ID. A failed step
-        comes first: the line then says only that (:meth:`_save`). A clear
-        "no" (the call was not sent, or a known role limit) makes it "not
-        covered". *not_counted* gets the line once MEHO answered and its
-        audit row was read; its reason makes the line "not covered".
+        comes first: the line then says only that (:meth:`_save`). Then the
+        call's own answer: when it differs from the plan, the line fails,
+        whatever a later read gave. A clear "no" (the call was not sent, a
+        known role limit, or a read that the role may not make) makes it
+        "not covered" only when the answer matches the plan or is missing.
+        *not_counted* gets the line once MEHO answered and its audit row was
+        read; its reason makes the line "not covered".
         """
         reply, row = record.reply, record.steps["audit"].gave
         # What MEHO already wrote stays on the line, also when a step failed:
@@ -1418,6 +1424,12 @@ class Runner:
         if self._faults():
             return line
         why = record.refused()
+        if why is not None and _good(record.answer, _GOOD_CALL):
+            # The call's own answer comes first: a later read cannot hide that it differs.
+            _check_answer(line, Reply(200, reply), "status")
+            if line.result == FAIL:
+                line.fail(why)
+                return line
         if why is not None:
             return line.not_covered(why)
         self._made[(login.name, "token", level)] = record
@@ -1587,7 +1599,7 @@ class Runner:
     # --- the rule table ------------------------------------------------------------
 
     def _case_rule_table(self, case: dict[str, Any]) -> list[Line]:
-        line = Line(case["id"], "rest_preview", dict(case["expect"]))
+        line = self._line = Line(case["id"], "rest_preview", dict(case["expect"]))
         op = self.s.rules.get(case["rule"])
         if op is None:
             return [

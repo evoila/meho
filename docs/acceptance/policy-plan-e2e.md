@@ -208,6 +208,14 @@ kind of login is looked at. So a kind that an earlier request showed
 never makes such a line "not covered". The line keeps the answer and
 its audit ID. See "One record for each call".
 
+**The call's own answer comes next.** When MEHO answered the call and
+the answer differs from the plan (it ran where the plan says it waits
+or is refused, or the other way round), the line is "fail". A later read
+cannot change that: also when the read of the audit row or of the
+request answers HTTP 403 `insufficient_role`, the line fails, and its
+note names the read too. Such a refused read makes a line "not covered"
+only when the call's answer matches the plan.
+
 When the proof fails, the case is "not covered", with the reason, for
 example "no active delete grant of callers.service_agent_with_grant
 covers demo.item.wipe on its target (3 grants read)". A known role limit
@@ -605,7 +613,12 @@ The clean-up at the end gets a new token for the admin login first. So
 it can reject the requests of the run also after a long run.
 
 When a renewal fails, the runner starts no new case. The line of the
-case that needed the token is "fail" and names the step. The runner
+case that needed the token is "fail" and names the step. This holds for
+every case the runner started, also when the renewal was for a read or
+a preview outside a call (the grants read, the approvals list, an MCP
+preview, the preview of a rule): that line says "the run stopped: the
+token of the login ... could not be renewed (...)". So each started case
+has its line. The runner
 still tries the clean-up, prints each request that may still wait as a
 `[left]` line, says which login's token could not be renewed, and ends
 with exit code 1.

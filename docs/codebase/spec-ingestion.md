@@ -2182,6 +2182,9 @@ itself only. Other tenants keep the install default.
   The drawer shows its tenant switches only when a tenant setting under
   the id is one for the connector it loaded (`tenant_setting_reaches`).
   So a row has no tenant switch where the write would find no connector.
+  A drawer switch for an id that the drawer reads as another connector
+  than a call does is refused, and nothing is stored. The panel says the
+  drawer cannot show this connector and points to the REST route.
 - **One writer at a time.** Every write of a tenant setting takes a row
   lock on the install-wide row of each operation it writes for, before it
   reads the tenant's stored setting: the two REST writes and the drawer

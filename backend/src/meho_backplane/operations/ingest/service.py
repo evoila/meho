@@ -205,6 +205,7 @@ from meho_backplane.operations.op_policy import (
     remove_override,
 )
 from meho_backplane.operations.tenant_operation_settings import (
+    DrawerCannotShowConnectorError,
     ShownSetting,
     TenantOwnsConnectorError,
     connector_of_a_call,
@@ -2026,8 +2027,10 @@ class ReviewService:
         One transaction does all of it. It finds the connector with the one
         function every reader and writer of a tenant setting uses
         (:func:`~meho_backplane.operations.tenant_operation_settings.connector_of_a_call`:
-        the connector a call of the id runs), so this method splits no id
-        itself. Then it takes the lock of an import of that connector, picks
+        the connector a call of the id runs). When the drawer reads the id
+        as another connector (:func:`parse_connector_id`), it refuses with
+        :class:`~meho_backplane.operations.tenant_operation_settings.DrawerCannotShowConnectorError`
+        and stores nothing. Then it takes the lock of an import of that connector, picks
         the copy (*prefer*, else the only copy of the id,
         :meth:`_resolve_picked_copy`), refuses while the tenant
         holds its own copy of the connector (a group or an operation of its
@@ -2049,6 +2052,8 @@ class ReviewService:
             product, version, impl_id = await connector_of_a_call(
                 session, tenant_id=tenant_id, connector_id=connector_id
             )
+            if (product, version, impl_id) != parse_connector_id(connector_id):
+                raise DrawerCannotShowConnectorError
             own = ConnectorScope(
                 product=product, version=version, impl_id=impl_id, tenant_id=tenant_id
             )

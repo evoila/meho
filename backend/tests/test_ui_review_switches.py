@@ -84,7 +84,9 @@ from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 from meho_backplane.operations.ingest._internals import OP_EDIT_OP
 from meho_backplane.operations.ingest.api_schemas import SpecSource
+from meho_backplane.operations.ingest.parser import parse_connector_id as read_as_the_drawer
 from meho_backplane.operations.ingest.pipeline import IngestionPipelineService
+from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.ingest.ungrouped_confirm import OP_CONFIRM_UNGROUPED_ATTRIBUTES
 from meho_backplane.operations.tenant_operation_settings import OP_TENANT_OPERATION_SETTING
 from meho_backplane.ui.auth import UISessionMiddleware
@@ -1368,6 +1370,7 @@ def test_a_tenant_switch_without_the_two_shown_values_is_refused(
 #: The line of an id that no call reaches, and the line of an id of two stored connectors.
 _NOT_FOUND = "finds no connector"
 _TWO_CONNECTORS = "is the id of 2 stored connectors"
+_CANNOT_SHOW = "The review drawer cannot show this connector, so nothing was changed."
 
 
 def _hand_made(
@@ -1421,36 +1424,43 @@ def _store_as(connector: tuple[str, str, str]) -> None:
     a connector is stored the way a connector that MEHO ships is: its rows
     are written, here as a copy of the groups and operations of the import.
     """
+    asyncio.run(_copy_import(connector, tenant_id=None))
+
+
+async def _copy_import(connector: tuple[str, str, str], *, tenant_id: uuid.UUID | None) -> None:
+    """Write a copy of the groups and operations of the install-wide import.
+
+    The copy is stored under *connector*, for *tenant_id* (``None``: install-wide).
+    """
     product, version, impl_id = connector
     imported = (_PRODUCT, _VERSION, _IMPL_ID)
 
     def _copy(row: Any, **changed: Any) -> Any:
         model = type(row)
         values = {attr.key: getattr(row, attr.key) for attr in sa_inspect(model).column_attrs}
-        values.update(id=uuid.uuid4(), product=product, version=version, impl_id=impl_id)
+        values.update(
+            id=uuid.uuid4(), product=product, version=version, impl_id=impl_id, tenant_id=tenant_id
+        )
         return model(**{**values, **changed})
 
-    async def _do() -> None:
-        async with get_sessionmaker()() as session:
-            groups: dict[uuid.UUID, Any] = {}
-            for model in (OperationGroup, EndpointDescriptor):
-                rows = await session.execute(
-                    select(model).where(
-                        model.tenant_id.is_(None),
-                        tuple_(model.product, model.version, model.impl_id) == imported,
-                    )
+    async with get_sessionmaker()() as session:
+        groups: dict[uuid.UUID, Any] = {}
+        for model in (OperationGroup, EndpointDescriptor):
+            rows = await session.execute(
+                select(model).where(
+                    model.tenant_id.is_(None),
+                    tuple_(model.product, model.version, model.impl_id) == imported,
                 )
-                for row in rows.scalars().all():
-                    if model is OperationGroup:
-                        groups[row.id] = _copy(row)
-                        session.add(groups[row.id])
-                    else:
-                        group = groups.get(row.group_id)
-                        session.add(_copy(row, group_id=group.id if group else None))
-                await session.flush()
-            await session.commit()
-
-    asyncio.run(_do())
+            )
+            for row in rows.scalars().all():
+                if model is OperationGroup:
+                    groups[row.id] = _copy(row)
+                    session.add(groups[row.id])
+                else:
+                    group = groups.get(row.group_id)
+                    session.add(_copy(row, group_id=group.id if group else None))
+            await session.flush()
+        await session.commit()
 
 
 def test_a_setting_the_drawer_stored_is_read_back_over_rest_and_obeyed_by_a_call(
@@ -1576,11 +1586,21 @@ def test_a_tenant_setting_for_an_id_of_two_stored_connectors_is_refused_everywhe
 
 
 def _drawer_answer(answer: Any) -> str:
-    """What a tenant switch of the drawer answered: ``refused``, ``not found`` or ``this one``."""
+    """What a tenant switch of the drawer answered.
+
+    ``refused``, ``not found``, ``cannot show``, or ``this one``: the drawer
+    answers ``200`` with the row of the operation.
+    """
     text = html.unescape(answer.text)
     if _TWO_CONNECTORS in text:
         return "refused"
-    return "not found" if _NOT_FOUND in text else "this one"
+    if _NOT_FOUND in text:
+        return "not found"
+    if _CANNOT_SHOW in text:
+        return "cannot show"
+    assert answer.status_code == 200, answer.text
+    assert f'data-op-id="{_OP_ID}"' in text, text
+    return "this one"
 
 
 def _rest_answer(answer: Any) -> str:
@@ -1606,7 +1626,11 @@ def test_the_drawer_the_rest_routes_and_a_call_agree_on_every_generated_connecto
 
     for connector_id in dict.fromkeys(id_text(connector) for connector in pair):
         expected, called = expected_answer(connector_id, pair)
+        # The drawer stores a setting only for the connector it shows for the id.
+        shows = called is not None and read_as_the_drawer(connector_id) == called
+        drawer = "cannot show" if called is not None and not shows else expected
         api = f"/api/v1/connectors/{connector_id}/tenant-settings"
+        callable_before = _a_call_finds(_OP_ID, connector_id)
         # The drawer: the group off, then the operation on. The row then shows "off".
         person = _person(monkeypatch)
         try:
@@ -1625,8 +1649,9 @@ def test_the_drawer_the_rest_routes_and_a_call_agree_on_every_generated_connecto
         back = _api("PUT", f"{api}/groups/resources", {"enabled": None})
 
         answers = [_drawer_answer(group), _drawer_answer(one)]
-        answers += [_rest_answer(listed), _rest_answer(off), _rest_answer(back)]
-        assert answers == [expected] * 5, (connector_id, answers)
+        assert answers == [drawer] * 2, (connector_id, answers)
+        answers = [_rest_answer(listed), _rest_answer(off), _rest_answer(back)]
+        assert answers == [expected] * 3, (connector_id, answers)
         if called is None:
             # Not found, or refused: nothing is stored, and a call finds what it found.
             assert (after_group, after_one, after_off) == (set(), set(), set()), connector_id
@@ -1634,13 +1659,61 @@ def test_the_drawer_the_rest_routes_and_a_call_agree_on_every_generated_connecto
         else:
             # Each write changed the connector a call of the id runs, and only that one.
             stored = (called[2], called[1], _OP_ID)
-            assert after_group == {(*stored, False)}, connector_id
-            assert after_one == {(*stored, True)}, connector_id
-            assert callable_after_on, connector_id
-            assert [item["enabled"] for item in listed.json()["items"]] == [True]
+            if shows:
+                assert after_group == {(*stored, False)}, connector_id
+                assert after_one == {(*stored, True)}, connector_id
+                assert callable_after_on, connector_id
+                assert [item["enabled"] for item in listed.json()["items"]] == [True]
+            else:
+                # The drawer refused both switches: it stored no row.
+                assert (after_group, after_one) == (set(), set()), connector_id
+                assert callable_after_on == callable_before, connector_id
+                assert listed.json()["items"] == [], connector_id
             assert after_off == {(*stored, False)}, connector_id
             assert not callable_after_off, connector_id
         assert _stored() == set(), connector_id
+
+
+async def _move_the_import_away() -> None:
+    """Store the install-wide import under another version, so the drawer finds no connector."""
+    imported = (_PRODUCT, _VERSION, _IMPL_ID)
+    async with get_sessionmaker()() as session:
+        for model in (OperationGroup, EndpointDescriptor):
+            await session.execute(
+                update(model)
+                .where(tuple_(model.product, model.version, model.impl_id) == imported)
+                .values(version="9.9")
+            )
+        await session.commit()
+
+
+@pytest.mark.parametrize("change", ["connector gone", "second copy"])
+@pytest.mark.parametrize("place", ["whole group", "group"])
+def test_a_stored_switch_says_it_is_stored_when_the_drawer_cannot_show_it(
+    monkeypatch: pytest.MonkeyPatch, place: str, change: str
+) -> None:
+    # Right after the switch is stored, the connector is gone, or the tenant
+    # gets a second copy of it (the drawer then asks "Pick a copy").
+    _install_import()
+    write = ReviewService.set_shown_tenant_setting
+
+    async def _write_then_change(self: ReviewService, *args: Any, **kwargs: Any) -> None:
+        await write(self, *args, **kwargs)
+        if change == "connector gone":
+            await _move_the_import_away()
+        else:
+            await _copy_import((_PRODUCT, _VERSION, _IMPL_ID), tenant_id=_TENANT_A)
+
+    monkeypatch.setattr(ReviewService, "set_shown_tenant_setting", _write_then_change)
+    person = _person(monkeypatch)
+    try:
+        answer = _hand_made(person, _CONNECTOR_ID, place, enabled="off")
+    finally:
+        person.stop()
+
+    assert answer.status_code == 200, answer.text
+    assert "is stored" in html.unescape(answer.text), answer.text
+    assert _stored() == {(_IMPL_ID, _VERSION, _OP_ID, False)}
 
 
 def test_the_drawer_gives_no_tenant_switch_to_a_tenant_whose_own_copy_has_only_a_group(

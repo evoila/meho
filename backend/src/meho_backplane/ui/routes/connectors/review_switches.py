@@ -44,7 +44,9 @@ the connector, and then:
   (:func:`~meho_backplane.operations.tenant_operation_settings.connector_of_a_call`):
   the connector that a call of the id runs. An id that no call reaches
   finds no connector, and an id that two stored connectors have is
-  refused with a line that names each of them.
+  refused with a line that names each of them. An id that the drawer
+  reads as another connector than a call does is refused too: the drawer
+  cannot show that connector.
 * finds the copy: the one the ``prefer`` value of the drawer names
   (:mod:`~meho_backplane.ui.routes.connectors.review_copy`), else the only
   copy of the id. A request that names no copy of an id stored in more than
@@ -102,6 +104,7 @@ from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.ingest.shown_rows import RowNotAsShownError
 from meho_backplane.operations.tenant_operation_settings import (
     ConnectorIdAmbiguousError,
+    DrawerCannotShowConnectorError,
     ShownSetting,
     TenantOperationSettingNotFoundError,
     TenantOwnsConnectorError,
@@ -121,6 +124,7 @@ from meho_backplane.ui.routes.connectors.review_copy import (
 from meho_backplane.ui.routes.connectors.review_drawer import (
     _render_edit_rejected,
     _render_edited_row,
+    _render_error_panel,
     _validate_connector_id,
     _validate_group_key,
     _validate_op_id,
@@ -150,6 +154,7 @@ _UNGROUPED_RESULT_SLOT: Final[str] = "next [data-ungrouped-op-result]"
 _SETTING_REFUSALS: Final = (
     TenantOwnsConnectorError,
     ConnectorIdAmbiguousError,
+    DrawerCannotShowConnectorError,
     TenantOperationSettingNotFoundError,
     RowNotAsShownError,
     AmbiguousConnectorScopeError,
@@ -261,7 +266,9 @@ async def submit_op_tenant_setting(
     that is not where the page showed it, an unknown operation) is a panel
     in the row, and nothing is stored. When the stored state is not the
     shown one, nothing is stored either, and the answer is the row again
-    with the stored state and one line that says so.
+    with the stored state and one line that says so. When the setting is
+    stored and the drawer cannot show the row again, a panel says that the
+    setting is stored.
     """
     _validate_connector_id(connector_id)
     _validate_op_id(op_id)
@@ -306,15 +313,31 @@ async def submit_op_tenant_setting(
             prefer=prefer,
             state_changed=state_changed,
         )
-    return await _render_edited_row(
+    try:
+        row: HTMLResponse | None = await _render_edited_row(
+            request,
+            connector_id=connector_id,
+            op_id=op_id,
+            warnings=[],
+            session_ctx=session_ctx,
+            operator=operator,
+            prefer=prefer,
+            state_changed=state_changed,
+        )
+    except HTTPException:
+        if state_changed:
+            raise
+        row = None
+    if row is not None and (state_changed or row.status_code == 200):
+        return row
+    return _render_error_panel(
         request,
-        connector_id=connector_id,
-        op_id=op_id,
-        warnings=[],
-        session_ctx=session_ctx,
-        operator=operator,
-        prefer=prefer,
-        state_changed=state_changed,
+        title="Switched",
+        message=(
+            f"The setting of {op_id!r} is stored, but the review drawer cannot show "
+            f"its row in {connector_id!r} now. Open the drawer again."
+        ),
+        status_code=200,
     )
 
 
@@ -333,8 +356,8 @@ async def submit_group_tenant_setting(
     The write is one step
     (:meth:`~meho_backplane.operations.ingest.service.ReviewService.set_shown_tenant_setting`).
     A refusal is a panel next to the group's switches, and nothing is stored.
-    When the setting is stored and the drawer cannot read the group now, a
-    panel says that the setting is stored.
+    When the setting is stored and the drawer cannot show the group again,
+    a panel says that the setting is stored.
     """
     _validate_connector_id(connector_id)
     _validate_group_key(group_key)
@@ -366,7 +389,7 @@ async def submit_group_tenant_setting(
         is_tenant_admin=True,
         prefer=prefer,
     )
-    if body.status_code != 404:
+    if body.status_code == 200:
         return body
     return confirm_panel(
         request,

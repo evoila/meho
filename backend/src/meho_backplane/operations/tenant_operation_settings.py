@@ -92,6 +92,7 @@ from meho_backplane.operations._lookup import parse_connector_id, visible_scope_
 __all__ = [
     "OP_TENANT_OPERATION_SETTING",
     "ConnectorIdAmbiguousError",
+    "DrawerCannotShowConnectorError",
     "ShownSetting",
     "TenantOperationSettingItem",
     "TenantOperationSettingNotFoundError",
@@ -161,6 +162,18 @@ class TenantSettingChangedError(Exception):
 
     message: Final[str] = (
         "The setting changed after you opened this page. Check the new state and click again."
+    )
+
+    def __init__(self) -> None:
+        super().__init__(self.message)
+
+
+class DrawerCannotShowConnectorError(Exception):
+    """The review drawer reads the connector id as another connector than a call does."""
+
+    message: Final[str] = (
+        "The review drawer cannot show this connector, so nothing was changed. "
+        "You can make this setting through the REST route of the tenant settings."
     )
 
     def __init__(self) -> None:

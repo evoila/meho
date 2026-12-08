@@ -40,8 +40,8 @@ renew:
 # or Platform Admin. refresh_token_env (optional): the variable that holds
 # the login's refresh token; the runner then renews the token during the run. The runner uses REST and MCP. The console way is
 # Task #7715: the console lines of the person column are "not covered".
-# The agent-rule cases and the standing-grant cases are Task #7732: they
-# are "not covered" too.
+# An agent login acts as an Operator at most: give it the role Reader or
+# Operator.
 logins:
   admin:
     kind: person
@@ -68,6 +68,10 @@ logins:
     kind: agent
     role: Operator
     token_env: PPE_LONE_AGENT_TOKEN
+  demo-service:
+    kind: service
+    role: Operator
+    token_env: PPE_SERVICE_TOKEN
 
 # The login that reads the health answer, the audit rows and the requests,
 # and rejects the requests of the run at the end. An Admin or a Platform Admin.
@@ -79,6 +83,45 @@ callers:
   person: operator
   personal_agent: operator
   service_agent: demo-agent
+  # Optional: the logins of the agent-rule and standing-grant cases.
+  # An agent rule names roles. MEHO lets a kind of agent run at a level
+  # only when every role that can reach that level has a rule. At caution
+  # these are Operator and Admin. So each rule of the tenant names both
+  # roles, and the install's limits allow caution.
+  # The install's policy file:
+  #   policy: v1
+  #   limits:
+  #     personal_agent: caution
+  #     service_agent: caution
+  # The tenant's policy file:
+  #   policy: v1
+  #   agents:
+  #     - name: personal-agents-run-caution
+  #       caller: personal_agent
+  #       roles: [Operator, Admin]
+  #       up_to: caution
+  #     - name: service-agents-run-caution
+  #       caller: service_agent
+  #       roles: [Operator, Admin]
+  #       up_to: caution
+  # The logins below hold the role Operator (an agent login is an Operator
+  # at most), so their calls run at caution. The runner counts these cases
+  # only after MEHO names the rule model:agent_cell_runs for a call of the
+  # login at caution or dangerous. In a tenant with such a rule, the
+  # default-policy cells of that kind of caller are "not covered": run the
+  # default policy once more in a tenant without rules.
+  personal_agent_with_rule: operator
+  service_agent_with_rule: demo-agent
+  # The login that a standing grant covers. MEHO reads standing grants only
+  # for a service login, so this must be a login with kind: service. The
+  # runner counts a check only after MEHO itself shows principal_kind:
+  # service on a request of this login. For a destructive operation MEHO
+  # reads only a delete grant. The case counts only with an active delete
+  # grant for this login, the destructive operation under levels, its
+  # target, and the connector that MEHO picks for the call (connector_id of
+  # the preview). The runner reads the grants first, and again for each
+  # check: for a real call right before it sends the call.
+  service_agent_with_grant: demo-service
 
 # Who approves: the login of each role. Each reads the requests of the run.
 roles:

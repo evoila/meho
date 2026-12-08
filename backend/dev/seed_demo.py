@@ -41,6 +41,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+from dev.tenant import dev_tenant_id
 from sqlalchemy import delete, select
 
 from meho_backplane.broadcast.client import dispose_broadcast_client, get_broadcast_client
@@ -49,7 +50,6 @@ from meho_backplane.broadcast.publisher import publish_event
 from meho_backplane.db.engine import dispose_engine, get_sessionmaker
 from meho_backplane.db.models import AuditLog, GraphEdge, GraphNode, Target
 
-DEV_TENANT_ID = uuid.UUID("71cd1935-1017-4601-9fd2-cd21b83497f1")
 SEED_SOURCE = "dev-seed"
 
 # Fictional principals — doubles as the --reset selector for audit rows.
@@ -111,6 +111,7 @@ _RESULT_CHOICES = ("ok",) * 10 + ("error", "error") + ("denied",)
 
 
 def _build_event(
+    tenant_id: uuid.UUID,
     rng: random.Random,
     occurred_at: datetime,
     audit_id: uuid.UUID,
@@ -131,12 +132,12 @@ def _build_event(
         request_id=uuid.uuid4(),
         duration_ms=Decimal(str(round(rng.uniform(8, 900), 1))),
         payload={"op_id": op_id, "params": raw_params},
-        tenant_id=DEV_TENANT_ID,
+        tenant_id=tenant_id,
     )
     event = BroadcastEvent(
         event_id=uuid.uuid4(),
         ts=occurred_at,
-        tenant_id=DEV_TENANT_ID,
+        tenant_id=tenant_id,
         principal_sub=sub,
         principal_name=name,
         target_name=target_name,
@@ -149,43 +150,43 @@ def _build_event(
     return row, event
 
 
-async def _reset(maker) -> None:
+async def _reset(maker, tenant_id: uuid.UUID) -> None:
     async with maker() as session, session.begin():
         await session.execute(
             delete(GraphEdge).where(
-                GraphEdge.tenant_id == DEV_TENANT_ID,
+                GraphEdge.tenant_id == tenant_id,
                 GraphEdge.discovered_by == SEED_SOURCE,
             )
         )
         await session.execute(
             delete(GraphNode).where(
-                GraphNode.tenant_id == DEV_TENANT_ID,
+                GraphNode.tenant_id == tenant_id,
                 GraphNode.discovered_by == SEED_SOURCE,
             )
         )
         await session.execute(
             delete(AuditLog).where(
-                AuditLog.tenant_id == DEV_TENANT_ID,
+                AuditLog.tenant_id == tenant_id,
                 AuditLog.operator_sub.in_(ALL_PRINCIPAL_SUBS),
             )
         )
         await session.execute(
             delete(Target).where(
-                Target.tenant_id == DEV_TENANT_ID,
+                Target.tenant_id == tenant_id,
                 Target.name.in_(tuple(n for n, _, _ in TARGETS)),
             )
         )
     client = get_broadcast_client()
-    await client.delete(f"meho:feed:{DEV_TENANT_ID}")
+    await client.delete(f"meho:feed:{tenant_id}")
     print("[seed] reset complete")
 
 
-async def _already_seeded(maker) -> bool:
+async def _already_seeded(maker, tenant_id: uuid.UUID) -> bool:
     async with maker() as session:
         row = await session.execute(
             select(GraphNode.id)
             .where(
-                GraphNode.tenant_id == DEV_TENANT_ID,
+                GraphNode.tenant_id == tenant_id,
                 GraphNode.discovered_by == SEED_SOURCE,
             )
             .limit(1)
@@ -193,7 +194,7 @@ async def _already_seeded(maker) -> bool:
         return row.first() is not None
 
 
-async def _seed_topology(maker, rng: random.Random, now: datetime) -> int:
+async def _seed_topology(maker, tenant_id: uuid.UUID, rng: random.Random, now: datetime) -> int:
     """Insert targets + graph nodes + edges; return the node count."""
     node_ids: dict[str, uuid.UUID] = {}
 
@@ -202,7 +203,7 @@ async def _seed_topology(maker, rng: random.Random, now: datetime) -> int:
         for tname, product, host in TARGETS:
             target = Target(
                 id=uuid.uuid4(),
-                tenant_id=DEV_TENANT_ID,
+                tenant_id=tenant_id,
                 name=tname,
                 product=product,
                 host=host,
@@ -217,7 +218,7 @@ async def _seed_topology(maker, rng: random.Random, now: datetime) -> int:
             # so reading node.id pre-flush would hand the edges None.
             node = GraphNode(
                 id=uuid.uuid4(),
-                tenant_id=DEV_TENANT_ID,
+                tenant_id=tenant_id,
                 kind=kind,
                 name=name,
                 target_id=target_ids.get(target) if target else None,
@@ -256,7 +257,7 @@ async def _seed_topology(maker, rng: random.Random, now: datetime) -> int:
         def add_edge(from_key: str, to_key: str, kind: str) -> None:
             session.add(
                 GraphEdge(
-                    tenant_id=DEV_TENANT_ID,
+                    tenant_id=tenant_id,
                     from_node_id=node_ids[from_key],
                     to_node_id=node_ids[to_key],
                     kind=kind,
@@ -291,7 +292,7 @@ async def _seed_topology(maker, rng: random.Random, now: datetime) -> int:
     return len(node_ids)
 
 
-async def _seed_traffic(maker, rng: random.Random, now: datetime) -> int:
+async def _seed_traffic(maker, tenant_id: uuid.UUID, rng: random.Random, now: datetime) -> int:
     """Insert audit rows + mirror broadcast events; return the row count.
 
     Chronological over the last 24 h so the history pane reads
@@ -301,7 +302,8 @@ async def _seed_traffic(maker, rng: random.Random, now: datetime) -> int:
     async with maker() as session, session.begin():
         events: list[BroadcastEvent] = []
         for off in offsets:
-            row, event = _build_event(rng, now - timedelta(seconds=24 * 3600 - off), uuid.uuid4())
+            occurred_at = now - timedelta(seconds=24 * 3600 - off)
+            row, event = _build_event(tenant_id, rng, occurred_at, uuid.uuid4())
             session.add(row)
             events.append(event)
     for event in events:
@@ -309,19 +311,19 @@ async def _seed_traffic(maker, rng: random.Random, now: datetime) -> int:
     return len(offsets)
 
 
-async def _seed(maker, rng: random.Random) -> None:
+async def _seed(maker, tenant_id: uuid.UUID, rng: random.Random) -> None:
     now = datetime.now(UTC)
-    node_count = await _seed_topology(maker, rng, now)
-    event_count = await _seed_traffic(maker, rng, now)
+    node_count = await _seed_topology(maker, tenant_id, rng, now)
+    event_count = await _seed_traffic(maker, tenant_id, rng, now)
     print(f"[seed] {len(TARGETS)} targets, {node_count} nodes, ~44 edges, "
           f"{event_count} audit rows + broadcast events")
 
 
-async def _live(maker, rng: random.Random) -> None:
+async def _live(maker, tenant_id: uuid.UUID, rng: random.Random) -> None:
     print("[seed] live mode: publishing one event every 3-5 s (Ctrl-C to stop)")
     while True:
         audit_id = uuid.uuid4()
-        row, event = _build_event(rng, datetime.now(UTC), audit_id)
+        row, event = _build_event(tenant_id, rng, datetime.now(UTC), audit_id)
         async with maker() as session, session.begin():
             session.add(row)
         await publish_event(event)
@@ -338,14 +340,16 @@ async def main() -> None:
     maker = get_sessionmaker()
     rng = random.Random(42)
     try:
+        async with maker() as session:
+            tenant_id = await dev_tenant_id(session)
         if args.reset:
-            await _reset(maker)
-        if await _already_seeded(maker):
+            await _reset(maker, tenant_id)
+        if await _already_seeded(maker, tenant_id):
             print("[seed] already seeded (use --reset to re-seed)")
         else:
-            await _seed(maker, rng)
+            await _seed(maker, tenant_id, rng)
         if args.live:
-            await _live(maker, random.Random())
+            await _live(maker, tenant_id, random.Random())
     except KeyboardInterrupt:
         pass
     finally:

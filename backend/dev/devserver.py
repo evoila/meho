@@ -11,7 +11,7 @@ on one extra route OUTSIDE the ``/ui/`` prefix (so the middleware never
 sees it):
 
     GET /dev/login  →  inserts a real ``web_session`` row (dev operator,
-                       fixed dev tenant, dummy tokens, the display name
+                       the ``default`` tenant, dummy tokens, the display name
                        "Dev Operator" -- ``?name=Ada%20Lovelace`` picks
                        another, ``?name=`` gives a session with no name,
                        like a login token without a ``name`` claim), sets the
@@ -39,10 +39,10 @@ build can't pick it up.
 
 from __future__ import annotations
 
-import uuid
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
+from dev.tenant import dev_tenant_id
 from fastapi import Request, Response
 from fastapi.responses import RedirectResponse
 
@@ -53,9 +53,6 @@ from meho_backplane.ui.auth.session_store import create_session
 
 DEV_OPERATOR_SUB = "dev-operator"
 DEV_DISPLAY_NAME = "Dev Operator"
-# The ``rdc-internal`` tenant migration 0018 seeds into every fresh DB —
-# using it means tenant-scoped UI queries resolve a real tenant row.
-DEV_TENANT_ID = uuid.UUID("71cd1935-1017-4601-9fd2-cd21b83497f1")
 
 
 @app.middleware("http")
@@ -86,7 +83,7 @@ async def dev_login(return_to: str = "/ui/", name: str = DEV_DISPLAY_NAME) -> Re
         sess = await create_session(
             session,
             operator_sub=DEV_OPERATOR_SUB,
-            tenant_id=DEV_TENANT_ID,
+            tenant_id=await dev_tenant_id(session),
             access_token="dev-access-token",
             refresh_token="dev-refresh-token",
             lifetime=timedelta(days=30),

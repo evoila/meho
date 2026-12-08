@@ -42,19 +42,12 @@ def _reveal_request(op_id: str) -> Any:
 
 @pytest.mark.parametrize("op_id", ["vault.kv.read", "secret.handoff.export"])
 @pytest.mark.parametrize("mcp_fetch", [False, True])
-@pytest.mark.parametrize(
-    ("backplane_url", "console"),
-    [("https://meho.example.test/", "https://meho.example.test/ui/"), ("", "/ui/")],
-)
 def test_texts_of_an_approved_reveal_name_only_the_value_page(
     monkeypatch: pytest.MonkeyPatch,
     op_id: str,
     mcp_fetch: bool,
-    backplane_url: str,
-    console: str,
 ) -> None:
     monkeypatch.setenv("MCP_REVEAL_FETCH", "true" if mcp_fetch else "false")
-    monkeypatch.setenv("BACKPLANE_URL", backplane_url)
     get_settings.cache_clear()
     request = _reveal_request(op_id)
 
@@ -62,9 +55,7 @@ def test_texts_of_an_approved_reveal_name_only_the_value_page(
     refusal = _is_a_reveal_text(request)
 
     for text in (step, refusal):
-        assert text.endswith(
-            f"on the value page of the web console: {console}secret-values/{request.id}"
-        )
+        assert f"(`/ui/secret-values/{request.id}`)" in text
         assert "meho " not in text
         assert "/api/v1/" not in text
         assert "POST" not in text
@@ -72,4 +63,4 @@ def test_texts_of_an_approved_reveal_name_only_the_value_page(
         assert "call_operation" not in text
         assert "button" not in text
     assert step.startswith("Approved. The operation did not run. It runs once, ")
-    assert "`run_approved_request`. Nothing ran and the approval is still usable." in refusal
+    assert "`run_approved_request`. Nothing ran, and this call used up nothing." in refusal

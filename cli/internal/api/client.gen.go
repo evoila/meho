@@ -3129,6 +3129,12 @@ type BodyApprovalRejectUiApprovalsRequestIdRejectPost struct {
 	Reason *string `json:"reason,omitempty"`
 }
 
+// BodyApprovalTouchStartUiApprovalsRequestIdTouchStartPost defines model for Body_approval_touch_start_ui_approvals__request_id__touch_start_post.
+type BodyApprovalTouchStartUiApprovalsRequestIdTouchStartPost struct {
+	ChallengeId openapi_types.UUID `json:"challenge_id"`
+	Reason      *string            `json:"reason,omitempty"`
+}
+
 // BodyApprovalsInOrderRunUiApprovalsInOrderPost defines model for Body_approvals_in_order_run_ui_approvals_in_order_post.
 type BodyApprovalsInOrderRunUiApprovalsInOrderPost struct {
 	ConfirmId *string   `json:"confirm_id,omitempty"`
@@ -11736,6 +11742,8 @@ type SensorCreate struct {
 	CronExpr            *string                 `json:"cron_expr"`
 	ForSeconds          *int                    `json:"for_seconds,omitempty"`
 	Force               *bool                   `json:"force,omitempty"`
+	GraphNode           *string                 `json:"graph_node,omitempty"`
+	GraphNodeId         *openapi_types.UUID     `json:"graph_node_id,omitempty"`
 	IdentitySub         *string                 `json:"identity_sub,omitempty"`
 	IntervalSeconds     *int                    `json:"interval_seconds"`
 	Name                string                  `json:"name"`
@@ -11818,6 +11826,7 @@ type SensorRead struct {
 	CreatedBySub        string                  `json:"created_by_sub"`
 	CronExpr            *string                 `json:"cron_expr"`
 	ForSeconds          int                     `json:"for_seconds"`
+	GraphNodeId         *openapi_types.UUID     `json:"graph_node_id,omitempty"`
 	Id                  openapi_types.UUID      `json:"id"`
 	IdentitySub         string                  `json:"identity_sub"`
 	IntervalSeconds     *int                    `json:"interval_seconds"`
@@ -11993,8 +12002,11 @@ type SensorUpdate struct {
 	// enum, the :data:`_SENSOR_CADENCE_KINDS` literal, and migration
 	// ``0064``'s frozen tuple cannot drift.
 	CadenceKind     *SensorCadenceKind      `json:"cadence_kind,omitempty"`
+	ClearGraphNode  *bool                   `json:"clear_graph_node,omitempty"`
 	ConnectorId     *string                 `json:"connector_id"`
 	CronExpr        *string                 `json:"cron_expr"`
+	GraphNode       *string                 `json:"graph_node,omitempty"`
+	GraphNodeId     *openapi_types.UUID     `json:"graph_node_id,omitempty"`
 	IntervalSeconds *int                    `json:"interval_seconds"`
 	Name            *string                 `json:"name"`
 	OpId            *string                 `json:"op_id"`
@@ -15657,6 +15669,16 @@ type ApprovalScriptPageUiApprovalsRequestIdScriptGetParams struct {
 	Page *int `form:"page,omitempty" json:"page,omitempty"`
 }
 
+// ApprovalTouchUiApprovalsRequestIdTouchGetParams defines parameters for ApprovalTouchUiApprovalsRequestIdTouchGet.
+type ApprovalTouchUiApprovalsRequestIdTouchGetParams struct {
+	Reason *string `form:"reason,omitempty" json:"reason,omitempty"`
+}
+
+// ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetParams defines parameters for ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGet.
+type ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetParams struct {
+	State *string `form:"state,omitempty" json:"state,omitempty"`
+}
+
 // UiAuditPageUiAuditGetParams defines parameters for UiAuditPageUiAuditGet.
 type UiAuditPageUiAuditGetParams struct {
 	Target         *string             `form:"target,omitempty" json:"target,omitempty"`
@@ -16476,6 +16498,9 @@ type ApprovalOutcomeCheckUiApprovalsRequestIdOutcomeCheckPostFormdataRequestBody
 
 // ApprovalRejectUiApprovalsRequestIdRejectPostFormdataRequestBody defines body for ApprovalRejectUiApprovalsRequestIdRejectPost for application/x-www-form-urlencoded ContentType.
 type ApprovalRejectUiApprovalsRequestIdRejectPostFormdataRequestBody = BodyApprovalRejectUiApprovalsRequestIdRejectPost
+
+// ApprovalTouchStartUiApprovalsRequestIdTouchStartPostFormdataRequestBody defines body for ApprovalTouchStartUiApprovalsRequestIdTouchStartPost for application/x-www-form-urlencoded ContentType.
+type ApprovalTouchStartUiApprovalsRequestIdTouchStartPostFormdataRequestBody = BodyApprovalTouchStartUiApprovalsRequestIdTouchStartPost
 
 // BlockPersonUiBlockedPeoplePostFormdataRequestBody defines body for BlockPersonUiBlockedPeoplePost for application/x-www-form-urlencoded ContentType.
 type BlockPersonUiBlockedPeoplePostFormdataRequestBody = BodyBlockPersonUiBlockedPeoplePost
@@ -20090,6 +20115,17 @@ type ClientInterface interface {
 
 	// ApprovalScriptPageUiApprovalsRequestIdScriptGet request
 	ApprovalScriptPageUiApprovalsRequestIdScriptGet(ctx context.Context, requestId openapi_types.UUID, params *ApprovalScriptPageUiApprovalsRequestIdScriptGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ApprovalTouchUiApprovalsRequestIdTouchGet request
+	ApprovalTouchUiApprovalsRequestIdTouchGet(ctx context.Context, requestId openapi_types.UUID, params *ApprovalTouchUiApprovalsRequestIdTouchGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGet request
+	ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGet(ctx context.Context, requestId openapi_types.UUID, params *ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ApprovalTouchStartUiApprovalsRequestIdTouchStartPostWithBody request with any body
+	ApprovalTouchStartUiApprovalsRequestIdTouchStartPostWithBody(ctx context.Context, requestId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	ApprovalTouchStartUiApprovalsRequestIdTouchStartPostWithFormdataBody(ctx context.Context, requestId openapi_types.UUID, body ApprovalTouchStartUiApprovalsRequestIdTouchStartPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiAuditPageUiAuditGet request
 	UiAuditPageUiAuditGet(ctx context.Context, params *UiAuditPageUiAuditGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -25896,6 +25932,54 @@ func (c *Client) ApprovalRunStateUiApprovalsRequestIdRunGet(ctx context.Context,
 
 func (c *Client) ApprovalScriptPageUiApprovalsRequestIdScriptGet(ctx context.Context, requestId openapi_types.UUID, params *ApprovalScriptPageUiApprovalsRequestIdScriptGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewApprovalScriptPageUiApprovalsRequestIdScriptGetRequest(c.Server, requestId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ApprovalTouchUiApprovalsRequestIdTouchGet(ctx context.Context, requestId openapi_types.UUID, params *ApprovalTouchUiApprovalsRequestIdTouchGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewApprovalTouchUiApprovalsRequestIdTouchGetRequest(c.Server, requestId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGet(ctx context.Context, requestId openapi_types.UUID, params *ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetRequest(c.Server, requestId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ApprovalTouchStartUiApprovalsRequestIdTouchStartPostWithBody(ctx context.Context, requestId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewApprovalTouchStartUiApprovalsRequestIdTouchStartPostRequestWithBody(c.Server, requestId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ApprovalTouchStartUiApprovalsRequestIdTouchStartPostWithFormdataBody(ctx context.Context, requestId openapi_types.UUID, body ApprovalTouchStartUiApprovalsRequestIdTouchStartPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewApprovalTouchStartUiApprovalsRequestIdTouchStartPostRequestWithFormdataBody(c.Server, requestId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -48243,6 +48327,165 @@ func NewApprovalScriptPageUiApprovalsRequestIdScriptGetRequest(server string, re
 	return req, nil
 }
 
+// NewApprovalTouchUiApprovalsRequestIdTouchGetRequest generates requests for ApprovalTouchUiApprovalsRequestIdTouchGet
+func NewApprovalTouchUiApprovalsRequestIdTouchGetRequest(server string, requestId openapi_types.UUID, params *ApprovalTouchUiApprovalsRequestIdTouchGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "request_id", runtime.ParamLocationPath, requestId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/approvals/%s/touch", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Reason != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "reason", runtime.ParamLocationQuery, *params.Reason); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetRequest generates requests for ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGet
+func NewApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetRequest(server string, requestId openapi_types.UUID, params *ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "request_id", runtime.ParamLocationPath, requestId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/approvals/%s/touch/finish", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.State != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "state", runtime.ParamLocationQuery, *params.State); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewApprovalTouchStartUiApprovalsRequestIdTouchStartPostRequestWithFormdataBody calls the generic ApprovalTouchStartUiApprovalsRequestIdTouchStartPost builder with application/x-www-form-urlencoded body
+func NewApprovalTouchStartUiApprovalsRequestIdTouchStartPostRequestWithFormdataBody(server string, requestId openapi_types.UUID, body ApprovalTouchStartUiApprovalsRequestIdTouchStartPostFormdataRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	bodyStr, err := runtime.MarshalForm(body, nil)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = strings.NewReader(bodyStr.Encode())
+	return NewApprovalTouchStartUiApprovalsRequestIdTouchStartPostRequestWithBody(server, requestId, "application/x-www-form-urlencoded", bodyReader)
+}
+
+// NewApprovalTouchStartUiApprovalsRequestIdTouchStartPostRequestWithBody generates requests for ApprovalTouchStartUiApprovalsRequestIdTouchStartPost with any type of body
+func NewApprovalTouchStartUiApprovalsRequestIdTouchStartPostRequestWithBody(server string, requestId openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "request_id", runtime.ParamLocationPath, requestId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/approvals/%s/touch/start", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewUiAuditPageUiAuditGetRequest generates requests for UiAuditPageUiAuditGet
 func NewUiAuditPageUiAuditGetRequest(server string, params *UiAuditPageUiAuditGetParams) (*http.Request, error) {
 	var err error
@@ -59652,6 +59895,17 @@ type ClientWithResponsesInterface interface {
 	// ApprovalScriptPageUiApprovalsRequestIdScriptGetWithResponse request
 	ApprovalScriptPageUiApprovalsRequestIdScriptGetWithResponse(ctx context.Context, requestId openapi_types.UUID, params *ApprovalScriptPageUiApprovalsRequestIdScriptGetParams, reqEditors ...RequestEditorFn) (*ApprovalScriptPageUiApprovalsRequestIdScriptGetResponse, error)
 
+	// ApprovalTouchUiApprovalsRequestIdTouchGetWithResponse request
+	ApprovalTouchUiApprovalsRequestIdTouchGetWithResponse(ctx context.Context, requestId openapi_types.UUID, params *ApprovalTouchUiApprovalsRequestIdTouchGetParams, reqEditors ...RequestEditorFn) (*ApprovalTouchUiApprovalsRequestIdTouchGetResponse, error)
+
+	// ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetWithResponse request
+	ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetWithResponse(ctx context.Context, requestId openapi_types.UUID, params *ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetParams, reqEditors ...RequestEditorFn) (*ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetResponse, error)
+
+	// ApprovalTouchStartUiApprovalsRequestIdTouchStartPostWithBodyWithResponse request with any body
+	ApprovalTouchStartUiApprovalsRequestIdTouchStartPostWithBodyWithResponse(ctx context.Context, requestId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ApprovalTouchStartUiApprovalsRequestIdTouchStartPostResponse, error)
+
+	ApprovalTouchStartUiApprovalsRequestIdTouchStartPostWithFormdataBodyWithResponse(ctx context.Context, requestId openapi_types.UUID, body ApprovalTouchStartUiApprovalsRequestIdTouchStartPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*ApprovalTouchStartUiApprovalsRequestIdTouchStartPostResponse, error)
+
 	// UiAuditPageUiAuditGetWithResponse request
 	UiAuditPageUiAuditGetWithResponse(ctx context.Context, params *UiAuditPageUiAuditGetParams, reqEditors ...RequestEditorFn) (*UiAuditPageUiAuditGetResponse, error)
 
@@ -67275,6 +67529,74 @@ func (r ApprovalScriptPageUiApprovalsRequestIdScriptGetResponse) Status() string
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r ApprovalScriptPageUiApprovalsRequestIdScriptGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ApprovalTouchUiApprovalsRequestIdTouchGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ApprovalTouchUiApprovalsRequestIdTouchGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ApprovalTouchUiApprovalsRequestIdTouchGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *interface{}
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ApprovalTouchStartUiApprovalsRequestIdTouchStartPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *interface{}
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ApprovalTouchStartUiApprovalsRequestIdTouchStartPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ApprovalTouchStartUiApprovalsRequestIdTouchStartPostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -75348,6 +75670,41 @@ func (c *ClientWithResponses) ApprovalScriptPageUiApprovalsRequestIdScriptGetWit
 		return nil, err
 	}
 	return ParseApprovalScriptPageUiApprovalsRequestIdScriptGetResponse(rsp)
+}
+
+// ApprovalTouchUiApprovalsRequestIdTouchGetWithResponse request returning *ApprovalTouchUiApprovalsRequestIdTouchGetResponse
+func (c *ClientWithResponses) ApprovalTouchUiApprovalsRequestIdTouchGetWithResponse(ctx context.Context, requestId openapi_types.UUID, params *ApprovalTouchUiApprovalsRequestIdTouchGetParams, reqEditors ...RequestEditorFn) (*ApprovalTouchUiApprovalsRequestIdTouchGetResponse, error) {
+	rsp, err := c.ApprovalTouchUiApprovalsRequestIdTouchGet(ctx, requestId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseApprovalTouchUiApprovalsRequestIdTouchGetResponse(rsp)
+}
+
+// ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetWithResponse request returning *ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetResponse
+func (c *ClientWithResponses) ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetWithResponse(ctx context.Context, requestId openapi_types.UUID, params *ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetParams, reqEditors ...RequestEditorFn) (*ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetResponse, error) {
+	rsp, err := c.ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGet(ctx, requestId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetResponse(rsp)
+}
+
+// ApprovalTouchStartUiApprovalsRequestIdTouchStartPostWithBodyWithResponse request with arbitrary body returning *ApprovalTouchStartUiApprovalsRequestIdTouchStartPostResponse
+func (c *ClientWithResponses) ApprovalTouchStartUiApprovalsRequestIdTouchStartPostWithBodyWithResponse(ctx context.Context, requestId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ApprovalTouchStartUiApprovalsRequestIdTouchStartPostResponse, error) {
+	rsp, err := c.ApprovalTouchStartUiApprovalsRequestIdTouchStartPostWithBody(ctx, requestId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseApprovalTouchStartUiApprovalsRequestIdTouchStartPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) ApprovalTouchStartUiApprovalsRequestIdTouchStartPostWithFormdataBodyWithResponse(ctx context.Context, requestId openapi_types.UUID, body ApprovalTouchStartUiApprovalsRequestIdTouchStartPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*ApprovalTouchStartUiApprovalsRequestIdTouchStartPostResponse, error) {
+	rsp, err := c.ApprovalTouchStartUiApprovalsRequestIdTouchStartPostWithFormdataBody(ctx, requestId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseApprovalTouchStartUiApprovalsRequestIdTouchStartPostResponse(rsp)
 }
 
 // UiAuditPageUiAuditGetWithResponse request returning *UiAuditPageUiAuditGetResponse
@@ -87296,6 +87653,98 @@ func ParseApprovalScriptPageUiApprovalsRequestIdScriptGetResponse(rsp *http.Resp
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseApprovalTouchUiApprovalsRequestIdTouchGetResponse parses an HTTP response from a ApprovalTouchUiApprovalsRequestIdTouchGetWithResponse call
+func ParseApprovalTouchUiApprovalsRequestIdTouchGetResponse(rsp *http.Response) (*ApprovalTouchUiApprovalsRequestIdTouchGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ApprovalTouchUiApprovalsRequestIdTouchGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetResponse parses an HTTP response from a ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetWithResponse call
+func ParseApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetResponse(rsp *http.Response) (*ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest interface{}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseApprovalTouchStartUiApprovalsRequestIdTouchStartPostResponse parses an HTTP response from a ApprovalTouchStartUiApprovalsRequestIdTouchStartPostWithResponse call
+func ParseApprovalTouchStartUiApprovalsRequestIdTouchStartPostResponse(rsp *http.Response) (*ApprovalTouchStartUiApprovalsRequestIdTouchStartPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ApprovalTouchStartUiApprovalsRequestIdTouchStartPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest interface{}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

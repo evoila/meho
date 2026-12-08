@@ -62,6 +62,7 @@ from meho_backplane.metrics import note_loop_tick
 from meho_backplane.operations.approval_queue import (
     ApprovalNotFoundError,
     ApprovalRequestAlreadyDecidedError,
+    approval_risk_level,
     take_approval_lock,
 )
 from meho_backplane.settings import get_settings
@@ -71,6 +72,7 @@ __all__ = [
     "CLEANUP_INTERVAL_SECONDS",
     "MATCH_CODE_ALPHABET",
     "MATCH_CODE_LENGTH",
+    "TOUCH_RISK_LEVELS",
     "UNUSED_CHALLENGE_RETENTION_DAYS",
     "TouchChallengeError",
     "TouchRefusal",
@@ -79,9 +81,11 @@ __all__ = [
     "compute_card_hash",
     "delete_unused_challenges",
     "match_code",
+    "open_touch",
     "start_presence_challenge_cleanup",
     "start_touch",
     "stop_presence_challenge_cleanup",
+    "touch_applies",
     "touch_binding",
     "use_touch",
 ]
@@ -107,6 +111,9 @@ _SERVER_RANDOM_BYTES: Final[int] = 32
 #: The advisory-lock scope of one challenge row
 #: (:func:`~meho_backplane.operations.approval_queue.take_approval_lock`).
 _LOCK_SCOPE: Final[str] = "approval-presence-touch"
+
+#: The risk levels whose approval can need a passkey touch.
+TOUCH_RISK_LEVELS: Final[frozenset[str]] = frozenset({"dangerous", "destructive"})
 
 TouchRefusal = Literal["not_found", "used", "expired", "nonce_mismatch", "request_changed"]
 
@@ -237,6 +244,48 @@ def touch_binding(challenge: ApprovalPresenceChallenge) -> TouchBinding:
         card_hash=challenge.card_hash,
         challenge_id=str(challenge.id),
     )
+
+
+def touch_applies(request: ApprovalRequest) -> bool:
+    """Whether an approve of *request* runs a passkey touch now (#6215).
+
+    True when ``APPROVAL_PRESENCE_TOUCH`` is not ``off``, the request is
+    still ``pending``, and its risk level is ``dangerous`` or
+    ``destructive``. A request with no risk level, or with one MEHO does
+    not know, counts as ``destructive``, as it does for the approve rules.
+    """
+    return (
+        get_settings().approval_presence_touch != "off"
+        and request.status == ApprovalRequestStatus.PENDING.value
+        and approval_risk_level(request) in TOUCH_RISK_LEVELS
+    )
+
+
+async def open_touch(
+    session: AsyncSession,
+    challenge_id: uuid.UUID,
+    *,
+    operator: Operator,
+    request_id: uuid.UUID,
+    now: datetime | None = None,
+) -> ApprovalPresenceChallenge | None:
+    """The operator's own challenge row for *request_id*, when it can still be used.
+
+    ``None`` when there is no such row, it belongs to another person or
+    tenant, it names another request, it was used, or it has ended. This
+    only reads: :func:`use_touch` checks again and marks the row used.
+    """
+    challenge = await session.get(ApprovalPresenceChallenge, challenge_id)
+    if (
+        challenge is None
+        or challenge.tenant_id != operator.tenant_id
+        or challenge.approver_sub != operator.sub
+        or list(challenge.request_ids) != [str(request_id)]
+        or challenge.used_at is not None
+        or (now or datetime.now(UTC)) >= _as_utc(challenge.expires_at)
+    ):
+        return None
+    return challenge
 
 
 async def _load_requests(

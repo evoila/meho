@@ -613,6 +613,11 @@ async def test_an_approved_secret_reveal_with_the_fetch_switch_off_reads_state_o
     assert answer["status"] == "pending"
     assert answer["extras"]["result_state"] == "not_started"
     assert "did not run" in answer["extras"]["next_step"]
+    # Opening the value page runs nothing: the text names the button that does.
+    assert (
+        'who asked presses "Show value" on its value page in the web console'
+        in answer["extras"]["next_step"]
+    )
     assert SECRET_VALUE not in response.text
 
 

@@ -86,6 +86,7 @@ is recorded as a one-time code step; it needs the same checks.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
@@ -102,6 +103,8 @@ __all__ = [
     "FRESH_SIGN_IN_REMEDIATION",
     "LEVEL_MISSING_REMEDIATION",
     "LEVEL_UNCHECKED_REMEDIATION",
+    "TOUCH_AMR",
+    "TOUCH_LEVEL_ACR",
     "WEB_FRESH_SIGN_IN_REMEDIATION",
     "WEB_LEVEL_MISSING_REMEDIATION",
     "ApprovalAuth",
@@ -131,6 +134,12 @@ APPROVAL_LEVEL_ACR: Final[str] = "meho-approve"
 #: (level 2) and the higher passkey touch (level 3). Level 1 is any normal
 #: sign-in and has no name.
 APPROVAL_LEVEL_ACRS: Final[frozenset[str]] = frozenset({APPROVAL_LEVEL_ACR, "meho-touch"})
+
+#: The ``acr`` the passkey touch flow gives (level 3 in the realm's ``acr.loa.map``).
+TOUCH_LEVEL_ACR: Final[str] = "meho-touch"
+
+#: The value the passkey step of the touch flow adds to ``amr``.
+TOUCH_AMR: Final[str] = "hwk"
 
 #: The text a refused approve carries after its machine-readable prefix.
 FRESH_SIGN_IN_REMEDIATION: Final[str] = (
@@ -222,6 +231,12 @@ class ApprovalAuth:
     passkey for this approve: what Keycloak said about the touch, and which
     requests the touch names. Both are ``None`` otherwise.
 
+    ``presence_observe`` is set only when ``APPROVAL_PRESENCE_TOUCH`` is
+    ``observe`` and the console ran a passkey touch next to the sign-in
+    check (#6215): ``{"result": "ok" or the reason the touch failed,
+    "challenge_id": the id of the challenge row}``. It only records; the
+    sign-in check decided.
+
     ``level_missing`` is ``True`` when ``APPROVAL_SIGN_IN_LEVEL`` is
     ``observe`` and the token lacked the approval level (#6281); the audit
     row then says so next to the ``acr`` it saw. ``level_in_force`` is what
@@ -241,6 +256,7 @@ class ApprovalAuth:
     acr: str | None = None
     presence: TouchPresence | None = None
     binding: TouchBinding | None = None
+    presence_observe: Mapping[str, str] | None = None
     level_missing: bool = False
     level_in_force: str | None = None
     test_mode_robot: bool = False
@@ -280,6 +296,8 @@ class ApprovalAuth:
             payload["presence"] = self.presence.audit_payload()
         if self.binding is not None:
             payload["binding"] = self.binding.audit_payload()
+        if self.presence_observe is not None:
+            payload["presence_observe"] = dict(self.presence_observe)
         return payload
 
 

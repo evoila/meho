@@ -34,7 +34,7 @@ _DISPATCHER: Final[str] = "operations/dispatcher.py"
 
 #: The page function of each console value page: the only functions that may set the mark.
 _PAGE_FUNCTIONS: Final[dict[str, str]] = {
-    "ui/routes/operations/routes.py": "_render_call_result",  # the Operations page
+    "ui/routes/operations/routes.py": "_try_reveal_call",  # the Operations page
     "ui/routes/vault/routes.py": "_dispatch",  # the Vault page
     "ui/routes/secret_values/routes.py": "_try_show",  # the value page of an approved request
 }

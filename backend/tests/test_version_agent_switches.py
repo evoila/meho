@@ -84,6 +84,7 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "secret_move_linux_target_card",
         "targets_probe_reason",
         "team_knowledge_recall",
+        "topology_estate_graph",
         "yolo_mode",
     }
 )
@@ -113,6 +114,7 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "approval_handoff_encryption_key",
         "approval_one_time_code_acr_values",
         "approval_outcome_unknown_after_minutes",
+        "approval_presence_touch",
         "approval_presence_touch_valid_seconds",
         "approval_reveal_fetch_window_seconds",
         "approval_sign_in_level",

@@ -103,6 +103,9 @@ AGENT_GRANT_REQUIRED_MODES: Final[tuple[str, ...]] = ("off", "observe", "on")
 #: default) refuses it when the realm gives the level, else observes.
 APPROVAL_SIGN_IN_LEVEL_MODES: Final[tuple[str, ...]] = ("off", "observe", "auto", "required")
 
+#: The values of ``APPROVAL_PRESENCE_TOUCH``.
+APPROVAL_PRESENCE_TOUCH_MODES: Final[tuple[str, ...]] = ("off", "observe")
+
 #: Truthy spellings accepted by :func:`_parse_bool`. Anything else
 #: (including the empty string and "disabled") is treated as ``False``
 #: so a misconfigured env var never silently enables a guarded surface.
@@ -1372,6 +1375,15 @@ class Settings(BaseModel):
         this time; after it the challenge is void and the person clicks
         Approve again. Default ``120`` (two minutes), from 30 to 600. Set
         via ``APPROVAL_PRESENCE_TOUCH_VALID_SECONDS``.
+    approval_presence_touch:
+        Whether a console approve of a ``dangerous`` or ``destructive``
+        request also runs a passkey touch (#6215). ``off`` (the default):
+        MEHO approves as before and asks for no touch. ``observe``: the
+        console shows the request with a match code, sends the person to
+        Keycloak for the touch, and writes the result of the touch on the
+        approval's audit row. The sign-in check of today still decides: a
+        failed touch never blocks the approval. Any other value stops the
+        start. Set via ``APPROVAL_PRESENCE_TOUCH``.
     approval_one_time_code_acr_values:
         The ``acr`` values that mean "the person entered a one-time code
         from their authenticator app" (#3979). An approve whose token
@@ -1601,6 +1613,17 @@ class Settings(BaseModel):
         every connector. When off, such an agent gets ``query_topology``
         when its definition asks for it. Env
         ``AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST``.
+    topology_estate_graph:
+        Off by default. When on, turns on the estate-graph features:
+        identity indexing and cross-target auto-stitching during topology
+        refresh, the Proxmox and Keycloak topology populators,
+        ``meho_topology_refresh``, the ``query_topology`` ``search`` /
+        ``inspect`` / ``impact`` facets, passive read-operation harvesting
+        (for safe, non-credential, non-revealed reads only), sensor
+        topology-node binding inputs and MCP ``graph_node_id`` output,
+        ``topology_impact`` notes on ``preview_operation``, and the
+        target-scoped affected-systems note in the approval review window.
+        Env ``TOPOLOGY_ESTATE_GRAPH``.
     team_knowledge_recall:
         Off by default. When on, MEHO shows what the team knows without a
         search (:mod:`meho_backplane.recall`): ``preview_operation`` and
@@ -2231,6 +2254,9 @@ class Settings(BaseModel):
     per_action_sign_in_max_age_seconds: int = Field(default=300, ge=30, le=3600)
     # #6214 -- how long a started passkey touch for an approval stays valid.
     approval_presence_touch_valid_seconds: int = Field(default=120, ge=30, le=600)
+    # #6215 -- does a console approve of a dangerous or destructive
+    # request also run a passkey touch? off | observe.
+    approval_presence_touch: str = "off"
     # #3979 -- the acr values that mean a one-time code step. Empty = off.
     approval_one_time_code_acr_values: tuple[str, ...] = ()
     # #6281 -- does an approve on the command line or REST need the
@@ -2760,6 +2786,7 @@ class Settings(BaseModel):
     agent_topology_off_with_connector_list: bool = Field(
         default=False, json_schema_extra=AGENT_FACING
     )
+    topology_estate_graph: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     team_knowledge_recall: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     kb_wiki_filtered_search: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     kb_wiki_interleave: bool = Field(default=False, json_schema_extra=AGENT_FACING)
@@ -3129,6 +3156,19 @@ class Settings(BaseModel):
         if value not in AGENT_GRANT_REQUIRED_MODES:
             allowed = ", ".join(AGENT_GRANT_REQUIRED_MODES)
             raise ValueError(f"AGENT_GRANT_REQUIRED must be one of: {allowed}. Got: {value!r}")
+        return value
+
+    @field_validator("approval_presence_touch")
+    @classmethod
+    def _approval_presence_touch_must_be_known(cls, value: str) -> str:
+        """Stop the start when ``APPROVAL_PRESENCE_TOUCH`` is not off or observe.
+
+        A typo must not turn the passkey touch off without a word, so an
+        unknown value fails at startup.
+        """
+        if value not in APPROVAL_PRESENCE_TOUCH_MODES:
+            allowed = ", ".join(APPROVAL_PRESENCE_TOUCH_MODES)
+            raise ValueError(f"APPROVAL_PRESENCE_TOUCH must be one of: {allowed}. Got: {value!r}")
         return value
 
     @field_validator("approval_sign_in_level")
@@ -3796,6 +3836,9 @@ def get_settings() -> Settings:
         approval_presence_touch_valid_seconds=int(
             os.environ.get("APPROVAL_PRESENCE_TOUCH_VALID_SECONDS", "120"),
         ),
+        # #6215 -- the passkey touch of a console approve: off | observe.
+        approval_presence_touch=os.environ.get("APPROVAL_PRESENCE_TOUCH", "").strip().lower()
+        or "off",
         # #3979 -- which acr values mean a one-time code step.
         approval_one_time_code_acr_values=tuple(
             chunk.strip()
@@ -4060,6 +4103,9 @@ def get_settings() -> Settings:
         ),
         agent_topology_off_with_connector_list=parse_bool_env(
             os.environ.get("AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST"),
+        ),
+        topology_estate_graph=parse_bool_env(
+            os.environ.get("TOPOLOGY_ESTATE_GRAPH"),
         ),
         team_knowledge_recall=parse_bool_env(
             os.environ.get("TEAM_KNOWLEDGE_RECALL"),

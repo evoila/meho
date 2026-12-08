@@ -106,7 +106,11 @@ from meho_backplane.connectors._shared.vault_creds import (
     _require_secret_ref,
 )
 from meho_backplane.connectors._shared.vcf_auth import is_acceptable_auth_model
-from meho_backplane.connectors.adapters.http import HttpConnector, _retryable
+from meho_backplane.connectors.adapters.http import (
+    HttpConnector,
+    _retryable,
+    follow_no_redirect,
+)
 from meho_backplane.connectors.keycloak._paths import (
     _ADMIN_REALM_PATH,
     _CLIENTS_PATH,
@@ -369,6 +373,7 @@ class KeycloakConnector(HttpConnector):
     impl_id = "keycloak-admin"
     supported_version_range = ">=26.0,<27.0"
     priority = 1
+    topology_requires_estate_graph_switch = True
     target_fields = (
         TargetField(
             key="managed_realm",
@@ -1714,6 +1719,66 @@ class KeycloakConnector(HttpConnector):
                 del self._admin_tokens[key]
             self._readers.forget(target)
             self._realm_checks.forget(target)
+
+    async def discover_topology(
+        self,
+        target: KeycloakTargetLike,
+        *,
+        operator: Operator | None = None,
+    ) -> Any:
+        """Discover the target's managed Keycloak realm and federated identity providers."""
+        from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
+        from meho_backplane.connectors.keycloak._topology import discover_keycloak_topology
+
+        managed_realm = resolve_realm_config(target).managed_realm
+        eff_operator = operator if operator is not None else synthesise_system_operator()
+        page_size = 100
+        max_pages = 100
+
+        # Discovery reads only the path it names: a redirect ends the refresh
+        # instead of reading another realm's list under this one.
+        async def get_json(path: str) -> Any:
+            with follow_no_redirect():
+                return await self._get_admin_json(target, path, operator=eff_operator)
+
+        async def get_list(path: str) -> list[Any]:
+            rows: list[Any] = []
+            previous: list[Any] | None = None
+            for page in range(max_pages):
+                with follow_no_redirect():
+                    batch = await self._get_admin_list(
+                        target,
+                        path,
+                        operator=eff_operator,
+                        params={"first": page * page_size, "max": page_size},
+                        strict=True,
+                    )
+                if not isinstance(batch, list):
+                    raise ValueError(
+                        f"expected a JSON array from {path}, got {type(batch).__name__}"
+                    )
+                if batch and batch == previous:
+                    raise ValueError(
+                        f"Keycloak {path} returned the same page twice; it does not "
+                        "page with first/max, so the list is not complete"
+                    )
+                rows.extend(batch)
+                if len(batch) < page_size:
+                    return rows
+                previous = batch
+            raise RuntimeError(
+                f"Keycloak {path} exceeded {max_pages * page_size} identity providers; "
+                "refusing incomplete topology snapshot"
+            )
+
+        with self._realm_checks.run():
+            return await discover_keycloak_topology(
+                target.name,
+                managed_realm,
+                get_json,
+                get_list,
+                target_host=getattr(target, "host", None),
+            )
 
     async def aclose(self) -> None:
         """Clear cached admin tokens then tear down the httpx pool.

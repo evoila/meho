@@ -1,0 +1,326 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""The passkey touch of a console approve (#6215).
+
+With ``APPROVAL_PRESENCE_TOUCH=observe``, a console approve of a
+``dangerous`` or ``destructive`` request runs a passkey touch next to the
+sign-in check of today. The sign-in check still decides. The touch is only
+recorded: a failed touch never blocks the approval, and the audit row of
+the approval says why it failed.
+
+The steps:
+
+* ``GET /ui/approvals/{id}/touch`` from the approval window (an htmx
+  request) makes the touch challenge of the request
+  (:func:`~meho_backplane.operations.approval_presence.start_touch`) and
+  shows the touch card: the request, the 6-character match code and the
+  "Touch to approve" button. A normal page load of the same address shows
+  the result page (:mod:`.touch_result`) and makes no challenge.
+* ``POST /ui/approvals/{id}/touch/start`` (session and CSRF checked, like
+  every console POST) sends the browser to Keycloak with the console
+  client: ``acr_values=meho-touch`` and ``nonce`` = the binding hash of
+  the challenge. It does not send ``max_age=0``: that asks for the
+  password again, not for the passkey. A start that fails is kept on the
+  server (:mod:`.touch_attempts`), so an approve without a passkey after
+  it says so on its audit row.
+* Keycloak sends the browser back to ``/ui/auth/callback``, the one return
+  address the console client has. That request checks the touch and saves
+  nothing. ``GET /ui/approvals/{id}/touch/finish`` then saves the
+  decision, for the console session that started the touch
+  (:mod:`.touch_return` has both steps and says why there are two).
+
+All routes need the ``operator`` role
+(:func:`~meho_backplane.ui.auth.middleware.require_ui_operator`). A
+``read_only`` session gets ``403`` before anything is read or made.
+
+With ``APPROVAL_PRESENCE_TOUCH=off`` no touch starts: the card address and
+the start give the normal approval window, also for a card that was open
+before the switch went off.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import uuid
+from typing import Annotated, Final
+
+import httpx
+import structlog
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, status
+from fastapi.responses import HTMLResponse, RedirectResponse
+
+from meho_backplane.auth.approval_sign_in import TOUCH_LEVEL_ACR
+from meho_backplane.auth.operator import Operator
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import ApprovalPresenceChallenge
+from meho_backplane.operations.approval_presence import open_touch, start_touch, touch_applies
+from meho_backplane.operations.approval_queue import (
+    MAX_REASON_LENGTH,
+    ApprovalNotFoundError,
+    ApprovalRequestAlreadyDecidedError,
+    approval_risk_level,
+)
+from meho_backplane.operations.approval_rights import approve_right
+from meho_backplane.operations.approved_reveal import runs_when_called_again, waits_for_requester
+from meho_backplane.policy.routing_floor import current_install_floor
+from meho_backplane.settings import get_settings
+from meho_backplane.ui.auth.flow import OAuthFlowConfigurationError, build_authorization_request
+from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
+from meho_backplane.ui.auth.routes import compute_redirect_uri, set_login_binding_cookie
+from meho_backplane.ui.auth.session_ref import session_ref
+from meho_backplane.ui.auth.verifier_store import TouchFlow
+from meho_backplane.ui.csrf import mint_csrf_token
+from meho_backplane.ui.routes.approvals import routes as _routes
+from meho_backplane.ui.routes.approvals.render import set_csrf_cookie
+from meho_backplane.ui.routes.approvals.sign_in import approve_sign_in_state
+from meho_backplane.ui.routes.approvals.touch_attempts import (
+    NOT_STARTED_NOT_CONFIGURED,
+    NOT_STARTED_UNAVAILABLE,
+    forget_failed_start,
+    note_failed_start,
+)
+from meho_backplane.ui.routes.approvals.touch_result import render_touch_page, touch_page
+from meho_backplane.ui.routes.approvals.touch_return import BINDING_COOKIE_PATH, finish_touch
+from meho_backplane.ui.templating import get_templates
+
+__all__ = ["build_touch_router"]
+
+log = structlog.get_logger(__name__)
+
+#: The role check of every touch route: ``read_only`` gets ``403``.
+_require_operator = Depends(require_ui_operator)
+
+#: What kind of session started a touch in the console (the challenge row's ``session_kind``).
+_SESSION_KIND: Final[str] = "console"
+
+#: What the card says when the touch could not start, by the reason kept for the audit row.
+_NOT_STARTED_NOTICE: Final[dict[str, str]] = {
+    NOT_STARTED_UNAVAILABLE: (
+        "MEHO could not reach Keycloak for the passkey touch. You can approve without it below."
+    ),
+    NOT_STARTED_NOT_CONFIGURED: (
+        "MEHO is not set up for the passkey touch. You can approve without it below."
+    ),
+}
+
+
+def _state_ref(state: str) -> str:
+    """The log holds a hash of the flow id: the first 12 hex characters of its SHA-256."""
+    return hashlib.sha256(state.encode("utf-8")).hexdigest()[:12]
+
+
+def _account_url() -> str:
+    """The person's own account page in Keycloak, where a passkey is added."""
+    return f"{str(get_settings().keycloak_issuer_url).rstrip('/')}/account/"
+
+
+async def _make_challenge(
+    operator: Operator, request_id: uuid.UUID
+) -> ApprovalPresenceChallenge | None:
+    """Make the touch challenge of *request_id*; ``None`` when the request is no longer pending."""
+    async with get_sessionmaker()() as db_session:
+        try:
+            challenge = await start_touch(
+                db_session,
+                operator=operator,
+                request_ids=[request_id],
+                channel="web",
+                session_kind=_SESSION_KIND,
+            )
+        except ApprovalRequestAlreadyDecidedError:
+            return None
+        except ApprovalNotFoundError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="approval_request_not_found"
+            ) from exc
+        await db_session.commit()
+        return challenge
+
+
+async def _render_card(
+    request: Request,
+    session: UISessionContext,
+    request_id: uuid.UUID,
+    *,
+    reason: str,
+    notice: str | None = None,
+) -> HTMLResponse:
+    """Make a touch challenge and render the touch card into the approval window.
+
+    The card is for a person who can approve the request now. Everyone
+    else gets the normal approval window, which says why not: the switch
+    is off, the request is not ``dangerous`` or ``destructive``, it was
+    decided in the meantime, the person may not approve it, or the sign-in
+    is too old.
+    """
+    operator = await _routes._resolve_operator(session)
+    (
+        approval,
+        reviewer_context,
+        _delegation,
+        _chain,
+        _blocked,
+    ) = await _routes._get_request_with_context_or_404(session, request_id)
+    if not touch_applies(approval):
+        return await _routes._render_detail_modal(request, session, request_id)
+    right = approve_right(operator, approval, floor=await current_install_floor())
+    needs_sign_in, _sign_in_url = await approve_sign_in_state(
+        operator, session.session_id, _routes._APPROVALS_PATH
+    )
+    if not right.may_approve or needs_sign_in:
+        return await _routes._render_detail_modal(request, session, request_id)
+    challenge = await _make_challenge(operator, request_id)
+    if challenge is None:
+        return await _routes._render_detail_modal(request, session, request_id)
+    csrf_token = mint_csrf_token(str(session.session_id))
+    context: dict[str, object] = {
+        "approval": approval,
+        "risk_level": approval_risk_level(approval),
+        "target_name": reviewer_context.target_name,
+        "match_code": challenge.match_code,
+        "challenge_id": str(challenge.id),
+        "valid_seconds": get_settings().approval_presence_touch_valid_seconds,
+        "reason": reason,
+        "notice": notice,
+        # Approving such a request runs nothing: the one who asked runs it once.
+        "waits_for_requester": waits_for_requester(approval),
+        # Of those, a call whose answer has a field only the caller gets:
+        # the one who asked sends the call again with the approval id.
+        "calls_again": runs_when_called_again(approval),
+        "account_url": _account_url(),
+        "csrf_token": csrf_token,
+    }
+    response = get_templates().TemplateResponse(request, "approvals/_touch.html", context)
+    set_csrf_cookie(response, csrf_token)
+    return response
+
+
+async def _start(
+    request: Request,
+    session: UISessionContext,
+    request_id: uuid.UUID,
+    *,
+    challenge_id: uuid.UUID,
+    reason: str,
+) -> Response:
+    """Send the browser to Keycloak for the touch of *challenge_id*.
+
+    With the switch off, no touch starts: the answer is the normal
+    approval window, also for a card that was open before the switch went
+    off. A challenge that can no longer be used (it ended while the person
+    read the card, or it is not this person's) gets a new card with a new
+    match code. When MEHO cannot build the request to Keycloak, the card
+    comes back with one sentence: the person can still approve without the
+    touch, as before. The failed start is kept on the server, so the audit
+    row of that approve says that a touch was tried and why it did not
+    start.
+    """
+    if get_settings().approval_presence_touch == "off":
+        return await _routes._render_detail_modal(request, session, request_id)
+    operator = await _routes._resolve_operator(session)
+    async with get_sessionmaker()() as db_session:
+        challenge = await open_touch(
+            db_session, challenge_id, operator=operator, request_id=request_id
+        )
+    if challenge is None:
+        return await _render_card(
+            request,
+            session,
+            request_id,
+            reason=reason,
+            notice="That took too long. Here is a new match code.",
+        )
+    try:
+        url, state, browser_binding = await build_authorization_request(
+            redirect_uri=compute_redirect_uri(),
+            return_to=touch_page(request_id),
+            acr_values=TOUCH_LEVEL_ACR,
+            nonce=challenge.binding_hash,
+            session_id=session.session_id,
+            touch=TouchFlow(
+                challenge_id=challenge.id,
+                request_id=request_id,
+                tenant_id=session.tenant_id,
+                reason=reason,
+            ),
+        )
+    except (OAuthFlowConfigurationError, httpx.HTTPError, ValueError) as exc:
+        # ``ValueError``: the discovery answer of Keycloak is not JSON.
+        not_started = (
+            NOT_STARTED_NOT_CONFIGURED
+            if isinstance(exc, OAuthFlowConfigurationError)
+            else NOT_STARTED_UNAVAILABLE
+        )
+        log.warning(
+            "ui_approval_touch_start_failed",
+            error_class=type(exc).__name__,
+            touch_result=not_started,
+            challenge_id=str(challenge.id),
+        )
+        note_failed_start(
+            session.session_id, request_id, challenge_id=challenge.id, reason=not_started
+        )
+        return await _render_card(
+            request, session, request_id, reason=reason, notice=_NOT_STARTED_NOTICE[not_started]
+        )
+    forget_failed_start(session.session_id, request_id)
+    log.info(
+        "ui_approval_touch_redirect",
+        state_ref=_state_ref(state),
+        challenge_id=str(challenge.id),
+        approval_request_id=str(request_id),
+        session_ref=session_ref(session.session_id),
+    )
+    response: Response
+    if _routes._is_htmx(request):
+        # htmx would swap a plain redirect into the page; this header makes
+        # it load the Keycloak page as a full page.
+        response = Response(
+            status_code=status.HTTP_204_NO_CONTENT,
+            headers={"HX-Redirect": url, "cache-control": "no-store"},
+        )
+    else:
+        response = RedirectResponse(url=url, status_code=status.HTTP_303_SEE_OTHER)
+    set_login_binding_cookie(response, state, browser_binding, path=BINDING_COOKIE_PATH)
+    return response
+
+
+def build_touch_router() -> APIRouter:
+    """The touch routes of the console: the card, the start and the step that saves the decision."""
+    router = APIRouter(tags=["ui-approvals"])
+
+    @router.get("/ui/approvals/{request_id}/touch", response_class=HTMLResponse)
+    async def approval_touch(
+        request: Request,
+        request_id: uuid.UUID,
+        session: UISessionContext = _require_operator,
+        reason: Annotated[str, Query(max_length=MAX_REASON_LENGTH)] = "",
+    ) -> HTMLResponse:
+        """The touch card (an htmx request), or the result page (a page load)."""
+        if _routes._is_htmx(request):
+            return await _render_card(request, session, request_id, reason=reason)
+        return await render_touch_page(request, session, request_id)
+
+    @router.post("/ui/approvals/{request_id}/touch/start")
+    async def approval_touch_start(
+        request: Request,
+        request_id: uuid.UUID,
+        challenge_id: Annotated[uuid.UUID, Form()],
+        session: UISessionContext = _require_operator,
+        reason: Annotated[str, Form(max_length=MAX_REASON_LENGTH)] = "",
+    ) -> Response:
+        """Send the browser to Keycloak for the passkey touch (delegates below)."""
+        return await _start(request, session, request_id, challenge_id=challenge_id, reason=reason)
+
+    @router.get("/ui/approvals/{request_id}/touch/finish")
+    async def approval_touch_finish(
+        request: Request,
+        request_id: uuid.UUID,
+        session: UISessionContext = _require_operator,
+        state: Annotated[str, Query(max_length=200)] = "",
+    ) -> Response:
+        """Save the decision of a checked passkey touch (delegates to ``touch_return``)."""
+        return await finish_touch(request, session, request_id, state=state)
+
+    return router

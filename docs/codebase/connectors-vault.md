@@ -739,13 +739,16 @@ All eleven register into operation group `kv`.
 **What `vault.kv.read` returns.** The answer keeps the key names under
 `data` and the `version`. Every value is hidden as
 `[REDACTED:secret_value]` (`operations/_secret_values.py`,
-`_VALUE_HIDING_OPS`). A person or a service principal who passes
-`reveal_secret: true` gets the values. An agent that passes it gets
-`denied`. The op is registered `safe`, so a call without the flag runs at
-once with no approval. A call with the flag is at least `caution` and
+`_VALUE_HIDING_OPS`). MEHO shows secret values only in the web console,
+to a signed-in person: a call with `reveal_secret: true` from a token, a
+service principal or an agent is refused and does not run. The op is
+registered `safe`, so a call without the flag runs at
+once with no approval. A call with the flag from the Vault page of the
+console is at least `caution` and
 waits for a second person's approval (`operations/credential_read.py`).
-Approving runs nothing. After the approval, the person who asked gets the
-value with "Show value" in the console: the read runs then,
+Approving runs nothing. After the approval, the person who asked presses
+"Show value" on the value page of the request in the console: the read
+runs then,
 once, within 15 minutes of the approval, and MEHO stores no value
 ([approvals.md](approvals.md#an-approved-secret-reveal-runs-when-the-person-who-asked-fetches-it)).
 `vault.kv.list`, `vault.kv.compare` and `vault.kv.read_hidden` return

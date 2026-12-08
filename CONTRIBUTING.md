@@ -101,8 +101,8 @@ typed out by hand. The macros come from the `meho-ui` package:
 `{% from "_components.html" import badge, button %}`.
 `ui/templates/event_source/form.html` imports `button` on its first
 line. Do not write new raw button, badge or dialog markup. If the macro
-cannot do what a page needs, ask for it in meho-ui rather than writing
-the markup by hand.
+cannot do what a page needs, open an issue here that says what the page
+needs, rather than writing the markup by hand.
 
 **Some DaisyUI classes do nothing.** DaisyUI 5 removed `form-control`,
 `label-text`, `label-text-alt`, `input-bordered`, `select-bordered` and

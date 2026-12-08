@@ -56,15 +56,23 @@ it. To work on the console, use the next section.
 place of Keycloak. It migrates a local SQLite database, starts the
 Tailwind watcher and starts the server on port 8800 with `--reload`.
 
+Run every command in this section in the `backend/` folder. From the
+repo root:
+
+```bash
+cd backend/
+```
+
 ### What you need
 
 - **uv**, as in [Run locally](#run-locally).
+- **bash.** `run.sh` is a bash script. On Windows, use WSL and follow the
+  Linux steps.
 - **The standalone Tailwind binary**, version 4.3.0, the version the
   `Dockerfile` builds with. Download it once into `dev/bin/` (ignored by
   git). On a Mac with Apple silicon:
 
   ```bash
-  cd backend/
   curl -fsSL -o dev/bin/tailwindcss --create-dirs \
     https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.0/tailwindcss-macos-arm64 \
     && chmod +x dev/bin/tailwindcss
@@ -72,7 +80,7 @@ Tailwind watcher and starts the server on port 8800 with `--reload`.
 
   On other machines, replace `tailwindcss-macos-arm64` with
   `tailwindcss-macos-x64`, `tailwindcss-linux-x64` or
-  `tailwindcss-linux-arm64`.
+  `tailwindcss-linux-arm64` (also for WSL).
 
   Do not use the Homebrew `tailwindcss`. It is the npm package and runs
   under Node, not the standalone binary, and it breaks on the DaisyUI
@@ -91,7 +99,6 @@ Tailwind watcher and starts the server on port 8800 with `--reload`.
 1. Copy the example environment file:
 
    ```bash
-   cd backend/
    cp dev/.env.dev.example dev/.env.dev
    ```
 
@@ -99,13 +106,14 @@ Tailwind watcher and starts the server on port 8800 with `--reload`.
    command that makes a key. Without it the server starts, but the login
    fails. The file says what each of the other values is for; the
    defaults work.
-3. Start the loop. You can run it from any folder:
+3. Start the loop:
 
    ```bash
-   bash backend/dev/run.sh
+   bash dev/run.sh
    ```
 
-   The first start creates `dev/meho-dev.db` and runs every migration,
+   The script finds its own folder, so it also works from elsewhere: from
+   the repo root it is `bash backend/dev/run.sh`. The first start creates `dev/meho-dev.db` and runs every migration,
    which takes a moment.
 4. Open <http://localhost:8800/ui/>. Use `localhost`, not `127.0.0.1`:
    the console refuses forms from an address other than `BACKPLANE_URL`.
@@ -130,7 +138,9 @@ Tailwind watcher and starts the server on port 8800 with `--reload`.
 
 - `--reload` restarts the server when Python files change, but it does
   not run `run.sh` again, so it does not migrate. After you pull new
-  migrations, stop `run.sh` and start it again.
+  migrations, stop `run.sh` and start it again. If you start the server
+  by hand instead of with `run.sh`, run `uv run alembic upgrade head`
+  first.
 - If you run the server without `--reload`, restart it after every branch
   switch. Templates are read from disk on every page, but Python modules
   load once at start, so an old process serves the new branch's templates

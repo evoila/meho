@@ -50,6 +50,7 @@ own page:
 | Surface | Described in |
 | --- | --- |
 | `/ui/approvals` | [`approvals.md`](approvals.md) |
+| `/ui/approvals/{id}/touch`, `/ui/approvals/{id}/touch/start`, `/ui/approvals/{id}/touch/finish` | "Passkey touch routes" below, and "Passkey touch in the console" in [`approvals.md`](approvals.md) |
 | `/ui/audit` | [`audit_query.md`](audit_query.md) and "Tenant on the audit and approvals pages" below |
 | `/ui/scheduler` | [`scheduler.md`](scheduler.md) |
 | `/ui/runners` | [`satellite-runner.md`](satellite-runner.md) |
@@ -1382,10 +1383,14 @@ The web console is the one place where MEHO shows a secret value.
   covers every value opened inside the 300 seconds. When it is older, the
   page shows the notice `secret_values/_sign_in_needed.html`: no value,
   and a link to sign in again that comes back to the same page.
-- **The console's own direct runs.** The Vault read (`GET /ui/vault/read`)
+- **The console's own direct runs.** The Vault read (`GET /ui/vault/read`,
+  `ui/routes/vault/value_read.py`)
   and a call with `reveal_secret` on the Operations page
   (`POST /ui/operations/call`) use the same check before they run. Without
-  it nothing runs and the result shows the same notice. On the Operations
+  it nothing runs and the result shows the same notice. Opening the Vault
+  read address as a whole page (a browser navigation, not an htmx request)
+  is no try: the route answers with a redirect (`303`) to `/ui/vault`
+  before anything runs. No read runs and no row is written. On the Operations
   page the sign-in comes back to
   `/ui/operations?connector_id=<id>&op=<op_id>&target=<name>`
   (`operations_page_path`): that address opens the run window of the
@@ -1422,6 +1427,22 @@ The web console is the one place where MEHO shows a secret value.
   - `denied`: `run_denied`;
   - `awaiting_approval`: `run_awaiting_approval`.
 
+  On these two pages a try starts in the route body, after MEHO loaded the
+  person of the session. From there on, every try writes exactly one row,
+  in one place, after the outcome is known (`DirectTry` in
+  `ui/routes/secret_values/audit.py`; the route bodies have the shape of
+  the value page). A try that stops before the run writes its row too:
+  - no Vault connector (Vault page): `failed` / `no_connector`;
+  - the route refuses the request (Operations page: a ticket id that is too
+    long, which keeps its `422` answer): `refused` / `request_refused`;
+  - an exception in the route body: `failed` / `error`. The reason is set
+    only after the answer is built, so a try that stops on an exception
+    never says `released`.
+
+  A request that is refused before the route body (no session, the role
+  check, the CSRF check, a field that the framework refuses) is no try.
+  The request's own audit row covers it.
+
   `outcome` is `released`, `refused` or `failed`.
   `released` means that MEHO built the answer with the secret values put back and let it go to the browser; the row is written before the answer leaves, so it does not say that the browser got it.
   `reason` says why no value was released (`REASONS` in
@@ -1435,13 +1456,66 @@ The web console is the one place where MEHO shows a secret value.
   | `not_found` | `refused` | No such request in the person's tenant. A request of another tenant gets the same answer and the same row. |
   | `not_request_owner` | `refused` | Another person asked for the value. |
   | `not_a_reveal`, `not_approved`, `already_used`, `window_passed`, `params_changed`, `connector_not_allowed` | `refused` | The one-time fetch refused. |
+  | `console_only` | `refused` | The one-time fetch refused the caller: a service login. The approval is not used. |
+  | `agent_refused` | `refused` | The one-time fetch refused the caller: an agent. The approval is not used. |
   | `run_denied`, `run_awaiting_approval` | `refused` | The run ended with this status and no value. On the Vault and Operations pages the outcome is `failed`. |
   | `run_error` | `failed` | The run ended with an error. |
   | `run_ok_nothing_released` | `failed` | Vault and Operations pages: the run ended `ok`, and MEHO put no secret value back into its answer. |
   | `no_value` | `failed` | The run ended `ok` with no hidden field that has a value, for example `{"data": {}}`. The value page shows no field of the result and says that the request has no hidden value. |
-  | `error` | `failed` | The lookup or the read stopped on an error, for example a database error. `not_found` comes only from a lookup that answered "no such request". |
+  | `no_connector` | `failed` | Vault page: no Vault connector is ingested, so no read ran. The row has no `connector_id`. |
+  | `request_refused` | `refused` | Operations page: the route refused the request before the run, for example a ticket id that is too long. The answer is the same `422` as before. |
+  | `error` | `failed` | The try stopped on an error, for example a database error. On the Vault and Operations pages: any exception in the route body. `not_found` comes only from a lookup that answered "no such request". |
 - Tests: `backend/tests/test_ui_secret_values.py`,
   `backend/tests/test_ui_vault.py`, `backend/tests/test_ui_operations.py`.
+
+## Passkey touch routes
+
+With `APPROVAL_PRESENCE_TOUCH=observe`, the approve of a `dangerous` or
+`destructive` request in the approval window of the console goes through
+a passkey touch (`ui/routes/approvals/touch.py`, `touch_return.py`,
+`touch_result.py`). The in-order approve of a change ticket
+(`/ui/approvals/in-order`) runs no touch in this step, and its audit row
+has no `presence_observe`. So an approve with no `presence_observe` is
+either "Approve without a passkey" or an in-order approve. Task #6216
+builds the touch on that path.
+The full description is in [`approvals.md`](approvals.md), "Passkey
+touch in the console".
+
+All three routes need the `operator` role (`require_ui_operator`). A
+`read_only` session gets `403`, as on every console page that is not a
+read page for that role. The return from Keycloak checks the role too.
+With the setting `off`, no touch starts and none is accepted.
+
+- `GET /ui/approvals/{id}/touch`: as an htmx request from the approval
+  window it makes a touch challenge and renders the touch card
+  (`approvals/_touch.html`) into the window. As a page load it renders
+  the result page (`approvals/touch.html`) and makes no challenge. The
+  result page shows the stored status of the request and the touch that
+  the audit row of the approve recorded. It takes nothing from the
+  address.
+- `POST /ui/approvals/{id}/touch/start`: checks the session, the role and
+  the CSRF token like every other console POST that changes something, then sends the browser to
+  Keycloak. For an htmx request the answer is `204` with `HX-Redirect`,
+  so the browser loads the Keycloak page as a full page; else it is a
+  `303`.
+- `GET /ui/auth/callback`: Keycloak sends the browser back here after a
+  login and after a touch. The route reads the kind from the stored flow
+  of the `state`. A touch never makes or replaces a console session.
+  After a touch this request saves no decision: the browser leaves the
+  `SameSite=Strict` session cookie out here, so the request cannot prove
+  which session the browser has. It checks the touch, keeps the result
+  with the flow, and answers with a small page
+  (`approvals/touch_return.html`) that makes the browser load the next
+  route by itself.
+- `GET /ui/approvals/{id}/touch/finish?state=...`: a request of the
+  console itself, so it carries the session cookie. It saves the
+  decision only when that session is the one that started the touch.
+  Another session gets `403` and nothing is saved. An approve that MEHO
+  refuses shows the result page with the HTTP status of the refusal
+  (`401`, `403` or `409`), so the audit keeps it as a refusal. The flow
+  can be used once, and only by the browser that started it. The browser-binding
+  cookie of a touch flow has the path `/ui` (a login keeps `/ui/auth`),
+  so the browser sends it on this route too.
 
 ## Approval notifications
 
@@ -2179,11 +2253,12 @@ with its own recent rows. On a reconnect the browser's `Last-Event-Id` wins. The
 (`?wall=1`) uses the same Target and Principal filters for the preload
 and the stream.
 
-Each row names the agent that published first (`owner_sub`, else
-`principal_sub`). Only a hosted run records a person the agent acts for:
-on a row with `admission` `hosted_run` and a `principal_sub` that is not
-the agent, the row says "for" that person. A registered agent on its own
-login acts for no one, so its row has no "for". The agent's badge is no
+Each row names the agent that published (`owner_sub`, else
+`principal_sub`), and no one else. The row does not say for whom the
+agent acts: a stored row of a hosted run looks the same when a person
+started the run and when the agent started it with its own login. So the
+row has no "for" text, and the details block has no "Acts for" field.
+This holds for every kind of run. The agent's badge is no
 link: no Audit filter finds the rows of a hosted run's agent. Rows are ordered by the timestamp text with the seconds
 fraction padded to six digits (a JavaScript `Date` keeps only three), and
 by the row key only for equal times.
@@ -2454,8 +2529,8 @@ same on a laptop:
 * **Details.** A tap on the announcement text (or on its "Details"
   button, which carries `aria-expanded`) folds out a details block under
   the row on every screen width: the full text, the UTC time, "Agent",
-  "Acts for", targets, claim metadata and the audit links (`detailsOpen`,
-  local to the row).
+  targets, claim metadata and the audit links (`detailsOpen`, local to
+  the row).
 * **Sidebar.** `base.html` starts the sidebar closed on every page load
   below `lg`, so a phone shows the page and not the menu. Before, the
   saved open/closed choice (`meho.sidebar`, default open) opened the menu

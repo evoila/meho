@@ -36,23 +36,12 @@ func viewWaitsForRequester(d *api.ApprovalRequestView) bool {
 		d.ResultState != nil && *d.ResultState == api.ApprovalResultStateNotStarted
 }
 
-// cliRevealOp is the one operation whose value `meho secret read` and the
-// console button fetch. Every other reveal is fetched on the REST route.
-const cliRevealOp = "vault.kv.read"
-
-// revealWays names the ways that give the value of the approved reveal id.
-// d is the request. The REST route works for every operation; the command
-// line and the console button give only the value of vault.kv.read, so for
-// another operation they are named with that limit.
-func revealWays(id string, d *api.ApprovalRequestView) string {
-	safe := output.SafeText(id)
-	if d != nil && d.OpId == cliRevealOp {
-		return fmt.Sprintf("`meho secret read --approval %s`, POST /api/v1/approvals/%s/reveal, "+
-			"or the \"Show value\" button in the console", safe, safe)
-	}
-	return fmt.Sprintf("POST /api/v1/approvals/%s/reveal (only for a %s request also "+
-		"`meho secret read --approval %s` or the \"Show value\" button in the console)",
-		safe, cliRevealOp, safe)
+// revealWay names the one way that gives the value of the approved reveal
+// id: the value page of the web console. MEHO returns a secret value only
+// there, for every operation. The command line does not know the address
+// of the console, so it names the path of the page.
+func revealWay(id string) string {
+	return fmt.Sprintf("on the value page of the web console, /ui/secret-values/%s", output.SafeText(id))
 }
 
 // requesterFetchNote says what happens after the approve of such a request.
@@ -67,8 +56,8 @@ func requesterFetchNote(id string, d *api.ApprovalRequestView) string {
 			"run_approved_request in POST /api/v1/operations/call. Only they get the answer.", safe)
 	}
 	return fmt.Sprintf("Approved. The operation did not run. It runs once, when the person who asked "+
-		"gets the value, within the time limit (15 minutes by default): %s. After the "+
-		"time limit, they must ask again.", revealWays(id, d))
+		"gets the value, within the time limit (15 minutes by default), %s. After the "+
+		"time limit, they must ask again.", revealWay(id))
 }
 
 // approvedStep is the next step after the approve of such a request: the

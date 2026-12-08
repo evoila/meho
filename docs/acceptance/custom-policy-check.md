@@ -340,8 +340,12 @@ What makes a check pass:
 - Check 8 with a token passes only on HTTP 200 with `ok: false` and the
   mistake of the write rule itself. Checks 8 and 9 in the console count
   only the audit rows of the Admin of `CPC_ADMIN_TOKEN` for the edit of
-  `CPC_OP_WRITE`. Check 8 needs the refused console edit
-  (`/ui/connectors/registry/<connector>/operations/<op>`) with HTTP 400,
+  `CPC_OP_WRITE`. Check 8 needs the refused console edit of
+  `CPC_OP_WRITE` (`/ui/connectors/registry/<connector>/review/operation`)
+  with HTTP 400. The op id travels in the form of the edit, so the script
+  finds the row by the fields `review_connector_id` and `review_op_id` of
+  the audit row; a refused edit of another operation does not count.
+  Check 8 also needs
   the answer of the "Edit rejected" panel, no edit row of the operation, a
   risk level read back of at least `caution`, and the person's word that
   the "Edit rejected" panel said the risk level is lower than the

@@ -78,6 +78,7 @@ Wire identity across MCP and REST is the contract the CLI relies on.
 
 from __future__ import annotations
 
+import functools
 import time
 import uuid
 from contextlib import AsyncExitStack
@@ -88,9 +89,9 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, WithJsonSchema
 from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy import func, select
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, OperationGroup, PermissionVerdict
+from meho_backplane.db.models import EndpointDescriptor, OperationGroup, PermissionVerdict, Target
 from meho_backplane.operations._audit import work_ref_var
 from meho_backplane.operations._code_presence import connector_code_missing
 from meho_backplane.operations._contract import UnknownOperationError, build_operation_contract
@@ -2096,6 +2097,33 @@ async def call_operation_with_approval(
     )
 
 
+async def _service_may_read_targets(operator: Operator, target_ids: set[uuid.UUID | None]) -> bool:
+    """Whether the read scope of a service login covers every one of *target_ids*.
+
+    ``None`` stands for a walked node with no target. The read scope covers
+    it as it covers a call with no target: only with a ``no_target`` entry.
+    """
+    from meho_backplane.operations.service_read_scopes import read_scope_denial
+
+    if None in target_ids and await read_scope_denial(operator=operator, target=None) is not None:
+        return False
+
+    async with get_sessionmaker()() as session:
+        targets = (
+            await session.execute(
+                select(Target).where(
+                    Target.tenant_id == operator.tenant_id,
+                    Target.id.in_({tid for tid in target_ids if tid is not None}),
+                )
+            )
+        ).scalars()
+        rows = list(targets)
+    for target in rows:
+        if await read_scope_denial(operator=operator, target=target) is not None:
+            return False
+    return True
+
+
 async def preview_operation(
     operator: Operator,
     arguments: dict[str, Any],
@@ -2155,6 +2183,43 @@ async def preview_operation(
         target=resolved_target,
         params=params,
     )
+    # A call the policy refuses gets no topology note: no dependent names, no health.
+    # The note needs read access to the target, and to every target of the
+    # nodes it walks, whatever the verdict is: a call that waits for approval
+    # does not meet the gate's check of a service login's read scope.
+    if (
+        envelope.get("status") == "ok"
+        and envelope.get("policy_verdict") != PermissionVerdict.DENY
+        and resolved_target is not None
+        and get_settings().topology_estate_graph
+        and allowed_connectors_var.get() is None
+    ):
+        from meho_backplane.mcp.profiles import profile_admits, profile_connectors
+        from meho_backplane.operations.service_read_scopes import read_scope_denial
+        from meho_backplane.topology.advisory import build_operation_topology_advisory
+
+        if (
+            profile_connectors(operator.mcp_tool_profile) is None
+            and profile_admits(operator.mcp_tool_profile, "query_topology")
+            and (
+                operator.principal_kind is not PrincipalKind.SERVICE
+                or await read_scope_denial(operator=operator, target=resolved_target) is None
+            )
+        ):
+            advisory = await build_operation_topology_advisory(
+                operator.tenant_id,
+                target_id=getattr(resolved_target, "id", None),
+                target_name=getattr(resolved_target, "name", None),
+                params=params,
+                allow_param_anchor=True,
+                may_read_targets=(
+                    functools.partial(_service_may_read_targets, operator)
+                    if operator.principal_kind is PrincipalKind.SERVICE
+                    else None
+                ),
+            )
+            if advisory is not None:
+                envelope["topology_impact"] = advisory
     _log.info(
         "preview_operation",
         connector_id=connector_id,

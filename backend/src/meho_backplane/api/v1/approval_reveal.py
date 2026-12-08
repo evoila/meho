@@ -1,35 +1,31 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""``POST /api/v1/approvals/{id}/reveal``: the person who asked gets the value.
+"""``POST /api/v1/approvals/{id}/reveal``: the route gives no secret value.
 
-An approved secret reveal runs only here, once, for the person who sent the
-request, and only within the fetch window after the approval
-(:mod:`meho_backplane.operations.approved_reveal`). The answer holds the
-value; MEHO stores the run result without it. ``meho secret read --approval
-<id>`` calls this route.
+An approved request stored with ``reveal_secret`` runs once, when the person
+who asked presses "Show value" on its value page in the web console
+(:mod:`meho_backplane.operations.approved_reveal`). A fetch over this route
+does not come from that page. So it is refused: nothing runs, nothing is
+used up, and the answer holds no value.
 
 HTTP status codes:
 
-* 200 -- the operation ran. It may be a read, or an operation that changes
-  something (for example it creates a token). The body is the run result;
-  ``status`` says how it ended (``ok`` with the value, or an error without
-  one). When the answer holds the value, it says ``Cache-Control:
-  no-store`` and ``Pragma: no-cache``, so no browser or proxy keeps it
-  (:mod:`meho_backplane.no_store`). A run that was refused or ended with
-  an error holds no value and keeps the usual headers.
 * 403 -- the caller did not send the request.
 * 404 -- no such request in the caller's tenant.
-* 409 -- the fetch is refused and nothing ran: the request is not a reveal,
-  is not approved, was already fetched, its time passed, or its stored params
-  no longer match. ``detail`` is ``reveal_<code>: <message>``.
+* 409 -- the fetch of the person who asked is refused and nothing ran.
+  ``detail`` is ``reveal_<code>: <message>``: ``reveal_console_only`` with
+  the fixed sentence and the console address, or ``reveal_agent_refused``
+  for an agent.
 * 503 -- the fetch is refused, but MEHO could not save the audit record of
   the refusal. Nothing ran and nothing is used up. ``detail`` is the whole
   answer: ``extras.error_code`` is ``audit_commit_failed``,
   ``extras.execution_outcome`` is ``not_started`` and ``extras.retry`` is
   ``true``.
 
-The 403, 404, 409 and 503 answers carry no value, so they keep the usual headers.
+No answer carries a value, so each keeps the usual headers. The route still
+has the code for a fetch that runs (200, with ``Cache-Control: no-store``
+when the answer holds the value), but no fetch over this route reaches it.
 """
 
 from __future__ import annotations
@@ -50,9 +46,11 @@ from meho_backplane.operations.approval_queue import (
     ResultAccessForbiddenError,
 )
 from meho_backplane.operations.approved_reveal import (
+    SHOW_VALUE_STEP,
     RevealFetchRefusedError,
     fetch_approved_reveal,
 )
+from meho_backplane.operations.reveal_console_only import REVEAL_RULE_TEXT
 
 __all__ = ["router"]
 
@@ -74,13 +72,43 @@ class ApprovalRevealResult(BaseModel):
     audit_id: uuid.UUID | None
 
 
-@router.post("/{request_id}/reveal", response_model=ApprovalRevealResult)
+#: The text of the route in the API description. It says what the route does
+#: today, and it is built from the one sentence. The refusal comes before
+#: the check of the approval, so the text says nothing about whether the
+#: approval was used or is too old.
+_ROUTE_TEXT = (
+    "This route gives no secret value. A fetch by the person who asked is refused "
+    "with HTTP 409: nothing runs, and the fetch uses up nothing. `detail` starts "
+    "with `reveal_console_only` (`reveal_agent_refused` for an agent). "
+    f"{REVEAL_RULE_TEXT} The value page of the request in the web console "
+    "(`/ui/secret-values/{request_id}`) shows whether the value can still be seen. "
+    "The approved operation of the request runs only when the person who asked "
+    f"{SHOW_VALUE_STEP}."
+)
+
+
+@router.post(
+    "/{request_id}/reveal",
+    response_model=ApprovalRevealResult,
+    description=_ROUTE_TEXT,
+    responses={
+        http_status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "description": (
+                "The fetch is refused, and MEHO could not save the audit record of "
+                "the refusal. Nothing ran and nothing is used up. `detail` is the "
+                "whole answer: `extras.error_code` is `audit_commit_failed`, "
+                "`extras.execution_outcome` is `not_started` and `extras.retry` "
+                "is `true`."
+            )
+        }
+    },
+)
 async def reveal_approved_request(
     request_id: Annotated[uuid.UUID, Path()],
     response: Response,
     operator: Operator = Depends(verify_jwt_and_bind),
 ) -> ApprovalRevealResult:
-    """Run an approved secret reveal once and return the value to the person who asked."""
+    """Answer a fetch of an approved secret reveal: it is refused, so no value goes out."""
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.reveal",
         # The answer holds a secret value, and the run may change something.

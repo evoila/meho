@@ -5,15 +5,18 @@
 """Write the end-to-end test cases of the policy plan, from the plan's data file.
 
 The plan's tables are data in ``backend/tests/policy_plan/plan_tables.yaml``.
-This script turns each cell of four tables into one test case:
+This script turns each cell of five tables into one test case:
 
 * the default policy: one case per risk level and kind of caller;
 * the hard limit: one case per kind of caller, and for the agent columns
   one more case with an agent rule, and for a service agent one more with a
-  standing grant (:data:`HARD_LIMIT_COVERS`);
+  standing grant (:data:`HARD_LIMIT_COVERS`). An agent-rule case also says
+  how the runner proves that an agent rule is in force (:data:`COVER_PROOF`);
 * who approves: one case per role, risk level and relation between the
   approver and the request;
-* the rule table: one case per rule.
+* the rule table: one case per rule;
+* the level of an imported operation (``imported_level``): one case per
+  stored level and level that the confirmed facts give.
 
 Each case holds what MEHO must answer. ``policy_plan_e2e.py`` runs the cases
 against a test install and takes every expected answer from them. This
@@ -55,6 +58,13 @@ HARD_LIMIT_COVERS: dict[str, list[str]] = {
     "person": ["none"],
     "personal_agent": ["none", "agent_rule"],
     "service_agent": ["none", "agent_rule", "standing_grant"],
+}
+
+#: How the runner proves that an agent rule is in force for a kind of caller:
+#: at a level where the plan lets an admin change the answer
+#: (``admin_may_change``), a call runs, and MEHO names this rule for it.
+COVER_PROOF: dict[str, dict[str, str]] = {
+    "agent_rule": {"answer": "run", "rule": "model:agent_cell_runs"},
 }
 
 #: The rule that decides each answer of the default policy, by the names
@@ -185,18 +195,28 @@ def hard_limit_cases(plan: dict[str, Any]) -> list[dict[str, Any]]:
             # A standing grant belongs to one login: explain asks for a login
             # by its groups, which has no grant, so it cannot ask this case.
             ways = [w for w in WAYS[caller] if not (cover == "standing_grant" and w == "explain")]
-            cases.append(
-                {
-                    "id": f"hard_limit:{level}:{caller}:{cover}",
-                    "table": "hard_limit",
-                    "level": level,
-                    "caller": caller,
-                    "cover": cover,
-                    "ways": ways,
-                    "expect": expect,
-                }
-            )
+            case = {
+                "id": f"hard_limit:{level}:{caller}:{cover}",
+                "table": "hard_limit",
+                "level": level,
+                "caller": caller,
+                "cover": cover,
+                "ways": ways,
+                "expect": expect,
+            }
+            if cover in COVER_PROOF:
+                case["proof"] = {**COVER_PROOF[cover], "levels": _changeable(plan, caller)}
+            cases.append(case)
     return cases
+
+
+def _changeable(plan: dict[str, Any], caller: str) -> list[str]:
+    """The levels, lowest first, where the plan lets an admin change *caller*'s answer."""
+    return [
+        row["level"]
+        for row in plan["default_policy"]
+        if (row.get(caller) or {}).get("admin_may_change") is True
+    ]
 
 
 def _request(plan: dict[str, Any], role: str, level: str, relation: str) -> str:
@@ -253,6 +273,42 @@ def rule_table_cases(plan: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def imported_level_cases(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """One case per cell of ``imported_level``: the stored level and the level the facts give.
+
+    Each row must have one cell for each level of the plan, and no other
+    cell; else the generator stops.
+    """
+    levels = list(plan["levels"])
+    cases = []
+    for row in plan["imported_level"]["rows"]:
+        stored = row.get("stored")
+        cells = {key: value for key, value in row.items() if key != "stored"}
+        if set(cells) != set(levels):
+            raise ValueError(
+                f"the plan's row of imported_level for the stored level {stored} "
+                "does not have one cell for each level"
+            )
+        for facts in levels:
+            level = cells[facts]
+            if not isinstance(level, str) or not level:
+                raise ValueError(
+                    f"the plan has no level for an imported operation stored as {stored} "
+                    f"whose facts give {facts}"
+                )
+            cases.append(
+                {
+                    "id": f"imported_level:{stored}:{facts}",
+                    "table": "imported_level",
+                    "stored": stored,
+                    "facts": facts,
+                    "ways": ["rest_preview"],
+                    "expect": {"level": level},
+                }
+            )
+    return cases
+
+
 def preview_may_be_unavailable(plan: dict[str, Any]) -> dict[str, bool]:
     """For each level: may its preview answer ``unavailable``?
 
@@ -269,6 +325,7 @@ def generate(plan: dict[str, Any]) -> dict[str, Any]:
         + hard_limit_cases(plan)
         + approve_cases(plan)
         + rule_table_cases(plan)
+        + imported_level_cases(plan)
     )
     return {
         "levels": list(plan["levels"]),

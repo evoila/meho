@@ -138,6 +138,7 @@ from meho_backplane.operations.meta_tools import (
 )
 from meho_backplane.operations.operation_run_service import MAX_RUN_WAIT_SECONDS
 from meho_backplane.operations.requester_run_text import RUN_APPROVED_REQUEST, with_mcp_step
+from meho_backplane.operations.reveal_console_only import REVEAL_FLAG_TEXT
 from meho_backplane.recall import RECALL_KEY
 from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice
@@ -886,11 +887,7 @@ register_mcp_tool(
                     "description": (
                         "The operation's parameters. Unknown fields are "
                         "refused. Secret-named fields are hidden by default, "
-                        "and a secret read hides every value. "
-                        "`reveal_secret: true` returns the values to a "
-                        "person (audited). A service login's call, and a "
-                        "reveal on a secret read, waits for a person's "
-                        "approval first; an agent is refused."
+                        "and a secret read hides every value. " + REVEAL_FLAG_TEXT
                     ),
                 },
                 "work_ref": {

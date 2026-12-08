@@ -15,13 +15,13 @@ person who asked:
   which answers with :func:`result_waiting_for_requester` for such a request.
   So the answer to the approving person holds no secret value.
 * The operation runs when the person who asked fetches the value
-  (:func:`fetch_approved_reveal`): ``POST /api/v1/approvals/{id}/reveal``,
-  ``meho secret read --approval <id>``, or, with ``MCP_REVEAL_FETCH`` on,
-  ``call_operation`` with ``approval_request_id`` on MCP
-  (:mod:`meho_backplane.mcp.tools._call_operation_reveal`). The console's
-  value page (``/ui/secret-values/{id}``) fetches it for every operation,
-  and only after a fresh second sign-in
-  (:mod:`meho_backplane.ui.routes.secret_values`). The value goes
+  (:func:`fetch_approved_reveal`) on the console's value page
+  (``/ui/secret-values/{id}``), for every operation, and only after a
+  fresh second sign-in (:mod:`meho_backplane.ui.routes.secret_values`).
+  A fetch from any other place (``POST /api/v1/approvals/{id}/reveal``,
+  ``call_operation`` with ``approval_request_id`` on MCP) is refused and
+  uses up nothing. The
+  texts of this module name only the value page. The value goes
   only to that person, in that one answer, and the answer says
   ``Cache-Control: no-store`` (:mod:`meho_backplane.no_store`).
 * The fetch works once, and only within
@@ -87,6 +87,7 @@ if TYPE_CHECKING:
     from meho_backplane.db.models import ApprovalRequest
 
 __all__ = [
+    "SHOW_VALUE_STEP",
     "WAITING_FOR_REQUESTER",
     "RevealFetchRefusedError",
     "fetch_approved_reveal",
@@ -261,7 +262,7 @@ def result_waiting_for_requester(request: ApprovalRequest) -> OperationResult:
 def _reveal_next_step(request: ApprovalRequest, minutes: int) -> str:
     return (
         f"Approved. The operation did not run. It runs once, when the person "
-        f"who asked gets the value, within {minutes} minutes: {_reveal_ways(request)}."
+        f"who asked {_show_value_step(request)}, within {minutes} minutes."
     )
 
 
@@ -460,7 +461,7 @@ async def run_once_for_requester(
     of the request (:func:`_outside_console`), writes its row, and uses up
     nothing. The refusal leaves only after its row is saved: when the row
     cannot be saved, the answer is the audit failure error with
-    ``execution_outcome: "not_started"``, and the approval stays usable.
+    ``execution_outcome: "not_started"``, and the try uses up nothing.
 
     Raises:
         ApprovalNotFoundError: No request with this id in the caller's tenant.
@@ -681,36 +682,33 @@ def _claim_outcome(result: OperationResult) -> str:
     return "run"
 
 
-#: The one operation whose value the command line and the console fetch.
-_CLI_CONSOLE_OP: Final[str] = "vault.kv.read"
+#: What the person who asked does to run an approved request stored with
+#: ``reveal_secret``. Opening the value page runs nothing: the button on it
+#: sends the ``POST`` that runs the operation.
+SHOW_VALUE_STEP: Final[str] = 'presses "Show value" on its value page in the web console'
 
 
-def _reveal_ways(request: ApprovalRequest) -> str:
-    """The ways that give the answer of *request*, a request stored with ``reveal_secret``.
+def _show_value_step(request: ApprovalRequest) -> str:
+    """:data:`SHOW_VALUE_STEP` with the address of the value page of *request*.
 
-    The REST route for every operation, the MCP input while
-    ``MCP_REVEAL_FETCH`` is on, and the command line and the console button
-    for ``vault.kv.read`` only. The answer of an approve and the refusal of
-    ``run_approved_request`` both name these ways.
+    The page is the one place that gives the answer of a request stored with
+    ``reveal_secret``. The answer of an approve names it, and no other way.
     """
-    ways = [f"`POST /api/v1/approvals/{request.id}/reveal`"]
-    if request.op_id == _CLI_CONSOLE_OP:
-        ways.append(f"`meho secret read --approval {request.id}`")
-    if get_settings().mcp_reveal_fetch:
-        ways.append(f"`call_operation` with `approval_request_id: {request.id}` on MCP")
-    if request.op_id == _CLI_CONSOLE_OP:
-        ways.append("the 'Show value' button in the console")
-    return ways[0] if len(ways) == 1 else ", ".join(ways[:-1]) + ", or " + ways[-1]
+    return f"{SHOW_VALUE_STEP} (`/ui/secret-values/{request.id}`)"
 
 
 def _is_a_reveal_text(request: ApprovalRequest) -> str:
-    """The refusal of ``run_approved_request`` on a request stored with ``reveal_secret``."""
-    minutes = max(1, int(reveal_fetch_window().total_seconds()) // 60)
+    """The refusal of ``run_approved_request`` on a request stored with ``reveal_secret``.
+
+    The refusal comes before the check of the approval, so the approval may
+    be used up or too old. The text promises nothing about the button: it
+    names the page that shows whether the value can still be seen.
+    """
     return (
         "This approval is for a secret value; it is not run with "
-        "`run_approved_request`. Nothing ran and the approval is still usable. "
-        f"It runs once, when the person who asked gets the value, within "
-        f"{minutes} minutes: {_reveal_ways(request)}."
+        "`run_approved_request`. Nothing ran, and this call used up nothing. "
+        "The value page of the request in the web console "
+        f"(`/ui/secret-values/{request.id}`) shows whether the value can still be seen."
     )
 
 

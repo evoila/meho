@@ -161,20 +161,89 @@
       <div id="topology-refresh-result" data-test="refresh-result-slot" class="empty:hidden"></div>
     {% endif %}
 
+    {# ---------- Live Sensor Health & Propagated Impact ---------- #}
+    {% set _nh = node_health | default(none) %}
+    {% if _nh and (_nh.sensor_count > 0 or _nh.propagated_state != "none") %}
+      <section
+        aria-label="Live sensor health"
+        class="rounded-box border p-3 text-xs space-y-2 {% if _nh.effective_state == 'critical' %}border-error/40 bg-error/5{% elif _nh.effective_state == 'warning' %}border-warning/40 bg-warning/5{% else %}border-success/30 bg-success/5{% endif %}"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-semibold uppercase tracking-wide text-subtle">Live health</span>
+          {% if _nh.effective_state == "critical" %}
+            {{ badge("critical", variant="error", size="xs") }}
+          {% elif _nh.effective_state == "warning" %}
+            {{ badge("warning", variant="warning", size="xs") }}
+          {% elif _nh.effective_state == "ok" %}
+            {{ badge("healthy", variant="success", size="xs") }}
+          {% else %}
+            {{ badge(_nh.effective_state, variant="quiet", size="xs") }}
+          {% endif %}
+        </div>
+
+        {% if _nh.propagated_state in ("critical", "warning") and _nh.propagated_from %}
+          <p class="text-xs leading-snug text-base-content">
+            <span class="font-medium">Impacted by upstream:</span>
+            <span class="font-mono">{{ _nh.propagated_from | join(", ") }}</span>
+          </p>
+        {% endif %}
+
+        {% if _nh.sensors %}
+          <ul class="space-y-1.5">
+            {% for sensor in _nh.sensors %}
+              <li class="flex items-center justify-between gap-2 rounded bg-base-100/80 px-2 py-1.5 border border-base-300/60">
+                <div class="min-w-0">
+                  <div class="truncate font-medium text-base-content">{{ sensor.name }}</div>
+                  <div class="truncate font-mono text-[0.7rem] text-subtle">
+                    {{ sensor.op_id }}{% if sensor.last_value is not none %} &middot; value: {{ sensor.last_value }}{% endif %}
+                  </div>
+                </div>
+                <span class="shrink-0">
+                  {% if sensor.state == "critical" %}
+                    {{ badge("critical", variant="error", size="xs") }}
+                  {% elif sensor.state == "warning" %}
+                    {{ badge("warning", variant="warning", size="xs") }}
+                  {% elif sensor.state == "ok" %}
+                    {{ badge("ok", variant="success", size="xs") }}
+                  {% else %}
+                    {{ badge(sensor.state, variant="quiet", size="xs") }}
+                  {% endif %}
+                </span>
+              </li>
+            {% endfor %}
+          </ul>
+          <div class="text-right">
+            <a href="/ui/sensors" class="link link-primary text-[0.72rem]">Manage sensors &rarr;</a>
+          </div>
+        {% endif %}
+      </section>
+    {% endif %}
+
+    {# ---------- Canonical Identities (IP / MAC / FQDN / BIOS UUID) ---------- #}
+    {% if identities %}
+      <section aria-label="Canonical identities" class="space-y-1.5">
+        <h3 class="text-xs font-semibold uppercase tracking-wide text-subtle">Identities</h3>
+        <div class="flex flex-wrap gap-1.5">
+          {% for key_type, key_value in identities %}
+            <span class="badge badge-outline badge-xs gap-1 font-mono text-[0.7rem] py-2">
+              <span class="text-subtle">{{ key_type }}:</span>
+              <span>{{ key_value }}</span>
+            </span>
+          {% endfor %}
+        </div>
+      </section>
+    {% endif %}
+
     {# ---------- Properties ---------- #}
     <section aria-label="Node properties">
       <h3 class="text-sm font-semibold uppercase text-subtle">Properties</h3>
-      <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-sm">
+      <dl class="mt-1 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-sm">
         <dt class="text-subtle">Kind</dt>
         <dd>{{ node.kind }}</dd>
         <dt class="text-subtle">Name</dt>
-        <dd class="font-mono">{{ node.name }}</dd>
+        <dd class="font-mono [overflow-wrap:anywhere]">{{ node.name }}</dd>
         <dt class="text-subtle">Discovered by</dt>
         <dd>{{ node.discovered_by }}</dd>
-        {#- Console-standard timestamp format (matches the table surface):
-            the machine-readable ISO stays in the ``datetime`` attribute; the
-            display uses ``%Y-%m-%d %H:%M UTC``. Timestamps are stored
-            tz-aware UTC. -#}
         <dt class="text-subtle">First seen</dt>
         <dd>
           <time datetime="{{ node.first_seen.isoformat() }}">{{ node.first_seen.strftime("%Y-%m-%d %H:%M UTC") }}</time>
@@ -185,6 +254,10 @@
             <time datetime="{{ node.last_seen.isoformat() }}">{{ node.last_seen.strftime("%Y-%m-%d %H:%M UTC") }}</time>
           {% else %}<span class="text-subtle">—</span>{% endif %}
         </dd>
+        {% for prop_label, prop_val in structured_props | default([]) %}
+          <dt class="text-subtle">{{ prop_label }}</dt>
+          <dd class="font-mono text-xs self-center [overflow-wrap:anywhere]">{{ prop_val }}</dd>
+        {% endfor %}
       </dl>
       {% if node.properties %}
         <details class="mt-2">
@@ -205,9 +278,13 @@
             <li id="topology-edge-row-{{ edge.id }}" class="flex items-center gap-2">
               {{ badge(edge.kind, variant="outline", size="xs") }}
               <span class="text-subtle">&rarr;</span>
-              <span class="font-mono">{{ edge.to_endpoint.name }}</span>
+              <span class="font-mono [overflow-wrap:anywhere]">{{ edge.to_endpoint.name }}</span>
               {{ badge(edge.to_endpoint.kind, variant="quiet", size="xs") }}
-              <span class="text-xs text-subtle">({{ edge.source }})</span>
+              {% if edge.stitched %}
+                {{ badge("stitched", variant="primary", size="xs") }}
+              {% else %}
+                <span class="text-xs text-subtle">({{ edge.source }})</span>
+              {% endif %}
               {% if is_tenant_admin and edge.source == "curated" %}
                 {{ _edge_remove_control(edge, csrf_token) }}
               {% endif %}
@@ -232,7 +309,11 @@
               {{ badge(edge.from_endpoint.kind, variant="quiet", size="xs") }}
               <span class="text-subtle">&rarr;</span>
               {{ badge(edge.kind, variant="outline", size="xs") }}
-              <span class="text-xs text-subtle">({{ edge.source }})</span>
+              {% if edge.stitched %}
+                {{ badge("stitched", variant="primary", size="xs") }}
+              {% else %}
+                <span class="text-xs text-subtle">({{ edge.source }})</span>
+              {% endif %}
               {% if is_tenant_admin and edge.source == "curated" %}
                 {{ _edge_remove_control(edge, csrf_token) }}
               {% endif %}
@@ -276,8 +357,14 @@
        Hands off to the T3 graph view; the URL contract is fixed
        here so the link works as soon as T3 (#882) lands.
     #}
-    <footer class="mt-2 flex justify-end gap-2">
-      {#- History deep-link (Task #1955) -- the per-resource temporal walk. -#}
+    <footer class="mt-2 flex flex-wrap justify-end gap-2">
+      <button
+        type="button"
+        class="btn btn-outline btn-xs hidden"
+        data-action="highlight-impact"
+      >
+        Highlight impact
+      </button>
       <a
         href="{{ history_href }}"
         class="btn btn-ghost btn-xs"

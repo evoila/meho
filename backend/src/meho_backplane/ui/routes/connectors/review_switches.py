@@ -17,11 +17,16 @@ operations in the web console:
 
 Route inventory::
 
-    PUT   /ui/connectors/registry/{connector_id}/review/tenant-setting/operations/{op_id:path}
+    PUT   /ui/connectors/registry/{connector_id}/review/tenant-setting/operation
     PUT   /ui/connectors/registry/{connector_id}/review/tenant-setting/groups/{group_key}
-    PATCH /ui/connectors/registry/{connector_id}/review/ungrouped/{op_id:path}
+    PATCH /ui/connectors/registry/{connector_id}/review/ungrouped/operation
 
 The routes are console routes: they stay out of the generated API schema.
+The two routes of one operation read the op id from the required form
+field ``op_id`` of the row, never from the path: a browser and a proxy
+change signs like ``./``, ``//`` and ``%2F`` in a path. The audit row of
+each of these two requests names the connector and the op id
+(:func:`~meho_backplane.ui.routes.connectors.review_drawer.name_op_in_audit_row`).
 
 Each route asks for what the "enabled / disabled" button of an operation
 row asks for: a console session, the CSRF token, and the Admin role of the
@@ -34,6 +39,14 @@ builds no second write.
 **Each write is one step.** One transaction takes the lock of an import of
 the connector, and then:
 
+* finds the connector of a tenant setting with the function the REST
+  routes of the tenant settings use
+  (:func:`~meho_backplane.operations.tenant_operation_settings.connector_of_a_call`):
+  the connector that a call of the id runs. An id that no call reaches
+  finds no connector, and an id that two stored connectors have is
+  refused with a line that names each of them. An id that the drawer
+  reads as another connector than a call does, or cannot read, is refused
+  too: the drawer cannot show that connector.
 * finds the copy: the one the ``prefer`` value of the drawer names
   (:mod:`~meho_backplane.ui.routes.connectors.review_copy`), else the only
   copy of the id. A request that names no copy of an id stored in more than
@@ -43,10 +56,17 @@ the connector, and then:
   A row of the list "Operations in no group" must be an operation that list
   shows; a row of a group must be in that group. The form of a tenant
   setting says where the row was: ``row=ungrouped`` or ``group=<group key>``.
+* for a switch of one operation, checks that the stored install default and
+  tenant setting are the ones the page showed. The form sends them as
+  ``shown_default`` (``on`` / ``off``) and ``shown_setting`` (``on`` /
+  ``off`` / ``default``).
 * stores the setting and its audit row.
 
 A click that fails one of these steps gets a panel that says why, and
-nothing is stored: no setting and no audit row.
+nothing is stored: no setting and no audit row. A click on a row whose
+stored state is not the shown one gets the row again, with the stored state
+and one line that says the setting changed. The switches of that new row
+ask first where a click turns the operation on.
 
 **After a switch in no group** the answer is the whole "not confirmed"
 table again
@@ -59,7 +79,8 @@ check value is refused.
 
 A tenant setting form sends ``enabled`` as ``on``, ``off`` or ``default``;
 the switch in no group sends ``is_enabled`` as ``true`` or ``false``. Any
-other value is a hand-made request and gets ``422``.
+other value is a hand-made request and gets ``422``, and so does a switch
+of one operation without its op id or without the two shown values.
 """
 
 from __future__ import annotations
@@ -82,8 +103,12 @@ from meho_backplane.operations.ingest.exceptions import (
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.ingest.shown_rows import RowNotAsShownError
 from meho_backplane.operations.tenant_operation_settings import (
+    ConnectorIdAmbiguousError,
+    DrawerCannotShowConnectorError,
+    ShownSetting,
     TenantOperationSettingNotFoundError,
     TenantOwnsConnectorError,
+    TenantSettingChangedError,
 )
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
@@ -99,9 +124,11 @@ from meho_backplane.ui.routes.connectors.review_copy import (
 from meho_backplane.ui.routes.connectors.review_drawer import (
     _render_edit_rejected,
     _render_edited_row,
+    _render_error_panel,
     _validate_connector_id,
     _validate_group_key,
     _validate_op_id,
+    name_op_in_audit_row,
     render_group_body,
 )
 from meho_backplane.ui.routes.connectors.review_ungrouped_rows import render_ungrouped_row
@@ -126,6 +153,8 @@ _UNGROUPED_RESULT_SLOT: Final[str] = "next [data-ungrouped-op-result]"
 #: The refusals of a tenant setting; nothing is stored.
 _SETTING_REFUSALS: Final = (
     TenantOwnsConnectorError,
+    ConnectorIdAmbiguousError,
+    DrawerCannotShowConnectorError,
     TenantOperationSettingNotFoundError,
     RowNotAsShownError,
     AmbiguousConnectorScopeError,
@@ -146,6 +175,22 @@ def _parse_tenant_setting(value: str | None) -> bool | None:
             detail=f"enabled must be 'on', 'off' or 'default', got {value or ''!r}",
         )
     return _TENANT_SETTING_VALUES[value]
+
+
+def _parse_shown(shown_default: str | None, shown_setting: str | None) -> ShownSetting:
+    """Turn the two submitted shown values into what the page showed; refuse any other text."""
+    if shown_default not in ("on", "off") or shown_setting not in _TENANT_SETTING_VALUES:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "send shown_default ('on' or 'off') and shown_setting ('on', 'off' or "
+                "'default'): the values the row showed"
+            ),
+        )
+    return ShownSetting(
+        default_enabled=shown_default == "on",
+        tenant_enabled=_TENANT_SETTING_VALUES[shown_setting],
+    )
 
 
 def _parse_is_enabled(value: str | None) -> bool:
@@ -203,6 +248,7 @@ async def submit_op_tenant_setting(
     op_id: str,
     enabled: bool | None,
     shown_group: str | None,
+    shown: ShownSetting,
     session_ctx: UISessionContext,
     operator: Operator,
     prefer: CopyName | None,
@@ -211,19 +257,33 @@ async def submit_op_tenant_setting(
 
     ``enabled=None`` removes the setting, so the tenant uses the install
     default. *shown_group* is the group the page showed the row in;
-    ``None`` is a row of the list "Operations in no group". The write is
+    ``None`` is a row of the list "Operations in no group". *shown* is the
+    install default and the tenant setting the row showed. The write is
     one step
     (:meth:`~meho_backplane.operations.ingest.service.ReviewService.set_shown_tenant_setting`).
-    A refusal (a tenant with its own copy of the connector, an operation
+    A refusal (a tenant with its own copy of the connector, a connector id
+    that no call reaches or that two stored connectors have, an operation
     that is not where the page showed it, an unknown operation) is a panel
-    in the row, and nothing is stored.
+    in the row, and nothing is stored. When the stored state is not the
+    shown one, nothing is stored either, and the answer is the row again
+    with the stored state and one line that says so. When the setting is
+    stored and the drawer cannot show the row again, a panel says that the
+    setting is stored.
     """
     _validate_connector_id(connector_id)
     _validate_op_id(op_id)
+    state_changed: str | None = None
     try:
         await ReviewService(operator).set_shown_tenant_setting(
-            connector_id, op_id=op_id, group_key=shown_group, enabled=enabled, prefer=prefer
+            connector_id,
+            op_id=op_id,
+            group_key=shown_group,
+            enabled=enabled,
+            prefer=prefer,
+            shown=shown,
         )
+    except TenantSettingChangedError as exc:
+        state_changed = exc.message
     except _SETTING_REFUSALS as exc:
         refused = await _setting_refused(request, exc, connector_id=connector_id, operator=operator)
         if isinstance(refused, HTMLResponse):
@@ -234,7 +294,9 @@ async def submit_op_tenant_setting(
             )
         return _render_edit_rejected(request, message=refused, status_code=400)
     _log.info(
-        "ui_connector_review_tenant_setting_set",
+        "ui_connector_review_tenant_setting_not_as_shown"
+        if state_changed
+        else "ui_connector_review_tenant_setting_set",
         connector_id=connector_id,
         op_id=op_id,
         tenant_enabled=enabled,
@@ -249,15 +311,33 @@ async def submit_op_tenant_setting(
             operator=operator,
             session_ctx=session_ctx,
             prefer=prefer,
+            state_changed=state_changed,
         )
-    return await _render_edited_row(
+    try:
+        row: HTMLResponse | None = await _render_edited_row(
+            request,
+            connector_id=connector_id,
+            op_id=op_id,
+            warnings=[],
+            session_ctx=session_ctx,
+            operator=operator,
+            prefer=prefer,
+            state_changed=state_changed,
+        )
+    except HTTPException:
+        if state_changed:
+            raise
+        row = None
+    if row is not None and (state_changed or row.status_code == 200):
+        return row
+    return _render_error_panel(
         request,
-        connector_id=connector_id,
-        op_id=op_id,
-        warnings=[],
-        session_ctx=session_ctx,
-        operator=operator,
-        prefer=prefer,
+        title="Switched",
+        message=(
+            f"The setting of {op_id!r} is stored, but the review drawer cannot show "
+            f"its row in {connector_id!r} now. Open the drawer again."
+        ),
+        status_code=200,
     )
 
 
@@ -276,6 +356,8 @@ async def submit_group_tenant_setting(
     The write is one step
     (:meth:`~meho_backplane.operations.ingest.service.ReviewService.set_shown_tenant_setting`).
     A refusal is a panel next to the group's switches, and nothing is stored.
+    When the setting is stored and the drawer cannot show the group again,
+    a panel says that the setting is stored.
     """
     _validate_connector_id(connector_id)
     _validate_group_key(group_key)
@@ -298,7 +380,7 @@ async def submit_group_tenant_setting(
         tenant_id=str(operator.tenant_id),
         operator_sub=operator.sub,
     )
-    return await render_group_body(
+    body = await render_group_body(
         request,
         connector_id=connector_id,
         group_key=group_key,
@@ -306,6 +388,17 @@ async def submit_group_tenant_setting(
         operator=operator,
         is_tenant_admin=True,
         prefer=prefer,
+    )
+    if body.status_code == 200:
+        return body
+    return confirm_panel(
+        request,
+        title="Switched",
+        message=(
+            f"The setting of the group {group_key!r} is stored, but the review drawer "
+            f"cannot show the group of {connector_id!r} now. Open the drawer again."
+        ),
+        target=_GROUP_RESULT_SLOT,
     )
 
 
@@ -394,21 +487,24 @@ def _refusal_text(exc: HTTPException) -> str:
 async def _op_tenant_setting_handler(
     request: Request,
     connector_id: str,
-    op_id: str,
+    op_id: str = Form(min_length=1),
     enabled: str | None = Form(default=None),
     row: str | None = Form(default=None),
     group: str | None = Form(default=None),
+    shown_default: str | None = Form(default=None),
+    shown_setting: str | None = Form(default=None),
     prefer: CopyName | None = _prefer_query,
     session_ctx: UISessionContext = _require_operator_dep,
     operator: Operator = _require_admin_dep,
 ) -> HTMLResponse:
-    """``PUT .../review/tenant-setting/operations/{op_id:path}`` -- one operation."""
+    """``PUT .../review/tenant-setting/operation`` -- one operation, named in the form."""
     return await submit_op_tenant_setting(
         request,
         connector_id=connector_id,
         op_id=op_id,
         enabled=_parse_tenant_setting(enabled),
         shown_group=_parse_shown_group(row, group),
+        shown=_parse_shown(shown_default, shown_setting),
         session_ctx=session_ctx,
         operator=operator,
         prefer=prefer,
@@ -439,13 +535,13 @@ async def _group_tenant_setting_handler(
 async def _ungrouped_switch_handler(
     request: Request,
     connector_id: str,
-    op_id: str,
+    op_id: str = Form(min_length=1),
     is_enabled: str | None = Form(default=None),
     prefer: CopyName | None = _prefer_query,
     session_ctx: UISessionContext = _require_operator_dep,
     operator: Operator = _require_admin_dep,
 ) -> HTMLResponse:
-    """``PATCH .../review/ungrouped/{op_id:path}`` -- one operation in no group."""
+    """``PATCH .../review/ungrouped/operation`` -- one operation in no group, named in the form."""
     return await submit_ungrouped_switch(
         request,
         connector_id=connector_id,
@@ -461,18 +557,19 @@ def build_review_switch_router() -> APIRouter:
     """Construct the router of the drawer's switches.
 
     The umbrella router includes it before the ``GET /ui/connectors/{name}``
-    detail route. Its paths start with ``.../{connector_id}/review/``, so
-    they never meet the per-op edit ``.../{connector_id}/operations/{op_id:path}``.
-    The routes are console routes and stay out of the generated API schema.
+    detail route. No path holds an op id: the two routes of one operation
+    read it from the form. The routes are console routes and stay out of
+    the generated API schema.
     """
     router = APIRouter(tags=["ui-connectors"])
     router.add_api_route(
-        "/ui/connectors/registry/{connector_id}/review/tenant-setting/operations/{op_id:path}",
+        "/ui/connectors/registry/{connector_id}/review/tenant-setting/operation",
         _op_tenant_setting_handler,
         methods=["PUT"],
         name="ui_connectors_registry_review_op_tenant_setting",
         response_class=HTMLResponse,
         include_in_schema=False,
+        dependencies=[Depends(name_op_in_audit_row)],
     )
     router.add_api_route(
         "/ui/connectors/registry/{connector_id}/review/tenant-setting/groups/{group_key}",
@@ -483,11 +580,12 @@ def build_review_switch_router() -> APIRouter:
         include_in_schema=False,
     )
     router.add_api_route(
-        "/ui/connectors/registry/{connector_id}/review/ungrouped/{op_id:path}",
+        "/ui/connectors/registry/{connector_id}/review/ungrouped/operation",
         _ungrouped_switch_handler,
         methods=["PATCH"],
         name="ui_connectors_registry_review_ungrouped_switch",
         response_class=HTMLResponse,
         include_in_schema=False,
+        dependencies=[Depends(name_op_in_audit_row)],
     )
     return router

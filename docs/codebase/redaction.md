@@ -626,7 +626,8 @@ The same rule serves the places that had a list of their own:
   still hide it. The trace hides it too.
 - The Keycloak read results (`redact_secret_fields`) hide only the Keycloak
   field names. The dispatcher hides the shared names in the normal answer
-  and keeps their values, so `reveal_secret: true` still returns them.
+  and keeps their values, so a call with `reveal_secret: true` from a
+  value page of the web console still gets them.
 - The secret query names of a link (`redaction/url_secret.py::is_secret_query_name`)
   are its own last words plus every name the shared rule marks.
 - The pfSense config read (`connectors/pfsense/redaction_names.py`)
@@ -950,10 +951,12 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   `agent_reveal_refused` and its text. A person's token and a service
   login get the reason code `reveal_console_only` and one fixed sentence
   with the address of the console. That text names no operation, target
-  or tenant, has no link, and gets no team knowledge block. The
-  `reveal_console_only` refusal leaves only after its audit row is saved:
-  when the row cannot be saved, the caller gets `audit_commit_failed` with
-  `execution_outcome: "not_started"` and `retry: true`. A re-run of a
+  or tenant, has no link, and gets no team knowledge block. Every refusal
+  of a call with the flag leaves only after its audit row is saved, for
+  every kind of caller: an agent, a hosted agent run, a person's token
+  and a service login. When the row cannot be saved, the caller gets
+  `audit_commit_failed` with `execution_outcome: "not_started"` and
+  `retry: true`, and not the refusal. A re-run of a
   failed approved request (`POST /api/v1/approvals/{id}/rerun`) whose
   params send the flag is refused the same way, before the claim, and
   nothing runs. A call that is rate-limited, or has wrong params, gets that
@@ -978,6 +981,64 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   once, when the person who asked fetches the value, the stored run result
   has no value, and "run again" refuses it
   ([approvals.md](approvals.md#an-approved-secret-reveal-runs-when-the-person-who-asked-fetches-it)).
+- **The texts about `reveal_secret`.** The rule is one sentence with one
+  home in the code, `reveal_console_only.REVEAL_RULE_TEXT`: "MEHO shows
+  secret values only in the web console, to a signed-in person." Every
+  text that talks about the flag is built from it and promises no value:
+  - the refusal of a person's token and a service login
+    (`REVEAL_CONSOLE_ONLY_TEXT`: the sentence, "Nothing ran." and the
+    address of the console);
+  - the `params` text of `call_operation` and the approval step of the
+    call flow guide (`REVEAL_FLAG_TEXT`: "A call with `reveal_secret: true`
+    is refused and does not run." and the sentence);
+  - the description of `vault.kv.read` (`REVEAL_OUTSIDE_CONSOLE_TEXT`: "A
+    call with `reveal_secret: true` outside the web console is refused: it
+    does not run and returns no value." and the sentence). The Operations
+    page of the web console shows this description too, so it also says
+    that a signed-in person can ask there, and that after a second person
+    approves, the person who asked presses "Show value" on the value page
+    and sees the values once. The person who approved cannot: the value
+    page answers 404 to anyone but the person who asked. The other texts
+    of the operation say that the values are hidden by default;
+  - the short `params` text of `call_operation` under
+    `MCP_SHORT_TOOL_TEXTS` (`REVEAL_FLAG_SHORT_TEXT`, a shorter form,
+    because that text has a size limit);
+  - the answer to a call with the flag and `async: true`
+    (`_secret_values.REVEAL_NOT_IN_BACKGROUND`), and the text of the
+    `approval_request_id` input while `MCP_REVEAL_FETCH` is on;
+  - the texts of `POST /api/v1/operations/call` and of `POST
+    /api/v1/approvals/{id}/reveal` in the OpenAPI file. Both are built
+    from the constant: the part of the call route is added to its
+    docstring (`_with_reveal_text` in `api/v1/operations.py`), and the
+    fetch route has a `description` that says the route gives no value
+    and that a fetch uses up nothing. The route refuses before it checks
+    the approval, so the text does not say whether the approval was used
+    or is too old: it names the value page, which shows whether the value
+    can still be seen. The refusal of `run_approved_request` on such a
+    request says the same ("this call used up nothing");
+  - the note of a run approval that lists `vault.kv.read`
+    (`operations/run_approval_notes.py`).
+
+  The forms say "refused" and "does not run", and nothing about reading,
+  so they are true for every operation, also for one that changes
+  something. The texts of an approved request (the answer to the approver,
+  the refusal of `run_approved_request`, the status answer on MCP and the
+  text of `meho_approvals_get`) name only the value page of the web
+  console, and the button on it: the operation runs when the person who
+  asked presses "Show value" there, not when the page is opened
+  (`approved_reveal.SHOW_VALUE_STEP`). The text an agent gets for a
+  refused call stays the one of release v0.49.0.
+  `tests/cross/test_reveal_secret_texts.py` reads every text in the source
+  outside the console pages, every tool text under each mix of the four
+  switches that change it, and every text of the published API
+  description (`cli/api/openapi.json`). It fails when a text says that a
+  value is returned, shown, seen, read or fetched outside the web
+  console, also when the sentence names the web console next to the
+  command line, REST or MCP. It also fails when the sentence is written a
+  second time: in a text or a docstring of the source, or in a published
+  text that is not the one the route has now. And it fails when a text
+  names another person than the one who asked at "Show value", or when
+  one of these refusals says that the approval is still usable.
 - **Audit stamp.** `reveal_secret_var` (bound with the same token/finally
   discipline as `policy_decision_var`) lands as `payload['reveal_secret']`
   on the audit row of every secret read (`True` = values asked for,

@@ -31,6 +31,9 @@ Tags are not read: a search answer does not show them.
 The released texts of ``winsrv.service.start``, ``winsrv.service.restart``
 and ``msad.group.add-member`` are true for their facts, so a test keeps
 them as they are.
+
+The test also fails when one of the operations in :data:`MUST_BE_READ`
+was not read: its own texts, or the text of its group.
 """
 
 from __future__ import annotations
@@ -71,10 +74,13 @@ RUNS_AT_ONCE = re.compile(
     re.IGNORECASE,
 )
 
-#: A promise that a change can be undone.
+#: A promise that a change can be undone. "Reversing either" is a hit as a
+#: whole phrase. "Reversing" alone is not, because "MEHO has no way of
+#: reversing this change" is a true warning. "Reverse" is not, because "a
+#: reverse lookup zone" promises nothing.
 CAN_BE_UNDONE = re.compile(
     r"(?<!\bnot )(?<!\bnon-)\b(?:can be undone|reversible|recoverable|can be restored"
-    r"|(?:turns?|turn) it on again)\b",
+    r"|(?:turns?|turn) it on again|reversing either|re-enable to restore)\b",
     re.IGNORECASE,
 )
 
@@ -104,6 +110,28 @@ LEVEL_NEXT_TO_NAME = re.compile(
 ALLOWED_VENDOR_FACTS: tuple[str, ...] = (
     # Vault keeps a soft-deleted version; Vault's own undelete brings it back.
     "Soft-delete is reversible via Vault's undelete path",
+)
+
+#: The operations whose texts were wrong before. The test fails when one of
+#: them is not read, so a registration that leaves one out does not pass.
+MUST_BE_READ: frozenset[str] = frozenset(
+    {
+        "linux.service.control",
+        "msad.computer.unjoin",
+        "msad.group.remove-member",
+        "msad.user.disable",
+        "mssql.backup.database",
+        "pfsense.route.static.add",
+        "pfsense.user.disable",
+        "topology.annotate",
+        "topology.bulk_import",
+        "topology.create_node",
+        "topology.delete_node",
+        "topology.unannotate",
+        "vault.kv.patch",
+        "winsrv.feature.remove",
+        "winsrv.service.stop",
+    }
 )
 
 _SENTENCE_END = re.compile(r"(?<=[.!?;])\s+")
@@ -199,6 +227,31 @@ def _named(sentence: str, by_id: dict[str, EndpointDescriptor], own: str) -> lis
     return sorted(name for name in names if name in by_id and name != own)
 
 
+def _texts(
+    ops: list[EndpointDescriptor], groups: list[OperationGroup]
+) -> Iterator[tuple[str, str, list[EndpointDescriptor], bool]]:
+    """Every text the check reads: where, the text, its operations, group text or not."""
+    for op in ops:
+        texts = [op.summary or "", op.description or ""]
+        texts += _strings(op.llm_instructions or {})
+        texts += _strings(op.parameter_schema or {})
+        for text in texts:
+            yield op.op_id, text, [op], False
+    for group in groups:
+        members = [op for op in ops if op.group_id == group.id]
+        yield f"group {group.impl_id} {group.group_key}", group.when_to_use, members, True
+
+
+def not_read(ops: list[EndpointDescriptor], groups: list[OperationGroup]) -> list[str]:
+    """The operations of :data:`MUST_BE_READ` with no own text or no group text read."""
+    own: set[str] = set()
+    in_group: set[str] = set()
+    for _where, text, about, group in _texts(ops, groups):
+        if text.strip():
+            (in_group if group else own).update(op.op_id for op in about)
+    return sorted(MUST_BE_READ - (own & in_group))
+
+
 def text_problems(
     ops: list[EndpointDescriptor], groups: list[OperationGroup]
 ) -> dict[str, list[str]]:
@@ -225,15 +278,8 @@ def text_problems(
         if problems:
             found.setdefault(where, []).extend(problems)
 
-    for op in ops:
-        texts = [op.summary or "", op.description or ""]
-        texts += _strings(op.llm_instructions or {})
-        texts += _strings(op.parameter_schema or {})
-        for text in texts:
-            check(op.op_id, text, [op], group=False)
-    for group in groups:
-        members = [op for op in ops if op.group_id == group.id]
-        check(f"group {group.impl_id} {group.group_key}", group.when_to_use, members, group=True)
+    for where, text, about, group in _texts(ops, groups):
+        check(where, text, about, group=group)
     return found
 
 
@@ -261,9 +307,22 @@ def test_the_patterns_match_phrases_not_words() -> None:
         "It only adds or overwrites top-level fields.",
     ):
         assert not NEVER_DELETES.search(text), text
-    for text in ("Recoverable.", "It can be undone.", "enable turns it on again"):
+    for text in (
+        "Recoverable.",
+        "It can be undone.",
+        "enable turns it on again",
+        "adding a route, or reversing either for a teardown",
+        "the object is retained (re-enable to restore trust)",
+    ):
         assert CAN_BE_UNDONE.search(text), text
-    for text in ("It cannot be undone.", "irreversible", "unrecoverable", "not reversible"):
+    for text in (
+        "It cannot be undone.",
+        "irreversible",
+        "unrecoverable",
+        "not reversible",
+        "a reverse lookup zone",
+        "MEHO has no way of reversing this change.",
+    ):
         assert not CAN_BE_UNDONE.search(text), text
     assert LEVEL_FIELD.findall("not destructive; safety_level=caution") == ["caution"]
     vendor = "Soft-delete is reversible via Vault's undelete path; the data is retained."
@@ -309,6 +368,25 @@ def test_named_operations_and_group_texts_are_checked_with_the_right_facts() -> 
     assert text_problems([gone], [group]) == {
         "x.item.remove": ["'only adds or overwrites a field' but x.item.remove declares deletes"]
     }
+
+
+def test_an_operation_that_is_not_read_is_named() -> None:
+    def rows(leave_out: str = "") -> tuple[list[EndpointDescriptor], list[OperationGroup]]:
+        group = OperationGroup(id=uuid.uuid4(), impl_id="x", group_key="all")
+        group.when_to_use = "Use for every operation."
+        ops = [
+            EndpointDescriptor(op_id=op_id, summary="It does one thing.", group_id=group.id)
+            for op_id in sorted(MUST_BE_READ)
+            if op_id != leave_out
+        ]
+        return ops, [group]
+
+    assert not_read(*rows()) == []
+    assert not_read(*rows(leave_out="vault.kv.patch")) == ["vault.kv.patch"]
+    ops, groups = rows()
+    assert not_read(ops, []) == sorted(MUST_BE_READ)
+    next(op for op in ops if op.op_id == "winsrv.service.stop").summary = " "
+    assert not_read(ops, groups) == ["winsrv.service.stop"]
 
 
 def test_start_keeps_its_released_texts() -> None:
@@ -372,6 +450,8 @@ async def test_operation_and_group_texts_promise_only_what_the_facts_allow() -> 
     ops, groups = await _registered()
     assert ops, "no operation was registered"
     assert groups, "no operation group was registered"
+    missing = not_read(ops, groups)
+    assert not missing, f"the texts of these operations were not read: {missing}"
     found = text_problems(ops, groups)
     assert not found, (
         "a text promises what the declared facts do not allow; take the "

@@ -5126,7 +5126,7 @@
           "operations"
         ],
         "summary": "Post Call",
-        "description": "Invoke :func:`~meho_backplane.operations.dispatch` for an op id.\n\nDelegates to :func:`call_operation`. The dispatcher contract is\n\"always return a structured result\"; errors land in the result\nenvelope (``status='error'`` + ``extras.error_code``) rather than\nHTTP 4xx. The route returns 200 on a structured-error envelope so\ncallers see the dispatcher's error_code in ``extras``.\n\nAsync governed dispatch (#3079): when the body carries ``async: true``\nthe route does **not** dispatch inline. It creates a durable\n``operation_run`` row, launches the governed dispatch on a background\ntask, and returns HTTP 202 + the run handle immediately \u2014\n``{\"run_id\", \"status\": \"pending\", \"async\": true}``. The caller polls /\ncancels via ``/api/v1/operations/runs/{handle}``; the completed\n``OperationResult`` envelope is persisted on the run, so a dropped\nresponse never loses the outcome (the motivating incident: an 83s\nvendor call whose 200 was lost in transit). Default (``async`` absent /\nfalse) is byte-identical to the pre-#3079 synchronous path below.\n\nTarget-failure contract (#136, completed by #2110 Option A): **every**\ntarget-failure mode returns HTTP 200 + the dispatcher envelope \u2014 a\nmissing / empty / ``name``-less target is\n``extras.error_code=\"target_required\"``, a ``target`` of a wrong JSON\ntype (e.g. ``target: 12345``) is\n``extras.error_code=\"target_invalid_type\"`` (carrying\n``extras.received_type``), a supplied name that resolves to no live\ntarget is ``extras.error_code=\"no_target\"``, and a name matching more\nthan one target (alias collision) is\n``extras.error_code=\"ambiguous_target\"`` \u2014 the resolution codes carry\nthe candidate ``matches``. No target-failure mode returns a 4xx: a\nconsumer's error handling is a single switch on ``extras.error_code``.\n\nCaller gone (#3696): on the synchronous path a client that disconnects\ndoes not stop the operation. It runs to the end, and its audit row\ncarries ``payload.caller_gone_at``. Use ``async: true`` for long work.\n\nRevealed values (#6273): when the answer carries values a person asked\nto see (``reveal_secret: true``), it says ``Cache-Control: no-store``\nand ``Pragma: no-cache`` (:mod:`meho_backplane.no_store`). Other\nanswers keep their usual headers. A reveal call cannot run in the\nbackground: ``reveal_secret: true`` with ``async: true`` is refused as\nbad input (``error_code=\"reveal_secret_with_async\"``). It runs at once,\nor through an approval.",
+        "description": "Invoke :func:`~meho_backplane.operations.dispatch` for an op id.\n\nDelegates to :func:`call_operation`. The dispatcher contract is\n\"always return a structured result\"; errors land in the result\nenvelope (``status='error'`` + ``extras.error_code``) rather than\nHTTP 4xx. The route returns 200 on a structured-error envelope so\ncallers see the dispatcher's error_code in ``extras``.\n\nAsync governed dispatch (#3079): when the body carries ``async: true``\nthe route does **not** dispatch inline. It creates a durable\n``operation_run`` row, launches the governed dispatch on a background\ntask, and returns HTTP 202 + the run handle immediately \u2014\n``{\"run_id\", \"status\": \"pending\", \"async\": true}``. The caller polls /\ncancels via ``/api/v1/operations/runs/{handle}``; the completed\n``OperationResult`` envelope is persisted on the run, so a dropped\nresponse never loses the outcome (the motivating incident: an 83s\nvendor call whose 200 was lost in transit). Default (``async`` absent /\nfalse) is byte-identical to the pre-#3079 synchronous path below.\n\nTarget-failure contract (#136, completed by #2110 Option A): **every**\ntarget-failure mode returns HTTP 200 + the dispatcher envelope \u2014 a\nmissing / empty / ``name``-less target is\n``extras.error_code=\"target_required\"``, a ``target`` of a wrong JSON\ntype (e.g. ``target: 12345``) is\n``extras.error_code=\"target_invalid_type\"`` (carrying\n``extras.received_type``), a supplied name that resolves to no live\ntarget is ``extras.error_code=\"no_target\"``, and a name matching more\nthan one target (alias collision) is\n``extras.error_code=\"ambiguous_target\"`` \u2014 the resolution codes carry\nthe candidate ``matches``. No target-failure mode returns a 4xx: a\nconsumer's error handling is a single switch on ``extras.error_code``.\n\nCaller gone (#3696): on the synchronous path a client that disconnects\ndoes not stop the operation. It runs to the end, and its audit row\ncarries ``payload.caller_gone_at``. Use ``async: true`` for long work.\n\n``reveal_secret``: A call with `reveal_secret: true` is refused and does not run. MEHO shows secret values only in the web console, to a signed-in person. Such a call returns no secret value. For an operation that takes the flag, the answer is ``status: \"denied\"`` with the reason code ``reveal_console_only`` (``agent_reveal_refused`` for an agent). With ``async: true`` such a call is refused as bad input (``error_code=\"reveal_secret_with_async\"``). An answer that is marked as one that holds a secret value says ``Cache-Control: no-store`` and ``Pragma: no-cache`` (:mod:`meho_backplane.no_store`).",
         "operationId": "post_call_api_v1_operations_call_post",
         "parameters": [
           {
@@ -14193,7 +14193,7 @@
           "approvals"
         ],
         "summary": "Reveal Approved Request",
-        "description": "Run an approved secret reveal once and return the value to the person who asked.",
+        "description": "This route gives no secret value. A fetch by the person who asked is refused with HTTP 409: nothing runs, and the fetch uses up nothing. `detail` starts with `reveal_console_only` (`reveal_agent_refused` for an agent). MEHO shows secret values only in the web console, to a signed-in person. The value page of the request in the web console (`/ui/secret-values/{request_id}`) shows whether the value can still be seen. The approved operation of the request runs only when the person who asked presses \"Show value\" on its value page in the web console.",
         "operationId": "reveal_approved_request_api_v1_approvals__request_id__reveal_post",
         "parameters": [
           {
@@ -14227,6 +14227,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The fetch is refused, and MEHO could not save the audit record of the refusal. Nothing ran and nothing is used up. `detail` is the whole answer: `extras.error_code` is `audit_commit_failed`, `extras.execution_outcome` is `not_started` and `extras.retry` is `true`."
           },
           "422": {
             "description": "Validation Error",
@@ -19755,14 +19758,14 @@
         }
       }
     },
-    "/ui/connectors/registry/{connector_id}/operations/{op_id}": {
+    "/ui/connectors/registry/{connector_id}/review/operation": {
       "patch": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Registry Op Edit",
-        "description": "``PATCH .../{connector_id}/operations/{op_id:path}`` -- one per-op edit.",
-        "operationId": "ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__operations__op_id__patch",
+        "description": "``PATCH .../{connector_id}/review/operation`` -- one per-op edit.",
+        "operationId": "ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__review_operation_patch",
         "parameters": [
           {
             "name": "connector_id",
@@ -19771,15 +19774,6 @@
             "schema": {
               "type": "string",
               "title": "Connector Id"
-            }
-          },
-          {
-            "name": "op_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Op Id"
             }
           },
           {
@@ -19799,10 +19793,11 @@
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__operations__op_id__patch"
+                "$ref": "#/components/schemas/Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__review_operation_patch"
               }
             }
           }
@@ -25392,6 +25387,166 @@
         }
       }
     },
+    "/ui/approvals/{request_id}/touch": {
+      "get": {
+        "tags": [
+          "ui-approvals"
+        ],
+        "summary": "Approval Touch",
+        "description": "The touch card (an htmx request), or the result page (a page load).",
+        "operationId": "approval_touch_ui_approvals__request_id__touch_get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Request Id"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 2000,
+              "default": "",
+              "title": "Reason"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/approvals/{request_id}/touch/start": {
+      "post": {
+        "tags": [
+          "ui-approvals"
+        ],
+        "summary": "Approval Touch Start",
+        "description": "Send the browser to Keycloak for the passkey touch (delegates below).",
+        "operationId": "approval_touch_start_ui_approvals__request_id__touch_start_post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_approval_touch_start_ui_approvals__request_id__touch_start_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/approvals/{request_id}/touch/finish": {
+      "get": {
+        "tags": [
+          "ui-approvals"
+        ],
+        "summary": "Approval Touch Finish",
+        "description": "Save the decision of a checked passkey touch (delegates to ``touch_return``).",
+        "operationId": "approval_touch_finish_ui_approvals__request_id__touch_finish_get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Request Id"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "State"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/runs/notices": {
       "get": {
         "tags": [
@@ -27910,73 +28065,6 @@
         }
       }
     },
-    "/ui/vault/read": {
-      "get": {
-        "tags": [
-          "ui-vault"
-        ],
-        "summary": "Vault Read",
-        "description": "Render the secret read partial (``vault.kv.read``), reveal-gated.\n\nThe secret values reach the browser but are reveal-on-click +\ncopy-without-logging; the BFF never logs the envelope ``result``.",
-        "operationId": "vault_read_ui_vault_read_get",
-        "parameters": [
-          {
-            "name": "target",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 256,
-              "default": "",
-              "title": "Target"
-            }
-          },
-          {
-            "name": "mount",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 256,
-              "default": "secret",
-              "title": "Mount"
-            }
-          },
-          {
-            "name": "path",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 1024,
-              "default": "",
-              "title": "Path"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "text/html": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/ui/vault/versions": {
       "get": {
         "tags": [
@@ -28059,6 +28147,73 @@
               "text/html": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/vault/read": {
+      "get": {
+        "tags": [
+          "ui-vault"
+        ],
+        "summary": "Vault Read",
+        "description": "Render the secret read partial (``vault.kv.read``), reveal-gated.\n\nThe secret values reach the browser but are reveal-on-click +\ncopy-without-logging; the BFF never logs the envelope ``result``.\nOpening this address as a whole page runs no read: the answer is\na redirect (303) to the Vault page.",
+        "operationId": "vault_read_ui_vault_read_get",
+        "parameters": [
+          {
+            "name": "target",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "default": "",
+              "title": "Target"
+            }
+          },
+          {
+            "name": "mount",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "default": "secret",
+              "title": "Mount"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024,
+              "default": "",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -31811,6 +31966,26 @@
         "type": "object",
         "title": "Body_approval_reject_ui_approvals__request_id__reject_post"
       },
+      "Body_approval_touch_start_ui_approvals__request_id__touch_start_post": {
+        "properties": {
+          "challenge_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Challenge Id"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "challenge_id"
+        ],
+        "title": "Body_approval_touch_start_ui_approvals__request_id__touch_start_post"
+      },
       "Body_approvals_in_order_run_ui_approvals_in_order_post": {
         "properties": {
           "work_ref": {
@@ -33122,8 +33297,13 @@
         "type": "object",
         "title": "Body_ui_connectors_registry_ingest_submit_ui_connectors_registry_ingest_post"
       },
-      "Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__operations__op_id__patch": {
+      "Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__review_operation_patch": {
         "properties": {
+          "op_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Op Id"
+          },
           "custom_description": {
             "type": "string",
             "maxLength": 4096,
@@ -33157,7 +33337,10 @@
           }
         },
         "type": "object",
-        "title": "Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__operations__op_id__patch"
+        "required": [
+          "op_id"
+        ],
+        "title": "Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__review_operation_patch"
       },
       "Body_ui_connectors_test_connection_ui_connectors__name__test_connection_post": {
         "properties": {
@@ -46489,6 +46672,21 @@
             "nullable": true,
             "title": "Target"
           },
+          "graph_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Graph Node Id",
+            "x-omitempty": true
+          },
+          "graph_node": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "nullable": true,
+            "title": "Graph Node",
+            "x-omitempty": true
+          },
           "params": {
             "additionalProperties": true,
             "type": "object",
@@ -46630,6 +46828,13 @@
             "type": "object",
             "nullable": true,
             "title": "Target"
+          },
+          "graph_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Graph Node Id",
+            "x-omitempty": true
           },
           "params": {
             "additionalProperties": true,
@@ -47000,6 +47205,27 @@
           "severity": {
             "$ref": "#/components/schemas/SensorSeverity",
             "nullable": true
+          },
+          "graph_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Graph Node Id",
+            "x-omitempty": true
+          },
+          "graph_node": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "nullable": true,
+            "title": "Graph Node",
+            "x-omitempty": true
+          },
+          "clear_graph_node": {
+            "type": "boolean",
+            "nullable": true,
+            "title": "Clear Graph Node",
+            "x-omitempty": true
           },
           "status": {
             "type": "string",

@@ -1361,14 +1361,23 @@ WRITE_FLOOR_MISTAKE=""
 # The mistakes of two other rules, with the same words "at least caution".
 OTHER_FLOOR_MISTAKES=("shows a secret, so it stays at least caution" "connects to an address the caller gives")
 
-# console_edit_rows SINCE OP_VAR: the audit rows of the console's edit of one
-# operation (its own path); sets CONSOLE_EDITS, a JSON list.
+# console_edit_rows SINCE OP_VAR: the audit rows of the console's edit of the
+# operation of OP_VAR. The op id travels in the form of the edit, so the
+# audit row of the request names the connector and the operation in fields
+# of its own (review_connector_id, review_op_id). A row counts only when
+# both fields are those of OP_VAR, and the request went to the edit's
+# address. Sets CONSOLE_EDITS, a JSON list.
 CONSOLE_EDITS="[]"
 console_edit_rows() {
-    local path
-    path="/ui/connectors/registry/$(op_part "$3" 1)/operations/$(op_part "$3" 2)"
+    local connector op path
+    connector="$(op_part "$3" 1)"
+    op="$(op_part "$3" 2)"
+    path="/ui/connectors/registry/$connector/review/operation"
     audit_rows "$1" "$(since_filter "$2")"
-    CONSOLE_EDITS="$(jq -c --arg p "$path" '[.[] | select((.path // "") == $p)]' <<<"$ROWS")"
+    CONSOLE_EDITS="$(jq -c --arg p "$path" --arg c "$connector" --arg o "$op" \
+        '[.[] | select((.path // "") == $p
+            and (.payload.review_connector_id // "") == $c
+            and (.payload.review_op_id // "") == $o)]' <<<"$ROWS")"
 }
 
 check_8_console() {
@@ -1380,8 +1389,8 @@ check_8_console() {
         return
     fi
     took_back_later override "an override of $(op_label CPC_OP_WRITE) (check 8)" CPC_OP_WRITE
-    # The refused edit: a row of the Admin of CPC_ADMIN_TOKEN on the edit's own
-    # path with HTTP 400 (a 404, or a 403 or 401 for a login, is another
+    # The refused edit: a row of the Admin of CPC_ADMIN_TOKEN that names this
+    # operation, with HTTP 400 (a 404, or a 403 or 401 for a login, is another
     # answer), and no edit row of the operation. The row does not hold the
     # text of the refusal, so the person says whether the panel named the
     # reason risk_level_below_classification. An empty edit or a value that

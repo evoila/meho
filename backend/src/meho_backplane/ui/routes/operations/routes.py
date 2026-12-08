@@ -183,6 +183,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import dataclass
 from functools import partial
 from typing import Any, Final
 from urllib.parse import urlencode
@@ -237,7 +238,9 @@ from meho_backplane.ui.routes.operations.run_view import (
 )
 from meho_backplane.ui.routes.secret_values.audit import (
     FAILED,
+    REQUEST_REFUSED,
     SIGN_IN_TOO_OLD,
+    DirectTry,
     unmarked_run_reason,
     write_secret_value_row,
 )
@@ -1010,6 +1013,39 @@ async def _render_run_modal(
     return response
 
 
+@dataclass(frozen=True)
+class _CallForm:
+    """The fields of one ``POST /ui/operations/call``, with the params parsed."""
+
+    connector_id: str
+    op_id: str
+    target: str | None
+    params: dict[str, Any]
+    work_ref: str
+    preview_hash: str
+
+    def arguments(self) -> dict[str, Any]:
+        """The arguments of the call. A ticket id that breaks the rule is a ``422``."""
+        arguments: dict[str, Any] = {
+            "connector_id": self.connector_id,
+            "op_id": self.op_id,
+            "target": self.target,
+            "params": self.params,
+        }
+        # ``work_ref`` is an opaque per-op override; bind it only when non-empty so
+        # a bare run does not clobber an ambient ``Meho-Work-Ref`` (#1657).
+        work_ref_value = form_work_ref(self.work_ref)
+        if work_ref_value:
+            arguments["work_ref"] = work_ref_value
+        # The hash of the preview the run window showed. A destructive op needs it
+        # to wait for approval; the dispatcher checks that it matches this exact
+        # call (#3197). Bound only when set, so other runs stay unchanged.
+        preview_hash_value = self.preview_hash.strip()
+        if preview_hash_value:
+            arguments["preview_hash"] = preview_hash_value
+        return arguments
+
+
 async def _render_call_result(
     request: Request,
     session: UISessionContext,
@@ -1035,16 +1071,8 @@ async def _render_call_result(
     target-less op runs; an op that needs a target answers
     ``target_required``, shown as that inline ``400``.
 
-    A ``reveal_secret: true`` in ``params`` runs only when the person's
-    second sign-in is at most 5 minutes old
-    (:mod:`~meho_backplane.ui.routes.secret_values.sign_in`); without it
-    nothing runs and the result shows the link to sign in again. Each such
-    call writes one ``secret_value.web_console`` audit row: refused, released,
-    or, when the answer has no released value, ``failed`` with the reason from
-    the run status (also for a target that does not resolve). A page that releases the values says
-    ``Cache-Control: no-store`` and ``Pragma: no-cache``
-    (:mod:`meho_backplane.no_store`), so no browser or proxy keeps them.
-    Other pages keep the usual headers.
+    A ``reveal_secret: true`` in ``params`` is one try to show secret values
+    (:func:`_render_reveal_call`). Other calls start a background run.
     """
     operator = await _resolve_operator(session)
 
@@ -1053,62 +1081,94 @@ async def _render_call_result(
     except ValueError as exc:
         return _render_call_form_error(request, connector_id, op_id, str(exc))
 
-    arguments: dict[str, Any] = {
-        "connector_id": connector_id,
-        "op_id": op_id,
-        "target": _form_target(target),
-        "params": parsed_params,
-    }
-    # ``work_ref`` is an opaque per-op override; bind it only when non-empty so
-    # a bare run does not clobber an ambient ``Meho-Work-Ref`` (#1657).
-    work_ref_value = form_work_ref(work_ref)
-    if work_ref_value:
-        arguments["work_ref"] = work_ref_value
-    # The hash of the preview the run window showed. A destructive op needs it
-    # to wait for approval; the dispatcher checks that it matches this exact
-    # call (#3197). Bound only when set, so other runs stay unchanged.
-    preview_hash_value = preview_hash.strip()
-    if preview_hash_value:
-        arguments["preview_hash"] = preview_hash_value
-
-    if not asks_reveal(parsed_params):
-        return await _start_background_run(request, operator, arguments)
-
-    # A call that shows secret values runs only with a fresh second sign-in.
-    form_target = _form_target(target)
-    audit_row = partial(
-        write_secret_value_row,
-        operator,
-        session_id=session.session_id,
-        op_id=op_id,
-        connector_id=connector_id,
-        target=form_target,
+    form = _CallForm(
+        connector_id, op_id, _form_target(target), parsed_params, work_ref, preview_hash
     )
+    if asks_reveal(parsed_params):
+        return await _render_reveal_call(request, session, operator, form)
+    return await _start_background_run(request, operator, form.arguments())
+
+
+async def _render_reveal_call(
+    request: Request, session: UISessionContext, operator: Operator, form: _CallForm
+) -> HTMLResponse:
+    """One call with ``reveal_secret``: one try. Its one audit row is written here, last.
+
+    The try starts here. From here on, every try writes exactly one
+    ``secret_value.web_console`` audit row, after the outcome is known:
+    released, refused (the sign-in is too old, or the route refuses the
+    request, for example a ticket id that is too long, which keeps its
+    ``422``), or ``failed``: with the reason from the run status when the
+    answer has no released value (also for a target that does not resolve),
+    and with ``error`` when the try stops on an exception. The answer holds
+    the values only when the written row says ``released``.
+    """
+    attempt = DirectTry()
+    late = partial(
+        _render_sign_in_needed,
+        request,
+        form.connector_id,
+        form.op_id,
+        form.target,
+        during_read=True,
+    )
+    try:
+        response = await _try_reveal_call(request, session, operator, form, attempt)
+    finally:
+        written = await write_secret_value_row(
+            operator,
+            reason=attempt.reason,
+            outcome=attempt.outcome,
+            session_id=session.session_id,
+            op_id=form.op_id,
+            connector_id=form.connector_id,
+            target=form.target,
+            late_answer=late,
+        )
+    return response if written == attempt.reason else late()
+
+
+async def _try_reveal_call(
+    request: Request,
+    session: UISessionContext,
+    operator: Operator,
+    form: _CallForm,
+    attempt: DirectTry,
+) -> HTMLResponse:
+    """Run the call with ``reveal_secret`` inline and build its answer.
+
+    It runs only when the person's second sign-in is at most 5 minutes old
+    (:mod:`~meho_backplane.ui.routes.secret_values.sign_in`); without it
+    nothing runs and the result shows the link to sign in again. *attempt*
+    gets the reason of an exit only after the answer of that exit is built,
+    so a try that stops on an exception keeps ``error``. A page that
+    releases the values says ``Cache-Control: no-store`` and
+    ``Pragma: no-cache`` (:mod:`meho_backplane.no_store`), so no browser or
+    proxy keeps them. Other pages keep the usual headers.
+    """
+    try:
+        arguments = form.arguments()
+    except HTTPException:
+        # The route refuses the request: a ticket id that breaks the rule.
+        attempt.reason = REQUEST_REFUSED
+        raise
+    # A call that shows secret values runs only with a fresh second sign-in.
     if not await has_fresh_secret_sign_in(operator, session.session_id):
-        await audit_row(reason=SIGN_IN_TOO_OLD)
-        return _render_sign_in_needed(request, connector_id, op_id, form_target)
+        sign_in = _render_sign_in_needed(request, form.connector_id, form.op_id, form.target)
+        return attempt.ends(sign_in, SIGN_IN_TOO_OLD)
     # A call that shows secret values cannot run in the background: its
     # answer would be stored on the run. It runs here and answers when it ends.
     with answer_scope() as mark:
         envelope = await call_operation(operator, arguments, console_value_page=True)
-    if mark.holds_secret:
-        # The released row and the last sign-in check are one act, at every
-        # exit of a marked answer; the answer goes out only when the written
-        # row says ``released``.
-        late = partial(
-            _render_sign_in_needed, request, connector_id, op_id, form_target, during_read=True
-        )
-        written = await audit_row(reason=None, late_answer=late)
-        if written is not None:
-            return late()
-    else:
-        # The run ended and MEHO put no value back: the row says why, from
-        # the status. A target that does not resolve is a run ``error`` here.
-        await audit_row(reason=unmarked_run_reason(envelope.get("status")), outcome=FAILED)
     response = await _render_call_envelope(
-        request, operator, connector_id, op_id, envelope, holds_secret=mark.holds_secret
+        request, operator, form.connector_id, form.op_id, envelope, holds_secret=mark.holds_secret
     )
-    return set_no_store(response) if mark.holds_secret else response
+    if mark.holds_secret:
+        # The answer goes out only when the written row says ``released``.
+        return attempt.ends(set_no_store(response), None)
+    # The run ended and MEHO put no value back: the row says why, from
+    # the status. A target that does not resolve is a run ``error`` here.
+    return attempt.ends(response, unmarked_run_reason(envelope.get("status")), FAILED)
 
 
 async def _render_call_envelope(

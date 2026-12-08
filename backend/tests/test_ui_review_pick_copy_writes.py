@@ -141,10 +141,12 @@ def test_an_operation_edit_that_names_no_copy_is_refused_after_a_second_copy_com
 ) -> None:
     person, body, _table = _open_the_only_install_copy(monkeypatch)
     try:
-        url = re.search(r'hx-patch="([^"]+/operations/GET:/api/v1/resource)"', body)
+        url = re.search(r'hx-patch="([^"]+/review/operation)"', body)
         assert url is not None, body
         response = person.client.patch(
-            url.group(1), data={"requires_approval": "true"}, headers=person.headers()
+            url.group(1),
+            data={"op_id": _OP_ID, "requires_approval": "true"},
+            headers=person.headers(),
         )
     finally:
         person.stop()
@@ -213,8 +215,8 @@ def test_with_two_copies_the_drawer_offers_no_risk_or_approval_edit_and_refuses_
         }
         edits = [
             person.client.patch(
-                f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}?prefer={copy}",
-                data=data,
+                f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation?prefer={copy}",
+                data={"op_id": _OP_ID, **data},
                 headers=person.headers(),
             )
             for copy in ("tenant", "builtin")
@@ -251,8 +253,8 @@ def test_with_one_copy_the_risk_and_approval_controls_work(
     try:
         body = person.get(f"{_REVIEW}/groups/resources").text
         edit = person.client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"requires_approval": "true"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "requires_approval": "true"},
             headers=person.headers(),
         )
     finally:
@@ -278,8 +280,8 @@ def test_a_former_copy_does_not_block_the_risk_and_approval_edit_of_the_tenant_c
         pick = person.get(_REVIEW)
         body = person.get(f"{_REVIEW}/groups/resources?prefer=tenant").text
         edit = person.client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}?prefer=tenant",
-            data={"requires_approval": "true"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation?prefer=tenant",
+            data={"op_id": _OP_ID, "requires_approval": "true"},
             headers=person.headers(),
         )
     finally:

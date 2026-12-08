@@ -21,12 +21,19 @@ same one. A row holds the request, the challenge, the reason and a keyed
 hash of the console session id. It never holds the session id itself: that
 id is the value of the session cookie.
 
-An approve in the approval window deletes the rows of its request. The
-daily clean-up of the touch rows
+An approve in the console deletes the rows of its request: in the
+approval window, and in the in-order run of a change ticket. The daily
+clean-up of the touch rows
 (:func:`~meho_backplane.operations.approval_presence.delete_unused_challenges`)
 deletes the rows of every request that no longer waits. With
 ``APPROVAL_PRESENCE_TOUCH=off`` nothing is kept, nothing is read and
 nothing is added to an approve.
+
+Each of the three functions first takes the row lock of the approval
+request, the lock an approve takes (:func:`_lock_request`). So a failed
+start and an approve of one request run one after the other, also from
+two tabs of one console session and on two replicas. An approve never
+deletes a failed start that was kept after its own read.
 """
 
 from __future__ import annotations
@@ -44,7 +51,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.approval_sign_in import ApprovalAuth
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalPresenceFailedStart
+from meho_backplane.db.models import ApprovalPresenceFailedStart, ApprovalRequest
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.session_store import EncryptionKeyMissingError
 
@@ -94,6 +101,24 @@ def _of_session(
     )
 
 
+async def _lock_request(
+    db_session: AsyncSession, tenant_id: uuid.UUID, request_id: uuid.UUID
+) -> None:
+    """Take the row lock of the approval request, for the open transaction.
+
+    It is the lock an approve, a reject and the expiry take
+    (``SELECT ... FOR UPDATE`` on the request row), so the caller waits
+    until a running approve of the request has committed or rolled back,
+    and an approve waits for the caller. PostgreSQL releases the lock with
+    the transaction. On SQLite (the unit tests, one writer) it does nothing.
+    """
+    await db_session.execute(
+        select(ApprovalRequest.id)
+        .where(ApprovalRequest.id == request_id, ApprovalRequest.tenant_id == tenant_id)
+        .with_for_update()
+    )
+
+
 async def note_failed_start(
     session_id: uuid.UUID,
     request_id: uuid.UUID,
@@ -105,9 +130,10 @@ async def note_failed_start(
     """Keep that the touch of *challenge_id* could not start, and why (*reason*).
 
     The new row replaces an older one of the same console session and
-    request, in one transaction.
+    request, in one transaction, under the lock of the request.
     """
     async with get_sessionmaker()() as db_session:
+        await _lock_request(db_session, tenant_id, request_id)
         await db_session.execute(
             delete(ApprovalPresenceFailedStart).where(
                 *_of_session(tenant_id, session_id, request_id)
@@ -131,6 +157,7 @@ async def forget_failed_start(
 ) -> None:
     """Drop the failed start of this session and request, when there is one."""
     async with get_sessionmaker()() as db_session:
+        await _lock_request(db_session, tenant_id, request_id)
         await db_session.execute(
             delete(ApprovalPresenceFailedStart).where(
                 *_of_session(tenant_id, session_id, request_id)
@@ -145,18 +172,21 @@ def failed_start_note(
     """The step that adds a failed start to the proof of an approve, or ``None``.
 
     ``None`` when the switch is off: then nothing is read. Else the step
-    runs in the transaction of the approve. It reads the newest failed
-    start of this console session for *request_id* and deletes every
-    failed start of the request, which is decided when the approve
-    commits. A refused approve rolls back and keeps the rows. With a
-    failed start, the step sets ``presence_observe`` to ``{"result": the
-    reason, "challenge_id": ...}``; ``challenge_id`` is left out when the
-    start had no challenge. It only records: the sign-in check decides.
+    runs in the transaction of the approve. It takes the lock of the
+    request first, so no failed start can be kept between its read and
+    its delete. Then it reads the newest failed start of this console
+    session for *request_id* and deletes every failed start of the
+    request, which is decided when the approve commits. A refused approve
+    rolls back and keeps the rows. With a failed start, the step sets
+    ``presence_observe`` to ``{"result": the reason, "challenge_id":
+    ...}``; ``challenge_id`` is left out when the start had no challenge.
+    It only records: the sign-in check decides.
     """
     if get_settings().approval_presence_touch == "off":
         return None
 
     async def _add(db_session: AsyncSession, auth: ApprovalAuth) -> ApprovalAuth:
+        await _lock_request(db_session, tenant_id, request_id)
         found = await db_session.execute(
             select(ApprovalPresenceFailedStart)
             .where(*_of_session(tenant_id, session_id, request_id))

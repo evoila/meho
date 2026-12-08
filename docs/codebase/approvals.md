@@ -4688,9 +4688,10 @@ are set, so an approve without a touch writes the same block as before.
 **Clean-up.** A loop that the app starts (`start_presence_challenge_cleanup`)
 first runs one minute after start (`FIRST_RUN_DELAY_SECONDS`), then once a
 day. So a deployment that restarts often still cleans the table. Each run
-deletes rows that were never used and are older than 14 days. The same
-run deletes the kept failed starts of requests that no longer wait (see
-"A touch that could not start" below). Used rows
+deletes rows that were never used and are older than 14 days. While the
+setting is not `off`, the same run deletes the kept failed starts of
+requests that no longer wait (see "A touch that could not start" below).
+Used rows
 stay: the audit row names them by `challenge_id`. The table has no foreign
 key to the tenant, so rows of a deleted tenant stay until this clean-up
 removes them (used rows stay for good). The rows hold only hashes.
@@ -4848,9 +4849,11 @@ start in the database, for the console session and the request
 the same one. The audit row of that approve then gets `presence_observe`
 with a `not_started_...` reason and the id of the challenge. So the audit
 tells an outage from a person who chose to approve without the touch. An
-approve with no `presence_observe` is one of two: "Approve without a
-passkey" with no failed start, or an in-order approve of a change
-ticket. A start that works drops the failed one.
+approve with no `presence_observe` is one of two, each with no failed
+start in the same console session: "Approve without a passkey", or an
+in-order approve of a change ticket. The in-order approve runs no touch
+of its own, but it names a failed start of its step from the approval
+window. A start that works drops the failed one.
 
 The row of a failed start:
 
@@ -4867,22 +4870,37 @@ failed start of the same console session and request replaces the old
 row. The row goes in one of three ways:
 
 - A later start of the same session and request works.
-- An approve in the approval window of the console commits. The approve
-  reads the row of its own session and deletes every failed start of the
-  request, in the same transaction. A refused approve rolls back and
-  keeps the rows.
+- An approve in the console commits: in the approval window, or in the
+  in-order run of a change ticket. The approve reads the row of its own
+  session and deletes every failed start of the request, in the same
+  transaction. A refused approve rolls back and keeps the rows.
 - The daily clean-up of the touch rows (`delete_unused_challenges`)
   deletes the failed starts of every request that no longer waits:
-  approved over another way, rejected, withdrawn, ended, or gone.
+  approved over another way, rejected, withdrawn, ended, or gone. A
+  request waits while its status is `pending` and its deadline has not
+  passed. This is the rule of the approve path, which refuses a request
+  past its deadline also while the status still says `pending` (for
+  example with `APPROVAL_EXPIRY_ENABLED=false`).
 
-With the setting `off`, MEHO writes and reads no failed start. A row
-from before stays until the clean-up removes it.
+A failed start and an approve of one request take turns. Keeping a
+failed start, dropping it and the approve's read-and-delete each first
+take the row lock of the approval request (`SELECT ... FOR UPDATE`, the
+lock an approve takes). So with two tabs of one console session, or on
+two replicas, an approve never deletes a failed start that was kept
+after its own read: that failed start waits until the approve has
+committed.
+
+With the setting `off`, MEHO writes and reads no failed start, and the
+clean-up does not touch the table. A row from before stays until the
+setting is on again and the clean-up runs.
 
 Tests: `tests/test_ui_approvals_touch.py` (a fake Keycloak that signs
 ID tokens). `tests/test_ui_approvals_in_order.py` pins that the in-order
 approve runs no touch. `tests/test_ui_approvals_touch_failed_start.py`
-covers the kept failed start: after a restart, what the row holds, and
-when it goes.
+covers the kept failed start: after a restart, on the in-order approve,
+what the row holds, and when it goes.
+`tests/integration/test_approval_touch_failed_start_lock_pg.py` checks on
+PostgreSQL that a failed start and an approve take turns.
 `tests/integration/test_migration_0207_approval_presence_failed_start_pg.py`
 runs the migration forward and back on PostgreSQL with rows.
 

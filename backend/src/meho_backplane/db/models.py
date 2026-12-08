@@ -8245,9 +8245,10 @@ class ApprovalPresenceFailedStart(Base):
       The CHECK keeps any other text out of the column.
     * ``created_at`` -- when the start failed.
 
-    An approve in the approval window of the console deletes the rows of
-    its request. The daily clean-up of the touch rows deletes the rows of
-    every request that no longer waits. Added by migration ``0207``.
+    An approve in the console deletes the rows of its request. While the
+    switch is not off, the daily clean-up of the touch rows deletes the
+    rows of every request that no longer waits. Added by migration
+    ``0207``.
     """
 
     __tablename__ = "approval_presence_failed_start"

@@ -7,15 +7,18 @@ When the console cannot send a person to Keycloak for the passkey touch,
 MEHO keeps the failed start in the table
 ``approval_presence_failed_start``. The audit row of an approve without a
 passkey then names the failed start and its reason, also after a restart
-of MEHO. The stored row holds no token, no code of the sign-in and no
-cookie. A decided request keeps no row. With
-``APPROVAL_PRESENCE_TOUCH=off`` nothing is written and nothing is read.
+of MEHO, in the approval window and in the in-order run of a change
+ticket. The stored row holds no token, no code of the sign-in and no
+cookie. A request that no longer waits keeps no row. With
+``APPROVAL_PRESENCE_TOUCH=off`` nothing is written, nothing is read and
+the clean-up does not touch the table.
 """
 
 from __future__ import annotations
 
 import importlib
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -57,6 +60,7 @@ from tests.test_ui_approvals import (
     _seed_session_sync,
     _seed_tenant,
 )
+from tests.test_ui_approvals_in_order import _REF, _fake_resume, _post, _set_work_ref
 from tests.test_ui_approvals_touch import (
     _approve_without_a_passkey,
     _challenges,
@@ -94,6 +98,30 @@ def _rows(request_id: uuid.UUID | None = None) -> list[ApprovalPresenceFailedSta
 
     found: list[ApprovalPresenceFailedStart] = _run(_do())
     return found
+
+
+def _note(request_id: uuid.UUID) -> None:
+    """Keep a failed start of a new console session for *request_id*."""
+    _run(
+        note_failed_start(
+            uuid.uuid4(),
+            request_id,
+            tenant_id=_TENANT_A,
+            challenge_id=uuid.uuid4(),
+            reason=NOT_STARTED_UNAVAILABLE,
+        )
+    )
+
+
+def _set_request(request_id: uuid.UUID, **values: Any) -> None:
+    async def _do() -> None:
+        async with get_sessionmaker()() as session:
+            await session.execute(
+                update(ApprovalRequest).where(ApprovalRequest.id == request_id).values(**values)
+            )
+            await session.commit()
+
+    _run(_do())
 
 
 def _restart(touch: _Touch) -> None:
@@ -180,6 +208,38 @@ def test_after_a_restart_the_failed_start_still_belongs_to_its_console_session()
     assert _approve_without_a_passkey(touch).status_code == 200
     assert _request_status(touch.rid) == _APPROVED
     assert touch.recorded() is None
+
+
+def test_an_in_order_approve_names_a_failed_start_of_the_approval_window() -> None:
+    """The start fails in the approval window; the person approves the step on its ticket."""
+    touch = _Touch()
+    _set_work_ref(touch.rid, _REF)
+    challenge_id = _failed_start(touch)
+    _restart(touch)
+
+    response = _post(touch.session_id, _fake_resume(set()), confirm_id=str(touch.rid))
+
+    assert response.status_code == 200, response.text
+    assert _request_status(touch.rid) == _APPROVED
+    assert touch.recorded() == {
+        "result": NOT_STARTED_UNAVAILABLE,
+        "challenge_id": str(challenge_id),
+    }
+    assert _rows(touch.rid) == []
+
+
+def test_an_in_order_approve_does_not_name_a_failed_start_of_another_session() -> None:
+    touch = _Touch()
+    _set_work_ref(touch.rid, _REF)
+    _failed_start(touch)
+    other_session = _seed_session_sync(tenant_id=_TENANT_A, operator_sub=_REVIEWER_SUB)
+
+    response = _post(other_session, _fake_resume(set()), confirm_id=str(touch.rid))
+
+    assert response.status_code == 200, response.text
+    assert _request_status(touch.rid) == _APPROVED
+    assert touch.recorded() is None
+    assert _rows(touch.rid) == []
 
 
 # ---------------------------------------------------------------------------
@@ -323,15 +383,7 @@ def test_a_console_approve_deletes_every_failed_start_of_its_request() -> None:
     _failed_start(touch)
     other_request = _seed_touch_request()
     for request_id in (touch.rid, other_request):
-        _run(
-            note_failed_start(
-                uuid.uuid4(),
-                request_id,
-                tenant_id=_TENANT_A,
-                challenge_id=uuid.uuid4(),
-                reason=NOT_STARTED_UNAVAILABLE,
-            )
-        )
+        _note(request_id)
     assert len(_rows(touch.rid)) == 2
 
     assert _approve_without_a_passkey(touch).status_code == 200
@@ -370,27 +422,48 @@ def test_the_clean_up_deletes_the_failed_starts_of_a_request_that_no_longer_wait
     _seed_tenant(_TENANT_A, "tenant-a")
     waiting, ended, gone = _seed_touch_request(), _seed_touch_request(), uuid.uuid4()
     for request_id in (waiting, ended, gone):
-        _run(
-            note_failed_start(
-                uuid.uuid4(),
-                request_id,
-                tenant_id=_TENANT_A,
-                challenge_id=uuid.uuid4(),
-                reason=NOT_STARTED_UNAVAILABLE,
-            )
-        )
+        _note(request_id)
 
-    async def _end() -> None:
-        async with get_sessionmaker()() as session:
-            await session.execute(
-                update(ApprovalRequest).where(ApprovalRequest.id == ended).values(status=status)
-            )
-            await session.commit()
-
-    _run(_end())
+    _set_request(ended, status=status)
     _run(delete_unused_challenges())
 
     assert [row.request_id for row in _rows()] == [waiting]
+
+
+def _past_deadline() -> dict[str, Any]:
+    return {"expires_at": datetime.now(UTC) - timedelta(minutes=1)}
+
+
+def _old_with_no_deadline() -> dict[str, Any]:
+    """A request from before deadlines were stored, older than the default waiting time."""
+    age = timedelta(seconds=get_settings().approval_default_ttl_seconds + 60)
+    return {"expires_at": None, "created_at": datetime.now(UTC) - age}
+
+
+@pytest.mark.parametrize("overdue", [_past_deadline, _old_with_no_deadline])
+def test_the_clean_up_deletes_the_failed_start_of_a_pending_request_past_its_deadline(
+    monkeypatch: pytest.MonkeyPatch, overdue: Any
+) -> None:
+    """The expiry run is off, so the status still says ``pending`` after the deadline.
+
+    An approve of such a request is refused, so the clean-up does not keep
+    its failed start.
+    """
+    monkeypatch.setenv("APPROVAL_EXPIRY_ENABLED", "false")
+    get_settings.cache_clear()
+    touch = _Touch()
+    waiting, no_deadline = _seed_touch_request(), _seed_touch_request()
+    for request_id in (touch.rid, waiting, no_deadline):
+        _note(request_id)
+    _set_request(touch.rid, **overdue())
+    _set_request(no_deadline, expires_at=None, created_at=datetime.now(UTC))
+
+    refused = _approve_without_a_passkey(touch)
+    assert "approval-decided" not in refused.headers.get("HX-Trigger", "")
+    assert _request_status(touch.rid) == _PENDING
+    _run(delete_unused_challenges())
+
+    assert {row.request_id for row in _rows()} == {waiting, no_deadline}
 
 
 # ---------------------------------------------------------------------------
@@ -423,6 +496,26 @@ def test_with_the_switch_off_a_kept_failed_start_is_not_read(
     assert _request_status(touch.rid) == _APPROVED
     assert touch.recorded() is None
     assert len(_rows(touch.rid)) == 1
-    # The daily clean-up removes it: the request no longer waits.
+
+
+def test_with_the_switch_off_the_clean_up_does_not_touch_the_failed_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The clean-up still deletes old touch challenges, and leaves the failed starts."""
+    touch = _Touch()
+    _failed_start(touch)
+    _note(uuid.uuid4())
+    _set_request(touch.rid, status="rejected")
+    assert len(_challenges()) == 2
+    in_15_days = datetime.now(UTC) + timedelta(days=15)
+
+    _switch_off(monkeypatch)
+    assert _run(delete_unused_challenges(now=in_15_days)) == 2
+    assert _challenges() == []
+    assert len(_rows()) == 2
+
+    # With the switch on again, the next run deletes them: no request waits.
+    monkeypatch.setenv("APPROVAL_PRESENCE_TOUCH", "observe")
+    get_settings.cache_clear()
     _run(delete_unused_challenges())
     assert _rows() == []

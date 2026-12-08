@@ -228,6 +228,47 @@ release. It also stops when the key's fingerprint is not the repository
 variable `MEHO_OS_PACKAGES_KEY_FINGERPRINT` (40 hex digits), so no key
 other than the real one can sign.
 
+**The public key in the OVA.** `install.sh --os-packages` checks the
+OS-package file with evoila's public key in
+`/etc/apt/keyrings/meho-os-packages.gpg` on the appliance, and stops
+without it. The build puts the key there (step 3 of `build.sh`). It takes
+the key from the file `deploy/appliance/os-packages-key.asc` in the
+repository: the armored public key, never the secret key. So the OVA of
+release N has the key that signs the OS-package file of release N+1. A
+key change must be in the OVA of one release before the next release is
+signed with the new key.
+
+The build checks the key before it starts: one public key, no secret part,
+and, when the variable `MEHO_OS_PACKAGES_KEY_FINGERPRINT` is set, that
+fingerprint. A release run of `appliance-build.yml` also stops early in
+the `build` job when the file is missing, when the variable is not set,
+when the key's user id holds `TEST KEY`, or when the key has an expiry
+date: only the build writes the key into an appliance, so an installed
+appliance never gets a new key. Any other run without the
+file builds an OVA without the key and says so in one `[note]` line;
+that OVA cannot take an OS update.
+
+**Set up the signing key once.** The release owner makes the key in
+their own terminal and keeps the backup of the secret key in their own
+secret store. The release owner:
+
+1. makes the key: ed25519, sign only, no sub-key, no passphrase and no
+   expiry date. Without `never`, gpg gives the key a default expiry date:
+
+   ```bash
+   gpg --batch --pinentry-mode loopback --passphrase '' \
+     --quick-generate-key "evoila MEHO OS packages <address>" ed25519 sign never
+   ```
+
+2. puts the armored secret key (`gpg --armor --export-secret-keys`) into
+   the secret `MEHO_OS_PACKAGES_SIGNING_KEY` of the environment `release`;
+3. sets the repository variable `MEHO_OS_PACKAGES_KEY_FINGERPRINT` to its
+   fingerprint (40 hex digits);
+4. adds the armored public key (`gpg --armor --export <fingerprint>`) as
+   `deploy/appliance/os-packages-key.asc` with a pull request (the first
+   key came with evoila/meho#7971). The first release whose tag has this
+   file is the first OVA that can take an OS update.
+
 **Google Cloud sign-in.** The publish job signs in with workload identity
 federation (`google-github-actions/auth`): GitHub's sign-in token, no
 stored key file. Two secrets of the environment `release` name them:
@@ -269,11 +310,13 @@ cosign verify-blob \
 sha256sum -c SHA256SUMS
 ```
 
-**The release owner sets up** the signing key (made once, with a backup
-copy in the team password manager, never on a laptop) and its fingerprint
-variable, the environment `release`, the bucket and its public read
-access, and the workload identity provider and service account. No key,
-no bucket name and no account name is in the repository.
+**The release owner sets up** the signing key (made once in the release
+owner's own terminal, with the backup of the secret key in the release
+owner's own secret store; see "Set up the signing key once") and its
+fingerprint variable, the environment `release`, the bucket and its
+public read access, and the workload identity provider and service
+account. No secret key, no bucket name and no account name is in the
+repository; only the public key is (`deploy/appliance/os-packages-key.asc`).
 
 ## Versioning
 

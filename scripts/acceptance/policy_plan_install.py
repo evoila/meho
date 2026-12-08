@@ -369,6 +369,11 @@ class Install:
 
         A renewed token starts its own MCP session. When a step of the start
         fails, the reply holds why, and the next call starts a session.
+
+        A :class:`Key` that can renew renews once when MEHO answers the
+        ``tools/call`` with HTTP 401, and sends it once more. Each start of a
+        session has one more try of its own (:meth:`_mcp_ready`): it does not
+        use up the one of the ``tools/call``.
         """
 
         def send(value: str) -> Reply:
@@ -388,7 +393,41 @@ class Install:
             envelope = _mcp_message(raw, answer_headers)
             return Reply(code, _tool_result(envelope), error)
 
-        return _signed_in(token, send)
+        if isinstance(token, str):
+            return send(token)
+        value, failed = self._mcp_ready(token)
+        if failed is not None:
+            return failed
+        reply = send(value)
+        if reply.code == 401 and token.can_renew:
+            token.renew()
+            value, failed = self._mcp_ready(token)
+            if failed is not None:
+                return failed
+            reply = send(value)
+        return reply
+
+    def _mcp_ready(self, key: Key) -> tuple[str, Reply | None]:
+        """The token of *key* with its MCP session open; or the reply of the start that failed.
+
+        A start that MEHO answers with HTTP 401 gets a new token and one more
+        try of its own.
+        """
+        value = key.token()
+        failed = self.mcp_open(value)
+        if failed is not None and failed.code == 401 and key.can_renew:
+            key.renew()
+            value = key.token()
+            failed = self.mcp_open(value)
+        return value, failed
+
+    def mcp_open(self, token: str) -> Reply | None:
+        """Open the MCP session of *token* now; the reply of the step that failed, else None.
+
+        The session is kept, so the next :meth:`mcp` call with *token* sends
+        only its ``tools/call``.
+        """
+        return self._mcp_session(token)[1]
 
     def _mcp_headers(self, token: str, work_ref: str) -> dict[str, str]:
         headers = {

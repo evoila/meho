@@ -7,7 +7,7 @@ Initiative #1839 (G10.13 Connector ingest & curation registry UI),
 Task #1887 (T3). Covers the lazy per-group accordion drawer
 (``GET /ui/connectors/registry/{connector_id}/review`` +
 ``.../review/groups/{group_key}``) and the inline per-op edit
-(``PATCH .../operations/{op_id:path}``).
+(``PATCH .../review/operation``, the op id in the form field ``op_id``).
 
 Acceptance criteria on issue #1887:
 
@@ -18,7 +18,7 @@ Acceptance criteria on issue #1887:
   renders that group's ops only (``test_drawer_is_lazy`` /
   ``test_group_body_renders_ops``).
 * A per-op edit with a slash-containing ``op_id`` (``GET:/api/v1/resource``)
-  round-trips through the ``{op_id:path}`` route and the re-rendered row
+  round-trips through the form field ``op_id`` and the re-rendered row
   reflects the new ``safety_level`` / ``is_enabled``
   (``test_op_id_with_slash_round_trips``).
 * An ``is_enabled=true`` edit whose ``EditOpResponse`` carries
@@ -123,7 +123,7 @@ _IMPL_ID = "harbor-rest"
 _CONNECTOR_ID = f"{_IMPL_ID}-{_VERSION}"
 
 #: A slash-containing natural op_id (``f"{method}:{path}"``) -- the
-#: ``{op_id:path}`` round-trip vector.
+#: round-trip vector of the form field ``op_id``.
 _OP_ID = "GET:/api/v1/resource"
 
 #: A deliberately-synthetic triple that resolves to the GenericRestConnector
@@ -513,16 +513,16 @@ def test_group_body_shows_install_default_and_tenant_setting() -> None:
 
 
 # ---------------------------------------------------------------------------
-# AC: op_id with a slash round-trips through {op_id:path}
+# AC: op_id with a slash round-trips through the form field
 # ---------------------------------------------------------------------------
 
 
 def test_op_id_with_slash_round_trips() -> None:
-    """A slash-bearing op_id PATCHes through ``{op_id:path}`` + the row reflects it.
+    """A slash-bearing op_id PATCHes in the form field ``op_id`` + the row reflects it.
 
     ``GET:/api/v1/resource`` contains a slash; the per-op PATCH route must
-    capture it intact (no URL-encoding breakage) and the re-rendered row
-    must show the new ``safety_level`` + ``is_enabled``.
+    read it intact from the form and the re-rendered row must show the new
+    ``safety_level`` + ``is_enabled``.
     """
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_connector(
@@ -538,8 +538,8 @@ def test_op_id_with_slash_round_trips() -> None:
     )
     try:
         response = client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"safety_level": "caution", "is_enabled": "true"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "safety_level": "caution", "is_enabled": "true"},
             headers=_edit_headers(csrf),
         )
     finally:
@@ -571,8 +571,8 @@ def test_op_edit_persists_and_reread_reflects_it() -> None:
     )
     try:
         edit = client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"safety_level": "dangerous"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "safety_level": "dangerous"},
             headers=_edit_headers(csrf),
         )
         reread = client.get(
@@ -602,8 +602,8 @@ def _patch_op(data: dict[str, str]) -> int:
     )
     try:
         response = client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data=data,
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, **data},
             headers=_edit_headers(csrf),
         )
     finally:
@@ -688,14 +688,14 @@ def test_op_edit_approval_off_by_a_platform_admin_needs_a_reason_and_stores_noth
         role=TenantRole.TENANT_ADMIN,
         platform_admin=True,
     )
-    url = f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}"
+    url = f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation"
     try:
         without_reason = client.patch(
-            url, data={"requires_approval": "false"}, headers=_edit_headers(csrf)
+            url, data={"op_id": _OP_ID, "requires_approval": "false"}, headers=_edit_headers(csrf)
         )
         with_reason = client.patch(
             url,
-            data={"requires_approval": "false", "reason": "read-only in practice"},
+            data={"op_id": _OP_ID, "requires_approval": "false", "reason": "read-only in practice"},
             headers=_edit_headers(csrf),
         )
     finally:
@@ -733,12 +733,12 @@ def test_op_edit_refuses_a_reason_that_looks_like_a_secret(meho_logs: MehoLogs) 
         role=TenantRole.TENANT_ADMIN,
         platform_admin=True,
     )
-    url = f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}"
+    url = f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation"
     try:
         with meho_logs.caplog.at_level("DEBUG"):
             refused = client.patch(
                 url,
-                data={"requires_approval": "false", "reason": key},
+                data={"op_id": _OP_ID, "requires_approval": "false", "reason": key},
                 headers=_edit_headers(csrf),
             )
     finally:
@@ -840,8 +840,8 @@ def test_enable_warning_renders_inline() -> None:
     )
     try:
         response = client.patch(
-            f"/ui/connectors/registry/{_SHIM_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"is_enabled": "true"},
+            f"/ui/connectors/registry/{_SHIM_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "is_enabled": "true"},
             headers=_edit_headers(csrf),
         )
     finally:
@@ -880,8 +880,8 @@ def test_op_edit_rbac_softhide() -> None:
             headers={"HX-Request": "true"},
         )
         patch_403 = op_client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"is_enabled": "true"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "is_enabled": "true"},
             headers=_edit_headers(op_csrf),
         )
     finally:
@@ -934,8 +934,8 @@ def test_op_edit_requires_csrf() -> None:
         # No X-CSRF-Token header + no csrf_token form field -> middleware 403
         # before the route (and its RBAC gate) even runs.
         no_csrf = client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"is_enabled": "true"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "is_enabled": "true"},
             headers={"HX-Request": "true"},
         )
     finally:
@@ -1077,7 +1077,7 @@ def test_review_routes_registered_before_detail() -> None:
     )
     review_index = paths.index("/ui/connectors/registry/{connector_id}/review")
     group_index = paths.index("/ui/connectors/registry/{connector_id}/review/groups/{group_key}")
-    op_index = paths.index("/ui/connectors/registry/{connector_id}/operations/{op_id:path}")
+    op_index = paths.index("/ui/connectors/registry/{connector_id}/review/operation")
     assert review_index < detail_index, (
         "the review drawer route must register before the parametrised "
         "/ui/connectors/{name} detail route (first-match-wins)"
@@ -1086,17 +1086,21 @@ def test_review_routes_registered_before_detail() -> None:
     assert op_index < detail_index
 
 
-def test_op_route_uses_path_converter() -> None:
-    """The per-op PATCH route uses ``{op_id:path}``; the others use plain params.
+def test_no_review_route_takes_an_op_id_in_its_path() -> None:
+    """Every route of one operation reads the op id from the form, not from the path.
 
-    Guards the load-bearing converter choice: ``op_id`` is the ONLY param
-    that needs ``:path`` (the natural key contains slashes); ``connector_id``
-    and ``group_key`` are slash-free plain string params.
+    A browser and a proxy change signs like ``./``, ``//`` and ``%2F`` in a
+    path, so two op ids could become one request. ``connector_id`` and
+    ``group_key`` are slash-free plain string params.
     """
     router = build_connectors_router()
     paths = [route.path for route in iter_routes(router.routes)]
-    # The op route carries the :path converter on op_id only.
-    assert "/ui/connectors/registry/{connector_id}/operations/{op_id:path}" in paths
+    registry = "/ui/connectors/registry/{connector_id}"
+    # The three routes of one operation: the edit, the tenant setting, the switch in no group.
+    assert f"{registry}/review/operation" in paths
+    assert f"{registry}/review/tenant-setting/operation" in paths
+    assert f"{registry}/review/ungrouped/operation" in paths
+    assert [path for path in paths if path.startswith(registry) and "op_id" in path] == []
     # The drawer + group-body routes use plain params (no :path).
     assert "/ui/connectors/registry/{connector_id}/review" in paths
     assert "/ui/connectors/registry/{connector_id}/review/groups/{group_key}" in paths
@@ -1191,8 +1195,8 @@ def test_overrides_report_page_lists_no_reduced_approval_after_an_approval_off_e
     try:
         empty = client.get("/ui/connectors/overrides")
         edit = client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"requires_approval": "false", "reason": "read-only in practice"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "requires_approval": "false", "reason": "read-only in practice"},
             headers=_edit_headers(csrf),
         )
         report = client.get("/ui/connectors/overrides")
@@ -1221,8 +1225,8 @@ def test_overrides_report_page_shows_the_category_with_the_switch_on(
     )
     try:
         client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"safety_level": "dangerous"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "safety_level": "dangerous"},
             headers=_edit_headers(csrf),
         )
         report = client.get("/ui/connectors/overrides?show=all")
@@ -1716,13 +1720,13 @@ def test_refused_edit_panel_is_marked_for_the_row_swap() -> None:
     )
     try:
         refused = client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"requires_approval": "false", "reason": "read-only in practice"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "requires_approval": "false", "reason": "read-only in practice"},
             headers=_edit_headers(csrf),
         )
         invalid = client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"safety_level": "nonsense"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "safety_level": "nonsense"},
             headers=_edit_headers(csrf),
         )
         page = client.get("/ui/connectors/registry")

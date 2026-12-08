@@ -2307,8 +2307,7 @@ call_operation(connector_id, op_id, approval_request_id)
   error holds no value and keeps the usual headers.
 - With the switch off, a person who works through MCP gets the value with
   `POST /api/v1/approvals/{id}/reveal`, for every operation. For
-  `vault.kv.read` the command line (`meho secret read --approval <id>
-  --field <name>`) and the console ("Show value") give it too.
+  `vault.kv.read` the console ("Show value") gives it too.
 - Tests: `tests/test_mcp_reveal_fetch.py`.
 
 ## Reading the state of your own approval request (`MCP_OWN_REQUEST_STATUS`, off by default)

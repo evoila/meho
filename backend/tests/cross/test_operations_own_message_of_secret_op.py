@@ -571,11 +571,27 @@ async def _file_write_restore_failed(
     )
 
 
-async def _file_write_path_is_a_folder(
+async def _file_write_restore_failed_folder(
     operator: Operator, target: Any, params: dict[str, Any]
 ) -> Any:
     return await _file_write_with_host_output(
-        operator, target, "===MEHO_WRITE_TARGET_IS_FOLDER===\n", 4
+        operator, target, "===MEHO_WRITE_RESTORE_FAILED_FOLDER===\n", 5
+    )
+
+
+async def _file_write_restore_failed_nothing(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_RESTORE_FAILED_NOTHING===\n", 5
+    )
+
+
+async def _file_write_path_not_a_regular_file(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_NOT_A_REGULAR_FILE===\n", 4
     )
 
 
@@ -589,11 +605,84 @@ async def _file_write_remove_failed(operator: Operator, target: Any, params: dic
     )
 
 
+async def _file_write_remove_failed_folder(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_REMOVE_FAILED_FOLDER===\n", 5
+    )
+
+
 async def _file_write_backup_not_placed(
     operator: Operator, target: Any, params: dict[str, Any]
 ) -> Any:
     return await _file_write_with_host_output(
         operator, target, "===MEHO_WRITE_BACKUP_NOT_PLACED===\n", 6
+    )
+
+
+async def _file_write_no_lock_tool(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_NO_LOCK_TOOL===\n", 4
+    )
+
+
+async def _file_write_no_lock_file(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_NO_LOCK_FILE===\n", 4
+    )
+
+
+async def _file_write_busy(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
+    return await _file_write_with_host_output(operator, target, "===MEHO_WRITE_BUSY===\n", 4)
+
+
+async def _file_write_keep_not_removed(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_KEEP_NOT_REMOVED===\n", 6
+    )
+
+
+async def _file_write_outside_roots(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_OUTSIDE_ROOTS===\n", 4
+    )
+
+
+async def _file_write_is_lock_file(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_IS_LOCK_FILE===\n", 4
+    )
+
+
+#: A folder name in the output of the host, next to the status line.
+_HOST_FOLDER_NAME = "/srv/app/release-a"
+
+_KEPT_IN_FOLDER = (
+    "in the folder where the write started, a file whose name starts with .meho-keep. "
+    "holds the old content"
+)
+
+
+async def _file_write_restore_failed_with_a_folder_name_from_the_host(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    stdout = f"{_HOST_FOLDER_NAME}\n===MEHO_WRITE_RESTORE_FAILED_FOLDER===\n"
+    return await _file_write_with_host_output(operator, target, stdout, 5)
+
+
+async def _file_write_restore_failed_copy_gone(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    stdout = "===MEHO_WRITE_KEPT_GONE===\n===MEHO_WRITE_RESTORE_FAILED_NOTHING===\n"
+    return await _file_write_with_host_output(operator, target, stdout, 5)
+
+
+async def _file_write_control_sign(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_CONTROL_SIGN===\n", 4
     )
 
 
@@ -612,13 +701,23 @@ async def _file_write_backup_not_placed(
         ),
         (
             _file_write_restore_failed,
-            "validate failed and the old content could not be put back: the file holds the "
-            "new content, and a file whose name starts with .meho-keep. in the same folder "
-            "holds the old content",
+            "validate failed and the old content could not be put back: MEHO has not checked "
+            "what the file holds now, and " + _KEPT_IN_FOLDER,
         ),
         (
-            _file_write_path_is_a_folder,
-            "the path is a folder, not a file, so nothing was changed",
+            _file_write_restore_failed_folder,
+            "validate failed and the old content could not be put back: a folder has the "
+            "name of the file now, and " + _KEPT_IN_FOLDER,
+        ),
+        (
+            _file_write_restore_failed_nothing,
+            "validate failed and the old content could not be put back: nothing has the "
+            "name of the file now, and " + _KEPT_IN_FOLDER,
+        ),
+        (
+            _file_write_path_not_a_regular_file,
+            "the path is a link, a folder or another thing that is not a regular file, so "
+            "nothing was changed",
         ),
         (
             _file_write_keep_failed,
@@ -627,23 +726,84 @@ async def _file_write_backup_not_placed(
         ),
         (
             _file_write_remove_failed,
-            "validate failed and the new file could not be removed: the file holds the new content",
+            "validate failed and the new file could not be removed: MEHO has not checked "
+            "what the file holds now",
+        ),
+        (
+            _file_write_remove_failed_folder,
+            "validate failed and the new file could not be removed: a folder has the name "
+            "of the file now",
         ),
         (
             _file_write_backup_not_placed,
             "the new content is written and the check passed, but the backup could not be "
-            "put in its place: a file whose name starts with .meho-keep. in the same folder "
-            "holds the old content",
+            "put in its place: " + _KEPT_IN_FOLDER,
+        ),
+        (
+            _file_write_no_lock_tool,
+            "the host has no flock tool, and a write needs it to keep two writes to one host "
+            "apart, so nothing was changed",
+        ),
+        (
+            _file_write_no_lock_file,
+            "the lock file of linux.file.write on the host (/root/.meho-file-write.lock) "
+            "could not be opened for writing, so nothing was changed",
+        ),
+        (
+            _file_write_busy,
+            "another linux.file.write to this host is running, so nothing was changed",
+        ),
+        (
+            _file_write_keep_not_removed,
+            "the new content is in place and the check passed, but a copy of the old content "
+            "could not be removed: " + _KEPT_IN_FOLDER,
+        ),
+        (
+            _file_write_outside_roots,
+            "a link in the path leads to a folder outside the write roots, so nothing was changed",
+        ),
+        (
+            _file_write_is_lock_file,
+            "the path leads to the lock file of linux.file.write or to its folder, so nothing "
+            "was changed",
+        ),
+        (
+            _file_write_restore_failed_with_a_folder_name_from_the_host,
+            "validate failed and the old content could not be put back: a folder has the "
+            "name of the file now, and " + _KEPT_IN_FOLDER,
+        ),
+        (
+            _file_write_restore_failed_copy_gone,
+            "validate failed and the old content could not be put back: nothing has the "
+            "name of the file now, and the copy of the old content that MEHO saved in the "
+            "folder where the write started is gone",
+        ),
+        (
+            _file_write_control_sign,
+            "the real path of the folder of the file, or of a write root, holds a line "
+            "break or another control sign, so nothing was changed",
         ),
     ],
     ids=[
         "backup-copy-failed",
         "backup-place-is-a-folder",
         "restore-failed",
-        "path-is-a-folder",
+        "restore-failed-folder",
+        "restore-failed-nothing",
+        "path-not-a-regular-file",
         "keep-failed",
         "remove-failed",
+        "remove-failed-folder",
         "backup-not-placed",
+        "no-lock-tool",
+        "no-lock-file",
+        "busy",
+        "keep-not-removed",
+        "outside-roots",
+        "is-lock-file",
+        "restore-failed-folder-name-from-the-host",
+        "restore-failed-copy-gone",
+        "control-sign",
     ],
 )
 async def test_dispatch_of_file_write_errors_shows_the_fixed_sentence_and_no_path(
@@ -662,3 +822,20 @@ async def test_dispatch_of_file_write_errors_shows_the_fixed_sentence_and_no_pat
     assert _SAMPLE_FILE_NAME not in (result.error or "")
     assert _SAMPLE_FILE_NAME not in json.dumps(result.extras)
     assert _SAMPLE_FILE_NAME not in json.dumps(payload["error"])
+    assert _HOST_FOLDER_NAME not in result.model_dump_json()
+    assert _HOST_FOLDER_NAME not in json.dumps(payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_dispatch_env")
+async def test_dispatch_of_a_file_write_that_found_another_write_says_the_next_step() -> None:
+    tags = list(_FILE_WRITE.tags)
+
+    result, _payload = await _dispatch(_file_write_busy, op_id=_FILE_WRITE.op_id, tags=tags)
+
+    assert result.status == "error"
+    assert result.extras["exception_message"] == (
+        "another linux.file.write to this host is running, so nothing was changed"
+    )
+    assert result.extras["remediation"] == "Send the same call again."
+    assert result.extras[MESSAGE_SOURCE_KEY] == "meho"

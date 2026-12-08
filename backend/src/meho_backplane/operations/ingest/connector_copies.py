@@ -26,7 +26,14 @@ from meho_backplane.operations.ingest._internals import (
 )
 from meho_backplane.operations.ingest.parser import parse_connector_id
 
-__all__ = ["ConnectorCopy", "CopyName", "find_copies", "loaded_copy", "op_policy_is_shared"]
+__all__ = [
+    "ConnectorCopy",
+    "CopyName",
+    "find_copies",
+    "loaded_copy",
+    "op_policy_is_shared",
+    "tenant_holds_copy",
+]
 
 #: The ``prefer`` value that names one copy.
 CopyName = Literal["tenant", "builtin", "legacy"]
@@ -40,6 +47,19 @@ class ConnectorCopy:
     product: str
 
 
+async def tenant_holds_copy(session: AsyncSession, scope: ConnectorScope) -> bool:
+    """Whether the tenant of *scope* holds its own copy of the connector.
+
+    A group or an operation of the connector with the tenant's id counts.
+    The console review drawer (through :func:`find_copies`) and its write of
+    a tenant setting
+    (:meth:`~meho_backplane.operations.ingest.service.ReviewService.set_shown_tenant_setting`)
+    both ask this function, so the write refuses exactly where the page
+    shows no tenant switch.
+    """
+    return scope.tenant_id is not None and await scope_has_rows(session, scope)
+
+
 async def find_copies(session: AsyncSession, scope: ConnectorScope) -> list[ConnectorCopy]:
     """The copies of the id of *scope* that hold rows: tenant, install-wide, former name.
 
@@ -49,7 +69,7 @@ async def find_copies(session: AsyncSession, scope: ConnectorScope) -> list[Conn
     """
     copies: list[ConnectorCopy] = []
     if scope.tenant_id is not None:
-        if await scope_has_rows(session, scope):
+        if await tenant_holds_copy(session, scope):
             copies.append(ConnectorCopy(prefer="tenant", product=scope.product))
         former = await legacy_tenant_products(session, scope)
         if former:

@@ -398,6 +398,94 @@ off, these answers are as before.
 and a `keycloak` row at the host of the Keycloak addresses in its
 environment.
 
+### Does a Keycloak address serve MEHO's own login keys?
+
+A second name or an IP of MEHO's own Keycloak does not match MEHO's
+login address. So `targets/keycloak_same_login.py` compares login keys:
+the public keys a Keycloak uses to sign its logins. The same login keys
+mean the same login system. `same_login_keys(target)` answers
+`same_login_keys`, `other_login_keys` or `not_checked`.
+`login_address(target)` gives the address it reads (base address and TLS
+server name). No product path calls them yet.
+
+- MEHO reads its own key list fresh from its own login address, with no
+  cache. Its login realm is the one in `keycloak_issuer_url`, else the
+  one the discovery document names (in its key list address, else in its
+  issuer), else the one in `keycloak_admin_url`. The realm of a key list
+  address is the path part right before `/protocol/openid-connect/certs`,
+  after a part `realms`. So a base path with a part `realms`, and a realm
+  with the name `realms`, are read right. It reads the list of the same realm from
+  the target, with the target's TLS settings (`verify_tls`,
+  `tls_ca_pin`, `tls_server_name`). Both lists are public, so MEHO sends
+  no credential.
+- **No redirect, no cookie.** The read of the target follows no redirect
+  (it uses `follow_no_redirect()` of the connector's client), and its
+  client keeps no cookie. A redirect answer proves nothing, so that path
+  is `not_checked`. The read of MEHO's own list follows no redirect too.
+- **One shape for the admin address.** When `keycloak_admin_url` is set,
+  it must have the shape
+  `http(s)://host[:port][/base]/admin/realms/<realm>`: a host name, an
+  IPv4 address or an IPv6 address in brackets, a port from 1 to 65535,
+  no user name, no query, no fragment, no control sign. Each part of a
+  host name has 1 to 63 letters, digits and `-`, and does not start or end
+  with `-`; one final dot is allowed. A Keycloak host name that is not a
+  valid host name (for example one with an underscore) is not checked, so
+  the target stays high risk. With any other
+  address the answer is `not_checked`, and MEHO sends no request. No
+  address makes the check fail with an error of its own.
+- A target whose host is a bare IPv6 address is read, and reported, in
+  the URL form with brackets (`https://[fd00::10]`).
+- **Two paths.** MEHO reads the target at the root and at `/auth`,
+  because MEHO's chart serves Keycloak under `/auth`. Each path has its
+  own time limit of 5 seconds. One match at either path is enough, also
+  when the other path fails or times out.
+- **Three 404 answers.** A real Keycloak answers 404 in three ways: its
+  own answer `{"error": "Realm does not exist"}`, a JSON answer that it
+  has no route for the path, and an HTML page for a path outside its
+  base path. Only the first says the realm is missing. The other two
+  prove nothing.
+- Every entry of a list is read first. An entry counts as read only when
+  it is well formed: `kty`, `use`, `alg`, `kid` and `crv` are strings,
+  `key_ops` is a list of strings, it holds no private field (`d`, `p`,
+  `q`, `dp`, `dq`, `qi`, `oth`, `k`), and its public parts are there and
+  form a real key. A signature algorithm in `alg` must fit the key: `RS*` and
+  `PS*` need an RSA key, `ES256` an EC key of the curve P-256 (and so on),
+  `EdDSA` an OKP key of the curve Ed25519 or Ed448. Any other entry makes the list incomplete, whatever its `use`
+  says. No entry makes the check fail with an error of its own.
+- Then only keys that can sign a login are compared, on both sides. A key
+  counts as a signing key only when it can sign: its key type is RSA or
+  EC, or OKP with the curve Ed25519 or Ed448; and `use` is `sig` or
+  absent, `key_ops` (when present) names `sign` or `verify`, and `alg`
+  (when present) is a signature algorithm. So a key marked
+  `"use": "enc"`, a key with `key_ops: ["encrypt"]` and
+  `alg: "RSA-OAEP"`, and an X25519 or X448 key (they only agree on a
+  shared secret) are left out.
+- Keys are compared by key id and by their public parts only. MEHO's own
+  code reads them from the entry: the modulus and the exponent of an RSA
+  key, the curve and the public value of an EC or OKP key. The numbers
+  of an RSA or EC key are compared as numbers, so the same key in
+  another encoding (one more leading zero byte) is the same key. The
+  `cryptography` package checks that the numbers form a real key (for
+  example that a point is on its curve, and that an RSA exponent is odd and
+  at least 3). MEHO's own code also checks what the package does not: an
+  RSA modulus is odd and has at least 1024 bits (a modulus that is even or
+  shorter is not a usable RSA key, and the answer is `not_checked`), and
+  the public value of an Ed25519 or Ed448 key decodes to a point of its
+  curve. The same key under another key id is another key.
+- A match at one path is enough, also when MEHO could not read every
+  entry of its own list.
+- `other_login_keys` needs three things: every entry of MEHO's own list
+  is readable; every path gives other keys (every entry readable),
+  "realm does not exist", or a 404 that proves nothing; and at least
+  one path gives other keys or "realm does not exist". So "realm does
+  not exist" at one path and a 404 with no route at the other is
+  `other_login_keys`. Anything else is `not_checked`.
+- A refusal is raised to the caller, on the read of the target and on
+  the read of MEHO's own keys: the block list (`PrincipalBlockedStepError`)
+  and the address check of the target (a connect error that carries the
+  address rule's own error in `refusal`). It never becomes `not_checked`.
+- It opens no database session, writes nothing and keeps no state.
+
 ## A target that has never answered
 
 `meho_backplane.targets.never_answered` finds a target that has never

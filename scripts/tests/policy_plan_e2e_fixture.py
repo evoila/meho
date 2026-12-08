@@ -319,6 +319,14 @@ class FakeInstall:
         self.end_grants_on_401: tuple[str, str, dict[str, Any]] | None = None
         self._gave_401 = False
         self._renewal_ends_grants: str | None = None
+        #: With :attr:`end_grants_on_401`: the grants get the fields not at
+        #: the renewal, but while the renewed token opens its MCP session.
+        self.end_grants_at_mcp_start = False
+        self._mcp_start_ends_grants: str | None = None
+        #: (login, n, code): the n-th read by ID of a request that this login
+        #: made answers with this HTTP code.
+        self.request_read_fails: tuple[str, int, int] | None = None
+        self._request_reads: dict[str, int] = {}
         #: (login, n, fields): while the n-th preview of that login runs,
         #: every grant gets these fields (it ends or is revoked).
         self.end_grants_on_preview: tuple[str, int, dict[str, Any]] | None = None
@@ -435,8 +443,11 @@ class FakeInstall:
         self.log[-1]["renewed"] = login
         if self.end_grants_on_401 is not None and self._renewal_ends_grants == login:
             self._renewal_ends_grants = None
-            for one in self.grants:
-                one.update(self.end_grants_on_401[2])
+            if self.end_grants_at_mcp_start:
+                self._mcp_start_ends_grants = login
+            else:
+                for one in self.grants:
+                    one.update(self.end_grants_on_401[2])
         reply: dict[str, Any] = {
             "access_token": token,
             "token_type": "Bearer",
@@ -597,6 +608,11 @@ class FakeInstall:
         found = self.requests.get(request)
         if found is None:
             return 404, {"detail": "approval_request_not_found"}
+        fails = self.request_read_fails
+        if fails is not None and found["login"] == fails[0]:
+            self._request_reads[fails[0]] = self._request_reads.get(fails[0], 0) + 1
+            if self._request_reads[fails[0]] == fails[1]:
+                return fails[2], {"detail": "unavailable"}
         role = LOGINS[reader]["role"]
         if role == "Reader":
             return 403, {"detail": self.reader_403_detail}
@@ -854,6 +870,10 @@ class FakeInstall:
 
     def mcp(self, body: Any, login: str, ref: str) -> tuple[Any, ...]:
         if body.get("method") == "initialize":
+            if self.end_grants_on_401 is not None and self._mcp_start_ends_grants == login:
+                self._mcp_start_ends_grants = None
+                for one in self.grants:
+                    one.update(self.end_grants_on_401[2])
             return 200, {"jsonrpc": "2.0", "id": 1, "result": {}}, {"Mcp-Session-Id": "s-1"}
         if body.get("method") != "tools/call":
             return 202, {}

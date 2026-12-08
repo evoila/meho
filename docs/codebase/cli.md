@@ -1101,6 +1101,28 @@ not count as a setting. `usage_errors_test.go` walks every command and
 checks that an unknown flag prints a message that names the flag. Missing
 required flags (`MarkFlagRequired`) are not covered by this path yet.
 
+`meho secret` has one sub-command, `move`. The group has `Args:
+cobra.NoArgs` and a `RunE` that prints its help, so cobra checks its
+arguments. A word that is no sub-command, for example the removed
+`read`, gets the same `usage_error`, exit code 1, and nothing on stdout:
+
+```text
+meho: usage_error: unknown command "read" for "meho secret" (run 'meho secret --help' for usage)
+```
+
+Every form of the call gets this answer: with flags after the word
+(for example `--field <name>`), with `--help` or `-h` before or after
+the word, and with `meho help` in front. cobra answers `--help`
+before it checks the arguments, and its help command prints the help of
+the group. So `usage_errors.go` looks at the command line first
+(`argCheckWinsOverHelpFlag`, `argCheckWinsOverHelpCommand`): when the
+words after a command group fail the group's own argument check, that
+error is the answer and no help is printed. This holds for every group
+that has an argument check and a run function; today that is `meho
+secret`. `meho secret --help`, `meho help secret` and `meho secret move
+--help` print the help as before. `secret_read_removed_test.go` checks
+each form.
+
 ### Server text on the terminal
 
 Text that comes from the server can hold characters a terminal does not
@@ -1222,8 +1244,8 @@ versions:
   touched, so `meho status --json` stays one JSON document.
 
 A status the CLI does not know in an `OperationResult` gets the same
-treatment: `dispatch.UnknownStatusError` (used by `dispatch.Render`,
-`meho operation call`, and `meho secret read`) says the backplane is
+treatment: `dispatch.UnknownStatusError` (used by `dispatch.Render`
+and `meho operation call`) says the backplane is
 probably newer than the CLI, that the operation may have run or be
 waiting for approval, and points at `meho status`. The exit code stays
 `4` (`unexpected_response`) because the CLI cannot tell whether the

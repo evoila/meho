@@ -9,8 +9,13 @@
   (``tenant_settable``) the row shows the install default, the tenant's
   setting and three switches: on for this tenant, off for this
   tenant, use the install default. Each PUTs
-  ``.../review/tenant-setting/operations/{op_id}`` (the op id in encoded
-  form) with the group of the row, and the row renders again.
+  ``.../review/tenant-setting/operation`` with the op id of the row
+  (``op_id``), the group of the row and the two values this row shows
+  (``shown_default``, ``shown_setting``), and the row renders again. No URL
+  holds the op id. MEHO
+  stores the switch only while the stored values are the shown ones; else
+  the row renders again with the stored state and one line that says so
+  (``state_changed``).
   "Use the install default" removes the tenant's setting. A switch that can
   turn the operation on for the tenant asks first, like the "disabled"
   button of the row; turning it off does not. A refused switch answers with
@@ -28,10 +33,13 @@
     * ``group_key``       -- str: the group of the row; the switches send it.
     * ``csrf_token``      -- str: the minted double-submit token.
     * ``copy_query``      -- str: ``?prefer=<copy>`` of the picked copy, or empty.
+    * ``state_changed``   -- str (default none): the line of a switch that
+                             stored nothing, because the stored state is
+                             not the one the page showed.
 -#}
 {%- set tenant_state = "default" if op.tenant_enabled is none else ("on" if op.tenant_enabled else "off") -%}
 {% if tenant_settable | default(false) %}
-  {%- set tenant_url = "/ui/connectors/registry/" ~ connector_id ~ "/review/tenant-setting/operations/" ~ (op.op_id | urlencode) ~ (copy_query | default("")) -%}
+  {%- set tenant_url = "/ui/connectors/registry/" ~ connector_id ~ "/review/tenant-setting/operation" ~ (copy_query | default("")) -%}
   {%- set effective = op.is_enabled if op.tenant_enabled is none else op.tenant_enabled -%}
   <div class="flex flex-wrap items-center gap-1 text-xs" data-op-tenant-setting="{{ tenant_state }}" data-op-tenant-controls>
     <span class="text-muted mr-1">
@@ -54,8 +62,11 @@
         data-review-op-edit
         data-control-form="tenant_setting"
       >
+        <input type="hidden" name="op_id" value="{{ op.op_id }}" />
         <input type="hidden" name="enabled" value="{{ value }}" />
         <input type="hidden" name="group" value="{{ group_key }}" />
+        <input type="hidden" name="shown_default" value="{{ 'on' if op.is_enabled else 'off' }}" />
+        <input type="hidden" name="shown_setting" value="{{ tenant_state }}" />
         <button
           type="submit"
           class="btn btn-xs {{ 'btn-active' if value == tenant_state else 'btn-ghost' }}"
@@ -65,6 +76,9 @@
         >{{ label }}</button>
       </form>
     {% endfor %}
+    {% if state_changed | default(none) %}
+      <p role="alert" class="basis-full text-warning" data-op-state-changed>{{ state_changed }}</p>
+    {% endif %}
   </div>
 {% elif op.tenant_enabled is not none %}
   <div class="text-xs text-muted" data-op-tenant-setting="{{ tenant_state }}">

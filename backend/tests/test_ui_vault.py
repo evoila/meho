@@ -87,7 +87,7 @@ from meho_backplane.ui.auth.session_store import (
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_token
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
-from meho_backplane.ui.routes.vault import routes as vault_routes
+from meho_backplane.ui.routes.vault import value_read as vault_value_read
 from meho_backplane.ui.templating import get_templates, reset_templating_for_testing
 from tests._oidc_jwt_helpers import AUDIENCE as _DEFAULT_AUDIENCE
 from tests._oidc_jwt_helpers import ISSUER as _DEFAULT_ISSUER
@@ -99,6 +99,7 @@ from tests._secret_value_sign_in import (
     audit_write_takes,
     keep_second_sign_in,
     second_sign_in_token,
+    secret_value_row_status_codes,
     time_passes_during,
 )
 from tests._vault_fakes import install_fake_client
@@ -842,7 +843,7 @@ def _read_marked(
         mark_answer_holds_secret()
         return envelope
 
-    monkeypatch.setattr(vault_routes, "_dispatch", _revealing_read)
+    monkeypatch.setattr(vault_value_read, "_dispatch", _revealing_read)
     client, mock = _client_with_role(
         tenant_id=_TENANT_A,
         operator_sub=_OP_OPERATOR,
@@ -941,7 +942,7 @@ def test_vault_ui_error_view_of_an_unmarked_read_keeps_history(
     async def _failed_read(*args: Any, **kwargs: Any) -> dict[str, Any]:
         return {"status": "error", "op_id": "vault.kv.read", "error": "the store failed"}
 
-    monkeypatch.setattr(vault_routes, "_dispatch", _failed_read)
+    monkeypatch.setattr(vault_value_read, "_dispatch", _failed_read)
     client, mock = _client_with_role(
         tenant_id=_TENANT_A,
         operator_sub=_OP_OPERATOR,
@@ -981,9 +982,9 @@ def test_vault_ui_read_shows_nothing_when_the_sign_in_gets_too_old_during_the_re
             "result": {"data": {"password": _SECRET_VALUE}},
         }
 
-    monkeypatch.setattr(vault_routes, "_dispatch", _revealing_read)
+    monkeypatch.setattr(vault_value_read, "_dispatch", _revealing_read)
     if slow == "read":
-        time_passes_during(monkeypatch, vault_routes, "_dispatch", 20)
+        time_passes_during(monkeypatch, vault_value_read, "_dispatch", 20)
     elif slow == "request-audit-write":
         # The request's own row, written by the audit middleware after the route.
         time_passes_during(monkeypatch, request_audit, "_write_audit_row", 20)
@@ -1081,7 +1082,7 @@ def _stand_in_read(monkeypatch: pytest.MonkeyPatch, status: str, *, marked: bool
             "error": None if status == "ok" else "the read did not run",
         }
 
-    monkeypatch.setattr(vault_routes, "_dispatch", _read)
+    monkeypatch.setattr(vault_value_read, "_dispatch", _read)
 
 
 @pytest.mark.parametrize("case", list(_VAULT_ROW_TABLE))
@@ -1108,7 +1109,7 @@ def test_vault_ui_read_with_reveal_writes_exactly_one_row(
             _seed_tenant(_TENANT_B, "tenant-b")
             _seed_vault_target(_TENANT_B, _HIDDEN_TARGET)
     if case == "sign-in-too-old-during-read":
-        time_passes_during(monkeypatch, vault_routes, "_dispatch", 20)
+        time_passes_during(monkeypatch, vault_value_read, "_dispatch", 20)
     client, mock = _client_with_role(
         tenant_id=_TENANT_A,
         operator_sub=_OP_OPERATOR,
@@ -1133,6 +1134,152 @@ def test_vault_ui_read_with_reveal_writes_exactly_one_row(
     assert rows[0]["op_id"] == "vault.kv.read"
     assert rows[0]["target"] == (target or None)
     assert _TABLE_VALUE not in str(rows)
+
+
+def _recorded_reads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """Stand in for the read; return the list that gets the arguments of each read."""
+    reads: list[tuple[Any, ...]] = []
+
+    async def _read(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        reads.append(args)
+        mark_answer_holds_secret()
+        return {
+            "status": "ok",
+            "op_id": "vault.kv.read",
+            "result": {"data": {"password": _TABLE_VALUE}},
+        }
+
+    monkeypatch.setattr(vault_value_read, "_dispatch", _read)
+    return reads
+
+
+def _get_read(client: TestClient, headers: dict[str, str] | None = None) -> Any:
+    """One ``GET /ui/vault/read``; an htmx request unless *headers* say otherwise."""
+    return client.get(
+        "/ui/vault/read",
+        params={"mount": "secret", "path": _tenant_path(_TENANT_A, "app/db")},
+        headers={"HX-Request": "true"} if headers is None else headers,
+    )
+
+
+@pytest.mark.parametrize("second_sign_in_age", [200, 301], ids=["fresh", "too-old"])
+def test_vault_ui_read_without_a_vault_connector_writes_one_row(
+    monkeypatch: pytest.MonkeyPatch, second_sign_in_age: int
+) -> None:
+    """No Vault connector: the page says so, nothing runs, and one row names the reason.
+
+    The reason does not depend on the sign-in: MEHO looks for the connector first.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    reads = _recorded_reads(monkeypatch)
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=second_sign_in_age,
+    )
+    with mock:
+        response = _get_read(client)
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="no_vault_connector"' in response.text
+    assert reads == []
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("failed", "no_connector")]
+    assert rows[0]["op_id"] == "vault.kv.read"
+    assert rows[0]["connector_id"] is None
+    assert secret_value_row_status_codes() == [404]
+
+
+def _stop_with_an_error(monkeypatch: pytest.MonkeyPatch, owner: Any, name: str) -> None:
+    """``owner.name`` raises when the route calls it."""
+
+    def _raise(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("the route stopped here")
+
+    monkeypatch.setattr(owner, name, _raise)
+
+
+#: Where the route body of the Vault read stops, and the connector id of its row.
+_VAULT_ROUTE_STOPS: dict[str, tuple[str, str | None]] = {
+    "connector-lookup": ("_vault_connector_id", None),
+    "sign-in-check": ("has_fresh_secret_sign_in", "vault-1.x"),
+    "read": ("_dispatch", "vault-1.x"),
+    "after-a-marked-read": ("set_no_store", "vault-1.x"),
+}
+
+
+@pytest.mark.parametrize("stop", list(_VAULT_ROUTE_STOPS))
+def test_vault_ui_read_that_stops_on_an_exception_writes_one_failed_row(
+    monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    """An exception in the route body gives one row: ``failed`` with the reason ``error``.
+
+    Also after a read whose answer holds the value: the answer was not
+    built, so the row does not say ``released``.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_vault_descriptor()
+    _recorded_reads(monkeypatch)
+    name, connector_id = _VAULT_ROUTE_STOPS[stop]
+    _stop_with_an_error(monkeypatch, vault_value_read, name)
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=200,
+    )
+    with mock, pytest.raises(RuntimeError, match="the route stopped here"):
+        _get_read(client)
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("failed", "error")]
+    assert rows[0]["op_id"] == "vault.kv.read"
+    assert rows[0]["connector_id"] == connector_id
+    assert secret_value_row_status_codes() == [500]
+    assert _TABLE_VALUE not in str(rows)
+
+
+#: The headers of a browser that opens an address as a whole page.
+_WHOLE_PAGE_HEADERS: dict[str, dict[str, str]] = {
+    "sec-fetch-dest": {"Sec-Fetch-Dest": "document"},
+    "accept-html": {"Accept": "text/html,application/xhtml+xml"},
+}
+
+
+@pytest.mark.parametrize("production", [False, True], ids=["small-app", "production-app"])
+@pytest.mark.parametrize("sent", list(_WHOLE_PAGE_HEADERS))
+def test_vault_ui_read_opened_as_a_whole_page_runs_no_read(
+    monkeypatch: pytest.MonkeyPatch, sent: str, production: bool
+) -> None:
+    """A whole-page open gets a redirect (303) to the Vault page before anything runs.
+
+    The read is not called and no ``secret_value.web_console`` row is
+    written, because nothing was tried. The same request from htmx runs the read.
+    """
+    from meho_backplane.main import app as production_app
+
+    headers = _WHOLE_PAGE_HEADERS[sent]
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_vault_descriptor()
+    reads = _recorded_reads(monkeypatch)
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=200,
+        app=production_app if production else None,
+    )
+    with mock:
+        response = _get_read(client, headers)
+        assert response.status_code == 303, response.text
+        assert response.headers["location"] == "/ui/vault"
+        assert _TABLE_VALUE not in response.text
+        assert reads == []
+        assert _secret_value_rows() == []
+
+        from_htmx = _get_read(client, {**headers, "HX-Request": "true"})
+    assert from_htmx.status_code == 200, from_htmx.text
+    assert len(reads) == 1
+    assert [(row["outcome"], row["reason"]) for row in _secret_value_rows()] == [("released", None)]
 
 
 def test_no_constant_of_this_module_holds_the_made_up_value() -> None:

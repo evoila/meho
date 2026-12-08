@@ -54,9 +54,8 @@ More rules:
   `shown_in` of the row names the web console. A second try is refused,
   and it shows no value.
 - A try to fetch an approved value from another place is refused and
-  uses up nothing: `POST /api/v1/approvals/<id>/reveal`,
-  `meho secret read --approval <id>`, and `call_operation` with
-  `approval_request_id` on MCP.
+  uses up nothing: `POST /api/v1/approvals/<id>/reveal` and
+  `call_operation` with `approval_request_id` on MCP.
 - A built-in operation that makes a new credential stores it (in Vault,
   or for `vault.token.create_and_store` also in a Kubernetes Secret) and
   answers with the place, never the value. The answer of every operation

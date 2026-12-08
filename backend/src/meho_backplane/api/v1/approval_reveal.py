@@ -7,8 +7,7 @@ An approved request stored with ``reveal_secret`` runs once, when the person
 who asked presses "Show value" on its value page in the web console
 (:mod:`meho_backplane.operations.approved_reveal`). A fetch over this route
 does not come from that page. So it is refused: nothing runs, nothing is
-used up, and the answer holds no value. ``meho secret read --approval <id>``
-calls this route and gets the same refusal.
+used up, and the answer holds no value.
 
 HTTP status codes:
 

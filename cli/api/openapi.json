@@ -19758,14 +19758,14 @@
         }
       }
     },
-    "/ui/connectors/registry/{connector_id}/operations/{op_id}": {
+    "/ui/connectors/registry/{connector_id}/review/operation": {
       "patch": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Registry Op Edit",
-        "description": "``PATCH .../{connector_id}/operations/{op_id:path}`` -- one per-op edit.",
-        "operationId": "ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__operations__op_id__patch",
+        "description": "``PATCH .../{connector_id}/review/operation`` -- one per-op edit.",
+        "operationId": "ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__review_operation_patch",
         "parameters": [
           {
             "name": "connector_id",
@@ -19774,15 +19774,6 @@
             "schema": {
               "type": "string",
               "title": "Connector Id"
-            }
-          },
-          {
-            "name": "op_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Op Id"
             }
           },
           {
@@ -19802,10 +19793,11 @@
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
-                "$ref": "#/components/schemas/Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__operations__op_id__patch"
+                "$ref": "#/components/schemas/Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__review_operation_patch"
               }
             }
           }
@@ -25395,6 +25387,166 @@
         }
       }
     },
+    "/ui/approvals/{request_id}/touch": {
+      "get": {
+        "tags": [
+          "ui-approvals"
+        ],
+        "summary": "Approval Touch",
+        "description": "The touch card (an htmx request), or the result page (a page load).",
+        "operationId": "approval_touch_ui_approvals__request_id__touch_get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Request Id"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 2000,
+              "default": "",
+              "title": "Reason"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/approvals/{request_id}/touch/start": {
+      "post": {
+        "tags": [
+          "ui-approvals"
+        ],
+        "summary": "Approval Touch Start",
+        "description": "Send the browser to Keycloak for the passkey touch (delegates below).",
+        "operationId": "approval_touch_start_ui_approvals__request_id__touch_start_post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_approval_touch_start_ui_approvals__request_id__touch_start_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/approvals/{request_id}/touch/finish": {
+      "get": {
+        "tags": [
+          "ui-approvals"
+        ],
+        "summary": "Approval Touch Finish",
+        "description": "Save the decision of a checked passkey touch (delegates to ``touch_return``).",
+        "operationId": "approval_touch_finish_ui_approvals__request_id__touch_finish_get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Request Id"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "State"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/runs/notices": {
       "get": {
         "tags": [
@@ -27913,73 +28065,6 @@
         }
       }
     },
-    "/ui/vault/read": {
-      "get": {
-        "tags": [
-          "ui-vault"
-        ],
-        "summary": "Vault Read",
-        "description": "Render the secret read partial (``vault.kv.read``), reveal-gated.\n\nThe secret values reach the browser but are reveal-on-click +\ncopy-without-logging; the BFF never logs the envelope ``result``.",
-        "operationId": "vault_read_ui_vault_read_get",
-        "parameters": [
-          {
-            "name": "target",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 256,
-              "default": "",
-              "title": "Target"
-            }
-          },
-          {
-            "name": "mount",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 256,
-              "default": "secret",
-              "title": "Mount"
-            }
-          },
-          {
-            "name": "path",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 1024,
-              "default": "",
-              "title": "Path"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "text/html": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/ui/vault/versions": {
       "get": {
         "tags": [
@@ -28062,6 +28147,73 @@
               "text/html": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/vault/read": {
+      "get": {
+        "tags": [
+          "ui-vault"
+        ],
+        "summary": "Vault Read",
+        "description": "Render the secret read partial (``vault.kv.read``), reveal-gated.\n\nThe secret values reach the browser but are reveal-on-click +\ncopy-without-logging; the BFF never logs the envelope ``result``.\nOpening this address as a whole page runs no read: the answer is\na redirect (303) to the Vault page.",
+        "operationId": "vault_read_ui_vault_read_get",
+        "parameters": [
+          {
+            "name": "target",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "default": "",
+              "title": "Target"
+            }
+          },
+          {
+            "name": "mount",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "default": "secret",
+              "title": "Mount"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024,
+              "default": "",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -31814,6 +31966,26 @@
         "type": "object",
         "title": "Body_approval_reject_ui_approvals__request_id__reject_post"
       },
+      "Body_approval_touch_start_ui_approvals__request_id__touch_start_post": {
+        "properties": {
+          "challenge_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Challenge Id"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "challenge_id"
+        ],
+        "title": "Body_approval_touch_start_ui_approvals__request_id__touch_start_post"
+      },
       "Body_approvals_in_order_run_ui_approvals_in_order_post": {
         "properties": {
           "work_ref": {
@@ -33125,8 +33297,13 @@
         "type": "object",
         "title": "Body_ui_connectors_registry_ingest_submit_ui_connectors_registry_ingest_post"
       },
-      "Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__operations__op_id__patch": {
+      "Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__review_operation_patch": {
         "properties": {
+          "op_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Op Id"
+          },
           "custom_description": {
             "type": "string",
             "maxLength": 4096,
@@ -33160,7 +33337,10 @@
           }
         },
         "type": "object",
-        "title": "Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__operations__op_id__patch"
+        "required": [
+          "op_id"
+        ],
+        "title": "Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__review_operation_patch"
       },
       "Body_ui_connectors_test_connection_ui_connectors__name__test_connection_post": {
         "properties": {

@@ -1,0 +1,148 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The passkey touch card of a console approve (#6215).
+
+  Swapped into ``#meho-approvals-modal-container`` when a person confirms
+  the approve of a ``dangerous`` or ``destructive`` request and
+  ``APPROVAL_PRESENCE_TOUCH`` is ``observe``. It shows the request, the
+  match code of the touch challenge, and the "Touch to approve" button,
+  which sends the person to Keycloak for the passkey touch.
+
+  A person with no passkey reads how to add one and approves as before:
+  the second form posts the normal approve. The sign-in check decides
+  either way.
+
+  The card says what approving does. Most requests run at once. A request
+  that waits for the one who asked runs nothing on the approve. A secret
+  reveal runs when the requester fetches the value. A call whose answer
+  has a field only the caller gets (a secret handoff export, for example)
+  runs when the requester sends the call again with the approval id.
+
+  Context:
+    approval      -- ApprovalRequest: the stored request
+    risk_level    -- str: ``dangerous`` or ``destructive``
+    target_name   -- str | None: the name of the request's target
+    match_code    -- str: the 6 characters of the touch challenge
+    challenge_id  -- str: the id of the touch challenge row
+    valid_seconds -- int: how long the challenge can be used
+    reason        -- str: the reason the person typed for the approve
+    notice        -- str | None: one sentence above the card
+    waits_for_requester -- bool: approving runs nothing; the requester
+                     runs the operation once
+    calls_again   -- bool: the requester runs it by sending the call again
+                     with the approval id, not by fetching the value
+    account_url   -- str: the person's account page in Keycloak
+    csrf_token    -- str: double-submit token for the two POSTs
+-#}
+{% from "_icons.html" import icon %}
+<dialog id="meho-approvals-modal" class="modal modal-bottom sm:modal-middle" aria-label="Confirm with your passkey">
+  <div class="modal-box max-w-md" data-testid="approval-touch-card">
+    <h3 class="flex items-center gap-2 text-lg font-semibold">
+      {{ icon("key-round", class="size-5") }}
+      You will confirm with your passkey
+    </h3>
+    {% if notice %}
+      <div class="alert alert-warning mt-3 text-sm" role="status" data-testid="approval-touch-notice">{{ notice }}</div>
+    {% endif %}
+    <dl class="mt-4 space-y-1 text-sm">
+      <div class="flex items-baseline justify-between gap-4">
+        <dt class="shrink-0 text-subtle">Operation</dt>
+        <dd class="font-mono text-right [overflow-wrap:anywhere]">{{ approval.op_id }}</dd>
+      </div>
+      <div class="flex items-baseline justify-between gap-4">
+        <dt class="shrink-0 text-subtle">Connector</dt>
+        <dd class="font-mono text-right [overflow-wrap:anywhere]">{{ approval.connector_id }}</dd>
+      </div>
+      {% if target_name %}
+      <div class="flex items-baseline justify-between gap-4">
+        <dt class="shrink-0 text-subtle">Target</dt>
+        <dd class="text-right [overflow-wrap:anywhere]">{{ target_name }}</dd>
+      </div>
+      {% endif %}
+      <div class="flex items-baseline justify-between gap-4">
+        <dt class="shrink-0 text-subtle">Risk level</dt>
+        <dd class="text-right font-semibold" data-testid="approval-touch-risk">{{ risk_level }}</dd>
+      </div>
+      <div class="flex items-baseline justify-between gap-4">
+        <dt class="shrink-0 text-subtle">Asked by</dt>
+        <dd class="font-mono text-right [overflow-wrap:anywhere]">{{ approval.principal_sub }}</dd>
+      </div>
+    </dl>
+    <div class="mt-4 rounded-box border border-base-300 bg-base-200/40 p-3 text-center">
+      <p class="text-xs text-muted">Match code</p>
+      <p class="font-mono text-2xl font-semibold tracking-widest" data-testid="approval-touch-match-code">{{ match_code }}</p>
+      <p class="mt-1 text-xs text-muted">
+        This code names this request. It is good for {{ valid_seconds }} seconds.
+      </p>
+    </div>
+    <p class="mt-3 text-sm text-muted">
+      The button opens the sign-in page, which asks for your passkey: Face ID,
+      Touch ID, Windows Hello or a security key. Then you come back here.
+      <span data-testid="approval-touch-cancel">If you cancel on the sign-in page, MEHO approves with the sign-in check.</span>
+      {% if waits_for_requester %}
+        <span data-testid="approval-touch-waits-for-requester">
+          {% if calls_again %}
+          Approving lets the requester send the call again with the approval id.
+          The operation runs when the requester sends it again, not now.
+          {% else %}
+          Approving lets the requester fetch the value.
+          The operation runs when the requester fetches the value, not now.
+          {% endif %}
+        </span>
+      {% else %}
+        Approving runs the operation at once.
+      {% endif %}
+    </p>
+    <div class="mt-4 flex flex-wrap items-center justify-end gap-2">
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm"
+        hx-get="/ui/approvals/{{ approval.id }}"
+        hx-target="#meho-approvals-modal-container"
+        hx-swap="innerHTML"
+      >
+        Back
+      </button>
+      <form
+        hx-post="/ui/approvals/{{ approval.id }}/touch/start"
+        hx-target="#meho-approvals-modal-container"
+        hx-swap="innerHTML"
+        hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+        hx-disabled-elt="find button"
+      >
+        <input type="hidden" name="challenge_id" value="{{ challenge_id }}">
+        <input type="hidden" name="reason" value="{{ reason }}">
+        <button type="submit" class="btn btn-sm btn-primary gap-1" data-action="touch-to-approve">
+          {{ icon("key-round", class="size-4") }}
+          Touch to approve
+        </button>
+      </form>
+    </div>
+    <div class="mt-4 border-t border-base-300 pt-3 text-sm" data-testid="approval-touch-no-passkey">
+      <p class="text-muted">
+        No passkey yet? Add one on
+        <a class="link" href="{{ account_url }}" target="_blank" rel="noopener noreferrer">your account page</a>,
+        under the sign-in settings. Until then you can approve as before.
+      </p>
+      <form
+        class="mt-2 flex justify-end"
+        hx-post="/ui/approvals/{{ approval.id }}/approve"
+        hx-target="#meho-approvals-modal-container"
+        hx-swap="innerHTML"
+        hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+        hx-disabled-elt="find button"
+      >
+        <input type="hidden" name="reason" value="{{ reason }}">
+        <button type="submit" class="btn btn-sm btn-outline gap-1" data-action="approve-without-touch">
+          {{ icon("check", class="size-4") }}
+          Approve without a passkey
+        </button>
+      </form>
+    </div>
+  </div>
+  <form method="dialog" class="modal-backdrop">
+    <button aria-label="Close">close</button>
+  </form>
+</dialog>

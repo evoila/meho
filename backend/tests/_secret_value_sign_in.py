@@ -152,3 +152,18 @@ async def write_one_released_row(monkeypatch: pytest.MonkeyPatch) -> list[dict[s
             select(AuditLog.payload).where(AuditLog.path == audit.SECRET_VALUE_AUDIT_PATH)
         )
         return [dict(row) for row in stored.scalars()]
+
+
+def secret_value_row_status_codes() -> list[int]:
+    """The status code of each ``secret_value.web_console`` row, oldest first."""
+
+    async def _do() -> list[int]:
+        async with get_sessionmaker()() as db:
+            stored = await db.scalars(
+                select(AuditLog.status_code)
+                .where(AuditLog.path == audit.SECRET_VALUE_AUDIT_PATH)
+                .order_by(AuditLog.occurred_at)
+            )
+            return list(stored)
+
+    return asyncio.run(_do())

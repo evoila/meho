@@ -162,6 +162,7 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_reveal_console_only_source.py",
     # Texts about ``reveal_secret``, read from every module in the package.
     "tests/cross/test_reveal_secret_texts.py",
+    "tests/cross/test_topology_populator_and_rule_guards.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

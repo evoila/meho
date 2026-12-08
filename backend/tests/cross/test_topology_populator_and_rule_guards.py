@@ -13,20 +13,24 @@ Three invariants enforced automatically on every PR:
    :class:`~meho_backplane.topology.declarative.DeclarativeProjectionRule` must:
    - match at least one real registered safe, non-change, non-credential operation,
      and overlap no write or credential operation;
-   - never select secret-named fields into node names, properties, static
-     properties, edges, or identities;
+   - never select secret-named fields into the items path, node names,
+     properties, static properties, edges, or identities;
    - never emit NAT/external IPs or shared TLS SANs as stitchable identities.
    Cross-target stitching must never stitch on IP address alone.
 3. **Fail-closed ``discover_topology`` AST guard.** Topology discovery functions
-   and helper modules must not swallow HTTP 403/404/501 responses in an
-   ``except`` handler — doing so causes ``refresh_target_topology`` to mark live
-   nodes as removed.
+   and helper modules must not swallow HTTP 403/404/501 responses — doing so
+   causes ``refresh_target_topology`` to mark live nodes as removed. One default
+   rule: an ``except`` block must raise on every path unless the guard can tell
+   that it catches no HTTP error, and a 403/404/501 test outside an ``except``
+   block must raise on every path of that status. The vendor's documented
+   "none found" answer and one zone-file parse error have named allow entries.
 """
 
 from __future__ import annotations
 
 import ast
 import asyncio
+import builtins
 import inspect
 import re
 import sys
@@ -81,6 +85,30 @@ _FORBIDDEN_IDENTITY_SEGMENTS: frozenset[str] = frozenset(
 
 #: HTTP status codes that must never be swallowed inside topology discovery.
 _FORBIDDEN_SWALLOWED_STATUSES: frozenset[int] = frozenset({403, 404, 501})
+
+#: The one allow entry of the fail-closed guard: the helper that reads a
+#: vendor's documented "none found" answer (a 404 with a documented error code
+#: that means "the account has none"). A status path that a true call of this
+#: helper guards may end without a ``raise``; the helper body is that check.
+_DOCUMENTED_NONE_FOUND_CHECK = "_is_documented_empty"
+
+
+class _AllowedHandler(NamedTuple):
+    """One ``except`` block the fail-closed guard allows: file, function, error class."""
+
+    file_suffix: str
+    function: str
+    error_class: str
+
+
+#: ``except`` blocks that may end without a ``raise``, each with its reason.
+#: An entry allows exactly one error class in one function of one file.
+_ALLOWED_HANDLERS: dict[_AllowedHandler, str] = {
+    _AllowedHandler("connectors/bind9/topology.py", "_read_zone", "dns.exception.DNSException"): (
+        "a parse error of the DNS library for a zone file that is no text; "
+        "no HTTP call is in this function"
+    ),
+}
 
 _SEGMENT_SPLIT = re.compile(r"[.\[\]]+")
 _CONNECTORS_ROOT = Path(__file__).resolve().parents[2] / "src" / "meho_backplane" / "connectors"
@@ -256,6 +284,7 @@ def _check_declarative_rules(
                 f"operation {bad.op_id!r}"
             )
 
+        _check_secret_path(violations, rule, "items_path", rule.items_path)
         _check_secret_path(violations, rule, "name_path", rule.node.name_path)
         _check_secret_template(violations, rule, "name_template", rule.node.name_template)
         _check_secret_path(violations, rule, "skip_if_truthy", rule.node.skip_if_truthy)
@@ -319,11 +348,23 @@ def _split_compare(test: ast.Compare, statuses: _Statuses) -> tuple[_Statuses, _
     return None
 
 
+def _is_documented_none_found_call(test: ast.expr) -> bool:
+    if not isinstance(test, ast.Call):
+        return False
+    func = test.func
+    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+    return name == _DOCUMENTED_NONE_FOUND_CHECK
+
+
 def _split_statuses(test: ast.expr, statuses: _Statuses) -> tuple[_Statuses, _Statuses]:
     """Return the statuses that take the true path and the false path of *test*.
 
-    A test this function cannot read sends every status down both paths.
+    A test this function cannot read sends every status down both paths. A
+    true call of the documented "none found" check sends no status down its
+    true path.
     """
+    if _is_documented_none_found_call(test):
+        return frozenset(), statuses
     if isinstance(test, ast.Compare):
         return _split_compare(test, statuses) or (statuses, statuses)
     if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
@@ -368,20 +409,86 @@ def _flow_statuses(stmts: list[ast.stmt], statuses: _Statuses) -> _Statuses:
     return statuses
 
 
-def _handler_swallows_http_status(handler: ast.ExceptHandler) -> bool:
-    """True when an ``except`` block lets a 403/404/501 it names end without a ``raise``.
-
-    The check follows each named status through the handler, also past an
-    ``if`` that raises, so ``if status != 404: raise`` and then
-    ``return []`` counts as a swallow of 404.
-    """
-    named = _forbidden_statuses_in(handler)
-    if not named:
-        return False
+def _swallows(stmts: list[ast.stmt], statuses: _Statuses) -> bool:
+    """True when a status in *statuses* reaches the end of *stmts* or a return."""
     try:
-        return bool(_flow_statuses(handler.body, named))
+        return bool(_flow_statuses(stmts, statuses))
     except _StatusSwallowedError:
         return True
+
+
+def _catches_no_http_error(handler: ast.ExceptHandler) -> bool:
+    """True only when every caught type is a built-in error that no HTTP error inherits.
+
+    HTTP client errors derive from ``Exception`` or from ``OSError``, so a
+    built-in class outside ``OSError`` and its bases cannot catch one. A bare
+    ``except``, ``Exception``, ``OSError`` and its subclasses, and any name the
+    guard cannot resolve to a built-in all count as "may catch an HTTP error".
+    """
+    if handler.type is None:
+        return False
+    names = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    for name in names:
+        cls = getattr(builtins, name.id, None) if isinstance(name, ast.Name) else None
+        if not (isinstance(cls, type) and issubclass(cls, BaseException)):
+            return False
+        if issubclass(cls, OSError) or cls in OSError.__mro__:
+            return False
+    return True
+
+
+def _handler_swallows_http_status(handler: ast.ExceptHandler) -> bool:
+    """True when an ``except`` block may end an HTTP error without a ``raise``.
+
+    A handler that may catch an HTTP error must raise on every path; each
+    403/404/501 is followed through it, also past an ``if`` that raises. A
+    handler that catches no HTTP error is checked for the statuses it names, so
+    ``if status != 404: raise`` and then ``return []`` counts as a swallow of 404.
+    """
+    if _catches_no_http_error(handler):
+        statuses = _forbidden_statuses_in(handler)
+        if not statuses:
+            return False
+    else:
+        statuses = _FORBIDDEN_SWALLOWED_STATUSES
+    return _swallows(handler.body, statuses)
+
+
+def _is_allowed_handler(filename: str, function: str, handler: ast.ExceptHandler) -> bool:
+    if handler.type is None:
+        return False
+    error_class = ast.unparse(handler.type)
+    return any(
+        Path(filename).as_posix().endswith(entry.file_suffix)
+        and function == entry.function
+        and error_class == entry.error_class
+        for entry in _ALLOWED_HANDLERS
+    )
+
+
+def _status_tests_outside_handlers(
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> Iterator[tuple[ast.If, _Statuses, list[ast.stmt]]]:
+    """Yield each 403/404/501 test outside an ``except`` block with the code after it.
+
+    The code after it is the rest of the block that holds the test, from the
+    test on.
+    """
+    stack: list[ast.AST] = [func]
+    while stack:
+        node = stack.pop()
+        for field in ("body", "orelse", "finalbody"):
+            block = getattr(node, field, None)
+            if not isinstance(block, list):
+                continue
+            for index, stmt in enumerate(block):
+                if isinstance(stmt, ast.If):
+                    named = _forbidden_statuses_in(stmt.test)
+                    if named:
+                        yield stmt, named, block[index:]
+        for child in ast.iter_child_nodes(node):
+            if not isinstance(child, ast.ExceptHandler):
+                stack.append(child)
 
 
 def _find_fail_open_status_handlers(source: str, filename: str) -> list[str]:
@@ -399,11 +506,23 @@ def _find_fail_open_status_handlers(source: str, filename: str) -> list[str]:
         )
         if not is_discovery_fn:
             continue
+        if node.name == _DOCUMENTED_NONE_FOUND_CHECK:
+            continue
         for child in ast.walk(node):
-            if isinstance(child, ast.ExceptHandler) and _handler_swallows_http_status(child):
+            if (
+                isinstance(child, ast.ExceptHandler)
+                and not _is_allowed_handler(filename, node.name, child)
+                and _handler_swallows_http_status(child)
+            ):
                 findings.append(
-                    f"{filename}:{child.lineno} in {node.name}(): swallows HTTP 403/404/501 "
-                    "instead of failing closed"
+                    f"{filename}:{child.lineno} in {node.name}(): an except block in a "
+                    "discovery function that does not raise"
+                )
+        for test, statuses, rest in _status_tests_outside_handlers(node):
+            if _swallows(rest, statuses):
+                findings.append(
+                    f"{filename}:{test.lineno} in {node.name}(): a 403/404/501 test "
+                    "does not raise on every path"
                 )
     return findings
 
@@ -634,6 +753,20 @@ def test_declarative_rule_guard_catches_secret_in_template_and_skip_path(
     assert f"reads secret-named segment {segment!r} in {label} " in violations[0]
 
 
+def test_declarative_rule_guard_catches_secret_items_path() -> None:
+    """Negative test: a made-up rule that reads its items from a secret-named field is rejected."""
+    ops = [_RegisteredOp("demo.item.list", safety_level="safe", effect="read", credential="none")]
+    rule = DeclarativeProjectionRule(
+        product="demo",
+        op_id_prefix="demo.item.list",
+        items_path="client_secret",
+        node=NodeProjectionSpec(kind="vm", name_path="name"),
+    )
+    violations = _check_declarative_rules([rule], ops)
+    assert len(violations) == 1
+    assert "reads secret-named segment 'client_secret' in items_path " in violations[0]
+
+
 def test_declarative_rule_guard_allows_plain_template_and_skip_path() -> None:
     """Positive test: templates and a skip path with plain field names pass."""
     ops = [_RegisteredOp("demo.item.list", safety_level="safe", effect="read", credential="none")]
@@ -804,3 +937,163 @@ async def discover_demo_topology(get_list):
 def test_fail_open_ast_guard_allows_inverted_test_that_raises(good_source: str) -> None:
     """Positive test: an inverted status test passes when both paths raise."""
     assert _find_fail_open_status_handlers(good_source, "demo/_topology.py") == []
+
+
+@pytest.mark.parametrize(
+    "bad_source",
+    [
+        # An HTTP error handler that names no status and returns an empty answer.
+        """
+async def discover_demo_topology(get_list):
+    try:
+        return await get_list("/v1/items")
+    except HttpError:
+        return []
+""",
+        # A handler for every error that skips to the next item.
+        """
+async def discover_demo_topology(get_list):
+    for realm in ("a", "b"):
+        try:
+            await get_list(realm)
+        except Exception:
+            continue
+""",
+        # A bare handler that leaves the loop.
+        """
+async def discover_demo_topology(get_list):
+    items = []
+    for realm in ("a", "b"):
+        try:
+            items.extend(await get_list(realm))
+        except:
+            break
+    return items
+""",
+        # An HTTP error handler that falls through with an empty answer.
+        """
+async def discover_demo_topology(get_list):
+    try:
+        items = await get_list("/v1/items")
+    except HttpError as exc:
+        log.warning("read failed: %s", exc)
+        items = []
+    return items
+""",
+        # A status test outside an except block that returns an empty answer.
+        """
+async def discover_demo_topology(get_response):
+    response = await get_response("/v1/items")
+    if response.status_code == 404:
+        return []
+    return response.json()
+""",
+        # An inverted status test outside an except block; 404 reaches the return.
+        """
+async def discover_demo_topology(get_response):
+    response = await get_response("/v1/items")
+    if response.status_code != 404:
+        response.raise_for_status()
+    return response.json()
+""",
+    ],
+)
+def test_fail_open_ast_guard_catches_handler_and_status_test_without_a_named_status(
+    bad_source: str,
+) -> None:
+    """Negative test: a handler that may catch an HTTP error, or a status test, must raise."""
+    findings = _find_fail_open_status_handlers(bad_source, "demo/_topology.py")
+    assert len(findings) == 1
+
+
+@pytest.mark.parametrize(
+    "good_source",
+    [
+        # The documented "none found" answer: the allow entry.
+        """
+def _is_documented_empty(exc, code):
+    if exc.response.status_code != 404:
+        return False
+    try:
+        body = exc.response.json()
+    except ValueError:
+        return False
+    return body.get("error", {}).get("code") == code
+
+async def discover_demo_topology(get_list, empty_code):
+    try:
+        return await get_list("/v1/items")
+    except HttpError as exc:
+        if empty_code is not None and _is_documented_empty(exc, empty_code):
+            return []
+        raise
+""",
+        # A built-in error that no HTTP error inherits.
+        """
+async def discover_demo_topology(records):
+    for record in records:
+        try:
+            yield ipaddress.ip_address(record)
+        except (ValueError, KeyError):
+            continue
+""",
+        # A status test outside an except block that raises.
+        """
+async def discover_demo_topology(get_response):
+    response = await get_response("/v1/items")
+    if response.status_code in (403, 404, 501):
+        raise LookupError("refused")
+    return response.json()
+""",
+    ],
+)
+def test_fail_open_ast_guard_allows_documented_none_found_and_non_http_errors(
+    good_source: str,
+) -> None:
+    """Positive test: the allow entry, a non-HTTP built-in error and a raising test pass."""
+    assert _find_fail_open_status_handlers(good_source, "demo/_topology.py") == []
+
+
+def test_fail_open_ast_guard_flags_documented_none_found_check_without_raise() -> None:
+    """Negative test: the allow entry covers only the guarded path; the rest must raise."""
+    bad_source = """
+async def discover_demo_topology(get_list):
+    try:
+        return await get_list("/v1/items")
+    except HttpError as exc:
+        if _is_documented_empty(exc, "NOT_FOUND"):
+            return []
+        return []
+"""
+    findings = _find_fail_open_status_handlers(bad_source, "demo/_topology.py")
+    assert len(findings) == 1
+
+
+_ZONE_PARSE_HANDLER = """
+async def {name}(text, origin):
+    try:
+        rows = parse_zonefile(text, origin=origin)
+    except dns.exception.DNSException:
+        return DnsZoneSkip(reason="not_text")
+    return rows
+"""
+
+
+def test_fail_open_ast_guard_allows_only_the_named_zone_parse_handler() -> None:
+    """The allow entry covers one error class in one function of one file, nothing wider."""
+    allowed_file = "meho_backplane/connectors/bind9/topology.py"
+    source = _ZONE_PARSE_HANDLER.format(name="_read_zone")
+    assert _find_fail_open_status_handlers(source, allowed_file) == []
+
+    other_function = _ZONE_PARSE_HANDLER.format(name="_read_other_zone")
+    findings = _find_fail_open_status_handlers(other_function, allowed_file)
+    assert len(findings) == 1
+    assert "an except block in a discovery function that does not raise" in findings[0]
+
+    other_file = _find_fail_open_status_handlers(
+        source, "meho_backplane/connectors/demo/topology.py"
+    )
+    assert len(other_file) == 1
+
+    wider_class = source.replace("dns.exception.DNSException", "Exception")
+    assert len(_find_fail_open_status_handlers(wider_class, allowed_file)) == 1

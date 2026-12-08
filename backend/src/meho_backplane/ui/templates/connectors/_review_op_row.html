@@ -20,12 +20,10 @@
   puts that panel into the row's ``data-review-op-error`` slot. The row
   stays as it was, because the edit did not land. The ``op_id`` is the
   natural key ``f"{method}:{path}"`` (e.g. ``GET:/repos/{owner}/{repo}/issues``)
-  which CONTAINS slashes; it is emitted RAW into the ``hx-patch`` URL
-  (Jinja HTML-escapes the attribute but does NOT URL-encode the path) so
-  the ``{op_id:path}`` converter on the route captures the slash-bearing
-  segment intact -- URL-encoding the slashes would break ``:path``
-  matching. OpenAPI-derived paths never carry ``?`` / ``#``, so the raw
-  segment is URL-safe.
+  which CONTAINS slashes. Every URL of the row has it in encoded form
+  (``| urlencode``): the slashes stay, so the ``{op_id:path}`` converter
+  on the route captures the whole segment, and a ``?`` or ``#`` of the op
+  id is part of the path, so the request reaches exactly this operation.
 
   Governance footgun (loosening confirms): a LOOSENING edit widens the
   safety boundary, so it is confirm-gated via ``hx-confirm``
@@ -82,7 +80,7 @@
 -#}
 
 {% from "_components.html" import badge %}
-{%- set patch_url = "/ui/connectors/registry/" ~ connector_id ~ "/operations/" ~ op.op_id ~ (copy_query | default("")) -%}
+{%- set patch_url = "/ui/connectors/registry/" ~ connector_id ~ "/operations/" ~ (op.op_id | urlencode) ~ (copy_query | default("")) -%}
 {%- set row_id = "review-op-row-" ~ op.op_id -%}
 <li
   id="{{ row_id }}"

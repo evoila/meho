@@ -204,6 +204,7 @@ from meho_backplane.operations.op_policy import (
     remove_override,
 )
 from meho_backplane.operations.tenant_operation_settings import (
+    ShownSetting,
     load_tenant_settings,
     set_group_setting,
     set_operation_setting,
@@ -2004,24 +2005,31 @@ class ReviewService:
         prefer: CopyName | None,
         group_key: str | None,
         op_id: str | None = None,
+        shown: ShownSetting | None = None,
     ) -> None:
         """Store the tenant's own setting that a row of the console review drawer asks for.
 
-        With *op_id*: the setting of that operation, and *group_key* is the
+        With *op_id*: the setting of that operation, *group_key* is the
         group the page showed it in (``None``: the list "Operations in no
-        group"). Without *op_id*: the setting of every operation of the
-        group *group_key*. ``enabled=None`` removes the setting.
+        group"), and *shown* is the install default and the tenant setting
+        the page showed; a switch of one operation without *shown* is a
+        :class:`ValueError`. Without *op_id*: the setting of every operation
+        of the group *group_key*. ``enabled=None`` removes the setting.
 
         One transaction does all of it, after it takes the lock of an import
         of the connector: it finds the copy (*prefer*, else the only copy of
         the id, :meth:`_resolve_writable_scope`), checks that the operation
         is in the place the page showed it
-        (:func:`~meho_backplane.operations.ingest.shown_rows.require_row_as_shown`),
-        and stores the setting with its audit row
+        (:func:`~meho_backplane.operations.ingest.shown_rows.require_row_as_shown`)
+        and that its stored state is the shown one
+        (:class:`~meho_backplane.operations.tenant_operation_settings.TenantSettingChangedError`
+        if not), and stores the setting with its audit row
         (:func:`~meho_backplane.operations.tenant_operation_settings.set_operation_setting`,
         :func:`~meho_backplane.operations.tenant_operation_settings.set_group_setting`).
         A refusal of one of these steps stores nothing.
         """
+        if op_id is not None and shown is None:
+            raise ValueError("a switch of one operation needs the values the page showed")
         tenant_id = self._operator.tenant_id
         async with self._sessionmaker()() as session:
             scope = await self._resolve_writable_scope(
@@ -2044,6 +2052,7 @@ class ReviewService:
                     enabled=enabled,
                     connector=connector,
                     session=session,
+                    shown=shown,
                 )
             elif group_key is not None:
                 await set_group_setting(

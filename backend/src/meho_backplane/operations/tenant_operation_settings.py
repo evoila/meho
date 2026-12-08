@@ -19,9 +19,21 @@ read the effective value through
 :func:`~meho_backplane.operations._lookup.enabled_for_tenant_clause`.
 
 Only built-in operations take a tenant setting. When the tenant has its own
-copy of the connector (rows with its ``tenant_id``), those rows are the only
-ones dispatch uses, so a setting would have no effect; the write is refused
-with :class:`TenantOwnsConnectorError`.
+copy of the connector (a group or an operation with its ``tenant_id``), the
+write is refused with :class:`TenantOwnsConnectorError`: the tenant turns
+its own operations on or off. The console review drawer and this module ask
+one function whether the tenant has its own copy
+(:func:`~meho_backplane.operations.ingest.connector_copies.tenant_holds_copy`).
+
+A connector id is read the way the console review drawer reads it, and the
+copy that is stored decides (:func:`_find_connector`). So the drawer and the
+REST routes act on the same connector for the same id, also for an id whose
+version has a hyphen in it (``acme-robot-2026-04``).
+
+The console review drawer sends, with a switch of one operation, the install
+default and the tenant setting its page showed (:class:`ShownSetting`). The
+write stores the switch only while the stored values are the shown ones;
+else it raises :class:`TenantSettingChangedError` and stores nothing.
 
 Who may change a setting is decided by the REST route: a ``tenant_admin``
 for their own tenant, a ``platform_admin`` for any tenant
@@ -35,7 +47,9 @@ changes nothing writes no row, like the other connector review actions.
 
 from __future__ import annotations
 
+import contextlib
 import uuid
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -55,10 +69,12 @@ from meho_backplane.operations._lookup import parse_connector_id
 
 __all__ = [
     "OP_TENANT_OPERATION_SETTING",
+    "ShownSetting",
     "TenantOperationSettingItem",
     "TenantOperationSettingNotFoundError",
     "TenantOperationSettingsResponse",
     "TenantOwnsConnectorError",
+    "TenantSettingChangedError",
     "list_operation_settings",
     "load_tenant_settings",
     "set_group_setting",
@@ -86,6 +102,27 @@ class TenantOwnsConnectorError(Exception):
             "Its own operations are turned on or off with `meho connector edit-op` "
             "(or enable / disable); a tenant setting applies only to built-in operations."
         )
+        super().__init__(self.message)
+
+
+@dataclass(frozen=True)
+class ShownSetting:
+    """What a page showed for one operation when the person clicked its tenant switch."""
+
+    #: The install default the page showed.
+    default_enabled: bool
+    #: The tenant's own setting the page showed; ``None`` is "uses the install default".
+    tenant_enabled: bool | None
+
+
+class TenantSettingChangedError(Exception):
+    """The stored state of an operation is not the state the page showed."""
+
+    message: Final[str] = (
+        "The setting changed after you opened this page. Check the new state and click again."
+    )
+
+    def __init__(self) -> None:
         super().__init__(self.message)
 
 
@@ -146,6 +183,44 @@ async def load_tenant_settings(
     return dict(rows.tuples().all())
 
 
+async def _find_connector(
+    session: AsyncSession, *, tenant_id: uuid.UUID, connector_id: str
+) -> tuple[str, str, str]:
+    """Return the ``(product, version, impl_id)`` of the stored copy that *connector_id* names.
+
+    The id is read the way the console review drawer reads it
+    (:func:`~meho_backplane.operations.ingest.parser.parse_connector_id`:
+    the version starts at the first hyphen before a digit), then the way
+    dispatch reads it
+    (:func:`~meho_backplane.operations._lookup.parse_connector_id`). The
+    first reading under which the tenant or the install has stored rows is
+    the connector. Else the reading of dispatch is returned, and the caller
+    answers "not found" when nothing is stored under it either. Most ids
+    have one reading, and no row is read for them here.
+    """
+    # Imported here: the ingest package imports this module for the review
+    # payload, so a top-level import would be circular.
+    from meho_backplane.operations.ingest._internals import ConnectorScope, scope_has_rows
+    from meho_backplane.operations.ingest.connector_copies import tenant_holds_copy
+    from meho_backplane.operations.ingest.parser import parse_connector_id as read_as_drawer
+
+    readings: list[tuple[str, str, str]] = []
+    with contextlib.suppress(ValueError):
+        readings.append(read_as_drawer(connector_id))
+    as_dispatch = parse_connector_id(connector_id)
+    if as_dispatch not in readings:
+        readings.append(as_dispatch)
+    for product, version, impl_id in readings[:-1]:
+        scope = ConnectorScope(
+            product=product, version=version, impl_id=impl_id, tenant_id=tenant_id
+        )
+        if await tenant_holds_copy(session, scope) or await scope_has_rows(
+            session, replace(scope, tenant_id=None)
+        ):
+            return product, version, impl_id
+    return readings[-1]
+
+
 async def _resolve_builtin_connector(
     session: AsyncSession,
     *,
@@ -156,24 +231,33 @@ async def _resolve_builtin_connector(
     """Return the connector triple; refuse a tenant copy or a missing built-in.
 
     *connector* is ``(product, version, impl_id)`` as a caller already
-    resolved it (the console review drawer); without it the id is parsed.
+    resolved it (the console review drawer); without it the stored copy
+    of the id is looked up (:func:`_find_connector`). The tenant has its
+    own copy when it holds a group or an operation of the connector, the
+    check the drawer uses
+    (:func:`~meho_backplane.operations.ingest.connector_copies.tenant_holds_copy`).
     """
-    product, version, impl_id = connector or parse_connector_id(connector_id)
-    same_connector = (
-        EndpointDescriptor.product == product,
-        EndpointDescriptor.version == version,
-        EndpointDescriptor.impl_id == impl_id,
+    # Imported here: the ingest package imports this module for the review
+    # payload, so a top-level import would be circular.
+    from meho_backplane.operations.ingest._internals import ConnectorScope
+    from meho_backplane.operations.ingest.connector_copies import tenant_holds_copy
+
+    product, version, impl_id = connector or await _find_connector(
+        session, tenant_id=tenant_id, connector_id=connector_id
     )
-    tenant_row = await session.execute(
-        select(EndpointDescriptor.id)
-        .where(EndpointDescriptor.tenant_id == tenant_id, *same_connector)
-        .limit(1)
+    tenant_scope = ConnectorScope(
+        product=product, version=version, impl_id=impl_id, tenant_id=tenant_id
     )
-    if tenant_row.first() is not None:
+    if await tenant_holds_copy(session, tenant_scope):
         raise TenantOwnsConnectorError(connector_id)
     builtin_row = await session.execute(
         select(EndpointDescriptor.id)
-        .where(EndpointDescriptor.tenant_id.is_(None), *same_connector)
+        .where(
+            EndpointDescriptor.tenant_id.is_(None),
+            EndpointDescriptor.product == product,
+            EndpointDescriptor.version == version,
+            EndpointDescriptor.impl_id == impl_id,
+        )
         .limit(1)
     )
     if builtin_row.first() is None:
@@ -181,6 +265,42 @@ async def _resolve_builtin_connector(
             f"connector {connector_id!r} has no built-in operations"
         )
     return product, version, impl_id
+
+
+async def _require_state_as_shown(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    triple: tuple[str, str, str],
+    op_id: str,
+    shown: ShownSetting,
+) -> None:
+    """Refuse unless the stored state of *op_id* is the state the page showed.
+
+    Reads the install default and the tenant's own setting in the
+    transaction of the write. The built-in row is read with a row lock, so
+    the install default stays as compared until the write commits. Raises
+    :class:`TenantSettingChangedError`.
+    """
+    product, version, impl_id = triple
+    default_enabled = (
+        await session.execute(
+            select(EndpointDescriptor.is_enabled)
+            .where(
+                EndpointDescriptor.tenant_id.is_(None),
+                EndpointDescriptor.product == product,
+                EndpointDescriptor.version == version,
+                EndpointDescriptor.impl_id == impl_id,
+                EndpointDescriptor.op_id == op_id,
+            )
+            .with_for_update()
+        )
+    ).scalar()
+    stored = await load_tenant_settings(
+        session, tenant_id=tenant_id, product=product, version=version, impl_id=impl_id
+    )
+    if default_enabled is None or ShownSetting(bool(default_enabled), stored.get(op_id)) != shown:
+        raise TenantSettingChangedError
 
 
 async def _load_builtin_ops(
@@ -286,6 +406,7 @@ async def set_operation_setting(
     enabled: bool | None,
     connector: tuple[str, str, str] | None = None,
     session: AsyncSession | None = None,
+    shown: ShownSetting | None = None,
 ) -> TenantOperationSettingItem:
     """Set *tenant_id*'s own setting for one built-in operation.
 
@@ -295,6 +416,9 @@ async def set_operation_setting(
     the ``(product, version, impl_id)`` the caller resolved, if any.
     With *session*, the write and its audit row go into the caller's
     transaction, and the caller commits (the console review drawer).
+    With *shown* (the values a page showed), the write stores nothing and
+    raises :class:`TenantSettingChangedError` when the stored install
+    default or tenant setting is another one.
     """
     if session is None:
         async with get_sessionmaker()() as own:
@@ -306,6 +430,7 @@ async def set_operation_setting(
                 enabled=enabled,
                 connector=connector,
                 session=own,
+                shown=shown,
             )
             await own.commit()
         return item
@@ -318,6 +443,10 @@ async def set_operation_setting(
     if not ops:
         raise TenantOperationSettingNotFoundError(
             f"operation {op_id!r} not found on connector {connector_id!r}"
+        )
+    if shown is not None:
+        await _require_state_as_shown(
+            session, tenant_id=tenant_id, triple=triple, op_id=op_id, shown=shown
         )
     changed = await _apply(
         session,

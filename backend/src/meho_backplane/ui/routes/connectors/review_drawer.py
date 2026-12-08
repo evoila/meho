@@ -508,6 +508,8 @@ def render_op_row(
     group_key: str | None = None,
     prefer: CopyName | None = None,
     op_policy_shared: bool = False,
+    suggested: str | None = None,
+    state_changed: str | None = None,
 ) -> HTMLResponse:
     """Render a single op row (the ``hx-swap="outerHTML"`` unit).
 
@@ -520,6 +522,9 @@ def render_op_row(
     an Admin of the tenant, on an install-wide connector the tenant has no
     copy of. They send ``group_key``, the group of the row.
     *op_policy_shared* shows the risk level and approval read-only.
+    *suggested* is MEHO's suggestion of the attributes of the operation, as
+    the group body shows it. *state_changed* is the line of a tenant switch
+    that stored nothing because the stored state is not the shown one.
     """
     response = get_templates().TemplateResponse(
         request,
@@ -527,13 +532,14 @@ def render_op_row(
         {
             **_copy_context(prefer),
             "connector_id": connector_id,
-            "op": _op_context(op),
+            "op": {**_op_context(op), "suggested": suggested},
             "is_tenant_admin": is_tenant_admin,
             "tenant_settable": tenant_settable,
             "group_key": group_key,
             "op_policy_shared": op_policy_shared,
             "csrf_token": csrf_token,
             "warnings": warnings or [],
+            "state_changed": state_changed,
         },
     )
     return response
@@ -696,13 +702,16 @@ async def _render_edited_row(
     session_ctx: UISessionContext,
     operator: Operator,
     prefer: CopyName | None,
+    state_changed: str | None = None,
 ) -> HTMLResponse:
     """Re-read the edited op + render its row (the ``hx-swap`` unit).
 
     The REST handler returns only the warnings envelope, not the row, so
     re-read the payload to reflect the persisted state. The op is in
     exactly one group; a miss (re-ingest / delete race between the write
-    and the re-read) renders a 404 panel rather than a blank row.
+    and the re-read) renders a 404 panel rather than a blank row. The row
+    keeps MEHO's suggestion of the attributes, as the group body shows it.
+    *state_changed* is the line of a tenant switch that stored nothing.
     """
     payload = await get_review_endpoint(
         connector_id=connector_id,
@@ -711,16 +720,17 @@ async def _render_edited_row(
     )
     edited = _find_op(payload, op_id)
     if edited is None:
+        what = "was not changed and" if state_changed else "was edited but"
         return _render_error_panel(
             request,
             title="Operation not found",
-            message=(
-                f"{op_id!r} was edited but is no longer in {connector_id!r}. Refresh the drawer."
-            ),
+            message=f"{op_id!r} {what} is not in {connector_id!r} now. Refresh the drawer.",
             status_code=404,
         )
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     shared = await op_policy_shared(connector_id, operator)
+    group_key = next(group.group_key for group in payload.groups if edited in group.ops)
+    attributes = await load_group_attributes(payload, group_key)
     response = render_op_row(
         request,
         connector_id=connector_id,
@@ -729,9 +739,11 @@ async def _render_edited_row(
         csrf_token=csrf_token,
         warnings=warnings,
         tenant_settable=payload.tenant_id is None and not shared,
-        group_key=next(group.group_key for group in payload.groups if edited in group.ops),
+        group_key=group_key,
         prefer=picked_copy(prefer, connector_id, payload.tenant_id, payload.product),
         op_policy_shared=shared,
+        suggested=attributes.suggestions.get(op_id),
+        state_changed=state_changed,
     )
     _set_csrf_cookie(response, csrf_token)
     return response

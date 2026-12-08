@@ -141,7 +141,7 @@ def test_an_operation_edit_that_names_no_copy_is_refused_after_a_second_copy_com
 ) -> None:
     person, body, _table = _open_the_only_install_copy(monkeypatch)
     try:
-        url = re.search(r'hx-patch="([^"]+/operations/GET:/api/v1/resource)"', body)
+        url = re.search(r'hx-patch="([^"]+/operations/GET%3A/api/v1/resource)"', body)
         assert url is not None, body
         response = person.client.patch(
             url.group(1), data={"requires_approval": "true"}, headers=person.headers()

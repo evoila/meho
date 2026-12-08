@@ -43,10 +43,17 @@ the connector, and then:
   A row of the list "Operations in no group" must be an operation that list
   shows; a row of a group must be in that group. The form of a tenant
   setting says where the row was: ``row=ungrouped`` or ``group=<group key>``.
+* for a switch of one operation, checks that the stored install default and
+  tenant setting are the ones the page showed. The form sends them as
+  ``shown_default`` (``on`` / ``off``) and ``shown_setting`` (``on`` /
+  ``off`` / ``default``).
 * stores the setting and its audit row.
 
 A click that fails one of these steps gets a panel that says why, and
-nothing is stored: no setting and no audit row.
+nothing is stored: no setting and no audit row. A click on a row whose
+stored state is not the shown one gets the row again, with the stored state
+and one line that says the setting changed. The switches of that new row
+ask first where a click turns the operation on.
 
 **After a switch in no group** the answer is the whole "not confirmed"
 table again
@@ -59,7 +66,8 @@ check value is refused.
 
 A tenant setting form sends ``enabled`` as ``on``, ``off`` or ``default``;
 the switch in no group sends ``is_enabled`` as ``true`` or ``false``. Any
-other value is a hand-made request and gets ``422``.
+other value is a hand-made request and gets ``422``, and so does a switch
+of one operation without the two shown values.
 """
 
 from __future__ import annotations
@@ -82,8 +90,10 @@ from meho_backplane.operations.ingest.exceptions import (
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.ingest.shown_rows import RowNotAsShownError
 from meho_backplane.operations.tenant_operation_settings import (
+    ShownSetting,
     TenantOperationSettingNotFoundError,
     TenantOwnsConnectorError,
+    TenantSettingChangedError,
 )
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
@@ -148,6 +158,22 @@ def _parse_tenant_setting(value: str | None) -> bool | None:
     return _TENANT_SETTING_VALUES[value]
 
 
+def _parse_shown(shown_default: str | None, shown_setting: str | None) -> ShownSetting:
+    """Turn the two submitted shown values into what the page showed; refuse any other text."""
+    if shown_default not in ("on", "off") or shown_setting not in _TENANT_SETTING_VALUES:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "send shown_default ('on' or 'off') and shown_setting ('on', 'off' or "
+                "'default'): the values the row showed"
+            ),
+        )
+    return ShownSetting(
+        default_enabled=shown_default == "on",
+        tenant_enabled=_TENANT_SETTING_VALUES[shown_setting],
+    )
+
+
 def _parse_is_enabled(value: str | None) -> bool:
     """Turn the submitted ``is_enabled`` text into a flag; refuse any other text."""
     if value == "true":
@@ -203,6 +229,7 @@ async def submit_op_tenant_setting(
     op_id: str,
     enabled: bool | None,
     shown_group: str | None,
+    shown: ShownSetting,
     session_ctx: UISessionContext,
     operator: Operator,
     prefer: CopyName | None,
@@ -211,19 +238,30 @@ async def submit_op_tenant_setting(
 
     ``enabled=None`` removes the setting, so the tenant uses the install
     default. *shown_group* is the group the page showed the row in;
-    ``None`` is a row of the list "Operations in no group". The write is
+    ``None`` is a row of the list "Operations in no group". *shown* is the
+    install default and the tenant setting the row showed. The write is
     one step
     (:meth:`~meho_backplane.operations.ingest.service.ReviewService.set_shown_tenant_setting`).
     A refusal (a tenant with its own copy of the connector, an operation
     that is not where the page showed it, an unknown operation) is a panel
-    in the row, and nothing is stored.
+    in the row, and nothing is stored. When the stored state is not the
+    shown one, nothing is stored either, and the answer is the row again
+    with the stored state and one line that says so.
     """
     _validate_connector_id(connector_id)
     _validate_op_id(op_id)
+    state_changed: str | None = None
     try:
         await ReviewService(operator).set_shown_tenant_setting(
-            connector_id, op_id=op_id, group_key=shown_group, enabled=enabled, prefer=prefer
+            connector_id,
+            op_id=op_id,
+            group_key=shown_group,
+            enabled=enabled,
+            prefer=prefer,
+            shown=shown,
         )
+    except TenantSettingChangedError as exc:
+        state_changed = exc.message
     except _SETTING_REFUSALS as exc:
         refused = await _setting_refused(request, exc, connector_id=connector_id, operator=operator)
         if isinstance(refused, HTMLResponse):
@@ -234,7 +272,9 @@ async def submit_op_tenant_setting(
             )
         return _render_edit_rejected(request, message=refused, status_code=400)
     _log.info(
-        "ui_connector_review_tenant_setting_set",
+        "ui_connector_review_tenant_setting_not_as_shown"
+        if state_changed
+        else "ui_connector_review_tenant_setting_set",
         connector_id=connector_id,
         op_id=op_id,
         tenant_enabled=enabled,
@@ -249,6 +289,7 @@ async def submit_op_tenant_setting(
             operator=operator,
             session_ctx=session_ctx,
             prefer=prefer,
+            state_changed=state_changed,
         )
     return await _render_edited_row(
         request,
@@ -258,6 +299,7 @@ async def submit_op_tenant_setting(
         session_ctx=session_ctx,
         operator=operator,
         prefer=prefer,
+        state_changed=state_changed,
     )
 
 
@@ -398,6 +440,8 @@ async def _op_tenant_setting_handler(
     enabled: str | None = Form(default=None),
     row: str | None = Form(default=None),
     group: str | None = Form(default=None),
+    shown_default: str | None = Form(default=None),
+    shown_setting: str | None = Form(default=None),
     prefer: CopyName | None = _prefer_query,
     session_ctx: UISessionContext = _require_operator_dep,
     operator: Operator = _require_admin_dep,
@@ -409,6 +453,7 @@ async def _op_tenant_setting_handler(
         op_id=op_id,
         enabled=_parse_tenant_setting(enabled),
         shown_group=_parse_shown_group(row, group),
+        shown=_parse_shown(shown_default, shown_setting),
         session_ctx=session_ctx,
         operator=operator,
         prefer=prefer,

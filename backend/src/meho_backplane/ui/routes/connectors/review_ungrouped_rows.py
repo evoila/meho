@@ -149,8 +149,13 @@ async def render_ungrouped_row(
     operator: Operator,
     session_ctx: UISessionContext,
     prefer: CopyName | None,
+    state_changed: str | None = None,
 ) -> HTMLResponse:
-    """Render the row of one operation in no group again, from a new read of the picked copy."""
+    """Render the row of one operation in no group again, from a new read of the picked copy.
+
+    *state_changed* is the line of a tenant switch that stored nothing
+    because the stored state is not the one the page showed.
+    """
     try:
         scope, operations = await ReviewService(operator).ungrouped_operations(
             connector_id, operator.tenant_id, prefer=prefer
@@ -159,19 +164,22 @@ async def render_ungrouped_row(
         operations = []
     row = next((op for op in operations if op.op_id == op_id), None)
     if row is None:
+        stored = "Nothing was stored" if state_changed else f"The setting of {op_id!r} was stored"
         return _render_error_panel(
             request,
             title="Operation not found",
             message=(
-                f"The setting of {op_id!r} was stored, but the operation is no longer "
-                f"in no group of {connector_id!r}. Open the drawer again."
+                f"{stored}, but the operation is not in the list of operations "
+                f"in no group of {connector_id!r} now. Open the drawer again."
             ),
             status_code=404,
         )
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context = await ungrouped_rows_context(connector_id, scope, operator, prefer, csrf_token)
     response = get_templates().TemplateResponse(
-        request, "connectors/_review_ungrouped_switch.html", {**context, "op": row}
+        request,
+        "connectors/_review_ungrouped_switch.html",
+        {**context, "op": row, "state_changed": state_changed},
     )
     _set_csrf_cookie(response, csrf_token)
     return response

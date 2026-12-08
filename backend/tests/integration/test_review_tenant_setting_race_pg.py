@@ -18,6 +18,10 @@ commits, never in between:
 * An import of another tenant's copy makes the write wait too. The write
   then stores for the install-wide copy, the only copy of its tenant.
 
+A switch of one operation also sends the state its row showed. The write
+compares it with the stored state in the same transaction, with a row lock
+on the install-wide row of the operation.
+
 Each test opens two sessions, one for the write and one for the import, as
 the tests of the copy picker do. SQLite runs one write at a time and has no
 advisory lock, so this check needs a real PostgreSQL.
@@ -43,6 +47,7 @@ from meho_backplane.operations.ingest.pipeline import IngestionPipelineService
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.tenant_operation_settings import (
     OP_TENANT_OPERATION_SETTING,
+    ShownSetting,
     TenantOwnsConnectorError,
 )
 from tests.integration.test_review_pick_copy_race_pg import (
@@ -73,9 +78,19 @@ _SWITCHES = [
 def _write(
     connector_id: str, op_id: str | None, group_key: str | None, prefer: Any
 ) -> Awaitable[None]:
-    """The tenant switch of the drawer, by an Admin of the tenant."""
+    """The tenant switch of the drawer, by an Admin of the tenant.
+
+    A switch of one operation sends what its row shows after the import: the
+    install default is off, and the tenant has no setting.
+    """
+    shown = None if op_id is None else ShownSetting(default_enabled=False, tenant_enabled=None)
     return ReviewService(_person(platform_admin=False)).set_shown_tenant_setting(
-        connector_id, op_id=op_id, group_key=group_key, enabled=False, prefer=prefer
+        connector_id,
+        op_id=op_id,
+        group_key=group_key,
+        enabled=False,
+        prefer=prefer,
+        shown=shown,
     )
 
 

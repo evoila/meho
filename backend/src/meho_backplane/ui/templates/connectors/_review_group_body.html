@@ -58,7 +58,7 @@
       <button
         type="button"
         class="btn btn-xs btn-primary mt-1"
-        hx-post="/ui/connectors/registry/{{ connector_id }}/review/groups/{{ group_key }}/confirm-attributes{{ copy_query }}"
+        hx-post="/ui/connectors/registry/{{ connector_id }}/review/groups/{{ group_key | urlencode }}/confirm-attributes{{ copy_query }}"
         hx-target="closest [data-group-body]"
         hx-swap="innerHTML"
         hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'

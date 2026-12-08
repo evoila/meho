@@ -27,10 +27,15 @@ Tenant scoping: every route acts on the caller's own tenant. The optional
 ``platform_admin`` (403 ``cross_tenant_requires_platform_admin`` otherwise,
 :func:`~meho_backplane.auth.rbac.authorize_tenant_scope`).
 
+The connector of ``connector_id`` is the stored copy the console review
+drawer shows for that id, also for an id whose version has a hyphen in it
+(``acme-robot-2026-04``).
+
 Errors: 404 when the connector has no built-in operations or the operation /
 group does not exist; 409 ``tenant_owns_connector`` when the tenant has its
-own copy of the connector (its own rows are then the switch). Every change
-writes one audit row (``meho_connector_tenant_setting``).
+own copy of the connector: a group or an operation of its own (its own rows
+are then the switch). Every change writes one audit row
+(``meho_connector_tenant_setting``).
 """
 
 from __future__ import annotations

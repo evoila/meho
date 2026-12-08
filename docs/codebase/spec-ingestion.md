@@ -2155,6 +2155,15 @@ itself only. Other tenants keep the install default.
   `platform_admin` (403 `cross_tenant_requires_platform_admin`). The
   install default stays the `edit-op` / `enable` / `disable` paths,
   which need `platform_admin` for a built-in row (#3616).
+- **Which connector an id names.** The three REST routes and the console
+  review drawer find the same connector for the same id. The id is read
+  the way the drawer reads it (the version starts at the first hyphen
+  before a digit), and the copy that is stored decides
+  (`_find_connector` in `operations/tenant_operation_settings.py`). So a
+  setting the drawer stores on `acme-robot-2026-04` is the one
+  `GET /api/v1/connectors/acme-robot-2026-04/tenant-settings` lists. An
+  id with no stored copy under that reading is read the way dispatch
+  reads it (`parse_connector_id` in `operations/_lookup.py`).
 - **Audit.** Every change writes one audit row with path
   `meho_connector_tenant_setting` and event class `config_change`
   (#5864) in the same transaction. The payload
@@ -2188,16 +2197,38 @@ itself only. Other tenants keep the install default.
   the operation is not there at that moment (`require_row_as_shown`): no
   setting and no audit row are stored. The switches do not show on the
   install-wide copy while the tenant holds its own copy of the connector,
-  and such a request is refused. Each address has the op id in encoded
-  form, so an op id with a `?` in it reaches that operation. The row or
+  and such a request is refused. Every address of the drawer has the op
+  id and the group key in encoded form (`| urlencode`), also the per-op
+  edit of a row in a group, so an op id with a `?` in it reaches that
+  operation. The row or
   the group body renders again after the click. A switch that can turn
   an operation on asks first, like the "disabled" button of a row. The
   routes need the Admin role of the tenant, like the per-op edit. They
   are console routes, left out of the API schema; there is no new REST
   route or MCP tool.
+- **The shown values are checked.** The page decides from the values it
+  shows whether a click asks first. So the switch of one operation (a row
+  in a group, or a row in no group) also sends those two values:
+  `shown_default` (`on` / `off`, the install default) and `shown_setting`
+  (`on` / `off` / `default`, the tenant setting). The write compares them
+  with the stored values in the same locked transaction
+  (`_require_state_as_shown`; the install-wide row of the operation is
+  read with a row lock). When they differ, nothing is stored and no audit
+  row is written (`TenantSettingChangedError`). The answer is the row
+  again, with the stored state and the line "The setting changed after
+  you opened this page. Check the new state and click again." The
+  switches of that new row ask first where a click turns the operation
+  on. A request without the two values gets `422` and stores nothing.
+  The group switches ask on "on" and "default" every time, so they send
+  no shown values. A switch on a row of a group, the install switch or a
+  tenant switch, keeps the "Suggested: ..." text of the row.
 - **Tenant copies.** A connector the tenant imported for itself keeps
-  its own rows (#3870); a tenant setting would have no effect there, so
-  the write is refused with 409 `tenant_owns_connector`.
+  its own rows, and the tenant turns those on or off. A tenant setting is
+  refused there with 409 `tenant_owns_connector`. The tenant has its own
+  copy when it holds a group or an operation of the connector. The drawer
+  and the write ask one function for it (`tenant_holds_copy` in
+  `operations/ingest/connector_copies.py`), so the drawer shows no tenant
+  switch exactly where the write refuses one.
 - **Scope.** Only on and off. Risk levels and approval flags are not
   per tenant.
 

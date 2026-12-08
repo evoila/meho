@@ -16,7 +16,11 @@
   * On an install-wide import, an Admin of the tenant (``tenant_settable``)
     sees the tenant's own setting and three switches: on for this tenant,
     off for this tenant, use the install default. Each PUTs
-    ``.../review/tenant-setting/operations/{op_id}`` with ``row=ungrouped``.
+    ``.../review/tenant-setting/operations/{op_id}`` with ``row=ungrouped``
+    and the two values this row shows (``shown_default``,
+    ``shown_setting``). MEHO stores the switch only while the stored values
+    are the shown ones; else the row renders again with the stored state
+    and one line that says so (``state_changed``).
     A switch that can turn the operation on for the tenant asks first.
 
   The switches are buttons, not forms: the list sits inside the form of
@@ -34,6 +38,9 @@
     * ``csrf_token``      -- str: the minted double-submit token.
     * ``switched_op_id``  -- str (default none): the operation a switch just stored.
     * ``warnings``        -- list[dict] (default empty): the warnings of that edit.
+    * ``state_changed``   -- str (default none): the line of a tenant switch
+                             that stored nothing, because the stored state
+                             is not the one the page showed.
 -#}
 {%- set copy_query = copy_query | default("") -%}
 {%- set tenant_enabled = (tenant_settings | default({})).get(op.op_id) -%}
@@ -69,8 +76,8 @@
           type="button"
           class="btn btn-xs {{ 'btn-active' if value == tenant_state else 'btn-ghost' }}"
           hx-put="/ui/connectors/registry/{{ connector_id }}/review/tenant-setting/operations/{{ op.op_id | urlencode }}{{ copy_query }}"
-          hx-vals='{"enabled": "{{ value }}", "row": "ungrouped"}'
-          hx-params="enabled,row"
+          hx-vals='{"enabled": "{{ value }}", "row": "ungrouped", "shown_default": "{{ "on" if op.is_enabled else "off" }}", "shown_setting": "{{ tenant_state }}"}'
+          hx-params="enabled,row,shown_default,shown_setting"
           hx-target="closest [data-ungrouped-op-switch]"
           hx-swap="outerHTML"
           hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
@@ -82,6 +89,9 @@
           {% if value == tenant_state %}disabled aria-pressed="true"{% endif %}
         >{{ label }}</button>
       {% endfor %}
+      {% if state_changed | default(none) %}
+        <span role="alert" class="block text-warning" data-op-state-changed>{{ state_changed }}</span>
+      {% endif %}
     </span>
   {% elif tenant_enabled is not none %}
     <span class="block" data-op-tenant-setting="{{ tenant_state }}">This tenant: {{ tenant_state }}.</span>

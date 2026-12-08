@@ -166,7 +166,7 @@
           <details
             class="rounded-box border border-base-300 bg-base-50"
             data-group-key="{{ group.group_key }}"
-            hx-get="/ui/connectors/registry/{{ connector_id }}/review/groups/{{ group.group_key }}{{ copy_query }}"
+            hx-get="/ui/connectors/registry/{{ connector_id }}/review/groups/{{ group.group_key | urlencode }}{{ copy_query }}"
             hx-trigger="toggle[this.open], meho:review-groups-confirmed[this.open] from:body"
             hx-target="find [data-group-body]"
             hx-swap="innerHTML"

@@ -10,7 +10,11 @@
   setting and three switches: on for this tenant, off for this
   tenant, use the install default. Each PUTs
   ``.../review/tenant-setting/operations/{op_id}`` (the op id in encoded
-  form) with the group of the row, and the row renders again.
+  form) with the group of the row and the two values this row shows
+  (``shown_default``, ``shown_setting``), and the row renders again. MEHO
+  stores the switch only while the stored values are the shown ones; else
+  the row renders again with the stored state and one line that says so
+  (``state_changed``).
   "Use the install default" removes the tenant's setting. A switch that can
   turn the operation on for the tenant asks first, like the "disabled"
   button of the row; turning it off does not. A refused switch answers with
@@ -28,6 +32,9 @@
     * ``group_key``       -- str: the group of the row; the switches send it.
     * ``csrf_token``      -- str: the minted double-submit token.
     * ``copy_query``      -- str: ``?prefer=<copy>`` of the picked copy, or empty.
+    * ``state_changed``   -- str (default none): the line of a switch that
+                             stored nothing, because the stored state is
+                             not the one the page showed.
 -#}
 {%- set tenant_state = "default" if op.tenant_enabled is none else ("on" if op.tenant_enabled else "off") -%}
 {% if tenant_settable | default(false) %}
@@ -56,6 +63,8 @@
       >
         <input type="hidden" name="enabled" value="{{ value }}" />
         <input type="hidden" name="group" value="{{ group_key }}" />
+        <input type="hidden" name="shown_default" value="{{ 'on' if op.is_enabled else 'off' }}" />
+        <input type="hidden" name="shown_setting" value="{{ tenant_state }}" />
         <button
           type="submit"
           class="btn btn-xs {{ 'btn-active' if value == tenant_state else 'btn-ghost' }}"
@@ -65,6 +74,9 @@
         >{{ label }}</button>
       </form>
     {% endfor %}
+    {% if state_changed | default(none) %}
+      <p role="alert" class="basis-full text-warning" data-op-state-changed>{{ state_changed }}</p>
+    {% endif %}
   </div>
 {% elif op.tenant_enabled is not none %}
   <div class="text-xs text-muted" data-op-tenant-setting="{{ tenant_state }}">

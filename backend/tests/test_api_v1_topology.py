@@ -1792,3 +1792,112 @@ def test_bulk_import_validation_error_returns_422(client: TestClient) -> None:
     assert len(detail["errors"]) == 1
     assert detail["errors"][0]["index"] == 1
     assert detail["errors"][0]["error"] == "node_not_found"
+
+
+# --- POST /edges on a link edge: the answer shows the owner record only with the switch on
+
+
+@pytest.mark.parametrize("switch", ["false", "true"])
+async def test_annotate_answer_shows_the_link_owner_record_only_with_the_switch_on(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, switch: str
+) -> None:
+    """A refresh writes a link edge; a person annotates it through the REST route."""
+    from datetime import UTC, datetime
+
+    from meho_backplane.connectors.schemas import LinkHint, NodeHint, TopologyHints
+    from meho_backplane.db.models import Target, Tenant
+    from meho_backplane.topology.refresh import refresh_target_topology
+
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", switch)
+    get_settings.cache_clear()
+    tenant_id = uuid.uuid4()
+    dns_target = Target(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        name="dns-annotate",
+        product="dns",
+        host="dns-annotate.example.com",
+        port=53,
+        secret_ref="vault:secret/data/dns-annotate",
+        auth_model="shared_service_account",
+    )
+    vm = GraphNode(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        kind="vm",
+        name="app-vm-annotate",
+        source="auto",
+        properties={},
+        discovered_by="vmware",
+        first_seen=datetime.now(UTC),
+        last_seen=datetime.now(UTC),
+    )
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug=f"ann-{tenant_id.hex[:8]}", name="Annotate"))
+        await session.flush()
+        session.add_all([dns_target, vm])
+
+    class _Connector:
+        topology_requires_estate_graph_switch = False
+
+        async def discover_topology(self, _target: object) -> TopologyHints:
+            return TopologyHints(
+                nodes=(NodeHint(kind="dns-record", name="app.example.com"),),
+                edges=(),
+                links=(
+                    LinkHint(
+                        from_kind="dns-record",
+                        from_name="app.example.com",
+                        to_kinds=("vm",),
+                        match_names=("app-vm-annotate",),
+                        properties={"record_type": "A"},
+                    ),
+                ),
+                discovered_at=datetime.now(UTC),
+            )
+
+    operator_key, token = _admin_token_value(tenant_id=tenant_id)
+    with (
+        patch("meho_backplane.topology.refresh.resolve_connector", return_value=_Connector),
+        patch(
+            "meho_backplane.topology.refresh.get_or_create_connector_instance",
+            return_value=_Connector(),
+        ),
+        patch("meho_backplane.topology.refresh.ensure_refresh_in_read_scope", new=AsyncMock()),
+        patch("meho_backplane.topology.refresh.forget_target_if_changed", new=AsyncMock()),
+    ):
+        from meho_backplane.auth.operator import Operator
+
+        await refresh_target_topology(
+            dns_target,
+            Operator(
+                sub="admin-1",
+                raw_jwt="test-jwt",
+                tenant_id=tenant_id,
+                tenant_role=TenantRole.TENANT_ADMIN,
+                in_code_kind="person",
+            ),
+        )
+
+    with respx.mock as mock_router:
+        _mock_discovery_and_jwks(mock_router, _public_jwks(operator_key))
+        resp = client.post(
+            "/api/v1/topology/edges",
+            headers=_authed(token),
+            json={
+                "from": {"name": "app.example.com", "kind": "dns-record"},
+                "kind": "resolves-to",
+                "to": {"name": "app-vm-annotate", "kind": "vm"},
+                "note": "checked by a person",
+            },
+        )
+
+    assert resp.status_code == 201, resp.text
+    properties = resp.json()["properties"]
+    assert properties["record_type"] == "A"
+    if switch == "true":
+        assert properties["link_owner_target_id"] == str(dns_target.id)
+        assert properties["source_link_hint"] is True
+    else:
+        assert "link_owner_target_id" not in properties
+        assert "source_link_hint" not in properties

@@ -219,6 +219,29 @@
       {% endif %}
     {% endif %}
 
+    {% if topology_impact is defined and topology_impact and (topology_impact.dependent_count > 0 or topology_impact.high_risk_dependents or topology_impact.upstream_unhealthy_root_causes) %}
+      <div
+        class="alert {% if topology_impact.high_risk_dependents %}alert-error{% else %}alert-warning{% endif %} mt-4 text-sm"
+        data-testid="approval-topology-impact"
+      >
+        <div class="w-full space-y-1">
+          <div class="flex items-center justify-between gap-2">
+            <h4 class="font-semibold">
+              Affected systems &middot;
+              <span class="font-mono text-xs">{{ topology_impact.anchor.name }}</span>
+            </h4>
+            <a
+              href="/ui/topology?view=graph&from={{ topology_impact.anchor.name | urlencode }}{% if topology_impact.anchor.kind %}&from_kind={{ topology_impact.anchor.kind | urlencode }}{% endif %}"
+              class="link link-hover text-xs font-medium"
+            >
+              Open in Topology &rarr;
+            </a>
+          </div>
+          <p class="text-xs">{{ topology_impact.summary }}</p>
+        </div>
+      </div>
+    {% endif %}
+
     {% if request.status != "pending" %}
       {# Decided row (#1827): a read-only banner naming the outcome + who/when.
          Approve/Deny are not rendered below -- there is nothing to act on. #}

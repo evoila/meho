@@ -50,6 +50,7 @@ from meho_backplane.checks.schemas import SensorCreate, SensorRead, SensorResult
 from meho_backplane.checks.service import (
     SensorAdminService,
     SensorConnectorMismatchError,
+    SensorGraphNodeNotFoundError,
     SensorIdentitySubForbiddenError,
     SensorNameConflictError,
     SensorOperationNotFoundError,
@@ -235,6 +236,8 @@ async def _create_handler(
         raise McpInvalidParamsError(exc.error_code) from exc
     except SensorNameConflictError as exc:
         raise McpInvalidParamsError(exc.error_code) from exc
+    except SensorGraphNodeNotFoundError as exc:
+        raise McpInvalidParamsError(f"{exc.error_code}: {exc}") from exc
     structlog.contextvars.bind_contextvars(audit_sensor_id=str(entry.id))
     return {"sensor_id": str(entry.id), "sensor": _row_to_dict(entry)}
 
@@ -252,16 +255,43 @@ _RUNNER_NAME_PROPERTY: Final[dict[str, Any]] = {
 }
 
 
+_GRAPH_NODE_ID_PROPERTY: Final[dict[str, Any]] = {
+    "type": ["string", "null"],
+    "format": "uuid",
+    "description": (
+        "Optional topology node UUID to pin this sensor directly onto a "
+        "resource (e.g. a datastore, VM, host, or gateway). Omit to fall "
+        "back to the target's root topology node."
+    ),
+}
+
+_GRAPH_NODE_PROPERTY: Final[dict[str, Any]] = {
+    "type": ["string", "null"],
+    "maxLength": 256,
+    "description": (
+        "Optional topology node name or canonical identity (IP/FQDN/UUID) "
+        "to pin this sensor onto a specific resource instead of passing "
+        "graph_node_id."
+    ),
+}
+
+
 def _create_for_settings(definition: ToolDefinition, _operator: Operator) -> ToolDefinition:
     """``meho_sensor_create`` as shown under the current settings.
 
-    With ``RUNNER_CHECKS_ENABLED`` on, the input has ``runner_name``. With it
-    off, the tool is the registered one, unchanged.
+    With ``RUNNER_CHECKS_ENABLED`` on, the input has ``runner_name``. With
+    ``TOPOLOGY_ESTATE_GRAPH`` on, the input has ``graph_node_id`` and
+    ``graph_node``. With both off, the tool is the registered one, unchanged.
     """
-    if not get_settings().runner_checks_enabled:
+    settings = get_settings()
+    if not settings.runner_checks_enabled and not settings.topology_estate_graph:
         return definition
     schema = copy.deepcopy(definition.inputSchema)
-    schema["properties"]["runner_name"] = _RUNNER_NAME_PROPERTY
+    if settings.runner_checks_enabled:
+        schema["properties"]["runner_name"] = _RUNNER_NAME_PROPERTY
+    if settings.topology_estate_graph:
+        schema["properties"]["graph_node_id"] = _GRAPH_NODE_ID_PROPERTY
+        schema["properties"]["graph_node"] = _GRAPH_NODE_PROPERTY
     return definition.model_copy(update={"inputSchema": schema})
 
 

@@ -23,6 +23,21 @@ graph in the first place.
     `scopes` setting of the `.mcpb` bundle). This makes the tool list of
     every other session shorter. The CLI and REST routes do not change.
 
+!!! note "Estate-graph features (`TOPOLOGY_ESTATE_GRAPH`, off by default)"
+
+    Set `TOPOLOGY_ESTATE_GRAPH=true` on the backplane to enable the
+    cross-connector estate graph: canonical identity indexing
+    (`graph_node_identity`), cross-target auto-stitching (matched on strong
+    hardware/UUID/MAC/FQDN identities — never on IP address alone), passive
+    harvesting on non-secret reads, Proxmox VE and Keycloak topology
+    populators, `query_topology` `search` / `inspect` / `impact` facets
+    (bounded via `result_query` handles), `meho_topology_refresh` on the
+    elevated MCP surface, `graph_node` / `graph_node_id` inputs on
+    `meho_sensor_create`, and target-scoped `topology_impact` advisories in
+    `preview_operation` and the Approval Review modal. With the switch off
+    (the default), agent tool lists, `query_topology` traversal outputs,
+    `preview_operation` responses, and the approval modal stay unchanged.
+
 !!! note "Prerequisites, roles, and maturity"
 
     - A running backplane and an authenticated session

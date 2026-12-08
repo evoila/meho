@@ -959,7 +959,12 @@ What it resolves, all fail-open to `None`:
   and the originating `run_id`.
 - **blast radius** — the preview's blast-radius block when a preview
   produced one (destructive tier / #3312 preview parity), lifted off
-  `proposed_effect` so both surfaces render the same block.
+  `proposed_effect` so both surfaces render the same block. When
+  `TOPOLOGY_ESTATE_GRAPH=true`, the console approval review window also
+  shows a target-scoped affected-systems note from `topology/advisory.py`
+  anchored to the request's target (`allow_param_anchor=False`), never
+  steered by agent-supplied params; while the switch is off, the note is
+  omitted.
 - **summary** — a redacted plain-language "what will happen" sentence
   built from the operation's catalog summary (or the raw op id when no
   descriptor resolved) + the resolved subject + target.

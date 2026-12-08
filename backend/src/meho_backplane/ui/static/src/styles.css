@@ -163,6 +163,21 @@
   --meho-graph-label-bg: #f8fafc;
   --meho-graph-selected: #dc2626;
   --meho-graph-highlight: #dc2626;
+  --meho-graph-gateway: #0284c7;
+  --meho-graph-baremetal: #78716c;
+  --meho-graph-workload-domain: #7c3aed;
+  --meho-graph-vip: #06b6d4;
+  --meho-graph-pool: #0d9488;
+  --meho-graph-appliance: #3b82f6;
+  --meho-graph-agent: #ec4899;
+  --meho-graph-group-bg: #64748b;
+  --meho-graph-group-border: #94a3b8;
+  --meho-graph-health-ok: #16a34a;
+  --meho-graph-health-warning: #d97706;
+  --meho-graph-health-critical: #dc2626;
+  --meho-graph-impact-downstream: #ea580c;
+  --meho-graph-impact-upstream: #2563eb;
+  --meho-graph-stitched: #4f46e5;
 }
 
 [data-theme="evoila-dark"] {
@@ -186,6 +201,21 @@
   --meho-graph-label-bg: #162037;
   --meho-graph-selected: #f46e6e;
   --meho-graph-highlight: #f46e6e;
+  --meho-graph-gateway: #38bdf8;
+  --meho-graph-baremetal: #a8a29e;
+  --meho-graph-workload-domain: #a78bfa;
+  --meho-graph-vip: #22d3ee;
+  --meho-graph-pool: #2dd4bf;
+  --meho-graph-appliance: #60a5fa;
+  --meho-graph-agent: #f472b6;
+  --meho-graph-group-bg: #94a3b8;
+  --meho-graph-group-border: #64748b;
+  --meho-graph-health-ok: #4ade80;
+  --meho-graph-health-warning: #fbbf24;
+  --meho-graph-health-critical: #f87171;
+  --meho-graph-impact-downstream: #fb923c;
+  --meho-graph-impact-upstream: #60a5fa;
+  --meho-graph-stitched: #818cf8;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -210,6 +240,21 @@
     --meho-graph-label-bg: #162037;
     --meho-graph-selected: #f46e6e;
     --meho-graph-highlight: #f46e6e;
+    --meho-graph-gateway: #38bdf8;
+    --meho-graph-baremetal: #a8a29e;
+    --meho-graph-workload-domain: #a78bfa;
+    --meho-graph-vip: #22d3ee;
+    --meho-graph-pool: #2dd4bf;
+    --meho-graph-appliance: #60a5fa;
+    --meho-graph-agent: #f472b6;
+    --meho-graph-group-bg: #94a3b8;
+    --meho-graph-group-border: #64748b;
+    --meho-graph-health-ok: #4ade80;
+    --meho-graph-health-warning: #fbbf24;
+    --meho-graph-health-critical: #f87171;
+    --meho-graph-impact-downstream: #fb923c;
+    --meho-graph-impact-upstream: #60a5fa;
+    --meho-graph-stitched: #818cf8;
   }
 }
 

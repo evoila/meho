@@ -33,7 +33,8 @@ More rules:
   one that changes something. A person's token and a service account get
   one sentence with this rule and the address of the web console. An
   agent gets a refusal that says to call again without `reveal_secret`.
-  With `async: true` such a call is refused too.
+  With `async: true` such a call is refused too. A preview of such a call
+  gets the same refusal.
 - In the web console, a person asks for the real value on the Operations
   page or the Vault page. When the operation reads a secret, such as a
   Vault secret read, the request waits until a second person approves

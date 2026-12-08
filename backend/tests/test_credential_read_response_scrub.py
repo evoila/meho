@@ -574,7 +574,9 @@ async def test_preview_of_a_reveal_reports_the_wait_of_the_real_call(
     assert (hidden["safety_level"], hidden["requires_approval"]) == ("safe", False)
     assert hidden["policy_verdict"] == "auto-execute"
 
-    revealed = await preview_dispatch(**call, params={"path": "app/db", "reveal_secret": True})
+    revealed = await preview_dispatch(
+        **call, params={"path": "app/db", "reveal_secret": True}, console_value_page=True
+    )
     assert (revealed["safety_level"], revealed["requires_approval"]) == ("caution", True)
     assert revealed["policy_verdict"] == "needs-approval"
     assert revealed["status"] != "error", revealed

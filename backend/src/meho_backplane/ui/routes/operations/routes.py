@@ -844,7 +844,9 @@ async def _render_preview(
         "target": _form_target(target),
         "params": parsed_params,
     }
-    envelope = await preview_operation(operator, arguments)
+    # This page also sends the call, so a preview with ``reveal_secret: true``
+    # says what that call does here.
+    envelope = await preview_operation(operator, arguments, console_value_page=True)
     # #136: target-resolution failures now ride the envelope (``target_required``
     # / ``no_target``) instead of raising. Render them as the drawer's inline
     # form error rather than a preview result, preserving the pre-#136 UX; every

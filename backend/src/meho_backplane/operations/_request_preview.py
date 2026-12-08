@@ -118,6 +118,7 @@ from meho_backplane.operations._validate import (
     InvalidOpSchemaError,
     _is_mutating,
     compute_params_hash,
+    ingested_schema_for_validation,
     params_errors,
     policy_gate,
     validate_params,
@@ -128,6 +129,10 @@ from meho_backplane.operations.license_reads import is_license_read
 from meho_backplane.operations.op_class_of import descriptor_op_class
 from meho_backplane.operations.op_policy import plain_mark_counts_as_level
 from meho_backplane.operations.preview_needs_switch import preview_needs_switch
+from meho_backplane.operations.reveal_console_only import (
+    may_return_secret_values,
+    reveal_refusal,
+)
 from meho_backplane.operations.switch_params import schema_for_checks
 from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
 from meho_backplane.policy.stamp import final_rule, keep_preview_rule, take_rule
@@ -370,6 +375,7 @@ async def _resolve_descriptor(
     connector_id: str,
     op_id: str,
     target: Any,
+    profile_check: bool = True,
 ) -> tuple[EndpointDescriptor, str] | dict[str, Any]:
     """Run dispatch Step 2 + the catalog choice; return the descriptor or an error.
 
@@ -397,7 +403,9 @@ async def _resolve_descriptor(
     of a hosted agent whose connector list does not hold the target's
     connector (:mod:`._target_connector_limit`). Returns the ``denied``
     envelope when the target's connector is outside the session's MCP
-    profile (#6099).
+    profile (#6099). With *profile_check* ``False`` this last check is left
+    out: ``dispatch`` makes it in the policy gate, and a call that is refused
+    before the gate (:func:`_refused_reveal_envelope`) never gets there.
     """
     product, version, impl_id = parse_connector_id(connector_id)
 
@@ -446,6 +454,24 @@ async def _resolve_descriptor(
             missing, op_id=op_id, connector_id=connector_id, source_kind=descriptor.source_kind
         )
 
+    return await _target_checks_and_catalog(
+        operator=operator,
+        descriptor=descriptor,
+        connector_id=connector_id,
+        target=target,
+        profile_check=profile_check,
+    )
+
+
+async def _target_checks_and_catalog(
+    *,
+    operator: Operator,
+    descriptor: EndpointDescriptor,
+    connector_id: str,
+    target: Any,
+    profile_check: bool,
+) -> tuple[EndpointDescriptor, str] | dict[str, Any]:
+    """The target checks, the profile check and the catalog choice, in this order."""
     # #5948: same answer and same order as ``dispatch`` -- right after the
     # target check, before the catalog choice (and so before the version
     # check of a composite) and before the check before the wait for
@@ -455,9 +481,10 @@ async def _resolve_descriptor(
     )
     if refused is not None:
         return refused
-    refused = await _profile_target_envelope(operator, descriptor, connector_id, target)
-    if refused is not None:
-        return refused
+    if profile_check:
+        refused = await _profile_target_envelope(operator, descriptor, connector_id, target)
+        if refused is not None:
+            return refused
 
     return await _catalog_choice(
         operator=operator, descriptor=descriptor, connector_id=connector_id, target=target
@@ -561,11 +588,19 @@ def _validate_params_envelope(
     connector_id: str,
     op_id: str,
     params: dict[str, Any],
+    as_the_call: bool = False,
 ) -> dict[str, Any] | None:
-    """Dispatch Step 3: the ``invalid_params`` / ``invalid_op_schema`` envelope, or ``None``."""
+    """Dispatch Step 3: the ``invalid_params`` / ``invalid_op_schema`` envelope, or ``None``.
+
+    With *as_the_call*, an ingested op is checked against the schema that
+    ``dispatch`` uses, which also refuses a param the op does not declare.
+    """
     # --- Step 3: parameter_schema validation (mirrors dispatch) -----------
+    schema = schema_for_checks(descriptor)
+    if as_the_call and descriptor.source_kind == "ingested":
+        schema = ingested_schema_for_validation(schema)
     try:
-        validation_errors = validate_params(schema_for_checks(descriptor), params)
+        validation_errors = validate_params(schema, params)
     except InvalidOpSchemaError as exc:
         return _invalid_op_schema_envelope(
             op_id=op_id,
@@ -582,6 +617,52 @@ def _validate_params_envelope(
             validation_errors=validation_errors,
         )
     return None
+
+
+def _refused_reveal_envelope(
+    *,
+    operator: Operator,
+    descriptor: EndpointDescriptor,
+    connector_id: str,
+    op_id: str,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    """The preview of a ``reveal_secret: true`` call that ``dispatch`` refuses.
+
+    The same answer and the same order as ``dispatch``: after the checks of
+    the op, the target and the params, before the policy gate. Params that
+    fail the schema get the ``invalid_params`` (or ``invalid_op_schema``)
+    envelope, as the call does. Else the envelope carries the refusal of the
+    call (:func:`~meho_backplane.operations.reveal_console_only.reveal_refusal`):
+    the same ``error`` text, and in ``extras`` the same ``error_code``,
+    ``reason_code`` and ``reason``. An agent gets ``agent_reveal_refused``,
+    a person's token and a service login get ``reveal_console_only``.
+
+    The policy gate does not run, as it does not run for the call. So
+    ``policy_verdict`` is ``deny`` and ``policy_reason`` is the text of the
+    refusal. ``safety_level`` and ``requires_approval`` are the ones of the
+    op. Nothing is written.
+    """
+    code, text = reveal_refusal(operator)
+    envelope = _validate_params_envelope(
+        descriptor=descriptor,
+        connector_id=connector_id,
+        op_id=op_id,
+        params=params,
+        as_the_call=True,
+    ) or _refused_envelope(
+        result_denied(op_id, text, 0.0, reason_code=code),
+        op_id=op_id,
+        connector_id=connector_id,
+        source_kind=descriptor.source_kind,
+    )
+    return {
+        **envelope,
+        "safety_level": descriptor.safety_level,
+        "requires_approval": descriptor.requires_approval,
+        "policy_verdict": PermissionVerdict.DENY.value,
+        "policy_reason": text,
+    }
 
 
 async def _park_check_envelope(
@@ -991,6 +1072,7 @@ async def preview_dispatch(
     op_id: str,
     target: Any,
     params: dict[str, Any],
+    console_value_page: bool = False,
 ) -> dict[str, Any]:
     """Resolve an op + params to the would-be request (or a synthetic preview), redacted.
 
@@ -1031,21 +1113,62 @@ async def preview_dispatch(
     ``proposed_effect`` (#3312). On non-ok: ``error`` + an ``extras`` object.
     Never raises for operator-input faults — they ride the ``error`` envelope,
     mirroring the dispatcher's never-raises contract.
+
+    A preview with ``reveal_secret: true`` answers as the call does. The
+    call returns the hidden values only from a value page of the web console
+    (:mod:`.reveal_console_only`) and refuses every other such call. So the
+    preview of a call that would be refused carries the same refusal, at
+    the same place in the order of checks
+    (:func:`_refused_reveal_envelope`). *console_value_page* is ``True``
+    only when the Operations page of the web console sends the preview, the
+    page that also sends the call.
     """
+    # ``reveal_secret`` is a dispatch control, not an op param: the
+    # dispatcher strips it before the schema check and the hash, and a call
+    # that asks for the hidden values of a secret read gets the floor.
+    params, reveal_secret = split_reveal_secret(params, op_id)
+    refuses_reveal = reveal_secret and not may_return_secret_values(
+        operator, console_value_page=console_value_page
+    )
     resolved = await _resolve_descriptor(
         operator=operator,
         connector_id=connector_id,
         op_id=op_id,
         target=target,
+        profile_check=not refuses_reveal,
     )
     if isinstance(resolved, dict):
         return resolved  # the op or the target did not resolve (see _resolve_descriptor)
     descriptor, connector_id = resolved
-    # ``reveal_secret`` is a dispatch control, not an op param: the
-    # dispatcher strips it before the schema check and the hash, and a call
-    # that asks for the hidden values of a secret read gets the floor.
-    params, reveal_secret = split_reveal_secret(params, descriptor.op_id)
+    if refuses_reveal:
+        return _refused_reveal_envelope(
+            operator=operator,
+            descriptor=descriptor,
+            connector_id=connector_id,
+            op_id=op_id,
+            params=params,
+        )
     raise_descriptor_for_reveal(descriptor, reveal_secret=reveal_secret)
+    return await _preview_with_governance(
+        operator=operator,
+        connector_id=connector_id,
+        op_id=op_id,
+        descriptor=descriptor,
+        target=target,
+        params=params,
+    )
+
+
+async def _preview_with_governance(
+    *,
+    operator: Operator,
+    connector_id: str,
+    op_id: str,
+    descriptor: EndpointDescriptor,
+    target: Any,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    """The preview of a resolved op, with the governance fields."""
     # A param that makes the call wait does not open the preview: whether
     # the agent sees one follows the op and PREVIEW_TYPED_WRITES alone.
     previewable = _is_previewable(descriptor)

@@ -2127,6 +2127,8 @@ async def _service_may_read_targets(operator: Operator, target_ids: set[uuid.UUI
 async def preview_operation(
     operator: Operator,
     arguments: dict[str, Any],
+    *,
+    console_value_page: bool = False,
 ) -> dict[str, Any]:
     """Resolve an op + params to the literal would-be HTTP request, without sending.
 
@@ -2159,6 +2161,13 @@ async def preview_operation(
     #3500: shares ``call_operation``'s per-principal dispatch rate limit —
     a burst over the per-minute cap is rejected with a structured
     ``rate_limited`` envelope before any target resolution.
+
+    A preview with ``reveal_secret: true`` in ``params`` gets the answer of
+    the call: the refusal of
+    :mod:`~meho_backplane.operations.reveal_console_only`, unless the call
+    would come from a value page of the web console. *console_value_page*
+    is ``True`` only from the Operations page of the web console. It is an
+    argument of this one preview, never a field of ``arguments``.
     """
     rate_limited = await rate_limited_read_envelope(operator)
     if rate_limited is not None:
@@ -2182,6 +2191,7 @@ async def preview_operation(
         op_id=op_id,
         target=resolved_target,
         params=params,
+        console_value_page=console_value_page,
     )
     # A call the policy refuses gets no topology note: no dependent names, no health.
     # The note needs read access to the target, and to every target of the

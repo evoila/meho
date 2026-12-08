@@ -23,10 +23,15 @@ sees it):
 Everything past the cookie check is the production code path — same
 templates, same routes, same CSRF middleware.
 
-Run it (from ``backend/``):
+Run it with ``bash backend/dev/run.sh``. The script needs
+``dev/.env.dev``, copied from ``dev/.env.dev.example``; it migrates the
+database, starts the Tailwind watcher, then runs (from ``backend/``):
 
-    set -a; source dev/.env.dev; set +a
     uv run python -m uvicorn dev.devserver:app --port 8800 --reload
+
+Running that line by hand skips the migration: after a pull with new
+migrations, start ``run.sh`` again or run
+``uv run python -m meho_backplane.db.migrate`` first.
 
 Never deploy this module; it lives outside ``src/`` so the package
 build can't pick it up.

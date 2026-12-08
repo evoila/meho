@@ -64,6 +64,7 @@ from meho_backplane.ui.references import (
     subject_ref,
     work_ref_of,
 )
+from meho_backplane.ui.routes.approvals.raised_level import raised_line
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -368,10 +369,14 @@ def _project_rights(row: ApprovalRequest) -> dict[str, Any]:
     ``platform_admin_reason`` is ``None`` unless the request is a change in
     MEHO's own login realm that can give platform admin rights
     (:func:`~meho_backplane.operations.grant_approval.platform_admin_reason`).
+    ``level_raised`` is the line that says why the level of the call is above
+    the level of its operation, or ``None``
+    (:func:`~meho_backplane.ui.routes.approvals.raised_level.raised_line`).
     """
     return {
         "rights_change": is_rights_change(row),
         "platform_admin_reason": platform_admin_reason(row),
+        "level_raised": raised_line(row.proposed_effect, row.connector_id),
         "who_can_approve": who_can_approve(row.approver_roles) if routing_enabled() else None,
     }
 

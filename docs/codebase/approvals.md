@@ -2139,6 +2139,18 @@ checks decided. The console shows a "Policy rule" line in the request
 details, with "(shadow: watched only, today's checks decided)". With the
 switch off both columns stay empty and the line is not shown.
 
+### The "Raised" line on the request
+
+A request whose level in force (`proposed_effect.safety_level`) is above
+the level of its operation's own row (`proposed_effect.registered_level`)
+shows one more line in the console request details: "Raised: the target is
+high risk", or "Raised: inside MEHO" for an operation of one of MEHO's own
+connectors. `raised_line` in `ui/routes/approvals/raised_level.py` reads the
+two levels and the connector id; nothing more is stored. A request made
+before the card had both levels shows no line. The answers that an agent
+reads have no new field. See `docs/codebase/policy.md`, "The default
+policy", part "High-risk targets".
+
 ### Approver routing (`POLICY_APPROVER_ROUTING`)
 
 Off by default (Helm `config.policy.approverRouting`). With it on, a

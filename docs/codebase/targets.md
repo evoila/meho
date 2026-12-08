@@ -361,7 +361,9 @@ through these two functions. `apply_target_update` also calls
 `mark_meho_own` before the change, so a row from before the mark keeps
 its `meho` mark when its address changes.
 
-- A `meho` mark is never taken off, also when the address changes later.
+- A `meho` mark is never taken off, also when the address changes later
+  (`targets.unmark_high_risk` refuses it, see "Setting the mark and taking
+  it off").
 - A target at the same `host` or `fqdn` as a high-risk live target of
   the same tenant gets the mark with the source `admin`. A high-risk
   target here has the stored mark, or is one of MEHO's own components by
@@ -370,7 +372,8 @@ its `meho` mark when its address changes.
 - A fail-closed answer is not stored: a stored `meho` mark never goes
   away, and the reader gives the fail-closed answer by itself.
 
-**A target change never sets or clears the mark by a sent value.** It
+**A target change never sets or clears the mark by a sent value.** Only
+`targets.mark_high_risk` and `targets.unmark_high_risk` do. A target change
 only takes a lowering away when the address changes (see above). `high_risk` and
 `high_risk_source` are not fields of `TargetCreate` or `TargetUpdate`,
 so a body that sends them gets 422. The two names are refused as keys
@@ -397,6 +400,71 @@ off, these answers are as before.
 `vault` row, a `postgres` row at the host of the database it runs on,
 and a `keycloak` row at the host of the Keycloak addresses in its
 environment.
+
+### Setting the mark and taking it off
+
+Two typed operations of the target registry change the stored mark. The
+code is in `connectors/targets/high_risk_ops.py`; the module registers
+everything of the two operations by itself when it is imported.
+
+| Operation | What it does | Who may ask (a person) | Who approves |
+|---|---|---|---|
+| `targets.mark_high_risk(target_id)` | stores the mark with the source `admin` | Admin | Admin or Platform Admin |
+| `targets.unmark_high_risk(target_id, reason)` | takes the stored mark off | Platform Admin | Platform Admin, in the web console |
+
+- Both are registered `destructive`, with a `level_reason`. Every call
+  waits for a person, needs a preview first (`preview_operation`, then the
+  call with its `preview_hash`), and no standing grant or run approval
+  covers it.
+- The role floor is `tenant_admin` for both (`register_role_floor`): a
+  person below it is refused, and so is an approver below it. An agent
+  login or a service login below the role waits for a person.
+- The take-off has a requester check (`unmark_requester_refusal`): a
+  person who is not a Platform Admin is refused. An agent login, a service
+  login and a hosted agent run are not refused there: the call waits.
+- The take-off is registered as a change of rights
+  (`register_rights_change_op`), with
+  `register_platform_admin_approves`. So `check_rights_change_approval`
+  in `operations/grant_approval.py` refuses every approver who is not a
+  Platform Admin, and refuses every approve outside the web console (the
+  command line and REST). That is the one place of the check; every
+  approve path runs it (`_check_approver_group` in
+  `operations/approval_queue.py`).
+- The target is named by its id, never by its name.
+- **Refused for everyone** (`take_off_refusal`): a take-off of a mark with
+  the source `meho`, of a target that is one of MEHO's own components now
+  (`meho_own_reason`, also when MEHO cannot read its settings), and of
+  every Keycloak target. A take-off on a Keycloak target needs a check of
+  the target's login keys, and no code reads them at a take-off yet, so
+  the target stays high risk. The refusal comes before the call waits
+  (`register_park_check`, also in `preview_operation`) and again on the
+  locked row when an approved call runs.
+- A set on a target that is one of MEHO's own components stores the
+  source `meho` (`mark_meho_own`). A set on a marked target keeps who set
+  the mark. A set on a lowered Keycloak target marks it again.
+- A take-off needs a `reason`. A missing reason and a reason that looks
+  like a secret (`reason_refusal`) are refused before the call waits.
+- **The preview** names the target (id, name, product, `host`, `fqdn`),
+  says what changes ("every call that changes rights, or that stores or
+  makes a credential, will need an Admin", or "will no longer need"), and
+  holds the "what else is affected" block (`blast_radius`). Under
+  `target_now` it holds the target as it is at the request: name, product,
+  `host`, `port`, `fqdn`, `tls_server_name` and the stored mark. Right
+  before an approved call runs, MEHO reads the target again and refuses
+  the run when one of these changed (`register_state_pin`).
+
+Ways in: `call_operation` on MCP and REST (no own MCP tool), the commands
+`meho targets mark-high-risk <name, alias or id>` and
+`meho targets unmark-high-risk <name, alias or id> --reason <text>`
+(`cli/internal/cmd/targets/high_risk.go`: they read the target's id,
+preview, then call with the preview hash, and print the id of the approval
+request), and two buttons in the target edit window of the console
+(`ui/routes/connectors/high_risk.py`). A click in the console makes the
+same operation call and waits like every other call.
+
+Tests: `tests/test_targets_high_risk_ops.py`,
+`tests/test_ui_target_high_risk.py`,
+`cli/internal/cmd/targets/high_risk_cmd_test.go`.
 
 ### Does a Keycloak address serve MEHO's own login keys?
 

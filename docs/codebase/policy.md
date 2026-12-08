@@ -1191,6 +1191,22 @@ rights through MEHO's login system, its secret store or its own policy.
 `level_in_force` gives these levels (see "The level in force"), and
 `decide_call` reads them for every call.
 
+An Admin sets the mark with `targets.mark_high_risk`, and only a Platform
+Admin takes it off with `targets.unmark_high_risk`. Both operations are
+`destructive`: every call waits for a person and needs a preview, and no
+grant covers it. A take-off is refused for a mark that MEHO set and for a
+Keycloak target. The rules, the checks and the ways in are in
+`docs/codebase/targets.md`, "Setting the mark and taking it off".
+
+The approval card of a call whose level was raised says why, in one line:
+"Raised: the target is high risk" or "Raised: inside MEHO". The card stores
+the level in force (`safety_level`) and the level of the operation's own
+row (`registered_level`), and no list of reasons. So the line shows when
+the first is above the second, and the reason comes from the connector:
+`inside_meho` for one of `MEHO_OWN_CONNECTORS`, else `high_risk_target`
+(`ui/routes/approvals/raised_level.py`). The `approval.request` audit row
+keeps the reasons of the level in force in its `wait_reason`.
+
 <!-- policy-plan:high-risk -->
 
 | Rule | Applies to | What moves | Level | Who sets it | Who takes it off |

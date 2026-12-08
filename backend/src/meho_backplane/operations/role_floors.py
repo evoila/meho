@@ -221,9 +221,10 @@ def _stored_facts_change(descriptor: EndpointDescriptor) -> bool:
 def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
     """True for a multi-step operation with a step list that is not all declared reads.
 
-    The operation must itself declare the effect ``read`` and each step on
-    its list must be a declared read of the list's connector; a step that
-    was never registered, or declares no effect, counts as a change.
+    The operation must itself declare the effect ``read``, its list must be
+    registered under its own connector, and each step on the list must be a
+    declared read of that connector; a step that was never registered, or
+    declares no effect, counts as a change.
     """
     from meho_backplane.operations.declared_effects import is_declared_read
     from meho_backplane.operations.governed_subops import governed_subops_for
@@ -233,6 +234,8 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
     surface = governed_subops_for(descriptor.op_id)
     if surface is None:
         return False
+    if surface.connector_id != f"{descriptor.impl_id}-{descriptor.version}":
+        return True
     if getattr(descriptor, "effect", None) != "read":
         return True
     return not all(is_declared_read(surface.connector_id, step) for step in surface.sub_op_ids)

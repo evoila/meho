@@ -400,7 +400,9 @@ login, an agent login, and a hosted agent run that a Reader started.
   the operation is a declared read and every step on its list is a
   declared read (its own registered row declares the effect `read`,
   `is_declared_read`). A step with no row or no declared effect counts as
-  a change. MEHO takes no class of a step from its op id. A multi-step
+  a change, and so does a step list registered under another connector
+  than the operation's own. MEHO records a declared effect only for an
+  operation that is not left out at registration. MEHO takes no class of a step from its op id. A multi-step
   operation with no step list counts by its own class, as a single call
   does. The migration inventories of `connectors/inventory/` declare
   their read steps, so a Reader runs them.

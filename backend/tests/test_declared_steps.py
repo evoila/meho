@@ -28,21 +28,22 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.inventory.source_register import SOURCE_ADAPTERS
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, PermissionVerdict, Target
-from meho_backplane.operations import dispatch
+from meho_backplane.operations import _left_out, dispatch
 from meho_backplane.operations._handler_resolve import import_handler
 from meho_backplane.operations._validate import policy_gate
-from meho_backplane.operations.declared_effects import record_declared_effect
+from meho_backplane.operations.declared_effects import is_declared_read, record_declared_effect
 from meho_backplane.operations.governed_subops import (
     GovernedSubopSurface,
     governed_subops_for,
     register_governed_subops,
     registered_governed_subop_surfaces,
     reset_governed_subop_registry,
-    steps_declared,
 )
 from meho_backplane.operations.role_floors import asks_for_change
 from meho_backplane.operations.typed_register import (
     clear_typed_op_snapshot,
+    register_composite_operation,
+    register_typed_operation,
     run_typed_op_registrars,
 )
 from meho_backplane.policy.stamp import take_rule
@@ -113,12 +114,14 @@ def step_rule_problems(rows: list[EndpointDescriptor]) -> list[str]:
     messages = [
         f"{row.op_id} calls other operations but declares no steps"
         for row in rows
-        if _takes_dispatch_child(row) and not steps_declared(row.op_id)
+        if _takes_dispatch_child(row) and governed_subops_for(row.op_id) is None
     ]
     for row in rows:
         surface = governed_subops_for(row.op_id)
         if surface is None:
             continue
+        if surface.connector_id != _connector_id(row):
+            messages.append(f"{row.op_id} declares its steps under {surface.connector_id}")
         for step in surface.sub_op_ids:
             step_row = known.get((surface.connector_id, step))
             if step_row is None:
@@ -185,6 +188,62 @@ def test_a_multi_step_read_asks_for_a_change_only_by_its_steps(
 
     assert asks_for_change(_composite_read(op_id), {}) is asks
     assert governed_subops_for(op_id) == GovernedSubopSurface("stepbox-1.x", (step,))
+
+
+def test_a_step_list_of_another_connector_makes_a_read_a_change() -> None:
+    """A list registered under another connector than the operation's own counts as a change."""
+    op_id, step = "stepbox.read.elsewhere", "stepbox.step.elsewhere"
+    record_declared_effect("otherbox-1.x", step, "read")
+    register_governed_subops(composite_op_id=op_id, connector_id="otherbox-1.x", sub_op_ids=(step,))
+
+    assert asks_for_change(_composite_read(op_id), {}) is True
+
+
+async def stepbox_peek(target: object, params: dict[str, object]) -> dict[str, object]:
+    return {}
+
+
+async def stepbox_peek_steps(
+    *, operator: object, target: object, params: object, dispatch_child: object
+) -> dict[str, object]:
+    return {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["typed", "multi-step"])
+async def test_a_read_left_out_at_registration_is_no_declared_read(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A read that is left out (``changes_rights`` at ``safe``) records no declared effect."""
+    monkeypatch.setattr(_left_out, "_LEFT_OUT", frozenset())
+    op_id = f"stepbox.peek.left-out-{kind}"
+    common: dict[str, object] = {
+        "product": "stepbox",
+        "version": "1.x",
+        "impl_id": "stepbox",
+        "op_id": op_id,
+        "summary": "Peek at a box.",
+        "description": "Reads one box of a made-up product.",
+        "parameter_schema": {"type": "object", "properties": {}},
+        "when_to_use": None,
+        "safety_level": "safe",
+        "effect": "read",
+        "changes_rights": True,
+        "embedding_service": _embedding(),
+    }
+    async with get_sessionmaker()() as session:
+        if kind == "typed":
+            await register_typed_operation(handler=stepbox_peek, session=session, **common)
+        else:
+            await register_composite_operation(
+                handler=stepbox_peek_steps, session=session, **common
+            )
+        stored = await session.scalar(
+            select(EndpointDescriptor).where(EndpointDescriptor.op_id == op_id)
+        )
+
+    assert stored is None
+    assert is_declared_read("stepbox-1.x", op_id) is False
 
 
 def _reader(kind: PrincipalKind) -> Operator:

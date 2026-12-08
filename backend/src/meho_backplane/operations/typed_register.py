@@ -1887,7 +1887,6 @@ async def register_typed_operation(
     _validate_safety_level(safety_level)
     _validate_hard_to_undo(op_id, hard_to_undo=hard_to_undo)
     _validate_effect(op_id, effect=effect)
-    record_declared_effect(f"{impl_id}-{version}", op_id, effect)
     _validate_deletes(op_id, deletes=deletes)
     _validate_credential(op_id, credential=credential)
     _validate_yes_no_facts(
@@ -1950,6 +1949,7 @@ async def register_typed_operation(
         marks=marks,
     ):
         return
+    record_declared_effect(f"{impl_id}-{version}", op_id, effect)
 
     if session is None:
         session = _CATALOG_SESSION.get()
@@ -2180,7 +2180,6 @@ async def register_composite_operation(
     _validate_safety_level(safety_level)
     _validate_hard_to_undo(op_id, hard_to_undo=hard_to_undo)
     _validate_effect(op_id, effect=effect)
-    record_declared_effect(f"{impl_id}-{version}", op_id, effect)
     _validate_deletes(op_id, deletes=deletes)
     _validate_credential(op_id, credential=credential)
     _validate_yes_no_facts(
@@ -2243,6 +2242,7 @@ async def register_composite_operation(
         marks=marks,
     ):
         return
+    record_declared_effect(f"{impl_id}-{version}", op_id, effect)
 
     if session is None:
         session = _CATALOG_SESSION.get()

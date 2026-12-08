@@ -108,8 +108,9 @@ the heavy commit + LLM-grouping pass runs off the request thread, so
 the kubelet liveness probe sees a quick request return and the pod
 stays Ready. Operators poll
 `GET /api/v1/connectors/ingest/jobs/{job_id}` for status. The
-`dry_run=true` path stays synchronous because the parse-only leg
-already returns inside the liveness budget on real-world specs
+`dry_run=true` path stays synchronous because the dry run (no
+embedding, no LLM grouping, every write rolled back) already returns
+inside the liveness budget on real-world specs
 (per consumer review finding 21). Full shape in
 [spec-ingestion.md](spec-ingestion.md) §"Async ingest mode".
 

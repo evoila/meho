@@ -130,6 +130,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
+from meho_backplane.operations.ingest.spec_address import existing_stored_form
+
 __all__ = [
     "AmbiguousConnectorScopeError",
     "BuiltinConnectorWriteForbiddenError",
@@ -309,7 +311,7 @@ class OpIdCollision(ValueError):  # noqa: N818 -- Task #403 API contract pins th
         ``None`` for within-batch collisions.
     remediation:
         The operator-facing way out, branched on which raise site
-        fired (see :meth:`_build_remediation`). Folded into the
+        fired (see :func:`_replace_remediation`). Folded into the
         rendered message and surfaced as a structured field in
         :func:`~meho_backplane.operations.ingest.error_envelopes.build_op_id_collision_detail`
         so every transport names the fix, not just the fault (#2273).
@@ -330,7 +332,14 @@ class OpIdCollision(ValueError):  # noqa: N818 -- Task #403 API contract pins th
         impl_id: str,
         existing_spec_source: str | None = None,
         incoming_spec_source: str | None = None,
+        same_import: bool = False,
     ) -> None:
+        # An address shows in its stored form, also one on a row from an
+        # older import.
+        if existing_spec_source is not None:
+            existing_spec_source = existing_stored_form(existing_spec_source)
+        if incoming_spec_source is not None:
+            incoming_spec_source = existing_stored_form(incoming_spec_source)
         self.op_ids = sorted(op_ids)
         self.product = product
         self.version = version
@@ -344,47 +353,97 @@ class OpIdCollision(ValueError):  # noqa: N818 -- Task #403 API contract pins th
                 f" between spec_source={existing_spec_source!r} (persisted) "
                 f"and spec_source={incoming_spec_source!r} (incoming)"
             )
-        self.remediation = self._build_remediation(is_cross_call)
-        super().__init__(
+        self.same_import = same_import
+        if same_import:
+            self.remediation = _same_import_remediation(existing_spec_source, incoming_spec_source)
+        elif is_cross_call:
+            self.remediation = _replace_remediation(existing_spec_source, incoming_spec_source)
+        else:
+            self.remediation = _RENAME_OR_SPLIT
+        fault = (
             f"op_id collision while ingesting into "
-            f"({product!r}, {version!r}, {impl_id!r}): {self.op_ids!r}"
-            f"{spec_suffix}. {self.remediation} "
-            f"See docs/codebase/error-message-shape.md."
+            f"({product!r}, {version!r}, {impl_id!r}): {self.op_ids!r}{spec_suffix}."
+        )
+        # The way out comes first: a background job keeps only the start of
+        # a long message, and the earlier address can be long.
+        super().__init__(
+            f"{self.remediation}\n{fault} See docs/codebase/error-message-shape.md."
+            if is_cross_call and not same_import
+            else f"{fault} {self.remediation} See docs/codebase/error-message-shape.md."
         )
 
-    @staticmethod
-    def _build_remediation(is_cross_call: bool) -> str:
-        """Name the operator's way out, branched on which raise site fired.
 
-        Surfaced on ``remediation`` and folded into the message so all
-        three transports (REST 400 ``detail``, MCP ``-32602`` ``data``,
-        async-job ``error``) tell the operator what to do, not just what
-        broke (#2273). The two raise sites have genuinely different fixes:
+#: The way out of a clash within one spec (#2273): the spec itself changes.
+_RENAME_OR_SPLIT = (
+    "Two operations in this spec share an op_id; rename one or split "
+    "the spec so every op_id is unique within a single ingest."
+)
 
-        * **Cross-call** -- the incoming spec collides with rows a prior
-          call persisted, the shape a crashed ingest leaves behind when
-          the retry presents the same spec under a *different* URI. Names
-          both remedies: re-run under the **original** spec URI (a
-          same-URI re-ingest updates the rows in place instead of
-          colliding), or clear the stranded rows with the
-          ``meho_connector_delete`` MCP tool (omit ``tenant_id`` for the
-          built-in/global scope) and retry.
-        * **Within-batch** -- two ops in one spec share an ``op_id``;
-          the spec itself has to change (rename one op or split it) since
-          no single row can hold both.
-        """
-        if is_cross_call:
-            return (
-                "Re-run the ingest with the original spec URI -- a same-URI "
-                "re-ingest updates the persisted rows in place instead of "
-                "colliding. If the rows are debris from a crashed ingest, "
-                "clear them first with the meho_connector_delete MCP tool "
-                "(omit tenant_id for the built-in/global scope), then retry."
-            )
-        return (
-            "Two operations in this spec share an op_id; rename one or split "
-            "the spec so every op_id is unique within a single ingest."
+_RERUN_OR_CLEAR = (
+    "Re-run the ingest with the original spec URI -- a same-URI "
+    "re-ingest updates the persisted rows in place instead of "
+    "colliding. If the rows are debris from a crashed ingest, "
+    "clear them first with the meho_connector_delete MCP tool "
+    "(omit tenant_id for the built-in/global scope), then retry."
+)
+
+#: The address prefix of a file that comes with MEHO (a catalog import).
+_CATALOG_PREFIX = "spec:"
+
+
+def _one_line(address: str) -> str:
+    """*address* on one line: a line break or other control character shows as an escape."""
+    return "".join(
+        char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+        for char in address
+    )
+
+
+def _replace_remediation(existing_spec_source: str | None, incoming_spec_source: str | None) -> str:
+    """The way out of a clash with an earlier import: a person names the earlier source.
+
+    A short lead comes first and the earlier address follows on a line of
+    its own, so a cut of a long message keeps both. The refusal holds no command
+    to paste: the person adds ``--replaces`` to their own command, so its
+    scope and options stay. The address shows each control character as an
+    escape, so a stored label cannot start a line of its own
+    (:mod:`~meho_backplane.operations.ingest.source_replacement`).
+    """
+    earlier = "<unknown>" if existing_spec_source is None else _one_line(existing_spec_source)
+    if incoming_spec_source is not None and incoming_spec_source.startswith(_CATALOG_PREFIX):
+        lead = (
+            "A catalog import cannot name an earlier source. A person can import "
+            "the API file in manual mode with --replaces and this earlier address"
         )
+        details = (
+            "--replaces works only in manual mode: --product, --version, --impl and "
+            "one --spec with a file:// or https:// address of the file."
+        )
+    else:
+        lead = (
+            "A person can import this file in place of the earlier source, "
+            "with --replaces and this earlier address"
+        )
+        details = (
+            "With the CLI: add --replaces and the address to your original import "
+            "command, and keep all its other options. For an inline upload (the "
+            "file's content in the request): send the same content once more with "
+            "'replaces' set to the address. In the web console: the field 'Replaces "
+            "an earlier source'."
+        )
+    return (
+        f"{lead} (a control character shows as an escape):\n{earlier}\n"
+        f"{details} Other ways out: {_RERUN_OR_CLEAR}"
+    )
+
+
+def _same_import_remediation(first_file: str | None, second_file: str | None) -> str:
+    """The way out of a clash between two files of one import."""
+    return (
+        f"The files {first_file!r} and {second_file!r} of this import bring the "
+        "same operations. Remove the overlap from one of the files, or import "
+        "only the file that is meant."
+    )
 
 
 class InvalidStateTransitionError(Exception):

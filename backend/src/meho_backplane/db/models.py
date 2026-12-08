@@ -314,6 +314,7 @@ __all__ = [
     "GraphHistoryChangeKind",
     "GraphNode",
     "GraphNodeHistory",
+    "GraphNodeIdentity",
     "IdentityBudget",
     "IngestedAuthProfile",
     "KbRevision",
@@ -2533,10 +2534,11 @@ class SpecProvenance(Base):
 
     Columns:
 
-    * ``uri`` — the audit label exactly as the operator presented it
-      (``spec:`` / ``https://`` / ``file:///`` / ``docs:`` form
-      preserved). It is *not* a trust signal on its own; ``origin`` +
-      ``sha256`` are.
+    * ``uri`` — the stored form of the source
+      (:func:`~meho_backplane.operations.ingest.spec_address.stored_spec_address`):
+      a label as typed, or a web address without its name and password,
+      query and fragment, with a mark in their place. It is *not* a trust
+      signal on its own; ``origin`` + ``sha256`` are.
     * ``sha256`` — hex digest over the **raw spec bytes** (fetched body
       or uploaded content), computed at the ``_load_spec_bytes`` trust
       boundary before any YAML/JSON decode. Different content under the
@@ -3068,6 +3070,74 @@ class GraphNode(Base):
         sa.CheckConstraint(
             _ck_source_scope("source_scope"),
             name="ck_graph_node_source_scope",
+        ),
+    )
+
+
+class GraphNodeIdentity(Base):
+    """Canonical identity key indexed on a :class:`GraphNode`.
+
+    Enables O(1) lookup by IP, MAC, FQDN, BIOS/hardware UUID, serial, or
+    provider/MOID across targets and connectors, driving both deterministic
+    cross-layer stitching (e.g. nested VCF ESXi VM <-> inner vCenter HostSystem
+    <-> NSX HostNode) and agent ``query_topology(kind="search")`` queries.
+    """
+
+    __tablename__ = "graph_node_identity"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(),
+        ForeignKey("tenant.id"),
+        nullable=False,
+    )
+    node_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(),
+        ForeignKey("graph_node.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    key_type: Mapped[str] = mapped_column(Text, nullable=False)
+    key_value: Mapped[str] = mapped_column(Text, nullable=False)
+    last_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+    )
+
+    __table_args__ = (
+        Index(
+            "graph_node_identity_unique_idx",
+            "tenant_id",
+            "node_id",
+            "key_type",
+            "key_value",
+            unique=True,
+            postgresql_using="btree",
+        ),
+        Index(
+            "graph_node_identity_lookup_idx",
+            "tenant_id",
+            "key_type",
+            "key_value",
+            postgresql_using="btree",
+        ),
+        Index(
+            "graph_node_identity_node_idx",
+            "tenant_id",
+            "node_id",
+            postgresql_using="btree",
+        ),
+        sa.CheckConstraint(
+            _ck_kind_shape("key_type"),
+            name="ck_graph_node_identity_key_type",
+        ),
+        sa.CheckConstraint(
+            "length(key_value) BETWEEN 1 AND 255",
+            name="ck_graph_node_identity_key_value",
         ),
     )
 
@@ -9657,6 +9727,15 @@ class Sensor(Base):
         nullable=True,
         default=None,
     )
+    # Optional direct binding to a topology GraphNode so live sensor health
+    # renders on the topology map and rolls up into agent blast-radius queries.
+    # NULL falls back to the target's root topology node when target is set.
+    graph_node_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(),
+        ForeignKey("graph_node.id", ondelete="SET NULL"),
+        nullable=True,
+        default=None,
+    )
     # Op params, NOT NULL default ``{}`` (an op with no extra params
     # carries an empty dict, never NULL).
     params: Mapped[dict[str, object]] = mapped_column(
@@ -9861,6 +9940,12 @@ class Sensor(Base):
             "tenant_id",
             "name",
             unique=True,
+            postgresql_using="btree",
+        ),
+        Index(
+            "sensor_tenant_graph_node_idx",
+            "tenant_id",
+            "graph_node_id",
             postgresql_using="btree",
         ),
         sa.CheckConstraint(

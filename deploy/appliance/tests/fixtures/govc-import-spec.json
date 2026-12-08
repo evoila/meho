@@ -1,0 +1,66 @@
+{
+  "DiskProvisioning": "flat",
+  "IPAllocationPolicy": "dhcpPolicy",
+  "IPProtocol": "IPv4",
+  "PropertyMapping": [
+    {
+      "Key": "hostname",
+      "Value": ""
+    },
+    {
+      "Key": "net.ntp",
+      "Value": ""
+    },
+    {
+      "Key": "net.mode",
+      "Value": "static"
+    },
+    {
+      "Key": "net.ip",
+      "Value": ""
+    },
+    {
+      "Key": "net.gateway",
+      "Value": ""
+    },
+    {
+      "Key": "net.dns",
+      "Value": ""
+    },
+    {
+      "Key": "net.admin_network",
+      "Value": ""
+    },
+    {
+      "Key": "admin.password",
+      "Value": ""
+    },
+    {
+      "Key": "admin.ssh_key",
+      "Value": ""
+    },
+    {
+      "Key": "cluster.join.address",
+      "Value": ""
+    },
+    {
+      "Key": "cluster.join.token",
+      "Value": ""
+    },
+    {
+      "Key": "cluster.vip",
+      "Value": ""
+    }
+  ],
+  "NetworkMapping": [
+    {
+      "Name": "VM Network",
+      "Network": ""
+    }
+  ],
+  "MarkAsTemplate": false,
+  "PowerOn": false,
+  "InjectOvfEnv": false,
+  "WaitForIP": false,
+  "Name": null
+}

@@ -21,12 +21,17 @@
     * ``is_tenant_admin``-- bool: drives the edit-control soft-hide in
                             each row.
     * ``csrf_token``     -- str: minted token the per-row edit forms echo.
-    * ``attributes``     -- GroupAttributes: the group's "confirmed by, at"
-                            and the suggestion per imported operation.
+    * ``attributes``     -- GroupAttributes: the group's "confirmed by, at",
+                            the suggestion per imported operation, and the
+                            operations the import says delete while their
+                            stored answer says they do not delete.
     * ``can_confirm``    -- bool: shows "Confirm as suggested" to a tenant
                             admin or a platform admin; the server checks
                             the role against the group's scope.
+    * ``copy_query``     -- str: ``?prefer=<copy>`` of the picked copy, or
+                            empty; the confirm and each row edit use it.
 -#}
+{%- set copy_query = copy_query | default("") %}
 {#- #7327: who confirmed the attributes of the group's imported operations. -#}
 {% if attributes.suggestions %}
   <div class="text-xs mb-2" data-group-attributes="{{ group_key }}">
@@ -37,14 +42,23 @@
       </p>
     {% else %}
       <p class="text-warning" data-attributes-not-confirmed>
-        Not confirmed. With the new risk rules, a call of these operations waits for an Admin.
+        Not confirmed. This group needs a confirm by an Admin: nobody has confirmed the
+        attributes of its imported operations, or a later import changed what MEHO found
+        about them.
       </p>
+      {% if attributes.new_deletes %}
+        <p class="text-warning" data-attributes-new-deletes>
+          The import says these operations delete, but their stored answer says they do not
+          delete: <span class="font-mono">{{ attributes.new_deletes | join(", ") }}</span>.
+          Check these answers, then confirm the group.
+        </p>
+      {% endif %}
     {% endif %}
     {% if can_confirm %}
       <button
         type="button"
         class="btn btn-xs btn-primary mt-1"
-        hx-post="/ui/connectors/registry/{{ connector_id }}/review/groups/{{ group_key }}/confirm-attributes"
+        hx-post="/ui/connectors/registry/{{ connector_id }}/review/groups/{{ group_key | urlencode }}/confirm-attributes{{ copy_query }}"
         hx-target="closest [data-group-body]"
         hx-swap="innerHTML"
         hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
@@ -67,6 +81,8 @@
     >Classify this group</a>
   </p>
 {% endif %}
+{#- The tenant's own setting for every operation of the group. -#}
+{% include "connectors/_review_group_tenant_setting.html" %}
 {% if ops %}
   <ul class="divide-y divide-base-300" role="list" data-group-ops="{{ group_key }}">
     {% for op in ops %}

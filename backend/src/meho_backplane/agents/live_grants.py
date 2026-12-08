@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AgentPermission, Target
+from meho_backplane.db.timestamps import as_utc
 
 __all__ = [
     "MAX_LIVE_GRANTS",
@@ -94,7 +95,7 @@ async def read_live_grants(
             target_scope=row.target_scope,
             target_name=names.get(row.target_scope.lower()),
             verdict=row.verdict,
-            expires_at=_as_utc(row.expires_at),
+            expires_at=as_utc(row.expires_at),
         )
         for row in rows
     ]
@@ -123,10 +124,3 @@ async def _target_names(
         select(Target.id, Target.name).where(Target.tenant_id == tenant_id, Target.id.in_(ids))
     )
     return {str(target_id): name for target_id, name in result.all()}
-
-
-def _as_utc(value: datetime | None) -> datetime | None:
-    # SQLite gives back a naive datetime; the column stores UTC.
-    if value is not None and value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value

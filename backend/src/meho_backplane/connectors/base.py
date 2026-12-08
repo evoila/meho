@@ -206,6 +206,12 @@ class Connector(ABC):
     #: default keeps existing connectors and descriptor kinds unchanged.
     enforces_catalog_target_compatibility: bool = False
 
+    #: Opt-in flag for newer topology populators gated behind the
+    #: ``TOPOLOGY_ESTATE_GRAPH`` switch (off by default). When ``True`` and
+    #: the switch is off, ``refresh_target_topology`` treats the connector
+    #: as having no populator so no new nodes are written while off.
+    topology_requires_estate_graph_switch: bool = False
+
     #: Whether operations ingested from an API file may run on this class.
     #: An ingested operation sends the method and path of its file with the
     #: connector's login, and runs none of the checks a hand-written

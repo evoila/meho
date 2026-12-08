@@ -1018,8 +1018,9 @@ MEHO hides the value of every secret-named field (`password`, `token`,
 `api_key`, `client_secret`, ...) in the answer of every operation, in the
 sample rows and in the rows stored behind a result handle. This holds for
 a package's operations as for the built-in ones; a package needs no code
-of its own for it. A person or a service principal gets the values with
-`reveal_secret: true`; an agent is refused. The audit row stores a keyed
+of its own for it. MEHO shows the values only in the web console, to a
+signed-in person; a call with `reveal_secret: true` from anywhere else is
+refused and does not run. The audit row stores a keyed
 fingerprint in place of each hidden value.
 
 A field whose name looks like a secret but whose value is not one, for

@@ -462,7 +462,9 @@ def _approval_queue_block(settings: Settings) -> dict[str, Any]:
     (the approval window, #5515), and the ``acr`` values that count as a
     one-time code step (empty = off). ``per_action_sign_in_max_age_seconds``
     is the limit for a ``destructive`` approve, which also needs a sign-in
-    of its own.
+    of its own. ``presence_touch`` (#6215) is ``APPROVAL_PRESENCE_TOUCH``:
+    whether a console approve of a ``dangerous`` or ``destructive`` request
+    also runs a passkey touch (``off`` or ``observe``).
     """
     agent_runtime = _agent_runtime_block(settings)
     return {
@@ -478,6 +480,7 @@ def _approval_queue_block(settings: Settings) -> dict[str, Any]:
         "fresh_sign_in_max_age_seconds": settings.fresh_sign_in_max_age_seconds,
         "per_action_sign_in_max_age_seconds": settings.per_action_sign_in_max_age_seconds,
         "one_time_code_acr_values": list(settings.approval_one_time_code_acr_values),
+        "presence_touch": settings.approval_presence_touch,
     }
 
 

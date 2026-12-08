@@ -182,6 +182,7 @@ from meho_backplane.topology.query import (
     query_diff,
     query_history,
     query_timeline,
+    released_edge_properties,
 )
 from meho_backplane.topology.refresh import RefreshResult, refresh_target_topology
 from meho_backplane.topology.refresh_read_scope import RefreshReadScopeDeniedError
@@ -1569,7 +1570,8 @@ async def _edge_to_response(edge: object, session: AsyncSession) -> TopologyEdge
         ),
         kind=edge.kind,
         source=edge.source,
-        properties=dict(edge.properties or {}),
+        # With TOPOLOGY_ESTATE_GRAPH off, the answer shows the edge as the edge list does.
+        properties=released_edge_properties(edge.properties),
         last_seen=edge.last_seen,
     )
 

@@ -20,16 +20,18 @@ It has two scripts:
 ## What it proves
 
 On a real install, with real logins and real systems, that MEHO answers as
-the plan says. One case for each cell of four tables:
+the plan says. One case for each cell of five tables:
 
 | Table | One case for each | What MEHO must answer |
 | --- | --- | --- |
 | The default policy | risk level and kind of caller | runs or waits |
-| The hard limit | kind of caller (with an agent rule or a standing grant: Task #7732) | a `destructive` call waits |
+| The hard limit | kind of caller, also with an agent rule, and for a service agent with a standing grant | a `destructive` call waits |
 | Who approves | role, risk level, and how the approver is related to the request | may approve, or may not |
 | The rule table | rule | an operation that fits the rule has at least the rule's level |
+| The level of an imported operation | stored level and level that the confirmed facts give | the level in force (not covered yet, see "The tables it reads") |
 
-For each case it checks, on every way in that can show it:
+For each case of the first four tables it checks, on every way in that
+can show it:
 
 - the answer: runs, waits or refused;
 - who may approve it;
@@ -40,6 +42,53 @@ does not show who may approve, or a request that does not show
 `may_approve`, is a failed line.
 
 The cases hold every expected answer. The runner holds none.
+
+## The tables it reads
+
+The generator reads five tables of the data file, by these names:
+
+| Name in the data file | Cells with the plan of release 0.50 |
+| --- | --- |
+| `default_policy` | 12 |
+| `hard_limit` | 6 |
+| `approve` | 80 |
+| `rule_table` | 16 |
+| `imported_level` | 16 |
+
+That is 130 cells. `scripts/tests/test_policy_plan_e2e.py` reads the
+cells of these five tables straight from the data file, and fails when a
+cell has no case.
+
+**The level of an imported operation (`imported_level`).** An imported
+operation is one that came from an API file. Each cell says the level in
+force for one stored level and one level that the confirmed facts give.
+Each cell has a case, and a changed cell changes its case. But the
+runner cannot run these cases yet, so each line is "not covered", with
+that reason, and the runner makes no call for it. Why: MEHO shows the
+stored level of an imported operation, but no answer of MEHO shows its
+confirmed facts. So a run cannot tell which cell an operation stands
+for. "Not covered" is never counted as passed. In CI,
+`backend/tests/test_policy_level.py::test_every_imported_level_cell_of_the_plan_is_what_the_level_code_gives`
+checks each of these cells against the level code.
+
+**Tables it does not read.** A change in one of these changes no case:
+
+- `high_risk` (the high-risk raise). A case needs a target with the mark
+  "high risk". The stand-in file has no place for such a target, and the
+  runner sets no mark.
+- `imported_no_preview` (an imported operation with no preview). Its
+  rows need the same proof as `imported_level`: the confirmed facts of
+  an operation, which no answer of MEHO shows.
+- `role_rules`, `knowledge_rules`, `missing_attribute`, `attributes` and
+  `attribute_rules`. They hold rules and texts, not cells with one
+  answer each.
+
+In CI, `backend/tests/test_policy_level.py` runs each row of
+`imported_no_preview` through the level code, and
+`backend/tests/test_policy_plan_tables.py` checks the shape of
+`high_risk` and its docs table.
+
+## The ways in
 
 The ways in, for each kind of caller:
 
@@ -58,14 +107,199 @@ way is Task #7715". So is a "who approves" case whose request a person
 makes in the console (own request, another person's request), when that
 request can wait. When it can never wait, the case is "proven by test"
 (see "Proven by test").
-The hard-limit cases with an agent rule or a standing grant are Task
-#7732. Their lines are "not covered", with the note "not covered: the
-agent-rule cases and the standing-grant cases are Task #7732".
+The hard-limit cases with an agent rule or a standing grant count only
+after the runner proves the rule or the grant: see "The agent-rule and
+standing-grant cases" below.
 
 The "who approves" cases read a request of the run as the login of each
 role (`GET /api/v1/approvals/{id}`, the field `may_approve`). Only the
 answer HTTP 403 `insufficient_role` counts as "may not approve". Any
 other refusal is a failed line.
+
+First, the runner reads the list of waiting requests as each such login
+(`GET /api/v1/approvals`). The read has three answers:
+
+- HTTP 403 `insufficient_role`: the login may approve nothing. Then its
+  cells whose request can wait are checked as "may not approve" without
+  a request, also when no call of the run made one.
+- A list: the login can read approvals. Its cells are checked with a
+  request of the run.
+- Any other answer: the read failed, and the line fails with the note
+  "reading the approvals list answered HTTP ...". A failed read never
+  counts as "the login can read approvals".
+
+The runner keeps the first two answers, so each login reads the list
+once. It does not keep a failed read: the next line reads the list again.
+A cell that is "proven by test" and a console cell are decided first.
+
+## The agent-rule and standing-grant cases
+
+The hard limit holds also when an agent rule lets agents run more, and
+when a standing grant covers a service agent's call. A case counts only
+when the runner first proves what it needs. Before the first case it
+checks:
+
+- **An agent rule.** The login under `callers.personal_agent_with_rule`
+  or `callers.service_agent_with_rule` makes one real call at each level
+  where the plan lets an admin change the answer (`caution` and
+  `dangerous`), with the stand-in operation of that level. The rule counts
+  at a level only when the call runs and the audit row names the rule of
+  the cases file (`model:agent_cell_runs`). Two different answers prove
+  nothing: only the rule that MEHO itself names counts.
+- **A standing grant.** The runner first asks MEHO for a preview of the
+  `destructive` operation under `levels`, as the login under
+  `callers.service_agent_with_grant`. Then it reads the grants of that
+  login (`GET /api/v1/service-principals/grants`, 100 rows a page, until
+  a page with fewer rows arrives). The case counts only with a grant
+  that is active (not revoked, not expired) and fits all of these:
+  - **The login.** The grant is for this login.
+  - **The operation and its connector.** The grant names the operation,
+    and the connector that MEHO picks for the call: the `connector_id`
+    of the preview. MEHO may pick another version of a connector than
+    the stand-in file names, and it looks for a grant of the version it
+    picked.
+  - **The kind of grant.** For a `destructive` operation MEHO reads only
+    a delete grant (`delete_grant: true` in the grants read). An
+    ordinary grant never counts, also one that was made while the
+    operation had a lower level.
+  - **The target.** The same target ID, or a target selector that fits
+    the target's product and name. Without a target, only a grant
+    without a target counts.
+
+The runner reads the grants again for each REST and MCP check of the
+case:
+
+- For a real call (REST, MCP `call_operation`) it reads them after the
+  preview that prepares the call, right before it sends the call.
+  Without a grant then, it does not send the call, and the result of
+  the check is "not covered". When MEHO answers the call with HTTP 401
+  and the runner renews the token, it reads the grants again before it
+  sends the call once more. Without a grant then, the call is not sent
+  again.
+- For an MCP call, the MCP session of the token is open before the
+  grants are read. A renewed token opens a session of its own, so the
+  runner opens that session first and reads the grants after it. Only
+  `call_operation` itself follows the read.
+- For an MCP `preview_operation` check it reads them right before the
+  preview, and again after MEHO answers. The preview counts only when a
+  grant of the first read still covers the call in the second read. Both
+  reads are compared with the connector that this preview names.
+
+So a grant that ended or was revoked in between does not count.
+
+**MEHO must say that the login is a service login.** MEHO reads standing
+grants only for a call of a service login. So
+`callers.service_agent_with_grant` must name a login with `kind:
+service`. But the kind in the stand-in file is only a label. A check
+counts only after MEHO itself shows `principal_kind: service` on a
+request of this login in the run (the runner reads each request of its
+own calls). For another kind, or when no request of the login shows the
+kind, the check is "not covered", with that reason. A call line that is
+not counted for this reason keeps the answer and its audit ID. When MEHO
+shows another kind (for example `principal_kind: user`), this holds also
+when the answer or the audit row differs from the plan: that line is
+"not covered", not failed. When the call's answer differs from the plan,
+the line has this result and this note also when MEHO refuses the read
+of the audit row for the role (HTTP 403 `insufficient_role`). A read or
+a call that fails stays a failure.
+
+**A failed step comes first.** When a step of a call fails, for example
+the read of its request or of its audit row with HTTP 503, the call
+line is "fail", and its note names that step, for example "the request
+of the call could not be read (HTTP 503)". This is decided before the
+kind of login is looked at. So a kind that an earlier request showed
+never makes such a line "not covered". The line keeps the answer and
+its audit ID. See "One record for each call".
+
+**The call's own answer comes next.** When MEHO answered the call and
+the answer differs from the plan (it ran where the plan says it waits
+or is refused, or the other way round), the line is "fail". A later read
+cannot change that: also when the read of the audit row or of the
+request answers HTTP 403 `insufficient_role`, the line fails, and its
+note names the read too. Such a refused read makes a line "not covered"
+only when the call's answer matches the plan.
+
+One kind of line is decided by the kind of login first: a
+standing-grant line of a login that MEHO already showed as another kind
+than a service login (see above). The case needs a service login, so a
+difference on such a line proves nothing. The runner looks at the kind
+it already knows before it calls the difference a failure. For a login
+that MEHO shows as a service login, and for a login whose kind no
+request showed yet, the difference fails.
+
+When the proof fails, the case is "not covered", with the reason, for
+example "no active delete grant of callers.service_agent_with_grant
+covers demo.item.wipe on its target (3 grants read)". A known role limit
+in this set-up (HTTP 403 `insufficient_role`) also makes the case "not
+covered", not failed. This holds for the call of the agent-rule check
+and the read of its audit row, and for the preview, the target read and
+the grants read of the standing-grant check. A read or call that fails
+for another reason makes the case fail, also when another step of the
+same call met a role limit: the note then names both.
+
+An agent rule changes the answer for a whole kind of caller in the
+tenant, not for one login. So in a tenant with an agent rule, the
+default-policy cells of that kind of caller at each level where the rule
+is proven are "not covered", with the note "an agent rule of this tenant
+changes the cell ...". To cover every cell, run the test twice: once in
+a tenant without agent rules, and once in a tenant with them.
+
+A rule may also let a cell run above the limit of the login's role. An
+Operator, for example, runs at `caution` at most. Then MEHO lets the call
+wait and names `model:above_limit_waits`. At that level the runner
+expects this answer for the default-policy cell of the same kind of
+caller, when its login has the same role. The rule itself is still
+proven at a level the role can reach, for an Operator at `caution`.
+
+**Which build the two kinds of cases need.** Both kinds of cases need a
+build in which the new policy model decides each call: the policy switch
+must be on in the test install. Only then does MEHO name the rule of an
+agent rule (`model:agent_cell_runs`) on the audit row, and only then do
+the result lines show the rule names that the cases file expects. In a
+build where the switch is off, no call decision reads agent rules, so the
+agent-rule cases are "not covered".
+
+**A cases file from an older version.** The agent-rule cases of the
+cases file say how the runner proves the rule (`proof`). A cases file
+that `policy_plan_cases.py` made before it wrote this field stops the run
+at the start, with a message that says to make the cases file again.
+
+An agent login acts as an Operator at most. So the stand-in file refuses
+an agent login with the role Admin or Platform Admin. Give an agent rule
+to a login whose role the rule names and that can really hold that role.
+
+**The rules that prove the agent-rule cases.** MEHO lets a kind of agent
+run at a level only when every role that can reach that level has a
+rule. At `caution` these roles are Operator and Admin. A rule that names
+only Operator changes nothing: the call still waits, and both agent-rule
+cases are "not covered". So each rule names both roles, and the
+install's limits allow `caution`. The install's policy file:
+
+```yaml
+policy: v1
+limits:
+  personal_agent: caution
+  service_agent: caution
+```
+
+The tenant's policy file:
+
+```yaml
+policy: v1
+agents:
+  - name: personal-agents-run-caution
+    caller: personal_agent
+    roles: [Operator, Admin]
+    up_to: caution
+  - name: service-agents-run-caution
+    caller: service_agent
+    roles: [Operator, Admin]
+    up_to: caution
+```
+
+The logins of the agent-rule cases keep the role Operator. Their calls
+then run at `caution`, and MEHO names `model:agent_cell_runs`. The
+example stand-in file shows the same two files.
 
 How the approver is related to the request is checked only where the
 stand-in file states it:
@@ -92,6 +326,108 @@ the operation.
 The cell tests in CI test the same cells with made-up operations inside
 the test process. This test runs them on a whole running install.
 
+## One record for each call
+
+Every call that can run (REST, MCP `call_operation`) goes through one
+function of the runner. It keeps one record of the call, with one line
+for each step:
+
+| Step | What it is |
+| --- | --- |
+| `token` | Get the token of the login, or renew it. |
+| `session` | Start the MCP session (an MCP call only). |
+| `preview` | The preview that prepares the call. |
+| `check` | The runner's own checks: `may_run`, and the grants read of a standing-grant check. |
+| `send` | The call itself. |
+| `request` | The admin login reads the request that the call saved. |
+| `audit` | The read of the call's audit row. |
+
+A "who approves" case adds one step: the approver's login reads the
+request. Each step is "not tried", "done" or "failed". A failed step
+keeps its own reason: the HTTP code, why there was no HTTP answer, or
+"HTTP 200, but not the expected JSON".
+
+A done step can also have given a clear "no" that is not a fault: a
+known role limit (HTTP 403 `insufficient_role`), or the runner's own
+check that stops the call (`may_run`, no active grant). The step keeps
+that reason too.
+
+Every result line, every note and the clean-up are made from this
+record. So:
+
+- **A line passes only with a clean record.** One function of the runner
+  saves every result line, for every kind of case: a call line, an
+  agent-rule case, a standing-grant case, a "who approves" case, and a
+  case of the table `imported_level` (it makes no call, so it has no
+  record). Before it saves a line, it reads the record of every call
+  that the line used: its own call, the calls of the set-up of its case,
+  and the call that made the request of a "who approves" case. When a
+  step failed, the line is "fail", and its note names every failed step
+  with its reason. Nothing else that the calls gave counts then. Some
+  examples:
+  - MEHO saves the request and then fails the call
+    (`audit_commit_failed`). A read shows the request. The "who
+    approves" case still fails, with "the call answered HTTP 200 with
+    status error". The clean-up rejects the request.
+  - MEHO refuses the call for the role (HTTP 403 `insufficient_role`),
+    and the lookup of the audit row answers HTTP 503. The line fails and
+    names both: "a known role limit: the login may not make this call
+    (HTTP 403); the audit rows could not be looked up (HTTP 503)". The
+    role limit alone is "not covered".
+  - The token of the login cannot be renewed. The line fails with "not
+    sent: the token of the login ... could not be renewed (...)", and
+    the run stops there.
+
+  A read that another line made about the same call (the read of another
+  approver's login) is a step of that other line only.
+- **Every failed step is named**, with its reason, also when two or
+  three steps failed. An example: MEHO saves the request and then fails
+  the call, and the read of that request fails too. The note is then
+  "the call answered HTTP 200 with status error; the request of the call
+  could not be read (HTTP 503)". This holds for a call line, for the
+  set-up of an agent-rule case, and for a "who approves" case that needs
+  the request.
+- **A call counts as sent only when it went out.** When the token cannot
+  be renewed, the MCP session does not start, or the preview fails, the
+  note starts with "not sent:", for example "not sent: the MCP session
+  did not start (HTTP 503)". Such a call made no request. So the
+  clean-up looks for none, and no `[left]` line names the call.
+- **A call that went out is not sent again for a "who approves" case.**
+  A "who approves" case needs a waiting request of a login at a level.
+  When that call already went out, the case reads the record of that
+  call and sends no call of its own. Such a call is the call of a call
+  line, or the call of the agent-rule check of that login at that level.
+  This holds also when a read after the call failed, for example the
+  read of its audit row with HTTP 503. So a failed or refused read never
+  makes one more approval request.
+  - The case reads a call that has a request and no failed step. A read
+    that MEHO refused for the role (HTTP 403 `insufficient_role`) is not
+    a failed step.
+  - When another call of that login at that level has a failed step, the
+    note says which call the case read, and names the other call with
+    its failed step. For example: "request 5b0e… of the MCP call (work
+    reference policy-plan-e2e-1a2b3c4d-4); the REST call (work reference
+    policy-plan-e2e-1a2b3c4d-3) is not used: the audit row could not be
+    read (HTTP 503)".
+  - When no call has both a request and no failed step, and a call has a
+    failed step, the "who approves" line is "fail" and names that step.
+    With two such calls, the note names each one by its way in and its
+    work reference.
+- **Each step has its own retry after HTTP 401.** MEHO did not take a
+  request that it answered with HTTP 401. A login with a refresh token
+  gets a new token, and the step one more try. The start of the MCP
+  session and the call each have a try of their own: a session start
+  that is tried again does not use up the second try of the call. The
+  same holds for an MCP preview: when the preview is sent again with a
+  new token, the MCP session of that token starts first, and that start
+  has one more try of its own. A start that answers HTTP 401 twice in a
+  row stops the line. Before the call is sent a second time, the MCP
+  session of the new token is open and the runner's check runs again
+  (for a standing-grant check: the grants read). The record then holds
+  the steps of that second attempt. When its MCP session does not
+  start, the note says "not sent: the MCP session did not start, with
+  the token renewed after HTTP 401 (HTTP 503)".
+
 ## Proven by test
 
 Some "who approves" cells can never get a waiting request under the
@@ -99,8 +435,9 @@ plan's default policy, so no run can cover them. This holds for the
 default policy only: an operation's own rule can make even a `safe` call
 wait (`backend/tests/test_policy_model.py::test_an_operation_rule_waits_for_every_caller_also_at_safe`). Their line has the result "proven by
 test", and its note names the tests in the repo that prove the cell. With
-the plan of release 0.50 these are 33 of the 114 cells, so a run can cover
-at most 81:
+the plan of release 0.50 these are 33 of the 130 cells. The 16 cells of
+the level of an imported operation are "not covered" (see "The tables it
+reads"). So a run can cover at most 81:
 
 - A Reader's own request, and its own agent's request (8 cells). A
   Reader's call never waits: a change is refused, and a plain read runs
@@ -210,7 +547,8 @@ answers.
 - A reject counts only when its answer says `rejected` for that request
   ID, and a read afterwards shows the request rejected.
 - Everything else is a `[left]` line, and the exit code is 1:
-  - a call with no clear answer (for example after a client timeout).
+  - a call that was sent and has no clear answer (for example after a
+    client timeout).
     The runner looks up its work reference and names each request it
     finds, so a person can reject it. It never rejects it: the request
     may also be made after the lookup. An empty lookup is a `[left]` line
@@ -227,7 +565,11 @@ answers.
   name, the kind of caller, the groups that may approve, the reason
   code, the audit ID and the request ID. Each must have its shape (a
   word from a known set, a rule name, an ID). An error code or a reason
-  code is written only when it is one of the codes MEHO defines.
+  code is written only when it is one of the codes MEHO defines. A
+  preview that fails names MEHO's error code this way, for example
+  `status error (invalid_params)` or, when an operation refuses to wait
+  for approval, `status error (refused_before_approval)`. The error
+  text and the reason of such an answer are never written.
   Anything else from an answer is written as its kind and its length,
   never as its text.
 - No text of an error goes into a result. A failed `meho policy explain`
@@ -266,11 +608,10 @@ answers.
   the console way is Task #7715". This is decided first, before any
   login, operation or setup result.
 - In the same way, a line that the runner can never test is "not
-  covered", decided first from the stand-in file alone: an agent-rule
-  or standing-grant line, an `explain` line without `cli` or of an
-  operation with `params`, and a call line of an operation without
-  `may_run: true`. A later fault, for example a setup preview that
-  fails, does not change it.
+  covered", decided first from the stand-in file alone: an `explain`
+  line without `cli` or of an operation with `params`, and a call line of
+  an operation without `may_run: true`. A later fault, for example a
+  setup preview that fails, does not change it.
 - Each line is saved as soon as its way in finishes. If the run stops
   early, it still writes the lines that ran, with only the kind of fault.
 
@@ -295,8 +636,9 @@ A login with a refresh token gets a new token:
   is not known;
 - again when half of the new token's life (`expires_in` in the answer of
   the token address) has passed;
-- once more when MEHO answers HTTP 401. Then the call is sent again
-  once, with the new token.
+- once more when MEHO answers HTTP 401. Then that request is sent again
+  once, with the new token. The start of an MCP session and the call
+  that follows it each have this one more try.
 
 When the token address gives a new refresh token, the runner uses it
 from then on. Each new token and refresh token is hidden in every
@@ -305,10 +647,16 @@ output, like the ones from the environment.
 The clean-up at the end gets a new token for the admin login first. So
 it can reject the requests of the run also after a long run.
 
-When a renewal fails, the runner starts no new case. It still tries the
-clean-up, prints each request that may still wait as a `[left]` line,
-says which login's token could not be renewed, and ends with exit code
-1.
+When a renewal fails, the runner starts no new case. The line of the
+case that needed the token is "fail" and names the step. This holds for
+every case the runner started, also when the renewal was for a read or
+a preview outside a call (the grants read, the approvals list, an MCP
+preview, the preview of a rule): that line says "the run stopped: the
+token of the login ... could not be renewed (...)". So each started case
+has its line. The runner
+still tries the clean-up, prints each request that may still wait as a
+`[left]` line, says which login's token could not be renewed, and ends
+with exit code 1.
 
 - A token answer that breaks off counts as a failed renewal.
 - When only the clean-up's renewal fails, the clean-up still makes every
@@ -316,9 +664,14 @@ says which login's token could not be renewed, and ends with exit code
   for a later renewal that falls due during the clean-up. The run ends
   with exit code 1, also when every request was rejected.
 - When MEHO answers HTTP 401, the runner renews the token once and sends
-  the call once more, also when the body of that answer breaks off.
+  the call once more, also when the body of that answer breaks off. For
+  a standing-grant check it reads the grants again first.
 - When a renewal fails just before a call, the call is not sent. Then
   no `[left]` line names its work reference.
+- When the MCP session of the new token does not start, the call is not
+  sent again. The line fails with "not sent: the MCP session did not
+  start, with the token renewed after HTTP 401 (...)", and no `[left]`
+  line names its work reference.
 
 ## An install with a CA of its own
 
@@ -359,10 +712,10 @@ holds its token. An example with made-up names:
 | `tenant` | The tenant to test in, by name or ID. Without it, the tenant of the admin login. |
 | `ca_file` | Optional. The PEM file of the install's own CA. With it, the runner trusts only this CA, at the install and at the token address, and `meho policy explain` gets it in `SSL_CERT_FILE`. Without it, the system's CA list. |
 | `cli` | The `meho` command line, signed in (`meho login`) to this install as an Admin. Without it, the `explain` lines are not covered. |
-| `logins` | Each login: `kind` (`person`, `agent` or `service`), `role` (`Reader`, `Operator`, `Admin` or `Platform Admin`), `token_env`. Optional: `refresh_token_env`, the variable that holds the login's refresh token. |
+| `logins` | Each login: `kind` (`person`, `agent` or `service`), `role` (`Reader`, `Operator`, `Admin` or `Platform Admin`; an `agent` login only `Reader` or `Operator`), `token_env`. Optional: `refresh_token_env`, the variable that holds the login's refresh token. |
 | `renew` | Needed when a login names `refresh_token_env`. `token_url`: the token address of the install's sign-in (`https://`, or `http://` for `localhost` and the loopback address). The runner uses it exactly as written, also with a `/` at its end. `client_id`: the client name that the tokens were made for. |
 | `admin` | The login that reads the health answer, the audit rows and the requests, and rejects the requests at the end. An Admin or a Platform Admin. |
-| `callers` | The login of each kind of caller: `person` (a person, for its `explain` lines), `personal_agent` (a person), `service_agent`. |
+| `callers` | The login of each kind of caller: `person` (a person, for its `explain` lines), `personal_agent` (a person), `service_agent`. Optional: `personal_agent_with_rule` (a person) and `service_agent_with_rule`, the logins that an agent rule names; `service_agent_with_grant`, the service login (`kind: service`) that a standing grant covers; MEHO must also show `principal_kind: service` on a request of it. Without them, those cases are not covered. |
 | `roles` | The login of each role, for the "who approves" cases. |
 | `requesters` | Optional. An agent or service login for `any_agent` (MEHO knows the people behind it) and one for `unknown_requester` (nobody known behind it). Without it, those "who approves" cells are not covered. |
 | `levels` | One operation of each risk level: `connector`, `op_id`, `target`, `params`, `may_run`. Only an operation with `may_run: true` gets a real call. Only an operation without `params` gets checked `explain` lines. |
@@ -407,8 +760,8 @@ an example until the first real run on a test install gives the record.
 
 ```text
 policy plan test, run policy-plan-e2e-1a2b3c4d, install https://meho.example.test
-cells: 114; ran and equal: 64; ran and different: 2; proven by test: 33; not covered: 15 (of these, differs from the test: 0)
-lines: pass 107, fail 2, differs from the test 0, proven by test 33, not covered 15
+cells: 130; ran and equal: 64; ran and different: 2; proven by test: 33; not covered: 31 (of these, differs from the test: 0)
+lines: pass 107, fail 2, differs from the test 0, proven by test 33, not covered 31
 requests of this run rejected at the end: 34; may still wait: 0
 [FAIL] default_policy:caution:service_agent (rest): expected wait, got run; audit row 3f0c...
 ```
@@ -439,10 +792,10 @@ The result file (`--out`) has one JSON line per case and way in:
 
 Some cells are never covered by this runner: a request that can never
 wait is "proven by test" (see above), and the console way (Task #7715)
-and the agent-rule and standing-grant cases (Task #7732) are "not
-covered". A request with nobody
+and the level of an imported operation are "not covered". A request with nobody
 known behind it is covered only when the stand-in file names a login
-for it under `requesters`.
+for it under `requesters`. An agent-rule or standing-grant case is
+covered only when the runner proves the rule or the grant.
 
 The expected rule ids of the audit row are the ids that
 `backend/src/meho_backplane/policy/model.py` writes, for example
@@ -457,7 +810,22 @@ plan.
 `scripts/tests/test_policy_plan_e2e.py` runs the generator on the real data
 file, and the runner against a made-up install on 127.0.0.1
 (`scripts/tests/policy_plan_e2e_fixture.py`). The tests of an install with
-a CA of its own make a made-up CA with `openssl`. The CI job `policy-plan-e2e`
+a CA of its own make a made-up CA with `openssl`. The class
+`CallRecordTest` is made from a table: for each kind of case that makes
+a call, it fails each step of the call in five ways (HTTP 401, 403, 503,
+a timeout, an answer that is not JSON), and the call itself also with
+`audit_commit_failed`, on REST and on MCP, alone and together with
+another step. Each time it checks that the line is "fail", that it names
+exactly the failed steps and their reasons, that the run ends with exit
+code 1, and that a call counts as sent exactly when it went out. It also
+checks the two tries after HTTP 401, for a call and for a preview with
+its MCP session, that a call that went out (of a call line or of the
+agent-rule check) is not sent again after a failed or refused read of
+its audit row, which call a "who approves" case reads when one of two
+has a failed step, and that a standing-grant line of a login that MEHO
+shows as a person, with an answer that differs from the plan, has the
+same result and note with and without its audit row. The CI job
+`policy-plan-e2e`
 in `.github/workflows/linux-server-test.yml` runs them:
 
 ```bash

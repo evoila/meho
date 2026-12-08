@@ -7,7 +7,7 @@ Initiative #1839 (G10.13 Connector ingest & curation registry UI),
 Task #1887 (T3). Covers the lazy per-group accordion drawer
 (``GET /ui/connectors/registry/{connector_id}/review`` +
 ``.../review/groups/{group_key}``) and the inline per-op edit
-(``PATCH .../operations/{op_id:path}``).
+(``PATCH .../review/operation``, the op id in the form field ``op_id``).
 
 Acceptance criteria on issue #1887:
 
@@ -18,7 +18,7 @@ Acceptance criteria on issue #1887:
   renders that group's ops only (``test_drawer_is_lazy`` /
   ``test_group_body_renders_ops``).
 * A per-op edit with a slash-containing ``op_id`` (``GET:/api/v1/resource``)
-  round-trips through the ``{op_id:path}`` route and the re-rendered row
+  round-trips through the form field ``op_id`` and the re-rendered row
   reflects the new ``safety_level`` / ``is_enabled``
   (``test_op_id_with_slash_round_trips``).
 * An ``is_enabled=true`` edit whose ``EditOpResponse`` carries
@@ -75,6 +75,8 @@ from meho_backplane.db.models import (
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations.change_reason import REASON_HOLDS_SECRET
 from meho_backplane.operations.ingest import ensure_connector_class_registered
+from meho_backplane.operations.ingest._internals import ConnectorScope
+from meho_backplane.operations.ingest.bulk_confirm import waiting_groups
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
 from meho_backplane.ui.auth import build_router as build_ui_auth_router
@@ -121,7 +123,7 @@ _IMPL_ID = "harbor-rest"
 _CONNECTOR_ID = f"{_IMPL_ID}-{_VERSION}"
 
 #: A slash-containing natural op_id (``f"{method}:{path}"``) -- the
-#: ``{op_id:path}`` round-trip vector.
+#: round-trip vector of the form field ``op_id``.
 _OP_ID = "GET:/api/v1/resource"
 
 #: A deliberately-synthetic triple that resolves to the GenericRestConnector
@@ -511,16 +513,16 @@ def test_group_body_shows_install_default_and_tenant_setting() -> None:
 
 
 # ---------------------------------------------------------------------------
-# AC: op_id with a slash round-trips through {op_id:path}
+# AC: op_id with a slash round-trips through the form field
 # ---------------------------------------------------------------------------
 
 
 def test_op_id_with_slash_round_trips() -> None:
-    """A slash-bearing op_id PATCHes through ``{op_id:path}`` + the row reflects it.
+    """A slash-bearing op_id PATCHes in the form field ``op_id`` + the row reflects it.
 
     ``GET:/api/v1/resource`` contains a slash; the per-op PATCH route must
-    capture it intact (no URL-encoding breakage) and the re-rendered row
-    must show the new ``safety_level`` + ``is_enabled``.
+    read it intact from the form and the re-rendered row must show the new
+    ``safety_level`` + ``is_enabled``.
     """
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_connector(
@@ -536,8 +538,8 @@ def test_op_id_with_slash_round_trips() -> None:
     )
     try:
         response = client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"safety_level": "caution", "is_enabled": "true"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "safety_level": "caution", "is_enabled": "true"},
             headers=_edit_headers(csrf),
         )
     finally:
@@ -569,8 +571,8 @@ def test_op_edit_persists_and_reread_reflects_it() -> None:
     )
     try:
         edit = client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"safety_level": "dangerous"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "safety_level": "dangerous"},
             headers=_edit_headers(csrf),
         )
         reread = client.get(
@@ -600,8 +602,8 @@ def _patch_op(data: dict[str, str]) -> int:
     )
     try:
         response = client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data=data,
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, **data},
             headers=_edit_headers(csrf),
         )
     finally:
@@ -677,14 +679,14 @@ def test_op_edit_platform_admin_turns_approval_off_with_reason() -> None:
         role=TenantRole.TENANT_ADMIN,
         platform_admin=True,
     )
-    url = f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}"
+    url = f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation"
     try:
         without_reason = client.patch(
-            url, data={"requires_approval": "false"}, headers=_edit_headers(csrf)
+            url, data={"op_id": _OP_ID, "requires_approval": "false"}, headers=_edit_headers(csrf)
         )
         with_reason = client.patch(
             url,
-            data={"requires_approval": "false", "reason": "read-only in practice"},
+            data={"op_id": _OP_ID, "requires_approval": "false", "reason": "read-only in practice"},
             headers=_edit_headers(csrf),
         )
     finally:
@@ -722,12 +724,12 @@ def test_op_edit_refuses_a_reason_that_looks_like_a_secret(meho_logs: MehoLogs) 
         role=TenantRole.TENANT_ADMIN,
         platform_admin=True,
     )
-    url = f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}"
+    url = f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation"
     try:
         with meho_logs.caplog.at_level("DEBUG"):
             refused = client.patch(
                 url,
-                data={"requires_approval": "false", "reason": key},
+                data={"op_id": _OP_ID, "requires_approval": "false", "reason": key},
                 headers=_edit_headers(csrf),
             )
     finally:
@@ -829,8 +831,8 @@ def test_enable_warning_renders_inline() -> None:
     )
     try:
         response = client.patch(
-            f"/ui/connectors/registry/{_SHIM_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"is_enabled": "true"},
+            f"/ui/connectors/registry/{_SHIM_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "is_enabled": "true"},
             headers=_edit_headers(csrf),
         )
     finally:
@@ -869,8 +871,8 @@ def test_op_edit_rbac_softhide() -> None:
             headers={"HX-Request": "true"},
         )
         patch_403 = op_client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"is_enabled": "true"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "is_enabled": "true"},
             headers=_edit_headers(op_csrf),
         )
     finally:
@@ -923,8 +925,8 @@ def test_op_edit_requires_csrf() -> None:
         # No X-CSRF-Token header + no csrf_token form field -> middleware 403
         # before the route (and its RBAC gate) even runs.
         no_csrf = client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"is_enabled": "true"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "is_enabled": "true"},
             headers={"HX-Request": "true"},
         )
     finally:
@@ -998,8 +1000,8 @@ def test_loosening_edit_confirm_gated() -> None:
     )
 
 
-def test_review_scope_ambiguous_panel() -> None:
-    """A label mapping to both a tenant + built-in row renders the 409 candidates panel."""
+def test_review_scope_ambiguous_lists_the_copies() -> None:
+    """A label mapping to both a tenant + built-in row answers 409 with the copies to pick."""
     _seed_tenant(_TENANT_A, "tenant-a")
     # Seed BOTH a tenant-A row and a built-in row for the same triple so the
     # label resolves ambiguously (the #1801 scope-ambiguous case) on the
@@ -1018,14 +1020,13 @@ def test_review_scope_ambiguous_panel() -> None:
         mock.stop()
 
     assert response.status_code == 409, response.text
+    assert response.headers["Meho-Review-Pick-Copy"] == "1"
     body = response.text
-    # The inline candidate panel, not a 500 / stack trace.
-    assert "data-registry-error" in body
-    assert "ambiguous" in body.lower()
+    assert "data-review-pick-copy" in body
     assert "Traceback" not in body
-    # The candidates list enumerates the built-in + tenant rows.
-    assert "built-in" in body
-    assert f"tenant_id={_TENANT_A}" in body
+    review = f"/ui/connectors/registry/{_CONNECTOR_ID}/review"
+    assert f'hx-get="{review}?prefer=tenant"' in body
+    assert f'hx-get="{review}?prefer=builtin"' in body
 
 
 def test_review_unknown_connector_panel() -> None:
@@ -1067,7 +1068,7 @@ def test_review_routes_registered_before_detail() -> None:
     )
     review_index = paths.index("/ui/connectors/registry/{connector_id}/review")
     group_index = paths.index("/ui/connectors/registry/{connector_id}/review/groups/{group_key}")
-    op_index = paths.index("/ui/connectors/registry/{connector_id}/operations/{op_id:path}")
+    op_index = paths.index("/ui/connectors/registry/{connector_id}/review/operation")
     assert review_index < detail_index, (
         "the review drawer route must register before the parametrised "
         "/ui/connectors/{name} detail route (first-match-wins)"
@@ -1076,17 +1077,21 @@ def test_review_routes_registered_before_detail() -> None:
     assert op_index < detail_index
 
 
-def test_op_route_uses_path_converter() -> None:
-    """The per-op PATCH route uses ``{op_id:path}``; the others use plain params.
+def test_no_review_route_takes_an_op_id_in_its_path() -> None:
+    """Every route of one operation reads the op id from the form, not from the path.
 
-    Guards the load-bearing converter choice: ``op_id`` is the ONLY param
-    that needs ``:path`` (the natural key contains slashes); ``connector_id``
-    and ``group_key`` are slash-free plain string params.
+    A browser and a proxy change signs like ``./``, ``//`` and ``%2F`` in a
+    path, so two op ids could become one request. ``connector_id`` and
+    ``group_key`` are slash-free plain string params.
     """
     router = build_connectors_router()
     paths = [route.path for route in iter_routes(router.routes)]
-    # The op route carries the :path converter on op_id only.
-    assert "/ui/connectors/registry/{connector_id}/operations/{op_id:path}" in paths
+    registry = "/ui/connectors/registry/{connector_id}"
+    # The three routes of one operation: the edit, the tenant setting, the switch in no group.
+    assert f"{registry}/review/operation" in paths
+    assert f"{registry}/review/tenant-setting/operation" in paths
+    assert f"{registry}/review/ungrouped/operation" in paths
+    assert [path for path in paths if path.startswith(registry) and "op_id" in path] == []
     # The drawer + group-body routes use plain params (no :path).
     assert "/ui/connectors/registry/{connector_id}/review" in paths
     assert "/ui/connectors/registry/{connector_id}/review/groups/{group_key}" in paths
@@ -1181,8 +1186,8 @@ def test_overrides_report_page_lists_reduced_approval() -> None:
     try:
         empty = client.get("/ui/connectors/overrides")
         edit = client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"requires_approval": "false", "reason": "read-only in practice"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "requires_approval": "false", "reason": "read-only in practice"},
             headers=_edit_headers(csrf),
         )
         report = client.get("/ui/connectors/overrides")
@@ -1216,8 +1221,8 @@ def test_overrides_report_page_shows_the_category_with_the_switch_on(
     )
     try:
         client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"safety_level": "dangerous"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "safety_level": "dangerous"},
             headers=_edit_headers(csrf),
         )
         report = client.get("/ui/connectors/overrides?show=all")
@@ -1453,10 +1458,8 @@ def test_group_body_shows_not_confirmed_and_the_suggestion() -> None:
 
     assert response.status_code == 200, response.text
     assert "data-attributes-not-confirmed" in response.text
-    assert (
-        "Not confirmed. With the new risk rules, a call of these operations waits for an Admin."
-        in response.text
-    )
+    assert "This group needs a confirm by an Admin" in response.text
+    assert "waits for an Admin" not in response.text
     assert "Suggested: read" in response.text
     assert 'data-action="confirm-attributes"' in response.text
 
@@ -1712,13 +1715,13 @@ def test_refused_edit_panel_is_marked_for_the_row_swap() -> None:
     )
     try:
         refused = client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"requires_approval": "false", "reason": "read-only in practice"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "requires_approval": "false", "reason": "read-only in practice"},
             headers=_edit_headers(csrf),
         )
         invalid = client.patch(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
-            data={"safety_level": "nonsense"},
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/operation",
+            data={"op_id": _OP_ID, "safety_level": "nonsense"},
             headers=_edit_headers(csrf),
         )
         page = client.get("/ui/connectors/registry")
@@ -1778,8 +1781,8 @@ def test_empty_error_slot_takes_no_room() -> None:
     assert end_tag == "</div>"
 
 
-@pytest.mark.parametrize("path", ["", "/groups/resources", "/groups/unknown"])
-def test_platform_admin_with_the_reader_role_gets_the_refusal_not_the_ambiguous_panel(
+@pytest.mark.parametrize("path", ["/groups/resources", "/groups/unknown"])
+def test_platform_admin_with_the_reader_role_gets_the_install_copy_not_the_ambiguous_panel(
     path: str,
 ) -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
@@ -1788,7 +1791,8 @@ def test_platform_admin_with_the_reader_role_gets_the_refusal_not_the_ambiguous_
 
     response = _get_review(path, role=TenantRole.READ_ONLY, platform_admin=True)
 
-    assert response.status_code == 403
+    assert response.status_code == 409
+    assert re.findall(r'data-pick-copy="([a-z]+)"', response.text) == ["builtin"]
     assert "ambiguous" not in response.text.lower()
     assert "data-registry-error" not in response.text
 
@@ -2280,3 +2284,86 @@ def test_select_all_skips_a_group_with_a_row_of_a_package_that_is_not_installed(
             return sorted(row.payload["group_key"] for row in rows)
 
     assert asyncio.run(_audited_groups()) == ["clusters", "nodes"]
+
+
+def _effects() -> dict[str, str | None]:
+    """Return ``{op_id: effect}`` of every stored row."""
+
+    async def _do() -> dict[str, str | None]:
+        async with get_sessionmaker()() as session:
+            rows = (await session.execute(select(EndpointDescriptor))).scalars()
+            return {row.op_id: row.effect for row in rows}
+
+    return asyncio.run(_do())
+
+
+def test_single_confirm_of_a_group_with_a_row_of_a_missing_package_shows_the_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(
+        tenant_id=_TENANT_A,
+        groups=_THREE_GROUPS,
+        op_ids=(_OP_ID, "GET:/api/v1/resource/hidden"),
+    )
+    _set_owner_package("GET:/api/v1/resource/hidden", "meho-connector-not-installed")
+
+    response = _confirm_click(monkeypatch, fresh=True)
+
+    assert response.status_code == 200, response.text
+    assert response.headers["HX-Retarget"] == "next [data-confirm-result]"
+    assert (
+        "group &#39;resources&#39;: 1 operation of this group belongs to a connector "
+        "package that is not installed, so the group cannot be confirmed. "
+        "Install the missing package, or remove the import. Nothing was stored."
+    ) in " ".join(response.text.split())
+    assert "GET:/api/v1/resource/hidden" not in response.text
+    assert _confirmed_by_group()["resources"] is None
+    effects = _effects()
+    assert effects[_OP_ID] is None
+    assert effects["GET:/api/v1/resource/hidden"] is None
+
+
+def _check_of(group_key: str) -> str:
+    """The check value MEHO builds for *group_key* of the tenant's connector."""
+
+    async def _do() -> str:
+        scope = ConnectorScope(
+            product=_PRODUCT, version=_VERSION, impl_id=_IMPL_ID, tenant_id=_TENANT_A
+        )
+        async with get_sessionmaker()() as session:
+            waiting = await waiting_groups(session, scope)
+        return next(group.check for group in waiting if group.group_key == group_key)
+
+    return asyncio.run(_do())
+
+
+def test_the_table_and_the_bulk_click_give_the_missing_package_refusal_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(
+        tenant_id=_TENANT_A,
+        groups=_THREE_GROUPS,
+        op_ids=(_OP_ID, "GET:/api/v1/resource/hidden"),
+    )
+    _forget_import_decisions()
+    _set_owner_package("GET:/api/v1/resource/hidden", "meho-connector-not-installed")
+
+    table = " ".join(_waiting_table().text.split())
+    row = table.partition('data-waiting-group="resources"')[2].partition("</tr>")[0]
+    response = _bulk_click(monkeypatch, [f"{_check_of('resources')}:resources"])
+
+    assert 'name="group"' not in row
+    assert (
+        "1 operation of this group belongs to a connector package that is not installed, "
+        "so the group cannot be confirmed. Install the missing package, or remove the import."
+    ) in row
+    assert "your own answers" not in row
+    assert response.status_code == 200, response.text
+    refusal = " ".join(response.text.split())
+    assert "group &#39;resources&#39;: 1 operation of this group belongs to a connector" in refusal
+    assert "Install the missing package, or remove the import." in refusal
+    assert "explicit answers" not in refusal
+    assert _confirmed_by_group()["resources"] is None
+    assert _effects()[_OP_ID] is None

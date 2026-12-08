@@ -76,7 +76,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal, NoReturn
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, TypedDict, Unpack
 from uuid import UUID
 
 import structlog
@@ -127,6 +127,14 @@ from meho_backplane.operations.ingest.bulk_confirm import (
     confirm_groups_as_suggested,
     waiting_groups,
 )
+from meho_backplane.operations.ingest.connector_copies import (
+    ConnectorCopy,
+    CopyName,
+    find_copies,
+    op_policy_is_shared,
+    tenant_holds_copy,
+)
+from meho_backplane.operations.ingest.connector_op_classes import lock_connector_op_classes
 from meho_backplane.operations.ingest.connector_registration import (
     resolve_authoring_kind,
     synthesise_profiled_class,
@@ -150,6 +158,7 @@ from meho_backplane.operations.ingest.exceptions import (
 )
 from meho_backplane.operations.ingest.group_attributes import (
     OP_CONFIRM_GROUP_ATTRIBUTES,
+    AttributesNotConfirmableError,
     ConfirmNeedsPersonError,
     ConfirmNeedsTenantAdminError,
     GroupConfirmation,
@@ -171,7 +180,18 @@ from meho_backplane.operations.ingest.payload import (
     ConnectorReviewPayload,
     ConnectorReviewProvenance,
 )
+from meho_backplane.operations.ingest.shown_rows import require_row_as_shown
 from meho_backplane.operations.ingest.spec_provenance import load_spec_provenance
+from meho_backplane.operations.ingest.ungrouped_confirm import (
+    OP_CONFIRM_UNGROUPED_ATTRIBUTES,
+    BulkConfirmed,
+    UngroupedConfirmNeedsPersonError,
+    UngroupedOperation,
+    WaitingUngrouped,
+    confirm_ungrouped_as_suggested,
+    ungrouped_line_and_operations,
+    ungrouped_operations,
+)
 from meho_backplane.operations.op_policy import (
     EffectivePolicy,
     OpKey,
@@ -184,7 +204,15 @@ from meho_backplane.operations.op_policy import (
     load_overrides,
     remove_override,
 )
-from meho_backplane.operations.tenant_operation_settings import load_tenant_settings
+from meho_backplane.operations.tenant_operation_settings import (
+    DrawerCannotShowConnectorError,
+    ShownSetting,
+    TenantOwnsConnectorError,
+    connector_of_a_call,
+    load_tenant_settings,
+    set_group_setting,
+    set_operation_setting,
+)
 from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
@@ -195,7 +223,7 @@ if TYPE_CHECKING:
     from meho_backplane.db.models import EndpointDescriptor
     from meho_backplane.operations.ingest.api_schemas import ConnectorAuthoringKind
 
-__all__ = ["ReviewService"]
+__all__ = ["ConsoleWriteArgs", "ReviewService"]
 
 _log = structlog.get_logger(__name__)
 
@@ -203,6 +231,24 @@ _log = structlog.get_logger(__name__)
 def _scope_name(tenant_id: UUID | None) -> Literal["tenant", "install"]:
     """Name the scope of a change for the audit row: one tenant or the whole install."""
     return "install" if tenant_id is None else "tenant"
+
+
+def _several_copies_error(
+    connector_id: str, scope: ConnectorScope, copies: list[ConnectorCopy]
+) -> AmbiguousConnectorScopeError:
+    """The ``409`` of a console write that names no copy of an id with several *copies*."""
+    return AmbiguousConnectorScopeError(
+        connector_id=connector_id,
+        candidates=[
+            ConnectorScopeCandidate(
+                product=copy.product,
+                version=scope.version,
+                impl_id=scope.impl_id,
+                tenant_id=None if copy.prefer == "builtin" else scope.tenant_id,
+            )
+            for copy in copies
+        ],
+    )
 
 
 def _review_op(
@@ -351,6 +397,42 @@ def _ingested_login_setup_outcome(
         old = login_type_of(planned.previous) if planned.previous is not None else None
         return planned.outcome, old
     return "unchanged", None
+
+
+async def _load_edit_row(
+    session: AsyncSession,
+    scope: ConnectorScope,
+    connector_id: str,
+    op_id: str,
+    in_no_group_only: bool,
+) -> EndpointDescriptor:
+    """The row of a per-op edit.
+
+    *in_no_group_only* refuses an operation that is not a row of the list
+    "Operations in no group" at this moment
+    (:func:`~meho_backplane.operations.ingest.shown_rows.require_row_as_shown`).
+    """
+    row = await load_op(session, scope, connector_id, op_id)
+    if in_no_group_only:
+        await require_row_as_shown(session, scope, op_id, None)
+    return row
+
+
+class ConsoleWriteArgs(TypedDict, total=False):
+    """How a console edit of one operation picks its copy and its row.
+
+    :meth:`ReviewService.edit_op` takes them as keywords.
+
+    *prefer* names the copy; *one_copy_only* refuses a write that names no
+    copy of an id with several copies (:meth:`ReviewService._resolve_writable_scope`);
+    *in_no_group_only* refuses an operation that is not a row of the list
+    "Operations in no group" at the moment of the write
+    (:meth:`ReviewService._write_op_edit`).
+    """
+
+    prefer: CopyName | None
+    one_copy_only: bool
+    in_no_group_only: bool
 
 
 class ReviewService:
@@ -742,8 +824,13 @@ class ReviewService:
         *,
         probe: Callable[[AsyncSession, ConnectorScope], Awaitable[bool]] = scope_has_groups,
         builtin_needs_platform_admin: bool = True,
+        prefer: CopyName | None = None,
+        one_copy_only: bool = False,
     ) -> ConnectorScope:
         """Resolve ``(connector_id, tenant_id)`` for a mutating state/edit action.
+
+        *prefer* names the copy; *one_copy_only* (the console) picks the only
+        copy of a write that names none (:meth:`_resolve_picked_copy`).
 
         *builtin_needs_platform_admin* ``False`` skips the ``platform_admin``
         gate on a built-in row. :meth:`edit_op` passes it for an edit of only
@@ -773,16 +860,15 @@ class ReviewService:
           conflation every sibling method uses).
 
         Unlike :meth:`_resolve_existing_scope` this does **not** raise
-        :class:`AmbiguousConnectorScopeError` when both a tenant row and a
-        built-in row exist: the transition + edit surfaces never wired the
-        #1801 disambiguation (only ``/review`` has it), so
-        they have always silently acted on the tenant row in that case and
-        that behaviour is deliberately preserved. When ``tenant_id is
-        None`` (the MCP admin path's explicit built-in probe) the tenant
-        branch is skipped and the built-in row is resolved (still behind
-        the ``platform_admin`` gate). A cross-tenant ``tenant_id`` never
-        reaches here: :meth:`_resolve_scope` -> :meth:`_authorize_scope`
-        already collapsed it into :class:`ConnectorNotFoundError`.
+        :class:`AmbiguousConnectorScopeError` when both a tenant row and a built-in row
+        exist (except with *one_copy_only*): the transition + edit surfaces never wired
+        the #1801 disambiguation (only ``/review`` has it), so they have always silently
+        acted on the tenant row in that case and that behaviour is deliberately
+        preserved. When ``tenant_id is None`` (the MCP admin path's explicit built-in
+        probe) the tenant branch is skipped and the built-in row is resolved (still
+        behind the ``platform_admin`` gate). A cross-tenant ``tenant_id`` never
+        reaches here: :meth:`_resolve_scope` -> :meth:`_authorize_scope` already
+        collapsed it into :class:`ConnectorNotFoundError`.
 
         *probe* decides what counts as "the scope holds rows". The
         default :func:`scope_has_groups` fits the group transitions and
@@ -804,6 +890,11 @@ class ReviewService:
         and, for a ``platform_admin``, change a row every tenant shares.
         """
         scope = self._resolve_scope(connector_id, tenant_id)
+        await self._lock_copies_for_console_write(session, scope, one_copy_only)
+        if prefer is not None or one_copy_only:
+            return await self._resolve_picked_copy(
+                connector_id, scope, session, prefer, probe, builtin_needs_platform_admin
+            )
         if tenant_id is not None:
             if await probe(session, scope):
                 return scope
@@ -823,6 +914,130 @@ class ReviewService:
         raise ConnectorNotFoundError(
             connector_id=connector_id,
             tenant_id=tenant_id,
+        )
+
+    @staticmethod
+    async def _lock_copies_for_console_write(
+        session: AsyncSession, scope: ConnectorScope, one_copy_only: bool
+    ) -> None:
+        """Take, for a console write, the lock of the connector's product and implementation.
+
+        An import of the connector and the start step take this lock too
+        (:func:`lock_connector_op_classes`), so no copy of the id comes or
+        goes until the write commits.
+        """
+        if one_copy_only:
+            await lock_connector_op_classes(session, product=scope.product, impl_id=scope.impl_id)
+
+    async def _resolve_named_writable_scope(
+        self,
+        connector_id: str,
+        scope: ConnectorScope,
+        session: AsyncSession,
+        prefer: CopyName,
+        builtin_needs_platform_admin: bool,
+    ) -> ConnectorScope:
+        """The copy *prefer* names, for a write: the console's choice of copy.
+
+        Resolves as the review read does (:meth:`_resolve_preferred_scope`),
+        but a copy under a former product name is refused, and an
+        install-wide copy keeps the ``platform_admin`` gate of
+        :meth:`_resolve_writable_scope`.
+        """
+        named = await self._resolve_preferred_scope(
+            connector_id,
+            scope.tenant_id,
+            scope,
+            session,
+            prefer=prefer,
+            allow_legacy_tenant_copy=False,
+        )
+        if builtin_needs_platform_admin:
+            self._require_platform_admin_for_builtin(connector_id, named)
+        return named
+
+    async def _resolve_picked_copy(
+        self,
+        connector_id: str,
+        scope: ConnectorScope,
+        session: AsyncSession,
+        prefer: CopyName | None,
+        probe: Callable[[AsyncSession, ConnectorScope], Awaitable[bool]],
+        builtin_needs_platform_admin: bool,
+    ) -> ConnectorScope:
+        """The copy of a console write: the one *prefer* names, else the only copy of the id.
+
+        A named copy resolves as :meth:`_resolve_named_writable_scope` does.
+        For a write that names no copy, one read of the copies
+        (:func:`find_copies`) in the session of the write picks the copy, and
+        the write goes to exactly that copy: no second query chooses one. Two
+        or more copies raise :class:`AmbiguousConnectorScopeError` (the
+        ``409`` of the drawer). A copy under a former product name is refused
+        as on the other write paths. A console write holds the lock of an
+        import of the connector from before this read until its commit
+        (:meth:`_resolve_writable_scope`), so an import of a second copy
+        commits before the read or after the write.
+        """
+        if prefer is not None:
+            return await self._resolve_named_writable_scope(
+                connector_id, scope, session, prefer, builtin_needs_platform_admin
+            )
+        copies = await find_copies(session, scope)
+        if len(copies) > 1:
+            raise _several_copies_error(connector_id, scope, copies)
+        picked: ConnectorScope | None = None
+        if copies and copies[0].prefer == "legacy":
+            await self._refuse_legacy_tenant_copy(connector_id, scope, session)
+        elif copies:
+            picked = scope if copies[0].prefer == "tenant" else replace(scope, tenant_id=None)
+        if picked is None or not await probe(session, picked):
+            raise ConnectorNotFoundError(connector_id=connector_id, tenant_id=scope.tenant_id)
+        if picked.tenant_id is None and builtin_needs_platform_admin:
+            self._require_platform_admin_for_builtin(connector_id, picked)
+        return picked
+
+    async def _check_copies_before_commit(
+        self,
+        connector_id: str,
+        tenant_id: UUID | None,
+        session: AsyncSession,
+        one_copy_only: bool,
+        prefer: CopyName | None,
+        *,
+        policy_edit: bool = False,
+        scope: ConnectorScope | None = None,
+    ) -> None:
+        """Refuse a console write (*one_copy_only*), before its commit, that the copies forbid.
+
+        *scope* is the tenant scope of a write that found its connector
+        already; without it the id is read here (:meth:`_resolve_scope`).
+
+        * *prefer* is ``None``: the write named no copy, and the id has more
+          than one copy. :class:`AmbiguousConnectorScopeError` rolls the write
+          back.
+        * *policy_edit*: the write changes the risk level or the approval
+          setting, which is stored for the operation in the tenant and so
+          holds for the tenant copy and the install-wide copy alike. When the
+          id has both, the console does not change it
+          (:class:`OpPolicyEditError`, code ``policy_holds_for_every_copy``).
+          A copy under a former product name has a rule of its own
+          (:func:`op_policy_is_shared`), so it does not count here.
+        """
+        if not one_copy_only or (prefer is not None and not policy_edit):
+            return
+        scope = scope or self._resolve_scope(connector_id, tenant_id)
+        copies = await find_copies(session, scope)
+        if len(copies) < 2:
+            return
+        if prefer is None:
+            raise _several_copies_error(connector_id, scope, copies)
+        if not op_policy_is_shared(copies):
+            return
+        raise OpPolicyEditError(
+            "policy_holds_for_every_copy",
+            "The risk level and the approval setting hold for the tenant copy and the "
+            "install-wide copy of this operation. This connector id is stored in both, "
+            "so the review drawer does not change them.",
         )
 
     # -- public read API ---------------------------------------------------
@@ -1104,26 +1319,24 @@ class ReviewService:
         tighten_only: bool = False,
         policy_scope_tenant_id: UUID | _UnsetType | None = _UNSET,
         card_check: Callable[[PolicyEditResult, UUID | None, UUID | None], None] | None = None,
+        **console: Unpack[ConsoleWriteArgs],
     ) -> list[EditOpWarning]:
         """Update operator-controlled overrides on one :class:`EndpointDescriptor`.
 
         ``safety_level`` / ``requires_approval`` go to an override (#4711): see
-        :meth:`_apply_policy_edit`, and :meth:`_write_op_edit` for *card_check*.
+        :meth:`_apply_policy_edit`, and :meth:`_write_op_edit` for the rest.
 
-        ``custom_description`` also honours a clear (#2488): the
-        :data:`_UNSET` default leaves it untouched, an explicit ``None``
-        writes SQL NULL (the MCP tool's ``null`` arg), a string sets it.
-        REST forwards it only when supplied (``EditOpBody`` min_length=1).
-        A change of it also rebuilds the op's search vector (#5321).
+        ``custom_description`` also honours a clear (#2488): the :data:`_UNSET`
+        default leaves it untouched, an explicit ``None`` writes SQL NULL (the MCP
+        tool's ``null`` arg), a string sets it. REST forwards it only when supplied
+        (``EditOpBody`` min_length=1). It also rebuilds the op's search vector (#5321).
 
-        Returns :class:`EditOpWarning` advisories — empty on the
-        common path. ``is_enabled=True`` runs the enable-time
-        auto-shim probe (G0.23-T4 #1630): a shim-resolved op is a
-        guaranteed ``connector_unsupported`` /
-        ``cause='unreplaced_auto_shim'`` dispatch dead end (G0.23-T1
-        #1627), so the advisory names the missing per-product
-        subclass up-front. Never blocks the write — flag set, audit
-        row written, warnings or not.
+        Returns :class:`EditOpWarning` advisories — empty on the common path.
+        ``is_enabled=True`` runs the enable-time auto-shim probe (G0.23-T4 #1630):
+        a shim-resolved op is a guaranteed ``connector_unsupported`` /
+        ``cause='unreplaced_auto_shim'`` dispatch dead end (G0.23-T1 #1627), so the
+        advisory names the missing per-product subclass up-front. Never blocks the
+        write — flag set, audit row written, warnings or not.
 
         ``is_enabled`` override is load-bearing for post-enable
         behaviour: once an operator sets ``is_enabled=False`` on a
@@ -1181,6 +1394,7 @@ class ReviewService:
             tighten_only=tighten_only,
             policy_scope_tenant_id=policy_scope_tenant_id,
             card_check=card_check,
+            **console,
         )
         # Probe only after the write landed: a 404/400 path above must
         # never emit an advisory for an edit that didn't happen.
@@ -1204,15 +1418,21 @@ class ReviewService:
         tighten_only: bool,
         policy_scope_tenant_id: UUID | _UnsetType | None,
         card_check: Callable[[PolicyEditResult, UUID | None, UUID | None], None] | None,
+        prefer: CopyName | None = None,
+        one_copy_only: bool = False,
+        in_no_group_only: bool = False,
     ) -> ConnectorScope:
         """Apply one :meth:`edit_op` and its audit row in one transaction; return the scope.
 
         *card_check*, when given, gets the effect of the edit (both values,
         the scope of the override, the tenant of the row) in this transaction,
-        before the commit; an error it raises writes nothing.
+        before the commit; an error it raises writes nothing. *prefer* and
+        *one_copy_only* name the copy (:meth:`_resolve_writable_scope`).
+        *in_no_group_only*: see :func:`_load_edit_row`, read after that lock.
         """
         row_edit = custom_description is not _UNSET or is_enabled is not None
         row_edit = row_edit or llm_instructions is not None
+        policy_edit = safety_level is not None or requires_approval is not None
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
             scope = await self._resolve_writable_scope(
@@ -1221,8 +1441,10 @@ class ReviewService:
                 session,
                 probe=scope_has_rows,
                 builtin_needs_platform_admin=row_edit,
+                prefer=prefer,
+                one_copy_only=one_copy_only,
             )
-            op_row = await load_op(session, scope, connector_id, op_id)
+            op_row = await _load_edit_row(session, scope, connector_id, op_id, in_no_group_only)
             if isinstance(policy_scope_tenant_id, _UnsetType):
                 policy_scope_tenant_id = self._policy_scope_tenant_id(scope)
             policy = await self._apply_policy_edit(
@@ -1274,6 +1496,9 @@ class ReviewService:
                 op_id=OP_EDIT_OP,
                 event_class=AuditEventClass.CONFIG_CHANGE,
                 payload=payload,
+            )
+            await self._check_copies_before_commit(
+                connector_id, tenant_id, session, one_copy_only, prefer, policy_edit=policy_edit
             )
             await session.commit()
         return scope
@@ -1737,6 +1962,8 @@ class ReviewService:
         *,
         tenant_id: UUID | None,
         answers: Mapping[str, DeclaredAttributes] | None,
+        prefer: CopyName | None = None,
+        one_copy_only: bool = False,
     ) -> GroupConfirmation:
         """Store the nine attributes of every imported operation of one group.
 
@@ -1748,11 +1975,14 @@ class ReviewService:
         attributes, the group's "confirmed by, at" and one audit row
         commit together; a refusal
         (:class:`~meho_backplane.operations.ingest.group_attributes.AttributesNotConfirmableError`)
-        writes nothing.
+        writes nothing. *prefer* and *one_copy_only* name the copy
+        (:meth:`_resolve_writable_scope`).
         """
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
-            scope = await self._resolve_writable_scope(connector_id, tenant_id, session)
+            scope = await self._resolve_writable_scope(
+                connector_id, tenant_id, session, prefer=prefer, one_copy_only=one_copy_only
+            )
             if scope.tenant_id is not None and self._operator.tenant_role is not (
                 TenantRole.TENANT_ADMIN
             ):
@@ -1776,26 +2006,164 @@ class ReviewService:
                     "as_suggested": answers is None,
                 },
             )
+            await self._check_copies_before_commit(
+                connector_id, tenant_id, session, one_copy_only, prefer
+            )
             await session.commit()
         return GroupConfirmation(
             operations_confirmed=count, confirmed_by=self._operator.sub, confirmed_at=now
         )
 
     async def waiting_groups(
-        self, connector_id: str, tenant_id: UUID | None
-    ) -> tuple[ConnectorScope, list[WaitingGroup]]:
-        """The scope of *connector_id* and its groups that still wait.
+        self, connector_id: str, tenant_id: UUID | None, *, prefer: CopyName | None = None
+    ) -> tuple[ConnectorScope, list[WaitingGroup], WaitingUngrouped | None]:
+        """The scope of *connector_id*, its groups that still wait, and its line in no group.
 
         The scope resolves as in :meth:`get_review_payload`, and the groups
-        are read in the same session
-        (:func:`~meho_backplane.operations.ingest.bulk_confirm.waiting_groups`).
+        and the line of the imported operations in no group are read in the
+        same session
+        (:func:`~meho_backplane.operations.ingest.bulk_confirm.waiting_groups`,
+        :func:`~meho_backplane.operations.ingest.ungrouped_confirm.waiting_ungrouped`).
+        """
+        scope, groups, line, _operations = await self.waiting_table(
+            connector_id, tenant_id, prefer=prefer
+        )
+        return scope, groups, line
+
+    async def waiting_table(
+        self, connector_id: str, tenant_id: UUID | None, *, prefer: CopyName | None = None
+    ) -> tuple[
+        ConnectorScope, list[WaitingGroup], WaitingUngrouped | None, list[UngroupedOperation]
+    ]:
+        """What :meth:`waiting_groups` returns, and the imported operations in no group.
+
+        The line in no group and these operations come from one read of the
+        rows, so the check value of the line covers exactly these operations
+        (:func:`~meho_backplane.operations.ingest.ungrouped_confirm.ungrouped_line_and_operations`).
         """
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
             scope = await self._resolve_existing_scope(
-                connector_id, tenant_id, session, allow_legacy_tenant_copy=True
+                connector_id, tenant_id, session, prefer=prefer, allow_legacy_tenant_copy=True
             )
-            return scope, await waiting_groups(session, scope)
+            groups = await waiting_groups(session, scope)
+            line, operations = await ungrouped_line_and_operations(session, scope)
+            return scope, groups, line, operations
+
+    async def set_shown_tenant_setting(
+        self,
+        connector_id: str,
+        *,
+        enabled: bool | None,
+        prefer: CopyName | None,
+        group_key: str | None,
+        op_id: str | None = None,
+        shown: ShownSetting | None = None,
+    ) -> None:
+        """Store the tenant's own setting that a row of the console review drawer asks for.
+
+        With *op_id*: the setting of that operation, *group_key* is the
+        group the page showed it in (``None``: the list "Operations in no
+        group"), and *shown* is the install default and the tenant setting
+        the page showed; a switch of one operation without *shown* is a
+        :class:`ValueError`. Without *op_id*: the setting of every operation
+        of the group *group_key*. ``enabled=None`` removes the setting.
+
+        One transaction does all of it. It finds the connector with the one
+        function every reader and writer of a tenant setting uses
+        (:func:`~meho_backplane.operations.tenant_operation_settings.connector_of_a_call`:
+        the connector a call of the id runs). When the drawer reads the id
+        as another connector, or cannot read it (:func:`parse_connector_id`),
+        it refuses with
+        :class:`~meho_backplane.operations.tenant_operation_settings.DrawerCannotShowConnectorError`
+        and stores nothing. Then it takes the lock of an import of that connector, picks
+        the copy (*prefer*, else the only copy of the id,
+        :meth:`_resolve_picked_copy`), refuses while the tenant
+        holds its own copy of the connector (a group or an operation of its
+        own, :func:`~meho_backplane.operations.ingest.connector_copies.tenant_holds_copy`:
+        the drawer shows no tenant switch then), checks that the operation
+        is in the place the page showed it
+        (:func:`~meho_backplane.operations.ingest.shown_rows.require_row_as_shown`)
+        and that its stored state is the shown one
+        (:class:`~meho_backplane.operations.tenant_operation_settings.TenantSettingChangedError`
+        if not), and stores the setting with its audit row
+        (:func:`~meho_backplane.operations.tenant_operation_settings.set_operation_setting`,
+        :func:`~meho_backplane.operations.tenant_operation_settings.set_group_setting`).
+        A refusal of one of these steps stores nothing.
+        """
+        if op_id is not None and shown is None:
+            raise ValueError("a switch of one operation needs the values the page showed")
+        tenant_id = self._operator.tenant_id
+        async with self._sessionmaker()() as session:
+            product, version, impl_id = await connector_of_a_call(
+                session, tenant_id=tenant_id, connector_id=connector_id
+            )
+            try:
+                drawer_reads = parse_connector_id(connector_id)
+            except ValueError:
+                raise DrawerCannotShowConnectorError from None
+            if (product, version, impl_id) != drawer_reads:
+                raise DrawerCannotShowConnectorError
+            own = ConnectorScope(
+                product=product, version=version, impl_id=impl_id, tenant_id=tenant_id
+            )
+            await self._lock_copies_for_console_write(session, own, True)
+            scope = await self._resolve_picked_copy(
+                connector_id, own, session, prefer, scope_has_rows, False
+            )
+            if await tenant_holds_copy(session, own):
+                raise TenantOwnsConnectorError(connector_id)
+            if op_id is not None:
+                await require_row_as_shown(session, scope, op_id, group_key)
+                await set_operation_setting(
+                    self._operator,
+                    tenant_id=tenant_id,
+                    connector_id=connector_id,
+                    op_id=op_id,
+                    enabled=enabled,
+                    session=session,
+                    shown=shown,
+                )
+            elif group_key is not None:
+                await set_group_setting(
+                    self._operator,
+                    tenant_id=tenant_id,
+                    connector_id=connector_id,
+                    group_key=group_key,
+                    enabled=enabled,
+                    session=session,
+                )
+            await self._check_copies_before_commit(
+                connector_id, tenant_id, session, True, prefer, scope=own
+            )
+            await session.commit()
+
+    async def ungrouped_operations(
+        self, connector_id: str, tenant_id: UUID | None, *, prefer: CopyName | None = None
+    ) -> tuple[ConnectorScope, list[UngroupedOperation]]:
+        """The scope of *connector_id* and its imported operations in no group.
+
+        The scope resolves as in :meth:`waiting_groups`
+        (:func:`~meho_backplane.operations.ingest.ungrouped_confirm.ungrouped_operations`).
+        """
+        sessionmaker = self._sessionmaker()
+        async with sessionmaker() as session:
+            scope = await self._resolve_existing_scope(
+                connector_id, tenant_id, session, prefer=prefer, allow_legacy_tenant_copy=True
+            )
+            return scope, await ungrouped_operations(session, scope)
+
+    async def connector_copies(
+        self, connector_id: str, tenant_id: UUID | None
+    ) -> list[ConnectorCopy]:
+        """The stored copies of *connector_id*: tenant, install-wide, former product name.
+
+        Authorised as the review read; the caller shows only the copies the
+        person may read (:func:`~meho_backplane.operations.ingest.connector_copies.find_copies`).
+        """
+        scope = self._resolve_scope(connector_id, tenant_id)
+        async with self._sessionmaker()() as session:
+            return await find_copies(session, scope)
 
     async def confirm_groups_as_suggested(
         self,
@@ -1803,53 +2171,111 @@ class ReviewService:
         checks: Mapping[str, str],
         *,
         tenant_id: UUID | None,
-    ) -> dict[str, int]:
+        ungrouped_check: str | None = None,
+        prefer: CopyName | None = None,
+        one_copy_only: bool = False,
+    ) -> BulkConfirmed:
         """Confirm many groups of one connector as suggested, in one transaction.
 
         *checks* maps each ticked group key to the check value the console
         page showed
         (:attr:`~meho_backplane.operations.ingest.bulk_confirm.WaitingGroup.check`).
+        *ungrouped_check* is the check value of the line of the imported
+        operations in no group, when it is ticked
+        (:attr:`~meho_backplane.operations.ingest.ungrouped_confirm.WaitingUngrouped.check`).
         An agent, service or runner login is refused
-        (:class:`ConfirmNeedsPersonError`); the role is checked as in
-        :meth:`confirm_group_attributes`. Each group gets the same audit row
-        as a single confirmation, with ``"bulk": true``. A refusal of one
-        group stores nothing for any group. Returns the operations confirmed
-        per group.
+        (:class:`ConfirmNeedsPersonError`; its text names the operations in
+        no group when only that line is ticked). The role is checked as in
+        :meth:`confirm_group_attributes`. When only the line in no group is
+        ticked, the connector is found by its rows, as the table finds it,
+        so a connector with no group row is found too. Each group gets the
+        same audit row as a single confirmation, with ``"bulk": true``. The
+        line in no group gets one audit row of its own: who, for which
+        connector, how many operations. A refusal of one group or of the line stores nothing.
+        *prefer* and *one_copy_only* name the copy (:meth:`_resolve_writable_scope`).
+        Returns the operations confirmed per group and in no group.
         """
+        only_ungrouped = not checks and ungrouped_check is not None
         if not is_human_principal(self._operator):
+            if only_ungrouped:
+                raise UngroupedConfirmNeedsPersonError()
             raise ConfirmNeedsPersonError()
+        if not checks and ungrouped_check is None:
+            raise AttributesNotConfirmableError("tick at least one line to confirm.")
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
-            scope = await self._resolve_writable_scope(connector_id, tenant_id, session)
+            scope = await self._resolve_writable_scope(
+                connector_id,
+                tenant_id,
+                session,
+                probe=scope_has_rows if only_ungrouped else scope_has_groups,
+                prefer=prefer,
+                one_copy_only=one_copy_only,
+            )
             if scope.tenant_id is not None and self._operator.tenant_role is not (
                 TenantRole.TENANT_ADMIN
             ):
                 raise ConfirmNeedsTenantAdminError()
-            confirmed = await confirm_groups_as_suggested(
-                session,
-                scope,
-                checks=checks,
-                confirmed_by=self._operator.sub,
-                now=datetime.now(UTC),
-            )
-            for group_key, count in confirmed.items():
-                await write_audit_row(
+            confirmed: dict[str, int] = {}
+            if checks:
+                confirmed = await confirm_groups_as_suggested(
                     session,
-                    operator_sub=self._operator.sub,
-                    operator_tenant_id=self._operator.tenant_id,
-                    op_id=OP_CONFIRM_GROUP_ATTRIBUTES,
-                    event_class=AuditEventClass.CONFIG_CHANGE,
-                    payload={
-                        "connector_id": connector_id,
-                        "group_key": group_key,
-                        "scope": _scope_name(scope.tenant_id),
-                        "operations_confirmed": count,
-                        "as_suggested": True,
-                        "bulk": True,
-                    },
+                    scope,
+                    checks=checks,
+                    confirmed_by=self._operator.sub,
+                    now=datetime.now(UTC),
                 )
+            ungrouped = 0
+            if ungrouped_check is not None:
+                ungrouped = await confirm_ungrouped_as_suggested(
+                    session, scope, check=ungrouped_check
+                )
+            for group_key, count in confirmed.items():
+                await self._write_bulk_audit(
+                    session,
+                    OP_CONFIRM_GROUP_ATTRIBUTES,
+                    {"connector_id": connector_id, "group_key": group_key},
+                    scope=scope,
+                    count=count,
+                )
+            if ungrouped_check is not None:
+                await self._write_bulk_audit(
+                    session,
+                    OP_CONFIRM_UNGROUPED_ATTRIBUTES,
+                    {"connector_id": connector_id},
+                    scope=scope,
+                    count=ungrouped,
+                )
+            await self._check_copies_before_commit(
+                connector_id, tenant_id, session, one_copy_only, prefer
+            )
             await session.commit()
-        return confirmed
+        return BulkConfirmed(groups=confirmed, ungrouped=ungrouped)
+
+    async def _write_bulk_audit(
+        self,
+        session: AsyncSession,
+        op_id: str,
+        payload: dict[str, object],
+        *,
+        scope: ConnectorScope,
+        count: int,
+    ) -> None:
+        """Write the audit row of one line the bulk step confirmed as suggested."""
+        await write_audit_row(
+            session,
+            operator_sub=self._operator.sub,
+            operator_tenant_id=self._operator.tenant_id,
+            op_id=op_id,
+            event_class=AuditEventClass.CONFIG_CHANGE,
+            payload={
+                **payload,
+                "scope": _scope_name(scope.tenant_id),
+                "operations_confirmed": count,
+                "as_suggested": True,
+                "bulk": True,
+            },
+        )
 
     async def disable_connector(
         self,

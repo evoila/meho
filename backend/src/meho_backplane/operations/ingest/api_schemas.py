@@ -65,12 +65,18 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from meho_backplane.connectors.profile import AuthSchemeName
 from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.operations.ingest.catalog import _compatibility_pattern_to_specifier
 from meho_backplane.operations.ingest.job_phase import IngestJobPhase
+from meho_backplane.operations.ingest.spec_address import (
+    MAX_STORED_ADDRESS,
+    MarkedSpecAddressError,
+    ends_with_mark,
+    stored_spec_address,
+)
 
 __all__ = [
     "AffectedSensorModel",
@@ -153,6 +159,52 @@ class SpecSource(BaseModel):
     # ~20 MiB coarse char guard; the authoritative byte cap lives in
     # openapi._load_spec_bytes.
     content: str | None = Field(default=None, max_length=20 * 1024 * 1024)
+    replaces: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_STORED_ADDRESS,
+        description=(
+            "The address of an earlier source of this connector that this spec "
+            "replaces. The import then updates that source's operations instead of "
+            "refusing them as a clash. Only a person may set it: a call with an "
+            "agent or service login is refused."
+        ),
+        # The CLI leaves the key out when unset, so it still works with a
+        # server that does not know the field (``extra="forbid"``).
+        json_schema_extra={"x-omitempty": True},
+    )
+
+    # The address as typed, kept only for the download (with_stored_address).
+    _download_address: str | None = PrivateAttr(default=None)
+
+    @property
+    def download_address(self) -> str:
+        """The address MEHO downloads the file from: the one the caller typed."""
+        return self._download_address or self.uri
+
+    def with_stored_address(self) -> SpecSource:
+        """Return this spec with the stored form of ``uri`` and ``replaces``.
+
+        The copy keeps the typed address for the download only
+        (:attr:`download_address`). Everything else reads ``uri``, which
+        then holds no user part, no query string and no fragment
+        (:func:`~meho_backplane.operations.ingest.spec_address.stored_spec_address`).
+        A typed ``uri`` that ends with a mark is refused
+        (:class:`~meho_backplane.operations.ingest.spec_address.MarkedSpecAddressError`):
+        a mark names an earlier source, so it belongs in ``replaces``, which
+        takes a stored form as shown. A spec that has its stored form already
+        comes back as it is, so each request works out each mark once.
+        """
+        if self._download_address is not None:
+            return self
+        if ends_with_mark(self.uri):
+            raise MarkedSpecAddressError
+        replaces = None if self.replaces is None else stored_spec_address(self.replaces)
+        stored = self.model_copy(
+            update={"uri": stored_spec_address(self.uri), "replaces": replaces}
+        )
+        stored._download_address = self.download_address
+        return stored
 
 
 #: Minimum digit count for a ``version`` to be treated as a Unix-epoch
@@ -238,11 +290,10 @@ class IngestRequest(BaseModel):
     ``ingest_request_underspecified``. ``base_url``, ``dry_run``, and
     ``tenant_id`` are accepted in both shapes.
 
-    ``dry_run=True`` skips both the DB writes and the grouping pass:
-    only :func:`parse_openapi` runs, and the response carries
-    :class:`IngestionResultModel` counts derived from the parse output
-    plus ``grouping=None``. Operators use the dry-run path to validate
-    a spec before committing.
+    ``dry_run=True`` runs the register phase of the real import and
+    rolls it back, and skips the grouping pass: the response carries
+    the :class:`IngestionResultModel` counts (or the refusal) the real
+    import would give, plus ``grouping=None``. It writes nothing.
 
     ``base_url`` is the optional default base URL for the auto-
     registered :class:`GenericRestConnector` shim; ``None`` leaves
@@ -383,8 +434,9 @@ class IngestRequest(BaseModel):
     #: small specs that still want a blocking response (CI tests,
     #: ``dry_run=True`` validation runs, ad-hoc shell scripts).
     #: ``dry_run=True`` ignores this flag and always runs inline --
-    #: the parse-only path is the fast leg per RDC #771 Finding 21
-    #: and never trips the liveness-probe deadline. Aliased to
+    #: the dry run runs the register step and rolls it back, with no
+    #: embedding and no grouping, so it never trips the liveness-probe
+    #: deadline. Aliased to
     #: ``async`` on the wire (Python reserved word) so the JSON
     #: field reads naturally, same shape :class:`AgentRunRequest`
     #: established in G11.1-T4.

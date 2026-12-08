@@ -1041,3 +1041,39 @@ def test_ingest_entry_point_soft_hidden_from_non_admin() -> None:
     assert op_list.status_code == 200, op_list.text
     # Soft-hide: the operator never sees the Ingest entry point.
     assert 'data-action="open-ingest"' not in op_list.text
+
+
+def test_the_replaces_field_takes_every_stored_form() -> None:
+    """The console form and route take the one limit of ``replaces``."""
+    from meho_backplane.operations.ingest.spec_address import MAX_STORED_ADDRESS
+
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+    )
+    replaces = "https://localhost/" + "x" * (MAX_STORED_ADDRESS - len("https://localhost/"))
+    ingest_mock = AsyncMock(return_value=_sync_ingest_response())
+    try:
+        with patch(_INGEST_ENDPOINT, ingest_mock):
+            modal = client.get("/ui/connectors/registry/ingest")
+            resp = client.post(
+                "/ui/connectors/registry/ingest",
+                data={
+                    "mode": "explicit",
+                    "product": "vmware",
+                    "version": "9.0",
+                    "impl_id": "vmware-rest",
+                    "spec_uri": ["https://vendor.example/openapi.yaml"],
+                    "replaces": replaces,
+                    "dry_run": "true",
+                    "scope": "tenant",
+                },
+                headers=_form_headers(csrf),
+            )
+    finally:
+        mock.stop()
+
+    assert f'maxlength="{MAX_STORED_ADDRESS}"' in modal.text
+    assert resp.status_code == 200, resp.text
+    assert ingest_mock.await_args.kwargs["body"].specs[0].replaces == replaces

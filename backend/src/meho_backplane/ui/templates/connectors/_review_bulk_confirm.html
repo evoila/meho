@@ -20,19 +20,40 @@
   the table counts such groups. The section loads
   again after a single group is confirmed (``meho:review-group-confirmed``).
 
+  One more line, at the end, holds the imported operations of the connector
+  that are in no group, while one of them waits (``WaitingUngrouped``). Its
+  tick box sends its check value as ``ungrouped``. Opening the line loads
+  its operations (``GET .../review/ungrouped``, ``_review_ungrouped_ops.html``).
+  The line says how many operations it stores (empty facts) and how many it
+  leaves as they are. The form keeps its save prompt (``hx-confirm``) to
+  itself (``hx-disinherit``), so opening the line sends its read with no
+  prompt. When none of these operations waits, a link below the table
+  still opens their list, so a person can switch one of them. A stored
+  switch of one of them answers with this section again, with the list open
+  (``list_open``) and no box ticked.
+
   Context contract:
     * ``connector_id``      -- str: the ``<impl_id>-<version>`` key.
     * ``waiting``           -- list[WaitingGroup]: the groups that still wait.
+    * ``ungrouped``         -- WaitingUngrouped | None: the line of the
+                               operations in no group; ``None`` when none waits.
+    * ``in_no_group``       -- int: the imported operations in no group.
+    * ``list_open``         -- bool: render the list "Operations in no group"
+                               open, from ``operations`` and the context of
+                               its rows (``_review_ungrouped_ops.html``).
     * ``unconfirmable``     -- int: groups of ``waiting`` with no tick box.
     * ``can_confirm``       -- bool: shows the tick boxes and the button.
     * ``confirmed_groups``  -- int: groups the last step stored (0: none).
-    * ``confirmed_ops``     -- int: operations the last step stored.
+    * ``confirmed_ops``     -- int: operations of groups the last step stored.
+    * ``confirmed_ungrouped`` -- int: operations in no group the last step stored.
     * ``csrf_token``        -- str: minted double-submit token.
+    * ``copy_query``        -- str: ``?prefer=<copy>`` of the picked copy, or empty.
 -#}
+{%- set copy_query = copy_query | default("") %}
 <section
   class="mt-4"
   data-bulk-confirm-section
-  hx-get="/ui/connectors/registry/{{ connector_id }}/review/waiting-groups"
+  hx-get="/ui/connectors/registry/{{ connector_id }}/review/waiting-groups{{ copy_query }}"
   hx-trigger="meho:review-group-confirmed from:body"
   hx-swap="outerHTML"
 >
@@ -44,13 +65,21 @@
       </span>
     </div>
   {% endif %}
-  {% if waiting %}
+  {% if confirmed_ungrouped %}
+    <div role="status" class="alert alert-success text-xs" data-bulk-confirmed-ungrouped>
+      <span>
+        Confirmed {{ confirmed_ungrouped }} operation{{ "" if confirmed_ungrouped == 1 else "s" }}
+        in no group, as suggested.
+      </span>
+    </div>
+  {% endif %}
+  {% if waiting or ungrouped %}
     <h4 class="text-sm font-semibold mt-2">
-      Groups not confirmed ({{ waiting | length }})
+      {% if waiting %}Groups not confirmed ({{ waiting | length }}){% else %}Not confirmed{% endif %}
     </h4>
     <p class="text-xs text-muted">
-      A call of an imported operation in these groups waits for a person.
-      The counts show what "as suggested" stores.
+      A call of an imported operation in these groups, or in no group, waits
+      for a person. The counts show what "as suggested" stores.
     </p>
     {% if unconfirmable %}
       <p class="text-xs text-warning mt-1" data-bulk-unconfirmable>
@@ -61,11 +90,12 @@
     <form
       class="mt-2"
       data-bulk-confirm
-      hx-post="/ui/connectors/registry/{{ connector_id }}/review/confirm-groups"
+      hx-post="/ui/connectors/registry/{{ connector_id }}/review/confirm-groups{{ copy_query }}"
       hx-target="closest [data-bulk-confirm-section]"
       hx-swap="outerHTML"
       hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
-      hx-confirm="Store the suggested facts for every operation of the ticked groups?"
+      hx-confirm="Store the suggested facts? For a ticked group: every operation. For the line &quot;Operations in no group&quot;: only the operations with empty facts."
+      hx-disinherit="hx-confirm"
     >
       <div class="overflow-x-auto">
         <table class="table table-xs" data-bulk-confirm-table>
@@ -119,6 +149,42 @@
                 <td class="text-right{% if group.stores.caller_address %} text-warning font-semibold{% endif %}">{{ group.stores.caller_address }}</td>
               </tr>
             {% endfor %}
+            {% if ungrouped %}
+              <tr data-waiting-ungrouped
+                  {% if ungrouped.needs_care %}data-needs-care{% endif %}>
+                {% if can_confirm %}
+                  <td>
+                    {% if ungrouped.confirmable %}
+                      <input type="checkbox" class="checkbox checkbox-xs" name="ungrouped"
+                             value="{{ ungrouped.check }}"
+                             data-ops="{{ ungrouped.undeclared_op_count }}"
+                             aria-label="Confirm the operations in no group">
+                    {% endif %}
+                  </td>
+                {% endif %}
+                <td>
+                  {% with label="Operations in no group" %}
+                    {% include "connectors/_review_ungrouped_details.html" %}
+                  {% endwith %}
+                  <span class="block text-xs text-subtle" data-ungrouped-undeclared>
+                    Stores the facts of {{ ungrouped.undeclared_op_count }} operation{{ "" if ungrouped.undeclared_op_count == 1 else "s" }} with empty facts.
+                    Leaves {{ ungrouped.kept_op_count }} operation{{ "" if ungrouped.kept_op_count == 1 else "s" }} as {{ "it is" if ungrouped.kept_op_count == 1 else "they are" }}.
+                  </span>
+                  {% if not ungrouped.confirmable %}
+                    <span class="block text-xs text-warning" data-not-confirmable>
+                      {{ ungrouped.why_not_confirmable }}
+                    </span>
+                  {% endif %}
+                </td>
+                <td class="text-right">{{ ungrouped.imported_op_count }}</td>
+                <td class="text-right">{{ ungrouped.enabled_op_count }}</td>
+                <td class="text-right">{{ ungrouped.stores.read }}</td>
+                <td class="text-right">{{ ungrouped.stores.change }}</td>
+                <td class="text-right{% if ungrouped.stores.deletes %} text-warning font-semibold{% endif %}">{{ ungrouped.stores.deletes }}</td>
+                <td class="text-right{% if ungrouped.stores.credential %} text-warning font-semibold{% endif %}">{{ ungrouped.stores.credential }}</td>
+                <td class="text-right{% if ungrouped.stores.caller_address %} text-warning font-semibold{% endif %}">{{ ungrouped.stores.caller_address }}</td>
+              </tr>
+            {% endif %}
           </tbody>
         </table>
       </div>
@@ -129,9 +195,17 @@
         </button>
         <p class="text-xs text-subtle mt-1">
           This step asks for a recent sign-in. Open a group below to see its operations.
+          {% if ungrouped %}Open "Operations in no group" to see those.{% endif %}
         </p>
       {% endif %}
       <div data-bulk-confirm-result></div>
     </form>
+  {% endif %}
+  {% if not ungrouped and in_no_group %}
+    <div class="mt-2 text-sm">
+      {% with label="Operations in no group (" ~ in_no_group ~ ")" %}
+        {% include "connectors/_review_ungrouped_details.html" %}
+      {% endwith %}
+    </div>
   {% endif %}
 </section>

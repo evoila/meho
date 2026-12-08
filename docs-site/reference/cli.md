@@ -1500,11 +1500,12 @@ meho connector ingest [flags]
 - `--auth-secret-field` — manual mode: override a secret-field NAME the --auth-scheme reads at dispatch (never the value — that stays in the target's secret_ref); repeat for multiple. Omit for the per-scheme defaults. Requires --auth-scheme
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--catalog` — catalog mode: ingest the curated entry for <product>/<version> (e.g. vmware/9.0); mutually exclusive with --product/--version/--impl/--spec
-- `--dry-run` — parse and plan without writing to the DB; the response carries an IngestionResult with counts but no GroupingResult
+- `--dry-run` — run the register step of the import and roll it back, so nothing is written to the DB; the response carries an IngestionResult with the counts or the refusal of the real import, but no GroupingResult
 - `--impl` — impl identifier (e.g. vmware-rest, k8s-go); manual mode
 - `--json` — emit machine-readable JSON to stdout instead of the human summary
 - `--no-wait` — on an async 202 answer, exit 0 with the job handle (job_id + poll URL) instead of polling the job to completion; no effect when the backplane answers synchronously (HTTP 200)
 - `--product` — product name (e.g. vmware, kubernetes); manual mode (required with --version/--impl/--spec)
+- `--replaces` — manual mode, one --spec: the address of an earlier source of this connector that the spec replaces (the refusal of a clash names it); the import then updates that source's operations and stores the new address
 - `--save-converted` — manual mode: when a --spec is a Swagger 2.0 file the CLI converts to OpenAPI 3, also write the converted file here so you can check it and keep it next to the original
 - `--spec` — spec URI; repeat for multi-spec merge under one connector_id; manual mode
 - `--spec-info-versions-compatible` — manual mode: declare that the spec's info.version is compatible with --version even when they differ (e.g. a vendor /api/v2 surface self-versioning as info.version=v2 ingested under --version 9.0). Each entry is a glob (2.x, 9.0.x) or a PEP 440 specifier set (>=2,<3); repeatable or comma-separated. Without it, a spec/label major mismatch is rejected; mutually exclusive with --catalog (the catalog row carries its own band)
@@ -4995,19 +4996,6 @@ meho secret move [flags]
 - `--merge` — keep the other fields of the sink secret; change only the named field (Vault sinks)
 - `--reason` — justification recorded for the approver and the audit trail (required)
 - `--to` — sink '<kind>:<ref>' reference the credential is written to (required)
-
-### `meho secret read`
-
-Pipe a single raw secret field to stdout (pipe-only, audited)
-
-```
-meho secret read <mount> <path> | read --approval <id> [flags]
-```
-
-- `--approval` — id of an approved read request: run it once and write its --field value instead of sending a new read
-- `--backplane` — backplane URL (defaults to the URL from the most recent `meho login`)
-- `--field` — key within the secret's data map whose raw value is written to stdout (required)
-- `--target` — Vault target slug to dispatch against (resolved server-side)
 
 ## `meho sensor`
 

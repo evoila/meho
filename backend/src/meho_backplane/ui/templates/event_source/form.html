@@ -6,7 +6,9 @@
     malformed Extras JSON, and the name/slug uniqueness 409 to the field
     that caused it. Absent that mapping every failure rendered only in the
     page-level banner, so the operator was told a write failed but not
-    which of seven fields to fix. -#}
+    which of seven fields to fix. The route keeps the names that have an
+    `error_for` slot below in `_FORM_FIELDS` (routes.py); an error for any
+    other name goes into the banner. Add a slot here -> add it there. -#}
 {%- macro error_for(field) -%}
   {%- if errors and field in errors -%}
     <span class="text-xs text-error" role="alert" data-error-for="{{ field }}">{{ errors[field] }}</span>
@@ -40,7 +42,9 @@
       {% if mode == "create" %}
         <input type="text" name="name" required maxlength="200"
                value="{{ values.get('name', '') }}" class="input input-sm w-full{{ error_class('name', 'input-error') }}"
-               placeholder="Prod Alertmanager" />
+               placeholder="Prod Alertmanager"
+               aria-describedby="event-source-name-hint" />
+        <span id="event-source-name-hint" class="text-xs text-subtle">You cannot change the name later.</span>
       {% else %}
         <input type="text" value="{{ values.get('name', '') }}"
                class="input input-sm w-full" disabled
@@ -59,8 +63,13 @@
         <input type="text" name="slug" required maxlength="100"
                pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"
                value="{{ values.get('slug', '') }}"
-               class="input input-sm font-mono w-full{{ error_class('slug', 'input-error') }}" placeholder="prod-alertmanager" />
-        <span class="text-xs text-subtle">Lowercase, digits, hyphen. Globally unique; immutable after creation.</span>
+               class="input input-sm font-mono w-full{{ error_class('slug', 'input-error') }}" placeholder="prod-alertmanager"
+               aria-describedby="event-source-slug-hint" />
+        <span id="event-source-slug-hint" class="text-xs text-subtle">
+          Lowercase letters, digits and hyphens. No other event source may
+          use it. You cannot change it later: other systems use it in the
+          address they send events to.
+        </span>
       {% else %}
         <input type="text" value="{{ values.get('slug', '') }}"
                class="input input-sm font-mono w-full" disabled

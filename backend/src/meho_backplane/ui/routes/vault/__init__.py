@@ -14,15 +14,16 @@ status surfaces into separate modules lets them evolve without serial-merge
 collisions. Exposes:
 
 * :func:`build_vault_router` -- the T1 ``/ui/vault*`` KV-browser router
-  (``/ui/vault`` index + ``/ui/vault/list`` + ``/ui/vault/read`` +
-  ``/ui/vault/versions``).
+  (``/ui/vault`` index + ``/ui/vault/list`` + ``/ui/vault/versions``).
+* :func:`build_vault_value_read_router` -- the value read of the KV browser
+  (``/ui/vault/read``), the one route here that shows secret values.
 * :func:`build_vault_writes_router` -- the T2 confirm-gated KV write router
   (put / delete / move + their ``…/confirm`` modals).
 * :func:`build_vault_status_router` -- the T3 status router
   (``/ui/vault/status`` seal/health/mounts panel + ``/ui/vault/auth``
   auth-methods glance).
 
-All three are included ahead of the stubs aggregate in
+All four are included ahead of the stubs aggregate in
 :func:`meho_backplane.ui.routes.build_router`.
 """
 
@@ -30,10 +31,12 @@ from __future__ import annotations
 
 from meho_backplane.ui.routes.vault.routes import build_vault_router
 from meho_backplane.ui.routes.vault.status import build_vault_status_router
+from meho_backplane.ui.routes.vault.value_read import build_vault_value_read_router
 from meho_backplane.ui.routes.vault.writes import build_vault_writes_router
 
 __all__ = [
     "build_vault_router",
     "build_vault_status_router",
+    "build_vault_value_read_router",
     "build_vault_writes_router",
 ]

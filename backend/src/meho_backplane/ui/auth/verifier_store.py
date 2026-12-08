@@ -39,7 +39,8 @@ Size limit
 ----------
 
 The store holds at most :data:`MAX_PENDING_FLOWS` flows. A new flow at the
-limit drops the oldest one first (insertion order is age order).
+limit drops the oldest one first (insertion order is age order). A flow
+that is kept again after a :meth:`PKCEVerifierStore.pop` counts the same way.
 """
 
 from __future__ import annotations
@@ -55,6 +56,7 @@ __all__ = [
     "MAX_PENDING_FLOWS",
     "PKCEVerifierStore",
     "PendingFlow",
+    "TouchFlow",
     "get_verifier_store",
     "reset_verifier_store_for_testing",
 ]
@@ -71,6 +73,30 @@ AUTHORIZATION_FLOW_TTL_SECONDS: Final[int] = 600
 #: Most pending flows the store holds at one time. When a new login
 #: arrives at the limit, the oldest pending flow is dropped.
 MAX_PENDING_FLOWS: Final[int] = 10_000
+
+
+@dataclass(frozen=True)
+class TouchFlow:
+    """What a passkey touch for one console approve belongs to (#6215).
+
+    Set on the pending flow when the console sends a person to Keycloak
+    for the touch. ``challenge_id`` is the touch challenge row,
+    ``request_id`` the approval request, ``tenant_id`` the tenant of the
+    console page that started the touch, and ``reason`` the text the
+    person typed for the approve.
+
+    ``result`` is ``None`` until Keycloak sent the browser back. Then the
+    console checks the touch and keeps the flow with the result: ``ok`` or
+    the reason the touch failed. ``nonce`` is the ``nonce`` of the checked
+    ID token. The next step of the console saves the decision with both.
+    """
+
+    challenge_id: uuid.UUID
+    request_id: uuid.UUID
+    tenant_id: uuid.UUID
+    reason: str = ""
+    result: str | None = None
+    nonce: str = ""
 
 
 @dataclass(frozen=True)
@@ -99,6 +125,10 @@ class PendingFlow:
     not from the session cookie, because a browser leaves that
     ``SameSite=Strict`` cookie out when the login server on another site
     sends it back.
+
+    ``touch`` is set only for the passkey touch of a console approve
+    (#6215). The console callback reads it to tell a touch from a login: a
+    flow with ``touch`` never makes or replaces a console session.
     """
 
     code_verifier: str
@@ -106,6 +136,7 @@ class PendingFlow:
     browser_binding: str
     created_at: float
     session_id: uuid.UUID | None = None
+    touch: TouchFlow | None = None
 
 
 class PKCEVerifierStore:
@@ -135,6 +166,7 @@ class PKCEVerifierStore:
         return_to: str,
         browser_binding: str,
         session_id: uuid.UUID | None = None,
+        touch: TouchFlow | None = None,
     ) -> None:
         """Register a fresh flow.
 
@@ -154,17 +186,14 @@ class PKCEVerifierStore:
             ]
             for key in stale:
                 del self._flows[key]
-            # A repeated ``state`` replaces its entry: drop it first so it
-            # moves to the newest position.
-            self._flows.pop(state, None)
-            while len(self._flows) >= MAX_PENDING_FLOWS:
-                del self._flows[next(iter(self._flows))]
+            self._make_room(state)
             self._flows[state] = PendingFlow(
                 code_verifier=code_verifier,
                 return_to=return_to,
                 browser_binding=browser_binding,
                 created_at=now,
                 session_id=session_id,
+                touch=touch,
             )
 
     async def pop(self, state: str) -> PendingFlow | None:
@@ -185,6 +214,43 @@ class PKCEVerifierStore:
             if now - flow.created_at > AUTHORIZATION_FLOW_TTL_SECONDS:
                 return None
             return flow
+
+    async def put_back(self, state: str, flow: PendingFlow) -> None:
+        """Keep *flow* under *state* again, after a :meth:`pop`.
+
+        The flow keeps the time it was first made, so it ends when it
+        would have ended anyway. The passkey touch uses this between the
+        return from Keycloak and the step that saves the decision. The
+        limit of :data:`MAX_PENDING_FLOWS` holds here too.
+        """
+        async with self._lock:
+            self._make_room(state)
+            self._flows[state] = flow
+
+    def _make_room(self, state: str) -> None:
+        """Make room for the flow of *state*; the caller holds the lock.
+
+        A repeated ``state`` replaces its entry: it is dropped first, so it
+        moves to the newest position. At the limit, the oldest flow goes.
+        """
+        self._flows.pop(state, None)
+        while len(self._flows) >= MAX_PENDING_FLOWS:
+            del self._flows[next(iter(self._flows))]
+
+    async def is_touch(self, state: str) -> bool:
+        """Whether the live flow for *state* is a passkey touch (#6215).
+
+        Reads only: the flow stays in the store for its one
+        :meth:`pop`. ``False`` for an unknown or ended flow.
+        """
+        now = time.monotonic()
+        async with self._lock:
+            flow = self._flows.get(state)
+            return (
+                flow is not None
+                and flow.touch is not None
+                and now - flow.created_at <= AUTHORIZATION_FLOW_TTL_SECONDS
+            )
 
     def size(self) -> int:
         """Return the current number of pending flows.

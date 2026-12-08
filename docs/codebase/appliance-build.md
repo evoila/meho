@@ -28,13 +28,15 @@ what it keeps.
 | `deploy/appliance/build.sh` | Options, settings, the five steps, `--from-step`. |
 | `deploy/appliance/clean.sh` | Runs on the build VM as root, outside any SSH session: the deletions, the check (`--check` runs only that), the power-off. |
 | `deploy/appliance/os-packages.sh` | Makes `meho-appliance-<version>-os-packages.tar`, a flat apt repository with a signed `InRelease`. A release run (`MEHO_RELEASE=1`) reads the key only from `MEHO_OS_PACKAGES_SIGNING_KEY`, and refuses an empty key, a key whose user id holds `TEST KEY`, and a key whose fingerprint is not `MEHO_OS_PACKAGES_KEY_FINGERPRINT`. Each `.deb` file is named `<package>_<version>_<architecture>.deb` without the epoch, the names `install.sh --os-packages` accepts. |
+| `deploy/appliance/os-packages-key.asc` | evoila's public key for the OS-package file, armored. Step 3 puts it into the OVA. ed25519, sign only, no expiry date, fingerprint `9890C588F75999F409F9F0417177C597B4C114E5` ([RELEASING.md](../RELEASING.md), "The public key in the OVA"). |
 | `deploy/appliance/upload-release.sh` | Copies the OVA, the OS-package file, `SHA256SUMS` and its cosign bundle to `gs://<bucket>/<version>/`. Never creates a bucket, never overwrites. Stops on a missing bucket and on any `gcloud` error other than "no such file". Tested against a stand-in `gcloud` (`tests/test_release_files.py`). |
 | `deploy/appliance/rewrite-ovf.sh` | Replaces the product section of an exported `.ovf` and declares the OVF transports. `awk` does the rewrite. |
 | `deploy/appliance/product-section.xml` | The wizard fields of the form-1 design, section 2, with `@VERSION@`. |
 | `deploy/appliance/firststart/` | The first-start service and the console banner that step 3 puts into the OVA ([appliance-firststart.md](appliance-firststart.md)). |
 | `deploy/appliance/cis/` | The OS hardening to CIS Ubuntu 24.04 Level 1 - Server that step 3 runs, its tailoring and its two lists ([appliance-cis.md](appliance-cis.md)). |
-| `deploy/appliance/tests/` | `test_clean.py` with `clean_harness.py` (a fake build VM), `test_rewrite_ovf.py`, `test_build.py` (`build.sh` against a stub `govc`), and the Ubuntu cloud image's own `.ovf` as the fixture. First start has its own tests; see [appliance-firststart.md](appliance-firststart.md). |
-| `.github/workflows/appliance-build.yml` | The build on the lab runner, then signing and upload on a GitHub-hosted runner. |
+| `deploy/appliance/tests/` | `test_clean.py` with `clean_harness.py` (a fake build VM), `test_rewrite_ovf.py`, `test_build.py` (`build.sh` against a stub `govc`), `test_os_packages_key.py` (the public key of the OS-package file), and the Ubuntu cloud image's own `.ovf` as the fixture. First start has its own tests; see [appliance-firststart.md](appliance-firststart.md). |
+| `.github/workflows/appliance-build.yml` | The build on the lab runner, the release test, then signing and upload on a GitHub-hosted runner. |
+| `.github/workflows/release-test-appliance.yml` and `deploy/appliance/tests/release/` | The release test (#4816): two fresh imports of the OVA on the lab cluster, checked as an admin checks them. See "The release test" below. |
 | `.github/workflows/linux-server-test.yml` | shellcheck and the unit tests, on every pull request that touches `deploy/appliance/`. |
 
 The scripts have the shape of `install.sh`: `set -Eeuo pipefail`, an ERR
@@ -87,7 +89,22 @@ the tests set it, as `install.sh` does.
    under `/etc/systemd/system/`, both enabled. `banner.sh` gets the git
    commit of this checkout as `DOCS_REF`, for its link to the boot-menu
    steps (`main` when the checkout has no git). They run at the customer's
-   first boot; the build VM does not boot again. Then the OS hardening
+   first boot; the build VM does not boot again. Then evoila's public key
+   for the OS-package file (`install_os_packages_key`), which
+   `install.sh --os-packages` needs: the binary keyring goes to
+   `/etc/apt/keyrings/meho-os-packages.gpg`, owned by `root:root` with
+   mode 0644 (apt reads it as the user `_apt`), and the build reads back
+   owner, mode and sha256 and stops when they differ. The keyring comes
+   from `os-packages-key.asc` (or `MEHO_OS_PACKAGES_PUBLIC_KEY_FILE` for a
+   build by hand). `prepare_os_packages_key` makes it with
+   `gpg --dearmor` and checks it before step 1, so a bad key stops the
+   build before the build VM exists: one public key, no secret part, the
+   fingerprint of `MEHO_OS_PACKAGES_KEY_FINGERPRINT` when that is set. A
+   release build (`MEHO_RELEASE=1`) also needs the file and the
+   fingerprint and refuses a user id with `TEST KEY`, the rules of
+   `os-packages.sh`, and a key with an expiry date (field 7 of the `pub`
+   line), because an installed appliance never gets a new key. Without the file any other build goes on without the
+   key and prints a `[note]` line. Then the OS hardening
    (`harden_os`, [appliance-cis.md](appliance-cis.md)): `build.sh`
    downloads the CIS content of ComplianceAsCode (pinned with its sha512,
    kept in the cache next to the base image), copies `cis/` and the data
@@ -251,8 +268,13 @@ GitHub release and checks it the way `docs/RELEASING.md` says (the cosign
 signature of `SHA256SUMS-linux`, then the checksum), makes a new ed25519
 key for the build, runs `build.sh` and keeps the OVA, its unsigned
 checksum `SHA256SUMS-ova` and the CIS scan's result list as one artifact
-for 3 days. This `build` job has read rights only. A second job,
-`publish`, runs on a GitHub-hosted runner: it checks the OVA checksum,
+for 3 days. This `build` job has read rights only. On a release run it
+passes `MEHO_RELEASE=1` and the repository variable
+`MEHO_OS_PACKAGES_KEY_FINGERPRINT` to `build.sh`, so a release OVA gets
+only the real public key of the OS-package file; it installs `gnupg` when
+the runner has no `gpg`. A second job,
+`release-test`, calls `release-test-appliance.yml` (below). A third job,
+`publish`, waits for it and runs on a GitHub-hosted runner: it checks the OVA checksum,
 signs `SHA256SUMS` with cosign and checks it, and on a release run (input
 `publish`, started from the tag) makes the OS-package file, signs in to
 Google Cloud and uploads. Only a release run uses the GitHub environment
@@ -271,8 +293,58 @@ a secret only as a whole, so the build step masks the parts it takes from
 them (the short host name, the address without its prefix, each DNS
 server) with `::add-mask::`. There is no build log file, because a mask
 does not reach a file. Only `MEHO_LAB_GOVC_INSECURE` is a repository
-variable. One build at a time (`concurrency`). A run on every release tag comes with the release
-test (#4816).
+variable. One build at a time (`concurrency`).
+
+## The release test
+
+`release-test-appliance.yml` (#4816) imports the OVA of the run twice on
+the lab cluster and checks each appliance as an admin would. The steps
+are in `deploy/appliance/tests/release/`:
+
+| File | What it does |
+|---|---|
+| `release-test.sh` | One command per step: `import` (`govc import.spec`, then `wizard.py`, then `govc import.ova -options` and power on), `first-login`, `root` (a command with `sudo -S`, the password on standard input), `admin-network` (`meho-host admin-network`, with the answer `yes`; its output shows only on a failure, with the addresses hidden), `no-old-vms` (stops when `meho-release-test-*` VMs are left), `ports` (an `nmap` scan of every TCP port and an SSH login without a key), `destroy` (a failed lookup fails it too). |
+| `wizard.py` | Fills the wizard fields into the options file of `govc import.spec`, and stops when the OVA's fields changed. Makes random test passwords that meet the appliance's password rules. |
+| `first-login.exp` | The first Linux login over `ssh -tt`: first start leaves the wizard password expired, and OpenSSH runs no command without a terminal until it is changed. |
+| `keycloak_first_login.py` | The first login to the console through Keycloak's own pages, as a browser makes it: login, code app (the secret read from the page's manual mode), new password, profile, recovery codes, in the order Keycloak asks. It passes only when it went through each of these steps except the profile, stayed on the start URL's HTTPS site, and ended in the console with its session cookie. Standard library only. |
+
+Each appliance gets a made-up host name under `.test`. The runner reaches
+it at its address (the Keycloak script pins the name to the address), so
+no DNS entry is needed. The admin network is the secret
+`MEHO_TEST_ADMIN_NETWORK`: the range the runners' SSH comes from, as the
+appliance sees it. A guess from the runner's own address does not work
+when the runners reach the lab through address translation.
+Appliance B then gets `meho-host admin-network 192.0.2.1`, a documentation
+address, so the port scan sees it as a machine outside the admin network
+does. meho-host asks "Type yes" for that change, because it leaves out the
+runner; `release-test.sh admin-network` answers it. Its warning names the
+address the runner's SSH comes from, a lab address, so the script shows
+meho-host's output only on a failure, with every IPv4 address hidden.
+
+The test VMs are deleted when the test passed or was stopped. After a
+failure they stay for a look at the console, and the job log names the
+ones that exist for deletion by hand. While they are there, the next run
+stops at its first test step (`no-old-vms`): they hold the test
+addresses, and a re-run of the same run would meet VMs of the same name.
+The first-login step has its own time limit (110 minutes), below the
+job's (200): a step that runs out of time fails and keeps the VMs, while
+a job that runs out of time is stopped and deletes them. `first-login`
+counts its wait limits in real time (`$SECONDS`): each SSH try can take
+ten seconds itself.
+
+The first login asks for email, first and last name too: the realm keeps
+Keycloak's default user profile, and the first admin is made without
+them. The script fills in made-up values.
+
+The tests are in `deploy/appliance/tests/test_release_test.py`: the
+Keycloak script against real pages of Keycloak 26.8.1 with MEHO's realm
+file (`tests/fixtures/keycloak-26.8.1-first-login/`; the code inside the
+pages' `<script>` tags is removed, because the script never runs it and
+code scanning would check it as our code), `wizard.py`
+against the real output of `govc import.spec`
+(`tests/fixtures/govc-import-spec.json`), and the shell and `expect`
+scripts against stand-in programs. The update part of #4816 (the previous
+release updated in place with the OS-package file) is not built yet.
 
 ## Dependencies
 
@@ -312,6 +384,9 @@ test (#4816).
 - **The hardening** ran on the first real lab build. Its result and the
   fixes made since then are in [appliance-cis.md](appliance-cis.md),
   "Known issues".
+- **No OVA with the key is out yet.** `os-packages-key.asc` came with
+  evoila/meho#7971. OVAs built before it have no
+  `/etc/apt/keyrings/meho-os-packages.gpg` and cannot take an OS update.
 - **The cloud image's `ubuntu` user** is not made (no `default` in the
   user-data). If a later cloud-init version changes that rule, the check
   finds no such user; add it to `check_clean` if the first build shows one.
@@ -340,7 +415,18 @@ a stub `govc` that refuses `vm.info`, as vCenter does for a login without
 rights on the host: the export's power-state check and the check for an
 existing build VM. It also runs the export on what the stub's
 `export.ovf` writes, opens the OVA, and checks the order of its files,
-the manifest's hashes and `SHA256SUMS`. The hardening has its own tests;
+the manifest's hashes and `SHA256SUMS`. `test_os_packages_key.py` runs
+step 3 with a test key made in the test, against a stub `ssh` and `scp`
+that keep the build VM's files in a folder: the keyring lands at its path
+in binary form, and the checks of `install.sh --os-packages` (with real
+apt) accept an OS-package file that `os-packages.sh` signed with the test
+key, and refuse one signed with another key. It also pins that a release
+build stops before the build VM exists without the key, without the
+fingerprint, with the test key and with a key that expires, that the
+key file in the repository passes a release build with its fingerprint,
+and that a secret key, two keys, a
+file that is not a key, another fingerprint and a wrong read-back stop the
+build. The hardening has its own tests;
 see [appliance-cis.md](appliance-cis.md).
 
 The tests need Linux bash 5; on macOS run them in Docker

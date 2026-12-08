@@ -26,6 +26,7 @@ from custom_policy_check_fixture import (
     ALWAYS_SKIPPED,
     C1_EDIT_AT,
     C1_START,
+    CONSOLE_EDIT_PATH,
     FAR_FUTURE,
     OPS,
     PARAMS,
@@ -40,6 +41,7 @@ from custom_policy_check_fixture import (
     baseline_text,
     call,
     check_9_rows,
+    console_edit_row,
     edit_row,
     good_answers,
     post_row,
@@ -563,7 +565,11 @@ class AnswerForAnotherReasonTest(DryRunTestCase):
     def test_checks_8_and_9_count_only_the_edits_of_the_named_operation(self) -> None:
         other_pages = rows(
             post_row("c8-x", "/ui/approvals/req-2/approve", "admin-1", 400),
-            post_row("c8-y", "/ui/connectors/registry/k8s/operations/k8s.scale", "admin-1", 400),
+            console_edit_row("c8-y", "k8s.annotate", "admin-1", connector="vault"),
+            # The same Admin's refused edit of another operation of the same connector.
+            console_edit_row("c8-z", "k8s.scale"),
+            # A row of the edit's address that names no operation.
+            post_row("c8-w", CONSOLE_EDIT_PATH, "admin-0", 400, "PATCH"),
         )
         cases = {
             "c8-console-rows": (other_pages, "check 8 (an Admin, a person, web console)"),
@@ -1245,11 +1251,10 @@ class Check8ConsoleRowTest(DryRunTestCase):
     """Check 8 in the console counts only the Admin's refused edit of the named write."""
 
     def test_counts_only_a_400_row_of_the_admin_of_the_token(self) -> None:
-        path = "/ui/connectors/registry/k8s/operations/k8s.annotate"
         cases = {
-            "another Admin": post_row("c8-console", path, "admin-1", 400, "PATCH"),
-            "not found": post_row("c8-console", path, "admin-0", 404, "PATCH"),
-            "a login refusal": post_row("c8-console", path, "admin-0", 403, "PATCH"),
+            "another Admin": console_edit_row("c8-console", "k8s.annotate", "admin-1"),
+            "not found": console_edit_row("c8-console", "k8s.annotate", status_code=404),
+            "a login refusal": console_edit_row("c8-console", "k8s.annotate", status_code=403),
         }
         for name, entry in cases.items():
             with self.subTest(case=name):

@@ -19,6 +19,7 @@ A request without the flag shows none of this.
 from __future__ import annotations
 
 import asyncio
+import html
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -34,7 +35,7 @@ from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.mcp.tools.approvals import _get_handler, _list_handler, _row_to_dict
-from meho_backplane.operations.approved_reveal import WAITING_FOR_REQUESTER
+from meho_backplane.operations.approved_reveal import SHOW_VALUE_STEP, WAITING_FOR_REQUESTER
 from meho_backplane.ui.routes.approvals import run_watch
 from meho_backplane.ui.routes.approvals.render import project_request_to_view
 from meho_backplane.ui.templating import get_templates
@@ -79,6 +80,15 @@ def _load(request_id: uuid.UUID) -> ApprovalRequest:
             return row
 
     return asyncio.run(_do())
+
+
+def _gate_banner(body: str) -> str:
+    """The warning above the decision forms, up to the forms."""
+    return body.split('data-approval-gate="confirm"')[1].split("<form")[0]
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
 
 
 def _modal(request_id: uuid.UUID) -> str:
@@ -172,6 +182,26 @@ def test_modal_of_a_pending_reveal_request_says_the_requester_sees_the_values_on
     assert "Returned to the requester" in body
     assert _GATE_MARK in body
     assert "Approving lets the requester see the hidden values once" in body
+
+
+def test_modal_of_a_pending_reveal_request_says_that_approving_runs_nothing() -> None:
+    """Approving runs nothing; the person who asked runs it with "Show value"."""
+    banner = _one_line(html.unescape(_gate_banner(_modal(_seed(reveal=True)))))
+
+    assert "Approving runs nothing" in banner
+    assert f"when the person who asked {SHOW_VALUE_STEP}" in banner
+    assert "Deciding runs the parked write" not in banner
+    assert "Approving dispatches" not in banner
+    assert "immediately" not in banner
+
+
+def test_modal_of_a_pending_plain_request_says_that_approving_runs_it() -> None:
+    banner = _one_line(html.unescape(_gate_banner(_modal(_seed(reveal=False)))))
+
+    assert "Deciding runs the parked write" in banner
+    assert "Approving dispatches" in banner
+    assert "Approving runs nothing" not in banner
+    assert SHOW_VALUE_STEP not in banner
 
 
 def test_modal_of_a_decided_reveal_request_still_names_it() -> None:

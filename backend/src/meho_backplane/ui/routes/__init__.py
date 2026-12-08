@@ -97,6 +97,7 @@ from meho_backplane.ui.routes.approvals import (
     build_approvals_router,
     build_in_order_router,
     build_outcome_check_router,
+    build_touch_router,
 )
 from meho_backplane.ui.routes.audit import build_audit_router
 from meho_backplane.ui.routes.automation import build_automation_router
@@ -130,6 +131,7 @@ from meho_backplane.ui.routes.topology import build_router as build_topology_rou
 from meho_backplane.ui.routes.vault import (
     build_vault_router,
     build_vault_status_router,
+    build_vault_value_read_router,
     build_vault_writes_router,
 )
 
@@ -166,6 +168,7 @@ __all__ = [
     "build_topology_router",
     "build_vault_router",
     "build_vault_status_router",
+    "build_vault_value_read_router",
     "build_vault_writes_router",
 ]
 
@@ -263,6 +266,8 @@ def build_router() -> APIRouter:
     router.include_router(build_secret_values_router())
     # Mark a run with an unknown outcome as checked (#5026).
     router.include_router(build_outcome_check_router())
+    # The passkey touch of a dangerous or destructive approve (#6215).
+    router.include_router(build_touch_router())
     # The "the run has ended" notice on every page (#5110).
     router.include_router(build_run_notices_router())
     # Scheduler lands ``/ui/scheduler`` + ``/ui/scheduler/{trigger_id}`` +
@@ -353,12 +358,14 @@ def build_router() -> APIRouter:
     # before the stubs.
     router.include_router(build_first_start_router())
     # Vault / secrets console KV browser (G10.18-T1 #1956): ``/ui/vault`` +
-    # ``/ui/vault/list`` + ``/ui/vault/read`` + ``/ui/vault/versions``. The
+    # ``/ui/vault/list`` + ``/ui/vault/versions``. The
     # literal sub-route segments register before any future ``{param}``
     # route inside that router (first-match-wins); registered before the
     # stubs aggregate so its concrete paths win the first-match-wins lookup
     # against the placeholder ``/ui/{slug}``.
     router.include_router(build_vault_router())
+    # The value read of the KV browser: ``/ui/vault/read``, in its own module.
+    router.include_router(build_vault_value_read_router())
     # Vault / secrets console confirm-gated WRITES (G10.18-T2 #1957):
     # ``GET /ui/vault/{put,delete,move}/confirm`` (the unmissable confirm
     # modals) + the CSRF-gated ``POST /ui/vault/{put,delete,move}`` dispatch

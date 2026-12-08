@@ -44,6 +44,7 @@ from meho_backplane.operations.credential_read import (
     has_credential_read_floor,
     raise_descriptor_for_reveal,
 )
+from meho_backplane.operations.reveal_console_only import REVEAL_RULE_TEXT
 from meho_backplane.operations.role_floors import requester_check_denial
 from meho_backplane.operations.run_approval_gate import _never_covered
 from meho_backplane.operations.run_approval_schemas import RunApprovalCreate, RunApprovalEntry
@@ -360,10 +361,15 @@ async def test_show_and_approve_name_a_credential_entry_of_an_older_request() ->
         f"op '{_K8S_READ}' reads, writes or makes a credential. A run approval never "
         "covers it: each call waits for a person"
     )
+    # Over a token such a call is refused and makes no approval request, so
+    # the note says "refused", and "waits" only of a call from the web console.
     assert notes[1].reason == (
-        "op 'vault.kv.read' reads a credential. A run approval never covers it: "
-        "each call with reveal_secret waits for a person"
+        "op 'vault.kv.read' reads a credential. A run approval never covers a call with "
+        "reveal_secret. Over a token, the command line or MCP such a call is refused "
+        f"before any approval request exists: it does not wait. {REVEAL_RULE_TEXT} "
+        "A call from the web console waits for a person"
     )
+    assert "each call with reveal_secret waits" not in notes[1].reason
     approver = _operator("person-approver", PrincipalKind.USER, approver=True, self_approver=True)
     approved = await service.approve(approver, approval_id)
     assert approved.status == "approved"

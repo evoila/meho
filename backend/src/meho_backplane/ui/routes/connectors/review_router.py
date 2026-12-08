@@ -15,9 +15,10 @@ Route inventory::
     GET   /ui/connectors/registry/{connector_id}/review
     GET   /ui/connectors/registry/{connector_id}/review/groups/{group_key}
     GET   /ui/connectors/registry/{connector_id}/review/waiting-groups
+    GET   /ui/connectors/registry/{connector_id}/review/ungrouped
     POST  /ui/connectors/registry/{connector_id}/review/groups/{group_key}/confirm-attributes
     POST  /ui/connectors/registry/{connector_id}/review/confirm-groups
-    PATCH /ui/connectors/registry/{connector_id}/operations/{op_id:path}
+    PATCH /ui/connectors/registry/{connector_id}/review/operation
 
 The two ``GET`` reads are **operator-level** via
 :func:`~meho_backplane.ui.routes.connectors.operator.resolve_role_probe`
@@ -32,16 +33,17 @@ Route-ordering contract (first-match-wins)
 ------------------------------------------
 
 ``connector_id`` (``<impl_id>-<version>``) and ``group_key`` (snake_case,
-max 64) are slash-free, so they use plain string path params -- NOT the
-``:path`` converter. ``op_id`` is the natural key ``f"{method}:{path}"``
-(e.g. ``GET:/repos/{owner}/{repo}/issues``) which CONTAINS slashes, so the per-op
-PATCH route uses ``{op_id:path}`` -- the only param here that needs it --
-so the key round-trips intact without URL-encoding breakage.
+max 64) are slash-free, so they use plain string path params. No route
+takes an op id in its path: the per-op PATCH reads it from the required
+form field ``op_id`` of the row, so an op id with a ``./``, a ``//`` or a
+``%2F`` in it reaches the server as the row has it. The audit row of the
+request names the connector and the op id
+(:func:`~meho_backplane.ui.routes.connectors.review_drawer.name_op_in_audit_row`).
 
 The umbrella :func:`~meho_backplane.ui.routes.connectors.build_router`
 includes this router **before** the ``GET /ui/connectors/{name}`` detail
 catch-all (so the literal ``registry`` segment is never captured as a
-target ``name``). The ``.../review`` and ``.../operations/...`` routes
+target ``name``). The ``.../review`` and ``.../review/operation`` routes
 carry literal segments after ``{connector_id}``, so they are unambiguous
 against the registry-actions router's ``.../{connector_id}/enable`` etc.
 siblings -- but ``review`` is registered alongside them under the same
@@ -53,10 +55,11 @@ from __future__ import annotations
 
 from functools import partial
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.operations.ingest.connector_copies import CopyName
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
     require_ui_operator,
@@ -71,6 +74,7 @@ from meho_backplane.ui.routes.connectors.operator import (
 from meho_backplane.ui.routes.connectors.review_attributes import submit_confirm
 from meho_backplane.ui.routes.connectors.review_bulk import (
     GROUP_CONFIRMED_EVENT,
+    render_ungrouped_operations,
     render_waiting_groups,
     submit_bulk_confirm,
 )
@@ -79,6 +83,7 @@ from meho_backplane.ui.routes.connectors.review_drawer import (
     GROUP_KEY_MAX,
     _require_operator_role,
     _require_review_role,
+    name_op_in_audit_row,
     render_group_body,
     render_review_drawer,
     submit_op_edit,
@@ -98,6 +103,10 @@ _require_operator_dep = Depends(require_ui_operator)
 _require_session_dep = Depends(require_ui_session)
 _role_probe_dep = Depends(resolve_role_probe)
 _require_admin_dep = Depends(resolve_operator_or_403)
+#: The copy the person picked in the drawer (``tenant``, ``builtin``,
+#: ``legacy``): the ``prefer`` value of the REST review read. Left out, an id
+#: stored in more than one copy answers ``409``.
+_prefer_query = Query(default=None)
 
 
 async def _drawer_handler(
@@ -105,6 +114,7 @@ async def _drawer_handler(
     connector_id: str,
     session_ctx: UISessionContext = _require_session_dep,
     role_probe: OperatorRoleProbe = _role_probe_dep,
+    prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
     """``GET .../{connector_id}/review`` -- the drawer shell (lazy accordion)."""
     operator = await _resolve_operator(session_ctx)
@@ -114,6 +124,7 @@ async def _drawer_handler(
         session_ctx=session_ctx,
         operator=operator,
         is_tenant_admin=role_probe.is_tenant_admin,
+        prefer=prefer,
     )
 
 
@@ -123,6 +134,7 @@ async def _group_body_handler(
     group_key: str,
     session_ctx: UISessionContext = _require_session_dep,
     role_probe: OperatorRoleProbe = _role_probe_dep,
+    prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
     """``GET .../{connector_id}/review/groups/{group_key}`` -- one group's ops."""
     operator = await _resolve_operator(session_ctx)
@@ -133,13 +145,16 @@ async def _group_body_handler(
         session_ctx=session_ctx,
         operator=operator,
         is_tenant_admin=role_probe.is_tenant_admin,
+        prefer=prefer,
     )
 
 
 async def _edit_handler(
     request: Request,
     connector_id: str,
-    op_id: str,
+    # The op id of the row, as a form field: never a part of the path. It
+    # is required: a request without it names no operation and gets 422.
+    op_id: str = Form(min_length=1),
     # ``Form(default=None)`` (not ``Form(...)``) so an omitted field flows
     # to the handler as "no edit to this field" rather than tripping
     # FastAPI's own raw-body 422 -- the review drawer owns the per-field
@@ -158,8 +173,9 @@ async def _edit_handler(
     reason: str | None = Form(default=None, max_length=MAX_REASON_CHARS),
     session_ctx: UISessionContext = _require_operator_dep,
     operator: Operator = _require_admin_dep,
+    prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
-    """``PATCH .../{connector_id}/operations/{op_id:path}`` -- one per-op edit."""
+    """``PATCH .../{connector_id}/review/operation`` -- one per-op edit."""
     # FastAPI hands an EMPTY form value (``requires_approval=``) to the
     # handler as ``None``, the same as an omitted field. The raw form
     # (already parsed and cached by Starlette) tells the two apart, so an
@@ -180,6 +196,7 @@ async def _edit_handler(
         session_ctx=session_ctx,
         operator=operator,
         reason=reason,
+        prefer=prefer,
     )
 
 
@@ -189,6 +206,7 @@ async def _confirm_handler(
     group_key: str,
     session_ctx: UISessionContext = _require_session_dep,
     role_probe: OperatorRoleProbe = _role_probe_dep,
+    prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
     """``POST .../{connector_id}/review/groups/{group_key}/confirm-attributes``.
 
@@ -209,6 +227,7 @@ async def _confirm_handler(
         group_key=group_key,
         operator=operator,
         require_read_role=partial(_require_operator_role, operator),
+        prefer=prefer,
     )
     if panel is not None:
         return panel
@@ -219,6 +238,7 @@ async def _confirm_handler(
         session_ctx=session_ctx,
         operator=operator,
         is_tenant_admin=role_probe.is_tenant_admin,
+        prefer=prefer,
     )
     response.headers["HX-Trigger"] = GROUP_CONFIRMED_EVENT
     return response
@@ -236,6 +256,7 @@ async def _waiting_groups_handler(
     request: Request,
     connector_id: str,
     session_ctx: UISessionContext = _require_session_dep,
+    prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
     """``GET .../{connector_id}/review/waiting-groups`` -- the "not confirmed" table."""
     operator = await _resolve_operator(session_ctx)
@@ -245,6 +266,20 @@ async def _waiting_groups_handler(
         session_ctx=session_ctx,
         operator=operator,
         can_confirm=_can_confirm(operator),
+        prefer=prefer,
+    )
+
+
+async def _ungrouped_handler(
+    request: Request,
+    connector_id: str,
+    session_ctx: UISessionContext = _require_session_dep,
+    prefer: CopyName | None = _prefer_query,
+) -> HTMLResponse:
+    """``GET .../{connector_id}/review/ungrouped`` -- the imported operations in no group."""
+    operator = await _resolve_operator(session_ctx)
+    return await render_ungrouped_operations(
+        request, connector_id=connector_id, operator=operator, prefer=prefer
     )
 
 
@@ -252,13 +287,15 @@ async def _bulk_confirm_handler(
     request: Request,
     connector_id: str,
     session_ctx: UISessionContext = _require_session_dep,
+    prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
-    """``POST .../{connector_id}/review/confirm-groups`` -- confirm the ticked groups.
+    """``POST .../{connector_id}/review/confirm-groups`` -- confirm the ticked lines.
 
     The route checks the read role of the drawer first. The service checks
     the person, the role and every ticked group before it stores anything.
-    The ticked groups are read from the form, so this route takes no
-    dependency that FastAPI could read as the body.
+    The ticked groups and the ticked line of the operations in no group
+    are read from the form, so this route takes no dependency that FastAPI
+    could read as the body. The picked copy comes in the query string.
     """
     operator = await _resolve_operator(session_ctx)
     form = await request.form()
@@ -266,9 +303,11 @@ async def _bulk_confirm_handler(
         request,
         connector_id=connector_id,
         ticked=[value for value in form.getlist("group") if isinstance(value, str)],
+        ungrouped=[value for value in form.getlist("ungrouped") if isinstance(value, str)],
         session_ctx=session_ctx,
         operator=operator,
         can_confirm=_can_confirm(operator),
+        prefer=prefer,
     )
 
 
@@ -300,9 +339,8 @@ def build_review_router() -> APIRouter:
     Factory function (not a module-level constant) so a test app can build
     parallel routers without shared route state -- the list / detail /
     corpus / registry router convention. The two reads gate on
-    ``operator`` (soft-hide); the PATCH gates on ``tenant_admin``. The
-    ``{op_id:path}`` converter on the PATCH route is load-bearing: it lets
-    the slash-containing natural key round-trip. The include order in
+    ``operator`` (soft-hide); the PATCH gates on ``tenant_admin`` and
+    reads the op id from the form. The include order in
     :func:`~meho_backplane.ui.routes.connectors.build_router` registers
     this router before the ``GET /ui/connectors/{name}`` detail catch-all
     (first-match-wins) so the literal ``registry`` segment is never
@@ -338,6 +376,13 @@ def build_review_router() -> APIRouter:
         response_class=HTMLResponse,
     )
     router.add_api_route(
+        "/ui/connectors/registry/{connector_id}/review/ungrouped",
+        _ungrouped_handler,
+        methods=["GET"],
+        name="ui_connectors_registry_review_ungrouped",
+        response_class=HTMLResponse,
+    )
+    router.add_api_route(
         "/ui/connectors/registry/{connector_id}/review/confirm-groups",
         _bulk_confirm_handler,
         methods=["POST"],
@@ -345,10 +390,11 @@ def build_review_router() -> APIRouter:
         response_class=HTMLResponse,
     )
     router.add_api_route(
-        "/ui/connectors/registry/{connector_id}/operations/{op_id:path}",
+        "/ui/connectors/registry/{connector_id}/review/operation",
         _edit_handler,
         methods=["PATCH"],
         name="ui_connectors_registry_op_edit",
         response_class=HTMLResponse,
+        dependencies=[Depends(name_op_in_audit_row)],
     )
     return router

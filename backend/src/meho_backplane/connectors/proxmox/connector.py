@@ -156,6 +156,7 @@ class ProxmoxConnector(HttpConnector):
     supported_version_range = ">=7.0,<9.0"
     priority = 1
     default_port = 8006
+    topology_requires_estate_graph_switch = True
     credential_ways = (
         CredentialWay(
             key="token",
@@ -683,6 +684,27 @@ class ProxmoxConnector(HttpConnector):
             self._readers.forget(target)
         async with self._ticket_lock:
             self._ticket_cache.pop(credential_cache_key(target), None)
+
+    async def discover_topology(
+        self,
+        target: ProxmoxTargetLike,
+        *,
+        operator: Operator | None = None,
+    ) -> Any:
+        """Discover Proxmox nodes, QEMU VMs, LXC containers, and storage pools."""
+        from meho_backplane.connectors.proxmox._topology import discover_proxmox_topology
+
+        eff_operator = operator if operator is not None else synthesise_system_operator()
+
+        async def get_json(path: str) -> dict[str, Any]:
+            with follow_no_redirect():
+                return await self._get_json(target, path, operator=eff_operator)
+
+        return await discover_proxmox_topology(
+            target.name,
+            get_json,
+            target_host=getattr(target, "host", None),
+        )
 
     async def aclose(self) -> None:
         """Clear cached credentials + tickets, then tear down the httpx pool."""

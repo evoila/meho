@@ -722,12 +722,19 @@ class ArgoCdConnector(HttpConnector):
         non-2xx raises :exc:`httpx.HTTPStatusError` (the dispatcher's
         ``connector_error`` branch records it). A 204 / empty body parses to
         ``{}`` so callers never index into ``None``.
+
+        Every write names the content type ``application/json``, also one
+        with no body (the application delete): argocd-server answers a
+        write without it with HTTP 415.
         """
         verb = method.upper()
         if verb not in {"POST", "PUT", "DELETE"}:
             raise ValueError(f"_write_json only accepts POST/PUT/DELETE; got {verb!r}")
         client = await self._http_client(target)
-        headers = await self.auth_headers(target, operator)
+        headers = {
+            **await self.auth_headers(target, operator),
+            "Content-Type": "application/json",
+        }
         resp = await self._send_traced(
             client, verb, path, params=params, json=json, headers=headers
         )

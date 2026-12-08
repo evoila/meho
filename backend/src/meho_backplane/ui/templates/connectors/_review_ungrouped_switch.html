@@ -1,0 +1,112 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  Whether one imported operation in no group is switched on, and its
+  switches. Included in each row of ``_review_ungrouped_ops.html``, and
+  returned alone after a tenant setting, so the row shows the stored state.
+
+  * The install switch (``can_switch``) PATCHes
+    ``.../review/ungrouped/operation``. Switching on asks first, with the
+    prompt of the "disabled" button of an operation row; switching off
+    does not. The answer is the whole "not confirmed" section
+    (``_review_bulk_confirm.html``) with this list open: the line has its
+    new count and check value, its tick box is not ticked, and the row of
+    the operation shows the warnings of the edit.
+  * On an install-wide import, an Admin of the tenant (``tenant_settable``)
+    sees the tenant's own setting and three switches: on for this tenant,
+    off for this tenant, use the install default. Each PUTs
+    ``.../review/tenant-setting/operation`` with ``row=ungrouped``
+    and the two values this row shows (``shown_default``,
+    ``shown_setting``). MEHO stores the switch only while the stored values
+    are the shown ones; else the row renders again with the stored state
+    and one line that says so (``state_changed``).
+    A switch that can turn the operation on for the tenant asks first.
+
+  The switches are buttons, not forms: the list sits inside the form of
+  the "not confirmed" table. ``hx-params`` sends only the switch's own
+  values. One of them is ``op_id``, the op id of the row: no URL holds the
+  op id, so a sign of it that a browser or a proxy changes in a path
+  (``./``, ``//``, ``%2F``) reaches the server as it is. Every URL ends
+  with the picked copy. A refused switch answers with a panel in
+  ``data-ungrouped-op-result``.
+
+  Context contract:
+    * ``connector_id``    -- str: the ``<impl_id>-<version>`` key.
+    * ``op``              -- UngroupedOperation: reads ``op_id`` and ``is_enabled``.
+    * ``can_switch``      -- bool: show the install switch.
+    * ``tenant_settable`` -- bool: show the tenant's own setting and its switches.
+    * ``tenant_settings`` -- dict[str, bool]: the tenant's own setting per op id.
+    * ``copy_query``      -- str: ``?prefer=<copy>`` of the picked copy, or empty.
+    * ``csrf_token``      -- str: the minted double-submit token.
+    * ``switched_op_id``  -- str (default none): the operation a switch just stored.
+    * ``warnings``        -- list[dict] (default empty): the warnings of that edit.
+    * ``state_changed``   -- str (default none): the line of a tenant switch
+                             that stored nothing, because the stored state
+                             is not the one the page showed.
+-#}
+{%- set copy_query = copy_query | default("") -%}
+{%- set tenant_enabled = (tenant_settings | default({})).get(op.op_id) -%}
+{%- set tenant_state = "default" if tenant_enabled is none else ("on" if tenant_enabled else "off") -%}
+<span data-ungrouped-op-switch="{{ 'on' if op.is_enabled else 'off' }}">
+  {{ "Switched on" if op.is_enabled else "Switched off" }}
+  {% if can_switch %}
+    <button
+      type="button"
+      class="btn btn-xs {{ 'btn-ghost' if op.is_enabled else 'btn-outline' }}"
+      hx-patch="/ui/connectors/registry/{{ connector_id }}/review/ungrouped/operation{{ copy_query }}"
+      hx-vals='{{ {"op_id": op.op_id, "is_enabled": "false" if op.is_enabled else "true"} | tojson }}'
+      hx-params="op_id,is_enabled"
+      hx-target="closest [data-bulk-confirm-section]"
+      hx-swap="outerHTML"
+      hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+      {% if not op.is_enabled %}
+        hx-confirm="Enable {{ op.op_id }} for dispatch? This makes it callable by agents."
+      {% endif %}
+      data-control="ungrouped_is_enabled"
+    >{{ "Switch off" if op.is_enabled else "Switch on" }}</button>
+  {% endif %}
+  {% if tenant_settable | default(false) %}
+    {%- set effective = op.is_enabled if tenant_enabled is none else tenant_enabled -%}
+    <span class="block" data-op-tenant-setting="{{ tenant_state }}" data-op-tenant-controls>
+      This tenant: {{ "uses the install default" if tenant_state == "default" else tenant_state }}.
+      {% for value, label, turns_on in [
+        ("on", "On for this tenant", true),
+        ("off", "Off for this tenant", false),
+        ("default", "Use the install default", op.is_enabled),
+      ] %}
+        <button
+          type="button"
+          class="btn btn-xs {{ 'btn-active' if value == tenant_state else 'btn-ghost' }}"
+          hx-put="/ui/connectors/registry/{{ connector_id }}/review/tenant-setting/operation{{ copy_query }}"
+          hx-vals='{{ {"op_id": op.op_id, "enabled": value, "row": "ungrouped", "shown_default": "on" if op.is_enabled else "off", "shown_setting": tenant_state} | tojson }}'
+          hx-params="op_id,enabled,row,shown_default,shown_setting"
+          hx-target="closest [data-ungrouped-op-switch]"
+          hx-swap="outerHTML"
+          hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+          {% if turns_on and not effective %}
+            hx-confirm="Enable {{ op.op_id }} for dispatch in this tenant? This makes it callable by agents."
+          {% endif %}
+          data-control="tenant_setting"
+          data-value="{{ value }}"
+          {% if value == tenant_state %}disabled aria-pressed="true"{% endif %}
+        >{{ label }}</button>
+      {% endfor %}
+      {% if state_changed | default(none) %}
+        <span role="alert" class="block text-warning" data-op-state-changed>{{ state_changed }}</span>
+      {% endif %}
+    </span>
+  {% elif tenant_enabled is not none %}
+    <span class="block" data-op-tenant-setting="{{ tenant_state }}">This tenant: {{ tenant_state }}.</span>
+  {% endif %}
+  {% if switched_op_id | default(none) == op.op_id %}
+    {% for warning in warnings | default([]) %}
+      <span role="alert" class="block text-warning" data-op-warning="{{ warning.code }}">
+        <span class="font-semibold">Heads up:</span> {{ warning.message }}
+      </span>
+    {% endfor %}
+  {% endif %}
+  {% if can_switch or tenant_settable | default(false) %}
+    <span class="empty:hidden" data-ungrouped-op-result aria-live="polite"></span>
+  {% endif %}
+</span>

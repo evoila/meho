@@ -31,6 +31,7 @@
   ``hx-headers`` carries the CSRF token so the chassis middleware
   accepts the refresh on tenants that require it.
 -#}
+{% set _hs = health_summary | default({"total": node_count, "critical": 0, "warning": 0, "degraded": 0, "healthy": 0, "unknown": node_count, "unhealthy": 0, "monitored": 0, "stitched": 0}) %}
 <div
   data-meho-error-bar="off"
   id="topology-graph-data-wrapper"
@@ -48,6 +49,15 @@
   data-truncated="{{ 'true' if truncated else 'false' }}"
   data-node-count="{{ node_count }}"
   data-edge-count="{{ edge_count }}"
+  data-health-total="{{ _hs.total }}"
+  data-health-healthy="{{ _hs.healthy }}"
+  data-health-degraded="{{ _hs.degraded }}"
+  data-health-warning="{{ _hs.warning }}"
+  data-health-critical="{{ _hs.critical }}"
+  data-health-unknown="{{ _hs.unknown }}"
+  data-health-unhealthy="{{ _hs.unhealthy }}"
+  data-health-monitored="{{ _hs.monitored }}"
+  data-health-stitched="{{ _hs.stitched }}"
 >
   <script type="application/json" id="topology-graph-data">{{ elements | tojson }}</script>
   <script type="application/json" id="topology-graph-selected">{{ selected_id | tojson }}</script>

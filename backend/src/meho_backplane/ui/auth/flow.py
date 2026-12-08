@@ -124,6 +124,7 @@ from meho_backplane.ui.auth.verifier_store import (
     AUTHORIZATION_FLOW_TTL_SECONDS,
     PendingFlow,
     PKCEVerifierStore,
+    TouchFlow,
     get_verifier_store,
     reset_verifier_store_for_testing,
 )
@@ -392,6 +393,8 @@ async def build_authorization_request(
     client_id: str | None = None,
     acr_values: str | None = None,
     session_id: uuid.UUID | None = None,
+    nonce: str | None = None,
+    touch: TouchFlow | None = None,
 ) -> tuple[str, str, str]:
     """Mint a PKCE-protected authorization URL and register the verifier.
 
@@ -430,6 +433,14 @@ async def build_authorization_request(
     session_id
         The console session an approval sign-in belongs to; kept with
         the pending flow for the callback.
+    nonce
+        The OpenID Connect ``nonce`` of the request (OIDC Core 1.0
+        section 3.1.2.1). Keycloak signs it into the ID token. The
+        passkey touch of an approval sends the binding hash of its
+        challenge here (#6215).
+    touch
+        Marks the flow as the passkey touch of a console approve and
+        names its challenge; kept with the pending flow for the callback.
 
     Raises
     ------
@@ -454,6 +465,8 @@ async def build_authorization_request(
     extra: dict[str, str] = {"prompt": "login", "max_age": "0"} if fresh_sign_in else {}
     if acr_values:
         extra["acr_values"] = acr_values
+    if nonce:
+        extra["nonce"] = nonce
     async with _build_oauth_client(
         settings, redirect_uri=redirect_uri, client_id=client_id
     ) as client:
@@ -469,6 +482,7 @@ async def build_authorization_request(
         return_to=return_to,
         browser_binding=browser_binding,
         session_id=session_id,
+        touch=touch,
     )
     return url, state, browser_binding
 

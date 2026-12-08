@@ -20,7 +20,7 @@ tz-aware; on the SQLite ``aiosqlite`` test driver they come back naive
 (the chassis fixture leaves ``detect_types`` unset). The list template's
 relative-time macro does ``now_utc - ts`` arithmetic, which raises
 ``TypeError: can't subtract offset-naive and offset-aware datetimes`` on a
-naive value. :func:`coerce_utc_aware` normalises every timestamp before it
+naive value. :func:`~meho_backplane.db.timestamps.as_utc` normalises every timestamp before it
 reaches the template -- the same shape the connectors / scheduler list
 views apply.
 
@@ -38,14 +38,13 @@ risk between the filter vocabulary and the runtime states.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import Final
 
 from meho_backplane.agent.invocation import AgentRunStatusView, AgentRunSummary
 from meho_backplane.db.models import AgentRunStatus
+from meho_backplane.db.timestamps import as_utc
 
 __all__ = [
-    "coerce_utc_aware",
     "is_terminal_status",
     "project_detail_to_view",
     "project_run_to_view",
@@ -79,24 +78,6 @@ _STATUS_BADGE: Final[dict[str, str]] = {
     AgentRunStatus.FAILED.value: "badge-error",
     AgentRunStatus.CANCELLED.value: "badge-ghost",
 }
-
-
-def coerce_utc_aware(ts: datetime | None) -> datetime | None:
-    """Normalise *ts* to a tz-aware UTC :class:`datetime` (``None`` passes through).
-
-    The SQLite test driver hands back naive datetimes for the
-    ``DateTime(timezone=True)`` columns; the list template's relative-time
-    macro does timedelta arithmetic against a tz-aware "now", so a naive
-    value raises ``TypeError`` mid-render. Attaching :data:`datetime.UTC`
-    to a naive value keeps the substrate dialect-portable without teaching
-    the column shape about the dialect mismatch (same fix the connectors /
-    scheduler list views apply).
-    """
-    if ts is None:
-        return None
-    if ts.tzinfo is None:
-        return ts.replace(tzinfo=UTC)
-    return ts
 
 
 def status_badge_class(status_value: str) -> str:
@@ -141,9 +122,9 @@ def project_run_to_view(summary: AgentRunSummary) -> dict[str, object]:
         "model": summary.model,
         "turns": summary.turns,
         "work_ref": summary.work_ref,
-        "created_at": coerce_utc_aware(summary.created_at),
-        "started_at": coerce_utc_aware(summary.started_at),
-        "ended_at": coerce_utc_aware(summary.ended_at),
+        "created_at": as_utc(summary.created_at),
+        "started_at": as_utc(summary.started_at),
+        "ended_at": as_utc(summary.ended_at),
         "is_awaiting_approval": (summary.status == AgentRunStatus.AWAITING_APPROVAL),
     }
 

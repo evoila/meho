@@ -54,6 +54,7 @@ from meho_backplane.connectors.linux.ops_write import (
     ENV_NOTE,
     WRITE_OPS,
     LinuxWriteError,
+    LinuxWriteOwnMessageError,
     LinuxWriteSafetyError,
     _linux_file_write_preview,
     _linux_script_run_preview,
@@ -72,6 +73,7 @@ from meho_backplane.connectors.linux.ops_write import (
     linux_script_run,
     linux_service_control,
     linux_sysctl_write,
+    parse_file_write_output,
 )
 from meho_backplane.operations._preview import _PREVIEW_BUILDERS
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer, _detect_collection
@@ -259,11 +261,74 @@ def test_file_write_script_backup_write_validate_rollback_shape() -> None:
     assert "nginx -t" in decoded
     # Backup, atomic write, validate, and a rollback branch are all present.
     assert ".meho.bak" in script
-    assert 'mktemp "$dir/.meho-write.XXXXXX"' in script
+    assert 'mktemp "./.meho-write.XXXXXX"' in script
     assert "===MEHO_WRITE_VALIDATE_FAILED===" in script
-    assert 'mv -f "$backup" "$path"' in script  # rollback restores the backup
+    assert 'mktemp "./.meho-keep.XXXXXX"' in script  # the old file is kept for the check
+    assert 'mv -fT "$keep" "$file"' in script  # rollback puts the kept file back
+    # The lock of the host is a file in root's home, opened for writing. The script
+    # takes it before it looks at the path.
+    assert "lock=/root/.meho-file-write.lock\n" in script
+    assert 'exec 9>>"$lock"' in script
+    assert script.index("flock -n 9") < script.index('cd -P -- "$(dirname -- "$path")"')
     # The path is shlex.quoted into the assignment.
     assert f"path={shlex.quote('/etc/app/conf.yaml')}" in script
+
+
+@pytest.mark.parametrize("validate_command", [None, "nginx -t"])
+@pytest.mark.parametrize("backup", [True, False])
+def test_file_write_script_reads_the_path_text_only_to_find_the_real_folder(
+    validate_command: str | None, backup: bool
+) -> None:
+    script = build_file_write_script(
+        "/etc/app/conf.yaml", "x", backup=backup, validate_command=validate_command
+    )
+    found, later = script.split("\nunset path\n")
+    # With the lock, the script enters the real folder one time and forgets the path text.
+    assert found.index("flock -n 9") < found.index('cd -P -- "$(dirname -- "$path")"')
+    assert "$path" not in later
+    assert "${path" not in later
+    assert "/etc/app" not in later
+    # Every later step names the file inside the real folder.
+    assert 'file="./$name"' in later
+    assert 'mv -fT "$tmp" "$file"' in later
+
+
+def test_file_write_script_gets_the_write_roots_and_checks_the_real_folder_first() -> None:
+    script = build_file_write_script("/etc/app/conf.yaml", "x", backup=True, validate_command=None)
+    assert "for root in /etc /var/lib /run /opt /srv /usr/local; do" in script
+    refused = script.index('echo "===MEHO_WRITE_OUTSIDE_ROOTS==="; exit 4')
+    lock_refused = script.index('echo "===MEHO_WRITE_IS_LOCK_FILE==="; exit 4')
+    # Both refusals come before the first step that makes or changes a file.
+    assert refused < lock_refused < script.index("mktemp")
+    quoted = build_file_write_script(
+        "/srv/a/x", "x", backup=True, validate_command=None, write_roots=("/srv/a b", "/srv/$c")
+    )
+    assert "for root in '/srv/a b' '/srv/$c'; do" in quoted
+
+
+@pytest.mark.asyncio
+async def test_file_write_passes_the_write_roots_to_the_script() -> None:
+    connector = _connector_with_secret()
+    proc = MagicMock(stdout="===MEHO_WRITE_OK===\n", stderr="", exit_status=0)
+    run_mock = AsyncMock(return_value=proc)
+    with patch("meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo", run_mock):
+        await linux_file_write(connector, _TARGET, {"path": "/etc/app/conf.yaml", "content": "x"})
+    script = run_mock.await_args.args[2]
+    assert "for root in /etc /var/lib /run /opt /srv /usr/local; do" in script
+
+
+@pytest.mark.parametrize(
+    "folder", ["/srv/app/release-a", "/etc", "/opt/app_1/conf.d", "/var/lib/a+b@c:d=e,f~g"]
+)
+def test_file_write_error_names_no_folder_from_the_host(folder: str) -> None:
+    stdout = f"{folder}\n===MEHO_WRITE_RESTORE_FAILED_FOLDER===\n"
+    with pytest.raises(LinuxWriteOwnMessageError) as raised:
+        parse_file_write_output("/etc/app/conf.yaml", stdout, 5, backup=False, validated=True)
+    assert str(raised.value) == (
+        "validate failed and the old content could not be put back: a folder has the name "
+        "of the file now, and in the folder where the write started, a file whose name starts "
+        "with .meho-keep. holds the old content"
+    )
 
 
 def test_file_write_script_no_validate_no_rollback_branch() -> None:
@@ -378,7 +443,11 @@ async def test_file_write_handler_success() -> None:
     connector = _connector_with_secret()
     with patch(
         "meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo",
-        AsyncMock(return_value=_proc(stdout="===MEHO_WRITE_OK===\n", exit_status=0)),
+        AsyncMock(
+            return_value=_proc(
+                stdout="===MEHO_WRITE_BACKUP_MADE===\n===MEHO_WRITE_OK===\n", exit_status=0
+            )
+        ),
     ):
         result = await linux_file_write(
             connector,
@@ -390,6 +459,20 @@ async def test_file_write_handler_success() -> None:
     assert result["rolled_back"] is False
     assert result["backup_path"] == "/etc/app/conf.yaml.meho.bak"
     assert _CONTENT_CANARY not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_file_write_of_a_new_file_names_no_backup() -> None:
+    connector = _connector_with_secret()
+    with patch(
+        "meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo",
+        AsyncMock(return_value=_proc(stdout="===MEHO_WRITE_OK===\n", exit_status=0)),
+    ):
+        result = await linux_file_write(
+            connector, _TARGET, {"path": "/etc/app/new.yaml", "content": "x"}
+        )
+    assert result["written"] is True
+    assert result["backup_path"] is None
 
 
 @pytest.mark.asyncio
@@ -408,6 +491,34 @@ async def test_file_write_handler_validate_failure_rolls_back() -> None:
     assert result["written"] is False
     assert result["validated"] is False
     assert result["rolled_back"] is True
+    assert result["backup_path"] is None
+
+
+@pytest.mark.asyncio
+async def test_file_write_handler_backup_failure_is_an_error() -> None:
+    connector = _connector_with_secret()
+    with (
+        patch(
+            "meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo",
+            AsyncMock(return_value=_proc(stdout="===MEHO_WRITE_BACKUP_FAILED===\n", exit_status=4)),
+        ),
+        pytest.raises(LinuxWriteOwnMessageError, match=r"^backup failed: "),
+    ):
+        await linux_file_write(connector, _TARGET, {"path": "/etc/app/conf.yaml", "content": "x"})
+
+
+@pytest.mark.asyncio
+async def test_file_write_cannot_name_its_own_lock_file() -> None:
+    """The lock file of the host is outside every write root, so no write reaches SSH with it."""
+    connector = _connector_with_secret()
+    run_mock = AsyncMock()
+    for path in ("/root/.meho-file-write.lock", "/etc/../root/.meho-file-write.lock"):
+        with (
+            patch("meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo", run_mock),
+            pytest.raises(PathConfinementError),
+        ):
+            await linux_file_write(connector, _TARGET, {"path": path, "content": "x"})
+    run_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio

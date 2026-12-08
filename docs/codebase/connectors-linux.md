@@ -687,20 +687,31 @@ A path that is a folder (or a link to a folder) is refused before any
 step. The op ends as an error with a fixed sentence, and nothing in the
 folder changes.
 
-**One write at a time.** The script first takes a lock on the folder of the
-file, with `flock`, and holds it until its last step. So two writes to one
-file never run at the same time, with or without a `validate_command`.
+**One write per host at a time.** The script first takes the lock of the
+host, with `flock`, and holds it until its last step. So two
+`linux.file.write` calls to one host never run at the same time, with or
+without a `validate_command`.
 
-- The lock makes no file. It ends when the script ends, so a write that
-  died never blocks the folder.
-- A second write to the same file, or to a file in the same folder, waits
-  for up to 5 seconds. Then it is refused with a fixed sentence, and it
-  changes nothing on the host. The caller runs it again when the first
-  write has ended.
+- The lock file is `/root/.meho-file-write.lock`. The script runs as root,
+  opens the file for writing and gives it mode 0600. The file is outside
+  every write root, so no `linux.file.write` can name it. It stays on the
+  host after the write. No file is made next to the written file.
+- The script itself holds the lock until it ends, also when MEHO's call has
+  ended or timed out. A write that died holds no lock.
+- Two writes to different folders of one host run one after the other. A
+  second write waits for up to 5 seconds. Then it is refused, and the file
+  is not changed: the error says that another `linux.file.write` to this
+  host is running, and its `remediation` says to send the same call again.
 - The target host needs the tool `flock` (in util-linux and in busybox). A
-  host without it is refused with a fixed sentence before any change.
+  host without it is refused with a fixed sentence, and the file is not
+  changed.
+- When the lock file cannot be opened for writing (for example on a
+  read-only root file system), the write is refused with a fixed sentence,
+  and the file is not changed.
 - The `validate_command` does not get the lock. A process that it leaves
-  running does not hold the folder.
+  running does not hold it.
+- MEHO keeps its own `linux.file.write` calls apart. It does not protect
+  against other writers on the host.
 
 Every move in the script names the exact path (`mv -T`). So a file is never
 moved into a folder that is at its destination.
@@ -738,12 +749,13 @@ The script says what happened only after the step has worked. So these
 cases end as an error with a fixed sentence, never as `rolled_back: true`
 or as a named backup:
 
-- The check fails and the kept copy cannot be moved back: the file holds
-  the new content, and a file whose name starts with `.meho-keep.` in the
-  same folder holds the old content. This is also the answer when the path
-  is a folder after the check: the kept copy is not moved into that folder.
-- The check fails and the new file cannot be removed: the file holds the
-  new content.
+- The check fails and the kept copy cannot be moved back: the error says
+  what is at the path now, as far as the script can tell (a folder,
+  nothing, or a file whose content MEHO has not checked). It also says that a
+  file whose name starts with `.meho-keep.` in the same folder holds the old
+  content. The kept copy is never moved into a folder at the path.
+- The check fails and the new file cannot be removed: the error says that
+  the path is a folder now, or that MEHO has not checked what the path holds.
 - The check passes and the kept copy cannot be moved to the backup name:
   the new content is written, and a file whose name starts with
   `.meho-keep.` in the same folder holds the old content.
@@ -751,8 +763,8 @@ or as a named backup:
   removed: the new content is in place, and a file whose name starts with
   `.meho-keep.` in the same folder holds the old content.
 
-The fixed sentences name no path, so no file name from the request reaches
-the answer or the audit row.
+The fixed sentences name no path of the request, so no file name from the
+request reaches the answer or the audit row.
 
 The validate command writes to stderr. So nothing it prints can look like a
 status line of the script.

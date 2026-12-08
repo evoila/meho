@@ -147,8 +147,14 @@ class LinuxWriteOwnMessageError(ConnectorOwnMessage, LinuxWriteError):
     """A :class:`LinuxWriteError` whose message is a fixed sentence of MEHO.
 
     The message holds no host output and no secret, so an operation that sends
-    a secret still shows it (:class:`ConnectorOwnMessage`).
+    a secret still shows it (:class:`ConnectorOwnMessage`). ``remediation`` is
+    the next step for the caller, also a fixed sentence of MEHO: the answer
+    carries it as the ``remediation`` of the error.
     """
+
+    def __init__(self, message: str, *, remediation: str | None = None) -> None:
+        super().__init__(message)
+        self.remediation = remediation
 
 
 class LinuxWriteSafetyError(ValueError):
@@ -206,8 +212,14 @@ _SCRIPT_RUN_REMOTE_CMD: str = "bash -s"
 #: name of its own in the folder of the file.
 _KEEP_PREFIX: str = ".meho-keep."
 
-#: Seconds ``linux.file.write`` waits for the lock on the folder of the file
-#: before it refuses the write.
+#: The lock file of ``linux.file.write`` on the target host: one lock per
+#: host. The write script runs as root and opens this file for writing, with
+#: mode 0600. It is outside every write root (:data:`LINUX_WRITE_ROOTS`), so
+#: no ``linux.file.write`` can name it.
+_FILE_WRITE_LOCK_FILE: str = "/root/.meho-file-write.lock"
+
+#: Seconds ``linux.file.write`` waits for the lock of the host before it
+#: refuses the write.
 _FILE_WRITE_LOCK_WAIT_S: int = 5
 
 #: Suffix of the sibling backup ``linux.file.write`` writes before replacing an
@@ -344,11 +356,15 @@ _FILE_WRITE_BACKUP_MADE = "===MEHO_WRITE_BACKUP_MADE==="
 _FILE_WRITE_BACKUP_FAILED = "===MEHO_WRITE_BACKUP_FAILED==="
 _FILE_WRITE_BACKUP_IS_FOLDER = "===MEHO_WRITE_BACKUP_IS_FOLDER==="
 _FILE_WRITE_RESTORE_FAILED = "===MEHO_WRITE_RESTORE_FAILED==="
+_FILE_WRITE_RESTORE_FAILED_FOLDER = "===MEHO_WRITE_RESTORE_FAILED_FOLDER==="
+_FILE_WRITE_RESTORE_FAILED_NOTHING = "===MEHO_WRITE_RESTORE_FAILED_NOTHING==="
 _FILE_WRITE_TARGET_IS_FOLDER = "===MEHO_WRITE_TARGET_IS_FOLDER==="
 _FILE_WRITE_KEEP_FAILED = "===MEHO_WRITE_KEEP_FAILED==="
 _FILE_WRITE_REMOVE_FAILED = "===MEHO_WRITE_REMOVE_FAILED==="
+_FILE_WRITE_REMOVE_FAILED_FOLDER = "===MEHO_WRITE_REMOVE_FAILED_FOLDER==="
 _FILE_WRITE_BACKUP_NOT_PLACED = "===MEHO_WRITE_BACKUP_NOT_PLACED==="
 _FILE_WRITE_NO_LOCK_TOOL = "===MEHO_WRITE_NO_LOCK_TOOL==="
+_FILE_WRITE_NO_LOCK_FILE = "===MEHO_WRITE_NO_LOCK_FILE==="
 _FILE_WRITE_BUSY = "===MEHO_WRITE_BUSY==="
 _FILE_WRITE_KEEP_NOT_REMOVED = "===MEHO_WRITE_KEEP_NOT_REMOVED==="
 _SYSCTL_OK = "===MEHO_SYSCTL_OK==="
@@ -437,19 +453,23 @@ def _b64(text: str) -> str:
 
 
 def _file_write_lock_lines() -> list[str]:
-    """Script lines that take the lock, so one write per folder runs at a time.
+    """Script lines that take the lock, so one write per host runs at a time.
 
-    The lock is a ``flock`` on the folder of the file, held on file descriptor
-    9 of the script's shell. It makes no file, and it ends when the script
-    ends. ``flock -n`` in a loop is used for the wait, because the ``flock`` of
-    busybox has no ``-w``. Both refusals come before any change on the host.
+    The lock is a ``flock`` on :data:`_FILE_WRITE_LOCK_FILE`, opened for
+    writing on file descriptor 9 of the script's shell. The shell holds it
+    until the script ends, also when the caller of the script is gone.
+    ``flock -n`` in a loop is used for the wait, because the ``flock`` of
+    busybox has no ``-w``. The three refusals come before any change to the
+    path of the write.
     """
     return [
         "if ! command -v flock >/dev/null 2>&1; then",
         f'  echo "{_FILE_WRITE_NO_LOCK_TOOL}"; exit 4',
         "fi",
-        'if ! [ -d "$dir" ] || ! exec 9<"$dir"; then',
-        '  echo "===MEHO_WRITE_ERR:lock===" >&2; exit 4',
+        f"lock={shlex.quote(_FILE_WRITE_LOCK_FILE)}",
+        # umask 077 gives a new lock file mode 0600. chmod sets it on one that is there.
+        'if ! exec 9>>"$lock" || ! chmod 0600 "$lock"; then',
+        f'  echo "{_FILE_WRITE_NO_LOCK_FILE}"; exit 4',
         "fi",
         "waited=0",
         "until flock -n 9; do",
@@ -498,9 +518,17 @@ def _file_write_check_lines(validate_command: str) -> list[str]:
         'if ! bash -c "$vcmd" >&2 9<&-; then',
         '  if [ -n "$keep" ]; then',
         # -T: the old file goes back to the exact path, never into a folder at the path.
-        f'    if ! mv -fT "$keep" "$path"; then echo "{_FILE_WRITE_RESTORE_FAILED}"; exit 5; fi',
+        '    if ! mv -fT "$keep" "$path"; then',
+        # The status line says what is at the path now, as far as these tests tell.
+        f'      if [ -d "$path" ]; then echo "{_FILE_WRITE_RESTORE_FAILED_FOLDER}"',
+        f'      elif [ -e "$path" ] || [ -L "$path" ]; then echo "{_FILE_WRITE_RESTORE_FAILED}"',
+        f'      else echo "{_FILE_WRITE_RESTORE_FAILED_NOTHING}"; fi',
+        "      exit 5",
+        "    fi",
         '  elif ! rm -f "$path" || [ -e "$path" ] || [ -L "$path" ]; then',
-        f'    echo "{_FILE_WRITE_REMOVE_FAILED}"; exit 5',
+        f'    if [ -d "$path" ]; then echo "{_FILE_WRITE_REMOVE_FAILED_FOLDER}"',
+        f'    else echo "{_FILE_WRITE_REMOVE_FAILED}"; fi',
+        "    exit 5",
         "  fi",
         f'  echo "{_FILE_WRITE_VALIDATE_FAILED}"',
         "  exit 3",
@@ -523,11 +551,13 @@ def build_file_write_script(
 ) -> str:
     """Render the root-owned atomic file-write bash script.
 
-    The script first takes a lock on the folder of the file (``flock``) and
-    holds it until it ends, so two writes to one file never run at the same
-    time. A second write waits for :data:`_FILE_WRITE_LOCK_WAIT_S` seconds and
-    is then refused; a host without ``flock`` is refused too. Both refusals
-    change nothing. A path that is a folder is refused before any step. Then:
+    The script first takes the lock of the host (``flock`` on
+    :data:`_FILE_WRITE_LOCK_FILE`) and holds it until it ends, so two writes
+    to one host never run at the same time. A second write waits for
+    :data:`_FILE_WRITE_LOCK_WAIT_S` seconds and is then refused. A host
+    without ``flock``, and a lock file that cannot be opened for writing, are
+    refused too. A refused write does not change the path. A path that is a
+    folder is refused before any step. Then:
     keep or back up the old file -> atomic write (``umask 077``, base64 ->
     same-dir temp -> rename) -> optional ``validate_command`` ->
     rollback-on-fail. Every move names the exact path (``mv -T``), so a file
@@ -542,8 +572,9 @@ def build_file_write_script(
     after a failed validation. The script prints a status line only after the
     step it names has worked: when the old file cannot be kept or backed up it
     stops before the new content is written, when the old content cannot
-    be put back it says so and leaves the kept copy on the host, and when the
-    kept copy cannot be removed it says that the copy stays.
+    be put back it says so, says what is at the path now and leaves the kept
+    copy on the host, and when the kept copy cannot be removed it says that
+    the copy stays.
 
     When the file already exists, the temp file takes its mode and owner before
     the rename, so the write does not change who can read the file. If they
@@ -569,11 +600,11 @@ def build_file_write_script(
         f"do_backup={do_backup}",
         'keep=""',
         'tmp=""',
-        'dir="$(dirname -- "$path")"',
         *_file_write_lock_lines(),
         f'if [ -d "$path" ]; then echo "{_FILE_WRITE_TARGET_IS_FOLDER}"; exit 4; fi',
         "exists=0",
         'if [ -e "$path" ] || [ -L "$path" ]; then exists=1; fi',
+        'dir="$(dirname -- "$path")"',
         # Stop before the new content is in place: remove what the script made.
         'stop() { [ -z "$tmp" ] || rm -f "$tmp"; [ -z "$keep" ] || rm -f "$keep"; echo "$1" >&"$2"; exit 4; }',  # noqa: E501
         'if [ "$exists" = 1 ] && [ "$do_backup" = 1 ]; then',
@@ -619,13 +650,30 @@ _FILE_WRITE_OWN_MESSAGES: tuple[tuple[str, str], ...] = (
     ),
     (
         _FILE_WRITE_RESTORE_FAILED,
-        "validate failed and the old content could not be put back: the file holds "
-        f"the new content, and a file whose name starts with {_KEEP_PREFIX} in the same "
+        "validate failed and the old content could not be put back: a file is at the "
+        "path and MEHO has not checked what it holds, and a file whose name starts with "
+        f"{_KEEP_PREFIX} in the same folder holds the old content",
+    ),
+    (
+        _FILE_WRITE_RESTORE_FAILED_FOLDER,
+        "validate failed and the old content could not be put back: the path is a "
+        f"folder now, and a file whose name starts with {_KEEP_PREFIX} in the same "
+        "folder holds the old content",
+    ),
+    (
+        _FILE_WRITE_RESTORE_FAILED_NOTHING,
+        "validate failed and the old content could not be put back: nothing is at the "
+        f"path now, and a file whose name starts with {_KEEP_PREFIX} in the same "
         "folder holds the old content",
     ),
     (
         _FILE_WRITE_REMOVE_FAILED,
-        "validate failed and the new file could not be removed: the file holds the new content",
+        "validate failed and the new file could not be removed: MEHO has not checked what "
+        "the path holds now",
+    ),
+    (
+        _FILE_WRITE_REMOVE_FAILED_FOLDER,
+        "validate failed and the new file could not be removed: the path is a folder now",
     ),
     (
         _FILE_WRITE_BACKUP_NOT_PLACED,
@@ -635,13 +683,17 @@ _FILE_WRITE_OWN_MESSAGES: tuple[tuple[str, str], ...] = (
     ),
     (
         _FILE_WRITE_NO_LOCK_TOOL,
-        "the host has no flock tool, and a write needs it to keep two writes to one file "
+        "the host has no flock tool, and a write needs it to keep two writes to one host "
         "apart, so nothing was changed",
     ),
     (
+        _FILE_WRITE_NO_LOCK_FILE,
+        f"the lock file of linux.file.write on the host ({_FILE_WRITE_LOCK_FILE}) could "
+        "not be opened for writing, so nothing was changed",
+    ),
+    (
         _FILE_WRITE_BUSY,
-        "another write to this file, or to a file in the same folder, is running, so "
-        "nothing was changed",
+        "another linux.file.write to this host is running, so nothing was changed",
     ),
     (
         _FILE_WRITE_KEEP_NOT_REMOVED,
@@ -650,6 +702,12 @@ _FILE_WRITE_OWN_MESSAGES: tuple[tuple[str, str], ...] = (
         "folder holds the old content",
     ),
 )
+
+#: The next step for the caller, by status line. Each one is a fixed sentence
+#: of MEHO, like the messages above.
+_FILE_WRITE_REMEDIATIONS: dict[str, str] = {
+    _FILE_WRITE_BUSY: "Send the same call again.",
+}
 
 
 def parse_file_write_output(
@@ -672,15 +730,19 @@ def parse_file_write_output(
     made no backup, so it names none. A path that is a folder, an old file that
     could not be kept or backed up, old content that could not be put back, a
     new file that could not be removed, a backup that could not be put in its
-    place, a kept copy that could not be removed, a host without ``flock`` and
-    a write that found another write running raise
-    :class:`LinuxWriteOwnMessageError` with a fixed sentence that holds no path
-    and no host text (:data:`_FILE_WRITE_OWN_MESSAGES`).
+    place, a kept copy that could not be removed, a host without ``flock``, a
+    lock file that could not be opened and a write that found another write
+    running raise :class:`LinuxWriteOwnMessageError` with a fixed sentence that
+    holds no path of the call and no host text
+    (:data:`_FILE_WRITE_OWN_MESSAGES`). The error of a write that found another
+    write running also says the next step (:data:`_FILE_WRITE_REMEDIATIONS`).
     """
     status = set(stdout.splitlines())
     for marker, sentence in _FILE_WRITE_OWN_MESSAGES:
         if marker in status:
-            raise LinuxWriteOwnMessageError(sentence)
+            raise LinuxWriteOwnMessageError(
+                sentence, remediation=_FILE_WRITE_REMEDIATIONS.get(marker)
+            )
     made_backup = backup and _FILE_WRITE_BACKUP_MADE in status
     backup_path = confined_path + _BACKUP_SUFFIX if made_backup else None
     if _FILE_WRITE_VALIDATE_FAILED in status:
@@ -1555,8 +1617,7 @@ _FILE_WRITE_OP = LinuxOp(
         "write-root allow-list (/etc, /var/lib, /run, /opt, /srv, /usr/local); "
         "a path outside every root, or one using traversal, is rejected before "
         "any SSH command runs. A path that is a folder is refused and nothing "
-        "changes. A second write to the same file is refused while one runs. "
-        "Flow: back up the existing file (unless "
+        "changes. Flow: back up the existing file (unless "
         "backup=false), write the new content atomically (umask 077, temp + "
         "rename) as root, then -- if validate_command is set -- run it and put "
         "the old content back when it fails, also with backup=false, so a bad "

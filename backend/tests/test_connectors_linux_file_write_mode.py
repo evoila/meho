@@ -10,7 +10,6 @@ test user. This checks what the script really does, not only its text.
 
 from __future__ import annotations
 
-import fcntl
 import os
 import shutil
 import stat
@@ -21,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from meho_backplane.connectors.linux import ops_write
 from meho_backplane.connectors.linux.ops_write import (
     LinuxWriteOwnMessageError,
     build_file_write_script,
@@ -74,10 +74,41 @@ def _names(directory: Path) -> list[str]:
     return sorted(p.name for p in directory.iterdir())
 
 
-_BUSY_SENTENCE = (
-    "another write to this file, or to a file in the same folder, is running, so "
-    "nothing was changed"
-)
+_BUSY_SENTENCE = "another linux.file.write to this host is running, so nothing was changed"
+
+
+@pytest.fixture(autouse=True)
+def lock_file(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The lock file of the test "host": the test user cannot open the one in root's home.
+
+    It is in a folder of its own, as on a host, so no test finds it next to the file it writes.
+    """
+    path = tmp_path_factory.mktemp("root-home") / "meho-file-write.lock"
+    monkeypatch.setattr(ops_write, "_FILE_WRITE_LOCK_FILE", str(path))
+    return path
+
+
+def _hold_lock(path: Path, flags: int) -> int:
+    """Open *path* and take a ``flock`` on it. The caller closes the returned file."""
+    # Imported here, so the test file also loads on a system without fcntl.
+    import fcntl
+
+    held = os.open(path, flags, 0o600)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    return held
+
+
+def _start(script: str) -> subprocess.Popen[str]:
+    return subprocess.Popen(
+        ["bash", "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+
+
+def _wait_for_content(path: Path, content: str) -> None:
+    deadline = time.monotonic() + 10
+    while not path.is_file() or path.read_text() != content:
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
 
 
 @pytest.mark.parametrize("backup", [True, False])
@@ -253,9 +284,9 @@ def test_failed_restore_is_an_error_with_a_fixed_sentence(tmp_path: Path) -> Non
                 str(target), proc.stdout, proc.returncode, backup=backup, validated=True
             )
         assert str(raised.value) == (
-            "validate failed and the old content could not be put back: the file holds the "
-            "new content, and a file whose name starts with .meho-keep. in the same folder "
-            "holds the old content"
+            "validate failed and the old content could not be put back: a file is at the "
+            "path and MEHO has not checked what it holds, and a file whose name starts with "
+            ".meho-keep. in the same folder holds the old content"
         )
         assert str(target) not in str(raised.value)
         kept[0].unlink()
@@ -372,7 +403,8 @@ def test_new_file_that_cannot_be_removed_is_an_error(tmp_path: Path) -> None:
             str(target), proc.stdout, proc.returncode, backup=False, validated=True
         )
     assert str(raised.value) == (
-        "validate failed and the new file could not be removed: the file holds the new content"
+        "validate failed and the new file could not be removed: MEHO has not checked what "
+        "the path holds now"
     )
 
 
@@ -610,15 +642,15 @@ def test_a_write_that_passed_its_check_is_not_undone_by_an_overlapping_write(
         assert target.read_text() == "old\n"
 
 
-def test_a_write_without_a_check_is_refused_while_the_lock_is_held(folder: Path) -> None:
+def test_a_write_without_a_check_is_refused_while_the_lock_is_held(
+    folder: Path, lock_file: Path
+) -> None:
     """A refused write changes nothing; the same write works when the lock is free."""
     target = folder / "app.conf"
     target.write_text("old\n")
     script = build_file_write_script(str(target), "new\n", backup=True, validate_command=None)
-    held = os.open(folder, os.O_RDONLY)
+    held = _hold_lock(lock_file, os.O_WRONLY | os.O_CREAT)
     try:
-        fcntl.flock(held, fcntl.LOCK_EX)
-
         proc = _run(script)
 
         assert proc.returncode == 4
@@ -630,6 +662,7 @@ def test_a_write_without_a_check_is_refused_while_the_lock_is_held(folder: Path)
                 str(target), proc.stdout, proc.returncode, backup=True, validated=False
             )
         assert str(raised.value) == _BUSY_SENTENCE
+        assert raised.value.remediation == "Send the same call again."
         assert str(target) not in str(raised.value)
     finally:
         os.close(held)
@@ -645,24 +678,12 @@ def test_a_second_write_waits_for_a_short_first_write(folder: Path) -> None:
     """The second write starts after the first has ended, so its backup is the first content."""
     target = folder / "app.conf"
     target.write_text("old\n")
-    first = subprocess.Popen(
-        [
-            "bash",
-            "-c",
-            build_file_write_script(
-                str(target), "first\n", backup=True, validate_command="sleep 2"
-            ),
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
+    first = _start(
+        build_file_write_script(str(target), "first\n", backup=True, validate_command="sleep 2")
     )
     try:
         # The first write holds the lock from before its content is in place.
-        deadline = time.monotonic() + 10
-        while target.read_text() != "first\n":
-            assert time.monotonic() < deadline
-            time.sleep(0.05)
+        _wait_for_content(target, "first\n")
 
         second = _run(
             build_file_write_script(str(target), "second\n", backup=True, validate_command="true")
@@ -749,7 +770,7 @@ def test_a_host_without_flock_is_refused_before_any_change(tmp_path: Path) -> No
             str(target), proc.stdout, proc.returncode, backup=True, validated=True
         )
     assert str(raised.value) == (
-        "the host has no flock tool, and a write needs it to keep two writes to one file "
+        "the host has no flock tool, and a write needs it to keep two writes to one host "
         "apart, so nothing was changed"
     )
 
@@ -780,7 +801,7 @@ def test_a_folder_made_at_the_path_during_a_failed_check_is_a_restore_error(
     )
 
     assert proc.returncode == 5
-    assert "===MEHO_WRITE_VALIDATE_FAILED===" not in proc.stdout
+    assert proc.stdout.splitlines() == ["===MEHO_WRITE_RESTORE_FAILED_FOLDER==="]
     kept = [p for p in folder.iterdir() if p.name.startswith(".meho-keep.")]
     assert [p.read_text() for p in kept] == ["old\n"]
     assert _names(target) == []
@@ -788,7 +809,95 @@ def test_a_folder_made_at_the_path_during_a_failed_check_is_a_restore_error(
         parse_file_write_output(
             str(target), proc.stdout, proc.returncode, backup=False, validated=True
         )
-    assert str(raised.value).startswith("validate failed and the old content could not be put back")
+    # The error says what is true: the path is a folder, and where the old content is.
+    assert str(raised.value) == (
+        "validate failed and the old content could not be put back: the path is a folder "
+        "now, and a file whose name starts with .meho-keep. in the same folder holds the "
+        "old content"
+    )
+
+
+def test_a_restore_that_fails_with_a_file_at_the_path_does_not_say_what_the_file_holds(
+    tmp_path: Path,
+) -> None:
+    work = tmp_path / "etc"
+    work.mkdir()
+    target = work / "app.conf"
+    target.write_text("old\n")
+    # The check puts its own content at the path and fails. Then the move back fails.
+    validator = 'echo other > "$MEHO_FILE"; false'
+    env = _fake_tool(tmp_path, "mv", 'case "$2" in *.meho-keep.*) exit 1;; esac\nexec $REAL "$@"')
+
+    proc = _run(
+        build_file_write_script(str(target), "bad\n", backup=False, validate_command=validator),
+        env=env,
+    )
+
+    assert proc.returncode == 5
+    assert proc.stdout.splitlines() == ["===MEHO_WRITE_RESTORE_FAILED==="]
+    assert target.read_text() == "other\n"
+    kept = [p for p in work.iterdir() if p.name.startswith(".meho-keep.")]
+    assert [p.read_text() for p in kept] == ["old\n"]
+    with pytest.raises(LinuxWriteOwnMessageError) as raised:
+        parse_file_write_output(
+            str(target), proc.stdout, proc.returncode, backup=False, validated=True
+        )
+    assert str(raised.value) == (
+        "validate failed and the old content could not be put back: a file is at the path "
+        "and MEHO has not checked what it holds, and a file whose name starts with "
+        ".meho-keep. in the same folder holds the old content"
+    )
+
+
+def test_a_restore_that_fails_with_nothing_at_the_path_says_so(tmp_path: Path) -> None:
+    work = tmp_path / "etc"
+    work.mkdir()
+    target = work / "app.conf"
+    target.write_text("old\n")
+    validator = 'rm -f "$MEHO_FILE"; false'
+    env = _fake_tool(tmp_path, "mv", 'case "$2" in *.meho-keep.*) exit 1;; esac\nexec $REAL "$@"')
+
+    proc = _run(
+        build_file_write_script(str(target), "bad\n", backup=False, validate_command=validator),
+        env=env,
+    )
+
+    assert proc.returncode == 5
+    assert proc.stdout.splitlines() == ["===MEHO_WRITE_RESTORE_FAILED_NOTHING==="]
+    assert not target.exists()
+    kept = [p for p in work.iterdir() if p.name.startswith(".meho-keep.")]
+    assert [p.read_text() for p in kept] == ["old\n"]
+    with pytest.raises(LinuxWriteOwnMessageError) as raised:
+        parse_file_write_output(
+            str(target), proc.stdout, proc.returncode, backup=False, validated=True
+        )
+    assert str(raised.value) == (
+        "validate failed and the old content could not be put back: nothing is at the path "
+        "now, and a file whose name starts with .meho-keep. in the same folder holds the "
+        "old content"
+    )
+
+
+def test_a_new_file_that_the_check_turned_into_a_folder_is_not_called_a_file(
+    folder: Path,
+) -> None:
+    target = folder / "new.conf"
+    validator = 'rm -f "$MEHO_FILE" && mkdir "$MEHO_FILE"; false'
+
+    proc = _run(
+        build_file_write_script(str(target), "bad\n", backup=False, validate_command=validator)
+    )
+
+    assert proc.returncode == 5
+    assert proc.stdout.splitlines() == ["===MEHO_WRITE_REMOVE_FAILED_FOLDER==="]
+    assert target.is_dir()
+    with pytest.raises(LinuxWriteOwnMessageError) as raised:
+        parse_file_write_output(
+            str(target), proc.stdout, proc.returncode, backup=False, validated=True
+        )
+    assert str(raised.value) == (
+        "validate failed and the new file could not be removed: the path is a folder now"
+    )
 
 
 def test_a_folder_made_at_the_path_before_the_move_gets_no_file_moved_into_it(
@@ -840,3 +949,224 @@ def test_a_kept_copy_that_cannot_be_removed_is_not_a_success(tmp_path: Path) -> 
         "folder holds the old content"
     )
     assert str(target) not in str(raised.value)
+
+
+def test_a_write_to_another_folder_of_the_host_is_refused_after_the_wait(
+    tmp_path: Path, folder: Path
+) -> None:
+    """One lock per host: a write to another folder waits, and is then refused."""
+    target = folder / "app.conf"
+    target.write_text("old\n")
+    other_folder = tmp_path / "opt"
+    other_folder.mkdir()
+    other = other_folder / "other.conf"
+    other.write_text("other old\n")
+    # The check of the first write runs longer than the wait for the lock.
+    first = _start(
+        build_file_write_script(str(target), "first\n", backup=False, validate_command="sleep 9")
+    )
+    try:
+        _wait_for_content(target, "first\n")
+
+        started = time.monotonic()
+        second = _run(
+            build_file_write_script(str(other), "second\n", backup=True, validate_command=None)
+        )
+        waited = time.monotonic() - started
+        first_out, _ = first.communicate(timeout=20)
+    finally:
+        first.kill()
+
+    assert second.returncode == 4
+    assert second.stdout.splitlines() == ["===MEHO_WRITE_BUSY==="]
+    assert waited >= 5
+    assert other.read_text() == "other old\n"
+    assert _names(other_folder) == ["other.conf"]
+    assert first.returncode == 0
+    assert "===MEHO_WRITE_OK===" in first_out
+
+
+def test_a_second_write_to_another_folder_waits_for_a_short_first_write(
+    tmp_path: Path, folder: Path
+) -> None:
+    target = folder / "app.conf"
+    target.write_text("old\n")
+    other_folder = tmp_path / "opt"
+    other_folder.mkdir()
+    other = other_folder / "other.conf"
+    done = tmp_path / "first-check-done"
+    first = _start(
+        build_file_write_script(
+            str(target), "first\n", backup=False, validate_command=f"sleep 2; touch {done}"
+        )
+    )
+    try:
+        _wait_for_content(target, "first\n")
+
+        # The check of the second write sees that the first check has ended.
+        second = _run(
+            build_file_write_script(
+                str(other), "second\n", backup=False, validate_command=f"test -e {done}"
+            )
+        )
+        first.communicate(timeout=10)
+    finally:
+        first.kill()
+
+    assert first.returncode == 0
+    assert second.returncode == 0, second.stderr
+    assert "===MEHO_WRITE_OK===" in second.stdout
+    assert other.read_text() == "second\n"
+
+
+def test_a_path_link_that_moves_during_a_failed_check_lets_no_second_write_in(
+    tmp_path: Path,
+) -> None:
+    """A second write cannot land while the first script runs, so no rollback removes its file."""
+    release_a = tmp_path / "release-a"
+    release_b = tmp_path / "release-b"
+    release_a.mkdir()
+    release_b.mkdir()
+    current = tmp_path / "current"
+    current.symlink_to(release_a)
+    path = current / "new.conf"
+    second_script = build_file_write_script(
+        str(path), "second\n", backup=False, validate_command="true"
+    )
+    second_file = tmp_path / "second.sh"
+    second_file.write_text(second_script)
+    second_out = tmp_path / "second.out"
+    # The check moves the link to the other folder, runs a full second write to the
+    # same path (with a time limit above the wait for the lock), and fails.
+    validator = (
+        f"ln -sfn {release_b} {current}; timeout 20 bash {second_file} > {second_out}; false"
+    )
+
+    first = _run(
+        build_file_write_script(str(path), "first\n", backup=False, validate_command=validator)
+    )
+
+    assert first.returncode == 3
+    # The second write was refused, and nothing of it is in the folder the link names now.
+    assert second_out.read_text().splitlines() == ["===MEHO_WRITE_BUSY==="]
+    assert _names(release_b) == []
+
+    # The first script has ended: the same second write lands, and its file stays.
+    second = _run(second_script)
+
+    assert second.returncode == 0, second.stderr
+    assert "===MEHO_WRITE_OK===" in second.stdout
+    assert (release_b / "new.conf").read_text() == "second\n"
+
+
+def test_a_lock_on_the_folder_of_the_file_does_not_stop_the_write(folder: Path) -> None:
+    """The write takes the lock of the host. A lock that someone holds on the folder is not it."""
+    target = folder / "app.conf"
+    target.write_text("old\n")
+    held = _hold_lock(folder, os.O_RDONLY)
+    try:
+        proc = _run(
+            build_file_write_script(str(target), "new\n", backup=False, validate_command="true")
+        )
+    finally:
+        os.close(held)
+
+    assert proc.returncode == 0, proc.stderr
+    assert "===MEHO_WRITE_OK===" in proc.stdout
+    assert target.read_text() == "new\n"
+
+
+def test_the_lock_file_has_mode_0600_and_is_open_for_writing(
+    tmp_path: Path, folder: Path, lock_file: Path
+) -> None:
+    target = folder / "app.conf"
+    target.write_text("old\n")
+    # A lock file that is there with a wider mode gets mode 0600 too.
+    lock_file.write_text("")
+    lock_file.chmod(0o644)
+    seen = tmp_path / "seen"
+    # The check runs under the script's shell ($PPID), which holds the lock on descriptor 9.
+    validator = f"readlink /proc/$PPID/fd/9 > {seen}; grep ^flags: /proc/$PPID/fdinfo/9 >> {seen}"
+
+    proc = _run(
+        build_file_write_script(str(target), "new\n", backup=False, validate_command=validator)
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert _mode(lock_file) == 0o600
+    opened_file, flags_line = seen.read_text().splitlines()
+    assert opened_file == str(lock_file)
+    assert int(flags_line.split()[1], 8) & os.O_ACCMODE == os.O_WRONLY
+    assert _names(folder) == ["app.conf"]
+
+
+def test_a_new_lock_file_is_made_with_mode_0600(folder: Path, lock_file: Path) -> None:
+    target = folder / "app.conf"
+
+    proc = _run(build_file_write_script(str(target), "new\n", backup=True, validate_command=None))
+
+    assert proc.returncode == 0, proc.stderr
+    assert _mode(lock_file) == 0o600
+    assert lock_file.read_text() == ""
+
+
+def test_a_lock_file_that_cannot_be_opened_for_writing_is_refused(
+    folder: Path, lock_file: Path
+) -> None:
+    target = folder / "app.conf"
+    target.write_text("old\n")
+    # A folder at the place of the lock file: also root cannot open it for writing.
+    lock_file.mkdir()
+
+    proc = _run(build_file_write_script(str(target), "new\n", backup=True, validate_command="true"))
+
+    assert proc.returncode == 4
+    assert proc.stdout.splitlines() == ["===MEHO_WRITE_NO_LOCK_FILE==="]
+    assert target.read_text() == "old\n"
+    assert _names(folder) == ["app.conf"]
+    with pytest.raises(LinuxWriteOwnMessageError) as raised:
+        parse_file_write_output(
+            str(target), proc.stdout, proc.returncode, backup=True, validated=True
+        )
+    assert str(raised.value) == (
+        "the lock file of linux.file.write on the host (/root/.meho-file-write.lock) could "
+        "not be opened for writing, so nothing was changed"
+    )
+    assert str(target) not in str(raised.value)
+
+
+def test_the_lock_is_held_until_the_script_ends_also_when_its_caller_is_gone(
+    tmp_path: Path, folder: Path
+) -> None:
+    target = folder / "app.conf"
+    target.write_text("old\n")
+    done = tmp_path / "first-check-done"
+    first_file = tmp_path / "first.sh"
+    first_file.write_text(
+        build_file_write_script(
+            str(target), "first\n", backup=False, validate_command=f"sleep 9; touch {done}"
+        )
+    )
+    second = build_file_write_script(str(target), "second\n", backup=False, validate_command=None)
+
+    # The caller starts the write and ends at once. The script runs on without it.
+    caller = _run(f"bash {first_file} > /dev/null 2>&1 &")
+    assert caller.returncode == 0
+    _wait_for_content(target, "first\n")
+
+    refused = _run(second)
+
+    assert not done.exists()
+    assert refused.returncode == 4
+    assert refused.stdout.splitlines() == ["===MEHO_WRITE_BUSY==="]
+    assert target.read_text() == "first\n"
+
+    deadline = time.monotonic() + 20
+    while not done.exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    # The first script has ended: the lock is free again.
+    passed = _run(second)
+
+    assert passed.returncode == 0, passed.stderr
+    assert target.read_text() == "second\n"

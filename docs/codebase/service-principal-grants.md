@@ -32,10 +32,15 @@ own login realm (`grant_cover_check.py`), a call that always waits by a
 rule for the call itself ("wait when set", a credential call by its input
 or its connector's mark), or an operation marked "a person approves each
 call". Grant create (`_review_by_level`) refuses a maker without the
-operation's role, a target-name wildcard, and an operation that no grant
-can cover: a `destructive` level in force, or every call of it waits. MEHO makes no
+operation's role, a wildcard in the operation id, the connector id or the
+login, and an operation that no grant can cover: a `destructive` level in
+force, or every call of it waits. A grant that names one target is checked
+with that target, so a target marked high risk counts
+(`cover_refusal_by_level`); a target the maker's tenant does not have is
+refused. A target name pattern (`target_name_pattern`) is stored as
+before. A request for a run approval passes the same check. MEHO makes no
 sandbox delete grant any more. At the first start of 0.50, migration
-`0204` ended every live standing grant, sandbox delete grant and run
+`0205` ended every live standing grant, sandbox delete grant and run
 approval. The rules below (`never_covered_reason`, the delete sign, the
 credential refusals) still hold for an open row:
 a typed or multi-step operation that leaves out one of the nine facts
@@ -689,7 +694,7 @@ audit row (`service_read_scope.set` with the stored entries,
 ## Sandbox mode (#4622)
 
 Since release 0.50, MEHO makes no delete grant (grant create refuses it),
-and migration `0204` ended every live one at the first start. The text
+and migration `0205` ended every live one at the first start. The text
 below describes sandbox mode before release 0.50.
 
 Decision record: [`docs/decisions/sandbox-mode.md`](../decisions/sandbox-mode.md).

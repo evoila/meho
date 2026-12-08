@@ -417,7 +417,12 @@ async def test_run_approval_create_refuses_a_credential_call(op_id: str) -> None
 
 
 @pytest.mark.asyncio
-async def test_run_approval_create_refuses_a_stored_credential_class() -> None:
+async def test_run_approval_create_refuses_an_imported_credential_write_nobody_confirmed() -> None:
+    """The request is checked by the level in force, like grant create.
+
+    Nobody confirmed the facts of this imported operation, so every call of
+    it waits for a person, and no run approval may list it.
+    """
     async with get_sessionmaker()() as session, session.begin():
         session.add(_ingested_row(_STORED_WRITE, "POST", "credential_write"))
     with pytest.raises(RunApprovalValidationError) as refused:
@@ -429,7 +434,8 @@ async def test_run_approval_create_refuses_a_stored_credential_class() -> None:
                 reason="one credential call",
             ),
         )
-    assert "it reads, writes or makes a credential" in refused.value.message
+    assert f"every call of op {_STORED_WRITE!r} waits for a person" in refused.value.message
+    assert "no run approval covers it" in refused.value.message
 
 
 def _agent_grant(op_pattern: str, verdict: PermissionVerdict) -> AgentGrantCreate:

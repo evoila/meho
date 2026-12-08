@@ -563,12 +563,6 @@ from meho_backplane.operations.reveal_console_only import (
     may_return_secret_values,
     reveal_refusal,
 )
-from meho_backplane.operations.rights_change_console import (
-    CONSOLE_RUN_AUDIT_VALUE,
-    CONSOLE_RUN_POLICY_RULE,
-    CONSOLE_RUN_REASON,
-    take_console_run_sign_in,
-)
 from meho_backplane.operations.role_floors import reader_change_denial, role_floor_denial
 from meho_backplane.operations.run_step_rules import (
     step_keeps_own_approval,
@@ -3915,6 +3909,34 @@ async def _build_park_effect(
     )
 
 
+#: The key of the approval card that holds the level of the operation's own row.
+REGISTERED_LEVEL_KEY: Final[str] = "registered_level"
+
+_LEVEL_ORDER: Final[tuple[str, ...]] = ("safe", "caution", "dangerous", "destructive")
+
+
+def stamp_card_levels(effect: dict[str, Any], registered: str, level_in_force: str | None) -> None:
+    """Put the two levels on the approval card *effect*.
+
+    ``safety_level`` is the level in force of the call (*level_in_force*,
+    from the policy gate): the approve rules read it. It is never below
+    *registered*. ``registered_level`` is *registered*, the level of the
+    operation's own row with the stored raises of an edit: the preview
+    binding checks at park time and at approve time read it, and so does
+    the check that an approved call did not get a higher level since.
+    """
+    effect[REGISTERED_LEVEL_KEY] = registered
+    levels = [level for level in (registered, level_in_force) if level in _LEVEL_ORDER]
+    effect["safety_level"] = max(levels, key=_LEVEL_ORDER.index) if levels else registered
+
+
+def _no_preview_text(op_id: str) -> str:
+    return (
+        f"the operation {op_id!r} has no preview that shows what else is affected, so it "
+        "cannot run at the level 'destructive' on this target"
+    )
+
+
 def _log_unmarked_blast_radius(op_id: str, effect: dict[str, Any]) -> None:
     """Log a fault of the registration: the preview gave the block, but its builder has no mark.
 
@@ -3961,6 +3983,8 @@ async def _destructive_binding_refusal(
     """
     # Requirement 2: the preview-result-hash binding.
     if not preview_hash:
+        if not has_blast_radius_preview(op_id):
+            return result_preview_binding_required(op_id, _no_preview_text(op_id), duration_ms)
         return result_preview_binding_required(
             op_id,
             "safety_level=destructive requires a preview_hash from a prior "
@@ -3989,6 +4013,8 @@ async def _destructive_binding_refusal(
     # Requirement 3: the mandatory blast-radius statement.
     reason = blast_radius_missing_reason(proposed_effect)
     if reason is not None:
+        if not has_blast_radius_preview(op_id):
+            reason = _no_preview_text(op_id)
         return result_blast_radius_required(op_id, reason, duration_ms)
     return None
 
@@ -4139,6 +4165,7 @@ async def _handle_needs_approval(
     idempotency_key: str | None = None,
     reveal_secret: bool = False,
     wait_reason: str | None = None,
+    level_in_force: str | None = None,
 ) -> OperationResult:
     """Create a durable pending approval row and return an awaiting_approval result.
 
@@ -4147,7 +4174,11 @@ async def _handle_needs_approval(
     :func:`audit_safe`) so the pending row + request audit
     row commit atomically without coupling to any outer transaction.
     *wait_reason* is the reason of the policy gate; the request audit row
-    keeps it.
+    keeps it. *level_in_force* is the level the policy gate decided with. The
+    card stores it as ``safety_level``, so the approve rules read it: a call
+    that its target raises to ``destructive`` is approved only by an Admin.
+    The level of the operation's own row goes into ``registered_level``; the
+    preview binding checks here and at approve time read that one.
 
     When the op's check before the wait for approval refuses the call
     (:func:`~meho_backplane.operations._park_check.park_check_refusal`), the
@@ -4269,6 +4300,7 @@ async def _handle_needs_approval(
                 target=target,
                 params=params,
             )
+            stamp_card_levels(proposed_effect, descriptor.safety_level, level_in_force)
             blocked = await _block_refusal_while_preparing(op_id, duration_ms)
         if blocked is None and refusal is None and descriptor.safety_level == "destructive":
             # #3197: the destructive tier refuses to park (fail-closed, no
@@ -4959,7 +4991,8 @@ async def _dispatch_now(
             # Only while POLICY_ENGINE_SHADOW is on; marked as not deciding.
             kept_rule = take_rule()
             policy_rule_var.set(kept_rule)
-            console_run_sign_in = take_console_run_sign_in()
+            # The level in force the gate decided with; the approval card stores it.
+            level_in_force = kept_rule.level if kept_rule is not None else None
             # #3980: a child step of an approved multi-step run goes ahead
             # under that approval, the same as a step checked by
             # ``composite.enforce_subop_policy``. Only a step that would wait:
@@ -5050,16 +5083,6 @@ async def _dispatch_now(
             )
             # With CUSTOM_POLICY on, the rule that decided this verdict.
             policy_rule_var.set(row_rule(kept_rule, verdict))
-            if verdict is PermissionVerdict.AUTO_EXECUTE and gate_reason == CONSOLE_RUN_REASON:
-                policy_rule_var.set(CONSOLE_RUN_POLICY_RULE)
-                structlog.contextvars.bind_contextvars(
-                    audit_rights_change_run=CONSOLE_RUN_AUDIT_VALUE,
-                    audit_approval_auth=(
-                        console_run_sign_in.audit_payload(operator.sub)
-                        if console_run_sign_in is not None
-                        else None
-                    ),
-                )
             if verdict == PermissionVerdict.DENY:
                 duration_ms = _elapsed_ms(started)
                 # The row keeps the reason and its code (#5773), so the audit
@@ -5098,6 +5121,7 @@ async def _dispatch_now(
                     idempotency_key=idempotency_key,
                     reveal_secret=reveal_secret,
                     wait_reason=gate_reason,
+                    level_in_force=level_in_force,
                 )
             if verdict is not PermissionVerdict.AUTO_EXECUTE:
                 # Defensive fail-closed: only an explicit AUTO_EXECUTE proceeds

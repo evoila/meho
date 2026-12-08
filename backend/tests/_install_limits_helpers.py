@@ -99,7 +99,22 @@ async def _handler(target: Any, params: dict[str, Any]) -> dict[str, Any]:
     return {"ran": True}
 
 
+#: The nine facts of a fixture operation that changes nothing else. An operation that
+#: leaves out a fact is decided as before the policy model: no agent rule counts for it.
+DECLARED_FACTS: dict[str, Any] = {
+    "credential": "none",
+    "changes_rights": False,
+    "caller_address": False,
+    "runs_caller_code": False,
+    "turns_off_safeguard": False,
+    "interrupts_service": False,
+    "deletes": False,
+    "cannot_be_undone": False,
+}
+
+
 async def setup_ops(embedding: AsyncMock) -> None:
+    """``policy.apply`` and two fixture operations that declare all nine facts."""
     await register_policy_apply_operation(embedding_service=embedding)
     for op_id, level in (("inslim.vm.list", "safe"), ("inslim.vm.restart", "caution")):
         await register_typed_operation(
@@ -115,6 +130,8 @@ async def setup_ops(embedding: AsyncMock) -> None:
             when_to_use="Fixture group.",
             safety_level=level,
             embedding_service=embedding,
+            effect="read" if level == "safe" else "change",
+            **DECLARED_FACTS,
         )
 
 
@@ -299,11 +316,26 @@ async def tenant_import(tenant_id: uuid.UUID) -> tuple[dict[str, Any], dict[str,
     }
 
 
+async def approve_own_request(result: Any, operator: Operator) -> Any:
+    """The answer of a call after *operator* approved the own waiting request in the console.
+
+    An Admin's own change of rights in the web console waits like every
+    other call. The Admin then approves the request there, and it runs.
+    Every other answer comes back as it is.
+    """
+    waits = result.status == "awaiting_approval"
+    if not (waits and operator.web_session and operator.principal_kind is PrincipalKind.USER):
+        return result
+    return await approve(uuid.UUID(str(result.extras["approval_request_id"])), operator)
+
+
 async def dispatch_apply(operator: Operator, content: str) -> Any:
-    return await dispatch(
+    """Call ``policy.apply``; a console Admin also approves the own request, so it runs."""
+    result = await dispatch(
         operator=operator,
         connector_id=CONNECTOR,
         op_id=POLICY_APPLY_OP_ID,
         target=None,
         params=await apply_params(content),
     )
+    return await approve_own_request(result, operator)

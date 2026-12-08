@@ -98,8 +98,6 @@ class _Caller:
     #: The caller is an admin, so the one admin of the tenant is the caller.
     admin: bool = True
     #: Runs at once outside MEHO's own login realm, and in it.
-    at_once_outside: bool = False
-    at_once_inside: bool = False
 
     def operator(self) -> Operator:
         age = _OLD_SIGN_IN_AGE if self.old_sign_in else 5
@@ -118,11 +116,9 @@ class _Caller:
 
 _SERVICE = PrincipalKind.SERVICE
 _CALLERS = [
-    _Caller("tenant-admin-web-fresh", at_once_outside=True),
+    _Caller("tenant-admin-web-fresh"),
     _Caller("tenant-admin-web-old-sign-in", old_sign_in=True),
-    _Caller(
-        "platform-admin-web-fresh", platform_admin=True, at_once_outside=True, at_once_inside=True
-    ),
+    _Caller("platform-admin-web-fresh", platform_admin=True),
     _Caller("tenant-admin-token", web=False),
     _Caller("platform-admin-token", platform_admin=True, web=False),
     _Caller("tenant-admin-mcp", web=False, mcp=True),
@@ -205,7 +201,7 @@ async def _call(caller: _Caller) -> dict[str, Any]:
 @pytest.mark.parametrize("count", [_ONE, _TWO, _UNKNOWN])
 @pytest.mark.parametrize("login_realm", [True, False], ids=["login-realm", "another-realm"])
 @pytest.mark.parametrize("caller", _CALLERS, ids=[c.name for c in _CALLERS])
-async def test_who_runs_at_once_who_waits_and_when_the_note_shows(
+async def test_every_caller_waits_and_when_the_note_shows(
     keycloak: KeycloakConnector,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     admin_count: Any,
@@ -223,13 +219,7 @@ async def test_who_runs_at_once_who_waits_and_when_the_note_shows(
         put = _mount(mock, group=_PLAIN_GROUP)
         result = await _call(caller)
 
-    at_once = caller.at_once_inside if login_realm else caller.at_once_outside
-    if at_once:
-        assert result["status"] == "ok", result
-        assert put.called
-        assert await _requests() == []
-        return
-
+    # Every caller waits, also an admin in the web console with a fresh sign-in.
     assert result["status"] == "awaiting_approval", result
     assert not put.called
     assert len(await _requests()) == 1

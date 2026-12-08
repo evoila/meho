@@ -29,6 +29,7 @@ from meho_backplane.db.models import PermissionVerdict
 __all__ = [
     "RuleStamp",
     "deciding_rule",
+    "final_rule",
     "forget_rule",
     "keep_preview_rule",
     "keep_rule",
@@ -52,7 +53,10 @@ class RuleStamp:
 
     ``verdict`` is the evaluator's answer (``run``, ``wait`` or ``deny``)
     on a stamp the shadow kept. ``shadow`` is set only on a ``gate`` stamp:
-    the evaluator's rule when its answer was another one.
+    the evaluator's rule when its answer was another one. ``level`` is the
+    level in force the policy gate decided with, for the approval card
+    (``None`` when the card keeps the level of the operation's row). It is
+    not part of the label or of :meth:`as_json`.
     """
 
     source: str
@@ -62,6 +66,7 @@ class RuleStamp:
     decided: bool = False
     verdict: str | None = None
     shadow: RuleStamp | None = None
+    level: str | None = None
 
     def label(self) -> str:
         """The text for ``audit_log.policy_rule``, for example ``default:person.safe (shadow)``."""
@@ -107,6 +112,27 @@ def row_rule(kept: RuleStamp | None, verdict: PermissionVerdict) -> RuleStamp:
     """
     known = isinstance(verdict, PermissionVerdict)
     return deciding_rule(kept, _EVALUATOR_VERDICT.get(verdict, "deny") if known else "deny")
+
+
+def final_rule(
+    kept: RuleStamp | None, verdict: PermissionVerdict, step: RuleStamp | None
+) -> RuleStamp | None:
+    """The rule of the final answer *verdict* of a preview.
+
+    *kept* is the rule of the operation's own gate. *step* is the rule of
+    the step check that ran after it, or ``None``. When the gate's rule has
+    the answer *verdict*, it is the rule. When a step changed the answer,
+    the step's rule is the rule. Else the row names ``gate:<verdict>``, as
+    the row of the call does (:func:`row_rule`). ``None`` with no rule at all.
+    """
+    if kept is None and step is None:
+        return None
+    answer = _EVALUATOR_VERDICT.get(verdict, "deny")
+    if kept is not None and kept.verdict == answer:
+        return kept
+    if step is not None and step.verdict == answer:
+        return step
+    return row_rule(kept, verdict)
 
 
 def refused_rule(stamp: RuleStamp | None) -> RuleStamp | None:

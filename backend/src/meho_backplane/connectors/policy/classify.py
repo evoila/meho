@@ -8,9 +8,8 @@ A classification entry gives connectors, operation groups or operations
 category decides who may approve, so every such change is a change of
 rights:
 
-* an admin's call in the web console runs at once
-  (:mod:`~meho_backplane.operations.rights_change_console`);
-* every other call waits: the operation is ``dangerous`` and always waits
+* every call waits, also an admin's own call in the web console: the
+  operation is ``dangerous`` and always waits
   for approval, and a person approves each call: no standing grant and no
   run approval covers it (:func:`~meho_backplane.op_classes.declare_per_call_approval`);
 * every request carries the rights-change mark
@@ -24,15 +23,13 @@ rights:
   :func:`policy_classify_requester_refusal`. The policy gate checks this
   on every path, the approval card records who asked
   (:func:`~meho_backplane.connectors.policy.apply.record_policy_apply_requester`),
-  and the run checks it again. A run without an approval changes nothing,
-  unless an admin ran it in the web console.
+  and the run checks it again. A run without an approval changes nothing.
 
 The approval card shows how many operations the entry matches now, the
 first of them, and that a pattern also matches operations added later
 (:func:`build_policy_classify_preview`).
 
-The change runs after that approval, or at once for an admin in the web
-console. It is checked again when it runs
+The change runs after that approval. It is checked again when it runs
 (:func:`~meho_backplane.policy.store.set_classification`): an unknown
 category, or two entries of the same level that would give one operation
 different categories, refuse it and nothing is written.
@@ -108,11 +105,10 @@ CLASSIFY_NEEDS_PERSON: Final[str] = (
     "`meho connector classify` or the REST API with your own login."
 )
 
-#: Why a classification change did not run: it was not approved, and no admin ran it in the console.
+#: Why a classification change did not run: no admin approved it in the console.
 CLASSIFY_NEEDS_APPROVAL: Final[str] = (
-    "A classification change runs at once only for an admin in the web console. Any "
-    "other change waits until an admin approves it in the web console. Ask for the "
-    "change again."
+    "A classification change waits until an admin approves it in the web console. "
+    "Ask for the change again."
 )
 
 #: How many matched operations the approval card names; it counts the rest.
@@ -256,9 +252,9 @@ async def policy_classify(
     Op-id: ``policy.classify``. Targetless. The tenant comes from
     *operator*, never from *params*.
 
-    It runs after an approval, or at once for an admin in the web console
-    (:func:`~meho_backplane.operations.rights_change_console.runs_at_once_in_console`).
-    A run by the person who asked (also a re-run of a failed approved
+    It runs after an approval. The policy gate makes every call wait, also
+    an admin's own call in the web console. A run by the person who asked
+    (the admin approved their own request, or a re-run of a failed approved
     request) writes only for an admin in the web console. Any other run
     writes nothing. After an approval, the card's record of who asked is
     checked again: it must be a person.

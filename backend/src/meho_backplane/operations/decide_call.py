@@ -11,12 +11,15 @@ reads the facts of one call (:class:`CallFacts`) and answers with a
 The order:
 
 1. **Role refusals.** A person below the operation's role floor is refused
-   (rule ``model:role_floor``). An agent login and a service login are not
-   checked here: they wait or run by the model, and the person who approves
-   is checked at the approval. In a hosted agent run the person's floor
-   counts when the run's agent would run the call. An agent grant that
-   refuses the call refuses it (``model:agent_grant_refused``); one that
-   makes a ``safe`` call wait still does (``model:agent_grant_waits``). A call on a
+   (rule ``model:role_floor``). An agent login, a service login and a
+   hosted agent run below that role are not refused here: for them no agent
+   rule, no standing grant and no run approval counts, so the call waits
+   for a person who has the role, and the person who approves is checked at
+   the approval. In a hosted agent run the person's floor refuses a call
+   that would run with no person. An agent grant that refuses the call
+   refuses it (``model:agent_grant_refused``); a matching grant row that
+   says "needs approval" makes a ``safe`` call wait
+   (``model:agent_grant_waits``). A call on a
    high-risk target of an imported operation whose facts nobody confirmed
    and that has no preview is refused (``model:unconfirmed_on_high_risk``).
 2. **The level in force**
@@ -29,7 +32,10 @@ The order:
    from the call.
 3. **Run or wait** (:func:`~meho_backplane.policy.model.decide`): the level,
    the caller column, the role, the agent rules, the outer limits and the
-   operation rules of the stored policy files.
+   operation rules of the policy files. They are the stored files, or the
+   files the asker gives (:attr:`CallFacts.documents`): ``meho policy
+   explain --file`` and the import card ask about a file that is not
+   stored.
 4. **A cover.** A waiting call of a service login may run under a live
    standing grant or a live run approval, by level only: never at
    ``destructive``. A Keycloak write in MEHO's own login realm is the one
@@ -53,25 +59,32 @@ a delete counts at least as ``dangerous``.
 A hosted agent run asks twice: once for the caller, once for the run's
 agent in the ``service_agent`` column; the stricter answer wins.
 
-Every answer keeps the rule that decided (``model:<rule>``) for the audit
-row (:func:`~meho_backplane.policy.stamp.keep_rule`).
+A step of a multi-step operation is asked about with a row built in
+memory. Its facts are resolved once
+(:func:`~meho_backplane.operations.call_level.with_stored_facts`), and the
+level, the open-row check, the agent rules and the cover all read that
+row, so the step gets the answer of the same call made directly.
+
+Every answer names the rule that decided (``model:<rule>``) and the level
+in force (:class:`CallDecision`), and keeps both for the audit row and the
+approval card (:func:`~meho_backplane.policy.stamp.keep_rule`).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Final, cast
+from dataclasses import dataclass, replace
+from typing import Any, Final, NamedTuple, cast
 
 import structlog
 
 from meho_backplane.auth.caller_kind import caller_kind
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole, is_human_principal
-from meho_backplane.auth.permissions import resolve_verdict
+from meho_backplane.auth.permissions import matched_grant, resolve_verdict
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.operations._preview import has_blast_radius_preview
-from meho_backplane.operations.call_level import call_level, is_open_row
+from meho_backplane.operations.call_level import call_level, is_open_row, with_stored_facts
 from meho_backplane.operations.role_floors import role_floor_denial
 from meho_backplane.policy.approvals_part import Role, operation_rule_for
 from meho_backplane.policy.fixed_rules import fixed_rule_for
@@ -90,8 +103,11 @@ from meho_backplane.policy.stamp import RuleStamp, keep_rule
 from meho_backplane.targets.high_risk import is_high_risk
 
 __all__ = [
+    "ROLE_WAIT_NOTE",
     "RULE_TEXTS",
+    "CallDecision",
     "CallFacts",
+    "PolicyDocuments",
     "decide_call",
     "model_role",
 ]
@@ -121,8 +137,13 @@ RULE_TEXTS: Final[dict[str, str]] = {
     ),
     "model:standing_grant_runs": "a standing grant covers this call",
     "model:run_approval_runs": "a run approval covers this call",
-    "model:console_rights_change": "an Admin's own change of rights in the web console",
 }
+
+#: The end of the wait reason of an agent, a service login or a hosted run below the role.
+ROLE_WAIT_NOTE: Final[str] = (
+    "the caller's role is below the role this operation needs, so no agent rule, no "
+    "standing grant and no run approval counts; a person who has that role approves it"
+)
 
 _ROLE_OF: Final[dict[TenantRole, Role]] = {
     TenantRole.READ_ONLY: "Reader",
@@ -131,9 +152,23 @@ _ROLE_OF: Final[dict[TenantRole, Role]] = {
 }
 
 
+class PolicyDocuments(NamedTuple):
+    """The install's and the tenant's policy file (the tenant's is ``None`` when it has none)."""
+
+    install: Any
+    tenant: Any
+
+
 @dataclass(frozen=True)
 class CallFacts:
-    """What ``policy_gate`` knows about one call."""
+    """What ``policy_gate`` knows about one call.
+
+    *documents* are the policy files to decide with, in place of the stored
+    ones: a file that is not imported. *level* is the level in force of this
+    same call when the asker has worked it out already
+    (:func:`~meho_backplane.operations.call_level.call_level`): the import
+    card asks about one operation for several roles and two files.
+    """
 
     operator: Operator
     descriptor: EndpointDescriptor
@@ -142,6 +177,21 @@ class CallFacts:
     preview_hash: str | None = None
     params: dict[str, Any] | None = None
     decide_only: bool = False
+    documents: PolicyDocuments | None = None
+    level: LevelInForce | None = None
+
+
+class CallDecision(NamedTuple):
+    """The answer for one call: the verdict, its reason, the rule and the level in force.
+
+    *level* is ``None`` when the call was refused before the level was
+    worked out (an agent grant, an imported operation on a high-risk target).
+    """
+
+    verdict: PermissionVerdict
+    reason: str | None
+    rule: str
+    level: LevelInForce | None
 
 
 def model_role(operator: Operator) -> Role:
@@ -151,7 +201,7 @@ def model_role(operator: Operator) -> Role:
     return _ROLE_OF.get(operator.tenant_role, "Reader")
 
 
-async def _policy_documents(operator: Operator) -> tuple[Any, Any]:
+async def _policy_documents(operator: Operator) -> PolicyDocuments:
     """The install's and the tenant's stored policy files; the default file for the install."""
     from meho_backplane.policy.service import builtin_install_document
     from meho_backplane.policy.store import _documents
@@ -159,7 +209,7 @@ async def _policy_documents(operator: Operator) -> tuple[Any, Any]:
     async with get_sessionmaker()() as session:
         install, tenant = await _documents(session, operator.tenant_id)
     install_document = install.document if install is not None else builtin_install_document()
-    return install_document, tenant.document if tenant is not None else None
+    return PolicyDocuments(install_document, tenant.document if tenant is not None else None)
 
 
 def _unconfirmed_on_high_risk(descriptor: EndpointDescriptor, target: Any) -> bool:
@@ -178,6 +228,8 @@ class _Inputs:
     cells: PolicyCells
     limits: AgentLimits
     op_rule: Any
+    #: An agent, a service login or a hosted run whose role is below the operation's role.
+    below_role: bool = False
 
 
 def _ask(inputs: _Inputs, column: str, cover: Cover | None = None) -> ModelAnswer:
@@ -198,7 +250,19 @@ def _reason(rule: str, level: LevelInForce) -> str:
     return f"{text} (level in force: {level.level}; {', '.join(level.reasons)}; rule {rule})"
 
 
-def _stamp(rule: str, verdict: str) -> None:
+def _card_level(level: LevelInForce | None) -> str | None:
+    """The level in force for the approval card, or ``None`` to keep the row's own level.
+
+    The floor of an open row (``open_row_floor``) keeps its calls waiting as
+    before the policy model. It does not change who may approve them: the
+    card of such a call keeps the level of the operation's row.
+    """
+    if level is None or "open_row_floor" in level.reasons:
+        return None
+    return level.level
+
+
+def _stamp(rule: str, verdict: str, level: LevelInForce | None) -> None:
     source, _, rule_id = rule.partition(":")
     keep_rule(
         RuleStamp(
@@ -207,13 +271,14 @@ def _stamp(rule: str, verdict: str) -> None:
             text=RULE_TEXTS.get(rule, rule),
             decided=True,
             verdict=verdict,
+            level=_card_level(level),
         )
     )
 
 
-def _refuse(rule: str, reason: str) -> tuple[PermissionVerdict, str]:
-    _stamp(rule, "deny")
-    return PermissionVerdict.DENY, reason
+def _refuse(rule: str, reason: str, level: LevelInForce | None = None) -> CallDecision:
+    _stamp(rule, "deny", level)
+    return CallDecision(PermissionVerdict.DENY, reason, rule, level)
 
 
 def _agents(operator: Operator, actor_sub: str | None) -> list[Operator]:
@@ -250,10 +315,23 @@ async def _agent_grant_verdict(
 
 
 async def _agent_grant_waits(facts: CallFacts, actor_sub: str | None) -> bool:
-    """True when an agent grant row makes a ``safe`` call wait, as before the policy model."""
+    """True when a matching agent grant row says "needs approval" for a ``safe`` call.
+
+    Only the row's own answer counts. The role limit of the person behind
+    the agent makes no ``safe`` call wait: what is ``safe``, every caller
+    may run.
+    """
+    target = facts.target
+    target_id = getattr(target, "id", target) if target is not None else None
     for agent in _agents(facts.operator, actor_sub):
-        verdict, _ = await _agent_grant_verdict(agent, facts.descriptor, facts.target)
-        if verdict is PermissionVerdict.NEEDS_APPROVAL:
+        async with get_sessionmaker()() as session:
+            matched = await matched_grant(
+                session=session,
+                operator=agent,
+                op_id=facts.descriptor.op_id,
+                target_id=target_id,
+            )
+        if matched is not None and matched[0] is PermissionVerdict.NEEDS_APPROVAL:
             return True
     return False
 
@@ -275,9 +353,9 @@ async def _first_refusal(facts: CallFacts, actor_sub: str | None) -> tuple[str, 
 def _person_role_floor(facts: CallFacts) -> str | None:
     """Why a person below the operation's role may not run it, or ``None``.
 
-    The floor holds for people. An agent login waits or is refused by its
-    grant rows, and a service login waits or runs under a cover a person
-    made; the person who approves is checked at the approval.
+    The floor refuses people. An agent login or a service login below the
+    role waits for a person who has it (:attr:`_Inputs.below_role`); the
+    person who approves is checked at the approval.
     """
     operator = facts.operator
     if not is_human_principal(operator):
@@ -295,7 +373,7 @@ def _person_role_floor(facts: CallFacts) -> str | None:
     return f"{denial} (rule model:role_floor)"
 
 
-async def _cover(facts: CallFacts, inputs: _Inputs) -> tuple[Cover, str] | None:
+async def _cover(facts: CallFacts) -> tuple[Cover, str] | None:
     """A live standing grant or run approval that covers a waiting service call."""
     from meho_backplane.operations._validate import _grant_or_run_approval
     from meho_backplane.operations.grant_cover_check import grant_cover_refusal
@@ -339,9 +417,10 @@ async def _caller_answer(
     if (
         column == "service_agent"
         and facts.operator.principal_kind is PrincipalKind.SERVICE
+        and not inputs.below_role
         and _coverable(answer)
     ):
-        found = await _cover(facts, inputs)
+        found = await _cover(facts)
         if found is not None:
             covered = _ask(inputs, column, found[0])
             if covered.answer == "run":
@@ -362,50 +441,29 @@ async def _answer(
     return stricter(answer, own), cover_reason
 
 
-async def _console_answer(
-    facts: CallFacts, answer: ModelAnswer, level: LevelInForce
-) -> tuple[PermissionVerdict, str | None] | None:
-    """An Admin's own change of rights in the web console: run at once, refuse, or ``None``."""
-    from meho_backplane.operations._validate import _console_rights_verdict
-
-    console = await _console_rights_verdict(
-        facts.operator,
-        facts.descriptor,
-        facts.target,
-        facts.connector_id,
-        facts.params,
-        _reason(answer.rule, level),
-    )
-    if console is None:
-        return None
-    if console[0] is PermissionVerdict.DENY:
-        return _refuse("model:role_floor", console[1] or "")
-    _stamp("model:console_rights_change", "run")
-    return console
-
-
 async def _run(
-    facts: CallFacts, answer: ModelAnswer, cover_reason: str | None
-) -> tuple[PermissionVerdict, str | None]:
+    facts: CallFacts, answer: ModelAnswer, cover_reason: str | None, level: LevelInForce
+) -> CallDecision:
     from meho_backplane.operations._validate import _service_read_scope_denial
 
     if facts.operator.principal_kind is PrincipalKind.SERVICE and cover_reason is None:
         denial = await _service_read_scope_denial(operator=facts.operator, target=facts.target)
         if denial is not None:
-            return _refuse("model:read_scope", denial)
-    _stamp(answer.rule, "run")
-    return PermissionVerdict.AUTO_EXECUTE, cover_reason
+            return _refuse("model:read_scope", denial, level)
+    _stamp(answer.rule, "run", level)
+    return CallDecision(PermissionVerdict.AUTO_EXECUTE, cover_reason, answer.rule, level)
 
 
-async def _wait(
-    facts: CallFacts, answer: ModelAnswer, level: LevelInForce
-) -> tuple[PermissionVerdict, str | None]:
+async def _wait(facts: CallFacts, answer: ModelAnswer, inputs: _Inputs) -> CallDecision:
     from meho_backplane.operations._validate import CREDENTIAL_WAIT_NOTE, _null_target_park_hint
 
+    level = inputs.level
     reason = _reason(answer.rule, level)
     if "credential_call" in level.reasons:
         reason = f"{reason}; {CREDENTIAL_WAIT_NOTE}"
-    if (
+    if inputs.below_role:
+        reason = f"{reason}; {ROLE_WAIT_NOTE}"
+    elif (
         facts.operator.principal_kind is PrincipalKind.SERVICE
         and facts.connector_id is not None
         and _coverable(answer)
@@ -418,47 +476,51 @@ async def _wait(
         )
         if hint is not None:
             reason = f"{reason}; {hint}"
-    _stamp(answer.rule, "wait")
-    return PermissionVerdict.NEEDS_APPROVAL, reason
+    _stamp(answer.rule, "wait", level)
+    return CallDecision(PermissionVerdict.NEEDS_APPROVAL, reason, answer.rule, level)
 
 
-async def _inputs(facts: CallFacts) -> _Inputs:
+async def _inputs(facts: CallFacts, actor_sub: str | None) -> _Inputs:
+    operator, descriptor = facts.operator, facts.descriptor
     machine = (
-        facts.operator.principal_kind in (PrincipalKind.AGENT, PrincipalKind.SERVICE)
-        or resolve_actor_sub() is not None
+        operator.principal_kind in (PrincipalKind.AGENT, PrincipalKind.SERVICE)
+        or actor_sub is not None
     )
-    level = await call_level(
-        facts.operator.tenant_id, facts.descriptor, facts.target, facts.params, machine=machine
-    )
-    install_document, tenant_document = await _policy_documents(facts.operator)
-    cells, limits, _ = cells_of(install_document, tenant_document)
+    level = facts.level
+    if level is None:
+        level = await call_level(
+            operator.tenant_id, descriptor, facts.target, facts.params, machine=machine
+        )
+    documents = facts.documents or await _policy_documents(operator)
+    cells, limits, _ = cells_of(documents.install, documents.tenant)
+    below_role = machine and role_floor_denial(descriptor.op_id, operator.tenant_role) is not None
     return _Inputs(
         level=level,
-        role=model_role(facts.operator),
-        cells=PolicyCells.default() if is_open_row(facts.descriptor) else cells,
+        role=model_role(operator),
+        # No agent rule counts for an open row, and none below the operation's role.
+        cells=PolicyCells.default() if is_open_row(descriptor) or below_role else cells,
         limits=limits,
-        op_rule=operation_rule_for(facts.descriptor.op_id, install_document, tenant_document),
+        op_rule=operation_rule_for(descriptor.op_id, documents.install, documents.tenant),
+        below_role=below_role,
     )
 
 
-async def decide_call(facts: CallFacts) -> tuple[PermissionVerdict, str | None]:
-    """Run, wait or refuse for one call; see the module text."""
+async def decide_call(facts: CallFacts) -> CallDecision:
+    """Run, wait or refuse for one call, with the level in force; see the module text."""
     operator = facts.operator
     actor_sub = resolve_actor_sub()
+    # One row for the level, the open-row check, the agent rules and the cover.
+    facts = replace(facts, descriptor=await with_stored_facts(operator.tenant_id, facts.descriptor))
     refusal = await _first_refusal(facts, actor_sub)
     if refusal is not None:
         return _refuse(*refusal)
-    inputs = await _inputs(facts)
+    inputs = await _inputs(facts, actor_sub)
     own_column = column_of(caller_kind(operator, None)) or "personal_agent"
     floor = _person_role_floor(facts)
     if floor is not None and (actor_sub is None or _ask(inputs, "service_agent").answer == "run"):
         # A hosted agent run whose agent waits keeps waiting; the person who approves is checked.
-        return _refuse("model:role_floor", floor)
+        return _refuse("model:role_floor", floor, inputs.level)
     answer, cover_reason = await _answer(facts, inputs, own_column, actor_sub)
-    if answer.answer == "wait" and own_column == "person" and actor_sub is None:
-        console = await _console_answer(facts, answer, inputs.level)
-        if console is not None:
-            return console
     _log.info(
         "policy_gate_decided",
         operator_sub=operator.sub,
@@ -477,5 +539,5 @@ async def decide_call(facts: CallFacts) -> tuple[PermissionVerdict, str | None]:
     ):
         answer = ModelAnswer("wait", "model:agent_grant_waits")
     if answer.answer == "run":
-        return await _run(facts, answer, cover_reason)
-    return await _wait(facts, answer, inputs.level)
+        return await _run(facts, answer, cover_reason, inputs.level)
+    return await _wait(facts, answer, inputs)

@@ -93,7 +93,7 @@ _FIELDS = {
 
 @pytest.mark.asyncio
 async def test_code_matches_the_checked_in_table() -> None:
-    actual = build_rows(await register_all_descriptors())
+    actual = await build_rows(await register_all_descriptors())
     if os.environ.get(WRITE_ENV) == "1":
         _TABLE.write_text(render(actual), encoding="utf-8")
     expected = json.loads(_TABLE.read_text(encoding="utf-8"))
@@ -116,9 +116,9 @@ async def test_a_local_grant_rule_does_not_change_the_table(
     monkeypatch.setenv("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", "*")
     get_settings.cache_clear()
     descriptors = await register_all_descriptors()
-    assert build_rows(descriptors) != json.loads(_TABLE.read_text(encoding="utf-8"))
+    assert await build_rows(descriptors) != json.loads(_TABLE.read_text(encoding="utf-8"))
     _use_built_in_settings(monkeypatch)
-    assert build_rows(descriptors) == json.loads(_TABLE.read_text(encoding="utf-8"))
+    assert await build_rows(descriptors) == json.loads(_TABLE.read_text(encoding="utf-8"))
 
 
 def test_the_checked_in_table_is_sorted_and_whole() -> None:
@@ -158,8 +158,9 @@ def _made_up(op_id: str, *, cannot_be_undone: bool, deletes: bool) -> EndpointDe
     )
 
 
-def test_each_row_reads_cannot_be_undone_and_deletes_from_their_own_column() -> None:
-    rows = build_rows(
+@pytest.mark.asyncio
+async def test_each_row_reads_cannot_be_undone_and_deletes_from_their_own_column() -> None:
+    rows = await build_rows(
         [
             _made_up("table-demo.widget.a-reset", cannot_be_undone=True, deletes=False),
             _made_up("table-demo.widget.b-remove", cannot_be_undone=False, deletes=True),

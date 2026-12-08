@@ -3,14 +3,19 @@
 
 """Entries of a run approval that each wait for a person.
 
-A run approval never covers an operation that reads, writes or makes a
-credential. A new request that lists one is refused. A request made before
-this rule can still list one: the answer of show and approve names the
-entry in ``entries_that_wait`` when its calls wait for a person, so the
-add-on that asks and the person who approves both see it. A read that
-returns no secret value runs at once and gets no note. A read that shows a
-secret only with ``reveal_secret`` (``vault.kv.read``) gets a note that
-says only those calls wait.
+The answer of show and approve names an entry in ``entries_that_wait``
+when a run approval does not cover its calls, so the add-on that asks and
+the person who approves both see it.
+
+An operation that declares all nine facts is covered by its level in
+force, the check a request passes
+(:func:`~meho_backplane.operations.service_grants.cover_refusal_by_level`).
+It gets a note when that check refuses it now, for example after a raise
+of its level. An operation that leaves out a fact keeps the class rule: a
+run approval never covers one that reads, writes or makes a credential. A
+read that returns no secret value runs at once and gets no note. A read
+that shows a secret only with ``reveal_secret`` (``vault.kv.read``) gets a
+note that says only those calls wait.
 """
 
 from __future__ import annotations
@@ -18,13 +23,18 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 
+from meho_backplane.operations.attribute_rules import leaves_out_a_fact
 from meho_backplane.operations.credential_read import has_credential_read_floor
 from meho_backplane.operations.run_approval_schemas import (
     RunApprovalEntry,
     RunApprovalRead,
     RunApprovalWaitNote,
 )
-from meho_backplane.operations.service_grants import credential_call_waits, only_uses_credential
+from meho_backplane.operations.service_grants import (
+    cover_refusal_by_level,
+    credential_call_waits,
+    only_uses_credential,
+)
 
 __all__ = ["wait_notes", "with_wait_notes"]
 
@@ -34,11 +44,11 @@ async def wait_notes(
 ) -> list[RunApprovalWaitNote]:
     """The entries of *entries* whose calls wait for a person under a run approval.
 
-    The call gate (``run_approval_gate.consult_and_record_run_approval``)
-    never lets a run approval cover a call that reads, writes or makes a
-    credential. Such a call waits when
-    :func:`~meho_backplane.operations.service_grants.credential_call_waits`
-    says so, with the class stored on the operation's row when MEHO finds it.
+    See the module text: the level check for an operation that declares all
+    nine facts, and the class rule
+    (:func:`~meho_backplane.operations.service_grants.credential_call_waits`,
+    with the class stored on the operation's row when MEHO finds it) for
+    one that leaves out a fact.
     """
     from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 
@@ -53,7 +63,12 @@ async def wait_notes(
             op_id=entry.op_id,
         )
         stored_class = getattr(descriptor, "op_class", None) if descriptor is not None else None
-        reason = _wait_reason(entry.op_id, stored_class)
+        if descriptor is not None and not leaves_out_a_fact(descriptor):
+            reason = await cover_refusal_by_level(
+                tenant_id, entry.op_id, descriptor, cover="run approval"
+            ) or _reveal_note(entry.op_id, stored_class)
+        else:
+            reason = _wait_reason(entry.op_id, stored_class)
         if reason is None:
             continue
         notes.append(
@@ -78,10 +93,15 @@ def _wait_reason(op_id: str, stored_class: str | None) -> str | None:
         return (
             f"op {op_id!r} {action}. A run approval never covers it: each call waits for a person"
         )
+    return _reveal_note(op_id, stored_class)
+
+
+def _reveal_note(op_id: str, stored_class: str | None) -> str | None:
+    """The note for a read that shows a secret only with ``reveal_secret``, or ``None``."""
     if has_credential_read_floor(op_id, reveal_secret=True, stored_op_class=stored_class):
         return (
-            f"op {op_id!r} reads a credential. A run approval never covers it: "
-            "each call with reveal_secret waits for a person"
+            f"op {op_id!r} reads a credential. A run approval never covers a call with "
+            "reveal_secret: each such call waits for a person"
         )
     return None
 

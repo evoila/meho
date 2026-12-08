@@ -6,8 +6,8 @@
   "always wait" mark of one operation, one group, one connector, or many
   operations by pattern. Step 1 is the dry run (``Show what changes``):
   every matched operation with its values before and after; nothing is
-  written. Step 2 (in the dry-run result) makes the change: a change of
-  rights that a tenant admin makes in the console runs at once.
+  written. Step 2 (in the dry-run result) asks for the change. It is a
+  change of rights, so it waits until an admin approves it in the console.
 
   Context contract:
     * ``enabled``    -- bool: classification is on (POLICY_CLASSIFICATION

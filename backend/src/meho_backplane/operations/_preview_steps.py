@@ -64,6 +64,7 @@ from meho_backplane.operations.deny_reasons import (
 )
 from meho_backplane.operations.governed_subops import governed_subops_for, steps_declared
 from meho_backplane.operations.op_policy import apply_step_policy, writes_a_credential
+from meho_backplane.policy.stamp import forget_rule, keep_rule, take_rule
 from meho_backplane.settings import get_settings
 
 __all__ = [
@@ -145,9 +146,12 @@ async def preview_step_verdict(
 
     ``None`` also when the operation lists no steps. A denied step gives
     ``DENY``; else a step that waits gives ``NEEDS_APPROVAL``. The reason
-    names the steps. The steps come from :func:`_write_steps`.
+    names the steps. The steps come from :func:`_write_steps`. The kept rule
+    (:func:`~meho_backplane.policy.stamp.take_rule`) is then the rule of the
+    step that decided: the denied step, or the first step that waits.
     """
     waiting: list[str] = []
+    waiting_rule = None
     for step_op_id in _write_steps(op_id):
         verdict, reason = await _step_verdict(
             operator=operator, step_op_id=step_op_id, connector_id=connector_id, target=target
@@ -155,9 +159,14 @@ async def preview_step_verdict(
         if verdict is PermissionVerdict.DENY:
             return verdict, f"the step {step_op_id} is denied: {reason or 'denied'}"
         if verdict is PermissionVerdict.NEEDS_APPROVAL:
+            if not waiting:
+                waiting_rule = take_rule()
             waiting.append(step_op_id)
+    forget_rule()
     if not waiting:
         return None
+    if waiting_rule is not None:
+        keep_rule(waiting_rule)
     return PermissionVerdict.NEEDS_APPROVAL, (
         f"these steps have no grant: {', '.join(waiting)}. When the call "
         "runs one of them, that step waits for approval"

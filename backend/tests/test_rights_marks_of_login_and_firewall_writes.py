@@ -158,7 +158,7 @@ async def test_the_approval_answers_stay_the_same_with_the_switch_off_or_on(
     ]
     actual = [
         row
-        for row in build_rows(await register_all_descriptors())
+        for row in await build_rows(await register_all_descriptors())
         if row["op_id"] in _RIGHTS_WRITES
     ]
     assert len(expected) == len(_RIGHTS_WRITES)

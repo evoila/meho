@@ -1866,55 +1866,25 @@ operation is refused for everyone (`rights_change_required`): a run
 approval list never covers a change of rights. A list knows the operation
 but not the realm, so every registered group or role operation counts.
 
-**An admin's own call in the web console runs at once.**
-`operations/rights_change_console.py` decides it in the policy gate
-(`_non_agent_verdict` in `operations/_validate.py`). The call runs at once
-when all of this holds:
+**An admin's own call in the web console waits like every other call.**
+The policy gate has no rule of its own for a change of rights in the web
+console: the call gets the answer of its level in force
+(`operations/decide_call.py`). So it waits, and the admin approves it in
+the web console; the admin may be the person who asked (see above). In
+MEHO's own login realm only a platform admin approves it
+(`check_grant_approval`). `operations/rights_change_console.py` keeps
+`params_write_credential` (with the check a connector registers with
+`register_credential_params_check`; the Keycloak writes register
+`carries_credential`, which looks for keys such as a client's `secret`, a
+user's `credentials` or a `password`), `register_no_login_realm_op`, and
+`console_check`, which only the shadow run of the old evaluator asks.
 
-- the operation is registered with `register_rights_change_op` or
-  `register_grant_op` (`is_rights_change_op`);
-- it is not `destructive`, it has no "always wait" mark
-  (`policy_always_wait`, from an override or a classification rule), and
-  it does not read, write or make a credential (`credential_call_waits`).
-  Its params carry no credential either (`params_write_credential`, with
-  the check a connector registers with `register_credential_params_check`;
-  the Keycloak writes register `carries_credential`, which looks for keys
-  such as a client's `secret`, a user's `credentials` or a `password`).
-  Those always wait. A change of
-  rights only by its params (`register_rights_change_check`, for example a
-  `secret.move` with a `keycloak:` side) always waits too;
-- the caller is a person with a web session and an admin
-  (`may_approve_rights_change`). A token call (command line, REST, MCP),
-  also the admin's own token, an agent, a service login, a hosted agent
-  run (the stricter of the caller and the agent) and an Operator wait.
-
-Before it runs, `console_check` runs the operation's check before a wait
-(`park_check_refusal`); a refusal there is a `deny`. Then the call waits,
-as every other change of rights does, when:
-
-- the console session lacks the sign-in a console approve needs
-  (`has_web_approval_sign_in` in `ui/routes/approvals/sign_in.py`, the
-  same rule as `web_approval_auth`: a fresh sign-in, and the approval
-  sign-in level where `APPROVAL_SIGN_IN_LEVEL` asks for it). The session
-  id is `Operator.web_session_id`;
-- the approval card, built against the live system (`live_card`), does
-  not build, or does not say who the change gives rights to: a
-  `register_grant_op` operation needs the `grant` block. Outside the login
-  realm the block must name the one login or group of the change; in the
-  login realm the block's realm facts are enough. Only an operation
-  registered with `register_no_login_realm_op` (`policy.apply`,
-  `policy.classify`, `policy.op_edit`, `policy.op_remove_override`) needs
-  no such block.
-
-Then `may_make_alone` runs the check of who may make the change on that
-card, the same rule as `check_grant_approval` on approve. When the admin
-may not make it alone (in the login realm: an admin who is not a platform
-admin), the call waits, and a platform admin approves it. In the login
+In the login
 realm the guard of `connectors/keycloak/ops_meho_own_login_guard.py`
 refuses many of these writes first, before any wait (a delete or most
 changes of a client MEHO signs in with, a new mapper on it, most realm
 keys), and no approval lets them run. A change that can change the
-approval sign-in and that the guard lets through never runs alone and
+approval sign-in and that the guard lets through
 is never approved by the login that asked or by a person behind it
 (`people_behind`): a connector registers a check
 of such a request with `register_approval_sign_in_check`
@@ -1931,17 +1901,11 @@ Keycloak admin API (`KEYCLOAK_ADMIN_CLIENT_ID`), compared without letter
 case. The key
 `asked_in_web_console` of `proposed_effect` is internal
 (`INTERNAL_EFFECT_KEYS` in `operations/_preview.py`): no approval response
-returns it. The dispatcher
-marks the audit row of a call that runs at once with `rights_change_run: admin_in_web_console`
-(an `audit_*` context key), and sets its `policy_rule` column to
-`default:rights_change.admin_in_web_console` (`CONSOLE_RUN_POLICY_RULE`),
-so the main columns show that no second person approved. The policy evaluator has the same rule
-(`admin_console_rights_change`, mark `rights_change`, lookups
-`rights_change_refusal` and `rights_change_waits`).
+returns it.
 
 `policy.apply` and `policy.classify` check again in the handler: a run
-without an approval, or a run by the person who asked (also a re-run of a
-failed approved request), writes only for an admin in the web console.
+by the person who asked (the admin approved the own request, or a re-run
+of a failed approved request) writes only for an admin in the web console.
 
 **Who sets the mark.**
 
@@ -2073,9 +2037,9 @@ there.
   not counted, in line with the guard for the last platform admin, which
   also counts only the people who have the rights from a group.
 - The fix of the `meho doctor` line "approval sign-in" says who runs
-  `keycloak.authflow.ensure_approval_flow`: a platform admin in the web
-  console runs it at once; asked with a token, it waits and a second
-  platform admin approves it.
+  `keycloak.authflow.ensure_approval_flow`: the call waits. Asked in the
+  web console, the platform admin approves the own request there; asked
+  with a token, a second platform admin approves it.
 - The note for each number of admins (`only_admin_note`):
 
   | Admins | Note |
@@ -7052,7 +7016,7 @@ Full design: [`service-principal-grants.md`](service-principal-grants.md).
 
 ## Sandbox mode (#4622)
 
-Since release 0.50, MEHO makes no delete grant, and migration `0204`
+Since release 0.50, MEHO makes no delete grant, and migration `0205`
 ended every live one at the first start. The text below describes sandbox
 mode before release 0.50.
 

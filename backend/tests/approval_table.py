@@ -27,9 +27,12 @@ preview fact of ``has_blast_radius_preview`` and the declared steps of a
 multi-step operation): ``normal`` for a normal target, ``high_risk`` for a
 high-risk target, and ``every_call_waits`` when every call waits for a person.
 ``answer`` gives, for each caller column (``person``, ``personal_agent``,
-``service_agent``), what the call gets for an Operator with no grant on a
-normal target under the default policy file: ``run``, ``wait`` or ``refuse``.
-``rule`` names the rule that gave each answer (``model:*``).
+``service_agent``), what the call gets for an Operator with no grant, with
+no target and no params, under the default policy file: ``run``, ``wait``
+or ``refuse``. ``rule`` names the rule that gave each answer (``model:*``,
+or ``gate:*`` for a refusal in front of the model). Both come from the
+policy gate itself (``gate_decision`` in ``operations/_validate.py``), the
+function a real call asks.
 ``tests/cross/test_approval_table_snapshot.py`` fails when the code and the file
 differ. The CI job "Secret hiding compared with the base branch" also judges
 the file against the base branch (``scripts/ci/approval_table_judge.py``).
@@ -49,6 +52,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -57,24 +61,22 @@ from unittest.mock import AsyncMock
 
 from sqlalchemy import select
 
-from meho_backplane.auth.operator import TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor
+from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.operations._preview import has_blast_radius_preview
+from meho_backplane.operations._validate import gate_decision
 from meho_backplane.operations.attribute_rules import facts_of, lowest_level
+from meho_backplane.operations.decide_call import CallFacts, PolicyDocuments
 from meho_backplane.operations.governed_subops import governed_subops_for
-from meho_backplane.operations.role_floors import (
-    has_requester_check,
-    role_floor_denial,
-    role_floor_for,
-)
+from meho_backplane.operations.role_floors import has_requester_check, role_floor_for
 from meho_backplane.operations.service_grants import never_covered_reason
 from meho_backplane.operations.typed_register import run_typed_op_registrars
-from meho_backplane.policy.approvals_part import operation_rule_for
 from meho_backplane.policy.level import LevelInForce, Step, level_in_force
-from meho_backplane.policy.model import CallerColumn, cells_of, decide
+from meho_backplane.policy.model import CallerColumn
 from meho_backplane.policy.service import builtin_install_document
+from meho_backplane.policy.stamp import forget_rule
 from meho_backplane.policy.store import connector_id_of
 from meho_backplane.settings import get_settings
 
@@ -197,40 +199,63 @@ def _level_in_force(normal: LevelInForce, high_risk: LevelInForce) -> dict[str, 
 
 _COLUMNS: tuple[CallerColumn, ...] = ("person", "personal_agent", "service_agent")
 
+#: The tenant of the made-up callers that the table asks the gate with.
+_TABLE_TENANT = uuid.UUID("00000000-0000-4000-8000-0000000a11ce")
 
-def _answers(descriptor: EndpointDescriptor, normal: LevelInForce) -> dict[str, dict[str, str]]:
-    """``answer`` and ``rule`` for each caller column: an Operator with no grant, normal target.
+_ANSWER_OF: dict[PermissionVerdict, str] = {
+    PermissionVerdict.AUTO_EXECUTE: "run",
+    PermissionVerdict.NEEDS_APPROVAL: "wait",
+    PermissionVerdict.DENY: "refuse",
+}
 
-    The policy is the default policy file. A role floor above Operator refuses
-    a person, in the web console and with a token (``personal_agent``). A
-    service login is not checked for the floor: its call waits or runs by the
-    model, and the person who approves needs the role.
+
+def table_caller(column: CallerColumn, role: TenantRole = TenantRole.OPERATOR) -> Operator:
+    """A made-up login of *role* with no grant, for the caller column *column*.
+
+    ``person`` is a person in the web console, ``personal_agent`` a person
+    who calls with a token, ``service_agent`` a service login.
     """
-    document = builtin_install_document()
-    cells, limits, _ = cells_of(document, None)
-    op_rule = operation_rule_for(descriptor.op_id, document, None)
-    decided = {
-        column: decide(
-            normal.level,
-            column,
-            "Operator",
-            cells,
-            limits,
-            op_rule,
-            None,
-            always_waits=normal.always_waits,
+    service = column == "service_agent"
+    return Operator(
+        sub=f"table-{column}",
+        tenant_id=_TABLE_TENANT,
+        tenant_role=role,
+        principal_kind=PrincipalKind.SERVICE if service else PrincipalKind.USER,
+        client_id=f"table-{column}" if service else None,
+        web_session=column == "person",
+        raw_jwt="",
+        in_code_kind=None if service else column,
+    )
+
+
+async def _answers(descriptor: EndpointDescriptor) -> dict[str, dict[str, str]]:
+    """``answer`` and ``rule`` for each caller column, from the policy gate.
+
+    An Operator with no grant asks about a call with no target and no
+    params, under the default policy file. The gate only decides: it writes
+    nothing.
+    """
+    documents = PolicyDocuments(builtin_install_document(), None)
+    answers: dict[str, str] = {}
+    rules: dict[str, str] = {}
+    for column in _COLUMNS:
+        decision = await gate_decision(
+            CallFacts(
+                operator=table_caller(column),
+                descriptor=descriptor,
+                target=None,
+                connector_id=connector_id_of(descriptor),
+                decide_only=True,
+                documents=documents,
+            )
         )
-        for column in _COLUMNS
-    }
-    answers = {column: answer.answer for column, answer in decided.items()}
-    rules = {column: answer.rule for column, answer in decided.items()}
-    if role_floor_denial(descriptor.op_id, TenantRole.OPERATOR) is not None:
-        for column in ("person", "personal_agent"):
-            answers[column], rules[column] = "refuse", "model:role_floor"
+        answers[column] = _ANSWER_OF[decision.verdict]
+        rules[column] = decision.rule
+    forget_rule()
     return {"answer": answers, "rule": rules}
 
 
-def build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
+async def build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
     """One row for each built-in descriptor, sorted by operation id, then connector id."""
     rows: list[Row] = []
     built_in = [descriptor for descriptor in descriptors if descriptor.tenant_id is None]
@@ -254,7 +279,7 @@ def build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
                 **asdict(facts_of(descriptor)),
                 "level_by_table": lowest_level(facts_of(descriptor)).level,
                 "level_in_force": _level_in_force(normal, high_risk),
-                **_answers(descriptor, normal),
+                **await _answers(descriptor),
             }
         )
     return sorted(rows, key=lambda row: (row["op_id"], row["connector_id"]))

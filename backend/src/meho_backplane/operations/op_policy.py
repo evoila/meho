@@ -1057,7 +1057,7 @@ async def apply_policy_edit(
 
     An edit stores only a risk level, because the policy gate reads only
     that. "Approval on" (*requires_approval* true) is stored as a raise to
-    ``destructive``, the way migration 0204 converts the edits of earlier
+    ``destructive``, the way migration 0205 converts the edits of earlier
     releases: every call of the operation then needs a person. "Approval
     off" passes the checks of who may ask for it and stores no approval
     flag. It ends this scope's raise to ``destructive`` (what "approval on"

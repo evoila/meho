@@ -32,7 +32,7 @@ import hmac
 import json
 import os
 from collections.abc import Callable
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 import structlog
 from jsonschema import Draft202012Validator
@@ -46,12 +46,6 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.operations._errors import _sanitize_free_text
 from meho_backplane.operations._param_errors import describe_violation
-from meho_backplane.operations.rights_change_console import (
-    CONSOLE_RUN_REASON,
-    console_check,
-    keep_console_run_sign_in,
-    runs_at_once_in_console,
-)
 from meho_backplane.operations.role_floors import (
     reader_change_denial,
     requester_change_denial,
@@ -59,6 +53,9 @@ from meho_backplane.operations.role_floors import (
 )
 from meho_backplane.policy.stamp import RuleStamp, forget_rule, keep_rule
 from meho_backplane.settings import get_settings
+
+if TYPE_CHECKING:
+    from meho_backplane.operations.decide_call import CallDecision, CallFacts, PolicyDocuments
 
 # Read-class HTTP verbs.
 _READ_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD"})
@@ -77,6 +74,7 @@ __all__ = [
     "compute_params_hash",
     "compute_value_fingerprint",
     "derive_install_key",
+    "gate_decision",
     "ingested_schema_for_validation",
     "params_check_errors",
     "params_errors",
@@ -660,39 +658,6 @@ async def _service_read_scope_denial(*, operator: Operator, target: Any) -> str 
     return await read_scope_denial(operator=operator, target=target)
 
 
-async def _console_rights_verdict(
-    operator: Operator,
-    descriptor: EndpointDescriptor,
-    target: Any,
-    connector_id: str | None,
-    params: dict[str, Any] | None,
-    gate_reason: str | None,
-) -> tuple[PermissionVerdict, str | None] | None:
-    """An admin's change of rights in the web console: run at once, deny, or ``None``.
-
-    ``None`` when the call would not wait (*gate_reason* is ``None``), is no
-    such change, or waits all the same.
-    See :mod:`~meho_backplane.operations.rights_change_console`.
-    """
-    if gate_reason is None or not runs_at_once_in_console(operator, descriptor, params=params):
-        return None
-    check = await console_check(
-        operator, connector_id=connector_id, descriptor=descriptor, target=target, params=params
-    )
-    if check.refusal is not None:
-        return PermissionVerdict.DENY, check.refusal
-    if check.waits:
-        return None
-    keep_console_run_sign_in(check.sign_in)
-    _log.info(
-        "policy_gate_rights_change_console_run",
-        operator_sub=operator.sub,
-        tenant_id=str(operator.tenant_id),
-        op_id=descriptor.op_id,
-    )
-    return PermissionVerdict.AUTO_EXECUTE, CONSOLE_RUN_REASON
-
-
 def _reader_change_denial(
     operator: Operator, descriptor: EndpointDescriptor, params: dict[str, Any] | None
 ) -> str | None:
@@ -751,8 +716,10 @@ REFUSALS_BEFORE_MODEL: Final[dict[str, str]] = {
 }
 
 
-def _refused_before_model(rule_id: str, reason: str) -> tuple[PermissionVerdict, str]:
+def _refused_before_model(rule_id: str, reason: str) -> CallDecision:
     """Refuse a call before the policy model, and keep the rule ``gate:<rule_id>`` for the row."""
+    from meho_backplane.operations.decide_call import CallDecision
+
     keep_rule(
         RuleStamp(
             source="gate",
@@ -762,7 +729,7 @@ def _refused_before_model(rule_id: str, reason: str) -> tuple[PermissionVerdict,
             verdict="deny",
         )
     )
-    return PermissionVerdict.DENY, reason
+    return CallDecision(PermissionVerdict.DENY, reason, f"gate:{rule_id}", None)
 
 
 async def policy_gate(
@@ -774,6 +741,7 @@ async def policy_gate(
     preview_hash: str | None = None,
     params: dict[str, Any] | None = None,
     decide_only: bool = False,
+    documents: PolicyDocuments | None = None,
 ) -> tuple[PermissionVerdict, str | None]:
     """The one policy gate of every call: run at once, wait for a person, or refuse.
 
@@ -782,7 +750,34 @@ async def policy_gate(
     :attr:`~meho_backplane.db.models.PermissionVerdict.NEEDS_APPROVAL` (wait;
     the dispatcher writes an approval request) or
     :attr:`~meho_backplane.db.models.PermissionVerdict.DENY` (refuse, with
-    the reason).
+    the reason). The answer is the one of :func:`gate_decision`.
+
+    ``decide_only`` returns the answer and writes nothing: a grant that
+    would cover the call is reported but not used. ``preview_hash`` and
+    ``params`` go to the decision; *params* also go to the requester check.
+    *documents* are policy files to decide with in place of the stored ones
+    (``meho policy explain --file``). The kept rule also holds the level in
+    force of the decision (:attr:`~meho_backplane.policy.stamp.RuleStamp.level`).
+    """
+    from meho_backplane.operations.decide_call import CallFacts
+
+    decision = await gate_decision(
+        CallFacts(
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            connector_id=connector_id,
+            preview_hash=preview_hash,
+            params=params,
+            decide_only=decide_only,
+            documents=documents,
+        )
+    )
+    return decision.verdict, decision.reason
+
+
+async def gate_decision(facts: CallFacts) -> CallDecision:
+    """The answer of the policy gate for *facts*, with the rule and the level in force.
 
     Three refusals run first: an agent login that MEHO revoked, a caller who
     may not ask for this call at all (a Reader who asks for a change, the
@@ -794,10 +789,13 @@ async def policy_gate(
     that decided for the audit row
     (:func:`~meho_backplane.policy.stamp.take_rule`).
 
-    ``decide_only`` returns the answer and writes nothing: a grant that
-    would cover the call is reported but not used. ``preview_hash`` and
-    ``params`` go to the decision; *params* also go to the requester check.
+    Every place that needs the answer of a call asks here: a call, a
+    preview, ``meho policy explain``, the import card of a policy file and
+    the approval table.
     """
+    from meho_backplane.operations.decide_call import decide_call
+
+    operator, descriptor, params = facts.operator, facts.descriptor, facts.params
     forget_rule()
     revoked = await _revoked_agent_denial(operator)
     if revoked is not None:
@@ -808,22 +806,10 @@ async def policy_gate(
     requester_denial = _requester_denial(operator, descriptor, params)
     if requester_denial is not None:
         return _refused_before_model("requester_check", requester_denial)
-    profile_denial = await _profile_denial(operator, descriptor, connector_id, target)
+    profile_denial = await _profile_denial(operator, descriptor, facts.connector_id, facts.target)
     if profile_denial is not None:
         return _refused_before_model("mcp_profile", profile_denial)
-    from meho_backplane.operations.decide_call import CallFacts, decide_call
-
-    return await decide_call(
-        CallFacts(
-            operator=operator,
-            descriptor=descriptor,
-            target=target,
-            connector_id=connector_id,
-            preview_hash=preview_hash,
-            params=params,
-            decide_only=decide_only,
-        )
-    )
+    return await decide_call(facts)
 
 
 async def _revoked_agent_denial(operator: Operator) -> str | None:

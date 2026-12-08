@@ -3,10 +3,8 @@
 
 """Behavioural tests for ``POST /api/v1/policy/explain`` (``meho policy explain``).
 
-* One answer per verdict: run, wait, deny. Each names today's answer and,
-  with ``POLICY_ENGINE_SHADOW`` on, the evaluator's rules in order and
-  the floor that decided.
-* With the switch off, the answer is today's answer only.
+* One answer per verdict: run, wait, deny. The policy gate alone gives it,
+  with ``POLICY_ENGINE_SHADOW`` on and off; the answer has no evaluator part.
 * A policy file that is not imported changes the answer and names its
   entries as ``file:...``; nothing is stored.
 * A stored approval request answers with the rule stored on it.
@@ -36,7 +34,7 @@ from meho_backplane.main import app
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.policy.classification import ClassificationEntry
-from meho_backplane.policy.explain import FILE_NEEDS_CLASSIFICATION, _entry_view, _wait_path
+from meho_backplane.policy.explain import FILE_NEEDS_CLASSIFICATION, _entry_view
 from meho_backplane.policy.explain_asker import READ_ONLY_CANNOT_CALL
 from meho_backplane.settings import get_settings
 
@@ -146,7 +144,7 @@ async def _count(model: Any, *where: Any) -> int:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("shadow")
-async def test_run_names_the_rules_in_order(client: TestClient, embedding: AsyncMock) -> None:
+async def test_run_is_the_answer_of_the_gate(client: TestClient, embedding: AsyncMock) -> None:
     await _setup(embedding)
     key = make_rsa_keypair("kid-expl-run")
     with respx.mock as r:
@@ -158,12 +156,8 @@ async def test_run_names_the_rules_in_order(client: TestClient, embedding: Async
     assert body["decided_by"] == "today"
     assert body["approvers"] is None
     assert body["today"] == {"verdict": "run", "policy_verdict": "auto-execute", "reason": None}
-    evaluator = body["evaluator"]
-    assert evaluator["verdict"] == "run"
-    assert evaluator["same_as_today"] is True
-    assert evaluator["floor"] is None
-    assert evaluator["rule"]["rule_id"] == "person.safe"
-    assert [rule["rule_id"] for rule in evaluator["rules"]] == ["person.safe"]
+    # The answer comes from the policy gate alone: it has no evaluator part.
+    assert "evaluator" not in body
     assert body["asker"] == {
         "me": False,
         "kind": "user",
@@ -188,8 +182,7 @@ async def test_wait_names_who_may_approve(client: TestClient, embedding: AsyncMo
         "rule": "default",
         "floor": None,
     }
-    assert token_call["evaluator"]["verdict"] == "wait"
-    assert token_call["evaluator"]["floor"]["rule_id"] == "token_runs_only_safe"
+    assert "model:waits_for_person" in token_call["today"]["reason"]
     # The same person in the web interface runs a caution call at once.
     assert web_call["answer"] == "run", web_call
     assert web_call["asker"]["via"] == "web"
@@ -197,7 +190,7 @@ async def test_wait_names_who_may_approve(client: TestClient, embedding: AsyncMo
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("shadow")
-async def test_a_destructive_call_waits_on_a_floor(
+async def test_a_destructive_call_waits_by_the_fixed_rule(
     client: TestClient, embedding: AsyncMock
 ) -> None:
     await _setup(embedding)
@@ -207,9 +200,7 @@ async def test_a_destructive_call_waits_on_a_floor(
         body = _ask(client, _token(key), **_groups(_DESTRUCTIVE, "Admins", via="web")).json()
     assert body["answer"] == "wait", body
     assert body["approvers"]["groups"] == ["MEHO-Admins"]
-    floor = body["evaluator"]["floor"]
-    assert floor["source"] == "floor"
-    assert floor == body["evaluator"]["rule"]
+    assert "model:destructive_waits" in body["today"]["reason"]
     assert body["classification"]["risk_level"] == "destructive"
 
 
@@ -230,8 +221,7 @@ async def test_deny_for_an_agent_without_a_grant(
     assert body["asker"]["kind"] == "agent"
     # An agent acts with at most the operator role, as a real agent token.
     assert body["asker"]["role"] == "operator"
-    assert body["evaluator"]["rule"]["rule_id"] == "agent_no_grant"
-    assert body["evaluator"]["same_as_today"] is True
+    assert body["today"]["reason"].startswith("agent_no_grant:")
 
 
 @pytest.mark.asyncio
@@ -250,7 +240,7 @@ async def test_with_the_switch_off_only_todays_answer(
             me=True,
         ).json()
     assert body["engine"] == "off"
-    assert body["evaluator"] is None
+    assert "evaluator" not in body
     assert body["answer"] == "wait"
     assert body["today"]["policy_verdict"] == "needs-approval"
     assert body["asker"]["me"] is True
@@ -329,27 +319,8 @@ async def test_a_file_that_is_not_imported_changes_the_answer(
         "file:classifications[0]",
         "file:classifications[1]",
     ]
-    wait_rules = [rule for rule in asked["evaluator"]["rules"] if rule["rule_id"] == "always_wait"]
-    assert wait_rules and wait_rules[0]["path"] == "file:classifications[1]"
     async with get_sessionmaker()() as session:
         assert (await session.execute(select(TenantPolicy))).first() is None
-
-
-def test_the_wait_names_the_rule_that_causes_it_not_an_overridden_one() -> None:
-    # A more specific install rule ends the install group's wait; the tenant rule waits.
-    install_group = ClassificationEntry(
-        ref="install:classifications[0]", scope="install", group="vm", always_wait=True
-    )
-    install_op = ClassificationEntry(
-        ref="install:classifications[1]", scope="install", op="explapi.vm.list", always_wait=False
-    )
-    tenant_connector = ClassificationEntry(
-        ref="tenant:classifications[0]", scope="tenant", connector="explapi-1.x", always_wait=True
-    )
-    matched = [install_group, install_op, tenant_connector]
-    assert _wait_path(matched) == "tenant:classifications[0]"
-    assert _wait_path([install_group, install_op]) is None
-    assert _wait_path([install_group, tenant_connector]) == "install:classifications[0]"
 
 
 def test_an_entry_does_not_show_a_label_that_breaks_the_rule() -> None:

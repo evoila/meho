@@ -49,7 +49,6 @@ from meho_backplane.operations.reducer import SECRET_REVEAL_CONTEXT_KEY
 from meho_backplane.operations.run_approval_schemas import RunApprovalCreate, RunApprovalEntry
 from meho_backplane.operations.run_approvals import (
     RunApprovalService,
-    RunApprovalValidationError,
 )
 from meho_backplane.settings import get_settings
 from tests._confirmed_facts import confirmed_facts
@@ -166,28 +165,32 @@ async def _seed_live_run_approval() -> uuid.UUID:
     return approval_id
 
 
-# -- a run approval never covers a stored credential_mint or credential_write ----------
+# -- a run approval request is checked by the level in force ------------------------------
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stored", ["credential_mint", "credential_write"])
-async def test_run_approval_request_with_a_stored_secret_class_says_each_call_waits(
+async def test_run_approval_request_with_a_stored_secret_class_is_checked_by_its_level(
     stored: str,
 ) -> None:
+    """The class does not refuse the request: the level in force does, as for a standing grant.
+
+    The operation is ``caution`` with confirmed facts, so a run approval may
+    list it.
+    """
     await _seed_descriptor(stored)
 
-    with pytest.raises(RunApprovalValidationError) as refused:
-        await RunApprovalService().request(
-            _service(),
-            RunApprovalCreate(
-                work_ref=_RUN,
-                entries=[RunApprovalEntry(connector_id=_CONNECTOR, op_id=_OP)],
-                reason="make a key",
-            ),
-        )
+    read = await RunApprovalService().request(
+        _service(),
+        RunApprovalCreate(
+            work_ref=_RUN,
+            entries=[RunApprovalEntry(connector_id=_CONNECTOR, op_id=_OP)],
+            reason="make a key",
+        ),
+    )
 
-    assert "entries[0]" in refused.value.message
-    assert "a person approves each call" in refused.value.message
+    assert read.status == "pending"
+    assert [entry.op_id for entry in read.entries] == [_OP]
 
 
 @pytest.mark.asyncio

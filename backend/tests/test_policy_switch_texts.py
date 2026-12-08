@@ -156,13 +156,8 @@ TEXTS_WITH_SENTENCE: dict[str, str] = {
 
 #: Texts that only must name CUSTOM_POLICY first.
 TEXTS_WITHOUT_SENTENCE: dict[str, str] = {
-    "cli output: evaluator off": _go_string(
-        "cli/internal/cmd/policy/explain.go", 'Fprintln(w, "Policy evaluator: off'
-    ),
-    **{
-        f"docs/codebase/mcp.md switch table row {i}": _flat(row)
-        for i, row in enumerate(_mcp_switch_table())
-    },
+    f"docs/codebase/mcp.md switch table row {i}": _flat(row)
+    for i, row in enumerate(_mcp_switch_table())
 }
 
 
@@ -214,4 +209,3 @@ def test_the_texts_were_found() -> None:
     for name, text in {**OFF_MESSAGES, **TEXTS_WITH_SENTENCE, **TEXTS_WITHOUT_SENTENCE}.items():
         assert text.strip(), name
     assert len(_mcp_switch_table()) == 5
-    assert "Policy evaluator: off" in TEXTS_WITHOUT_SENTENCE["cli output: evaluator off"]

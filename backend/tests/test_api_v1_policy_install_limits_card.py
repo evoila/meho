@@ -326,7 +326,8 @@ async def test_the_run_stores_nothing_when_the_switch_is_not_the_same_as_on_the_
         for row in await audit_rows("DISPATCH", POLICY_APPLY_OP_ID)
         if row.operator_sub == "admin-b"
     ]
-    assert len(await requests()) == 1
+    # Two requests: the import of the set-up, which the admin approved, and the edit.
+    assert len(await requests()) == 2
     assert await _stored_limits() == after
     if stores:
         assert [row.status_code for row in run_rows] == [200]

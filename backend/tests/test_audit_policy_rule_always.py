@@ -37,7 +37,6 @@ from meho_backplane.operations._audit import (
     policy_rule_payload,
     policy_rule_var,
 )
-from meho_backplane.operations.rights_change_console import CONSOLE_RUN_POLICY_RULE
 from meho_backplane.policy.evaluate import (
     Asked,
     Asker,
@@ -348,10 +347,9 @@ def test_a_refused_call_whose_gate_said_run_names_gate_deny(
         _RUN_RULE,  # the switch is off: the rule did not decide
         replace(_WAIT_RULE, decided=True),  # a wait rule decided
         deciding_rule(_RUN_RULE, "deny"),  # the gate refused
-        CONSOLE_RUN_POLICY_RULE,
         None,
     ],
-    ids=["switch-off", "wait-decided", "gate-deny", "console-run", "no-rule"],
+    ids=["switch-off", "wait-decided", "gate-deny", "no-rule"],
 )
 def test_a_refused_row_keeps_every_other_rule(stamp: RuleStamp | None) -> None:
     expected = (stamp.label(), stamp.shadow and stamp.shadow.label()) if stamp else (None, None)

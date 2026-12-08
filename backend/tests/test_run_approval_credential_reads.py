@@ -1,19 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""A run approval never covers an operation that reads a credential.
+"""A run approval and an operation that reads a credential.
 
-* Every registered operation of the ``credential_read`` class, taken from
-  the registry: with a live run approval that lists it, the call gets the
-  same answer as with no run approval at all. A read that shows a secret
-  waits for a person. The run approval is written straight to the table,
-  as a row approved before an upgrade would be.
-* The policy gate and the shadow evaluator give the same answer for these
-  calls, and for every registered operation under a live standing grant and
-  a live run approval that list them all. Neither clears an operation that
-  :func:`never_covered_reason` names.
-* A request that lists such an operation is refused. Show and approve of
-  a request made before this rule name the entry in ``entries_that_wait``.
+* A request is checked by the level in force, the check of grant create: a
+  ``dangerous`` credential read (``vault.kv.read``, ``vault.kv.list``) can be
+  asked for. An operation whose calls all wait for a person
+  (``k8s.secret.read_to_ref``) is refused.
+* Show and approve name in ``entries_that_wait`` each listed entry that a
+  run approval does not cover: one that the level check refuses, and a read
+  that shows a secret only with ``reveal_secret``, for those calls.
 """
 
 from __future__ import annotations
@@ -50,7 +46,6 @@ from meho_backplane.operations.run_approvals import (
 )
 from meho_backplane.operations.service_grants import (
     credential_grant_reason,
-    credential_refusal,
 )
 from meho_backplane.operations.typed_register import (
     clear_typed_op_snapshot,
@@ -182,26 +177,45 @@ def _a_covered_write(rows: list[EndpointDescriptor]) -> EndpointDescriptor:
     raise AssertionError("the registry has no caution operation that a run approval covers")
 
 
+def _request_for(write: EndpointDescriptor, secret_read: EndpointDescriptor) -> RunApprovalCreate:
+    return RunApprovalCreate(
+        work_ref=_RUN,
+        entries=[
+            RunApprovalEntry(connector_id=connector_id_of(write), op_id=write.op_id),
+            RunApprovalEntry(connector_id=connector_id_of(secret_read), op_id=secret_read.op_id),
+        ],
+        reason="read one secret into a reference",
+    )
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("op_id", [_K8S_READ, "vault.kv.read", "vault.kv.list"])
-async def test_a_request_that_lists_a_credential_read_is_refused(op_id: str) -> None:
+@pytest.mark.parametrize("op_id", ["vault.kv.read", "vault.kv.list"])
+async def test_a_request_may_list_a_dangerous_credential_read(op_id: str) -> None:
     rows = await _register_all()
     secret_read = next(row for row in rows if row.op_id == op_id)
-    write = _a_covered_write(rows)
+
+    read = await RunApprovalService().request(
+        _operator(), _request_for(_a_covered_write(rows), secret_read)
+    )
+
+    assert read.status == "pending"
+    assert [entry.op_id for entry in read.entries][1] == op_id
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_lists_an_operation_whose_calls_all_wait_is_refused() -> None:
+    rows = await _register_all()
+    secret_read = next(row for row in rows if row.op_id == _K8S_READ)
 
     with pytest.raises(RunApprovalValidationError) as refused:
         await RunApprovalService().request(
-            _operator(),
-            RunApprovalCreate(
-                work_ref=_RUN,
-                entries=[
-                    RunApprovalEntry(connector_id=connector_id_of(write), op_id=write.op_id),
-                    RunApprovalEntry(connector_id=connector_id_of(secret_read), op_id=op_id),
-                ],
-                reason="read one secret into a reference",
-            ),
+            _operator(), _request_for(_a_covered_write(rows), secret_read)
         )
-    assert refused.value.message == f"entries[1]: {credential_refusal(op_id)}"
+
+    assert refused.value.message.startswith(
+        f"entries[1]: every call of op {_K8S_READ!r} waits for a person"
+    )
+    assert "no run approval covers it" in refused.value.message
 
 
 async def _pending_before_upgrade(rows: list[EndpointDescriptor]) -> uuid.UUID:
@@ -225,7 +239,7 @@ async def _pending_before_upgrade(rows: list[EndpointDescriptor]) -> uuid.UUID:
 
 
 @pytest.mark.asyncio
-async def test_show_and_approve_name_a_credential_entry_of_an_older_request() -> None:
+async def test_show_and_approve_name_each_entry_that_a_run_approval_does_not_cover() -> None:
     rows = await _register_all()
     by_id = {row.op_id: row for row in rows}
     listed = [
@@ -240,18 +254,13 @@ async def test_show_and_approve_name_a_credential_entry_of_an_older_request() ->
 
     shown = await service.get(_TENANT, approval_id)
     notes = shown.entries_that_wait or []
-    assert [(n.entry, n.op_id) for n in notes] == [
-        (1, _K8S_READ),
-        (2, "vault.kv.read"),
-        (4, "vault.token.create"),
-    ]
-    assert notes[0].reason == (
-        f"op '{_K8S_READ}' reads, writes or makes a credential. A run approval never "
-        "covers it: each call waits for a person"
-    )
+    # ``vault.kv.list`` and ``vault.token.create`` are covered by their level: no note.
+    assert [(n.entry, n.op_id) for n in notes] == [(1, _K8S_READ), (2, "vault.kv.read")]
+    assert notes[0].reason.startswith(f"every call of op '{_K8S_READ}' waits for a person")
+    assert notes[0].reason.endswith("so no run approval covers it")
     assert notes[1].reason == (
-        "op 'vault.kv.read' reads a credential. A run approval never covers it: "
-        "each call with reveal_secret waits for a person"
+        "op 'vault.kv.read' reads a credential. A run approval never covers a call with "
+        "reveal_secret: each such call waits for a person"
     )
     approver = _operator("person-approver", PrincipalKind.USER, approver=True, self_approver=True)
     approved = await service.approve(approver, approval_id)

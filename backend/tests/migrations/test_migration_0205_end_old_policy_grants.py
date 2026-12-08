@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Behavioural tests for ``0204_end_old_policy_grants``.
+"""Behavioural tests for ``0205_end_old_policy_grants``.
 
 The migration ends every live standing grant, sandbox delete grant and run
 approval, and moves the approval flag of each operation override to the
 risk level. Agent grants stay as they are.
 
-Every step targets this migration's own revision (``0204``) and its
-``down_revision`` (``0203``), never ``head``.
+Every step targets this migration's own revision (``0205``) and its
+``down_revision`` (``0204``), never ``head``.
 """
 
 from __future__ import annotations
@@ -26,8 +26,8 @@ from meho_backplane.db.engine import reset_engine_for_testing
 from meho_backplane.db.migrations import alembic_config
 from meho_backplane.settings import get_settings
 
-_REVISION = "0204"
-_DOWN_REVISION = "0203"
+_REVISION = "0205"
+_DOWN_REVISION = "0204"
 _TENANT_ID = "b" * 32
 _TS = "2026-11-15 12:00:00.000000"
 _OLD_END = "2026-11-20 08:00:00.000000"
@@ -37,7 +37,7 @@ _REASON = "policy model of release 0.50: make it again"
 
 @pytest.fixture
 def alembic_cfg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[tuple[Config, str]]:
-    db_path = tmp_path / "migration_0204.db"
+    db_path = tmp_path / "migration_0205.db"
     async_url = f"sqlite+aiosqlite:///{db_path}"
     monkeypatch.setenv("DATABASE_URL", async_url)
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")

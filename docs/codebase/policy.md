@@ -507,22 +507,38 @@ for the audit row (`gate:agent_revoked`, `gate:reader_change`,
 `operations/decide_call.py`. There is no switch: since release 0.50 every
 call goes this way.
 
+**One place gives the answer.** `gate_decision` (the three refusals, then
+`decide_call`) returns the verdict, the reason, the rule and the level in
+force (`CallDecision`). A call, a preview, `meho policy explain`, the
+import card of a policy file (`policy/agent_rules_plan.py`) and the
+approval table of the tests (`backend/tests/approval_table.py`) all ask
+it. It takes the policy files as an optional input
+(`CallFacts.documents`): explain with `--file` and the import card decide
+with a file that is not stored.
+
 What `decide_call` reads, in this order:
 
 1. **Refusals.** A person below the operation's role floor is refused, in
-   the web console and with a token (`model:role_floor`). An agent login
-   and a service login are not checked for the floor, as in earlier
-   releases: their call waits or runs by the model, and the person who
-   approves needs the role. In a hosted agent run the person's floor
-   counts when the run's agent would run the call. An agent grant that refuses
-   the call refuses it (`model:agent_grant_refused`). A call of an imported
+   the web console and with a token (`model:role_floor`). An agent login,
+   a service login and a hosted agent run below that role are not refused:
+   for them no agent rule, no standing grant and no run approval counts,
+   so the call waits for a person who has the role, and the person who
+   approves is checked at the approval. A `safe` call of such a login
+   runs; in a hosted agent run the person's floor refuses it. An agent
+   grant that refuses the call refuses it (`model:agent_grant_refused`); a
+   matching grant row that says "needs approval" makes a `safe` call wait
+   (`model:agent_grant_waits`). The role limit of a Reader makes no `safe`
+   read wait: a Reader's agent runs it at once. A call of an imported
    operation on a high-risk target is refused when nobody confirmed its
    facts and it has no preview (`model:unconfirmed_on_high_risk`).
 2. **The level in force** (`call_level`): the level the operation was
    registered with, the stored raises of the install and the tenant, the
    declared steps, the high-risk mark of the target and the preview fact
    (`level_in_force`). A step row that the step gate builds in memory
-   takes its facts from the stored row of its operation. A call whose
+   takes its facts from the stored row of its operation
+   (`with_stored_facts`). That row is resolved once, and the level, the
+   open-row check, the agent rules and the cover all read it, so a step
+   gets the answer of the same call made directly. A call whose
    input makes it a delete counts at least as `dangerous`. A call with a
    rule for the call itself waits for a person on every call, with no
    agent rule and no cover (`model:always_waits`): a call that sets a
@@ -561,26 +577,28 @@ own login realm: no grant and no run approval covers it, and only a
 platform admin approves it (`grant_cover_refusal` in
 `operations/grant_cover_check.py`). Grant create (`_review_by_level` in
 `operations/service_grants.py`) refuses a grant when the person who makes
-it lacks the operation's role, for a target-name wildcard, and when no
-grant can cover a call of the operation: the level in force is
-`destructive`, or every call of it waits (`always_waits`, the mark "a
-person approves each call", a credential capable operation). MEHO makes no
+it lacks the operation's role, for a wildcard in the operation id, the
+connector id or the login, and when no grant can cover a call of the
+operation: the level in force is `destructive`, or every call of it waits
+(`always_waits`, the mark "a person approves each call", a credential
+capable operation). A grant that names one target is checked with that
+target, so its high-risk mark counts; a target the maker's tenant does not
+have is refused. A target name pattern is stored as before. A request for a
+run approval passes the same check (`cover_refusal_by_level`), so a
+`dangerous` credential read can be asked for. MEHO makes no
 sandbox delete grant any more.
 
 **An edit of one operation.** An edit stores only a risk level
 (`apply_policy_edit` in `operations/op_policy.py`), because the gate reads
 only that. "Approval on" is stored as a raise to `destructive`, the way
-migration 0204 converts the edits of earlier releases. "Approval off"
+migration 0205 converts the edits of earlier releases. "Approval off"
 passes its checks and stores no flag; it ends the scope's raise to
 `destructive`.
 
-**One exception to "destructive always waits".** An Admin's own change of
-rights in the web console, after a fresh sign-in, runs at once
-(`model:console_rights_change`, `runs_at_once_in_console`), as in earlier
-releases. This holds also when the level in force is `destructive` only
-because the operation is inside MEHO or its target is high risk. It does
-not hold for an operation that is registered or raised to `destructive`,
-for a call that writes a credential, or for a call with a token.
+**No exception to "destructive always waits".** An Admin's own change of
+rights in the web console gets the answer of every other call of that
+level: it waits when its level in force or a rule of the policy file says
+so, and the Admin approves it there.
 
 Every answer keeps its rule (`model:<rule>`, `keep_rule` in
 `policy/stamp.py`). The dispatcher writes it on every audit row, with the
@@ -593,9 +611,23 @@ level of the row is `destructive`: the registered level with the raises of
 the install and the tenant, as in earlier releases
 (`_handle_needs_approval` in `operations/dispatcher.py`). So a call of an
 operation that an admin raised to `destructive`, also by an "approval on"
-edit, is refused without the hash of a preview. A level that only the
-high-risk mark, a step or the facts made `destructive` waits and binds
-nothing.
+edit, is refused without the hash of a preview. When the operation has no
+preview with the block, the refusal says so in plain words: the operation
+has no such preview, so it cannot run at the level `destructive` on this
+target. A level that only the high-risk mark, a step or the facts made
+`destructive` waits and binds nothing.
+
+The approval card of a waiting call holds two levels (`stamp_card_levels`
+in `operations/dispatcher.py`). `safety_level` is the level in force of
+the call, from the gate, so the approve rules read it: a call that its
+target raises to `destructive` is approved only by an Admin.
+`registered_level` is the level of the operation's own row. The preview
+binding checks, when the call is stored and at approve time
+(`registered_level` in `operations/approval_queue.py`), read it, and so
+does the check that an approved call did not get a higher level since
+(`operations/approved_run_rights.py`). For an open row the floor of
+earlier releases keeps the call waiting, and the card keeps the level of
+the row.
 
 ## The shipped "small team" file
 
@@ -913,8 +945,8 @@ it.
   for a person to approve each call, needs the `tenant_admin` role, and
   carries the rights-change mark: an admin approves it with a click in the
   web console, and may be the importer ([approvals.md](approvals.md)). An
-  admin's own call in the web console runs at once. The REST import route
-  is a token call, so it waits. The params are the
+  admin's own call in the web console waits like every other call, and so
+  does the REST import route. The params are the
   scope, the file, its SHA-256 and `based_on`. The approval card shows the
   plan (a preview builder) and who asked (a permission preflight).
 - Only a person asks for an import, and only a platform admin asks for

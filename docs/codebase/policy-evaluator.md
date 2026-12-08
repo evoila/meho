@@ -46,7 +46,13 @@ The policy gate no longer runs the evaluator. It decides every call with
   service login that the operation's own check refuses (rule
   `gate:requester_check`, for example `policy.apply`, `policy.classify`,
   `policy.op_edit`, `policy.op_remove_override` and `tools.sign_out`).
-  The role floor applies to people, as in earlier releases.
+  The role floor refuses people. An agent login or a service login below
+  the role waits for a person who has it; no agent rule, no standing grant
+  and no run approval lets such a call run.
+- The answer of explain has no `evaluator` part. The gate alone gives the
+  answer, with `--file` too: the gate then decides with that file in the
+  place of the stored policy. The shadow run of the evaluator
+  (`POLICY_ENGINE_SHADOW`) still writes its results for the audit pages.
 - Only two fixed rules remain: "a destructive operation always waits" and
   "an agent never approves" (see "The fixed rules").
 - Every audit row of a call names the rule of the policy model that
@@ -175,21 +181,20 @@ policy, no tenant admin and no platform admin can lower. Since release
 0.50 there are two (`FIXED_RULES`, shown on the Policy page):
 `destructive_waits` ("A destructive operation always waits for a person's
 approval: no agent rule, no standing grant and no run approval covers
-it." It then names the one exception, an Admin's own change of rights in
-the web console.) and `agent_never_approves`. The gate decides by the level in force
+it.") and `agent_never_approves`. The rule has no exception: an Admin's own
+change of rights in the web console waits like every other call. The gate decides by the level in force
 and reads no other fixed rule. The other ids in the table below still name
 why a step of a multi-step operation waits, and why an edit may not turn
-approval off (`rule_sentence` gives their sentence). The table shows the
-sentences as they were before release 0.50:
+approval off (`rule_sentence` gives their sentence):
 
 | Id | The rule |
 |---|---|
 | `credential_waits` | A call that reads, writes or makes a credential waits for a person. |
-| `rights_change_waits` | A change of rights waits for a person, except an Admin's own change in the web console after a fresh sign-in (a tenant Admin outside MEHO's own login realm, or a platform admin) that is not destructive and writes no credential. |
-| `policy_change_waits` | A change of the policy (`policy.apply`, `policy.classify`, and with `CUSTOM_POLICY` on the risk level / approval edit `policy.op_edit` and its removal `policy.op_remove_override`) waits for a person, except an Admin's own change in the web console after a fresh sign-in. |
+| `rights_change_waits` | A change of rights waits for a person. |
+| `policy_change_waits` | A change of the policy (`policy.apply`, `policy.classify`, and with `CUSTOM_POLICY` on the risk level / approval edit `policy.op_edit` and its removal `policy.op_remove_override`) waits for a person. |
 | `agent_never_approves` | An agent, a service login and a runner never approve. |
 | `destructive_waits` | A `destructive` operation always waits for approval. |
-| `delete_waits` | A delete waits for approval, except an Admin's own change of rights in the web console that is not destructive, after a fresh sign-in (a tenant Admin outside MEHO's own login realm, or a platform admin); in sandbox mode a delete grant may cover a delete. |
+| `delete_waits` | A delete waits for approval; in sandbox mode a delete grant may cover a delete. |
 | `caller_address_waits` | A call to an address that the caller gives always waits for approval. |
 | `root_shell_waits` | A command that runs as root on a host always waits for approval. No run approval covers it; a standing grant made for the operation may. |
 | `target_rights_waits` | With the switch `CUSTOM_POLICY` on, a change of rights in a target system, or a change or removal of a target inside MEHO (`targets.update`, `targets.remove`) (the field `changes_rights`), waits for approval, and no standing grant and no run approval covers it; in sandbox mode a delete grant may cover the removal of a target. |
@@ -496,8 +501,7 @@ whose step would wait is asked the announce rule.
 
 When one refuses, `answer` is `deny`, and `today` holds `deny` with the
 call's reason (`announce_required: ...` or
-`ingested_ops_not_accepted: ...`). The evaluator does not know these
-checks, so its `same_as_today` is then `false`. A call the gate denies is
+`ingested_ops_not_accepted: ...`). A call the gate denies is
 not asked again.
 
 **What explain does not check.** `not_checked` is a list of fixed names
@@ -604,17 +608,11 @@ the operations where the part is `null`, `..._routing.py` the routing,
 and `test_policy_explain_switch_off.py` compares the whole answer with
 the switch off with answers recorded from main.
 
-- `answer`: today's answer (`run`, `wait`, `deny`). While the evaluator is
-  off or in shadow mode, today's checks decide (`decided_by: today`).
-- `today`: the gate's verdict and reason. When a check after the gate
+- `answer`: the answer of the policy gate (`run`, `wait`, `deny`;
+  `decided_by: today`).
+- `today`: the gate's verdict and reason. The reason names the rule that
+  decided (`model:<rule>`). When a check after the gate
   refuses the call, `today` holds `deny` with that check's reason.
-- `evaluator` (null while the switch is off): its verdict, the rule that
-  decided, the floor that decided (when the rule is a `floor` or
-  `role_floor`), every step in order (`Decision.steps`), and
-  `same_as_today`. Only the `always_wait` step carries `path`: the most
-  specific classification entry that makes the operation always wait.
-  The other classification entries that match are listed under
-  `classification`.
 - `classification`: the risk level and the approval flag the call is
   checked with, the category and labels, and every classification entry
   that matches, least specific first, each with its place

@@ -136,6 +136,7 @@ __all__ = [
     "classify_orphaned_grants",
     "consult_and_record_grant",
     "count_live_grants_for_principal",
+    "cover_refusal_by_level",
     "credential_call_waits",
     "credential_grant_reason",
     "credential_refusal",
@@ -732,6 +733,82 @@ def _check_creator_role(payload: ServiceGrantCreate, creator_role: TenantRole) -
         )
 
 
+async def _named_target(tenant_id: uuid.UUID, target_id: uuid.UUID | None) -> Any:
+    """The live target a grant names, or ``None`` for a grant that names none.
+
+    Raises :class:`GrantValidationError` when *tenant_id* has no live
+    target with that id.
+    """
+    if target_id is None:
+        return None
+    from meho_backplane.targets.resolver import resolve_target_by_id
+
+    async with get_sessionmaker()() as session:
+        target = await resolve_target_by_id(session, tenant_id, target_id)
+    if target is None:
+        raise GrantValidationError(
+            f"target {target_id} was not found in this tenant, so a grant cannot name it"
+        )
+    return target
+
+
+def _marked_refusal(op_id: str, descriptor: EndpointDescriptor) -> str | None:
+    """Why a mark of its connector keeps every cover from *op_id*, or ``None``."""
+    per_call_reason = per_call_approval_grant_reason(op_id, descriptor)
+    if per_call_reason is not None:
+        return per_call_reason
+    if is_credential_capable(op_id):
+        return credential_refusal(op_id) or ""
+    return None
+
+
+async def _level_refusal(
+    tenant_id: uuid.UUID, op_id: str, descriptor: EndpointDescriptor, target: Any, cover: str
+) -> str | None:
+    """Why the level in force keeps a *cover* from *op_id* on *target*, or ``None``."""
+    from meho_backplane.operations.call_level import call_level
+
+    level = await call_level(tenant_id, descriptor, target)
+    if level.level == "destructive":
+        where = " on this target" if target is not None else ""
+        return (
+            f"op {op_id!r} is destructive{where} ({', '.join(level.reasons)}); a "
+            f"destructive call always waits for a person, so no {cover} covers it"
+        )
+    if level.always_waits:
+        return (
+            f"every call of op {op_id!r} waits for a person "
+            f"({', '.join(level.reasons)}), so no {cover} covers it"
+        )
+    return None
+
+
+async def cover_refusal_by_level(
+    tenant_id: uuid.UUID,
+    op_id: str,
+    descriptor: EndpointDescriptor,
+    target: Any = None,
+    *,
+    cover: str = "standing grant",
+) -> str | None:
+    """Why no *cover* can cover a call of *op_id*, or ``None``; for a fully declared operation.
+
+    The one check for making a standing grant and for asking for a run
+    approval. A cover is refused when the level in force is
+    ``destructive``, when every call of the operation waits for a person
+    (:attr:`~meho_backplane.policy.level.LevelInForce.always_waits`), and
+    when its connector marked it "a person approves each call"
+    (:func:`per_call_approval_grant_reason`) or as credential capable. A
+    ``dangerous`` operation, also one with a credential or an address the
+    caller gives, may get a cover. *target* is the one target the cover
+    names, so its high-risk mark counts.
+    """
+    marked = _marked_refusal(op_id, descriptor)
+    if marked is not None:
+        return marked
+    return await _level_refusal(tenant_id, op_id, descriptor, target, cover)
+
+
 async def _review_by_level(
     tenant_id: uuid.UUID,
     payload: ServiceGrantCreate,
@@ -741,34 +818,20 @@ async def _review_by_level(
     """The create check for an operation that declares all nine facts.
 
     Refused when the maker lacks the operation's role, and when no grant
-    can cover a call of the operation: the level in force is
-    ``destructive``, every call of it waits for a person
-    (:attr:`~meho_backplane.policy.level.LevelInForce.always_waits`), its
-    connector marked it "a person approves each call"
-    (:func:`per_call_approval_grant_reason`) or as credential capable. A
-    ``dangerous`` operation, also one with a credential or an address the
-    caller gives, may get a grant.
+    can cover a call of the operation (:func:`cover_refusal_by_level`). A
+    grant that names one target is checked with that target, so its
+    high-risk mark counts; a target the maker's tenant does not have is
+    refused.
     """
-    from meho_backplane.operations.call_level import call_level
-
-    per_call_reason = per_call_approval_grant_reason(payload.op_id, descriptor)
-    if per_call_reason is not None:
-        raise GrantValidationError(per_call_reason)
-    if is_credential_capable(payload.op_id):
-        raise GrantValidationError(credential_refusal(payload.op_id) or "")
+    marked = _marked_refusal(payload.op_id, descriptor)
+    if marked is not None:
+        raise GrantValidationError(marked)
     _check_creator_role(payload, creator_role)
     _validate_expires_at(payload.expires_at)
-    level = await call_level(tenant_id, descriptor, None)
-    if level.level == "destructive":
-        raise GrantValidationError(
-            f"op {payload.op_id!r} is destructive ({', '.join(level.reasons)}); a destructive "
-            "call always waits for a person, so no standing grant covers it"
-        )
-    if level.always_waits:
-        raise GrantValidationError(
-            f"every call of op {payload.op_id!r} waits for a person "
-            f"({', '.join(level.reasons)}), so no standing grant covers it"
-        )
+    target = await _named_target(tenant_id, payload.target_id)
+    refusal = await _level_refusal(tenant_id, payload.op_id, descriptor, target, "standing grant")
+    if refusal is not None:
+        raise GrantValidationError(refusal)
 
 
 async def _resolve_descriptor_for_classification(

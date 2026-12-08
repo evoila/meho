@@ -308,25 +308,15 @@ A change of rights is a change that can give someone more rights. For
 such a change, these rules hold in every realm a Keycloak target
 manages, not only in MEHO's own login realm:
 
-- **An admin makes it alone in the web console.** An admin is a tenant
-  admin (`MEHO-Admins`) or a platform admin (`MEHO-Platform-Admins`).
-  When an admin starts the change with a click in the web console after
-  a fresh sign-in, it runs at once. No request waits. MEHO asks for the
-  same sign-in as for an approval in the web console. Without it, and
-  when MEHO cannot show on the approval card who the change gives rights
-  to, the call waits for an approval. In MEHO's own login realm only a
-  platform admin makes a change of rights alone (see below). The audit
-  row of the call says that it was a change of rights that an admin ran
-  at once in the web console, also in its main columns
-  (`policy_rule: default:rights_change.admin_in_web_console` and
-  `rights_change_run: admin_in_web_console`), so no second person
-  approved it.
-- **Every other call follows its risk level.** A change of rights is
+- **Every call follows its risk level, also an admin's own call in the
+  web console.** An admin is a tenant admin (`MEHO-Admins`) or a platform
+  admin (`MEHO-Platform-Admins`). A change of rights is
   `dangerous` on a normal target, and `destructive` on a target marked
-  high risk and inside MEHO. With the default policy, a call with a token
-  waits (the command line, REST and MCP, also the admin's own token), and
-  so does a call of an agent, a service account or a hosted agent run. An
-  Operator's call waits too, also in the web console.
+  high risk and inside MEHO. With the default policy every call of it
+  waits: a click in the web console, a call with a token (the command
+  line, REST and MCP), and a call of an agent, a service account or a
+  hosted agent run. An admin who started the change in the web console
+  approves the waiting request there (see the next point).
 - **Only an admin approves a waiting change of rights, and only with a
   click in the web console.** The admin may be the person who asked.
   MEHO then records it as a self-approval. In MEHO's own login realm
@@ -685,8 +675,8 @@ What changes, and what does not:
   `rule: test_mode:robot_approval`.
 - The robot login keeps its role. A robot login with the Reader role
   cannot approve. The rules of [Who may approve](#who-may-approve) hold.
-- A direct console run of a dangerous setting (turning approval off, an
-  admin's own change of rights, a change of the policy) still asks the
+- A direct console run of a dangerous setting (for example turning
+  approval off) still asks the
   robot login for a fresh sign-in.
 - Every other person keeps every sign-in rule.
 - A decision made on someone else's instruction (`Instructed-by:`) is
@@ -805,7 +795,7 @@ pending. Add the missing line and try again. A reason can be at most
 | Situation | Use |
 |---|---|
 | Solo deploy, any change that waits | **MEHO-Admin** (Option 1) — you approve your own change on purpose, in the web interface |
-| Solo deploy, a change of rights | **MEHO-Admin**: make it in the web console, where it runs at once, or approve your own waiting request there. See [Changes of rights](#changes-of-rights) |
+| Solo deploy, a change of rights | **MEHO-Admin**: ask for it, then approve your own waiting request in the web console. See [Changes of rights](#changes-of-rights) |
 | Genuine emergency, `safe` or `caution` change, and nobody in MEHO-Admins | **Break-glass** (Option 2, a deployment admin turns it on), then turn it back off |
 | More than one operator | Another person approves; for a `dangerous` or `destructive` change, a MEHO-Admin; for a change of rights, an admin in the web console |
 

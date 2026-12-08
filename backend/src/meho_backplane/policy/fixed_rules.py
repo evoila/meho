@@ -119,22 +119,12 @@ TARGET_RIGHTS_WAITS: Final = "target_rights_waits"
 _SENTENCES: Final[Mapping[FixedRuleId, str]] = MappingProxyType(
     {
         CREDENTIAL_WAITS: "A call that reads, writes or makes a credential waits for a person.",
-        RIGHTS_CHANGE_WAITS: (
-            "A change of rights waits for a person, except an Admin's own change in the web "
-            "console after a fresh sign-in (a tenant Admin outside MEHO's own login realm, or a "
-            "platform admin) that is not destructive and writes no credential."
-        ),
-        POLICY_CHANGE_WAITS: (
-            "A change of the policy waits for a person, except an Admin's own change in the "
-            "web console after a fresh sign-in."
-        ),
+        RIGHTS_CHANGE_WAITS: "A change of rights waits for a person.",
+        POLICY_CHANGE_WAITS: "A change of the policy waits for a person.",
         AGENT_NEVER_APPROVES: "An agent, a service login and a runner never approve.",
         DESTRUCTIVE_WAITS: "A destructive operation always waits for approval.",
         DELETE_WAITS: (
-            "A delete waits for approval, except an Admin's own change of rights in the web "
-            "console that is not destructive, after a fresh sign-in (a tenant Admin outside "
-            "MEHO's own login realm, or a platform admin); in sandbox mode a delete grant may "
-            "cover a delete."
+            "A delete waits for approval; in sandbox mode a delete grant may cover a delete."
         ),
         CALLER_ADDRESS_WAITS: (
             "A call to an address that the caller gives always waits for approval."
@@ -157,11 +147,7 @@ FIXED_RULES: Final[Mapping[FixedRuleId, str]] = MappingProxyType(
     {
         DESTRUCTIVE_WAITS: (
             "A destructive operation always waits for a person's approval: no agent rule, "
-            "no standing grant and no run approval covers it. One exception: an Admin's own "
-            "change of rights in the web console, after a fresh sign-in, runs at once when "
-            "the operation is destructive only because it is inside MEHO or on a high-risk "
-            "target (a tenant Admin outside MEHO's own login realm, or a platform admin; "
-            "not when the call writes a credential)."
+            "no standing grant and no run approval covers it."
         ),
         AGENT_NEVER_APPROVES: "An agent, a service login and a runner never approve.",
     }
@@ -188,9 +174,7 @@ def _rights_rule(op_id: str, caller: Operator) -> FixedRuleId | None:
     """The rule for a change of the policy or of rights, or ``None``.
 
     A person's own click in the web console gets ``None``: there the
-    console check (:mod:`meho_backplane.operations.rights_change_console`)
-    lets only an Admin's own change run at once, and every other change
-    waits by its level, as today.
+    change waits by its level, like every other call.
     """
     # Imported here: the operations package imports the call gate, which imports this module.
     from meho_backplane.operations.grant_approval import is_rights_change_op

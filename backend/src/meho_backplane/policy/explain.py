@@ -6,13 +6,11 @@
 Nothing runs and nothing is written. The answer comes from the same code
 the call uses:
 
-* **Today's answer**: the preview's policy fields
+* **The answer**: the preview's policy fields
   (:func:`~meho_backplane.operations._request_preview.governance_and_gate`),
   which call :func:`~meho_backplane.operations._validate.policy_gate` with
   ``decide_only=True``. No audit row, no approval request, no grant use.
-* **The evaluator's answer** (only with ``POLICY_ENGINE_SHADOW`` on):
-  :func:`~meho_backplane.policy.shadow.evaluate_call`, with every rule it
-  matched in order, and the floor that decided.
+  The policy gate alone gives the answer.
 * **The classification**: every classification entry that matches the
   operation, with its place in the policy (``tenant:classifications[2]``).
 * **Who may approve**: :mod:`meho_backplane.policy.who_approves`.
@@ -28,12 +26,10 @@ Who asks:
   shipped rules and the policy.
 
 A policy file that is not imported (``file``) takes the place of the
-stored policy of its scope, for the classification and the routing. A
-stored approval request (``request_id``) answers with the rule stored on
-it.
-
-While the evaluator is off or in shadow mode, today's checks decide, so
-``answer`` is today's answer.
+stored policy of its scope: the policy gate decides with it (its agent
+rules, its limits and its approvals part), and the classification and the
+routing are read from it. Nothing of the file is stored. A stored approval
+request (``request_id``) answers with the rule stored on it.
 
 The checks after the policy gate that can still refuse the call are asked
 too, the same ones the call asks (:mod:`meho_backplane.policy.explain_checks`).
@@ -58,18 +54,16 @@ from meho_backplane.auth.delegation import ACTOR_SUB_KEY
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor, PermissionVerdict
+from meho_backplane.operations.decide_call import PolicyDocuments
 from meho_backplane.policy.classification import (
-    _SCOPES,
     ClassificationEntry,
     OpCoordinates,
     Scope,
-    _scope_wait,
     classify,
     entries_from_document,
     label_text_ok,
     taxonomy_from_documents,
 )
-from meho_backplane.policy.evaluate import Decision, RuleRef, Verdict
 from meho_backplane.policy.explain_asker import ExplainInputError, asker_view
 from meho_backplane.policy.explain_checks import not_checked, refusal_after_gate
 from meho_backplane.policy.explain_models import (
@@ -77,8 +71,6 @@ from meho_backplane.policy.explain_models import (
     ExplainApprovers,
     ExplainClassification,
     ExplainEntry,
-    ExplainEvaluator,
-    ExplainRule,
     ExplainStoredRequest,
     ExplainToday,
     PolicyExplainResponse,
@@ -94,7 +86,8 @@ from meho_backplane.policy.routing import (
 )
 from meho_backplane.policy.routing import today_kinds as _today_kinds
 from meho_backplane.policy.routing_floor import CATEGORY_NOT_STORED, install_floor
-from meho_backplane.policy.shadow import evaluate_call, shadow_enabled
+from meho_backplane.policy.service import builtin_install_document
+from meho_backplane.policy.shadow import shadow_enabled
 from meho_backplane.policy.stamp import forget_rule, keep_preview_rule
 from meho_backplane.policy.store import (
     _documents,
@@ -139,8 +132,6 @@ _FROM_TODAY: Final[dict[PermissionVerdict, Answer]] = {
     PermissionVerdict.DENY: "deny",
 }
 
-_FLOOR_SOURCES: Final[frozenset[str]] = frozenset({"floor", "role_floor"})
-
 
 @dataclass(frozen=True)
 class CallQuestion:
@@ -175,6 +166,7 @@ class _PolicyView:
         routes: list[RouteEntry] | None,
     ) -> None:
         self.entries = entries
+        self.documents = documents
         self.taxonomy = taxonomy_from_documents(*documents)
         self.routes = routes
 
@@ -297,44 +289,6 @@ def _classification_view(
     )
 
 
-def _wait_path(matched: Sequence[ClassificationEntry]) -> str | None:
-    """The entry that makes the operation always wait, as :func:`classify` decides it.
-
-    Each scope finds its own value first, so an entry that a more specific
-    entry of its scope overrode is never named. When both scopes wait, the
-    more specific of the two is named.
-    """
-    waits = [wait for scope in _SCOPES if (wait := _scope_wait(matched, scope)) is not None]
-    return max(waits, key=lambda entry: entry.rank).ref if waits else None
-
-
-# ---------------------------------------------------------------------------
-# The evaluator's rules
-# ---------------------------------------------------------------------------
-
-
-def _rule_view(rule: RuleRef, verdict: Verdict | None, wait_path: str | None) -> ExplainRule:
-    path = wait_path if rule.rule_id == "always_wait" else None
-    return ExplainRule(
-        source=rule.source,
-        rule_id=rule.rule_id,
-        text=rule.text,
-        verdict=verdict.value if verdict is not None else None,
-        path=path,
-    )
-
-
-def _evaluator_view(decision: Decision, today: Answer, wait_path: str | None) -> ExplainEvaluator:
-    rule = _rule_view(decision.rule, decision.verdict, wait_path)
-    return ExplainEvaluator(
-        verdict=decision.verdict.value,
-        rule=rule,
-        floor=rule if decision.rule.source in _FLOOR_SOURCES else None,
-        rules=[_rule_view(step.rule, step.verdict, wait_path) for step in decision.steps],
-        same_as_today=decision.verdict.value == today,
-    )
-
-
 # ---------------------------------------------------------------------------
 # Explain one call
 # ---------------------------------------------------------------------------
@@ -361,10 +315,15 @@ async def _classify_for_explain(
     descriptor: EndpointDescriptor,
     file_document: Mapping[str, Any] | None,
     file_scope: Scope,
-) -> tuple[list[ClassificationEntry], list[RouteEntry] | None]:
-    """The matching classification entries and the routing; with a file, also its values."""
+) -> tuple[list[ClassificationEntry], list[RouteEntry] | None, PolicyDocuments | None]:
+    """The matching classification entries and the routing; with a file, also its values.
+
+    The third value is the pair of policy files the gate decides with when
+    a file was given: the file in the place of the stored policy of its
+    scope. ``None`` without a file: the gate then reads the stored files.
+    """
     if file_document is None and not classification_enabled():
-        return [], None
+        return [], None, None
     async with get_sessionmaker()() as session:
         view = await _policy_view(
             session, tenant_id=tenant_id, file_document=file_document, file_scope=file_scope
@@ -379,7 +338,14 @@ async def _classify_for_explain(
                 session, tenant_id, descriptor, coords.connector_id
             )
     matched = [entry for entry in [*view.entries, *overrides] if entry.matches(coords)]
-    return matched, view.routes
+    documents = None
+    if file_document is not None:
+        install_document, tenant_document = view.documents
+        documents = PolicyDocuments(
+            builtin_install_document() if install_document is None else install_document,
+            tenant_document,
+        )
+    return matched, view.routes, documents
 
 
 async def _resolve(
@@ -406,43 +372,37 @@ async def _resolve(
     return descriptor, connector_id, target
 
 
-async def _today_and_evaluator(
-    question: CallQuestion, descriptor: EndpointDescriptor, connector_id: str, target: Any
-) -> tuple[dict[str, Any], PermissionVerdict, Decision | None]:
-    """Today's policy fields, the gate's own answer and the evaluator's decision.
+async def _gate_answer(
+    question: CallQuestion,
+    descriptor: EndpointDescriptor,
+    connector_id: str,
+    target: Any,
+    documents: PolicyDocuments | None,
+) -> tuple[dict[str, Any], PermissionVerdict]:
+    """The policy fields of the call and the gate's own answer.
 
-    Today's fields come from ``policy_gate`` with ``decide_only=True``. A
-    question with groups unbinds the hosted agent of the caller's run, so
+    They come from ``policy_gate`` with ``decide_only=True``, with
+    *documents* in place of the stored policy files when a file was given.
+    A question with groups unbinds the hosted agent of the caller's run, so
     its grants are never read: the made-up login asks alone.
     """
     from meho_backplane.auth.permissions import agent_no_grant_log_scope
     from meho_backplane.operations._request_preview import governance_and_gate
 
-    asker = question.asker
     actor = {} if question.me else {ACTOR_SUB_KEY: None}
     try:
         with agent_no_grant_log_scope(), structlog.contextvars.bound_contextvars(**actor):
-            governance, gate = await governance_and_gate(
-                operator=asker,
+            return await governance_and_gate(
+                operator=question.asker,
                 descriptor=descriptor,
                 target=target,
                 connector_id=connector_id,
                 params={},
+                documents=documents,
             )
-            decision = None
-            if shadow_enabled():
-                decision = await evaluate_call(
-                    operator=asker,
-                    descriptor=descriptor,
-                    target=target,
-                    connector_id=connector_id,
-                    decide_only=True,
-                    params={},
-                )
     finally:
         forget_rule()  # the gate kept a rule; explain writes no row
         keep_preview_rule(None)  # and its request row names no rule
-    return governance, gate, decision
 
 
 async def _approvers(
@@ -473,15 +433,13 @@ async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
     if isinstance(resolved, PolicyExplainResponse):
         return resolved
     descriptor, connector_id, target = resolved
-    matched, routes = await _classify_for_explain(
+    matched, routes, documents = await _classify_for_explain(
         tenant_id=question.asker.tenant_id,
         descriptor=descriptor,
         file_document=question.file_document,
         file_scope=question.file_scope,
     )
-    governance, gate, decision = await _today_and_evaluator(
-        question, descriptor, connector_id, target
-    )
+    governance, gate = await _gate_answer(question, descriptor, connector_id, target, documents)
     today_verdict = PermissionVerdict(governance["policy_verdict"])
     reason = governance.get("policy_reason")
     # Asked for the gate's own answer, before the step check, as the call does.
@@ -503,7 +461,6 @@ async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
             approvers=found,
             routes=routes,
         )
-    wait_path = _wait_path(matched)
     return PolicyExplainResponse(
         status="ok",
         engine=_engine(),
@@ -521,7 +478,6 @@ async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
             policy_verdict=today_verdict.value,
             reason=reason,
         ),
-        evaluator=_evaluator_view(decision, answer, wait_path) if decision is not None else None,
         classification=_classification_view(descriptor, matched),
         not_checked=not_checked(descriptor=descriptor, answer=answer),
     )
@@ -529,10 +485,6 @@ async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
 
 def _approvers_view(found: Approvers) -> ExplainApprovers:
     return ExplainApprovers(groups=list(found.groups), rule=found.rule, floor=found.floor)
-
-
-def _without_place(rule: ExplainRule | None) -> ExplainRule | None:
-    return rule.model_copy(update={"path": None}) if rule is not None else None
 
 
 def _without_rule(approvers: ExplainApprovers | None) -> ExplainApprovers | None:
@@ -546,9 +498,8 @@ def without_policy(response: PolicyExplainResponse) -> PolicyExplainResponse:
 
     It keeps the answer, the reason, the risk level and who may approve.
     The entries of the policy and their places in it are left out: the
-    matching classification entries with their category and labels, the
-    place of each evaluator rule, and the routing entries (also the
-    install's floor) that name the approvers. The reasons of
+    matching classification entries with their category and labels, and the
+    routing entries (also the install's floor) that name the approvers. The reasons of
     ``own_approval`` keep their sentence and the groups that may approve,
     without the places of routing entries.
     """
@@ -557,15 +508,6 @@ def without_policy(response: PolicyExplainResponse) -> PolicyExplainResponse:
         update["classification"] = ExplainClassification(
             risk_level=response.classification.risk_level,
             requires_approval=response.classification.requires_approval,
-        )
-    if response.evaluator is not None:
-        evaluator = response.evaluator
-        update["evaluator"] = evaluator.model_copy(
-            update={
-                "rule": _without_place(evaluator.rule),
-                "floor": _without_place(evaluator.floor),
-                "rules": [rule.model_copy(update={"path": None}) for rule in evaluator.rules],
-            }
         )
     if response.request is not None:
         update["request"] = response.request.model_copy(

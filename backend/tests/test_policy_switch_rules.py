@@ -205,10 +205,10 @@ async def test_an_approval_on_edit_is_a_raise_to_destructive_and_no_call_runs_al
         stamp = take_rule()
         assert stamp is not None and stamp.label() == "model:destructive_waits"
 
-    # The real call: it does not run. A ``destructive`` level asks for the hash of a
-    # preview, as it does for every operation that an admin raised to ``destructive``.
+    # The real call: it does not run. The operation has no preview that shows what else
+    # is affected, so it cannot run at ``destructive``, and the refusal says so.
     # (The made-up connector runs no imported operation, so only the declared one is called.)
     if op_id == _op_id("caution"):
         after = await call_operation(person, body)
         assert after["status"] == "denied", after
-        assert "preview_hash" in after["error"]
+        assert "has no preview that shows what else is affected" in after["error"]

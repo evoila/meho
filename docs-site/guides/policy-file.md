@@ -363,8 +363,8 @@ limits:
   platform admin sets the outer limit; a tenant's file stays inside it."
 - Only a platform admin imports the install's file:
   `meho policy import FILE --scope install`. The import is a change of the
-  policy. In the web console it runs at once after a fresh sign-in. With
-  a token it waits until a platform admin approves it in the web console.
+  policy. It waits until a platform admin approves it in the web console,
+  also when a platform admin asked for it there.
   An agent, a service login or a hosted agent run cannot ask for it.
 - `meho policy export --scope install` writes the `limits` part. An
   exported file imports again with "No change.".
@@ -458,10 +458,9 @@ agents:
   the recorded value with the install's stored policy and refuses the run
   when they differ: "The install's policy changed since this request was
   planned. Ask again." Nothing is stored.
-- Setting the rules is a change of the policy. In the web console, an
-  Admin who signed in again just before runs the import in the Run
-  window, and it runs at once. With a token it waits until an Admin
-  approves it in the web console. An agent, a service login or a hosted
+- Setting the rules is a change of the policy. The import waits until an
+  Admin approves it in the web console, also when the Admin asked for it
+  in the Run window there. An agent, a service login or a hosted
   agent run cannot ask for it.
 - `meho policy export` writes the `agents` part. An exported file imports
   again with "No change.", with or without stored bindings.

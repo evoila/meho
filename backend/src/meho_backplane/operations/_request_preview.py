@@ -65,7 +65,7 @@ import hashlib
 import json
 import time
 from collections.abc import Mapping
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 
@@ -130,9 +130,12 @@ from meho_backplane.operations.op_policy import plain_mark_counts_as_level
 from meho_backplane.operations.preview_needs_switch import preview_needs_switch
 from meho_backplane.operations.switch_params import schema_for_checks
 from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
-from meho_backplane.policy.stamp import keep_preview_rule, take_rule
+from meho_backplane.policy.stamp import final_rule, keep_preview_rule, take_rule
 from meho_backplane.redaction import apply_connector_boundary_redaction
 from meho_backplane.settings import get_settings
+
+if TYPE_CHECKING:
+    from meho_backplane.operations.decide_call import PolicyDocuments
 
 __all__ = [
     "PARAMS_DIGEST_KEY",
@@ -662,6 +665,7 @@ async def governance_and_gate(
     target: Any,
     connector_id: str,
     params: dict[str, Any],
+    documents: PolicyDocuments | None = None,
 ) -> tuple[dict[str, Any], PermissionVerdict]:
     """The risk level and the policy verdict for this caller and target (#4923).
 
@@ -694,6 +698,12 @@ async def governance_and_gate(
     operation. The dispatcher asks the checks after the gate for this
     answer (``meho policy explain`` does too): the steps are checked only
     when the operation runs.
+
+    The audit row of the preview request names the rule of the final
+    answer (:func:`~meho_backplane.policy.stamp.keep_preview_rule`): the
+    rule of the operation's own gate, or, when a step changed the answer,
+    the rule that decided that step. *documents* are policy files to decide
+    with in place of the stored ones (``meho policy explain --file``).
     """
     verdict, reason = await policy_gate(
         operator=operator,
@@ -702,17 +712,18 @@ async def governance_and_gate(
         connector_id=connector_id,
         params=params,
         decide_only=True,
+        documents=documents,
     )
-    # The rule the evaluator matched for this gate (only in shadow mode). The
-    # step checks below run gates of their own, so take it now.
+    # The rule of this gate. The step checks below run gates of their own, so take it now.
     stamp = take_rule()
-    keep_preview_rule(stamp)
+    step_stamp = None
     step_refusal = None
     if verdict is not PermissionVerdict.DENY and get_settings().agent_grant_required == "on":
         # The same up-front check the dispatcher runs (#6189).
         step_refusal = await agent_step_refusal(
             operator=operator, descriptor=descriptor, connector_id=connector_id, target=target
         )
+        step_stamp = take_rule()
     if step_refusal is not None:
         verdict, reason = PermissionVerdict.DENY, step_refusal
     gate_verdict = verdict
@@ -720,9 +731,11 @@ async def governance_and_gate(
         steps = await preview_step_verdict(
             operator=operator, op_id=descriptor.op_id, connector_id=connector_id, target=target
         )
+        step_stamp = take_rule()
         if steps is not None:
             verdict, step_reason = steps
             reason = f"{reason}; but {step_reason}" if reason else step_reason
+    keep_preview_rule(final_rule(stamp, verdict, step_stamp))
     # Imported lazily: the policy modules import the dispatcher, which imports this one.
     from meho_backplane.policy.who_approves import preview_policy_fields
 

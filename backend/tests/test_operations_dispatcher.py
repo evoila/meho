@@ -4073,6 +4073,8 @@ async def test_park_without_builder_uses_identifier_default(
             "target_id": str(target.id),
             "op_class": "read",
             "safety_level": "safe",
+            # The level of the operation's own row, next to the level in force.
+            "registered_level": "safe",
             "preview_populated": False,
             "preview_reason": "connector_did_not_populate",
             "caller_kind": "service_agent",
@@ -4130,6 +4132,7 @@ async def test_park_keeps_the_catalog_risk_level_when_the_preview_build_fails(
             "target_id": str(target.id),
             "op_class": "write",
             "safety_level": "dangerous",
+            "registered_level": "dangerous",
             "preview_populated": False,
             "preview_failed": True,
             "caller_kind": "service_agent",

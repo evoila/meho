@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The two sides of the sentences of ``rights_change_waits`` and ``delete_waits``.
+"""The sentences of ``rights_change_waits`` and ``delete_waits`` have no exception.
 
-The step reasons (``rule_sentence``) say that a change of rights and a delete wait, except an
-Admin's own change in the web console after a fresh sign-in (a tenant Admin
-outside MEHO's own login realm, or a platform admin) that is not destructive
-and writes no credential. These tests send ``keycloak.group.member.add`` and
-``keycloak.user.credential.delete`` (risk level ``dangerous``) through
-``dispatch`` against a respx-mocked Keycloak, and check both sides: who runs
-the call at once, and who waits. Fixture values are made up.
+The step reasons (``rule_sentence``) say that a change of rights and a
+delete wait for a person. These tests send ``keycloak.group.member.add``
+and ``keycloak.user.credential.delete`` (risk level ``dangerous``) through
+``dispatch`` against a respx-mocked Keycloak, for every kind of caller: an
+Admin in the web console with a fresh or an old sign-in (inside and
+outside MEHO's own login realm), an operator, an admin with a token, and a
+hosted agent run. Each call waits and writes nothing. Fixture values are
+made up.
 """
 
 from __future__ import annotations
@@ -65,7 +66,6 @@ class _Case:
     person: dict[str, Any]
     login_realm: bool = False
     hosted_run: bool = False
-    at_once: bool = False
 
     def operator(self) -> Operator:
         return _person(**self.person)
@@ -74,14 +74,9 @@ class _Case:
 _TENANT_ADMIN: dict[str, Any] = {}
 _PLATFORM_ADMIN: dict[str, Any] = {"platform_admin": True}
 _CASES = [
-    _Case("console-tenant-admin-outside-the-login-realm", _TENANT_ADMIN, at_once=True),
-    _Case("console-platform-admin", _PLATFORM_ADMIN, at_once=True),
-    _Case(
-        "console-platform-admin-in-the-login-realm",
-        _PLATFORM_ADMIN,
-        login_realm=True,
-        at_once=True,
-    ),
+    _Case("console-tenant-admin-outside-the-login-realm", _TENANT_ADMIN),
+    _Case("console-platform-admin", _PLATFORM_ADMIN),
+    _Case("console-platform-admin-in-the-login-realm", _PLATFORM_ADMIN, login_realm=True),
     _Case("console-tenant-admin-in-the-login-realm", _TENANT_ADMIN, login_realm=True),
     _Case("console-admin-old-sign-in", {"sign_in_age": _OLD_SIGN_IN_AGE}),
     _Case(
@@ -127,34 +122,22 @@ def _outside_the_login_realm(monkeypatch: pytest.MonkeyPatch, case: _Case) -> No
         monkeypatch.setattr(_LOGIN_REALMS, lambda: {"another-login-realm"})
 
 
-async def _assert_side(case: _Case, result: dict[str, Any], write: respx.Route) -> None:
-    if case.at_once:
-        assert result["status"] == "ok", result
-        assert write.called
-        assert await _requests() == []
-        return
+async def _assert_waits(result: dict[str, Any], write: respx.Route) -> None:
     assert result["status"] == "awaiting_approval", result
     assert not write.called
     assert len(await _requests()) == 1
 
 
-def test_the_sentences_name_who_runs_at_once() -> None:
-    assert rule_sentence(RIGHTS_CHANGE_WAITS) == (
-        "A change of rights waits for a person, except an Admin's own change in the web "
-        "console after a fresh sign-in (a tenant Admin outside MEHO's own login realm, or a "
-        "platform admin) that is not destructive and writes no credential."
-    )
+def test_the_sentences_name_no_caller_who_runs_at_once() -> None:
+    assert rule_sentence(RIGHTS_CHANGE_WAITS) == "A change of rights waits for a person."
     assert rule_sentence(DELETE_WAITS) == (
-        "A delete waits for approval, except an Admin's own change of rights in the web "
-        "console that is not destructive, after a fresh sign-in (a tenant Admin outside "
-        "MEHO's own login realm, or a platform admin); in sandbox mode a delete grant may "
-        "cover a delete."
+        "A delete waits for approval; in sandbox mode a delete grant may cover a delete."
     )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", _CASES, ids=_IDS)
-async def test_a_member_add_runs_at_once_only_for_the_named_admins(
+async def test_a_member_add_waits_for_every_caller(
     keycloak: KeycloakConnector,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     case: _Case,
@@ -167,12 +150,12 @@ async def test_a_member_add_runs_at_once_only_for_the_named_admins(
                 result = await _add(case.operator())
         else:
             result = await _add(case.operator())
-    await _assert_side(case, result, put)
+    await _assert_waits(result, put)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", _CASES, ids=_IDS)
-async def test_a_credential_delete_runs_at_once_only_for_the_named_admins(
+async def test_a_credential_delete_waits_for_every_caller(
     keycloak: KeycloakConnector,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     case: _Case,
@@ -185,4 +168,4 @@ async def test_a_credential_delete_runs_at_once_only_for_the_named_admins(
                 result = await _delete(case.operator())
         else:
             result = await _delete(case.operator())
-    await _assert_side(case, result, delete)
+    await _assert_waits(result, delete)

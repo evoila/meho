@@ -71,6 +71,8 @@ _TARGET = "cell-box-01"
 #: The audience of a token for the MCP route.
 _MCP_RESOURCE = "https://testserver/mcp"
 _RUN = "run-cells"
+#: The login of an agent.
+_AGENT = "agent:cell-agent"
 #: A ``caution`` operation that the install's file names under ``approvals.operations``.
 _RULED = "cellbox.ruled.caution"
 
@@ -118,12 +120,33 @@ async def stored_policy() -> AsyncIterator[uuid.UUID]:
     yield target_id
 
 
-def _token(key: Any, column: str, role: str, *, mcp: bool = False) -> str:
-    """A token of the caller for the REST routes, or for the MCP route (*mcp*)."""
-    tenant_role = TenantRole.TENANT_ADMIN if role == "Admin" else TenantRole.OPERATOR
-    claims: dict[str, Any] = {"tenant_role": tenant_role.value, "tenant_id": str(TENANT)}
+#: The token claims of each role of the plan's table.
+_ROLE_CLAIMS: dict[str, dict[str, Any]] = {
+    "Reader": {"tenant_role": TenantRole.READ_ONLY.value},
+    "Operator": {"tenant_role": TenantRole.OPERATOR.value},
+    "Admin": {"tenant_role": TenantRole.TENANT_ADMIN.value},
+    "Platform Admin": {"tenant_role": TenantRole.TENANT_ADMIN.value, "platform_admin": True},
+}
+
+
+def _token(key: Any, column: str, role: str, *, mcp: bool = False, agent: bool = False) -> str:
+    """A token of the caller for the REST routes, or for the MCP route (*mcp*).
+
+    *role* is one of the four roles of the plan's table. *column* is the
+    caller column: ``service_agent`` gives a service login, or an agent
+    login with *agent*; every other column gives a person's token.
+    """
+    claims: dict[str, Any] = {**_ROLE_CLAIMS[role], "tenant_id": str(TENANT)}
     if mcp:
         claims["audience"] = _MCP_RESOURCE
+    if column == "service_agent" and agent:
+        return mint_token(
+            key,
+            sub=_AGENT,
+            principal_kind="agent",
+            extra_claims={"client_id": _AGENT},
+            **claims,
+        )
     if column == "service_agent":
         return mint_token(
             key,
@@ -132,7 +155,7 @@ def _token(key: Any, column: str, role: str, *, mcp: bool = False) -> str:
             extra_claims={"client_id": f"{_SERVICE}-client"},
             **claims,
         )
-    return mint_token(key, sub=f"person-{role.lower()}", **claims)
+    return mint_token(key, sub=f"person-{role.lower().replace(' ', '-')}", **claims)
 
 
 def _body(op_id: str, **extra: Any) -> dict[str, Any]:

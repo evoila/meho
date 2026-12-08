@@ -517,7 +517,6 @@ async def build_plan(
         before=before,
         document=document,
         install_document=install_document,
-        sides=((old_side.entries, old_side.taxonomy), (new_side.entries, new_side.taxonomy)),
         custom_policy=custom_policy,
     )
     plan.diff.update(sections)

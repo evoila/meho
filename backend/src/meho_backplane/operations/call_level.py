@@ -11,7 +11,10 @@ and the preview fact of the server
 (:func:`~meho_backplane.operations._preview.has_blast_radius_preview`).
 
 A step row that the step gate builds in memory declares no fact itself:
-it takes the facts of the stored row of its operation, when there is one.
+it takes the facts of the stored row of its operation, when there is one
+(:func:`with_stored_facts`). The policy gate resolves that row once and
+reads the level, the open-row check, the agent rules and the cover from it,
+so a step gets the answer of the same call made directly.
 
 An **open row** (:func:`is_open_row`) is a typed or multi-step operation
 that leaves out one of the nine facts. As before the policy model, its
@@ -57,7 +60,7 @@ if TYPE_CHECKING:
 
     from meho_backplane.db.models import OperationPolicyOverride
 
-__all__ = ["as_registered", "call_level", "is_open_row"]
+__all__ = ["as_registered", "call_level", "is_open_row", "with_stored_facts"]
 
 
 class _AsRegistered:
@@ -102,7 +105,7 @@ _STORED_FACTS = frozenset(
 )
 
 
-class _WithStoredFacts(_AsRegistered):
+class _WithStoredFacts:
     """A step row built in memory, with the facts of the stored row of its operation.
 
     The step gate builds a row from the level a multi-step operation names
@@ -112,7 +115,7 @@ class _WithStoredFacts(_AsRegistered):
     """
 
     def __init__(self, row: EndpointDescriptor, stored: EndpointDescriptor) -> None:
-        super().__init__(row)
+        self._row = row
         self._stored = stored
 
     def __getattr__(self, name: str) -> Any:
@@ -146,7 +149,33 @@ async def _stored_row(
 
 def as_registered(row: EndpointDescriptor) -> EndpointDescriptor:
     """*row* with the level and schema it was registered with (:class:`_AsRegistered`)."""
+    if isinstance(row, _AsRegistered):
+        return cast("EndpointDescriptor", row)
     return cast("EndpointDescriptor", _AsRegistered(row))
+
+
+async def with_stored_facts(
+    tenant_id: Any, descriptor: EndpointDescriptor, *, session: AsyncSession | None = None
+) -> EndpointDescriptor:
+    """*descriptor*, or for a step row built in memory, that row with its stored facts.
+
+    A step row that the step gate builds declares no fact. When the tenant
+    has a stored row for the step's operation, the answer reads the nine
+    facts from it (:class:`_WithStoredFacts`). Every other row comes back
+    as it is.
+    """
+    if isinstance(descriptor, (_AsRegistered, _WithStoredFacts)):
+        return cast("EndpointDescriptor", descriptor)
+    if descriptor.id is not None or not leaves_out_a_fact(descriptor):
+        return descriptor
+    if session is None:
+        async with get_sessionmaker()() as own:
+            stored = await _stored_row(own, tenant_id, descriptor)
+    else:
+        stored = await _stored_row(session, tenant_id, descriptor)
+    if stored is None:
+        return descriptor
+    return cast("EndpointDescriptor", _WithStoredFacts(descriptor, stored))
 
 
 def is_open_row(row: EndpointDescriptor) -> bool:
@@ -266,24 +295,27 @@ async def call_level(
     params: dict[str, Any] | None = None,
     *,
     machine: bool = True,
+    session: AsyncSession | None = None,
 ) -> LevelInForce:
     """The level in force of one call in *tenant_id* (see the module text, step 2).
 
     *machine* is true for an agent, a service login and a hosted agent run.
-    Grant create asks it with no target and no params.
+    Grant create asks it with the target the grant names, and no params.
+    *session* is a database session to read with; without one the function
+    opens its own.
     """
+    if session is None:
+        async with get_sessionmaker()() as own:
+            return await call_level(
+                tenant_id, descriptor, target, params, machine=machine, session=own
+            )
+    descriptor = await with_stored_facts(tenant_id, descriptor, session=session)
     row = as_registered(descriptor)
     high_risk = is_high_risk(target) if target is not None else False
-    async with get_sessionmaker()() as session:
-        if descriptor.id is None and leaves_out_a_fact(descriptor):
-            # A row built in memory (a step of a multi-step operation).
-            stored = await _stored_row(session, tenant_id, descriptor)
-            if stored is not None:
-                row = cast("EndpointDescriptor", _WithStoredFacts(descriptor, stored))
-        overrides = (await _overrides(session, tenant_id, [descriptor])).get(_key(descriptor), [])
-        steps = await _steps(
-            session, tenant_id, descriptor.op_id, high_risk, frozenset({descriptor.op_id})
-        )
+    overrides = (await _overrides(session, tenant_id, [descriptor])).get(_key(descriptor), [])
+    steps = await _steps(
+        session, tenant_id, descriptor.op_id, high_risk, frozenset({descriptor.op_id})
+    )
     answer = level_in_force(
         row,
         high_risk=high_risk,

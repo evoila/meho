@@ -172,17 +172,21 @@ async def _answers() -> list[tuple[str, str, str]]:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch_on")
-async def test_with_rules_stored_a_call_gets_the_same_answer_as_before(
+async def test_with_rules_stored_a_personal_agent_runs_what_the_card_listed(
     embedding: AsyncMock,
 ) -> None:
+    """The stored rule lets an Admin's tool run ``caution``; an agent login gets no new answer."""
     await h.setup_ops(embedding)
     before = await _answers()
+    assert ("user", "inslim.vm.restart", "awaiting_approval") in before
     await a.set_limit("dangerous")
     assert (await a.dispatch_tenant_apply(h.person("admin-a"), a.FILE_A)).status == "ok"
     assert (await a.stored_tenant() or {})["agents"]
     after = await _answers()
-    assert after == before
-    assert ("user", "inslim.vm.restart", "awaiting_approval") in after
+    assert ("user", "inslim.vm.restart", "ok") in after
+    assert [row for row in after if row[0] == "agent"] == [
+        row for row in before if row[0] == "agent"
+    ]
 
 
 @pytest.mark.asyncio
@@ -198,14 +202,14 @@ async def test_with_rules_stored_and_the_switch_on_the_approval_table_is_the_sam
     clear_typed_op_snapshot()
     rule = {"name": "helper", "caller": "personal_agent", "roles": ["Admin"], "up_to": "dangerous"}
     try:
-        without_rules = build_rows(await register_all_descriptors())
+        without_rules = await build_rows(await register_all_descriptors())
         clear_typed_op_snapshot()
         await h.store_install({"limits": {"personal_agent_up_to": "dangerous"}})
         async with get_sessionmaker()() as session, session.begin():
             session.add(
                 TenantPolicy(tenant_id=h.TENANT, document={"agents": [rule]}, set_by_sub="fixture")
             )
-        with_rules = build_rows(await register_all_descriptors())
+        with_rules = await build_rows(await register_all_descriptors())
     finally:
         clear_typed_op_snapshot()
         get_settings.cache_clear()

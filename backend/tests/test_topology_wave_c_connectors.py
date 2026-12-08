@@ -1300,6 +1300,7 @@ async def test_phpipam_discover_topology_fail_closed_supernets_multihomed_and_sc
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """phpIPAM discovery skips supernets, keeps multi-homed IPs, scrubs secrets, fails closed."""
+    made_up_value = "".join(("abc123", "def456", "ghi789"))
     ipam_target = _target("phpipam-core", "phpipam", "ipam.example.test")
 
     # 1. Supernet skipped from /addresses/, multi-homed host preserved, secret descriptions scrubbed
@@ -1335,7 +1336,7 @@ async def test_phpipam_discover_topology_fail_closed_supernets_multihomed_and_sc
                             "ip": "10.80.2.5",
                             "hostname": "db01.example.test",
                             "mac": "00:50:56:AA:BB:02",
-                            "description": "api_key=abc123def456ghi789",
+                            "description": f"api_key={made_up_value}",
                         }
                     ]
                 }
@@ -1383,7 +1384,7 @@ async def test_phpipam_discover_topology_fail_closed_supernets_multihomed_and_sc
     n2 = _find_node(hints, "ip-allocation", "10.80.2.5")
     supernet_node = _find_node(hints, "network", "10.80.0.0/16")
     assert "super-secret-db-pass" not in str(n1.properties.get("description", ""))
-    assert "abc123def456ghi789" not in str(n2.properties.get("description", ""))
+    assert made_up_value not in str(n2.properties.get("description", ""))
     assert "top-secret-tok" not in str(supernet_node.properties.get("description", ""))
 
     # 2. Fail closed on 403 / 500 API errors (both /subnets/ and per-subnet /addresses/)

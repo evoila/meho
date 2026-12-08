@@ -19,7 +19,11 @@ These tests fail when:
   approved request or the texts of the two REST routes do not say the
   rule, or name a way to a value outside the web console;
 * a text of ``vault.kv.read`` says that the values are always hidden, or
-  that every call with the flag is refused.
+  that every call with the flag is refused;
+* a text names another person than the one who asked as the one who
+  presses "Show value";
+* the text of a refusal says that the approval is still usable: the
+  refusal comes before the check of the approval, so it cannot know that.
 
 The texts of the console pages (``ui/``) may say that a value is shown: a
 person who is signed in there sees it. The text an agent gets for a refused
@@ -120,6 +124,21 @@ _OUTSIDE_THE_CONSOLE: Final[re.Pattern[str]] = re.compile(
 
 _SENTENCE_END: Final[re.Pattern[str]] = re.compile(r"(?<=[.!?;])\s+")
 
+#: The step that runs an approved request, with the words in front of it.
+#: Those words name who presses the button.
+_PRESSES_THE_BUTTON: Final[re.Pattern[str]] = re.compile(r'([^.;:]*?)\bpress(?:es)?\s+"Show value"')
+
+#: The one who presses "Show value": the person who asked. The value page
+#: answers 404 to anyone else, also to the person who approved.
+_THE_ONE_WHO_ASKED: Final[re.Pattern[str]] = re.compile(
+    r"(?:\b(?:person|one) who asked|\bthe requester)$"
+)
+
+#: Words that say an approval can still be used after a refusal.
+_STILL_USABLE: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:still|stays?|remains?) (?:usable|valid|good)\b|\bcan still be used\b", re.I
+)
+
 #: The refusal texts an agent gets, kept word for word from release v0.49.0.
 _RELEASED_AGENT_TEXTS: Final[frozenset[str]] = frozenset(
     {
@@ -175,6 +194,19 @@ def _is_a_promise(sentence: str) -> bool:
         sentence
     )
     return not only_in_the_console
+
+
+def wrong_person_at_the_button(text: str) -> list[str]:
+    """The words of *text* that name another one than the person who asked at "Show value".
+
+    A text that starts with the step itself names no one: it is the shared
+    phrase, and each text that uses it is checked as a whole.
+    """
+    return [
+        who
+        for who in (match.group(1).strip() for match in _PRESSES_THE_BUTTON.finditer(text))
+        if who and not _THE_ONE_WHO_ASKED.search(who)
+    ]
 
 
 def _docstrings(tree: ast.AST) -> set[int]:
@@ -539,6 +571,76 @@ def test_the_step_names_the_button_and_not_the_opening_of_the_page() -> None:
     assert "open" not in SHOW_VALUE_STEP
 
 
+@pytest.mark.parametrize(
+    "who",
+    ["that person", "the approver", "the second person", "the person who approved", "an admin"],
+)
+def test_the_button_check_finds_another_person(who: str) -> None:
+    text = f'After a second person approves, {who} presses "Show value" on the value page.'
+
+    assert wrong_person_at_the_button(text) == [f"After a second person approves, {who}"]
+
+
+@pytest.mark.parametrize("who", ["the person who asked", "the one who asked", "the requester"])
+def test_the_button_check_passes_the_person_who_asked(who: str) -> None:
+    text = f'After a second person approves, {who} presses "Show value" on the value page.'
+
+    assert wrong_person_at_the_button(text) == []
+    assert wrong_person_at_the_button(SHOW_VALUE_STEP) == []
+
+
+def _texts_as_sent() -> dict[str, str]:
+    """The texts that are put together at run time, each as a caller reads it."""
+    request: Any = SimpleNamespace(id=uuid.uuid4())
+    return {
+        "the answer to an approve": approved_reveal._reveal_next_step(request, 15),
+        "the refusal of run_approved_request": approved_reveal._is_a_reveal_text(request),
+        "the fetch route": _one_line(_route_text(approval_reveal_router, _FETCH_ROUTE)),
+        "the call route": _one_line(_route_text(operations_router, _CALL_ROUTE)),
+        **{f"vault.kv.read {name}": text for name, text in _vault_read_texts().items()},
+    }
+
+
+def test_every_text_names_the_person_who_asked_at_the_button() -> None:
+    """The person who asked presses "Show value". The person who approved cannot.
+
+    The value page answers 404 to anyone but the person who asked.
+    """
+    found = [
+        f"{name}:{line}: {who}"
+        for name, line, text, _ in _source_strings()
+        for who in wrong_person_at_the_button(_one_line(text))
+    ]
+    found += [
+        f"{path}: {who}"
+        for path, text in _published_texts(_published_api())
+        for who in wrong_person_at_the_button(_one_line(text))
+    ]
+    found += [
+        f"{name}: {who}"
+        for name, text in _texts_as_sent().items()
+        for who in wrong_person_at_the_button(text)
+    ]
+    assert found == []
+
+    description = _vault_read_texts()["description"]
+    assert 'the person who asked presses "Show value" on the value page' in description
+
+
+async def test_every_tool_text_names_the_person_who_asked_at_the_button() -> None:
+    listed = await handle_tools_list(_elevated_admin(), None)
+
+    with_the_button = [
+        (tool["name"], text)
+        for tool in listed["tools"]
+        for text in _strings(tool)
+        if '"Show value"' in text
+    ]
+    assert with_the_button, "no tool text names the button"
+    for name, text in with_the_button:
+        assert wrong_person_at_the_button(_one_line(text)) == [], name
+
+
 def test_the_call_route_text_says_the_rule() -> None:
     text = _one_line(_route_text(operations_router, _CALL_ROUTE))
 
@@ -556,6 +658,33 @@ def test_the_fetch_route_text_says_that_the_route_gives_no_value() -> None:
     assert "409" in text
     assert SHOW_VALUE_STEP in text
     assert promises_a_value(text) == []
+
+
+def test_the_fetch_route_text_says_only_what_is_always_true() -> None:
+    """The refusal comes before the check of the approval.
+
+    So the route cannot know whether the approval was used or is too old.
+    Its text says that the fetch uses up nothing, and names the page that
+    shows whether the value can still be seen.
+    """
+    text = _one_line(_route_text(approval_reveal_router, _FETCH_ROUTE))
+
+    assert _STILL_USABLE.search(text) is None
+    assert "the fetch uses up nothing" in text
+    assert "shows whether the value can still be seen" in text
+    assert "(`/ui/secret-values/{request_id}`)" in text
+    assert _STILL_USABLE.search(_one_line(_published_route_text(_FETCH_ROUTE))) is None
+
+
+def test_no_refusal_text_says_that_the_approval_is_still_usable() -> None:
+    """Each refusal that comes before the check of the approval says only "uses up nothing"."""
+    request: Any = SimpleNamespace(id=uuid.uuid4())
+    refusal = approved_reveal._is_a_reveal_text(request)
+
+    assert _STILL_USABLE.search(refusal) is None
+    assert "Nothing ran, and this call used up nothing." in refusal
+    for text in (reveal_refusal_text(), AGENT_REVEAL_REFUSED_TEXT, REVEAL_CONSOLE_ONLY_TEXT):
+        assert _STILL_USABLE.search(text) is None
 
 
 def test_no_text_of_the_published_api_description_promises_a_value() -> None:

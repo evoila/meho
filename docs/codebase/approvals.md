@@ -2968,7 +2968,10 @@ for the person who asked, not a run. The code is in
   `run_approved_request` name only the value page,
   `/ui/secret-values/{id}`, and its "Show value" button: opening the
   page runs nothing. The text of the REST route in the OpenAPI file says
-  that the route gives no value.
+  that the route gives no value and that a fetch uses up nothing. It does
+  not say whether the approval was used or is too old, because the route
+  refuses before it checks that: the value page shows whether the value
+  can still be seen.
 - **The value page of the web console.** `/ui/secret-values/{id}`
   (`ui/routes/secret_values/`) shows the value of an approved request
   with `reveal_secret`, for every operation. It is the console's one

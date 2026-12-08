@@ -14193,7 +14193,7 @@
           "approvals"
         ],
         "summary": "Reveal Approved Request",
-        "description": "This route gives no secret value. A fetch by the person who asked is refused with HTTP 409: nothing runs and the approval is still usable. `detail` starts with `reveal_console_only` (`reveal_agent_refused` for an agent). MEHO shows secret values only in the web console, to a signed-in person. The approved operation runs once, when the person who asked presses \"Show value\" on its value page in the web console (`/ui/secret-values/{request_id}`).",
+        "description": "This route gives no secret value. A fetch by the person who asked is refused with HTTP 409: nothing runs, and the fetch uses up nothing. `detail` starts with `reveal_console_only` (`reveal_agent_refused` for an agent). MEHO shows secret values only in the web console, to a signed-in person. The value page of the request in the web console (`/ui/secret-values/{request_id}`) shows whether the value can still be seen. The approved operation of the request runs only when the person who asked presses \"Show value\" on its value page in the web console.",
         "operationId": "reveal_approved_request_api_v1_approvals__request_id__reveal_post",
         "parameters": [
           {

@@ -74,13 +74,17 @@ class ApprovalRevealResult(BaseModel):
 
 
 #: The text of the route in the API description. It says what the route does
-#: today, and it is built from the one sentence.
+#: today, and it is built from the one sentence. The refusal comes before
+#: the check of the approval, so the text says nothing about whether the
+#: approval was used or is too old.
 _ROUTE_TEXT = (
     "This route gives no secret value. A fetch by the person who asked is refused "
-    "with HTTP 409: nothing runs and the approval is still usable. `detail` starts "
+    "with HTTP 409: nothing runs, and the fetch uses up nothing. `detail` starts "
     "with `reveal_console_only` (`reveal_agent_refused` for an agent). "
-    f"{REVEAL_RULE_TEXT} The approved operation runs once, when the person who asked "
-    f"{SHOW_VALUE_STEP} (`/ui/secret-values/{{request_id}}`)."
+    f"{REVEAL_RULE_TEXT} The value page of the request in the web console "
+    "(`/ui/secret-values/{request_id}`) shows whether the value can still be seen. "
+    "The approved operation of the request runs only when the person who asked "
+    f"{SHOW_VALUE_STEP}."
 )
 
 

@@ -995,8 +995,10 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
     call with `reveal_secret: true` outside the web console is refused: it
     does not run and returns no value." and the sentence). The Operations
     page of the web console shows this description too, so it also says
-    that a signed-in person can ask there, and that after the approval
-    "Show value" on the value page shows the values once. The other texts
+    that a signed-in person can ask there, and that after a second person
+    approves, the person who asked presses "Show value" on the value page
+    and sees the values once. The person who approved cannot: the value
+    page answers 404 to anyone but the person who asked. The other texts
     of the operation say that the values are hidden by default;
   - the short `params` text of `call_operation` under
     `MCP_SHORT_TOOL_TEXTS` (`REVEAL_FLAG_SHORT_TEXT`, a shorter form,
@@ -1008,7 +1010,12 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
     /api/v1/approvals/{id}/reveal` in the OpenAPI file. Both are built
     from the constant: the part of the call route is added to its
     docstring (`_with_reveal_text` in `api/v1/operations.py`), and the
-    fetch route has a `description` that says the route gives no value;
+    fetch route has a `description` that says the route gives no value
+    and that a fetch uses up nothing. The route refuses before it checks
+    the approval, so the text does not say whether the approval was used
+    or is too old: it names the value page, which shows whether the value
+    can still be seen. The refusal of `run_approved_request` on such a
+    request says the same ("this call used up nothing");
   - the note of a run approval that lists `vault.kv.read`
     (`operations/run_approval_notes.py`).
 
@@ -1029,7 +1036,9 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   console, also when the sentence names the web console next to the
   command line, REST or MCP. It also fails when the sentence is written a
   second time: in a text or a docstring of the source, or in a published
-  text that is not the one the route has now.
+  text that is not the one the route has now. And it fails when a text
+  names another person than the one who asked at "Show value", or when
+  one of these refusals says that the approval is still usable.
 - **Audit stamp.** `reveal_secret_var` (bound with the same token/finally
   discipline as `policy_decision_var`) lands as `payload['reveal_secret']`
   on the audit row of every secret read (`True` = values asked for,

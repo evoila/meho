@@ -461,7 +461,7 @@ async def run_once_for_requester(
     of the request (:func:`_outside_console`), writes its row, and uses up
     nothing. The refusal leaves only after its row is saved: when the row
     cannot be saved, the answer is the audit failure error with
-    ``execution_outcome: "not_started"``, and the approval stays usable.
+    ``execution_outcome: "not_started"``, and the try uses up nothing.
 
     Raises:
         ApprovalNotFoundError: No request with this id in the caller's tenant.
@@ -703,7 +703,7 @@ def _is_a_reveal_text(request: ApprovalRequest) -> str:
     minutes = max(1, int(reveal_fetch_window().total_seconds()) // 60)
     return (
         "This approval is for a secret value; it is not run with "
-        "`run_approved_request`. Nothing ran and the approval is still usable. "
+        "`run_approved_request`. Nothing ran, and this call used up nothing. "
         f"It runs once, when the person who asked {_show_value_step(request)}, "
         f"within {minutes} minutes."
     )

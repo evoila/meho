@@ -394,16 +394,25 @@ record. So:
   clean-up looks for none, and no `[left]` line names the call.
 - **A call that went out is not sent again for a "who approves" case.**
   A "who approves" case needs a waiting request of a login at a level.
-  When a call line already sent that call, the case reads the record of
-  that call and sends no call of its own. This holds also when a read
-  after the call failed, for example the read of its audit row with
-  HTTP 503. Then the "who approves" line is "fail" and names that step,
-  as every line that reads a record with a failed step. A read that
-  MEHO refused for the role (HTTP 403 `insufficient_role`) is not a
-  failed step: the case then goes on with the request of that call. So
-  a failed or refused read never makes one more approval request. When
-  the same call went out on REST and on MCP and only one of the two
-  records has a failed step, the case reads the other one.
+  When that call already went out, the case reads the record of that
+  call and sends no call of its own. Such a call is the call of a call
+  line, or the call of the agent-rule check of that login at that level.
+  This holds also when a read after the call failed, for example the
+  read of its audit row with HTTP 503. So a failed or refused read never
+  makes one more approval request.
+  - The case reads a call that has a request and no failed step. A read
+    that MEHO refused for the role (HTTP 403 `insufficient_role`) is not
+    a failed step.
+  - When another call of that login at that level has a failed step, the
+    note says which call the case read, and names the other call with
+    its failed step. For example: "request 5b0e… of the MCP call (work
+    reference policy-plan-e2e-1a2b3c4d-4); the REST call (work reference
+    policy-plan-e2e-1a2b3c4d-3) is not used: the audit row could not be
+    read (HTTP 503)".
+  - When no call has both a request and no failed step, and a call has a
+    failed step, the "who approves" line is "fail" and names that step.
+    With two such calls, the note names each one by its way in and its
+    work reference.
 - **Each step has its own retry after HTTP 401.** MEHO did not take a
   request that it answered with HTTP 401. A login with a refresh token
   gets a new token, and the step one more try. The start of the MCP
@@ -810,10 +819,12 @@ another step. Each time it checks that the line is "fail", that it names
 exactly the failed steps and their reasons, that the run ends with exit
 code 1, and that a call counts as sent exactly when it went out. It also
 checks the two tries after HTTP 401, for a call and for a preview with
-its MCP session, that a call that went out is not sent again after a
-failed or refused read of its audit row, and that a standing-grant line
-of a login that MEHO shows as a person has the same result with and
-without its audit row. The CI job `policy-plan-e2e`
+its MCP session, that a call that went out (of a call line or of the
+agent-rule check) is not sent again after a failed or refused read of
+its audit row, which call a "who approves" case reads when one of two
+has a failed step, and that a standing-grant line of a login that MEHO
+shows as a person has the same result with and without its audit row.
+The CI job `policy-plan-e2e`
 in `.github/workflows/linux-server-test.yml` runs them:
 
 ```bash

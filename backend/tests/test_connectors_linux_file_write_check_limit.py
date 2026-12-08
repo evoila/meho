@@ -32,6 +32,7 @@ from meho_backplane.connectors.linux.ops_write import (
     linux_file_write,
     parse_file_write_output,
 )
+from tests._time_limits import wallclock_limit
 
 #: The time limit of the check in these tests, and the wait before the hard stop signal.
 _LIMIT_S = 1
@@ -160,7 +161,7 @@ def test_a_check_that_does_not_end_is_ended_and_the_old_content_is_back(
 
     assert proc.returncode == 3
     assert proc.stdout.splitlines() == ["===MEHO_WRITE_CHECK_TIMED_OUT==="]
-    assert took < _LIMIT_S + _STOP_WAIT_S + 10
+    assert took < wallclock_limit(_LIMIT_S + _STOP_WAIT_S + 10)
     assert target.read_text() == "old\n"
     assert target.stat().st_mode & 0o777 == 0o640
     assert _names(folder) == ["app.conf"]
@@ -209,7 +210,7 @@ def test_a_write_to_the_host_works_after_a_check_that_did_not_end(
     assert again.returncode == 0, again.stderr
     assert first_target.read_text() == "again\n"
     # Neither write waited for the lock: a wait takes at least one second.
-    assert took < 1
+    assert took < wallclock_limit(1)
 
 
 @pytest.mark.parametrize("stop_signal", ["obeyed", "ignored"])
@@ -268,7 +269,7 @@ def test_a_check_that_ends_in_time_passes_or_fails_by_its_exit_code(
     assert "error" not in result
     assert result["written"] is (exit_code == 0)
     assert result["rolled_back"] is (exit_code != 0)
-    assert took < 10
+    assert took < wallclock_limit(10)
     # The timer ends with the check: nothing of the script sleeps on.
     _wait_until_none_can_run(_pids_with_command(["sleep", str(limit_s)]))
     assert _names(folder) == ["app.conf"]

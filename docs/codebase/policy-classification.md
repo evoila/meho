@@ -635,6 +635,8 @@ operation and the reason, when:
   `changes_rights`;
 - its level is below the table. The line names the table's level and its
   rule;
+- its level is above the table and it gives no `level_reason`. The line
+  names the table's level and its rule;
 - it has a pin in `AS_ON_MAIN` (below) and declares another level or
   approval mark, below, at or above the table. The line names the pin.
 
@@ -704,10 +706,19 @@ cell tests of the model (`tests/test_policy_switch_cells.py`) and the
 approval table (`answer` and `rule` columns) pin the answers now.
 
 A level **above** the table registers as it is, with one
-`operation_level_above_table` warning. The optional keyword `level_reason`
-of `register_typed_operation` (one line of text, in the connector kit from
-kit 1.15) says why; the warning carries it. It is not stored and not
-required.
+`operation_level_above_table` warning. The keyword `level_reason` of
+`register_typed_operation` and `register_composite_operation` (one line of
+text, in the connector kit from kit 1.15) says why; the warning carries it.
+It is not stored.
+
+- A built-in operation above the table must give a `level_reason`. Without
+  one it is left out, like an operation below the table. A pin in
+  `AS_ON_MAIN` does not stand in for the reason.
+- For any other operation the reason is optional: it registers above the
+  table with the warning.
+- `tests/test_attribute_rules.py::test_every_built_in_operation_above_the_table_gives_its_reason`
+  registers every built-in operation and fails when one is left out, or
+  when one above the table has no reason.
 
 ## The blast-radius mark of a preview
 

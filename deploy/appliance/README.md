@@ -11,7 +11,7 @@ first start `docs/codebase/appliance-firststart.md`.
 | `build.sh` | The five steps against the lab's vCenter: base image, form-2 install, appliance pieces, clean, export. |
 | `clean.sh` | Runs on the build VM: removes everything that must differ between appliances, checks itself, powers off. |
 | `os-packages.sh` | Makes the signed OS-package file of a release (a flat apt repository). |
-| `os-packages-key.asc` | evoila's public key for the OS-package file, which step 3 puts into the OVA. Not here yet: the release owner adds it (`docs/RELEASING.md`). |
+| `os-packages-key.asc` | evoila's public key for the OS-package file, which step 3 puts into the OVA. Only the public key; the release owner keeps the secret key (`docs/RELEASING.md`). |
 | `upload-release.sh` | Uploads the release files to Google Cloud Storage, one folder per release. |
 | `rewrite-ovf.sh` | Puts our product section and the OVF transports into the exported `.ovf`. |
 | `product-section.xml` | The wizard fields of the import in vCenter. |
@@ -24,8 +24,8 @@ first start `docs/codebase/appliance-firststart.md`.
 ## Run it by hand
 
 On a Linux machine that reaches the lab's vCenter and the build VM's
-address, with `govc`, `ssh`, `scp`, `curl`, `tar`, `sha256sum` and
-`sha512sum`:
+address, with `govc`, `ssh`, `scp`, `curl`, `tar`, `sha256sum`,
+`sha512sum` and `gpg`:
 
 ```bash
 export GOVC_URL=https://vcenter.example.lab GOVC_USERNAME=... GOVC_PASSWORD=... GOVC_INSECURE=1
@@ -39,9 +39,8 @@ deploy/appliance/build.sh 0.40.0 /tmp/ova
 ```
 
 The form-2 download is the one of the release, checked as
-`docs/RELEASING.md` says. With `gpg` on the machine, step 3 puts
-evoila's public key for the OS-package file into the OVA, from
-`os-packages-key.asc`. For a test build, point
+`docs/RELEASING.md` says. Step 3 puts evoila's public key for the
+OS-package file into the OVA, from `os-packages-key.asc`. For a test build, point
 `MEHO_OS_PACKAGES_PUBLIC_KEY_FILE` to an armored test public key; without
 a key file the OVA gets no key and cannot take an OS update. Use v0.40.0 or later: the first release with
 `meho-host admin-network none` (#4739), the pod security file of the

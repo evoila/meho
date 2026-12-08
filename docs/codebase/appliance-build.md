@@ -28,7 +28,7 @@ what it keeps.
 | `deploy/appliance/build.sh` | Options, settings, the five steps, `--from-step`. |
 | `deploy/appliance/clean.sh` | Runs on the build VM as root, outside any SSH session: the deletions, the check (`--check` runs only that), the power-off. |
 | `deploy/appliance/os-packages.sh` | Makes `meho-appliance-<version>-os-packages.tar`, a flat apt repository with a signed `InRelease`. A release run (`MEHO_RELEASE=1`) reads the key only from `MEHO_OS_PACKAGES_SIGNING_KEY`, and refuses an empty key, a key whose user id holds `TEST KEY`, and a key whose fingerprint is not `MEHO_OS_PACKAGES_KEY_FINGERPRINT`. Each `.deb` file is named `<package>_<version>_<architecture>.deb` without the epoch, the names `install.sh --os-packages` accepts. |
-| `deploy/appliance/os-packages-key.asc` | evoila's public key for the OS-package file, armored. Step 3 puts it into the OVA. Not in the repository yet: the release owner adds it once the real key exists ([RELEASING.md](../RELEASING.md), "The public key in the OVA"). |
+| `deploy/appliance/os-packages-key.asc` | evoila's public key for the OS-package file, armored. Step 3 puts it into the OVA. ed25519, sign only, no expiry date, fingerprint `9890C588F75999F409F9F0417177C597B4C114E5` ([RELEASING.md](../RELEASING.md), "The public key in the OVA"). |
 | `deploy/appliance/upload-release.sh` | Copies the OVA, the OS-package file, `SHA256SUMS` and its cosign bundle to `gs://<bucket>/<version>/`. Never creates a bucket, never overwrites. Stops on a missing bucket and on any `gcloud` error other than "no such file". Tested against a stand-in `gcloud` (`tests/test_release_files.py`). |
 | `deploy/appliance/rewrite-ovf.sh` | Replaces the product section of an exported `.ovf` and declares the OVF transports. `awk` does the rewrite. |
 | `deploy/appliance/product-section.xml` | The wizard fields of the form-1 design, section 2, with `@VERSION@`. |
@@ -102,7 +102,8 @@ the tests set it, as `install.sh` does.
    fingerprint of `MEHO_OS_PACKAGES_KEY_FINGERPRINT` when that is set. A
    release build (`MEHO_RELEASE=1`) also needs the file and the
    fingerprint and refuses a user id with `TEST KEY`, the rules of
-   `os-packages.sh`. Without the file any other build goes on without the
+   `os-packages.sh`, and a key with an expiry date (field 7 of the `pub`
+   line), because an installed appliance never gets a new key. Without the file any other build goes on without the
    key and prints a `[note]` line. Then the OS hardening
    (`harden_os`, [appliance-cis.md](appliance-cis.md)): `build.sh`
    downloads the CIS content of ComplianceAsCode (pinned with its sha512,
@@ -383,11 +384,9 @@ release updated in place with the OS-package file) is not built yet.
 - **The hardening** ran on the first real lab build. Its result and the
   fixes made since then are in [appliance-cis.md](appliance-cis.md),
   "Known issues".
-- **No public key for the OS-package file yet.** The real signing key
-  does not exist, so `os-packages-key.asc` is not in the repository. Until
-  the release owner adds it, every OVA is built without
-  `/etc/apt/keyrings/meho-os-packages.gpg` and cannot take an OS update,
-  and a release run stops in the `build` job.
+- **No OVA with the key is out yet.** `os-packages-key.asc` came with
+  evoila/meho#7971. OVAs built before it have no
+  `/etc/apt/keyrings/meho-os-packages.gpg` and cannot take an OS update.
 - **The cloud image's `ubuntu` user** is not made (no `default` in the
   user-data). If a later cloud-init version changes that rule, the check
   finds no such user; add it to `check_clean` if the first build shows one.
@@ -423,7 +422,9 @@ in binary form, and the checks of `install.sh --os-packages` (with real
 apt) accept an OS-package file that `os-packages.sh` signed with the test
 key, and refuse one signed with another key. It also pins that a release
 build stops before the build VM exists without the key, without the
-fingerprint and with the test key, and that a secret key, two keys, a
+fingerprint, with the test key and with a key that expires, that the
+key file in the repository passes a release build with its fingerprint,
+and that a secret key, two keys, a
 file that is not a key, another fingerprint and a wrong read-back stop the
 build. The hardening has its own tests;
 see [appliance-cis.md](appliance-cis.md).

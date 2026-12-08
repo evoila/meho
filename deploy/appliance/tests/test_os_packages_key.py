@@ -25,6 +25,9 @@ import test_build
 import test_release_files as release_files
 
 KEYRING = "/etc/apt/keyrings/meho-os-packages.gpg"
+# The key in deploy/appliance/os-packages-key.asc. A change of that file
+# must change this line too.
+REAL_FINGERPRINT = "9890C588F75999F409F9F0417177C597B4C114E5"
 INSTALL = f"sudo install -D -o root -g root -m 0644 meho-os-packages.gpg {KEYRING}"
 
 # The build VM's files are under $VM_ROOT. scp of the keyring lands in the
@@ -69,8 +72,15 @@ class OsPackagesKeyTest(unittest.TestCase):
         cls.gpg = release_files.Gpg(Path(cls.keys_dir.name))
         cls.secret = {
             "test": cls.gpg.make_key("test", release_files.TEST_UID)[0],
-            "real": cls.gpg.make_key("real", release_files.OTHER_UID)[0],
+            "real": cls.make_key_without_expiry("real", release_files.OTHER_UID),
         }
+
+    @classmethod
+    def make_key_without_expiry(cls, name: str, uid: str) -> str:
+        """A key like the real one: sign only, no expiry date. Without
+        "never", gpg gives the key a default expiry date."""
+        cls.gpg.run(name, "--quick-generate-key", uid, "ed25519", "sign", "never")
+        return cls.gpg.run(name, "--armor", "--export-secret-keys").decode()
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -240,6 +250,28 @@ class OsPackagesKeyTest(unittest.TestCase):
         result = self.run_build()
 
         self.assertIn(f"[ok]   the OVA gets the public key {fingerprint}", result.stdout)
+        self.assertIn(f"The VM {test_build.VM} already exists in vCenter.", result.stderr)
+
+    def test_a_release_build_with_a_key_that_expires_stops(self) -> None:
+        self.gpg.run(
+            "expiring", "--quick-generate-key", release_files.OTHER_UID, "ed25519", "sign", "1y"
+        )
+        self.key_file("expiring")
+        self.release(self.gpg.fingerprint("expiring"))
+
+        result = self.run_build()
+
+        self.assert_stopped_before_the_build_vm(result, "has an expiry date")
+
+    def test_the_key_file_in_the_repository_passes_a_release_build(self) -> None:
+        del self.env["MEHO_OS_PACKAGES_PUBLIC_KEY_FILE"]
+        self.release(REAL_FINGERPRINT)
+        # The build then stops at the next check, before any change.
+        self.found.write_text(f"/dc/vm/meho-appliance/{test_build.VM}\n")
+
+        result = self.run_build()
+
+        self.assertIn(f"[ok]   the OVA gets the public key {REAL_FINGERPRINT}", result.stdout)
         self.assertIn(f"The VM {test_build.VM} already exists in vCenter.", result.stderr)
 
     def test_a_release_build_without_the_fingerprint_stops(self) -> None:

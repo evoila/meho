@@ -128,8 +128,8 @@ Settings, from the environment:
                            When set, the key must have this fingerprint
                            (40 hex digits).
   MEHO_RELEASE             1 for a release build. It stops without the key,
-                           without the fingerprint, and on a test key (a
-                           user id with "TEST KEY").
+                           without the fingerprint, on a test key (a user
+                           id with "TEST KEY") and on a key that expires.
 
 The build VM must reach the Ubuntu archive in steps 2 and 3: the package
 updates and the hardening install packages.
@@ -238,8 +238,9 @@ check_settings() {
 # $WORK/os-packages.gpg, and checks that keyring before the build VM
 # exists: one public key, no secret part, the fingerprint of
 # MEHO_OS_PACKAGES_KEY_FINGERPRINT when that is set. A release build also
-# needs the key and the fingerprint, and refuses a test key: the same rules
-# as os-packages.sh, which signs with the secret part.
+# needs the key and the fingerprint, and refuses a test key (the same rules
+# as os-packages.sh, which signs with the secret part) and a key with an
+# expiry date: an installed appliance never gets a new key.
 prepare_os_packages_key() {
     local file=${MEHO_OS_PACKAGES_PUBLIC_KEY_FILE:-$APPLIANCE_DIR/os-packages-key.asc}
     local release="" want=${MEHO_OS_PACKAGES_KEY_FINGERPRINT:-} keys count fingerprint
@@ -272,6 +273,11 @@ prepare_os_packages_key() {
     if [[ -n $release ]] && awk -F: '$1 == "uid" && toupper($10) ~ /TEST KEY/ { found = 1 } END { exit !found }' <<<"$keys"; then
         fail "The public key in $file is a test key. A release OVA never gets a test key." \
             "put evoila's real public key there."
+    fi
+    # Field 7 of the "pub" line is the expiry date; empty means never.
+    if [[ -n $release ]] && awk -F: '$1 == "pub" && $7 != "" { found = 1 } END { exit !found }' <<<"$keys"; then
+        fail "The public key in $file has an expiry date. A release OVA needs a key that never expires: an installed appliance never gets a new key, and after that date apt refuses its OS updates." \
+            "put a key without an expiry date there (docs/RELEASING.md, \"Set up the signing key once\")."
     fi
     # The fingerprint of the primary key: the "fpr" line right after "pub".
     fingerprint=$(awk -F: '$1 == "pub" { primary = 1; next } primary && $1 == "fpr" { print $10; primary = 0 }' <<<"$keys")

@@ -3404,9 +3404,8 @@ result of an operation.</p>
   <code>shown_in</code> of the row names the web console. A second try is refused,
   and it shows no value.</li>
 <li>A try to fetch an approved value from another place is refused and
-  uses up nothing: <code>POST /api/v1/approvals/&lt;id&gt;/reveal</code>,
-  <code>meho secret read --approval &lt;id&gt;</code>, and <code>call_operation</code> with
-  <code>approval_request_id</code> on MCP.</li>
+  uses up nothing: <code>POST /api/v1/approvals/&lt;id&gt;/reveal</code> and
+  <code>call_operation</code> with <code>approval_request_id</code> on MCP.</li>
 <li>A built-in operation that makes a new credential stores it (in Vault,
   or for <code>vault.token.create_and_store</code> also in a Kubernetes Secret) and
   answers with the place, never the value. The answer of every operation

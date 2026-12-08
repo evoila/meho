@@ -1585,6 +1585,42 @@ def test_a_tenant_setting_for_an_id_of_two_stored_connectors_is_refused_everywhe
     assert _audit(OP_TENANT_OPERATION_SETTING) == []
 
 
+def _drawer_reads(connector_id: str) -> tuple[str, str, str] | None:
+    """The connector the drawer reads *connector_id* as; ``None`` when it cannot read the id."""
+    try:
+        return read_as_the_drawer(connector_id)
+    except ValueError:
+        return None
+
+
+def test_the_drawer_says_it_cannot_show_a_connector_with_no_version_and_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The connector "acme" is stored with no version. A call of the id
+    # "acme" runs it; the drawer cannot read that id.
+    _install_import()
+    _store_as(("acme", "", ""))
+    _set_install_default(_OP_ID, True)
+    person = _person(monkeypatch)
+    try:
+        answers = [
+            _hand_made(person, "acme", place, enabled="off")
+            for place in ("group", "whole group", "no group")
+        ]
+    finally:
+        person.stop()
+    listed = _api("GET", "/api/v1/connectors/acme/tenant-settings")
+
+    for answer in answers:
+        assert answer.status_code < 500, answer.text
+        assert _CANNOT_SHOW in html.unescape(answer.text), answer.text
+    assert _stored() == set()
+    assert _audit(OP_TENANT_OPERATION_SETTING) == []
+    # The REST route finds the connector that a call of the id runs, and the call runs as before.
+    assert listed.status_code == 200, listed.text
+    assert _a_call_finds(_OP_ID, "acme")
+
+
 def _drawer_answer(answer: Any) -> str:
     """What a tenant switch of the drawer answered.
 
@@ -1627,7 +1663,7 @@ def test_the_drawer_the_rest_routes_and_a_call_agree_on_every_generated_connecto
     for connector_id in dict.fromkeys(id_text(connector) for connector in pair):
         expected, called = expected_answer(connector_id, pair)
         # The drawer stores a setting only for the connector it shows for the id.
-        shows = called is not None and read_as_the_drawer(connector_id) == called
+        shows = called is not None and _drawer_reads(connector_id) == called
         drawer = "cannot show" if called is not None and not shows else expected
         api = f"/api/v1/connectors/{connector_id}/tenant-settings"
         callable_before = _a_call_finds(_OP_ID, connector_id)
@@ -1688,7 +1724,7 @@ async def _move_the_import_away() -> None:
 
 
 @pytest.mark.parametrize("change", ["connector gone", "second copy"])
-@pytest.mark.parametrize("place", ["whole group", "group"])
+@pytest.mark.parametrize("place", ["whole group", "group", "no group"])
 def test_a_stored_switch_says_it_is_stored_when_the_drawer_cannot_show_it(
     monkeypatch: pytest.MonkeyPatch, place: str, change: str
 ) -> None:
@@ -1713,7 +1749,8 @@ def test_a_stored_switch_says_it_is_stored_when_the_drawer_cannot_show_it(
 
     assert answer.status_code == 200, answer.text
     assert "is stored" in html.unescape(answer.text), answer.text
-    assert _stored() == {(_IMPL_ID, _VERSION, _OP_ID, False)}
+    op_id = _NO_GROUP_OP if place == "no group" else _OP_ID
+    assert _stored() == {(_IMPL_ID, _VERSION, op_id, False)}
 
 
 def test_the_drawer_gives_no_tenant_switch_to_a_tenant_whose_own_copy_has_only_a_group(

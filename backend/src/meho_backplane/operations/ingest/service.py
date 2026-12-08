@@ -2028,7 +2028,8 @@ class ReviewService:
         function every reader and writer of a tenant setting uses
         (:func:`~meho_backplane.operations.tenant_operation_settings.connector_of_a_call`:
         the connector a call of the id runs). When the drawer reads the id
-        as another connector (:func:`parse_connector_id`), it refuses with
+        as another connector, or cannot read it (:func:`parse_connector_id`),
+        it refuses with
         :class:`~meho_backplane.operations.tenant_operation_settings.DrawerCannotShowConnectorError`
         and stores nothing. Then it takes the lock of an import of that connector, picks
         the copy (*prefer*, else the only copy of the id,
@@ -2052,7 +2053,11 @@ class ReviewService:
             product, version, impl_id = await connector_of_a_call(
                 session, tenant_id=tenant_id, connector_id=connector_id
             )
-            if (product, version, impl_id) != parse_connector_id(connector_id):
+            try:
+                drawer_reads = parse_connector_id(connector_id)
+            except ValueError:
+                raise DrawerCannotShowConnectorError from None
+            if (product, version, impl_id) != drawer_reads:
                 raise DrawerCannotShowConnectorError
             own = ConnectorScope(
                 product=product, version=version, impl_id=impl_id, tenant_id=tenant_id

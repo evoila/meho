@@ -597,18 +597,26 @@ async def test_a_rest_write_for_two_stored_connectors_with_one_id_text_is_refuse
 
 
 #: Parts of a generated connector: names and versions with dashes, dots and digits.
+#: The empty version is a connector with no version: its id is its name.
 _NAMES = ("acme", "acme-2", "acme-2-2026", "acme.2")
-_VERSIONS = ("04", "2026-04", "2026.04", "2-2026-04")
+_VERSIONS = ("04", "2026-04", "2026.04", "2-2026-04", "")
 
 
 def id_text(connector: tuple[str, str]) -> str:
     """The id text of a stored connector ``(name, version)``."""
-    return "-".join(connector)
+    name, version = connector
+    return f"{name}-{version}" if version else name
 
 
 def stored_triple(connector: tuple[str, str]) -> tuple[str, str, str]:
-    """The ``(product, version, impl_id)`` a connector ``(name, version)`` is stored under."""
+    """The ``(product, version, impl_id)`` a connector ``(name, version)`` is stored under.
+
+    A connector with no version is stored under its name as the product,
+    with no version and no implementation.
+    """
     name, version = connector
+    if not version:
+        return name, "", ""
     return name.split("-", 1)[0], version, name
 
 

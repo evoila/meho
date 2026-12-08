@@ -2183,7 +2183,8 @@ itself only. Other tenants keep the install default.
   the id is one for the connector it loaded (`tenant_setting_reaches`).
   So a row has no tenant switch where the write would find no connector.
   A drawer switch for an id that the drawer reads as another connector
-  than a call does is refused, and nothing is stored. The panel says the
+  than a call does, or cannot read (an id with no version, such as
+  `acme.2`), is refused, and nothing is stored. The panel says the
   drawer cannot show this connector and points to the REST route.
 - **One writer at a time.** Every write of a tenant setting takes a row
   lock on the install-wide row of each operation it writes for, before it

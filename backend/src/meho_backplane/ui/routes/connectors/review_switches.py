@@ -45,8 +45,8 @@ the connector, and then:
   the connector that a call of the id runs. An id that no call reaches
   finds no connector, and an id that two stored connectors have is
   refused with a line that names each of them. An id that the drawer
-  reads as another connector than a call does is refused too: the drawer
-  cannot show that connector.
+  reads as another connector than a call does, or cannot read, is refused
+  too: the drawer cannot show that connector.
 * finds the copy: the one the ``prefer`` value of the drawer names
   (:mod:`~meho_backplane.ui.routes.connectors.review_copy`), else the only
   copy of the id. A request that names no copy of an id stored in more than

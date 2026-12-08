@@ -166,7 +166,9 @@ async def render_ungrouped_row(
     """Render the row of one operation in no group again, from a new read of the picked copy.
 
     *state_changed* is the line of a tenant switch that stored nothing
-    because the stored state is not the one the page showed.
+    because the stored state is not the one the page showed. When the
+    setting is stored and the list no longer has the row, a panel says
+    that the setting is stored.
     """
     try:
         scope, operations = await ReviewService(operator).ungrouped_operations(
@@ -175,16 +177,26 @@ async def render_ungrouped_row(
     except READ_REFUSALS:
         operations = []
     row = next((op for op in operations if op.op_id == op_id), None)
-    if row is None:
-        stored = "Nothing was stored" if state_changed else f"The setting of {op_id!r} was stored"
+    if row is None and state_changed:
         return _render_error_panel(
             request,
             title="Operation not found",
             message=(
-                f"{stored}, but the operation is not in the list of operations "
+                "Nothing was stored, but the operation is not in the list of operations "
                 f"in no group of {connector_id!r} now. Open the drawer again."
             ),
             status_code=404,
+        )
+    if row is None:
+        return _render_error_panel(
+            request,
+            title="Switched",
+            message=(
+                f"The setting of {op_id!r} is stored, but the review drawer cannot show "
+                f"its row in the operations in no group of {connector_id!r} now. "
+                "Open the drawer again."
+            ),
+            status_code=200,
         )
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context = await ungrouped_rows_context(connector_id, scope, operator, prefer, csrf_token)

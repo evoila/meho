@@ -909,3 +909,53 @@ async def test_switch_off_cutover_keeps_a_shared_node_further_away_only_for_the_
 
     assert await _scoped_names(targets["both-1"]) == {("namespace", "apps")}
     assert await _scoped_names(targets["both-2"]) == {("namespace", "apps"), ("service", "google")}
+
+
+async def _scoped_edges(target: Target) -> set[tuple[str, str, str]]:
+    """The live edges between two live nodes of *target*'s scope, by node name."""
+    nodes = {
+        n.id: n.name
+        for n in await _nodes()
+        if n.source_scope == f"target:{target.id}" and n.last_seen is not None
+    }
+    async with get_sessionmaker()() as session:
+        edges = (await session.execute(sa.select(GraphEdge))).scalars().all()
+    return {
+        (nodes[e.from_node_id], e.kind, nodes[e.to_node_id])
+        for e in edges
+        if e.last_seen is not None and e.from_node_id in nodes and e.to_node_id in nodes
+    }
+
+
+async def test_switch_off_cutover_keeps_an_edge_between_shared_nodes_only_for_the_last_target(
+    scope_db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pins what happens: both targets report a host that mounts its datastore; the second is last.
+
+    The host and the datastore are shared rows that carry the second target's
+    id. Both link to each target's own node, so both targets keep them. The
+    edge between them touches no node of the first target, so the stored rows
+    cannot show that the first target reported it: only the second target
+    keeps the ``mounts`` edge.
+    """
+
+    def host(name: str) -> TopologyHints:
+        return _with(
+            name,
+            [("host", "pve"), ("datastore", "pve:local")],
+            [
+                ("host", "pve", "target", name, "belongs-to"),
+                ("datastore", "pve:local", "target", name, "belongs-to"),
+                ("host", "pve", "datastore", "pve:local", "mounts"),
+            ],
+        )
+
+    targets = await _cut_over_switched(
+        monkeypatch, [("pve-1", host("pve-1")), ("pve-2", host("pve-2"))]
+    )
+
+    shared = {("host", "pve"), ("datastore", "pve:local")}
+    assert await _scoped_names(targets["pve-1"]) == shared
+    assert await _scoped_names(targets["pve-2"]) == shared
+    assert ("pve", "mounts", "pve:local") not in await _scoped_edges(targets["pve-1"])
+    assert ("pve", "mounts", "pve:local") in await _scoped_edges(targets["pve-2"])

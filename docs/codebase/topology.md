@@ -2337,15 +2337,19 @@ behaviour is gated behind `Settings.topology_estate_graph`
   a refresh or a scope repair of such a target makes no call to it, and the
   refresh changes nothing in the saved graph and records no removal. The
   scope repair uses the target's live stored nodes and the edges between
-  them as its answer, so the plan keeps them in the target's scope: they
-  are not set aside as not found again, and the cut-over goes through.
+  them as its answer (but see below for shared nodes), so the plan keeps
+  them in the target's scope: they are not set aside as not found again,
+  and the cut-over goes through.
   A shared node counts for a target when the target's own node links to
   it; a node further away counts only for the target that reported it
   last. (A node two targets of one product shared carries the id of the
   last one; an edge of the product to a target's own `target` node
   proves the other claim. A target that reported a shared node further
-  away, and was not the last, loses it at the cut-over.) The stored
-  rows keep their own `last_seen`. The node ids stay in the database
+  away, and was not the last, loses it at the cut-over.) An edge between
+  two shared nodes, such as a host that mounts its datastore, stays only
+  with the target that reported it last; the other target keeps both
+  nodes but not the edge. A refresh with the switch on brings it back.
+  The stored rows keep their own `last_seen`. The node ids stay in the database
   (subqueries), so a large target stays under the limit of bind
   parameters. A
   discovery that cannot read a complete, correct list fails the refresh

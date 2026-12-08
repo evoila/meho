@@ -692,20 +692,23 @@ def _show_value_step(request: ApprovalRequest) -> str:
     """:data:`SHOW_VALUE_STEP` with the address of the value page of *request*.
 
     The page is the one place that gives the answer of a request stored with
-    ``reveal_secret``. The answer of an approve and the refusal of
-    ``run_approved_request`` both name it, and no other way.
+    ``reveal_secret``. The answer of an approve names it, and no other way.
     """
     return f"{SHOW_VALUE_STEP} (`/ui/secret-values/{request.id}`)"
 
 
 def _is_a_reveal_text(request: ApprovalRequest) -> str:
-    """The refusal of ``run_approved_request`` on a request stored with ``reveal_secret``."""
-    minutes = max(1, int(reveal_fetch_window().total_seconds()) // 60)
+    """The refusal of ``run_approved_request`` on a request stored with ``reveal_secret``.
+
+    The refusal comes before the check of the approval, so the approval may
+    be used up or too old. The text promises nothing about the button: it
+    names the page that shows whether the value can still be seen.
+    """
     return (
         "This approval is for a secret value; it is not run with "
         "`run_approved_request`. Nothing ran, and this call used up nothing. "
-        f"It runs once, when the person who asked {_show_value_step(request)}, "
-        f"within {minutes} minutes."
+        "The value page of the request in the web console "
+        f"(`/ui/secret-values/{request.id}`) shows whether the value can still be seen."
     )
 
 

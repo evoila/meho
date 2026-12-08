@@ -383,12 +383,15 @@ def test_the_approval_texts_name_the_button_that_runs_the_operation() -> None:
     assert _rows() == []
 
     button = 'presses "Show value" on its value page in the web console'
-    for text in (
-        approved_reveal_texts.result_waiting_for_requester(opened).extras["next_step"],
-        approved_reveal_texts._is_a_reveal_text(opened),
-    ):
-        assert f"{button} (`/ui/secret-values/{request_id}`)" in text
-        assert "opens" not in text
+    next_step = approved_reveal_texts.result_waiting_for_requester(opened).extras["next_step"]
+    assert f"{button} (`/ui/secret-values/{request_id}`)" in next_step
+    assert "opens" not in next_step
+    # The refusal of run_approved_request names the page, and promises no run.
+    refusal = approved_reveal_texts._is_a_reveal_text(opened)
+    assert f"(`/ui/secret-values/{request_id}`) shows whether the value can still be seen" in (
+        refusal
+    )
+    assert button not in refusal
 
     shown = console.show(request_id)
     assert SECRET_VALUE in shown.text

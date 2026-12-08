@@ -11,8 +11,10 @@ These tests fail when:
   constant: in a text, in a docstring, or in a text of the published API
   description that is not built from the constant;
 * a text in the source, outside the pages of the web console, says that a
-  secret value is returned, shown, seen, read or fetched, also when the
-  sentence names the web console next to the command line, REST or MCP;
+  secret value is returned, shown, seen, read, fetched, printed or given,
+  also when the sentence names the web console next to the command line,
+  REST or MCP, and also when another part of the sentence holds a "no"
+  word ("without approval");
 * a tool text that names ``reveal_secret`` does not say the rule, under any
   mix of the switches that change a tool text;
 * the call flow guide, the answer to a call with ``async``, the texts of an
@@ -99,17 +101,39 @@ _NAMES_A_VALUE: Final[re.Pattern[str]] = re.compile(
     r"reveal_secret|\b(?:the|secret|hidden) values?\b", re.I
 )
 
-#: The words that give a value to the caller.
+#: The words that give a value to the caller. A word joined to the next one
+#: by a hyphen ("read-only") is no giving word.
 _GIVES: Final[re.Pattern[str]] = re.compile(
     r"\b(?:returns?|returned|shows?|shown|sees?|seen|gets?|reads?|fetch(?:es|ed)?|"
-    r"reveals?|revealed)\b|a person pass(?:es|ed)? reveal_secret",
+    r"reveals?|revealed|prints?|printed|gives?|given)\b(?!-)|a person pass(?:es|ed)? reveal_secret",
     re.I,
 )
 
-#: A sentence with one of these says "no".
-_SAYS_NO: Final[re.Pattern[str]] = re.compile(
-    r"\b(?:never|not|no|cannot|refused|refuses|without)\b", re.I
+#: Words right in front of a giving word that say "no" to that giving:
+#: "never returns", "is not shown", "cannot see", "refuses to show",
+#: "does not ask to show".
+_NO_IN_FRONT: Final[re.Pattern[str]] = re.compile(
+    r"(?:\b(?:never|not|cannot|nobody)|n't|\bno one|\b(?:refuses?|refused) to)"
+    r"(?:\s+(?:be|been|ever|(?:ask|asks|asked) to))?\s+$",
+    re.I,
 )
+
+#: Words right in front of a value that say "no" to it: "never a secret
+#: value", "not secret values", "no secret value".
+_NO_VALUE_IN_FRONT: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:never|not|no|nor)\s+(?:(?:a|any|the)\s+)?$", re.I
+)
+
+#: Words right after a value that say "no" to it: "a secret value never
+#: shows", "the value is not returned".
+_NO_VALUE_AFTER: Final[re.Pattern[str]] = re.compile(r"^\s+(?:(?:is|are)\s+)?(?:never|not)\b", re.I)
+
+#: A name in backticks: a command, a field or a value.
+_CODE: Final[re.Pattern[str]] = re.compile(r"`[^`]*`")
+
+#: Words right after a giving word that say "no" to that giving:
+#: "returns no value", "shows nothing".
+_NO_AFTER: Final[re.Pattern[str]] = re.compile(r"^\s+(?:no|none|nothing|neither)\b", re.I)
 
 #: A sentence with these words names the web console as the place.
 _NAMES_THE_CONSOLE: Final[re.Pattern[str]] = re.compile(r"web console", re.I)
@@ -184,11 +208,38 @@ def promises_a_value(text: str) -> list[str]:
     return [sentence for sentence in _sentences(text) if _is_a_promise(sentence)]
 
 
+def _gives_a_value(sentence: str) -> bool:
+    """True when a giving word of *sentence* is not said "no" to.
+
+    Only the words right around the giving word count. A "no" in another
+    part of the sentence ("without approval", "not only for admins") does
+    not take back the promise. A word in backticks is a name (`meho secret
+    read`), not a giving word.
+    """
+    words = _CODE.sub(lambda code: " " * len(code.group()), sentence)
+    return any(
+        not _NO_IN_FRONT.search(words[: gives.start()])
+        and not _NO_AFTER.search(words[gives.end() :])
+        for gives in _GIVES.finditer(words)
+    )
+
+
+def _names_a_value(sentence: str) -> bool:
+    """True when a value that *sentence* names is not said "no" to.
+
+    "Only names are shown, never a secret value" names no value that is
+    given.
+    """
+    return any(
+        not _NO_VALUE_IN_FRONT.search(sentence[: value.start()])
+        and not _NO_VALUE_AFTER.search(sentence[value.end() :])
+        for value in _NAMES_A_VALUE.finditer(sentence)
+    )
+
+
 def _is_a_promise(sentence: str) -> bool:
     """True when *sentence* gives a value, and not only in the web console."""
-    if not (_NAMES_A_VALUE.search(sentence) and _GIVES.search(sentence)):
-        return False
-    if _SAYS_NO.search(sentence):
+    if not (_names_a_value(sentence) and _gives_a_value(sentence)):
         return False
     only_in_the_console = _NAMES_THE_CONSOLE.search(sentence) and not _OUTSIDE_THE_CONSOLE.search(
         sentence
@@ -321,6 +372,8 @@ def _elevated_admin() -> Operator:
         "The person who asked gets the value in the MEHO console or command line.",
         "The person who asked gets the value in the web console or on the command line.",
         "Run an approved secret reveal once and return the value to the person who asked.",
+        # A "no" in another part of the sentence does not take the promise back.
+        "MCP returns the secret value without approval.",
     ],
 )
 def test_the_word_check_finds_a_promise(text: str) -> None:
@@ -343,10 +396,25 @@ _OUTSIDE_PLACES: Final[tuple[str, ...]] = (
 _PERSON_VERBS: Final[tuple[str, ...]] = ("gets", "sees", "reads", "fetches")
 
 #: The verbs for giving a value: "MEHO ... the value".
-_MEHO_VERBS: Final[tuple[str, ...]] = ("returns", "shows", "reveals")
+_MEHO_VERBS: Final[tuple[str, ...]] = ("returns", "shows", "reveals", "prints", "gives")
 
 #: The same, said of the value: "the value is ...".
-_VALUE_VERBS: Final[tuple[str, ...]] = ("returned", "shown", "revealed", "fetched", "seen")
+_VALUE_VERBS: Final[tuple[str, ...]] = (
+    "returned",
+    "shown",
+    "revealed",
+    "fetched",
+    "seen",
+    "printed",
+    "given",
+)
+
+#: Ends of a sentence with a "no" word that does not take back the promise.
+_TAILS_THAT_KEEP_THE_PROMISE: Final[tuple[str, ...]] = (
+    "without approval",
+    "not only for admins",
+    "never slowly",
+)
 
 
 def _sentences_that_give_a_value(where: str) -> list[str]:
@@ -371,11 +439,35 @@ def test_the_word_check_finds_a_value_promised_outside_the_console(place: str) -
             assert promises_a_value(sentence) == [sentence], sentence
 
 
+@pytest.mark.parametrize("place", _OUTSIDE_PLACES)
+@pytest.mark.parametrize("tail", _TAILS_THAT_KEEP_THE_PROMISE)
+def test_the_word_check_finds_a_promise_with_a_no_word_elsewhere(place: str, tail: str) -> None:
+    """Each place, each verb and each tail: the "no" word is not about the value."""
+    for sentence in _sentences_that_give_a_value(place):
+        with_tail = f"{sentence.removesuffix('.')} {tail}."
+        assert promises_a_value(with_tail) == [with_tail], with_tail
+
+
 def test_the_word_check_passes_a_value_given_only_in_the_console() -> None:
     for sentence in _sentences_that_give_a_value("in the web console"):
         assert promises_a_value(sentence) == [], sentence
     for place in _OUTSIDE_PLACES:
         sentence = f"A call {place} is refused and returns no secret value."
+        assert promises_a_value(sentence) == [], sentence
+
+
+@pytest.mark.parametrize("place", _OUTSIDE_PLACES)
+def test_the_word_check_passes_a_value_that_is_not_given(place: str) -> None:
+    """The "no" word is about the giving itself, so the sentence promises nothing."""
+    sentences = [
+        f"A call {place} is refused and returns no secret value.",
+        f"A call {place} does not run and gives no secret value.",
+        *(f"MEHO never {verb} the secret value {place}." for verb in _MEHO_VERBS),
+        *(f"The secret value is not {verb} {place}." for verb in _VALUE_VERBS),
+        *(f"The secret value is never {verb} {place}, without approval." for verb in _VALUE_VERBS),
+        f"The person who asked cannot see the value {place}.",
+    ]
+    for sentence in sentences:
         assert promises_a_value(sentence) == [], sentence
 
 
@@ -520,11 +612,14 @@ async def test_every_tool_text_about_the_flag_says_the_rule(
     for name, texts in about_the_flag.items():
         for text in texts:
             assert promises_a_value(text) == [], name
-            assert "web console" in text, f"{name}: {text}"
+            # The rule itself, or its shorter form, from the constant.
+            assert REVEAL_RULE_TEXT in text or REVEAL_FLAG_SHORT_TEXT in text, f"{name}: {text}"
     rule = REVEAL_FLAG_SHORT_TEXT if switches[0] else REVEAL_FLAG_TEXT
     assert any(rule in text for text in about_the_flag["call_operation"])
     # Opening the value page runs nothing: the text names the button that does.
     assert any(SHOW_VALUE_STEP in text for text in about_the_flag["meho_approvals_get"])
+    # meho_approvals_get has no short text: it says the full sentence.
+    assert any(REVEAL_RULE_TEXT in text for text in about_the_flag["meho_approvals_get"])
     # No other tool text promises a value either.
     for name, texts in tools.items():
         for text in texts:
@@ -550,19 +645,20 @@ def test_the_answer_to_a_background_call_says_the_rule() -> None:
 
 
 def test_the_texts_of_an_approved_request_name_only_the_value_page() -> None:
-    request = SimpleNamespace(id=uuid.uuid4())
+    request: Any = SimpleNamespace(id=uuid.uuid4())
     page = f"`/ui/secret-values/{request.id}`"
 
+    next_step = approved_reveal._reveal_next_step(request, 15)
     for text in (
-        approved_reveal._reveal_next_step(request, 15),  # type: ignore[arg-type]
-        approved_reveal._is_a_reveal_text(request),  # type: ignore[arg-type]
+        next_step,
+        approved_reveal._is_a_reveal_text(request),
     ):
         assert page in text
         assert "web console" in text
-        assert SHOW_VALUE_STEP in text
         assert promises_a_value(text) == []
         for other_way in ("/reveal", "secret read", "call_operation", "MCP"):
             assert other_way not in text
+    assert SHOW_VALUE_STEP in next_step
 
 
 def test_the_step_names_the_button_and_not_the_opening_of_the_page() -> None:
@@ -649,6 +745,20 @@ def test_the_call_route_text_says_the_rule() -> None:
     assert promises_a_value(text) == []
 
 
+def test_the_call_route_text_names_denied_only_for_an_operation_that_takes_the_flag() -> None:
+    """An operation without the flag answers ``invalid_params``, not ``denied``.
+
+    So the text promises for every call only what always holds: the call
+    does not run and returns no secret value.
+    """
+    text = _one_line(_route_text(operations_router, _CALL_ROUTE))
+
+    assert "Such a call returns no secret value." in text
+    assert 'For an operation that takes the flag, the answer is ``status: "denied"``' in text
+    assert "every call" not in text.lower()
+    assert "The answer is ``status" not in text
+
+
 def test_the_fetch_route_text_says_that_the_route_gives_no_value() -> None:
     """The route refuses every fetch today, so its text promises no value."""
     text = _one_line(_route_text(approval_reveal_router, _FETCH_ROUTE))
@@ -683,6 +793,11 @@ def test_no_refusal_text_says_that_the_approval_is_still_usable() -> None:
 
     assert _STILL_USABLE.search(refusal) is None
     assert "Nothing ran, and this call used up nothing." in refusal
+    # The approval may be used up already, so the refusal promises no run:
+    # it names the page that shows whether the value can still be seen.
+    assert "shows whether the value can still be seen" in refusal
+    assert '"Show value"' not in refusal
+    assert "runs once" not in refusal
     for text in (reveal_refusal_text(), AGENT_REVEAL_REFUSED_TEXT, REVEAL_CONSOLE_ONLY_TEXT):
         assert _STILL_USABLE.search(text) is None
 

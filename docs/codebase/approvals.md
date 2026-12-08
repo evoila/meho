@@ -526,7 +526,9 @@ Two kinds of rows carry a keyed hash of a call's params:
     `meho_approvals_get`) carry the field (`false` when not asked). The
     console request window names it in the detail list on every status
     (`data-approval-reveal-secret`) and in the warning above Approve of a
-    pending request (`data-approval-gate-reveal-secret`). The in-order
+    pending request (`data-approval-gate-reveal-secret`). That warning says
+    that approving runs nothing: the operation runs once, when the person
+    who asked presses "Show value" (the words of `SHOW_VALUE_STEP`). The in-order
     window marks the step (`data-approval-in-order-reveal-secret`). The
     CLI prints the line "Hidden values: ..." in `meho approvals show` and
     in the prompt of `approve` for several requests or in order
@@ -3077,7 +3079,9 @@ for the person who asked, not a run. The code is in
     `approval_request_not_found`. A request stored with `reveal_secret` is
     refused with `is_a_reveal`; nothing is used up. Its text names only the
     one place that gives the answer: the value page of the web console,
-    `/ui/secret-values/{id}`.
+    `/ui/secret-values/{id}`. The refusal comes before the check of the
+    approval, so the text promises no run: it says that the page shows
+    whether the value can still be seen.
   - **Size limit.** The answer of the run goes through the response size
     limit of every `call_operation` answer
     (`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`), on REST and on MCP. Over
@@ -3109,9 +3113,8 @@ for the person who asked, not a run. The code is in
     call ... --approval <id>` as the step. The approve and decide answers
     on REST carry the step in `dispatch_next_step`, and the command line
     prints that step. For a request stored with `reveal_secret`, the step
-    names the value page of the web console and its "Show value" button,
-    as the `is_a_reveal` refusal above does (one function,
-    `_show_value_step`).
+    names the value page of the web console and its "Show value" button
+    (`_show_value_step`).
   - **Audit.** Each try writes one `approval.requester_run` audit row that
     names the request and the outcome; the run writes its own audit row.
     A try by another login of the same tenant writes a row with the

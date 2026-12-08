@@ -385,9 +385,10 @@ async def _exact_op_search(operator: Operator, connector_id: str, op_id: str) ->
 #: ``reveal_secret``. It is built from the one sentence, so it is not part of
 #: the docstring: :func:`_with_reveal_text` adds it.
 _CALL_ROUTE_REVEAL_TEXT = (
-    f"``reveal_secret``: {REVEAL_FLAG_TEXT} "
-    'The answer is ``status: "denied"`` with the reason code '
-    "``reveal_console_only`` (``agent_reveal_refused`` for an agent). "
+    f"``reveal_secret``: {REVEAL_FLAG_TEXT} Such a call returns no secret value. "
+    'For an operation that takes the flag, the answer is ``status: "denied"`` '
+    "with the reason code ``reveal_console_only`` (``agent_reveal_refused`` for "
+    "an agent). "
     "With ``async: true`` such a call is refused as bad input "
     '(``error_code="reveal_secret_with_async"``). An answer that is marked '
     "as one that holds a secret value says ``Cache-Control: no-store`` and "

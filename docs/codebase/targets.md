@@ -394,7 +394,11 @@ server name). No product path calls them yet.
   it must have the shape
   `http(s)://host[:port][/base]/admin/realms/<realm>`: a host name, an
   IPv4 address or an IPv6 address in brackets, a port from 1 to 65535,
-  no user name, no query, no fragment, no control sign. With any other
+  no user name, no query, no fragment, no control sign. Each part of a
+  host name has 1 to 63 letters, digits and `-`, and does not start or end
+  with `-`; one final dot is allowed. A Keycloak host name that is not a
+  valid host name (for example one with an underscore) is not checked, so
+  the target stays high risk. With any other
   address the answer is `not_checked`, and MEHO sends no request. No
   address makes the check fail with an error of its own.
 - A target whose host is a bare IPv6 address is read, and reported, in
@@ -429,9 +433,13 @@ server name). No product path calls them yet.
   key, the curve and the public value of an EC or OKP key. The numbers
   of an RSA or EC key are compared as numbers, so the same key in
   another encoding (one more leading zero byte) is the same key. The
-  `cryptography` package only checks that the numbers form a real key
-  (for example that a point is on its curve). The same key under another
-  key id is another key.
+  `cryptography` package checks that the numbers form a real key (for
+  example that a point is on its curve, and that an RSA exponent is odd and
+  at least 3). MEHO's own code also checks what the package does not: an
+  RSA modulus is odd and has at least 1024 bits (a modulus that is even or
+  shorter is not a usable RSA key, and the answer is `not_checked`), and
+  the public value of an Ed25519 or Ed448 key decodes to a point of its
+  curve. The same key under another key id is another key.
 - A match at one path is enough, also when MEHO could not read every
   entry of its own list.
 - `other_login_keys` needs three things: every entry of MEHO's own list

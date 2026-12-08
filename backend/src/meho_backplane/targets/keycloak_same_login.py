@@ -89,6 +89,22 @@ _PRIVATE_FIELDS: Final = frozenset({"d", "p", "q", "dp", "dq", "qi", "oth", "k"}
 #: The byte length of the public value of an ``OKP`` key, per curve (RFC 8037).
 _OKP_SIZES: Final = {"Ed25519": 32, "Ed448": 57, "X25519": 32, "X448": 56}
 
+#: The Edwards curves of the signing ``OKP`` keys, as (p, a, d) of the curve
+#: ``a*x^2 + y^2 = 1 + d*x^2*y^2`` over the numbers modulo the prime p
+#: (RFC 8032 sections 5.1 and 5.2). The ``cryptography`` package loads any
+#: 32 or 57 bytes as a public key of these curves, so MEHO's own code checks
+#: that the bytes decode to a point.
+_ED25519_P: Final = 2**255 - 19
+_ED448_P: Final = 2**448 - 2**224 - 1
+_EDWARDS_CURVES: Final[dict[str, tuple[int, int, int]]] = {
+    "Ed25519": (_ED25519_P, -1, -121665 * pow(121666, -1, _ED25519_P) % _ED25519_P),
+    "Ed448": (_ED448_P, 1, -39081 % _ED448_P),
+}
+
+#: The smallest RSA modulus MEHO reads, in bits. A modulus that is even or
+#: shorter is not a usable RSA key; the answer is ``not_checked``.
+_RSA_MIN_BITS: Final = 1024
+
 _BASE64URL: Final = re.compile(r"[A-Za-z0-9_-]+")
 
 #: The one shape of an admin address:
@@ -96,11 +112,15 @@ _BASE64URL: Final = re.compile(r"[A-Za-z0-9_-]+")
 #: an IPv4 address or an IPv6 address in brackets.
 _ADMIN_ADDRESS: Final = re.compile(
     r"(?i:https?)://"
-    r"(?P<host>\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)"
+    r"(?P<host>\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)"
     r"(?::(?P<port>[0-9]{1,5}))?"
     r"(?:/(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+)*"
     r"/admin/realms/(?P<realm>(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+)/?"
 )
+
+#: One part of a host name: 1 to 63 letters, digits and ``-``, with no ``-`` at
+#: the start or the end.
+_HOST_PART: Final = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 
 #: Keycloak's own answer (with a 404) for a realm it does not have. Its other
 #: 404 answers (a path it has no route for) prove nothing.
@@ -241,16 +261,40 @@ def _public_parts(key: dict[Any, Any]) -> _PublicParts | None:
         return None
     if kty == "EC":
         return ("EC", curve, *numbers) if _real_key(numbers, curve) else None
-    if len(octets[0]) == _OKP_SIZES.get(curve):
+    if len(octets[0]) == _OKP_SIZES.get(curve) and _edwards_point(octets[0], curve):
         return "OKP", curve, octets[0]
     return None
+
+
+def _edwards_point(raw: bytes, curve: str) -> bool:
+    """Whether *raw* decodes to a point of the Edwards curve *curve* (RFC 8032 5.1.3, 5.2.3).
+
+    The top bit is the sign of x; the rest is y, which must be below p. A
+    point with this y exists when ``x^2 = (1 - y^2) / (a - d*y^2)`` has a
+    root. A curve that is not an Edwards curve (X25519, X448) takes any
+    bytes of its length.
+    """
+    if curve not in _EDWARDS_CURVES:
+        return True
+    p, a, d = _EDWARDS_CURVES[curve]
+    number = int.from_bytes(raw, "little")
+    sign_bit = 8 * len(raw) - 1
+    y, x_sign = number & ~(1 << sign_bit), number >> sign_bit
+    if y >= p:
+        return False
+    x_square = (1 - y * y) * pow(a - d * y * y, -1, p) % p
+    if x_square == 0:
+        return x_sign == 0
+    return pow(x_square, (p - 1) // 2, p) == 1
 
 
 def _real_key(numbers: list[int], curve: str | None) -> bool:
     """Whether the numbers MEHO read form a real public key: RSA, or EC on *curve*.
 
     The ``cryptography`` package gets only these public numbers, so it checks
-    them and picks no field.
+    them and picks no field; it refuses an RSA exponent that is even or below
+    3. An RSA modulus must also be odd and have at least
+    :data:`_RSA_MIN_BITS` bits, which the package does not check.
     """
     from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
@@ -263,6 +307,8 @@ def _real_key(numbers: list[int], curve: str | None) -> bool:
     try:
         if curve is None:
             modulus, exponent = numbers
+            if modulus % 2 == 0 or modulus.bit_length() < _RSA_MIN_BITS:
+                return False
             rsa.RSAPublicNumbers(exponent, modulus).public_key()
         else:
             x, y = numbers
@@ -319,13 +365,18 @@ def _admin_realm(url: str) -> str | None:
     """The realm of an admin address of the one shape; ``None`` for any other address.
 
     The shape is ``http(s)://host[:port][/base]/admin/realms/<realm>``, with no
-    user name, query or fragment. The port is a number from 1 to 65535, and
-    the realm name holds no control sign and no ``/``.
+    user name, query or fragment. A host name is checked part by part
+    (:data:`_HOST_PART`); one final dot is taken off. The port is a number
+    from 1 to 65535, and the realm name holds no control sign and no ``/``.
     """
     match = _ADMIN_ADDRESS.fullmatch(url)
     if match is None:
         return None
     host, port = match["host"], match["port"]
+    if not host.startswith("[") and not all(
+        _HOST_PART.fullmatch(part) for part in host.removesuffix(".").split(".")
+    ):
+        return None
     if port is not None and not 0 < int(port) < 2**16:
         return None
     try:

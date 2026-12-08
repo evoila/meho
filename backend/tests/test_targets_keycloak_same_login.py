@@ -23,7 +23,7 @@ from typing import Any
 import httpx
 import pytest
 import respx
-from cryptography.hazmat.primitives.asymmetric import ec, ed25519, x25519
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa, x25519
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
     NoEncryption,
@@ -57,7 +57,11 @@ def _base64url(raw: bytes) -> str:
 
 def _okp_jwk(curve: str, kid: str) -> dict[str, Any]:
     """The public entry of a made-up OKP key of *curve*, built at run time."""
-    private = {"X25519": x25519.X25519PrivateKey, "Ed25519": ed25519.Ed25519PrivateKey}[curve]
+    private = {
+        "X25519": x25519.X25519PrivateKey,
+        "Ed25519": ed25519.Ed25519PrivateKey,
+        "Ed448": ed448.Ed448PrivateKey,
+    }[curve]
     raw = private.generate().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     return {"kty": "OKP", "crv": curve, "x": _base64url(raw), "kid": kid}
 
@@ -108,6 +112,18 @@ _SHARED_P256_JWK = _ec_jwk("P-256", "shared-p256-kid")
 _SHARED_P256_ES384_JWK = {**_SHARED_P256_JWK, "alg": "ES384"}
 _SHARED_P256_ES256_JWK = {**_SHARED_P256_JWK, "alg": "ES256"}
 _SHARED_ED25519_ED448_JWK = {**_okp_jwk("Ed25519", "shared-ed-kid"), "alg": "Ed448"}
+
+
+def _number(value: int) -> str:
+    """*value* as a base64url field of an entry, big-endian with no leading zero byte."""
+    return _base64url(value.to_bytes((value.bit_length() + 7) // 8 or 1, "big"))
+
+
+def _rsa_jwk(modulus: int, exponent: int, kid: str = "rsa-kid") -> dict[str, Any]:
+    """An RSA entry with *modulus* and *exponent*, built at run time."""
+    return {"kty": "RSA", "kid": kid, "n": _number(modulus), "e": _number(exponent)}
+
+
 #: An entry that says it is an encryption key and holds no key.
 _ENC_ENTRY_WITHOUT_KEY = {"use": "enc"}
 _HOST = "kc-alias.test"
@@ -353,6 +369,20 @@ _ROWS: dict[str, tuple[Answer, Answer, dict[str, Any], dict[str, Any], Any]] = {
     ),
     "public-value-that-is-no-point-of-the-curve": (
         _keys(_OTHER_JWK, {**_SHARED_P256_JWK, "y": _SHARED_P256_JWK["x"]}),
+        _NO_REALM,
+        _OWN,
+        {},
+        "not_checked",
+    ),
+    "ed25519-value-of-32-bytes-0xff": (
+        _keys(_OTHER_JWK, {**_SHARED_ED25519_JWK, "x": _base64url(b"\xff" * 32)}),
+        _NO_REALM,
+        _OWN,
+        {},
+        "not_checked",
+    ),
+    "rsa-modulus-2-to-the-2047": (
+        _keys(_OTHER_JWK, _rsa_jwk(2**2047, 65537)),
         _NO_REALM,
         _OWN,
         {},
@@ -769,7 +799,7 @@ def _no_realm_in_issuer_or_discovery(monkeypatch: pytest.MonkeyPatch, admin_addr
         "http://keycloak.test:8080/auth/admin/realms/meho",
         "https://[fd00::10]:8443/admin/realms/meho",
         "HTTPS://keycloak.test/admin/realms/me%68o",
-        "http://meho_keycloak:8080/admin/realms/meho",
+        "http://meho-keycloak:8080/admin/realms/meho",
     ],
     ids=[
         "plain",
@@ -777,7 +807,7 @@ def _no_realm_in_issuer_or_discovery(monkeypatch: pytest.MonkeyPatch, admin_addr
         "port-and-base-path",
         "ipv6",
         "encoded-letter",
-        "host-with-underscore",
+        "host-with-a-dash",
     ],
 )
 async def test_the_login_realm_can_come_from_the_admin_address(
@@ -950,3 +980,169 @@ async def test_the_login_realm_is_the_path_part_before_the_key_list_tail(
         f"/auth/realms/{realm}/protocol/openid-connect/certs",
         f"/realms/{realm}/protocol/openid-connect/certs",
     ]
+
+
+async def _answer_for_one_target_entry(entry: dict[str, Any]) -> str:
+    """The answer when the target's root list holds another key and *entry*.
+
+    MEHO's own list is the login key; the ``/auth`` path has no such realm.
+    """
+    with respx.mock as router:
+        _mock(router, _keys(_OTHER_JWK, entry), _NO_REALM, _OWN)
+        return await keycloak_same_login.same_login_keys(_target())
+
+
+#: The primes of the Edwards curves of RFC 8032. The two functions below are the
+#: RFC's own decoding (sections 5.1.3 and 5.2.3): the test uses them to find
+#: bytes that are no point; the check under test uses another way.
+_ED25519_P = 2**255 - 19
+_ED448_P = 2**448 - 2**224 - 1
+
+
+def _rfc_ed25519_decodes(raw: bytes) -> bool:
+    p, d = _ED25519_P, -121665 * pow(121666, -1, _ED25519_P) % _ED25519_P
+    number = int.from_bytes(raw, "little")
+    y, sign = number & (2**255 - 1), number >> 255
+    if y >= p:
+        return False
+    u, v = (y * y - 1) % p, (d * y * y + 1) % p
+    x = u * pow(v, 3, p) * pow(u * pow(v, 7, p), (p - 5) // 8, p) % p
+    if v * x * x % p == (-u) % p:
+        x = x * pow(2, (p - 1) // 4, p) % p
+    if v * x * x % p != u:
+        return False
+    return not (x == 0 and sign == 1)
+
+
+def _rfc_ed448_decodes(raw: bytes) -> bool:
+    p, d = _ED448_P, -39081 % _ED448_P
+    number = int.from_bytes(raw, "little")
+    y, sign = number & ~(1 << 455), number >> 455
+    if y >= p:
+        return False
+    u, v = (y * y - 1) % p, (d * y * y - 1) % p
+    x = pow(u, 3, p) * v * pow(pow(u, 5, p) * pow(v, 3, p), (p - 3) // 4, p) % p
+    if v * x * x % p != u:
+        return False
+    return not (x == 0 and sign == 1)
+
+
+def _bad_edwards_values(size: int, p: int, decodes: Callable[[bytes], bool]) -> list[bytes]:
+    """Public values of *size* bytes that are no point, built at run time.
+
+    Every y from p up (the encoding allows no such y), y = 1 and y = p - 1
+    with the sign bit set (their x is 0, which has no sign), all bits set,
+    and random bytes the RFC's decoding refuses.
+    """
+    sign = 1 << (8 * size - 1)
+    numbers = [*range(p, min(p + 19, sign)), sign - 1]
+    numbers += [y | sign for y in numbers] + [1 | sign, (p - 1) | sign]
+    values = [number.to_bytes(size, "little") for number in numbers]
+    while len(values) < len(numbers) + 16:
+        raw = os.urandom(size)
+        if not decodes(raw):
+            values.append(raw)
+    assert not any(decodes(value) for value in values)
+    return values
+
+
+@pytest.mark.parametrize(
+    ("curve", "values"),
+    [
+        ("Ed25519", lambda: _bad_edwards_values(32, _ED25519_P, _rfc_ed25519_decodes)),
+        ("Ed448", lambda: _bad_edwards_values(57, _ED448_P, _rfc_ed448_decodes)),
+    ],
+    ids=["Ed25519", "Ed448"],
+)
+async def test_an_okp_public_value_that_is_no_point_is_not_checked(
+    curve: str, values: Callable[[], list[bytes]]
+) -> None:
+    good = _okp_jwk(curve, f"{curve}-kid")
+    assert await _answer_for_one_target_entry(good) == "other_login_keys"
+    for value in values():
+        entry = {**good, "x": _base64url(value)}
+        assert await _answer_for_one_target_entry(entry) == "not_checked", value.hex()
+
+
+async def test_rsa_numbers_that_form_no_real_key_are_not_checked() -> None:
+    # Real moduli of 2048 and 1024 bits (1024 is the smallest MEHO reads) and
+    # bad pairs built from them at run time.
+    real = int.from_bytes(
+        base64.urlsafe_b64decode(_OTHER_JWK["n"] + "=" * (-len(_OTHER_JWK["n"]) % 4)), "big"
+    )
+    smallest = rsa.generate_private_key(65537, 1024).public_key().public_numbers().n
+    assert smallest.bit_length() == 1024
+    for modulus in (real, smallest):
+        assert await _answer_for_one_target_entry(_rsa_jwk(modulus, 65537)) == "other_login_keys"
+    even = int.from_bytes(os.urandom(256), "big") | 1 << 2047
+    bad_pairs = [
+        (2**2047, 65537),
+        (real - 1, 65537),
+        (real * 2, 65537),
+        (even & ~1, 65537),
+        (smallest - 1, 65537),
+        (smallest >> 1 | 1, 65537),
+        (2**1023 - 1, 65537),
+        (int.from_bytes(os.urandom(64), "big") | 1, 3),
+        *((real, exponent) for exponent in (0, 1, 2, 4, 65536, 65538)),
+    ]
+    for modulus, exponent in bad_pairs:
+        answer = await _answer_for_one_target_entry(_rsa_jwk(modulus, exponent))
+        assert answer == "not_checked", (modulus.bit_length(), modulus % 2, exponent)
+
+
+def _host_names() -> dict[str, tuple[str, bool]]:
+    """Host names put together from parts at run time: name -> (host, readable)."""
+    part, longest, too_long = "keycloak", "k" * 63, "k" * 64
+    good = {
+        "one-part": [part],
+        "two-parts": [part, "test"],
+        "final-dot": [part, "test", ""],
+        "dash-inside": ["kc-" + "one", "test"],
+        "digits": ["kc1", "2test"],
+        "part-of-63-signs": [longest, "test"],
+        "ipv4-form": ["10", "0", "0", "1"],
+    }
+    bad = {
+        "two-dots": [part, "", "test"],
+        "two-final-dots": [part, "test", "", ""],
+        "dot-at-the-start": ["", part, "test"],
+        "only-a-dot": ["", ""],
+        "part-of-64-signs": [too_long, "test"],
+        "part-starts-with-dash": ["-" + part, "test"],
+        "part-ends-with-dash": [part + "-", "test"],
+        "last-part-only-a-dash": [part, "-"],
+        "underscore": [part + "_" + "one", "test"],
+    }
+    names = {key: (".".join(parts), True) for key, parts in good.items()}
+    names.update({key: (".".join(parts), False) for key, parts in bad.items()})
+    names["empty-name"] = ("", False)
+    return names
+
+
+async def test_each_admin_address_host_name_is_checked_part_by_part(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name, (host, readable) in _host_names().items():
+        _no_realm_in_issuer_or_discovery(monkeypatch, _admin_address(host=host))
+        with respx.mock(assert_all_called=False) as router:
+            _mock(router, _SAME, _NO_REALM, _OWN)
+            router.get("https://keycloak.test/oidc/.well-known/openid-configuration").mock(
+                return_value=httpx.Response(
+                    200,
+                    json={
+                        "issuer": "https://keycloak.test/oidc",
+                        "jwks_uri": "https://keycloak.test/oidc/certs",
+                    },
+                )
+            )
+            router.get("https://keycloak.test/oidc/certs").mock(
+                return_value=httpx.Response(200, json=_OWN)
+            )
+            answer = await keycloak_same_login.same_login_keys(_target())
+            calls = router.calls.call_count
+        if readable:
+            assert (answer, calls) == ("same_login_keys", 4), name
+        else:
+            # No request at all: not to MEHO's own login, not to the target.
+            assert (answer, calls) == ("not_checked", 0), name

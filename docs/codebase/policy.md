@@ -1121,6 +1121,13 @@ An operation's attributes give its risk level, and the policy reads only
 the level. The attributes and the rule table are in
 [policy-classification.md](policy-classification.md).
 
+The rule table gives the lowest level an operation may have. A built-in
+operation may have a higher level, but only with a written reason: one
+line in its code (`level_reason`). A built-in operation above the rule
+table without a reason is not registered, and one `operation_left_out` log
+line names it ([policy-classification.md](policy-classification.md),
+"Registration checks the level").
+
 Since release 0.50, MEHO decides every call this way (`decide_call`, see
 "The decision of a call").
 

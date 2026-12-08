@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import select
@@ -66,6 +67,7 @@ from meho_backplane.connectors.rabbitmq._topology import (
 from meho_backplane.connectors.rke2._topology import (
     TOPOLOGY_RULES as RKE2_RULES,
 )
+from meho_backplane.connectors.schemas import TopologyHints
 from meho_backplane.connectors.vault._topology import (
     TOPOLOGY_RULES as VAULT_RULES,
 )
@@ -87,6 +89,7 @@ from meho_backplane.topology.identity import (
 )
 from meho_backplane.topology.observe import harvest_read_operation
 from meho_backplane.topology.refresh import _has_populator
+from meho_backplane.topology.scope_repair import stage as scope_repair_stage
 from meho_backplane.topology.testing import assert_valid_topology_hints
 
 _NOW = datetime(2026, 12, 6, tzinfo=UTC)
@@ -1196,6 +1199,57 @@ def test_phpipam_populator_respects_estate_graph_switch(monkeypatch: pytest.Monk
     monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
     get_settings.cache_clear()
     assert _has_populator(PhpipamConnector) is True
+
+
+@pytest.mark.asyncio
+async def test_phpipam_scope_repair_with_switch_off_reads_nothing_from_phpipam(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With TOPOLOGY_ESTATE_GRAPH off, the scope repair makes no phpIPAM call."""
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
+    ipam_target = Target(
+        id=uuid.uuid4(),
+        tenant_id=uuid.uuid4(),
+        name="phpipam-core",
+        product="phpipam",
+        host="ipam.example.test",
+    )
+    connector = PhpipamConnector()
+    api_paths: list[str] = []
+
+    async def fake_api_call(
+        _target: Any, _operator: Any, _method: str, path: str, *_args: Any, **_kwargs: Any
+    ) -> dict[str, Any]:
+        api_paths.append(path)
+        return {"data": []}
+
+    monkeypatch.setattr(connector, "api_call", fake_api_call)
+    stored = TopologyHints(nodes=(), edges=(), discovered_at=_NOW)
+    try:
+        with (
+            patch.object(scope_repair_stage, "resolve_connector", return_value=PhpipamConnector),
+            patch.object(
+                scope_repair_stage, "get_or_create_connector_instance", return_value=connector
+            ),
+            patch.object(scope_repair_stage, "forget_target_if_changed", new=AsyncMock()),
+            patch.object(
+                scope_repair_stage, "_stored_hints", new=AsyncMock(return_value=stored), create=True
+            ),
+        ):
+            without_session = await scope_repair_stage._discover_one(ipam_target)
+            assert api_paths == []
+            with_session = await scope_repair_stage._discover_one(ipam_target, session=AsyncMock())
+    finally:
+        await connector.aclose()
+
+    assert api_paths == []
+    assert without_session.failure is None
+    assert without_session.hints is not None
+    assert (without_session.hints.nodes, without_session.hints.edges) == ((), ())
+    assert with_session.failure is None
+    assert with_session.stored is True
+    assert with_session.hints == stored
 
 
 @pytest.mark.asyncio

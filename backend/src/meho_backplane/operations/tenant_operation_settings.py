@@ -35,6 +35,11 @@ default and the tenant setting its page showed (:class:`ShownSetting`). The
 write stores the switch only while the stored values are the shown ones;
 else it raises :class:`TenantSettingChangedError` and stores nothing.
 
+Every write of a tenant setting, from a REST route or from the drawer, first
+takes a row lock on the built-in row of each operation it writes for
+(:func:`_load_builtin_ops`), and reads the tenant's stored setting after it.
+So two writes for one operation run one after the other.
+
 Who may change a setting is decided by the REST route: a ``tenant_admin``
 for their own tenant, a ``platform_admin`` for any tenant
 (:func:`~meho_backplane.auth.rbac.authorize_tenant_scope`). The install
@@ -273,33 +278,21 @@ async def _require_state_as_shown(
     tenant_id: uuid.UUID,
     triple: tuple[str, str, str],
     op_id: str,
+    default_enabled: bool,
     shown: ShownSetting,
 ) -> None:
     """Refuse unless the stored state of *op_id* is the state the page showed.
 
-    Reads the install default and the tenant's own setting in the
-    transaction of the write. The built-in row is read with a row lock, so
-    the install default stays as compared until the write commits. Raises
-    :class:`TenantSettingChangedError`.
+    *default_enabled* is the install default as the write read it with its
+    row lock (:func:`_load_builtin_ops`). The tenant's own setting is read
+    here, after that lock, so it is the value the write then changes.
+    Raises :class:`TenantSettingChangedError`.
     """
     product, version, impl_id = triple
-    default_enabled = (
-        await session.execute(
-            select(EndpointDescriptor.is_enabled)
-            .where(
-                EndpointDescriptor.tenant_id.is_(None),
-                EndpointDescriptor.product == product,
-                EndpointDescriptor.version == version,
-                EndpointDescriptor.impl_id == impl_id,
-                EndpointDescriptor.op_id == op_id,
-            )
-            .with_for_update()
-        )
-    ).scalar()
     stored = await load_tenant_settings(
         session, tenant_id=tenant_id, product=product, version=version, impl_id=impl_id
     )
-    if default_enabled is None or ShownSetting(bool(default_enabled), stored.get(op_id)) != shown:
+    if ShownSetting(default_enabled, stored.get(op_id)) != shown:
         raise TenantSettingChangedError
 
 
@@ -311,8 +304,18 @@ async def _load_builtin_ops(
     impl_id: str,
     op_ids: list[str] | None = None,
     group_id: uuid.UUID | None = None,
+    lock: bool = False,
 ) -> list[tuple[str, str | None, bool]]:
-    """Return ``(op_id, group_key, install default)`` for the matching built-in ops."""
+    """Return ``(op_id, group_key, install default)`` for the matching built-in ops.
+
+    With *lock*, each matching built-in row is read with a row lock, in the
+    order of the op ids. Every write of a tenant setting takes this lock
+    before it reads the tenant's stored setting: the two REST writes and
+    the console review drawer. So two writes for one operation run one
+    after the other, and the second one reads what the first one stored.
+    The lock also keeps the install default as read until the write
+    commits.
+    """
     stmt = (
         select(EndpointDescriptor.op_id, OperationGroup.group_key, EndpointDescriptor.is_enabled)
         .outerjoin(OperationGroup, EndpointDescriptor.group_id == OperationGroup.id)
@@ -328,6 +331,8 @@ async def _load_builtin_ops(
         stmt = stmt.where(EndpointDescriptor.op_id.in_(op_ids))
     if group_id is not None:
         stmt = stmt.where(EndpointDescriptor.group_id == group_id)
+    if lock:
+        stmt = stmt.with_for_update(of=EndpointDescriptor)
     rows = await session.execute(stmt)
     return [(op_id, group_key, bool(is_enabled)) for op_id, group_key, is_enabled in rows.all()]
 
@@ -438,7 +443,12 @@ async def set_operation_setting(
         session, tenant_id=tenant_id, connector_id=connector_id, connector=connector
     )
     ops = await _load_builtin_ops(
-        session, product=triple[0], version=triple[1], impl_id=triple[2], op_ids=[op_id]
+        session,
+        product=triple[0],
+        version=triple[1],
+        impl_id=triple[2],
+        op_ids=[op_id],
+        lock=True,
     )
     if not ops:
         raise TenantOperationSettingNotFoundError(
@@ -446,7 +456,12 @@ async def set_operation_setting(
         )
     if shown is not None:
         await _require_state_as_shown(
-            session, tenant_id=tenant_id, triple=triple, op_id=op_id, shown=shown
+            session,
+            tenant_id=tenant_id,
+            triple=triple,
+            op_id=op_id,
+            default_enabled=ops[0][2],
+            shown=shown,
         )
     changed = await _apply(
         session,
@@ -523,7 +538,7 @@ async def set_group_setting(
             f"group {group_key!r} not found on connector {connector_id!r}"
         )
     ops = await _load_builtin_ops(
-        session, product=product, version=version, impl_id=impl_id, group_id=group_id
+        session, product=product, version=version, impl_id=impl_id, group_id=group_id, lock=True
     )
     changed = await _apply(
         session,

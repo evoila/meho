@@ -102,7 +102,7 @@ classifications:
   [What a category is](#what-a-category-is). The decision reads only the
   parts `agents`, `limits` and `approvals`. To raise the level of an
   operation, make a raise for it (`meho connector edit-op`). To make it
-  wait on every call, name it under `approvals.operations`.
+  wait on every direct call, name it under `approvals.operations`.
 - `labels` follow the same rules as a single label change: at most 32
   labels, a key of 1 to 63 characters, a value of 1 to 255 characters.
 
@@ -139,15 +139,17 @@ level of the operation in MEHO's code, and the stored raises
 
 MEHO skips the `risk` key of a classification entry when it works out
 this level. So a `risk` in an entry is no sure way to make a call wait.
-To make every call of an operation wait, name the operation under
-`approvals.operations` (see [Stricter approvals](#stricter-approvals)).
+To make every direct call of an operation wait, name the operation under
+`approvals.operations`. A direct call is a call of the operation itself,
+not a step of a multi-step operation.
+[Stricter approvals](#stricter-approvals) says what holds for a step.
 
 For one kind of operation, an entry can still make a call wait: an
-operation whose code leaves out one of its facts (every connector
-package operation today). An entry with `risk: destructive` or
-`always_wait: true` gives such an operation the approval mark. MEHO then
-counts each call of it at least as `dangerous`. So the call waits like
-a `dangerous` call.
+operation that leaves out a fact. Its code does not state one of the
+nine safety facts of an operation, for example whether it deletes
+something. An entry with `risk: destructive` or `always_wait: true`
+gives such an operation the approval mark. MEHO then counts each call of
+it at least as `dangerous`. So the call waits like a `dangerous` call.
 
 A `bindings` entry also has `categories` (see
 [Which login group is which team](#which-login-group-is-which-team)).
@@ -526,8 +528,8 @@ agents:
   stored rule it cannot read as removed.
 - Since release 0.50, the decision of every call reads the rules. With
   no rule, an agent runs only `safe` operations at once. An operation
-  whose code leaves out one of its facts (every connector package
-  operation today) reads no rule: it runs as with no rule.
+  whose code leaves out one of its facts reads no rule: it runs as with
+  no rule.
 
 The `agents` part is accepted, shown in the plan and exported with the
 setting `CUSTOM_POLICY` on or off. The list of what runs at once needs the
@@ -570,8 +572,20 @@ approvals:
   and `meho policy export` writes the part.
 - The part is accepted with the setting `CUSTOM_POLICY` on or off.
 - Since release 0.50, the decision of every call reads `operations`: a
-  named operation waits for every caller, and no rule, standing grant or
-  run approval lets it run.
+  direct call of a named operation waits for every caller, and no rule,
+  standing grant or run approval lets it run. A direct call is a call of
+  the operation itself.
+- A named operation can also run as a step of a multi-step operation.
+  Then MEHO decides in this way:
+    - No person has approved the multi-step operation: the step waits
+      for its own approval.
+    - A person approved the multi-step operation, or an earlier step of
+      the same run: the step goes ahead under that approval when the
+      entry under `operations` is its only reason to wait. MEHO asks for
+      no second approval.
+    - Some steps keep their own approval. That approval never covers a
+      step at the level `destructive`. A step that reads, writes or
+      makes a credential always waits for its own approval.
 
 ## Risk-level edits in the file
 
@@ -674,11 +688,13 @@ refused, and the message names the entry and the operation.
   one, and the file is refused again.
 - Since release 0.50, `always_wait: true` and `risk: destructive` in an
   install entry are no sure way to make **every** call wait (see
-  [What a category is](#what-a-category-is)). To make every call of an
-  operation wait, name the operation under `approvals.operations` in the
-  install's file (see [Stricter approvals](#stricter-approvals)). Then
-  the operation waits for every caller in every tenant. No rule, standing
-  grant or run approval lets it run.
+  [What a category is](#what-a-category-is)). To make every direct call
+  of an operation wait, name the operation under `approvals.operations`
+  in the install's file (see [Stricter approvals](#stricter-approvals)).
+  Then a direct call of the operation waits for every caller in every
+  tenant. No rule, standing grant or run approval lets it run. As a step
+  of a multi-step operation that a person approved, the operation can go
+  ahead under that approval. "Stricter approvals" says when.
 - An install entry matches connectors by their id, not by product. A
   connector that a tenant registers itself, under its own id, is matched
   only by an install entry with a wildcard connector, for example

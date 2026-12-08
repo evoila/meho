@@ -288,6 +288,18 @@ with any state of the switch `CUSTOM_POLICY`.
   `policy/named_actions.py`: `kb.create`, `kb.delete`, `kb.ingest`,
   `kb.import`, the ids of the knowledge writes). Any other id is refused,
   and the sentence names it. Each operation is listed once.
+- "Waits for every caller" holds for a direct call: a call of the
+  operation itself. A named operation that runs as a step of a multi-step
+  operation gets the answer "wait" too (`model:operation_waits`). With no
+  approval in the run, the step waits for its own approval. In a run
+  that goes on after a person's approval (of the multi-step operation, or
+  of an earlier step of the same run), the step gate (`_gate_subop` in
+  `operations/composite.py`) lets the step go ahead under that approval,
+  unless the step keeps its own approval (`_covered_by_approved_run`).
+  The operation rule is not a reason to keep it. A `destructive` step is
+  never covered, and a step that reads, writes or makes a credential
+  always waits for its own approval. The other rules are in
+  [run-approvals.md](run-approvals.md#the-steps-of-an-approved-multi-step-operation-with-custom_policy-on).
 - A tenant's entry may only be stricter than the install's entry for the
   same level or operation: a lower role, or `preview: false` where the
   install says `true`, is refused.
@@ -571,9 +583,9 @@ A hosted agent run asks twice, once for the caller and once for the run's
 agent in the `service_agent` column. The stricter answer wins.
 
 **An open row.** A typed or multi-step operation that leaves out one of
-the nine facts (`is_open_row`, `leaves_out_a_fact`). Every connector
-package operation is one today. For an open row, the code's approval mark,
-a credential op class, an address parameter or the root shell mark make
+the nine facts (`is_open_row`, `leaves_out_a_fact`). For an open row,
+the code's approval mark, a credential op class, an address parameter or
+the root shell mark make
 the level at least `dangerous`. The approval flag that a classification
 entry gives (`risk: destructive` or "always wait") counts like the code's
 mark. No agent rule counts for it: it reads the

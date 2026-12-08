@@ -27,8 +27,10 @@ raise it further:
 
 The `risk` key of an entry is skipped for this level. So a `risk` or an
 "always wait" in an entry is no sure way to make a call wait. To make
-every call of an operation wait, name the operation under
-`approvals.operations` of the policy file.
+every direct call of an operation wait, name the operation under
+`approvals.operations` of the policy file. As a step of a multi-step
+operation that a person approved, the operation can go ahead under that
+approval ([policy.md](policy.md), "Stricter approvals").
 
 For one kind of operation, an entry can still make a call wait: an
 operation that leaves out one of its nine facts. There,

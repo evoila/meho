@@ -13,23 +13,34 @@ update keeps the settings, and that every change writes one audit row.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
+import respx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, update
 
+from meho_backplane.api.v1.connector_tenant_settings import router as tenant_settings_router
+from meho_backplane.audit import AuditMiddleware
+from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     AuditEventClass,
     AuditLog,
     EndpointDescriptor,
+    OperationGroup,
     TenantOperationSetting,
 )
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations import dispatch
+from meho_backplane.operations._lookup import parse_connector_id
+from meho_backplane.operations.ingest.parser import parse_connector_id as read_as_the_drawer
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.meta_tools import list_operation_groups, search_operations
 from meho_backplane.operations.tenant_operation_settings import (
@@ -41,6 +52,12 @@ from meho_backplane.operations.tenant_operation_settings import (
 )
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import get_settings
+from tests._oidc_jwt_helpers import (
+    make_rsa_keypair,
+    mint_token,
+    mock_discovery_and_jwks,
+    public_jwks,
+)
 
 _TENANT_A = UUID("00000000-0000-0000-0000-00000000a029")
 _TENANT_B = UUID("00000000-0000-0000-0000-00000000b029")
@@ -378,3 +395,233 @@ async def test_review_payload_shows_default_and_tenant_setting(
     ops_b = {op.op_id: (op.is_enabled, op.tenant_enabled) for op in payload_b.groups[0].ops}
     assert ops_a == {_LIST_OP: (True, False), _COUNT_OP: (True, None)}
     assert ops_b == {_LIST_OP: (True, None), _COUNT_OP: (True, None)}
+
+
+# ---------------------------------------------------------------------------
+# The REST routes act on the connector that a call runs
+# ---------------------------------------------------------------------------
+
+_KEY = make_rsa_keypair("kid-tenant-settings-calls")
+
+
+def _api(method: str, connector_id: str, path: str = "", body: dict[str, Any] | None = None) -> Any:
+    """Call a REST route of the tenant settings over HTTP, as an Admin of ``_TENANT_A``."""
+    app = FastAPI()
+    app.add_middleware(AuditMiddleware)
+    app.add_middleware(RequestContextMiddleware)
+    app.include_router(tenant_settings_router)
+    token = mint_token(_KEY, sub="api-admin", tenant_id=str(_TENANT_A), tenant_role="tenant_admin")
+    clear_jwks_cache()
+    with respx.mock as mock_router:
+        mock_discovery_and_jwks(mock_router, public_jwks(_KEY))
+        return TestClient(app).request(
+            method,
+            f"/api/v1/connectors/{connector_id}/tenant-settings{path}",
+            headers={"Authorization": f"Bearer {token}"},
+            json=body,
+        )
+
+
+async def _copy_of_the_list_op(triple: tuple[str, str, str], *, enabled: bool = True) -> None:
+    """Store a built-in copy of ``_LIST_OP`` under *triple*, with the handler of the test."""
+    product, version, impl_id = triple
+    async with get_sessionmaker()() as session, session.begin():
+        registered = (
+            await session.execute(
+                select(EndpointDescriptor).where(
+                    EndpointDescriptor.op_id == _LIST_OP, EndpointDescriptor.impl_id == _IMPL_ID
+                )
+            )
+        ).scalar_one()
+        session.add(
+            EndpointDescriptor(
+                tenant_id=None,
+                product=product,
+                version=version,
+                impl_id=impl_id,
+                op_id=_LIST_OP,
+                source_kind="typed",
+                handler_ref=registered.handler_ref,
+                parameter_schema={"type": "object"},
+                is_enabled=enabled,
+            )
+        )
+
+
+async def _call_of(connector_id: str, tenant_id: UUID = _TENANT_A) -> Any:
+    return await dispatch(
+        operator=_operator(tenant_id),
+        connector_id=connector_id,
+        op_id=_LIST_OP,
+        target=None,
+        params={},
+    )
+
+
+async def _stored_settings() -> set[tuple[str, str, bool]]:
+    """Every stored tenant setting: ``(implementation, version, enabled)``."""
+    async with get_sessionmaker()() as session:
+        rows = await session.execute(
+            select(
+                TenantOperationSetting.impl_id,
+                TenantOperationSetting.version,
+                TenantOperationSetting.enabled,
+            )
+        )
+        return set(rows.tuples().all())
+
+
+@pytest.mark.asyncio
+async def test_a_tenant_with_a_group_and_no_operation_of_its_own_turns_a_built_in_operation_off(
+    embedding_service: AsyncMock,
+) -> None:
+    await _register(embedding_service)
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            OperationGroup(
+                tenant_id=_TENANT_A,
+                product=_PRODUCT,
+                version=_VERSION,
+                impl_id=_IMPL_ID,
+                group_key=_GROUP,
+                name="Widgets",
+                when_to_use="Widget operations.",
+                review_status="enabled",
+            )
+        )
+
+    # The tenant has no operation row of its own, so a call runs the built-in operation.
+    before = await _call(_TENANT_A, _LIST_OP)
+    off = _api("PUT", _CONNECTOR_ID, f"/operations/{_LIST_OP}", {"enabled": False})
+    after = await _call(_TENANT_A, _LIST_OP)
+    group_off = _api("PUT", _CONNECTOR_ID, f"/groups/{_GROUP}", {"enabled": False})
+    after_group = await _call(_TENANT_A, _COUNT_OP)
+    listed = _api("GET", _CONNECTOR_ID)
+
+    assert before.status == "ok", before.error
+    assert off.status_code == 200, off.text
+    assert (after.status, after.extras["error_code"]) == ("error", "unknown_op")
+    assert group_off.status_code == 200, group_off.text
+    assert (after_group.status, after_group.extras["error_code"]) == ("error", "unknown_op")
+    assert listed.status_code == 200, listed.text
+    assert {item["op_id"]: item["enabled"] for item in listed.json()["items"]} == {
+        _LIST_OP: False,
+        _COUNT_OP: False,
+    }
+    assert (await _call(_TENANT_B, _LIST_OP)).status == "ok"
+
+
+@pytest.mark.parametrize(
+    "connector_id", ["acme-ops-2", "acme-rest-1.2", "acme-robot-ops-3.x", "acme-9.0.1"]
+)
+@pytest.mark.asyncio
+async def test_a_rest_write_changes_the_operation_that_a_call_of_the_same_id_runs(
+    embedding_service: AsyncMock, connector_id: str
+) -> None:
+    await _register(embedding_service)
+    triple = parse_connector_id(connector_id)
+    if connector_id != _CONNECTOR_ID:
+        await _copy_of_the_list_op(triple)
+    # The same operation on another connector of the product, which stays as it is.
+    await _copy_of_the_list_op(("acme", "8", "acme-other"))
+
+    off = _api("PUT", connector_id, f"/operations/{_LIST_OP}", {"enabled": False})
+    call_after_off = await _call_of(connector_id)
+    stored_after_off = await _stored_settings()
+    on = _api("PUT", connector_id, f"/operations/{_LIST_OP}", {"enabled": True})
+    call_after_on = await _call_of(connector_id)
+
+    assert off.status_code == 200, off.text
+    assert (call_after_off.status, call_after_off.extras["error_code"]) == ("error", "unknown_op")
+    assert stored_after_off == {(triple[2], triple[1], False)}
+    assert on.status_code == 200, on.text
+    assert call_after_on.status == "ok", call_after_on.error
+    assert await _stored_settings() == {(triple[2], triple[1], True)}
+    assert (await _call_of("acme-other-8")).status == "ok"
+    assert (await _call_of(connector_id, _TENANT_B)).status == "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_rest_write_for_an_id_with_two_stored_readings_is_refused_and_names_both(
+    embedding_service: AsyncMock,
+) -> None:
+    await _register(embedding_service)
+    connector_id = "acme-robot-2026-04"
+    # A call reads the id as implementation "acme-robot-2026", version "04".
+    await _copy_of_the_list_op(("acme", "04", "acme-robot-2026"))
+    # The review drawer reads it as implementation "acme-robot", version "2026-04".
+    await _copy_of_the_list_op(("acme", "2026-04", "acme-robot"))
+
+    one = _api("PUT", connector_id, f"/operations/{_LIST_OP}", {"enabled": False})
+    group = _api("PUT", connector_id, f"/groups/{_GROUP}", {"enabled": False})
+    listed = _api("GET", connector_id)
+    call = await _call_of(connector_id)
+
+    for refused in (one, group, listed):
+        assert refused.status_code == 409, refused.text
+        detail = refused.json()["detail"]
+        assert detail["detail"] == "connector_id_ambiguous"
+        for part in ("'acme-robot-2026'", "'04'", "'acme-robot'", "'2026-04'"):
+            assert part in detail["message"]
+    assert await _stored_settings() == set()
+    assert await _audit_rows() == []
+    # The operation that a call of the id runs is as it was.
+    assert call.status == "ok", call.error
+
+
+#: Parts of a generated connector id: words, then numbers with dots.
+_ID_WORDS = ("acme", "robot")
+_ID_NUMBERS = ("2026", "04", "3.x")
+
+
+def _generated_ids() -> list[tuple[str, int]]:
+    """Connector ids built from parts with dashes and dots, each with a second way to split it.
+
+    An id is one or two words, then two numbers, joined by dashes. The
+    second item is the dash where the second stored copy splits the id into
+    implementation and version; the first copy splits it the way a call
+    does.
+    """
+    ids: list[tuple[str, int]] = []
+    for words in (_ID_WORDS[:1], _ID_WORDS):
+        for numbers in itertools.permutations(_ID_NUMBERS, 2):
+            connector_id = "-".join((*words, *numbers))
+            called = parse_connector_id(connector_id)
+            dashes = [at for at, sign in enumerate(connector_id) if sign == "-"]
+            ids += [(connector_id, at) for at in dashes if connector_id[:at] != called[2]]
+    return ids
+
+
+def _split(connector_id: str, at: int) -> tuple[str, str, str]:
+    """The ``(product, version, impl_id)`` of *connector_id* split at the dash *at*."""
+    impl_id = connector_id[:at]
+    return impl_id.split("-", 1)[0], connector_id[at + 1 :], impl_id
+
+
+@pytest.mark.parametrize(("connector_id", "at"), _generated_ids())
+@pytest.mark.asyncio
+async def test_a_rest_write_for_a_generated_id_changes_what_a_call_runs_or_is_refused(
+    embedding_service: AsyncMock, connector_id: str, at: int
+) -> None:
+    await _register(embedding_service)
+    called = parse_connector_id(connector_id)
+    other = _split(connector_id, at)
+    await _copy_of_the_list_op(called)
+    await _copy_of_the_list_op(other)
+
+    write = _api("PUT", connector_id, f"/operations/{_LIST_OP}", {"enabled": False})
+    call = await _call_of(connector_id)
+    stored = await _stored_settings()
+
+    if write.status_code == 200:
+        # The write changed the connector that the call then used, and only that one.
+        assert (call.status, call.extras["error_code"]) == ("error", "unknown_op")
+        assert stored == {(called[2], called[1], False)}
+    else:
+        # Refused: nothing is stored, and the call runs as before.
+        assert write.status_code == 409, write.text
+        assert write.json()["detail"]["detail"] == "connector_id_ambiguous"
+        assert stored == set()
+        assert call.status == "ok", call.error
+    # The id is refused exactly when the second copy is the reading of the review drawer.
+    assert (write.status_code == 409) == (other == read_as_the_drawer(connector_id))

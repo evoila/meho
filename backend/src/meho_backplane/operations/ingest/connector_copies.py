@@ -51,10 +51,11 @@ async def tenant_holds_copy(session: AsyncSession, scope: ConnectorScope) -> boo
     """Whether the tenant of *scope* holds its own copy of the connector.
 
     A group or an operation of the connector with the tenant's id counts.
-    The console review drawer (through :func:`find_copies`) and the write of
+    The console review drawer (through :func:`find_copies`) and its write of
     a tenant setting
-    (:mod:`~meho_backplane.operations.tenant_operation_settings`) both ask
-    this function, so they give one answer.
+    (:meth:`~meho_backplane.operations.ingest.service.ReviewService.set_shown_tenant_setting`)
+    both ask this function, so the write refuses exactly where the page
+    shows no tenant switch.
     """
     return scope.tenant_id is not None and await scope_has_rows(session, scope)
 

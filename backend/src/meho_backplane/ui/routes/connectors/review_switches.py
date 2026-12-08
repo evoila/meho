@@ -93,6 +93,7 @@ from meho_backplane.operations.ingest.exceptions import (
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.ingest.shown_rows import RowNotAsShownError
 from meho_backplane.operations.tenant_operation_settings import (
+    ConnectorIdTwoReadingsError,
     ShownSetting,
     TenantOperationSettingNotFoundError,
     TenantOwnsConnectorError,
@@ -140,6 +141,7 @@ _UNGROUPED_RESULT_SLOT: Final[str] = "next [data-ungrouped-op-result]"
 #: The refusals of a tenant setting; nothing is stored.
 _SETTING_REFUSALS: Final = (
     TenantOwnsConnectorError,
+    ConnectorIdTwoReadingsError,
     TenantOperationSettingNotFoundError,
     RowNotAsShownError,
     AmbiguousConnectorScopeError,
@@ -246,8 +248,9 @@ async def submit_op_tenant_setting(
     install default and the tenant setting the row showed. The write is
     one step
     (:meth:`~meho_backplane.operations.ingest.service.ReviewService.set_shown_tenant_setting`).
-    A refusal (a tenant with its own copy of the connector, an operation
-    that is not where the page showed it, an unknown operation) is a panel
+    A refusal (a tenant with its own copy of the connector, a connector id
+    that names two stored connectors, an operation that is not where the
+    page showed it, an unknown operation) is a panel
     in the row, and nothing is stored. When the stored state is not the
     shown one, nothing is stored either, and the answer is the row again
     with the stored state and one line that says so.

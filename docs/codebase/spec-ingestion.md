@@ -1884,7 +1884,8 @@ the operation.
   what "as suggested" stores for an operation with empty facts, and the
   stored facts for an operation whose facts are kept.
   Each opened operation has a switch:
-  `PATCH .../review/ungrouped/{op_id}` calls the per-op edit
+  `PATCH .../review/ungrouped/operation`, with the op id in the form
+  field `op_id`, calls the per-op edit
   (`apply_op_edit`, `is_enabled` only, with `in_no_group_only`) on the
   picked copy. The edit takes the lock of a console write, which an
   import takes too. In the same transaction it checks that the operation
@@ -2155,15 +2156,28 @@ itself only. Other tenants keep the install default.
   `platform_admin` (403 `cross_tenant_requires_platform_admin`). The
   install default stays the `edit-op` / `enable` / `disable` paths,
   which need `platform_admin` for a built-in row (#3616).
-- **Which connector an id names.** The three REST routes and the console
-  review drawer find the same connector for the same id. The id is read
-  the way the drawer reads it (the version starts at the first hyphen
-  before a digit), and the copy that is stored decides
-  (`_find_connector` in `operations/tenant_operation_settings.py`). So a
-  setting the drawer stores on `acme-robot-2026-04` is the one
-  `GET /api/v1/connectors/acme-robot-2026-04/tenant-settings` lists. An
-  id with no stored copy under that reading is read the way dispatch
-  reads it (`parse_connector_id` in `operations/_lookup.py`).
+- **Which connector an id names.** The three REST routes read a
+  connector id with the function a call uses (`parse_connector_id` in
+  `operations/_lookup.py`). No other rule picks the connector. So a
+  setting written through a REST route is the one a call of the same id
+  obeys. The console review drawer reads an id in a second way: the
+  version starts at the first hyphen before a digit. For most ids both
+  readings are the same. When operations are stored under both readings
+  of one id (`acme-robot-2026-04`: implementation `acme-robot-2026` with
+  version `04` for a call, implementation `acme-robot` with version
+  `2026-04` for the drawer), the id names two connectors. Then every
+  read and write of a tenant setting under that id is refused, by the
+  REST routes with 409 `connector_id_ambiguous` and by the drawer with a
+  panel. The message names both readings, and nothing is stored
+  (`_connector_of_a_call` in `operations/tenant_operation_settings.py`).
+- **One writer at a time.** Every write of a tenant setting takes a row
+  lock on the install-wide row of each operation it writes for, before it
+  reads the tenant's stored setting: the two REST writes and the drawer
+  (`_load_builtin_ops` with `lock`). So two writes for one operation run
+  one after the other, and the second one reads what the first one
+  stored. A drawer switch that waited for a REST write compares with the
+  value that write stored, and is refused when its page showed another
+  one.
 - **Audit.** Every change writes one audit row with path
   `meho_connector_tenant_setting` and event class `config_change`
   (#5864) in the same transaction. The payload
@@ -2197,10 +2211,16 @@ itself only. Other tenants keep the install default.
   the operation is not there at that moment (`require_row_as_shown`): no
   setting and no audit row are stored. The switches do not show on the
   install-wide copy while the tenant holds its own copy of the connector,
-  and such a request is refused. Every address of the drawer has the op
-  id and the group key in encoded form (`| urlencode`), also the per-op
-  edit of a row in a group, so an op id with a `?` in it reaches that
-  operation. The row or
+  and such a request is refused. No address of the drawer holds an op
+  id. Every control of one operation sends the op id as the form field
+  `op_id`: the per-op edit (`PATCH .../review/operation`), the tenant
+  switch (`PUT .../review/tenant-setting/operation`) and the switch of
+  an operation in no group (`PATCH .../review/ungrouped/operation`). A
+  browser and a proxy change signs like `./`, `//` and `%2F` in the path
+  of an address, and the path of an imported API can hold any of them.
+  In the form the op id reaches the server as the row has it, so a click
+  on a row changes the operation of that row and no other one. A request
+  without `op_id` gets `422`. The row or
   the group body renders again after the click. A switch that can turn
   an operation on asks first, like the "disabled" button of a row. The
   routes need the Admin role of the tenant, like the per-op edit. They
@@ -2212,8 +2232,8 @@ itself only. Other tenants keep the install default.
   `shown_default` (`on` / `off`, the install default) and `shown_setting`
   (`on` / `off` / `default`, the tenant setting). The write compares them
   with the stored values in the same locked transaction
-  (`_require_state_as_shown`; the install-wide row of the operation is
-  read with a row lock). When they differ, nothing is stored and no audit
+  (`_require_state_as_shown`, after the row lock of "One writer at a
+  time"). When they differ, nothing is stored and no audit
   row is written (`TenantSettingChangedError`). The answer is the row
   again, with the stored state and the line "The setting changed after
   you opened this page. Check the new state and click again." The
@@ -2224,11 +2244,17 @@ itself only. Other tenants keep the install default.
   tenant switch, keeps the "Suggested: ..." text of the row.
 - **Tenant copies.** A connector the tenant imported for itself keeps
   its own rows, and the tenant turns those on or off. A tenant setting is
-  refused there with 409 `tenant_owns_connector`. The tenant has its own
-  copy when it holds a group or an operation of the connector. The drawer
-  and the write ask one function for it (`tenant_holds_copy` in
-  `operations/ingest/connector_copies.py`), so the drawer shows no tenant
-  switch exactly where the write refuses one.
+  refused there with 409 `tenant_owns_connector`. The REST routes ask the
+  predicate of a call (`visible_scope_clause`) which rows a call of the
+  tenant runs: the tenant's own operation rows when it has one, else the
+  install-wide rows. So a tenant with a group of its own and no operation
+  of its own, for which a call runs the install-wide operation, turns
+  that operation off (or on) through the REST routes. The drawer has a
+  wider rule for its own page: it shows no tenant switch while the tenant
+  holds a group or an operation of the connector (`tenant_holds_copy` in
+  `operations/ingest/connector_copies.py`), and its write
+  (`ReviewService.set_shown_tenant_setting`) asks the same function, so
+  the drawer's write refuses exactly where its page shows no switch.
 - **Scope.** Only on and off. Risk levels and approval flags are not
   per tenant.
 

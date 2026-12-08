@@ -27,15 +27,18 @@ Tenant scoping: every route acts on the caller's own tenant. The optional
 ``platform_admin`` (403 ``cross_tenant_requires_platform_admin`` otherwise,
 :func:`~meho_backplane.auth.rbac.authorize_tenant_scope`).
 
-The connector of ``connector_id`` is the stored copy the console review
-drawer shows for that id, also for an id whose version has a hyphen in it
-(``acme-robot-2026-04``).
+``connector_id`` is read with the function a call uses
+(:func:`~meho_backplane.operations._lookup.parse_connector_id`), so a
+setting written here is the one a call of the same id obeys.
 
 Errors: 404 when the connector has no built-in operations or the operation /
-group does not exist; 409 ``tenant_owns_connector`` when the tenant has its
-own copy of the connector: a group or an operation of its own (its own rows
-are then the switch). Every change writes one audit row
-(``meho_connector_tenant_setting``).
+group does not exist; 409 ``tenant_owns_connector`` when the tenant has an
+operation row of its own for the connector (a call then runs the tenant's
+rows, and its own rows are the switch); 409 ``connector_id_ambiguous`` when
+operations are stored under two readings of the id (the message names
+both, and nothing is stored). A tenant that a call runs a built-in
+operation for can always turn it off here. Every change writes one audit
+row (``meho_connector_tenant_setting``).
 """
 
 from __future__ import annotations
@@ -49,6 +52,7 @@ from pydantic import BaseModel, ConfigDict
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import authorize_tenant_scope, require_role
 from meho_backplane.operations.tenant_operation_settings import (
+    ConnectorIdTwoReadingsError,
     TenantOperationSettingItem,
     TenantOperationSettingNotFoundError,
     TenantOperationSettingsResponse,
@@ -96,14 +100,29 @@ class TenantGroupSettingResponse(BaseModel):
     items: list[TenantOperationSettingItem]
 
 
+#: The refusals of the tenant-settings logic that a route maps to an answer.
+_SERVICE_ERRORS = (
+    TenantOwnsConnectorError,
+    ConnectorIdTwoReadingsError,
+    TenantOperationSettingNotFoundError,
+)
+
+
 def _http_error(
-    exc: TenantOwnsConnectorError | TenantOperationSettingNotFoundError,
+    exc: TenantOwnsConnectorError
+    | ConnectorIdTwoReadingsError
+    | TenantOperationSettingNotFoundError,
 ) -> HTTPException:
-    """Map a service error to 409 (tenant has its own copy) or 404."""
+    """Map a service error to 409 (the tenant's own rows, or an id with two readings) or 404."""
     if isinstance(exc, TenantOwnsConnectorError):
         return HTTPException(
             status_code=http_status.HTTP_409_CONFLICT,
             detail={"detail": "tenant_owns_connector", "message": exc.message},
+        )
+    if isinstance(exc, ConnectorIdTwoReadingsError):
+        return HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail={"detail": "connector_id_ambiguous", "message": exc.message},
         )
     return HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=exc.message)
 
@@ -121,7 +140,7 @@ async def list_tenant_settings_endpoint(
     target_tenant = authorize_tenant_scope(operator, tenant_id)
     try:
         return await list_operation_settings(tenant_id=target_tenant, connector_id=connector_id)
-    except (TenantOwnsConnectorError, TenantOperationSettingNotFoundError) as exc:
+    except _SERVICE_ERRORS as exc:
         raise _http_error(exc) from exc
 
 
@@ -150,7 +169,7 @@ async def set_tenant_operation_setting_endpoint(
             op_id=op_id,
             enabled=body.enabled,
         )
-    except (TenantOwnsConnectorError, TenantOperationSettingNotFoundError) as exc:
+    except _SERVICE_ERRORS as exc:
         raise _http_error(exc) from exc
 
 
@@ -175,7 +194,7 @@ async def set_tenant_group_setting_endpoint(
             group_key=group_key,
             enabled=body.enabled,
         )
-    except (TenantOwnsConnectorError, TenantOperationSettingNotFoundError) as exc:
+    except _SERVICE_ERRORS as exc:
         raise _http_error(exc) from exc
     return TenantGroupSettingResponse(
         connector_id=connector_id,

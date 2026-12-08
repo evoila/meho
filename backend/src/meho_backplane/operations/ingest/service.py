@@ -132,6 +132,7 @@ from meho_backplane.operations.ingest.connector_copies import (
     CopyName,
     find_copies,
     op_policy_is_shared,
+    tenant_holds_copy,
 )
 from meho_backplane.operations.ingest.connector_op_classes import lock_connector_op_classes
 from meho_backplane.operations.ingest.connector_registration import (
@@ -205,6 +206,7 @@ from meho_backplane.operations.op_policy import (
 )
 from meho_backplane.operations.tenant_operation_settings import (
     ShownSetting,
+    TenantOwnsConnectorError,
     load_tenant_settings,
     set_group_setting,
     set_operation_setting,
@@ -2018,7 +2020,10 @@ class ReviewService:
 
         One transaction does all of it, after it takes the lock of an import
         of the connector: it finds the copy (*prefer*, else the only copy of
-        the id, :meth:`_resolve_writable_scope`), checks that the operation
+        the id, :meth:`_resolve_writable_scope`), refuses while the tenant
+        holds its own copy of the connector (a group or an operation of its
+        own, :func:`~meho_backplane.operations.ingest.connector_copies.tenant_holds_copy`:
+        the drawer shows no tenant switch then), checks that the operation
         is in the place the page showed it
         (:func:`~meho_backplane.operations.ingest.shown_rows.require_row_as_shown`)
         and that its stored state is the shown one
@@ -2042,6 +2047,8 @@ class ReviewService:
                 one_copy_only=True,
             )
             connector = (scope.product, scope.version, scope.impl_id)
+            if await tenant_holds_copy(session, replace(scope, tenant_id=tenant_id)):
+                raise TenantOwnsConnectorError(connector_id)
             if op_id is not None:
                 await require_row_as_shown(session, scope, op_id, group_key)
                 await set_operation_setting(

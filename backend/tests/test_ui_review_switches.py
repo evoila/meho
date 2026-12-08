@@ -20,19 +20,23 @@
   copy". A switch of a row that is not as the page showed it (an import
   moved the operation into a group, or the list leaves the operation out)
   is refused, and stores no setting and no audit row.
-* Every address has the op id in encoded form, so an op id with a ``?`` in
-  it reaches that operation and the picked copy.
+* No address holds an op id: every control of one operation sends it as
+  the form field ``op_id``. So an op id with a ``?``, a ``./``, a ``//`` or
+  a ``%2F`` in it reaches that operation and the picked copy, and a click
+  on one row changes no other operation.
 * The tenant switches do not show on an install-wide copy while the tenant
   holds its own copy; a hand-made request stays refused.
 * The tenant switches find the connector the drawer shows, also when its
-  version has a hyphen in it. The REST routes of the tenant settings find
-  the same connector for the same id.
+  version has a hyphen in it. The REST routes of the tenant settings read
+  an id the way a call does. An id with two stored readings is refused by
+  the drawer and by the REST routes.
 * A tenant switch of one operation sends the install default and the tenant
   setting its row showed. When the stored state is another one, nothing is
   stored, and the row comes back with the stored state and one line that
   says so. A switch without the two values is refused.
 * A tenant whose own copy has a group and no operation gets no tenant
-  setting, from the drawer or from the REST routes.
+  switch in the drawer. A call runs the install-wide operation for that
+  tenant, so the REST route turns it off.
 * A switch on a row of a group keeps the suggestion of the row.
 * A person who may not write sees no switch, and a hand-made request from
   that person is refused and stores nothing.
@@ -71,6 +75,7 @@ from meho_backplane.db.models import (
     TenantOperationSetting,
 )
 from meho_backplane.middleware import RequestContextMiddleware
+from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 from meho_backplane.operations.ingest._internals import OP_EDIT_OP
 from meho_backplane.operations.ingest.api_schemas import SpecSource
 from meho_backplane.operations.ingest.pipeline import IngestionPipelineService
@@ -160,6 +165,8 @@ _QUERY_ASSIGN = {_QUERY_GROUPED: "resources", _QUERY_LOOSE: "none"}
 #: A connector whose version has a hyphen in it, as a date-based version has.
 _DATED = ("acme", "2026-04", "acme-robot")
 _DATED_ID = "acme-robot-2026-04"
+#: The same id as a call reads it: the version is the part after the last hyphen.
+_DATED_AS_A_CALL_READS_IT = ("acme", "04", "acme-robot-2026")
 
 _GROUP = {
     "group_key": "resources",
@@ -1238,6 +1245,17 @@ def _set_tenant_setting(op_id: str, state: str) -> None:
     asyncio.run(_do())
 
 
+def _a_call_finds(op_id: str) -> bool:
+    """Whether a call of ``_TENANT_A`` finds *op_id* of the connector switched on."""
+    product, version, impl_id = parse_connector_id(_CONNECTOR_ID)
+    found = asyncio.run(
+        lookup_descriptor(
+            tenant_id=_TENANT_A, product=product, version=version, impl_id=impl_id, op_id=op_id
+        )
+    )
+    return found is not None
+
+
 def _api(method: str, path: str, body: dict[str, Any] | None = None) -> Any:
     """Call a REST route of the tenant settings over HTTP, as an Admin of ``_TENANT_A``."""
     app = FastAPI()
@@ -1383,7 +1401,7 @@ def test_a_tenant_switch_without_the_two_shown_values_is_refused(
     assert _audit(OP_TENANT_OPERATION_SETTING) == []
 
 
-def test_the_rest_routes_find_the_connector_of_a_setting_the_drawer_stored_on_a_dated_version(
+def test_the_rest_routes_read_a_dated_connector_id_the_way_a_call_does(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _install_import(_DATED)
@@ -1406,28 +1424,78 @@ def test_the_rest_routes_find_the_connector_of_a_setting_the_drawer_stored_on_a_
     one = _api("PUT", f"{api}/operations/{_OP_ID}", {"enabled": False})
     group = _api("PUT", f"{api}/groups/resources", {"enabled": None})
 
-    assert listed.status_code == 200, listed.text
-    assert [(item["op_id"], item["tenant_enabled"]) for item in listed.json()["items"]] == [
-        (_OP_ID, True)
+    # A call reads the id as implementation "acme-robot-2026" with version "04".
+    # No operation is stored under that reading, so the routes find no connector.
+    for answer in (listed, one, group):
+        assert answer.status_code == 404, answer.text
+    assert _settings(_TENANT_A) == {_OP_ID: True}
+    assert _versions() == {"2026-04"}
+    assert [entry["tenant_enabled"] for entry in _audit(OP_TENANT_OPERATION_SETTING)] == [True]
+
+
+def test_a_tenant_setting_for_an_id_with_two_stored_readings_is_refused_everywhere(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The drawer reads the id as "acme-robot" with version "2026-04", a call
+    # as "acme-robot-2026" with version "04". Both are stored: the first by
+    # an import, the second as the row of a connector that MEHO ships.
+    _install_import(_DATED)
+
+    async def _store_the_reading_of_a_call() -> None:
+        product, version, impl_id = _DATED_AS_A_CALL_READS_IT
+        async with get_sessionmaker()() as session:
+            session.add(
+                EndpointDescriptor(
+                    tenant_id=None,
+                    product=product,
+                    version=version,
+                    impl_id=impl_id,
+                    op_id=_OP_ID,
+                    source_kind="ingested",
+                    method="GET",
+                    path="/api/v1/resource",
+                    parameter_schema={"type": "object"},
+                    is_enabled=True,
+                )
+            )
+            await session.commit()
+
+    asyncio.run(_store_the_reading_of_a_call())
+    review = f"/ui/connectors/registry/{_DATED_ID}/review"
+    api = f"/api/v1/connectors/{_DATED_ID}/tenant-settings"
+    person = _person(monkeypatch)
+    try:
+        row = _row(person.get(f"{review}/groups/resources").text, _OP_ID)
+        loose_row = _loose_row(person.get(f"{review}/ungrouped").text, _NO_GROUP_OP)
+        refused = [
+            _click(person, row, 'name="enabled" value="off"'),
+            _send(person, "PUT", f"{review}/tenant-setting/groups/resources", {"enabled": "off"}),
+            _click(person, loose_row, '"enabled": "off"'),
+        ]
+    finally:
+        person.stop()
+    api_refused = [
+        _api("PUT", f"{api}/operations/{_OP_ID}", {"enabled": False}),
+        _api("PUT", f"{api}/groups/resources", {"enabled": False}),
+        _api("GET", api),
     ]
-    assert one.status_code == 200, one.text
-    assert (one.json()["op_id"], one.json()["tenant_enabled"]) == (_OP_ID, False)
-    assert group.status_code == 200, group.text
-    assert [item["op_id"] for item in group.json()["items"]] == [_OP_ID]
+
+    for answer in refused:
+        assert "can be read in two ways" in answer.text, answer.text
+        assert "acme-robot-2026" in answer.text
+    for answer in api_refused:
+        assert answer.status_code == 409, answer.text
+        assert answer.json()["detail"]["detail"] == "connector_id_ambiguous"
     assert _settings(_TENANT_A) == {}
-    assert _versions() == set()
-    assert [entry["tenant_enabled"] for entry in _audit(OP_TENANT_OPERATION_SETTING)] == [
-        True,
-        False,
-        None,
-    ]
+    assert _audit(OP_TENANT_OPERATION_SETTING) == []
 
 
-def test_a_tenant_whose_own_copy_has_a_group_and_no_operation_gets_no_tenant_setting(
+def test_the_drawer_gives_no_tenant_switch_to_a_tenant_whose_own_copy_has_only_a_group(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _install_import()
     _import(_TENANT_A)
+    _set_install_default(_OP_ID, True)
 
     async def _drop_the_operations_of_the_tenant_copy() -> None:
         async with get_sessionmaker()() as session:
@@ -1446,23 +1514,27 @@ def test_a_tenant_whose_own_copy_has_a_group_and_no_operation_gets_no_tenant_set
             person,
             "PUT",
             f"{_SETTING}?prefer=builtin",
-            {**_GROUPED, "enabled": "on", **_IN_GROUP, **_AS_IMPORTED},
+            {**_GROUPED, "enabled": "on", **_IN_GROUP, **_shown(default=True)},
         )
     finally:
         person.stop()
-    api_group = _api("PUT", f"{api}/groups/resources", {"enabled": True})
-    api_one = _api("PUT", f"{api}/operations/{_OP_ID}", {"enabled": True})
+    after_the_drawer = (_settings(_TENANT_A), _audit(OP_TENANT_OPERATION_SETTING))
+    callable_before = _a_call_finds(_OP_ID)
+    api_off = _api("PUT", f"{api}/operations/{_OP_ID}", {"enabled": False})
 
-    # The drawer shows no tenant switch: the tenant holds its own copy.
+    # The drawer shows no tenant switch: the tenant holds its own copy. A
+    # hand-made request of the drawer is refused and stores nothing.
     assert "data-group-tenant-controls" not in body
     assert "data-op-tenant-controls" not in body
     for refused in (group, one):
         assert "its own copy" in refused.text
-    for refused in (api_group, api_one):
-        assert refused.status_code == 409, refused.text
-        assert refused.json()["detail"]["detail"] == "tenant_owns_connector"
-    assert _settings(_TENANT_A) == {}
-    assert _audit(OP_TENANT_OPERATION_SETTING) == []
+    assert after_the_drawer == ({}, [])
+    # The tenant has no operation of its own, so a call runs the install-wide
+    # operation, and the REST route turns it off for the tenant.
+    assert callable_before
+    assert api_off.status_code == 200, api_off.text
+    assert _settings(_TENANT_A) == {_OP_ID: False}
+    assert not _a_call_finds(_OP_ID)
 
 
 @pytest.mark.parametrize(

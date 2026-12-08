@@ -18,17 +18,29 @@ Dispatch, ``search_operations``, ``list_operation_groups`` and the console
 read the effective value through
 :func:`~meho_backplane.operations._lookup.enabled_for_tenant_clause`.
 
-Only built-in operations take a tenant setting. When the tenant has its own
-copy of the connector (a group or an operation with its ``tenant_id``), the
-write is refused with :class:`TenantOwnsConnectorError`: the tenant turns
-its own operations on or off. The console review drawer and this module ask
-one function whether the tenant has its own copy
-(:func:`~meho_backplane.operations.ingest.connector_copies.tenant_holds_copy`).
+Only built-in operations take a tenant setting, and a tenant setting is
+taken exactly where a call of the tenant runs the built-in operation. The
+rows a call uses are decided by one predicate,
+:func:`~meho_backplane.operations._lookup.visible_scope_clause`, and this
+module asks the same predicate (:func:`_resolve_builtin_connector`):
 
-A connector id is read the way the console review drawer reads it, and the
-copy that is stored decides (:func:`_find_connector`). So the drawer and the
-REST routes act on the same connector for the same id, also for an id whose
-version has a hyphen in it (``acme-robot-2026-04``).
+* The tenant has an operation row of its own for the connector. A call runs
+  the tenant's rows, so the write is refused with
+  :class:`TenantOwnsConnectorError`: the tenant turns its own operations on
+  or off.
+* The tenant has no operation row of its own (also when it has a group of
+  its own). A call runs the built-in operation, so the tenant can turn it
+  off, or on, with a tenant setting.
+
+A connector id is read with the function a call uses
+(:func:`~meho_backplane.operations._lookup.parse_connector_id`), so a
+setting written through a REST route is the one a call of the same id
+obeys. The console review drawer reads an id in a second way (the version
+starts at the first hyphen before a digit). When rows are stored under both
+readings of one id (``acme-robot-2026-04``), the id names two connectors:
+every read and write of a tenant setting under that id is refused with
+:class:`ConnectorIdTwoReadingsError`, which names both, and nothing is
+stored.
 
 The console review drawer sends, with a switch of one operation, the install
 default and the tenant setting its page showed (:class:`ShownSetting`). The
@@ -52,9 +64,8 @@ changes nothing writes no row, like the other connector review actions.
 
 from __future__ import annotations
 
-import contextlib
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -70,10 +81,11 @@ from meho_backplane.db.models import (
     OperationGroup,
     TenantOperationSetting,
 )
-from meho_backplane.operations._lookup import parse_connector_id
+from meho_backplane.operations._lookup import parse_connector_id, visible_scope_clause
 
 __all__ = [
     "OP_TENANT_OPERATION_SETTING",
+    "ConnectorIdTwoReadingsError",
     "ShownSetting",
     "TenantOperationSettingItem",
     "TenantOperationSettingNotFoundError",
@@ -106,6 +118,22 @@ class TenantOwnsConnectorError(Exception):
             f"this tenant has its own copy of connector {connector_id!r}. "
             "Its own operations are turned on or off with `meho connector edit-op` "
             "(or enable / disable); a tenant setting applies only to built-in operations."
+        )
+        super().__init__(self.message)
+
+
+class ConnectorIdTwoReadingsError(Exception):
+    """The connector id reads as two stored connectors, so it names no one of them."""
+
+    def __init__(
+        self, connector_id: str, called: tuple[str, str, str], other: tuple[str, str, str]
+    ) -> None:
+        self.message = (
+            f"connector id {connector_id!r} can be read in two ways, and operations are "
+            f"stored under both: implementation {called[2]!r} with version {called[1]!r} "
+            f"(the one a call of this id runs), and implementation {other[2]!r} with "
+            f"version {other[1]!r}. MEHO reads and stores no tenant setting under an id "
+            "that names two connectors."
         )
         super().__init__(self.message)
 
@@ -188,42 +216,48 @@ async def load_tenant_settings(
     return dict(rows.tuples().all())
 
 
-async def _find_connector(
+async def _connector_of_a_call(
     session: AsyncSession, *, tenant_id: uuid.UUID, connector_id: str
 ) -> tuple[str, str, str]:
-    """Return the ``(product, version, impl_id)`` of the stored copy that *connector_id* names.
+    """Return the ``(product, version, impl_id)`` that a call of *connector_id* uses.
 
-    The id is read the way the console review drawer reads it
+    The id is read with the function a call uses
+    (:func:`~meho_backplane.operations._lookup.parse_connector_id`); no
+    other reading picks the connector. The console review drawer reads an
+    id in a second way
     (:func:`~meho_backplane.operations.ingest.parser.parse_connector_id`:
-    the version starts at the first hyphen before a digit), then the way
-    dispatch reads it
-    (:func:`~meho_backplane.operations._lookup.parse_connector_id`). The
-    first reading under which the tenant or the install has stored rows is
-    the connector. Else the reading of dispatch is returned, and the caller
-    answers "not found" when nothing is stored under it either. Most ids
-    have one reading, and no row is read for them here.
+    the version starts at the first hyphen before a digit). When that
+    reading is another connector, and the tenant or the install has rows
+    stored under both, the id names two connectors and
+    :class:`ConnectorIdTwoReadingsError` is raised. Most ids have one
+    reading, and no row is read for them here.
     """
     # Imported here: the ingest package imports this module for the review
     # payload, so a top-level import would be circular.
     from meho_backplane.operations.ingest._internals import ConnectorScope, scope_has_rows
-    from meho_backplane.operations.ingest.connector_copies import tenant_holds_copy
     from meho_backplane.operations.ingest.parser import parse_connector_id as read_as_drawer
 
-    readings: list[tuple[str, str, str]] = []
-    with contextlib.suppress(ValueError):
-        readings.append(read_as_drawer(connector_id))
-    as_dispatch = parse_connector_id(connector_id)
-    if as_dispatch not in readings:
-        readings.append(as_dispatch)
-    for product, version, impl_id in readings[:-1]:
-        scope = ConnectorScope(
-            product=product, version=version, impl_id=impl_id, tenant_id=tenant_id
-        )
-        if await tenant_holds_copy(session, scope) or await scope_has_rows(
-            session, replace(scope, tenant_id=None)
-        ):
-            return product, version, impl_id
-    return readings[-1]
+    called = parse_connector_id(connector_id)
+    try:
+        other = read_as_drawer(connector_id)
+    except ValueError:
+        return called
+    if other == called:
+        return called
+
+    async def _stored(triple: tuple[str, str, str]) -> bool:
+        product, version, impl_id = triple
+        for scope_tenant in (tenant_id, None):
+            scope = ConnectorScope(
+                product=product, version=version, impl_id=impl_id, tenant_id=scope_tenant
+            )
+            if await scope_has_rows(session, scope):
+                return True
+        return False
+
+    if await _stored(called) and await _stored(other):
+        raise ConnectorIdTwoReadingsError(connector_id, called, other)
+    return called
 
 
 async def _resolve_builtin_connector(
@@ -233,42 +267,48 @@ async def _resolve_builtin_connector(
     connector_id: str,
     connector: tuple[str, str, str] | None = None,
 ) -> tuple[str, str, str]:
-    """Return the connector triple; refuse a tenant copy or a missing built-in.
+    """Return the connector triple; refuse where a call does not run the built-in rows.
 
-    *connector* is ``(product, version, impl_id)`` as a caller already
-    resolved it (the console review drawer); without it the stored copy
-    of the id is looked up (:func:`_find_connector`). The tenant has its
-    own copy when it holds a group or an operation of the connector, the
-    check the drawer uses
-    (:func:`~meho_backplane.operations.ingest.connector_copies.tenant_holds_copy`).
+    The id is read as a call reads it (:func:`_connector_of_a_call`, which
+    refuses an id that names two stored connectors). *connector* is
+    ``(product, version, impl_id)`` of the copy the console review drawer
+    loaded; the drawer writes for that copy.
+
+    Which rows a call of the tenant uses is asked from the predicate of
+    dispatch itself
+    (:func:`~meho_backplane.operations._lookup.visible_scope_clause`): the
+    tenant's own operation rows when it has one, else the built-in rows.
+
+    * The tenant's own rows: :class:`TenantOwnsConnectorError`.
+    * No row at all: :class:`TenantOperationSettingNotFoundError`.
+    * The built-in rows: the triple is returned. So a tenant that a call
+      runs a built-in operation for can always turn that operation off.
     """
-    # Imported here: the ingest package imports this module for the review
-    # payload, so a top-level import would be circular.
-    from meho_backplane.operations.ingest._internals import ConnectorScope
-    from meho_backplane.operations.ingest.connector_copies import tenant_holds_copy
-
-    product, version, impl_id = connector or await _find_connector(
-        session, tenant_id=tenant_id, connector_id=connector_id
-    )
-    tenant_scope = ConnectorScope(
-        product=product, version=version, impl_id=impl_id, tenant_id=tenant_id
-    )
-    if await tenant_holds_copy(session, tenant_scope):
-        raise TenantOwnsConnectorError(connector_id)
-    builtin_row = await session.execute(
-        select(EndpointDescriptor.id)
+    called = await _connector_of_a_call(session, tenant_id=tenant_id, connector_id=connector_id)
+    product, version, impl_id = connector or called
+    used_by_a_call = await session.execute(
+        select(EndpointDescriptor.tenant_id)
         .where(
-            EndpointDescriptor.tenant_id.is_(None),
+            visible_scope_clause(
+                EndpointDescriptor,
+                tenant_id=tenant_id,
+                product=product,
+                version=version,
+                impl_id=impl_id,
+            ),
             EndpointDescriptor.product == product,
             EndpointDescriptor.version == version,
             EndpointDescriptor.impl_id == impl_id,
         )
         .limit(1)
     )
-    if builtin_row.first() is None:
+    row = used_by_a_call.first()
+    if row is None:
         raise TenantOperationSettingNotFoundError(
             f"connector {connector_id!r} has no built-in operations"
         )
+    if row[0] is not None:
+        raise TenantOwnsConnectorError(connector_id)
     return product, version, impl_id
 
 
@@ -418,7 +458,8 @@ async def set_operation_setting(
     ``enabled=None`` removes the setting, so the tenant uses the install
     default again. The caller has already checked that *operator* may act
     on *tenant_id*. Returns the operation with both values. *connector* is
-    the ``(product, version, impl_id)`` the caller resolved, if any.
+    the ``(product, version, impl_id)`` of the copy the console review
+    drawer loaded; without it the id is read as a call reads it.
     With *session*, the write and its audit row go into the caller's
     transaction, and the caller commits (the console review drawer).
     With *shown* (the values a page showed), the write stores nothing and
@@ -502,7 +543,8 @@ async def set_group_setting(
     operation in the group, the way the install-default group enable
     cascades onto each operation. ``enabled=None`` removes the settings.
     One audit row covers the whole group. Returns the group's operations.
-    *connector* is the ``(product, version, impl_id)`` the caller resolved, if any.
+    *connector* is the ``(product, version, impl_id)`` of the copy the
+    console review drawer loaded; without it the id is read as a call reads it.
     With *session*, the write and its audit row go into the caller's
     transaction, and the caller commits (the console review drawer).
     """

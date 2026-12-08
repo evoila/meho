@@ -715,6 +715,11 @@ without a `validate_command`.
   and the file is not changed.
 - The `validate_command` does not get the lock. A process that it leaves
   running does not hold it.
+- A `validate_command` may run for 40 seconds: the script ends a check that
+  runs longer, with its child processes (first the normal stop signal, and
+  5 seconds later the hard one for what still runs), puts the old content
+  back as after a failed check, and the answer has `rolled_back: true` and
+  an `error` sentence that says the check did not end in time.
 - MEHO keeps its own `linux.file.write` calls apart.
 
 **The real folder of the file.** Right after the script has the lock, it
@@ -735,6 +740,9 @@ changed or removed.
   refused with a fixed sentence, also when a link inside a write root points
   there. Nothing is changed. The check of the path text in MEHO, before any
   SSH command, stays as it is.
+- A path under a write root that is not there on the host is refused with a
+  fixed sentence of its own: the write root is not there, and nothing was
+  changed.
 - A path that leads to the lock file, or to a file in the folder of the lock
   file, is refused with a fixed sentence. Nothing is changed, and the lock
   file stays the same file.

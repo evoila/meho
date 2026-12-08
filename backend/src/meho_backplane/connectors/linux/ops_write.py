@@ -224,6 +224,18 @@ _FILE_WRITE_LOCK_FILE: str = "/root/.meho-file-write.lock"
 #: refuses the write.
 _FILE_WRITE_LOCK_WAIT_S: int = 5
 
+#: Seconds the ``validate_command`` of ``linux.file.write`` may run. The write
+#: script ends a check that runs longer. MEHO waits 60 seconds for the script
+#: (``run_remote_bash_with_sudo``). The longest script run is the wait for the
+#: lock, this limit and :data:`_FILE_WRITE_CHECK_STOP_WAIT_S`: 5 + 40 + 5
+#: seconds. That leaves 10 seconds for the sign-in of sudo, the write, the
+#: rollback and the status line.
+_FILE_WRITE_CHECK_LIMIT_S: int = 40
+
+#: Seconds the processes of an ended check get to stop after the normal stop
+#: signal (``TERM``). The ones that still run then get the hard one (``KILL``).
+_FILE_WRITE_CHECK_STOP_WAIT_S: int = 5
+
 #: Suffix of the sibling backup ``linux.file.write`` writes before replacing an
 #: existing file, so the park-time preview can echo a deterministic path and
 #: the rollback-on-validate-failure restores from a known location.
@@ -373,6 +385,8 @@ _FILE_WRITE_OUTSIDE_ROOTS = "===MEHO_WRITE_OUTSIDE_ROOTS==="
 _FILE_WRITE_IS_LOCK_FILE = "===MEHO_WRITE_IS_LOCK_FILE==="
 _FILE_WRITE_KEPT_GONE = "===MEHO_WRITE_KEPT_GONE==="
 _FILE_WRITE_CONTROL_SIGN = "===MEHO_WRITE_CONTROL_SIGN==="
+_FILE_WRITE_ROOT_NOT_THERE = "===MEHO_WRITE_ROOT_NOT_THERE==="
+_FILE_WRITE_CHECK_TIMED_OUT = "===MEHO_WRITE_CHECK_TIMED_OUT==="
 _SYSCTL_OK = "===MEHO_SYSCTL_OK==="
 _FW_OK = "===MEHO_FW_OK==="
 _FW_VALIDATE_FAILED = "===MEHO_FW_VALIDATE_FAILED==="
@@ -503,6 +517,11 @@ def _file_write_real_folder_lines(write_roots: tuple[str, ...]) -> list[str]:
     name: a ``x`` after the output stops the shell from cutting line ends,
     and only the one line end that ``pwd`` adds is taken off.
 
+    Before the script enters the folder, it compares the path text with the
+    exact name of each of *write_roots*. When the path is such a root, or is
+    under it, and the host has nothing with the name of that root, the write
+    is refused with a sentence of its own.
+
     Before anything is changed, the real folder and the real path of each of
     *write_roots* must hold no control sign (a line break, for example). The
     real folder must be inside one of the roots (each root resolved the same
@@ -512,6 +531,11 @@ def _file_write_real_folder_lines(write_roots: tuple[str, ...]) -> list[str]:
     q_roots = " ".join(shlex.quote(root) for root in write_roots)
     control = f'case "$got" in *[[:cntrl:]]*) echo "{_FILE_WRITE_CONTROL_SIGN}"; exit 4 ;; esac'
     return [
+        f"for root in {q_roots}; do",
+        '  case "$path/" in "$root"/*)',
+        f'    if [ ! -e "$root" ]; then echo "{_FILE_WRITE_ROOT_NOT_THERE}"; exit 4; fi ;;',
+        "  esac",
+        "done",
         'start="$PWD"',
         'name="$(basename -- "$path")"',
         # Sets got to the real path of folder $1, with every byte of it.
@@ -575,22 +599,72 @@ def _file_write_keep_lines(*, with_check: bool) -> list[str]:
     ]
 
 
-def _file_write_check_lines(validate_command: str) -> list[str]:
+def _file_write_check_run_lines(limit_s: int) -> list[str]:
+    """Script lines that run the check for at most *limit_s* seconds.
+
+    They set ``check_exit``: the exit code of the check, or ``timeout`` when
+    the script ended the check. The check and its timer are two background
+    commands. With job control on (``set -m``), bash gives each of them a
+    process group of its own, so one signal reaches the check and every child
+    process it started. Bash does all of this itself: the lines need no tool
+    such as ``timeout`` or ``setsid``.
+
+    The timer sleeps for *limit_s* seconds. Then it ends the check: first the
+    normal stop signal (``TERM``), and after
+    :data:`_FILE_WRITE_CHECK_STOP_WAIT_S` seconds the hard one (``KILL``) for
+    what still runs. When the check ends in time, the script stops the timer.
+    A timer that has started to end the check ignores that stop and exits
+    with 0, so its exit code says which of the two happened. Neither the check
+    nor the timer gets the lock (``9<&-``).
+    """
+    return [
+        # Signal $1 to every process of the check, or to the check alone when it has no group.
+        (
+            'signal_check() { kill "-$1" -- "-$check_pid" 2>/dev/null '
+            '|| kill "-$1" "$check_pid" 2>/dev/null; }'
+        ),
+        "set -m",
+        # The validator writes to stderr, so its output never looks like a status line.
+        # It does not get the lock (9<&-): a process it leaves running never holds it.
+        '(cd -- "$start" 2>/dev/null || cd /; exec bash -c "$vcmd") >&2 9<&- &',
+        "check_pid=$!",
+        "(",
+        f"  sleep {limit_s}",
+        # From here on the timer ends the check, and a stop of the timer does nothing.
+        "  trap '' TERM",
+        "  signal_check TERM",
+        f"  left={_FILE_WRITE_CHECK_STOP_WAIT_S}",
+        '  while [ "$left" -gt 0 ] && signal_check 0; do sleep 1; left=$((left - 1)); done',
+        "  signal_check KILL",
+        "  exit 0",
+        ") >/dev/null 2>&1 9<&- &",
+        "timer_pid=$!",
+        "set +m",
+        'wait "$check_pid" 2>/dev/null',
+        "check_exit=$?",
+        'kill -TERM -- "-$timer_pid" 2>/dev/null || kill -TERM "$timer_pid" 2>/dev/null',
+        'if wait "$timer_pid" 2>/dev/null; then check_exit=timeout; fi',
+    ]
+
+
+def _file_write_check_lines(validate_command: str, limit_s: int) -> list[str]:
     """Script lines that run the check and act on its result.
 
     The check runs in the folder where the script started, with the real path
-    of the file as ``MEHO_FILE``. The rollback and the last step work in the
-    real folder. When one of them fails, ``say_kept`` says when the saved copy
-    is not there.
+    of the file as ``MEHO_FILE``, for at most *limit_s* seconds
+    (:func:`_file_write_check_run_lines`). A check that the script ended
+    counts as a failed check: the same lines put the old content back, and
+    the last status line says which of the two it was. The rollback and the
+    last step work in the real folder. When one of them fails, ``say_kept``
+    says when the saved copy is not there.
     """
     q_vb64 = shlex.quote(_b64(validate_command))
     return [
         'export MEHO_FILE="$real/$name"',
         f'vcmd="$(printf %s {q_vb64} | base64 -d)"',
         f'say_kept() {{ [ -e "$keep" ] || [ -L "$keep" ] || echo "{_FILE_WRITE_KEPT_GONE}"; }}',
-        # The validator writes to stderr, so its output never looks like a status line.
-        # It does not get the lock (9<&-): a process it leaves running never holds it.
-        'if ! (cd -- "$start" 2>/dev/null || cd /; exec bash -c "$vcmd") >&2 9<&-; then',
+        *_file_write_check_run_lines(limit_s),
+        'if [ "$check_exit" != 0 ]; then',
         '  if [ -n "$keep" ]; then',
         # -T: the old file goes back to its exact name, never into a folder with that name.
         '    if ! mv -fT "$keep" "$file"; then',
@@ -606,7 +680,8 @@ def _file_write_check_lines(validate_command: str) -> list[str]:
         f'    else echo "{_FILE_WRITE_REMOVE_FAILED}"; fi',
         "    exit 5",
         "  fi",
-        f'  echo "{_FILE_WRITE_VALIDATE_FAILED}"',
+        f'  if [ "$check_exit" = timeout ]; then echo "{_FILE_WRITE_CHECK_TIMED_OUT}"',
+        f'  else echo "{_FILE_WRITE_VALIDATE_FAILED}"; fi',
         "  exit 3",
         "fi",
         'if [ -n "$keep" ]; then',
@@ -629,6 +704,7 @@ def build_file_write_script(
     backup: bool,
     validate_command: str | None,
     write_roots: tuple[str, ...] | None = None,
+    check_limit_s: int = _FILE_WRITE_CHECK_LIMIT_S,
 ) -> str:
     """Render the root-owned atomic file-write bash script.
 
@@ -644,7 +720,9 @@ def build_file_write_script(
     works on that folder and the file name in it: the new file, the saved
     copy, the rename, the rollback and a removal. A real folder outside
     *write_roots* (default :data:`LINUX_WRITE_ROOTS`) is refused, also when a
-    link inside a write root points there. The folder of the lock file and
+    link inside a write root points there. A path under a write root that is
+    not there on the host is refused with a sentence of its own. The folder
+    of the lock file and
     the lock file itself are refused too. A refused write changes nothing.
     Only a regular file is written: when the name of the file in the real
     folder is a link of any kind, a folder, a device or a socket, the write
@@ -682,6 +760,12 @@ def build_file_write_script(
     can reference it.
     The validator's output goes to stderr: the status lines on stdout come only
     from the script itself.
+
+    The validate command may run for *check_limit_s* seconds (default
+    :data:`_FILE_WRITE_CHECK_LIMIT_S`). The script ends a check that runs
+    longer, with every child process of it, and then does what it does after
+    a failed validation (:func:`_file_write_check_run_lines`). So the script
+    ends, and the lock is free, a few seconds after that time at the latest.
     """
     roots = LINUX_WRITE_ROOTS if write_roots is None else write_roots
     q_b64 = shlex.quote(_b64(content))
@@ -723,7 +807,7 @@ def build_file_write_script(
         'if ! mv -fT "$tmp" "$file"; then stop "===MEHO_WRITE_ERR:mv===" 2; fi',
     ]
     if validate_command is not None:
-        lines += _file_write_check_lines(validate_command)
+        lines += _file_write_check_lines(validate_command, check_limit_s)
     lines.append(f'echo "{_FILE_WRITE_OK}"')
     return "\n".join(lines) + "\n"
 
@@ -736,6 +820,10 @@ _FILE_WRITE_OWN_MESSAGES: tuple[tuple[str, str], ...] = (
     (
         _FILE_WRITE_OUTSIDE_ROOTS,
         "a link in the path leads to a folder outside the write roots, so nothing was changed",
+    ),
+    (
+        _FILE_WRITE_ROOT_NOT_THERE,
+        "the write root of the path is not there on the host, so nothing was changed",
     ),
     (
         _FILE_WRITE_IS_LOCK_FILE,
@@ -837,6 +925,13 @@ def _file_write_sentence(template: str, lines: list[str]) -> str:
     return template.format(kept=kept)
 
 
+#: The ``error`` of the answer after a check that the script ended: a fixed
+#: sentence with no path and no text from the host.
+_FILE_WRITE_CHECK_TIMED_OUT_SENTENCE: str = (
+    f"the check (validate_command) did not end within {_FILE_WRITE_CHECK_LIMIT_S} seconds, "
+    "so MEHO ended it and put the old content back (a new file is removed)"
+)
+
 #: The next step for the caller, by status line. Each one is a fixed sentence
 #: of MEHO, like the messages above.
 _FILE_WRITE_REMEDIATIONS: dict[str, str] = {
@@ -856,7 +951,10 @@ def parse_file_write_output(
 
     Returns ``{written, path, backup_path, validated, rolled_back}``. The
     ``===MEHO_WRITE_VALIDATE_FAILED===`` marker (exit 3) means the write was
-    rolled back: the old content is back in place, or the new file is removed;
+    rolled back: the old content is back in place, or the new file is removed.
+    ``===MEHO_WRITE_CHECK_TIMED_OUT===`` (exit 3) means the same after a check
+    that the script ended, and the answer also has the fixed ``error``
+    sentence :data:`_FILE_WRITE_CHECK_TIMED_OUT_SENTENCE`;
     ``===MEHO_WRITE_OK===`` means the write landed (and validated, when a
     validate command was supplied).
     Each status is a whole stdout line. ``backup_path`` names the backup only
@@ -866,7 +964,8 @@ def parse_file_write_output(
     new file that could not be removed, a backup that could not be put in its
     place, a kept copy that could not be removed, a host without ``flock``, a
     lock file that could not be opened, a write that found another write
-    running, a real folder outside the write roots, a real path with a control
+    running, a real folder outside the write roots, a write root that is not
+    there on the host, a real path with a control
     sign and a path that leads to the lock file raise
     :class:`LinuxWriteOwnMessageError` with a fixed sentence
     (:data:`_FILE_WRITE_OWN_MESSAGES`). It holds no path of the call and no
@@ -883,14 +982,18 @@ def parse_file_write_output(
             )
     made_backup = backup and _FILE_WRITE_BACKUP_MADE in status
     backup_path = confined_path + _BACKUP_SUFFIX if made_backup else None
-    if _FILE_WRITE_VALIDATE_FAILED in status:
-        return {
+    timed_out = _FILE_WRITE_CHECK_TIMED_OUT in status
+    if timed_out or _FILE_WRITE_VALIDATE_FAILED in status:
+        rolled_back: dict[str, Any] = {
             "written": False,
             "path": confined_path,
             "backup_path": None,
             "validated": False,
             "rolled_back": True,
         }
+        if timed_out:
+            rolled_back["error"] = _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE
+        return rolled_back
     if _FILE_WRITE_OK in status and exit_status in (0, None):
         return {
             "written": True,
@@ -1760,12 +1863,17 @@ _FILE_WRITE_OP = LinuxOp(
         "a path outside every root, or one using traversal, is rejected before "
         "any SSH command runs. A path that is a link, a folder or another thing "
         "that is not a regular file is refused, and nothing changes. One "
-        "linux.file.write runs per host at a time: a second one is refused while "
-        "one runs, and nothing changes. Flow: back up the existing file (unless "
+        "linux.file.write runs per host at a time: a second one waits up to "
+        f"{_FILE_WRITE_LOCK_WAIT_S} seconds for the lock of the host, and is refused "
+        "only if the lock is still held then, and nothing changes. "
+        "Flow: back up the existing file (unless "
         "backup=false), write the new content atomically (umask 077, temp + "
         "rename) as root, then -- if validate_command is set -- run it and put "
         "the old content back when it fails, also with backup=false, so a bad "
         "config never stays live. "
+        f"validate_command may run for {_FILE_WRITE_CHECK_LIMIT_S} seconds: a check "
+        "that runs longer is ended with its child processes, the old content is put "
+        "back as after a failed check, and the answer has an error sentence that says so. "
         "An existing file keeps its mode and owner (for example 0644 root:root "
         "stays 0644 root:root); a new file is created 0600, owned by root. "
         "Root runs need sudo_password (or password) in the target's Vault secret. "
@@ -1776,9 +1884,11 @@ _FILE_WRITE_OP = LinuxOp(
         "rollback. A backup that cannot be made before the write is an error "
         "and the file is not changed. When the saved copy cannot be put in its "
         "place after a passed check, the new content stays and the call is an "
-        "error that says where the old content is. "
+        "error that names the saved copy of the old content if it is still "
+        "there, and says so when it is gone. "
         "When validate fails and the old content cannot be put back, the call "
-        "is an error that says where the old content is. The content is never "
+        "is an error of the same kind: it names the saved copy if it is still "
+        "there, and says so when it is gone. The content is never "
         "echoed."
     ),
     parameter_schema={

@@ -50,6 +50,7 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         items_path="value",
         node=NodeProjectionSpec(
             kind="vm",
+            name_template="{resource_group}/{name}",
             name_path="name",
             properties={
                 "cloud_id": "id",
@@ -71,6 +72,7 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         items_path="",
         node=NodeProjectionSpec(
             kind="vm",
+            name_template="{resource_group}/{name}",
             name_path="name",
             properties={
                 "cloud_id": "id",
@@ -112,6 +114,7 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         items_path="value",
         node=NodeProjectionSpec(
             kind="cluster",
+            name_template="{resource_group}/{name}",
             name_path="name",
             properties={
                 "cloud_id": "id",
@@ -134,6 +137,7 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         items_path="",
         node=NodeProjectionSpec(
             kind="cluster",
+            name_template="{resource_group}/{name}",
             name_path="name",
             properties={
                 "cloud_id": "id",
@@ -159,6 +163,7 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         items_path="value",
         node=NodeProjectionSpec(
             kind="network",
+            name_template="{resource_group}/{name}",
             name_path="name",
             properties={
                 "cloud_id": "id",
@@ -179,8 +184,7 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         items_path="subnets",
         node=NodeProjectionSpec(
             kind="subnet",
-            name_template="{$root.name}/{name}",
-            name_path="name",
+            name_template="{$root.resource_group}/{$root.name}/{name}",
             properties={
                 "subnet_name": "name",
                 "address_prefixes": "address_prefixes",
@@ -191,7 +195,7 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
                 EdgeProjectionSpec(
                     kind="belongs-to",
                     to_kind="network",
-                    to_name_template="{$root.name}",
+                    to_name_template="{$root.resource_group}/{$root.name}",
                     emit_stub_peer=True,
                 ),
             ),
@@ -203,6 +207,7 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         items_path="value",
         node=NodeProjectionSpec(
             kind="vip",
+            name_template="{resource_group}/{name}",
             name_path="name",
             properties={
                 "cloud_id": "id",
@@ -227,6 +232,7 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         items_path="value",
         node=NodeProjectionSpec(
             kind="load-balancer",
+            name_template="{resource_group}/{name}",
             name_path="name",
             properties={
                 "cloud_id": "id",

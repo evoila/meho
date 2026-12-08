@@ -457,9 +457,11 @@ def test_azure_topology_rules() -> None:
     assert vm_list is not None
     assert_valid_topology_hints(vm_list, require_target_root=True)
     assert ("cloud-id", vm_arm_id.lower()) in extract_node_identities(
-        _find_node(vm_list, "vm", "vm-web-01")
+        _find_node(vm_list, "vm", "rg-app/vm-web-01")
     )
-    assert ("vm", "vm-web-01", "belongs-to", "resource-group", "rg-app") in _edge_set(vm_list)
+    assert ("vm", "rg-app/vm-web-01", "belongs-to", "resource-group", "rg-app") in _edge_set(
+        vm_list
+    )
 
     vm_show = project_payload_with_rule(
         _rule(AZURE_RULES, "azure.vm.show"),
@@ -477,11 +479,11 @@ def test_azure_topology_rules() -> None:
     )
     assert vm_show is not None
     assert_valid_topology_hints(vm_show, require_target_root=True)
-    vm_idents = extract_node_identities(_find_node(vm_show, "vm", "vm-web-01"))
+    vm_idents = extract_node_identities(_find_node(vm_show, "vm", "rg-app/vm-web-01"))
     assert ("bios-uuid", bios) in vm_idents
     assert ("fqdn", "vm-web-01.example.test") in vm_idents
-    assert ("vm", "vm-web-01", "mounts", "volume", "vm-web-01-osdisk") in _edge_set(vm_show)
-    assert ("vm", "vm-web-01", "mounts", "volume", "vm-web-01-data0") in _edge_set(vm_show)
+    assert ("vm", "rg-app/vm-web-01", "mounts", "volume", "vm-web-01-osdisk") in _edge_set(vm_show)
+    assert ("vm", "rg-app/vm-web-01", "mounts", "volume", "vm-web-01-data0") in _edge_set(vm_show)
 
     aks_arm_id = (
         "/subscriptions/sub1/resourceGroups/rg-k8s"
@@ -518,7 +520,7 @@ def test_azure_topology_rules() -> None:
     )
     assert aks_list is not None
     assert_valid_topology_hints(aks_list, require_target_root=True)
-    assert ("cluster", "aks-prod") in _node_set(aks_list)
+    assert ("cluster", "rg-k8s/aks-prod") in _node_set(aks_list)
 
     aks_show = project_payload_with_rule(
         _rule(AZURE_RULES, "azure.aks.cluster.show"),
@@ -534,7 +536,7 @@ def test_azure_topology_rules() -> None:
     )
     assert aks_show is not None
     assert_valid_topology_hints(aks_show, require_target_root=True)
-    aks_idents = extract_node_identities(_find_node(aks_show, "cluster", "aks-prod"))
+    aks_idents = extract_node_identities(_find_node(aks_show, "cluster", "rg-k8s/aks-prod"))
     assert ("fqdn", "aks-prod.example.test") in aks_idents
     assert ("fqdn", "aks-prod.privatelink.example.test") in aks_idents
 
@@ -555,23 +557,28 @@ def test_azure_topology_rules() -> None:
     )
     assert vnet_list is not None
     assert_valid_topology_hints(vnet_list, require_target_root=True)
-    assert ("network", "vnet-prod") in _node_set(vnet_list)
+    assert ("network", "rg-net/vnet-prod") in _node_set(vnet_list)
 
     vnet_show = project_payload_with_rule(
         _rule(AZURE_RULES, "azure.network.vnet.show"),
         target,
         {
             "name": "vnet-prod",
+            "resource_group": "rg-net",
             "subnets": [{"name": "snet-aks", "address_prefixes": ["10.50.1.0/24"]}],
         },
         discovered_at=_NOW,
     )
     assert vnet_show is not None
     assert_valid_topology_hints(vnet_show, require_target_root=True)
-    assert ("subnet", "vnet-prod/snet-aks") in _node_set(vnet_show)
-    assert ("subnet", "vnet-prod/snet-aks", "belongs-to", "network", "vnet-prod") in _edge_set(
-        vnet_show
-    )
+    assert ("subnet", "rg-net/vnet-prod/snet-aks") in _node_set(vnet_show)
+    assert (
+        "subnet",
+        "rg-net/vnet-prod/snet-aks",
+        "belongs-to",
+        "network",
+        "rg-net/vnet-prod",
+    ) in _edge_set(vnet_show)
 
     pip_list = project_payload_with_rule(
         _rule(AZURE_RULES, "azure.network.publicip.list"),
@@ -591,7 +598,7 @@ def test_azure_topology_rules() -> None:
     )
     assert pip_list is not None
     assert_valid_topology_hints(pip_list, require_target_root=True)
-    pip_idents = extract_node_identities(_find_node(pip_list, "vip", "pip-ingress"))
+    pip_idents = extract_node_identities(_find_node(pip_list, "vip", "rg-net/pip-ingress"))
     assert ("ip", "198.51.100.10") in pip_idents
     assert ("fqdn", "ingress.example.test") in pip_idents
 
@@ -613,7 +620,7 @@ def test_azure_topology_rules() -> None:
     assert lb_list is not None
     assert_valid_topology_hints(lb_list, require_target_root=True)
     assert ("ip", "10.50.1.4") in extract_node_identities(
-        _find_node(lb_list, "load-balancer", "lb-internal")
+        _find_node(lb_list, "load-balancer", "rg-net/lb-internal")
     )
 
     sa_list = project_payload_with_rule(
@@ -635,6 +642,42 @@ def test_azure_topology_rules() -> None:
     assert sa_list is not None
     assert_valid_topology_hints(sa_list, require_target_root=True)
     assert ("datastore", "stprodbackups01") in _node_set(sa_list)
+
+
+def test_azure_same_name_in_two_resource_groups_gives_two_nodes() -> None:
+    """Two load balancers named alike in two resource groups stay two nodes."""
+    target = _target("azure-prod-sub", "azure", "management.azure.com")
+    ids = {
+        rg: f"/subscriptions/sub1/resourceGroups/{rg}"
+        "/providers/Microsoft.Network/loadBalancers/kubernetes"
+        for rg in ("mc_aks-a", "mc_aks-b")
+    }
+    hints = project_payload_with_rule(
+        _rule(AZURE_RULES, "azure.network.lb.list"),
+        target,
+        {
+            "value": [
+                {"name": "kubernetes", "id": arm_id, "resource_group": rg}
+                for rg, arm_id in ids.items()
+            ]
+        },
+        discovered_at=_NOW,
+    )
+    assert hints is not None
+    assert_valid_topology_hints(hints, require_target_root=True)
+    lbs = {node.name: node for node in hints.nodes if node.kind == "load-balancer"}
+    assert set(lbs) == {"mc_aks-a/kubernetes", "mc_aks-b/kubernetes"}
+    for rg, arm_id in ids.items():
+        node = lbs[f"{rg}/kubernetes"]
+        assert node.properties["cloud_id"] == arm_id
+        assert ("cloud-id", arm_id.lower()) in extract_node_identities(node)
+        assert (
+            "load-balancer",
+            f"{rg}/kubernetes",
+            "belongs-to",
+            "resource-group",
+            rg,
+        ) in _edge_set(hints)
 
 
 def test_gcloud_topology_rules() -> None:

@@ -50,6 +50,7 @@ own page:
 | Surface | Described in |
 | --- | --- |
 | `/ui/approvals` | [`approvals.md`](approvals.md) |
+| `/ui/approvals/{id}/touch`, `/ui/approvals/{id}/touch/start`, `/ui/approvals/{id}/touch/finish` | "Passkey touch routes" below, and "Passkey touch in the console" in [`approvals.md`](approvals.md) |
 | `/ui/audit` | [`audit_query.md`](audit_query.md) and "Tenant on the audit and approvals pages" below |
 | `/ui/scheduler` | [`scheduler.md`](scheduler.md) |
 | `/ui/runners` | [`satellite-runner.md`](satellite-runner.md) |
@@ -1466,6 +1467,55 @@ The web console is the one place where MEHO shows a secret value.
   | `error` | `failed` | The try stopped on an error, for example a database error. On the Vault and Operations pages: any exception in the route body. `not_found` comes only from a lookup that answered "no such request". |
 - Tests: `backend/tests/test_ui_secret_values.py`,
   `backend/tests/test_ui_vault.py`, `backend/tests/test_ui_operations.py`.
+
+## Passkey touch routes
+
+With `APPROVAL_PRESENCE_TOUCH=observe`, the approve of a `dangerous` or
+`destructive` request in the approval window of the console goes through
+a passkey touch (`ui/routes/approvals/touch.py`, `touch_return.py`,
+`touch_result.py`). The in-order approve of a change ticket
+(`/ui/approvals/in-order`) runs no touch in this step, and its audit row
+has no `presence_observe`. So an approve with no `presence_observe` is
+either "Approve without a passkey" or an in-order approve. Task #6216
+builds the touch on that path.
+The full description is in [`approvals.md`](approvals.md), "Passkey
+touch in the console".
+
+All three routes need the `operator` role (`require_ui_operator`). A
+`read_only` session gets `403`, as on every console page that is not a
+read page for that role. The return from Keycloak checks the role too.
+With the setting `off`, no touch starts and none is accepted.
+
+- `GET /ui/approvals/{id}/touch`: as an htmx request from the approval
+  window it makes a touch challenge and renders the touch card
+  (`approvals/_touch.html`) into the window. As a page load it renders
+  the result page (`approvals/touch.html`) and makes no challenge. The
+  result page shows the stored status of the request and the touch that
+  the audit row of the approve recorded. It takes nothing from the
+  address.
+- `POST /ui/approvals/{id}/touch/start`: checks the session, the role and
+  the CSRF token like every other console POST that changes something, then sends the browser to
+  Keycloak. For an htmx request the answer is `204` with `HX-Redirect`,
+  so the browser loads the Keycloak page as a full page; else it is a
+  `303`.
+- `GET /ui/auth/callback`: Keycloak sends the browser back here after a
+  login and after a touch. The route reads the kind from the stored flow
+  of the `state`. A touch never makes or replaces a console session.
+  After a touch this request saves no decision: the browser leaves the
+  `SameSite=Strict` session cookie out here, so the request cannot prove
+  which session the browser has. It checks the touch, keeps the result
+  with the flow, and answers with a small page
+  (`approvals/touch_return.html`) that makes the browser load the next
+  route by itself.
+- `GET /ui/approvals/{id}/touch/finish?state=...`: a request of the
+  console itself, so it carries the session cookie. It saves the
+  decision only when that session is the one that started the touch.
+  Another session gets `403` and nothing is saved. An approve that MEHO
+  refuses shows the result page with the HTTP status of the refusal
+  (`401`, `403` or `409`), so the audit keeps it as a refusal. The flow
+  can be used once, and only by the browser that started it. The browser-binding
+  cookie of a touch flow has the path `/ui` (a login keeps `/ui/auth`),
+  so the browser sends it on this route too.
 
 ## Approval notifications
 

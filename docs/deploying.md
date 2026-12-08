@@ -869,6 +869,11 @@ each lives inline in
   messages, and a result may in rare cases arrive before its first
   message. See `docs/codebase/ui.md`, "Approval notifications", and the
   user guide `docs-site/guides/phone-and-laptop.md`.
+- **`APPROVAL_PRESENCE_TOUCH`** (via `extraEnv`) — `off` (the default) or
+  `observe`. With `observe`, the approve of a `dangerous` or `destructive`
+  request in the console's approval window also runs a passkey touch and
+  records it; the sign-in check decides. See
+  `docs/codebase/approvals.md`, "Passkey touch in the console".
 - **`API_DOCS_ENABLED`** (via `extraEnv`) — the API docs pages
   (`/openapi.json`, `/docs`, `/redoc`) are off unless this is `true`. They
   need no login, so turn them on only on an instance where that is fine.

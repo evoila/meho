@@ -97,6 +97,7 @@ from meho_backplane.ui.routes.approvals import (
     build_approvals_router,
     build_in_order_router,
     build_outcome_check_router,
+    build_touch_router,
 )
 from meho_backplane.ui.routes.audit import build_audit_router
 from meho_backplane.ui.routes.automation import build_automation_router
@@ -265,6 +266,8 @@ def build_router() -> APIRouter:
     router.include_router(build_secret_values_router())
     # Mark a run with an unknown outcome as checked (#5026).
     router.include_router(build_outcome_check_router())
+    # The passkey touch of a dangerous or destructive approve (#6215).
+    router.include_router(build_touch_router())
     # The "the run has ended" notice on every page (#5110).
     router.include_router(build_run_notices_router())
     # Scheduler lands ``/ui/scheduler`` + ``/ui/scheduler/{trigger_id}`` +

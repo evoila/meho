@@ -132,14 +132,17 @@ a terminal "decided" fragment), so they leave the cookie untouched.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Final
 
 import structlog
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.approval_sign_in import (
     WEB_FRESH_SIGN_IN_REMEDIATION,
+    ApprovalAuth,
     test_mode_robot_auth,
 )
 from meho_backplane.auth.fresh_sign_in import fresh_sign_in_challenge
@@ -158,6 +161,7 @@ from meho_backplane.operations.approval_context import (
     resolve_target_names,
 )
 from meho_backplane.operations.approval_outcome_check import list_outcome_unknown
+from meho_backplane.operations.approval_presence import touch_applies
 from meho_backplane.operations.approval_queue import (
     MAX_REASON_LENGTH,
     ApprovalGroupForbiddenError,
@@ -220,6 +224,7 @@ from meho_backplane.ui.routes.approvals.run_watch import (
     start_approved_run,
 )
 from meho_backplane.ui.routes.approvals.sign_in import approve_sign_in_state, web_approval_auth
+from meho_backplane.ui.routes.approvals.touch_attempts import failed_start_note
 from meho_backplane.ui.routes.approvals.waiting import WaitingFirstPager
 from meho_backplane.ui.routes.work_ref_form import (
     filter_work_ref,
@@ -230,7 +235,11 @@ from meho_backplane.ui.templating import get_templates
 from meho_backplane.work_ref import WorkRefError
 from meho_backplane.yolo_mode import is_test_mode_robot
 
-__all__ = ["build_approvals_router"]
+__all__ = ["AmendApprovalAuth", "build_approvals_router"]
+
+#: A step that runs inside the transaction of an approve and gives back
+#: the proof of presence to record (:func:`_commit_decision`).
+AmendApprovalAuth = Callable[[AsyncSession, ApprovalAuth], Awaitable[ApprovalAuth]]
 
 log = structlog.get_logger(__name__)
 
@@ -1223,6 +1232,8 @@ async def _render_detail_modal(
         "fresh_sign_in_error": fresh_sign_in_error,
         "approve_needs_sign_in": approve_needs_sign_in,
         "sign_in_url": sign_in_url,
+        # #6215: the approve of this request goes through the passkey touch card.
+        "approve_with_touch": touch_applies(approval),
         "operator_sub": operator.sub,
         "status_pill_class": STATUS_PILL_CLASS,
         "result_state_pill": RESULT_STATE_PILL,
@@ -1274,6 +1285,9 @@ async def _decide(
             decision=decision,
             reason=reason,
             session_id=session.session_id,
+            # A passkey touch that could not start goes on the audit row of
+            # the approve. ``None`` with the switch off, and for most clicks.
+            amend_auth=failed_start_note(session.session_id, request_id),
         )
     except HTTPException as exc:
         # The page of a refused click can have HTTP 200, so the audit row of
@@ -1365,8 +1379,14 @@ async def _commit_decision(
     decision: str,
     reason: str,
     session_id: uuid.UUID,
+    amend_auth: AmendApprovalAuth | None = None,
 ) -> ApprovalRequest:
     """Run approve/reject in one transaction + publish; map errors to HTTP.
+
+    *amend_auth* runs inside the transaction of an approve, after the
+    sign-in check passed and before the approve. It gets the proof of the
+    sign-in and gives back the proof to record. The passkey touch uses it
+    to mark its challenge used and to add the result of the touch (#6215).
 
     An approve first needs the sign-in ``APPROVAL_SIGN_IN_LEVEL`` asks for
     (:func:`~meho_backplane.ui.routes.approvals.sign_in.web_approval_auth`,
@@ -1388,6 +1408,8 @@ async def _commit_decision(
         async with sessionmaker() as db_session:
             if decision == "approved":
                 approval_auth = await web_approval_auth(operator, session_id)
+                if amend_auth is not None:
+                    approval_auth = await amend_auth(db_session, approval_auth)
                 request = await approve_request(
                     db_session,
                     request_id,

@@ -10,12 +10,19 @@
   changes only after the approve click of a person who may approve.
 * A take-off asked by an Admin who is no Platform Admin is refused with one
   sentence, and so is a take-off with no reason.
+* The forms send the id of the shown target. A click from a window whose
+  target is no longer the one with that name asks for nothing.
+* The link of the answer loads the approval request into the dialog of the
+  page.
+* A Platform Admin with the Operator role in the tenant can ask for a
+  take-off and approve another person's take-off.
 * The approval page of a call that its target raised shows
   "Raised: the target is high risk".
 """
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from collections.abc import Iterator
@@ -155,7 +162,18 @@ async def _requests() -> list[ApprovalRequest]:
         return list((await session.execute(select(ApprovalRequest))).scalars().all())
 
 
-def _click(client: TestClient, headers: dict[str, str], name: str, action: str, **data: str) -> Any:
+def _click(
+    client: TestClient,
+    headers: dict[str, str],
+    name: str,
+    action: str,
+    *,
+    shown: uuid.UUID | None = None,
+    **data: str,
+) -> Any:
+    """Send the form of one button; *shown* is the id of the target the window shows."""
+    if shown is not None:
+        data["target_id"] = str(shown)
     return client.post(f"/ui/connectors/{name}/high-risk/{action}", data=data, headers=headers)
 
 
@@ -174,8 +192,8 @@ def _approve(client: TestClient, headers: dict[str, str], request_id: uuid.UUID)
 
 
 async def test_the_edit_window_shows_the_button_that_fits_the_mark(client: TestClient) -> None:
-    await _seed("plain-box")
-    await _seed("marked-box", high_risk=True, high_risk_source="admin")
+    plain_row = await _seed("plain-box")
+    marked_row = await _seed("marked-box", high_risk=True, high_risk_source="admin")
     key = make_rsa_keypair("kid-high-risk-window")
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
@@ -189,6 +207,9 @@ async def test_the_edit_window_shows_the_button_that_fits_the_mark(client: TestC
     assert marked.status_code == 200, marked.text
     assert "Remove the mark" in marked.text
     assert "Mark as high risk" not in marked.text
+    # Each form sends the id of the target the window shows.
+    assert f'name="target_id" value="{plain_row.id}"' in plain.text
+    assert f'name="target_id" value="{marked_row.id}"' in marked.text
 
 
 # ---------------------------------------------------------------------------
@@ -205,7 +226,7 @@ async def test_a_click_on_mark_waits_and_an_admins_approve_sets_the_mark(
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         headers = await _sign_in(client, key, sub="admin-a")
-        clicked = _click(client, headers, "click-mark", "mark")
+        clicked = _click(client, headers, "click-mark", "mark", shown=row.id)
 
         assert clicked.status_code == 200, clicked.text
         assert 'data-high-risk-status="awaiting_approval"' in clicked.text
@@ -235,7 +256,9 @@ async def test_a_take_off_click_of_an_admin_who_is_no_platform_admin_is_refused(
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         headers = await _sign_in(client, key, sub="admin-a")
-        clicked = _click(client, headers, "click-unmark-admin", "unmark", reason=_REASON)
+        clicked = _click(
+            client, headers, "click-unmark-admin", "unmark", shown=row.id, reason=_REASON
+        )
 
     assert clicked.status_code == 200, clicked.text
     assert 'data-high-risk-status="refused"' in clicked.text
@@ -253,7 +276,7 @@ async def test_a_take_off_click_waits_and_only_a_platform_admins_approve_runs_it
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         headers = await _sign_in(client, key, sub="platform-a", platform_admin=True)
-        clicked = _click(client, headers, "click-unmark", "unmark", reason=_REASON)
+        clicked = _click(client, headers, "click-unmark", "unmark", shown=row.id, reason=_REASON)
 
         assert 'data-high-risk-status="awaiting_approval"' in clicked.text, clicked.text
         (request,) = await _requests()
@@ -278,7 +301,7 @@ async def test_a_take_off_click_with_no_reason_is_refused(client: TestClient) ->
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         headers = await _sign_in(client, key, sub="platform-a", platform_admin=True)
-        clicked = _click(client, headers, "click-no-reason", "unmark", reason="  ")
+        clicked = _click(client, headers, "click-no-reason", "unmark", shown=row.id, reason="  ")
 
     assert 'data-high-risk-status="refused"' in clicked.text, clicked.text
     assert await _requests() == []
@@ -304,11 +327,122 @@ async def test_an_operator_cannot_use_the_buttons(client: TestClient) -> None:
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         headers = await _sign_in(client, key, sub="operator-a", role=TenantRole.OPERATOR)
-        clicked = _click(client, headers, "click-operator", "mark")
+        clicked = _click(client, headers, "click-operator", "mark", shown=row.id)
+        take_off = _click(client, headers, "click-operator", "unmark", shown=row.id, reason=_REASON)
 
     assert clicked.status_code == 403, clicked.text
+    assert take_off.status_code == 403, take_off.text
     assert await _requests() == []
     assert await _mark_of(row.id) == (False, None)
+
+
+# ---------------------------------------------------------------------------
+# The click is for the shown target only
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("action", ["mark", "unmark"])
+@pytest.mark.parametrize("shown", ["another_target", "no_id"])
+async def test_a_click_from_a_window_of_another_target_asks_for_nothing(
+    client: TestClient, action: str, shown: str
+) -> None:
+    """The window showed a target that was deleted; a new one has its name now."""
+    await register_targets_high_risk_operations(embedding_service=_embedding())
+    marked = action == "unmark"
+    row = await _seed(
+        f"renamed-{action}-{shown}", high_risk=marked, high_risk_source="admin" if marked else None
+    )
+    before = await _mark_of(row.id)
+    key = make_rsa_keypair(f"kid-high-risk-shown-{action}-{shown}")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        headers = await _sign_in(client, key, sub="platform-a", platform_admin=True)
+        clicked = _click(
+            client,
+            headers,
+            row.name,
+            action,
+            shown=uuid.uuid4() if shown == "another_target" else None,
+            reason=_REASON,
+        )
+
+    assert clicked.status_code == 200, clicked.text
+    assert 'data-high-risk-status="refused"' in clicked.text
+    assert "no longer the target with this name" in clicked.text
+    assert await _requests() == []
+    assert await _mark_of(row.id) == before
+
+
+# ---------------------------------------------------------------------------
+# The link to the approval request
+# ---------------------------------------------------------------------------
+
+
+async def test_the_link_loads_the_approval_request_into_the_dialog_of_the_page(
+    client: TestClient,
+) -> None:
+    await register_targets_high_risk_operations(embedding_service=_embedding())
+    row = await _seed("click-link")
+    key = make_rsa_keypair("kid-high-risk-link")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        headers = await _sign_in(client, key, sub="admin-a")
+        clicked = _click(client, headers, "click-link", "mark", shown=row.id)
+        (request,) = await _requests()
+        link = re.search(r"<a\b[^>]*data-approval-request-id[^>]*>", clicked.text, re.DOTALL)
+        assert link is not None, clicked.text
+        loads = re.search(r'hx-get="([^"]+)"', link.group(0))
+        into = re.search(r'hx-target="#([^"]+)"', link.group(0))
+        assert loads is not None and into is not None, link.group(0)
+        page = client.get(f"/ui/connectors/{row.name}")
+        dialog = client.get(loads.group(1), headers={"HX-Request": "true"})
+
+    assert loads.group(1) == f"/ui/approvals/{request.id}"
+    assert 'hx-swap="innerHTML"' in link.group(0)
+    # The page of the target has the place the link loads into.
+    assert page.status_code == 200, page.text
+    assert f'id="{into.group(1)}"' in page.text
+    # What it loads is the dialog of this request, not a page of its own.
+    assert dialog.status_code == 200, dialog.text
+    assert "<dialog" in dialog.text
+    assert "<html" not in dialog.text
+    assert TARGETS_MARK_HIGH_RISK_OP_ID in dialog.text
+
+
+# ---------------------------------------------------------------------------
+# A Platform Admin with a lower role in the tenant
+# ---------------------------------------------------------------------------
+
+
+async def test_a_platform_admin_with_the_operator_role_asks_and_approves_a_take_off(
+    client: TestClient,
+) -> None:
+    await register_targets_high_risk_operations(embedding_service=_embedding())
+    own = await _seed("pa-operator-asks", high_risk=True, high_risk_source="admin")
+    other = await _seed("pa-operator-approves", high_risk=True, high_risk_source="admin")
+    key = make_rsa_keypair("kid-high-risk-pa-operator")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        # Another Platform Admin asks for the take-off of one target.
+        asker = await _sign_in(client, key, sub="platform-a", platform_admin=True)
+        _click(client, asker, other.name, "unmark", shown=other.id, reason=_REASON)
+        (others_request,) = await _requests()
+
+        mixed = await _sign_in(
+            client, key, sub="platform-operator", role=TenantRole.OPERATOR, platform_admin=True
+        )
+        clicked = _click(client, mixed, own.name, "unmark", shown=own.id, reason=_REASON)
+        assert 'data-high-risk-status="awaiting_approval"' in clicked.text, clicked.text
+        assert {str(req.params["target_id"]) for req in await _requests() if req.params} == {
+            str(own.id),
+            str(other.id),
+        }
+
+        approved = _approve(client, mixed, others_request.id)
+        assert approved.status_code == 200, approved.text
+    assert await _mark_of(other.id) == (False, None)
+    # The own request still waits: nothing ran for it.
+    assert await _mark_of(own.id) == (True, "admin")
 
 
 # ---------------------------------------------------------------------------

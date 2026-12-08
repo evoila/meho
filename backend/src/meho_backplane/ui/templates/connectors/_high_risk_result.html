@@ -6,7 +6,9 @@
   target edit window. Swapped into ``#connectors-high-risk-result``.
 
   The call never runs at once: the usual answer is ``awaiting_approval``,
-  with a link to the approval request. Any other answer is shown as one
+  with a link to the approval request. The link loads the request into the
+  approval dialog of the page (``#meho-approvals-modal-container`` in
+  ``base.html``), like the credential card of the target page does. Any other answer is shown as one
   sentence, so a refusal never looks like success.
 
   Context:
@@ -21,7 +23,14 @@
       <p class="text-xs">Nothing is changed yet. The mark changes after a person approves the request.</p>
       {% if approval_id %}
         <p class="mt-1 text-xs">
-          <a class="link" href="/ui/approvals/{{ approval_id | urlencode }}" data-approval-request-id="{{ approval_id }}">
+          <a
+            class="link"
+            href="/ui/approvals/{{ approval_id | urlencode }}"
+            hx-get="/ui/approvals/{{ approval_id | urlencode }}"
+            hx-target="#meho-approvals-modal-container"
+            hx-swap="innerHTML"
+            data-approval-request-id="{{ approval_id }}"
+          >
             Open the approval request
           </a>
         </p>

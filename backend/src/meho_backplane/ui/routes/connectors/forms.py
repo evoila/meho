@@ -250,6 +250,8 @@ async def render_edit_modal(
     high_risk, high_risk_source = high_risk_view(target)
     context["target"] = {
         "name": target.name,
+        # The two "high risk" forms send it: the click is for this target only.
+        "id": str(target.id),
         "high_risk": high_risk,
         "high_risk_source": high_risk_source,
         # The aliases input is a comma-separated free-text field (parsed

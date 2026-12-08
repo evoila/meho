@@ -62,7 +62,9 @@
     </form>
 
     {#- The "high risk" mark. Each button makes an operation call that waits
-        for approval; the answer is swapped in below. The buttons sit outside
+        for approval; the answer is swapped in below. Each form sends the id
+        of the shown target, so a click never asks for another target that
+        took this name meanwhile. The buttons sit outside
         the edit form, so "Save changes" never sends them. The part is left
         out when the window is shown again after a field error: that render
         does not read the mark. -#}
@@ -81,6 +83,7 @@
           hx-disabled-elt="find button[type=submit]"
           class="mt-2 flex items-end gap-2"
         >
+          <input type="hidden" name="target_id" value="{{ target.get("id", "") }}" />
           <label class="form-control grow">
             <span class="label-text text-xs">Reason (no secret)</span>
             <input type="text" name="reason" maxlength="500" required class="input input-sm input-bordered w-full" />
@@ -103,6 +106,7 @@
           hx-disabled-elt="find button[type=submit]"
           class="mt-2"
         >
+          <input type="hidden" name="target_id" value="{{ target.get("id", "") }}" />
           <button type="submit" class="btn btn-sm btn-outline" data-action="mark-high-risk">
             Mark as high risk
           </button>

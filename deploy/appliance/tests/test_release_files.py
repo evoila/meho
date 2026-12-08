@@ -579,8 +579,11 @@ class KeyringPackageTests(ReleaseFilesCase):
     def make(self, version: str, *names: str) -> subprocess.CompletedProcess[str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith("MEHO_")}
         public = self.gpg.public_file(self.root / "public.asc", *names)
+        # A strict umask, as on a hardened runner: the modes in the package
+        # must not depend on it.
         return subprocess.run(
-            [str(KEYRING_SCRIPT), version, str(public), str(self.out)],
+            ["bash", "-c", 'umask 077 && exec "$0" "$@"', str(KEYRING_SCRIPT),
+             version, str(public), str(self.out)],
             env=env, capture_output=True, text=True, timeout=60, check=False,
         )  # fmt: skip
 
@@ -594,9 +597,17 @@ class KeyringPackageTests(ReleaseFilesCase):
         listing = subprocess.run(
             ["dpkg-deb", "--contents", str(deb)], capture_output=True, text=True, check=True
         ).stdout
-        files = [line.split() for line in listing.splitlines() if line.startswith("-")]
-        self.assertEqual([("-rw-r--r--", "root/root", f".{KEYRING}")],
-                         [(f[0], f[1], f[-1]) for f in files])  # fmt: skip
+        entries = [(f[0], f[1], f[-1]) for f in map(str.split, listing.splitlines())]
+        self.assertEqual(
+            [
+                ("drwxr-xr-x", "root/root", "./"),
+                ("drwxr-xr-x", "root/root", "./etc/"),
+                ("drwxr-xr-x", "root/root", "./etc/apt/"),
+                ("drwxr-xr-x", "root/root", "./etc/apt/keyrings/"),
+                ("-rw-r--r--", "root/root", f".{KEYRING}"),
+            ],
+            entries,
+        )
         control = subprocess.run(
             ["dpkg-deb", "--ctrl-tarfile", str(deb)], capture_output=True, check=True
         ).stdout

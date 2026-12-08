@@ -28,6 +28,9 @@ route and NO second dispatcher.
 Route inventory (read-only, all GET)
 ------------------------------------
 
+``GET /ui/vault/read`` is in its own module,
+:mod:`~meho_backplane.ui.routes.vault.value_read`. The other routes are here.
+
 * ``GET /ui/vault`` -- the full-page browser (``extends base.html``,
   ``active_surface="vault"``): a connector/target picker, a mount/path
   picker defaulted to the operator's tenant prefix, and an empty key
@@ -42,35 +45,14 @@ Route inventory (read-only, all GET)
   handle), it renders the handle metadata + a "full list available
   out-of-band" note, NOT a huge blob -- mirroring the operations
   launcher's handle branch.
-* ``GET /ui/vault/read`` -- the HTMX read partial. Dispatches
-  ``vault.kv.read`` with ``reveal_secret`` and renders the secret. A read
-  that shows secret values waits for a second person's approval, so the
-  partial first shows "waiting for approval" with a link to the request.
-  The values reach the operator's browser (reveal-on-click + copy) but
-  the BFF NEVER logs the envelope ``result`` -- the deliberate, scoped
-  un-redaction happens only at the response template (see the redaction
-  note below).
-* The "Show value" link of a waiting read opens the console's value page
-  (``/ui/secret-values/{request_id}``,
-  :mod:`~meho_backplane.ui.routes.secret_values`). After the approval it
-  runs the read once for the person who asked. MEHO stores no value.
-
-A read with ``reveal_secret`` runs only when the person's second sign-in
-is at most 5 minutes old
-(:mod:`~meho_backplane.ui.routes.secret_values.sign_in`). Without it the
-read does not run: the partial shows a link to sign in again, and one
-``secret_value.web_console`` audit row records the refused try. A read
-that releases the value writes that row too, with ``outcome: "released"``.
-A read that ran and released no value, for example one that waits for
-approval, writes that row with ``outcome: "failed"`` and the reason.
 * ``GET /ui/vault/versions`` -- the HTMX version-history partial.
   Dispatches ``vault.kv.versions`` and renders the per-version metadata
   table (created / deleted / destroyed). Never returns secret values.
 
-The literal ``list`` / ``read`` / ``versions`` segments register BEFORE
+The literal ``list`` / ``versions`` segments register BEFORE
 any future ``{param}`` route on the same router (first-match-wins); the
 router is registered ahead of the stubs aggregate in
-:func:`meho_backplane.ui.routes.build_router`. All four routes are GET,
+:func:`meho_backplane.ui.routes.build_router`. All these routes are GET,
 so they need no CSRF gate (the CSRF middleware only guards state-changing
 methods); the write routes T2 adds are the ``POST``s that will.
 
@@ -130,7 +112,6 @@ form carries no tenant field for a caller to spoof.
 
 from __future__ import annotations
 
-from functools import partial
 from typing import Any, Final
 
 import structlog
@@ -142,7 +123,6 @@ from meho_backplane.connectors.vault.tenant_scope import (
     effective_tenant_scope_template,
     rendered_tenant_prefix,
 )
-from meho_backplane.no_store import answer_scope, set_no_store
 from meho_backplane.operations.ingest.list_connectors import list_ingested_connectors
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.settings import get_settings
@@ -150,16 +130,6 @@ from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_opera
 from meho_backplane.ui.auth.refresh import (
     load_fresh_session,
     verify_access_token_with_refresh,
-)
-from meho_backplane.ui.routes.secret_values.audit import (
-    FAILED,
-    SIGN_IN_TOO_OLD,
-    unmarked_run_reason,
-    write_secret_value_row,
-)
-from meho_backplane.ui.routes.secret_values.sign_in import (
-    has_fresh_secret_sign_in,
-    secret_sign_in_link,
 )
 from meho_backplane.ui.templating import get_templates
 
@@ -292,7 +262,7 @@ def _default_path(operator: Operator) -> str:
 # Every ``@router.<verb>`` handler must be declared INSIDE the factory so a
 # test app can build parallel routers without shared route state (the
 # convention every UI surface router follows, mirroring the operations
-# router's same escape valve). The four handler stubs are thin -- each
+# router's same escape valve). The three handler stubs are thin -- each
 # delegates straight to a module-level ``_render_*`` helper -- so the length
 # is decorator boilerplate, not logic.
 def build_vault_router() -> APIRouter:
@@ -304,7 +274,7 @@ def build_vault_router() -> APIRouter:
     Registered ahead of the stubs aggregate in
     :func:`meho_backplane.ui.routes.build_router`.
 
-    The literal ``list`` / ``read`` / ``versions`` segments register
+    The literal ``list`` / ``versions`` segments register
     BEFORE the bare ``/ui/vault`` index so the first-match-wins lookup is
     unambiguous; there is no ``{param}`` route on this router yet (the T2
     write routes are ``POST``s under literal segments), but the ordering
@@ -328,21 +298,6 @@ def build_vault_router() -> APIRouter:
         huge blob.
         """
         return await _render_list(request, session, target, mount, path)
-
-    @router.get("/ui/vault/read", response_class=HTMLResponse)
-    async def vault_read(
-        request: Request,
-        session: UISessionContext = _require_operator,
-        target: str = Query(default="", max_length=_MAX_TARGET_LENGTH),
-        mount: str = Query(default=_DEFAULT_MOUNT, max_length=_MAX_MOUNT_LENGTH),
-        path: str = Query(default="", max_length=_MAX_PATH_LENGTH),
-    ) -> HTMLResponse:
-        """Render the secret read partial (``vault.kv.read``), reveal-gated.
-
-        The secret values reach the browser but are reveal-on-click +
-        copy-without-logging; the BFF never logs the envelope ``result``.
-        """
-        return await _render_read(request, session, target, mount, path)
 
     @router.get("/ui/vault/versions", response_class=HTMLResponse)
     async def vault_versions(
@@ -415,77 +370,6 @@ async def _render_list(
         "target": target.strip(),
     }
     return get_templates().TemplateResponse(request, "vault/_keys.html", context)
-
-
-async def _render_read(
-    request: Request,
-    session: UISessionContext,
-    target: str,
-    mount: str,
-    path: str,
-) -> HTMLResponse:
-    """Dispatch ``vault.kv.read`` in-process and render the secret reveal-gated.
-
-    The read runs only with a fresh second sign-in; without it the partial
-    shows the link to sign in again and nothing runs. Every read writes one
-    ``secret_value.web_console`` audit row. A read whose answer has no
-    released value gets a ``failed`` row with the reason from the run status
-    (:func:`~meho_backplane.ui.routes.secret_values.audit.unmarked_run_reason`),
-    for example a read that waits for approval. A page that releases the value
-    says ``Cache-Control: no-store`` (:mod:`meho_backplane.no_store`).
-    """
-    operator = await _resolve_operator(session)
-    connector_id = await _vault_connector_id(operator)
-    if connector_id is None:
-        return get_templates().TemplateResponse(
-            request, "vault/_secret.html", _no_connector_error_context()
-        )
-
-    context: dict[str, Any] = {
-        "error": None,
-        "envelope": None,
-        "mount": mount.strip(),
-        "path": path.strip(),
-        "target": target.strip(),
-        "sign_in_url": None,
-    }
-    audit_row = partial(
-        write_secret_value_row,
-        operator,
-        session_id=session.session_id,
-        op_id=_OP_READ,
-        connector_id=connector_id,
-        target=target.strip() or None,
-    )
-    if not await has_fresh_secret_sign_in(operator, session.session_id):
-        await audit_row(reason=SIGN_IN_TOO_OLD)
-        context["sign_in_url"] = secret_sign_in_link("/ui/vault")
-        return get_templates().TemplateResponse(request, "vault/_secret.html", context)
-    with answer_scope() as mark:
-        envelope = await _dispatch(
-            operator, connector_id, _OP_READ, target, mount, path, reveal_secret=True
-        )
-    if not mark.holds_secret:
-        # The read ran and MEHO put no value back: the row says why, from the status.
-        await audit_row(reason=unmarked_run_reason(envelope.get("status")), outcome=FAILED)
-        context["envelope"] = envelope
-        return get_templates().TemplateResponse(request, "vault/_secret.html", context)
-
-    def _late() -> HTMLResponse:
-        # No value: the sign-in got too old.
-        late_context = {**context, "envelope": None, "during_read": True}
-        late_context["sign_in_url"] = secret_sign_in_link("/ui/vault")
-        return get_templates().TemplateResponse(request, "vault/_secret.html", late_context)
-
-    # The released row and the last sign-in check are one act; the value
-    # goes out only when the written row says ``released``.
-    written = await audit_row(reason=None, late_answer=_late)
-    if written is not None:
-        return _late()
-    context["envelope"] = envelope
-    context["holds_secret"] = True
-    response = get_templates().TemplateResponse(request, "vault/_secret.html", context)
-    return set_no_store(response)
 
 
 async def _render_versions(

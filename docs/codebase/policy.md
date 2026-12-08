@@ -577,7 +577,10 @@ What `decide_call` reads, in this order:
    (MEHO's own login realm, `master`, the admin realm of the target)
    never runs at once, for every kind of caller, with every policy, also
    on a target whose high-risk mark a Platform Admin lowered. It waits for
-   a person, and only a platform admin approves it. For a write without a
+   a person, and only a platform admin approves it. When MEHO cannot read
+   the realm (for example Keycloak does not answer), the write counts as
+   one in a protected realm, and the reason of the rule says "or MEHO could
+   not read the realm". For a write without a
    per-call mark, the audit row names the rule `model:protected_realm_waits`
    with every policy, also when the policy alone makes the call wait (the
    default policy). A write with a per-call mark waits on every call, in

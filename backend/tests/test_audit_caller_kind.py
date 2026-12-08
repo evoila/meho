@@ -46,8 +46,9 @@ import respx
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from meho_backplane.auth.caller_record import bind_request_caller, reset_request_caller
 from meho_backplane.auth.jwt import clear_jwks_cache
-from meho_backplane.auth.operator import TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditEventClass, AuditLog
 from meho_backplane.main import app as main_app
@@ -533,3 +534,32 @@ def test_a_row_builds_without_meho_settings(monkeypatch: pytest.MonkeyPatch) -> 
     finally:
         get_settings.cache_clear()
     assert row.caller_kind is None
+
+
+def test_a_setting_change_of_an_audit_query_keeps_its_caller_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row's action is the setting change; the audit query it names does not decide."""
+    _switch(monkeypatch, on=True)
+    person = Operator(
+        sub="person-token",
+        raw_jwt="<test-raw-jwt>",
+        tenant_id=uuid.uuid4(),
+        tenant_role=TenantRole.TENANT_ADMIN,
+        principal_kind=PrincipalKind.USER,
+        token_checked=True,
+        azp="meho-cli",
+    )
+    bind_request_caller(person)
+    try:
+        row = AuditLog(
+            operator_sub=person.sub,
+            method="POST",
+            path="meho_connector_tenant_setting",
+            status_code=200,
+            payload={"op_id": "audit.loose_rows", "tenant_enabled": False},
+        )
+    finally:
+        reset_request_caller()
+    assert row.caller_kind == "personal_agent"
+    assert row.payload["caller"] == {"azp": "meho-cli", "tool": None}

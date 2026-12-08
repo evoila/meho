@@ -572,6 +572,34 @@ async def test_a_service_login_outside_its_read_scope_is_not_told_that_the_write
 
 
 @pytest.mark.asyncio
+async def test_a_realm_that_cannot_be_read_waits_with_a_true_reason(
+    keycloak: None,
+) -> None:
+    """Keycloak does not answer: the write waits, and the reason says MEHO could not read it."""
+    del keycloak
+    await _seed_target("kc-normal-realm", _REALMS["normal_realm"][0], lowered=True)
+    await _store(_AGENTS_UP_TO_DANGEROUS)
+    product, version, impl_id = parse_connector_id(_CONNECTOR)
+    descriptor = await lookup_descriptor(
+        tenant_id=TENANT, product=product, version=version, impl_id=impl_id, op_id=_STEP
+    )
+    assert descriptor is not None
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(host=_HOST).mock(side_effect=httpx.ReadTimeout("no answer"))
+        verdict, reason = await policy_gate(
+            operator=_service(),
+            descriptor=descriptor,
+            target=await _target("kc-normal-realm"),
+            connector_id=_CONNECTOR,
+            params={},
+            decide_only=True,
+        )
+    assert verdict is PermissionVerdict.NEEDS_APPROVAL
+    assert reason is not None and "rule model:protected_realm_waits" in reason
+    assert "or MEHO could not read the realm" in reason
+
+
+@pytest.mark.asyncio
 async def test_an_asker_with_empty_params_gets_the_answer_for_the_realm_of_the_target(
     keycloak: None,
 ) -> None:

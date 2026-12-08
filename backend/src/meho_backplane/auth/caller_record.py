@@ -207,6 +207,19 @@ async def session_tool_name(operator: Operator, session_id: uuid.UUID) -> str | 
     return clean_client_text(payload.get("client_name"))
 
 
+def _action_of_row(kwargs: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    """The action that wrote a new row: its ``path`` when that is an operation id.
+
+    A service-level row (a settings change, an edit) has its action in
+    ``path`` and may name another operation in ``payload["op_id"]``. A REST
+    or MCP row has a URL in ``path`` and its action in ``payload["op_id"]``.
+    """
+    path = kwargs.get("path")
+    if isinstance(path, str) and path and not path.startswith("/"):
+        return {"op_id": path}
+    return payload
+
+
 def _kind_of_new_row(kwargs: dict[str, Any]) -> CallerKind | None:
     """The kind of a row its writer built without one, or ``None``."""
     operator_sub = kwargs.get("operator_sub")
@@ -224,6 +237,8 @@ def _fill_caller_kind(_target: AuditLog, _args: Any, kwargs: dict[str, Any]) -> 
 
     A ``personal_agent`` row also gets the ``caller`` block when its
     payload has none and is not the row of an audit query (:func:`is_audit_query`).
+    The action that wrote the row decides (:func:`_action_of_row`), not an
+    operation the payload names.
     The payload is copied, not changed in place: the writer may still hold
     it. SQLAlchemy passes ``kwargs`` so that the
     listener may change it before ``__init__`` runs.
@@ -238,7 +253,7 @@ def _fill_caller_kind(_target: AuditLog, _args: Any, kwargs: dict[str, Any]) -> 
     payload = kwargs.get("payload")
     if kind != "personal_agent" or bound is None or not isinstance(payload, dict):
         return
-    if is_audit_query(payload):
+    if payload.get("op_class") == "audit_query" or is_audit_query(_action_of_row(kwargs, payload)):
         return
     if CALLER_PAYLOAD_KEY not in payload:
         kwargs["payload"] = {**payload, CALLER_PAYLOAD_KEY: _block(bound.azp)}

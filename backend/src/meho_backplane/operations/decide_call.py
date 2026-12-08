@@ -158,7 +158,8 @@ RULE_TEXTS: Final[dict[str, str]] = {
     "model:run_approval_runs": "a run approval covers this call",
     "model:protected_realm_waits": (
         "the call writes a sign-in realm that MEHO protects (MEHO's own login realm, "
-        "master, or the admin realm of the target), so a person approves it"
+        "master, or the admin realm of the target), or MEHO could not read the realm, "
+        "so a person approves it"
     ),
 }
 

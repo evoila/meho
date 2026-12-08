@@ -90,8 +90,8 @@ __all__ = [
     "approved_run_refusal",
     "approved_step_refusal_now",
     "bind_approved_run",
-    "run_approver_is_platform_admin",
     "run_approver_may_approve",
+    "run_card_covers",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -112,10 +112,6 @@ _HIGH_RISK_RULES: Final[frozenset[str]] = frozenset(
 #: The key of the decision audit row that says whether the approver may
 #: approve a ``dangerous`` change.
 _HIGH_RISK_KEY: Final[str] = "approver_may_approve_high_risk"
-
-#: The key of the decision audit row that says whether the approver is a
-#: platform admin.
-_PLATFORM_ADMIN_KEY: Final[str] = "approver_platform_admin"
 
 
 @dataclass(frozen=True)
@@ -219,26 +215,6 @@ async def _approver_may_approve_high_risk(run: ApprovedRun) -> bool:
     return payload.get("approval_rule") in _HIGH_RISK_RULES
 
 
-async def _approver_is_platform_admin(run: ApprovedRun) -> bool:
-    """True when the person who approved *run* was a platform admin at the decision.
-
-    Read off the key ``approver_platform_admin`` of the decision audit row.
-    A row without the key counts as ``False``.
-    """
-    payload = await _approved_decision(run)
-    return payload is not None and payload.get(_PLATFORM_ADMIN_KEY) is True
-
-
-async def run_approver_is_platform_admin() -> bool:
-    """True when the person who approved the run that goes on now is a platform admin.
-
-    Read off the decision of the bound approval
-    (:func:`_approver_is_platform_admin`). ``False`` with no bound approval.
-    """
-    run = _approved_run_var.get()
-    return run is not None and await _approver_is_platform_admin(run)
-
-
 async def run_approver_may_approve(level: str) -> bool:
     """True when the person who approved the run that goes on now may approve *level*.
 
@@ -268,6 +244,55 @@ async def _rise_covered(run: ApprovedRun, level: str) -> bool:
     if level == "dangerous":
         return await _approver_may_approve_high_risk(run)
     return True
+
+
+def _card_steps(op_id: str) -> frozenset[str]:
+    """The operations on the approval card of *op_id*: itself and its declared steps.
+
+    The declared steps count at every level.
+    """
+    from meho_backplane.operations.governed_subops import governed_subops_for
+
+    seen: set[str] = {op_id}
+    pending = [op_id]
+    while pending:
+        surface = governed_subops_for(pending.pop())
+        if surface is None:
+            continue
+        for step in surface.sub_op_ids:
+            if step not in seen:
+                seen.add(step)
+                pending.append(step)
+    return frozenset(seen)
+
+
+async def run_card_covers(op_id: str, level: str) -> str | None:
+    """Why the approval the run goes on under does not cover a step; ``None`` when it does.
+
+    *op_id* is the step's operation and *level* its level in force. The
+    step is covered when it is on the approval card (the approved
+    operation and the steps it declares, at every level) and its level is
+    not above the card's level (the card's ``safety_level``, else its
+    stamped level). A step above the card is covered by the same rule as a
+    rise of the approved call (:func:`_rise_covered`). With no bound
+    approval nothing is covered.
+    """
+    run = _approved_run_var.get()
+    if run is None:
+        return "no_approval_of_the_run"
+    if op_id not in _card_steps(run.op_id):
+        return "not_on_the_approval_card"
+    card = _rank(run.approved_in_force or run.approved_level)
+    rank = _rank(level)
+    if rank is None:
+        return "level_above_the_approval"
+    if card is not None and rank <= card:
+        return None
+    if await _rise_covered(run, level):
+        return None
+    if card is None and rank <= _RISK_ORDER.index("caution"):
+        return None
+    return "level_above_the_approval"
 
 
 async def _risk_refusal(run: ApprovedRun | None, descriptor: EndpointDescriptor) -> str | None:

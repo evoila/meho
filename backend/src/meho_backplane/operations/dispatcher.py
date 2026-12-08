@@ -517,8 +517,8 @@ from meho_backplane.operations.composite import (
     DispatchChild,
     approved_run_var,
     composite_depth_var,
-    credential_step_waits_after_approval,
     get_dispatch_child,
+    runs_after_approval,
 )
 from meho_backplane.operations.composite_steps import (
     child_read_sent_again,
@@ -563,12 +563,10 @@ from meho_backplane.operations.reveal_console_only import (
     reveal_refusal,
 )
 from meho_backplane.operations.role_floors import reader_change_denial, role_floor_denial
-from meho_backplane.operations.run_step_rules import (
-    step_keeps_own_approval,
-    step_wait_reason_after_approval,
-)
+from meho_backplane.operations.run_step_rules import run_step_wait_reason
 from meho_backplane.operations.secondary_target_policy import approved_requester_sub
 from meho_backplane.operations.service_grants import (
+    credential_call_waits,
     descriptor_credential_card_line,
     descriptor_credential_waits,
 )
@@ -5037,79 +5035,49 @@ async def _dispatch_now(
             policy_rule_var.set(kept_rule)
             # The level in force the gate decided with; the approval card stores it.
             level_in_force = kept_rule.level if kept_rule is not None else None
-            # #3980: a child step of an approved multi-step run goes ahead
-            # under that approval, the same as a step checked by
-            # ``composite.enforce_subop_policy``. Only a step that would wait:
-            # a ``deny`` stays a deny, and a ``destructive`` step, a step
-            # that keeps its own approval (``step_keeps_own_approval``: with
-            # CUSTOM_POLICY off ``requires_approval``, with it on the rules of
-            # ``run_step_rules``), or one that reads, writes or makes a
-            # credential, keeps its own approval. A credential read that a
-            # resume sends again is refused whenever it would wait, also when
-            # it is destructive or needs its own approval: an approval request
-            # for it alone cannot finish the waiting run.
+            # #3980: in a run after a person's approval, a child call on the
+            # approval card goes ahead under that approval, and any other child
+            # call waits for its own approval (``run_step_wait_reason``). A
+            # ``deny`` stays a deny. A credential read that a resume sends
+            # again is refused whenever it would wait: an approval request
+            # for it alone cannot finish the waiting run. A read that this
+            # run sent at once before the wait is sent again with no new wait.
             if (
-                verdict is PermissionVerdict.NEEDS_APPROVAL
+                verdict is not PermissionVerdict.DENY
                 and composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL
-                and approved_run_var.get()
+                and runs_after_approval()
             ):
-                if child_read_sent_again(op_id):
+                if verdict is PermissionVerdict.NEEDS_APPROVAL and child_read_sent_again(op_id):
                     verdict = PermissionVerdict.DENY
                     gate_reason = (
                         f"composite_resume_read_not_sent: the step {op_id!r} reads a "
                         "credential; the run after an approval sends it again only when "
                         "its policy lets it go ahead with no person"
                     )
-                elif (
-                    descriptor.safety_level != "destructive"
-                    and not await step_keeps_own_approval(
-                        descriptor,
-                        operator,
-                        target=target,
-                        connector_id=connector_id,
-                        params=params,
-                    )
-                    and not descriptor_credential_waits(descriptor)
-                ):
-                    _log.info("composite_child_covered_by_approved_run", op_id=op_id)
-                    mark_child_cleared_by_person(op_id)
-                    verdict = PermissionVerdict.AUTO_EXECUTE
-            # A child call that reads, writes or makes a credential waits for
-            # its own approval in a run that goes on after an approval, also
-            # when the approving person's own rights would let it run.
-            if (
-                verdict is PermissionVerdict.AUTO_EXECUTE
-                and composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL
-                and credential_step_waits_after_approval(
-                    descriptor.op_id, getattr(descriptor, "op_class", None)
-                )
-            ):
-                _log.info("composite_credential_child_waits_after_approval", op_id=op_id)
-                verdict = PermissionVerdict.NEEDS_APPROVAL
-            # With CUSTOM_POLICY on, a child call that keeps its own approval
-            # (``step_keeps_own_approval``) waits for it in a run that goes on
-            # after an approval, also when its policy answer lets it run at
-            # once (for example an Admin's change of rights in the web
-            # console). The stored reason of the wait names the rule. A read
-            # that this run sent at once before the wait is sent again with
-            # no new wait: an approval request for it alone cannot finish
-            # the run. With the switch off nothing more is asked.
-            if (
-                verdict is PermissionVerdict.AUTO_EXECUTE
-                and composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL
-                and not child_read_sent_again(op_id)
-                and (
-                    step_wait := await step_wait_reason_after_approval(
+                elif child_read_sent_again(op_id):
+                    # A read sent again waits only for its credential class.
+                    if credential_call_waits(
+                        descriptor.op_id, getattr(descriptor, "op_class", None)
+                    ):
+                        _log.info("composite_credential_child_waits_after_approval", op_id=op_id)
+                        verdict = PermissionVerdict.NEEDS_APPROVAL
+                else:
+                    step_wait = await run_step_wait_reason(
+                        verdict,
+                        kept_rule,
                         [descriptor],
                         operator,
                         target=target,
                         connector_id=connector_id,
                         params=params,
                     )
-                )
-            ):
-                _log.info("composite_child_keeps_own_approval_after_approval", op_id=op_id)
-                verdict, gate_reason = PermissionVerdict.NEEDS_APPROVAL, step_wait
+                    if step_wait is None and verdict is PermissionVerdict.NEEDS_APPROVAL:
+                        _log.info("composite_child_covered_by_approved_run", op_id=op_id)
+                        mark_child_cleared_by_person(op_id)
+                        verdict = PermissionVerdict.AUTO_EXECUTE
+                    elif step_wait is not None:
+                        _log.info("composite_child_keeps_own_approval", op_id=op_id)
+                        verdict, gate_reason = PermissionVerdict.NEEDS_APPROVAL, step_wait
             if verdict is not PermissionVerdict.DENY:
                 step_refusal = await _agent_step_refusal(
                     operator=operator,

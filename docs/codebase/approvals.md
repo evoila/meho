@@ -1026,67 +1026,88 @@ service login or a runner tries to approve, the refusal names the rule
 and its sentence:
 [policy-evaluator.md](policy-evaluator.md#the-fixed-rules).
 
-### Steps of an approved multi-step operation, with `CUSTOM_POLICY` on
+### Steps of an approved multi-step operation
 
-When a person approves a whole multi-step operation, its other steps go
-ahead under that one approval, unless a step keeps its own approval. The
-rule is `step_keeps_own_approval` in `operations/run_step_rules.py`. Two
-places ask it: the step gate (`composite._gate_subop`, through
-`_covered_by_approved_run`) and the dispatcher's rule for a child call.
+A multi-step operation has the level of its highest step. A person
+approves it once, for the steps on the approval card: the operation and
+the steps it declares, at every level (`governed_subops`). In the run
+after that approval, a step or a child call on the card goes ahead with no
+second approval, up to `dangerous`. One function decides it for both
+places: `run_step_wait_reason` in `operations/run_step_rules.py`. The step
+gate (`composite._gate_subop`) and the dispatcher's child-call block ask
+it, only in a run that goes on after a person's approval. The rule does not
+depend on the switch `CUSTOM_POLICY`.
 
-With the switch `CUSTOM_POLICY` off, a step keeps its own approval when it
-is `destructive`, marked `requires_approval`, "always wait" or a credential
-call. Nothing else is read.
+A step keeps its own approval, whatever its policy answer, when one of
+these holds:
 
-With the switch on, a step keeps its own approval when one of these holds:
-
-- It is `destructive`, "always wait" or a credential call.
+- It is a credential call (`descriptor_credential_waits`).
+- A fixed rule holds (`fixed_rule_for`): a change of rights or of the
+  policy inside MEHO, a change of rights in a target system, a credential,
+  an address the caller gives, `destructive` and a delete. A step of a run
+  is never a person's own click in the web console, so a change of rights
+  or of the policy keeps its own approval whoever approved the run and
+  wherever.
 - It is marked `requires_approval` for another reason than the plain
   "always ask" mark (`op_policy.has_plain_mark`): for example an override
-  or a param made it wait. An override row of the operation, install-wide
-  or of the caller's tenant, that sets the approval flag counts too. A step
-  whose operation has only the plain mark goes ahead under the run's
-  approval.
-- A fixed rule covers it (`fixed_rule_for`): a credential call, a change of
-  rights or of the policy, a call to an address the caller gives, a
-  `destructive` step and a delete. A step of a run is never a person's own
-  click in the web console. So a change of rights or of the policy keeps
-  its own approval whoever approved the run and wherever, also an Admin in
-  the web console after a fresh sign-in.
-- No run approval covers it (`never_covered_reason`, plus the root shell
-  mark).
+  row, install-wide or of the caller's tenant.
+- No run approval covers it (the root shell mark).
 - The person who approved the run may not approve the step's level
   (`run_approver_may_approve` in `operations/approved_run_rights.py`, read
-  off the decision of the run's approval). This holds for every step's
-  level: the code's own level, or a level an override row or a
-  classification entry set.
-- No standing grant and no run approval may clear the call by its params
-  (`grant_cover_check.grant_cover_refusal`, the same check a direct call
-  gets): for example a Keycloak write in MEHO's own login realm, in
-  `master`, in the target's admin realm, or in a realm MEHO cannot read.
-  The one exception: the person who approved the run is a platform admin
-  (`run_approver_is_platform_admin`, read off the key
-  `approver_platform_admin` of the decision audit row; a row without the
-  key counts as "not a platform admin"). Then the step goes ahead under
-  the run's approval. Otherwise the step's own card asks for a platform
-  admin, as for a direct call.
+  off the decision of the run's approval).
+- It is a Keycloak write in MEHO's own login realm, in `master`, in the
+  target's admin realm, or in a realm MEHO cannot read
+  (`grant_cover_check.grant_cover_refusal`, the check of a direct call).
+  No run approval covers it, also not a Platform Admin's. The step waits
+  for its own approval, and the direct call's checks
+  (`check_rights_change_approval`, `check_grant_approval`) decide that
+  request: only a Platform Admin approves it. The run's decision row holds
+  neither the approver's web session nor (before the approver's role is
+  recorded) the role, so these checks cannot be asked at step time.
 
-The step gate asks these rules with the stored facts of the step's
-operation, when a row is stored (`step_rule_rows`): its parameter schema,
-HTTP verb, tags, class and risk level. A copy's risk level is the higher of
-the step's declared level and the stored one. So a stored `destructive`
-level makes the step keep its own approval. Such a step cannot wait without
-a preview hash, so it gets the refusal a `destructive` child call gets.
-The copies also carry the stored `hard_to_undo`. With the switch on it is
-a delete sign, so a step whose stored row has `hard_to_undo` keeps its own
-approval, as a child call of the same operation does.
-When both a built-in row and a row of the caller's tenant are stored, the
-rules are asked once for each row, so a fact counts when either row holds
-it. The facts go only into copies of the step's row. The gate uses the
-step's declared values. The step's own approval request carries the level
-the rules checked: the highest level of the step and its copies
-(`highest_level`). So only a person who may approve that level can approve
-it. With the switch off, no stored row is read.
+A step whose policy answer is "wait" goes ahead under the approval only
+when, in addition:
+
+- its policy rule is not one after which every call waits
+  (`model:destructive_waits`, `model:always_waits`,
+  `model:operation_waits`, `model:protected_realm_waits`), and no
+  classification marks it "always wait";
+- with the switch `CUSTOM_POLICY` off, it is not marked
+  `requires_approval`;
+- its level in force is not `destructive`: a run approval never covers
+  `destructive`, and a step has no bound preview;
+- it is on the card of the approval the run goes on under
+  (`run_card_covers` in `operations/approved_run_rights.py`). A step that
+  the operation does not declare is not on the card. When a person
+  approved only one step of a run (that step's own request), its card
+  holds that step and the steps it declares, and no other step of the run;
+- its level is not above the card's level, or the rule for a level that
+  rose covers it (`_rise_covered` in `operations/approved_run_rights.py`):
+  a rise to `caution` is covered, a rise to `dangerous` only when the
+  decision audit row records that the person who approved may approve it
+  (`approver_may_approve_high_risk`), and a rise to `destructive` never.
+  The resume asks the same rule.
+
+The reason MEHO stores for such a wait (the `wait_reason` of the step's
+`approval.request` audit row) names the rule:
+`run_step_keeps_own_approval: a step of a run after an approval keeps its
+own approval (not_on_the_approval_card)`. A fixed rule is named as
+`floor:<rule id>`; the other reasons are `requires_approval`,
+`no_run_approval_covers_it`, `approver_may_not_approve_step_level`,
+`login_realm_needs_platform_admin`, `every_call_waits`, `destructive`,
+`level_above_the_approval` and `no_approval_of_the_run`.
+
+The step gate reads the stored facts of the step's operation, when a row is
+stored and the switch is on (`step_rule_rows`): its parameter schema, HTTP
+verb, tags, class and risk level. A copy's risk level is the higher of the
+step's declared level and the stored one. So a stored `destructive` level
+makes the step keep its own approval. Such a step cannot wait without a
+preview hash, so it gets the refusal a `destructive` child call gets. The
+copies also carry the stored `hard_to_undo`, a delete sign with the switch
+on. When both a built-in row and a row of the caller's tenant are stored,
+the rules are asked once for each row. The step's own approval request
+carries the highest level of the step and its copies (`highest_level`).
+The step gate keeps the level that the handler passes for the step.
 
 When a person approved a step's own request and the run goes on, the step
 is checked again before it runs. With the switch on, its level then is the
@@ -1112,17 +1133,6 @@ it is above the `safety_level` on the step's approval card, the step stops
 rise to `destructive` always, a rise to `dangerous` when the person who
 approved may not approve that level.
 
-In a run that goes on after a person's approval, these rules hold also
-when a step's policy answer lets it run at once
-(`step_wait_reason_after_approval`): the step or child call then waits for
-its own approval. A `deny` stays a deny. Outside such a run nothing
-changes. The reason MEHO stores for such a wait (the `wait_reason` of the
-step's `approval.request` audit row) names the rule:
-`run_step_keeps_own_approval: a step of a run after an approval keeps its
-own approval (floor:rights_change_waits)`. A fixed rule is named as
-`floor:<rule id>`; otherwise the reason ends in `(requires_approval)`,
-`(no_run_approval_covers_it)` or `(approver_may_not_approve_step_level)`.
-
 A direct call of a service login names the fixed rule too. With the switch
 on, when a fixed rule holds the call, MEHO adds `floor:<rule id>` to the
 `wait_reason` of its `approval.request` audit row, right after the reason
@@ -1135,15 +1145,16 @@ wait, and that a resume sends again, is sent again with no new wait, so
 the run can finish. A re-sent read whose policy makes it wait is still
 refused with `composite_resume_read_not_sent`.
 
-Tests: `backend/tests/test_custom_policy_run_steps.py`,
+Tests: `backend/tests/test_run_steps_on_the_card.py`,
+`backend/tests/test_custom_policy_run_steps_login_realm.py`,
+`backend/tests/test_custom_policy_run_steps.py`,
 `backend/tests/test_custom_policy_run_steps_routes.py`,
 `backend/tests/test_custom_policy_run_steps_console_rights.py`,
 `backend/tests/test_custom_policy_run_steps_resend.py`,
 `backend/tests/test_custom_policy_run_steps_stored_level.py`,
 `backend/tests/test_custom_policy_run_steps_hard_to_undo.py`,
 `backend/tests/test_custom_policy_run_steps_raised_level.py` and
-`backend/tests/test_custom_policy_run_steps_own_recheck.py`. The switch-off
-answers in these tests are fixed values recorded from a run on main.
+`backend/tests/test_custom_policy_run_steps_own_recheck.py`.
 
 ## A Reader's change is refused, not stored
 
@@ -1175,9 +1186,9 @@ a person approves each call. Leave it out." For a `credential_use`
 operation the reason says "it uses a credential". The call of an agent or a
 service login waits also at level `safe`. The approval of a parent
 multi-step run does not cover such a step or child call: it waits for its
-own approval (`_covered_by_approved_run`). This holds also when the person
-who approved an earlier step has the rights to run it, and whatever level
-the step declares (`composite.credential_step_waits_after_approval`). When
+own approval (`run_step_rules.run_step_wait_reason`). This holds also when
+the person who approved an earlier step has the rights to run it, and
+whatever level the step declares. When
 the person approves the step, the multi-step run goes on with this step
 cleared; when the person rejects it, the run ends and the step never runs.
 A child call (`dispatch_child`) that waits is its own request. When a
@@ -4489,10 +4500,10 @@ things change:
   Admin; an Operator no longer approves it. `APPROVAL_ALLOW_SELF_APPROVAL`
   never covers `dangerous`, so an install with one Operator and no Admin
   can no longer approve its own requests for these operations.
-- **Steps of an approved multi-step run.** A step whose operation had only
-  the plain mark no longer waits for its own approval inside a run that a
-  person approved (`_covered_by_approved_run`); it runs under the approval
-  of the whole run. A step with a reason to wait keeps its own approval.
+- **Steps of an approved multi-step run.** A step whose operation has only
+  the plain mark runs under the approval of the whole run when it is on
+  the approval card (`run_step_rules.run_step_wait_reason`). A step with a
+  reason to wait keeps its own approval.
 
 With the switch off, every operation keeps its level and its mark.
 
@@ -4976,7 +4987,7 @@ not this task). That path still refuses a destructive step on its own: it
 calls `_destructive_binding_refusal` with no preview hash, so the step is
 refused and no approval row is written. A person's approval of the whole
 multi-step run does not cover a destructive step
-(`_covered_by_approved_run`).
+(`run_step_rules.run_step_wait_reason`).
 
 ## First governed delete: `vmware.composite.vm.destroy` (#3198)
 
@@ -6590,24 +6601,20 @@ The fix re-enters the **parent composite** on resume:
 #### The actual contract: one resume completes the composite (#3351 review B1, #3980)
 
 The resume does **not** re-park "one gate at a time". A person approved
-the run, so its remaining internal steps go ahead under that approval
-(`_covered_by_approved_run` in `composite.py`). A run counts as approved
-while the dispatcher runs it with `_approved=True` (it binds
+the run, so its remaining internal steps on the approval card go ahead
+under that approval (`run_step_rules.run_step_wait_reason`). A run counts
+as approved while the dispatcher runs it with `_approved=True` (it binds
 `approved_run_var`) or while `composite_resume_scope_var` is set (the
-re-entry of an approved step). Then a step whose gate says
-`NEEDS_APPROVAL` goes ahead, unless it keeps its own approval: the step is
-`destructive`, "always wait", reads, writes or makes a credential
-(`service_grants.credential_call_waits`), or `step_keeps_own_approval`
-holds for it. With `CUSTOM_POLICY` off that is a step marked
-`requires_approval`; with it on, the rules in
-[Steps of an approved multi-step operation, with `CUSTOM_POLICY` on](#steps-of-an-approved-multi-step-operation-with-custom_policy-on).
-A `DENY` stays a deny. The same holds for a child operation the composite
-runs through `dispatch_child`: the child's own `dispatch()` reads
-`approved_run_var` right after its policy gate and goes ahead on
-`NEEDS_APPROVAL` under the same rules. A credential step or child waits for its own approval, also
-when the rights of the person who approved the run would let it run: the
-step's gate and the child's `dispatch()` turn an `AUTO_EXECUTE` into a wait
-(`credential_step_waits_after_approval`). This holds whoever runs the
+re-entry of an approved step). Then a step on the card whose gate says
+`NEEDS_APPROVAL` goes ahead, unless it keeps its own approval by the rules
+in [Steps of an approved multi-step operation](#steps-of-an-approved-multi-step-operation).
+A step that is not on the card waits for its own approval. A `DENY` stays
+a deny. The same holds for a child operation the composite runs through
+`dispatch_child`: the child's own `dispatch()` asks the same rule right
+after its policy gate. A credential step or child waits for its own
+approval, also when the rights of the person who approved the run would let
+it run: the step's gate and the child's `dispatch()` turn an
+`AUTO_EXECUTE` into a wait. This holds whoever runs the
 resume and however the approval was given: a web click, or the command
 line with a fresh sign-in (#3979). It matters since #3980: a reviewer's
 token, and a `dangerous` step in the web interface, would otherwise wait
@@ -6615,8 +6622,8 @@ again. So a multi-step composite (e.g. `vm.create` with
 `power_on_after_create=True`, which parks at create then powers on)
 completes in a **single** resume, each step running exactly once. The
 invariant is explicit: **every governed sub-op of a composite that must
-finish in one resume is a step that does not keep its own approval** (the
-rules above, with the switch off and with it on).
+finish in one resume is a step on the approval card that does not keep its
+own approval** (the rules above).
 
 A later step that keeps its own approval waits for it, also during a
 resume. The steps the run already did are

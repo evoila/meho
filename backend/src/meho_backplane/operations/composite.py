@@ -128,9 +128,7 @@ from meho_backplane.settings import get_settings
 _log = structlog.get_logger(__name__)
 
 if TYPE_CHECKING:  # pragma: no cover - imports for type checking only
-    from collections.abc import Awaitable, Callable, Sequence
-
-    from meho_backplane.db.models import EndpointDescriptor
+    from collections.abc import Awaitable, Callable
 
 __all__ = [
     "COMPOSITE_DEPTH_TOP_LEVEL",
@@ -145,7 +143,6 @@ __all__ = [
     "composite_resume_state",
     "composite_resume_state_var",
     "composite_resume_var",
-    "credential_step_waits_after_approval",
     "enforce_subop_policy",
     "get_dispatch_child",
     "run_governed_subop",
@@ -253,14 +250,11 @@ composite_dispatch_var: ContextVar[tuple[str, dict[str, Any]] | None] = ContextV
 #: ``None`` for every ordinary dispatch.
 #:
 #: Correctness contract (#3351 review B1, #3980): this var clears exactly one
-#: sub-op. Every other governed sub-op goes ahead because a person approved
-#: the run (:func:`_covered_by_approved_run`), whoever runs the resume and
-#: however the approval was given (web click or command line), unless it
-#: keeps its own approval: a ``destructive`` step, an "always wait" step, a
-#: credential call, and the steps of
-#: :func:`~meho_backplane.operations.run_step_rules.step_keeps_own_approval`
-#: (with ``CUSTOM_POLICY`` off a ``requires_approval`` step; with it on the
-#: rules of that module). Such a later sub-op waits for its own approval.
+#: sub-op. Every other governed sub-op goes ahead under the approval only
+#: when it is on that approval's card
+#: (:func:`~meho_backplane.operations.run_step_rules.run_step_wait_reason`),
+#: whoever runs the resume and however the approval was given. Any other
+#: later sub-op waits for its own approval.
 #: The steps the earlier runs did are stored on the request
 #: (:mod:`~meho_backplane.operations.composite_steps`), so no resume sends
 #: one of them again. While this var is still set the run has not reached
@@ -278,7 +272,7 @@ composite_resume_var: ContextVar[tuple[str, str] | None] = ContextVar(
 #: but — unlike that var — **never consumed**: it stays set for the entire
 #: re-entry so :func:`enforce_subop_policy` can tell it is running inside a
 #: resume even after the approved sub-op has already cleared and consumed
-#: ``composite_resume_var``. Read by :func:`_covered_by_approved_run` and by
+#: ``composite_resume_var``. Read by :func:`runs_after_approval` and by
 #: :func:`_resume_has_not_reached_approved_step`. ``None`` for every ordinary
 #: (non-resume) dispatch.
 composite_resume_scope_var: ContextVar[tuple[str, str] | None] = ContextVar(
@@ -289,9 +283,9 @@ composite_resume_scope_var: ContextVar[tuple[str, str] | None] = ContextVar(
 
 #: ContextVar set to ``True`` while the dispatcher runs an approved call
 #: (``dispatch(..., _approved=True)``) (#3980). A person approved this run,
-#: so :func:`enforce_subop_policy` lets its internal steps go ahead without a
-#: second approval, unless a step keeps its own approval
-#: (:func:`_covered_by_approved_run`). One approval
+#: so :func:`enforce_subop_policy` lets the steps on its approval card go
+#: ahead without a second approval
+#: (:func:`~meho_backplane.operations.run_step_rules.run_step_wait_reason`). One approval
 #: still completes one run, now that a call made with a token (and a
 #: ``dangerous`` step in the web interface) waits for approval. ``False`` for
 #: every ordinary dispatch.
@@ -660,8 +654,8 @@ def _subop_resume_cleared(*, op_id: str, params: dict[str, Any]) -> bool:
     sub-op cannot clear twice in one re-entry. Matching on
     the params-hash (not op_id alone) pins the clear to the exact entity
     approved. This clears **exactly one** sub-op. Every other governed sub-op
-    goes ahead under the approval of the run, unless it keeps its own
-    approval (:func:`_covered_by_approved_run`). A
+    goes ahead under the approval only when it is on that approval's card
+    (:func:`~meho_backplane.operations.run_step_rules.run_step_wait_reason`). A
     governed sub-op that needs its own approval waits for it; the steps this
     run did are stored with that request, so its resume does not send them
     again (:mod:`~meho_backplane.operations.composite_steps`).
@@ -676,68 +670,9 @@ def _subop_resume_cleared(*, op_id: str, params: dict[str, Any]) -> bool:
     return False
 
 
-async def _covered_by_approved_run(
-    rows: Sequence[EndpointDescriptor],
-    caller: Operator,
-    *,
-    target: Any,
-    connector_id: str,
-    params: dict[str, Any],
-) -> bool:
-    """True when a person's approval of this run covers this waiting step (#3980).
-
-    The run is approved when the dispatcher runs it with ``_approved=True``
-    (:data:`approved_run_var`) or when it is the re-entry of an approved step
-    (:data:`composite_resume_scope_var`). Such an approval covers every other
-    internal step, except a ``destructive`` step, a step a classification
-    entry makes always wait, a step that reads, writes or makes a credential
-    (:func:`~meho_backplane.operations.service_grants.credential_call_waits`)
-    and a step that keeps its own approval
-    (:func:`~meho_backplane.operations.run_step_rules.step_keeps_own_approval`:
-    with ``CUSTOM_POLICY`` off a ``requires_approval`` step, with it on the
-    rules of that module). Those keep their own approval.
-
-    It takes the step's rows and the caller, not single values, because the
-    fixed rules (:func:`~meho_backplane.policy.fixed_rules.fixed_rule_for`)
-    read the whole row and who calls. The step's target, connector and params
-    decide whether it changes MEHO's own login realm. The step gate passes the rows of
-    :func:`~meho_backplane.operations.run_step_rules.step_rule_rows`: one row
-    with the switch off, and with it on one row for each stored row of the
-    step's operation. The approval covers the step only when it covers each row.
-    """
-    from meho_backplane.operations.run_step_rules import step_keeps_own_approval
-    from meho_backplane.operations.service_grants import credential_call_waits
-
-    for row in rows:
-        if row.safety_level == "destructive" or row.policy_always_wait:
-            return False
-        if credential_call_waits(row.op_id, row.op_class):
-            return False
-        if await step_keeps_own_approval(
-            row, caller, target=target, connector_id=connector_id, params=params
-        ):
-            return False
-    return runs_after_approval()
-
-
 def runs_after_approval() -> bool:
     """True while a run goes on after a person's approval (:data:`approved_run_var`, a resume)."""
     return approved_run_var.get() or composite_resume_scope_var.get() is not None
-
-
-def credential_step_waits_after_approval(op_id: str, stored_op_class: str | None = None) -> bool:
-    """True when a step or child call of a run after an approval needs its own approval.
-
-    Such a run is checked with the rights of the person who approved it. A
-    step or child call that reads, writes or makes a credential
-    (:func:`~meho_backplane.operations.service_grants.credential_call_waits`)
-    still waits for its own approval, whatever rights that person has and
-    whatever level the step declares. The approved step itself is cleared
-    before this check (:func:`_subop_resume_cleared`).
-    """
-    from meho_backplane.operations.service_grants import credential_call_waits
-
-    return runs_after_approval() and credential_call_waits(op_id, stored_op_class)
 
 
 def _resume_parent_for_current_composite(
@@ -1262,8 +1197,8 @@ async def _gate_subop(
     from meho_backplane.operations.op_policy import apply_step_policy
     from meho_backplane.operations.run_step_rules import (
         highest_level,
+        run_step_wait_reason,
         step_rule_rows,
-        step_wait_reason_after_approval,
     )
     from meho_backplane.operations.service_grants import _sandbox_delete_exception
     from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
@@ -1383,32 +1318,38 @@ async def _gate_subop(
     # The rows the step rule reads: with CUSTOM_POLICY on, a copy for each
     # stored row of the step's operation; with it off, the step's row.
     rule_rows = await step_rule_rows(descriptor, operator.tenant_id)
-    # With CUSTOM_POLICY on, the reason MEHO stores when the step rule makes
-    # the step wait; ``None`` for every other wait, as with the switch off.
+    # The reason MEHO stores when a step of a run after an approval waits
+    # for its own approval; ``None`` for every other wait.
     wait_reason: str | None = None
-    if verdict is PermissionVerdict.AUTO_EXECUTE:
+    if verdict is PermissionVerdict.AUTO_EXECUTE and (
+        descriptor.credential_call
+        and not _sandbox_delete_exception(op_id, None, descriptor, params)
+    ):
         # A step marked for a sandbox delete grant is cleared here only by
         # that grant: no other grant covers it.
-        if credential_step_waits_after_approval(op_id) or (
-            descriptor.credential_call
-            and not _sandbox_delete_exception(op_id, None, descriptor, params)
-        ):
-            _log.info("composite_credential_step_waits_after_approval", op_id=op_id)
-            verdict = PermissionVerdict.NEEDS_APPROVAL
-        elif wait_reason := await step_wait_reason_after_approval(
-            rule_rows, operator, target=target, connector_id=connector_id, params=params
-        ):
-            _log.info("composite_step_keeps_own_approval_after_approval", op_id=op_id)
-            verdict = PermissionVerdict.NEEDS_APPROVAL
-        else:
-            return _GoAhead.NO_PERSON
-    # #3980: a person approved this run, so a step that would only wait goes
-    # ahead. A ``deny`` stays a deny.
-    if verdict is PermissionVerdict.NEEDS_APPROVAL and await _covered_by_approved_run(
-        rule_rows, operator, target=target, connector_id=connector_id, params=params
-    ):
-        _log.info("composite_subop_covered_by_approved_run", op_id=op_id)
-        return _GoAhead.PERSON
+        _log.info("composite_credential_step_waits", op_id=op_id)
+        verdict = PermissionVerdict.NEEDS_APPROVAL
+    # In a run after a person's approval, a step on the approval card goes
+    # ahead under it; any other step waits for its own approval. A ``deny``
+    # stays a deny.
+    if verdict is not PermissionVerdict.DENY and runs_after_approval():
+        why = await run_step_wait_reason(
+            verdict,
+            step_rule,
+            rule_rows,
+            operator,
+            target=target,
+            connector_id=connector_id,
+            params=params,
+        )
+        if why is None:
+            if verdict is PermissionVerdict.AUTO_EXECUTE:
+                return _GoAhead.NO_PERSON
+            _log.info("composite_subop_covered_by_approved_run", op_id=op_id)
+            return _GoAhead.PERSON
+        wait_reason, verdict = why, PermissionVerdict.NEEDS_APPROVAL
+    elif verdict is PermissionVerdict.AUTO_EXECUTE:
+        return _GoAhead.NO_PERSON
 
     # #4646: the rows this gate writes read the verdict off
     # ``policy_decision_var`` (the ``approval.request`` row of a parked step,

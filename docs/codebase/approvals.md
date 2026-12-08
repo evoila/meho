@@ -4708,7 +4708,7 @@ failed. `safe` and `caution` approvals do not change. With the setting
 the start. `/ready` shows the value as `approval_queue.presence_touch`.
 
 With the setting `off`, no touch starts and no touch that started before
-is accepted. The card address and the start give the normal approval
+is accepted. The card step and the start give the normal approval
 window, also for a card that was open before the setting went off. The
 way back answers `400`, like an unknown `state`, and approves nothing. A
 plain approve records no touch.
@@ -4743,7 +4743,7 @@ Templates: `approvals/_touch.html` (the card),
    where to add one (the account page of Keycloak), and uses "Approve
    without a passkey". That button is the normal approve.
 
-**Routes.** The three touch routes need the `operator` role
+**Routes.** The touch routes need the `operator` role
 (`require_ui_operator`), and so does the return from Keycloak. A
 `read_only` session gets `403` before MEHO reads the request, makes a
 challenge or saves a decision. No login group gives a `read_only` person
@@ -4751,9 +4751,9 @@ the right to approve, so nobody who can approve is refused.
 
 | Route | What it does |
 | --- | --- |
-| `GET /ui/approvals/{id}/touch` (htmx, from the approval window) | Makes the touch challenge (`start_touch`, channel `web`) and renders the card. A person who cannot approve the request now (may not approve, sign-in too old, request decided, not one of the two levels, setting off) gets the normal approval window and no challenge. |
-| `GET /ui/approvals/{id}/touch` (a page load) | The result page: the status of the request as stored, and one sentence about the touch from the audit row of the approve. It says "your" touch and "your" sign-in only to the person who approved (`reviewed_by`); another person of the tenant reads neutral words. It takes nothing from the address, so a changed query value changes nothing. A request with no recorded touch shows only its status. Makes no challenge. |
-| `POST /ui/approvals/{id}/touch/start` | Session, role and CSRF checked like every console POST that changes something (`ui/csrf.py`). Takes the `challenge_id` of the card. Sends the browser to Keycloak with the console client: `acr_values=meho-touch`, `nonce` = the binding hash, PKCE. It does not send `max_age=0` (that asks for the password again). A challenge that can no longer be used gets a new card with a new match code. A start that fails is kept on the server (see "A touch that could not start"). |
+| `POST /ui/approvals/{id}/touch` (from the approval window) | Session, role and CSRF checked like every console POST that changes something (`ui/csrf.py`). Takes the typed `reason` from the form body. Makes the touch challenge (`start_touch`, channel `web`) and renders the card. A person who cannot approve the request now (may not approve, sign-in too old, request decided, not one of the two levels, setting off) gets the normal approval window and no challenge. |
+| `GET /ui/approvals/{id}/touch` | The result page: the status of the request as stored, and one sentence about the touch from the audit row of the approve. It says "your" touch and "your" sign-in only to the person who approved (`reviewed_by`); another person of the tenant reads neutral words. It takes nothing from the address, so a changed query value changes nothing. A request with no recorded touch shows only its status. Makes no challenge. |
+| `POST /ui/approvals/{id}/touch/start` | Session, role and CSRF checked like every console POST that changes something (`ui/csrf.py`). Takes the `challenge_id` and the `reason` of the card from the form body. Sends the browser to Keycloak with the console client: `acr_values=meho-touch`, `nonce` = the binding hash, PKCE. It does not send `max_age=0` (that asks for the password again). A challenge that can no longer be used gets a new card with a new match code. A start that fails is kept on the server (see "A touch that could not start"). |
 | `GET /ui/auth/callback` | The return from Keycloak. It is the one return address the console client has in Keycloak, so the login and the touch share it. The server-side flow of the `state` says which one it is (`PendingFlow.touch`); a touch goes to `handle_touch_callback`. It checks the touch and saves no decision. |
 | `GET /ui/approvals/{id}/touch/finish?state=...` | The step that saves the decision (`finish_touch`), for the console session that started the touch. |
 

@@ -11,12 +11,15 @@ the approval says why it failed.
 
 The steps:
 
-* ``GET /ui/approvals/{id}/touch`` from the approval window (an htmx
-  request) makes the touch challenge of the request
-  (:func:`~meho_backplane.operations.approval_presence.start_touch`) and
-  shows the touch card: the request, the 6-character match code and the
-  "Touch to approve" button. A normal page load of the same address shows
-  the result page (:mod:`.touch_result`) and makes no challenge.
+* ``POST /ui/approvals/{id}/touch`` from the approval window (session and
+  CSRF checked, like every console POST) makes the touch challenge of the
+  request (:func:`~meho_backplane.operations.approval_presence.start_touch`)
+  and shows the touch card: the request, the 6-character match code and
+  the "Touch to approve" button. The reason the person typed comes in the
+  form body, and the card carries it on in a hidden form field.
+* ``GET /ui/approvals/{id}/touch`` shows the result page
+  (:mod:`.touch_result`). It makes no challenge and takes nothing from the
+  address.
 * ``POST /ui/approvals/{id}/touch/start`` (session and CSRF checked, like
   every console POST) sends the browser to Keycloak with the console
   client: ``acr_values=meho-touch`` and ``nonce`` = the binding hash of
@@ -30,11 +33,15 @@ The steps:
   decision, for the console session that started the touch
   (:mod:`.touch_return` has both steps and says why there are two).
 
+The reason of the approve is a text a person typed. Every step takes it
+from the form body or from the flow kept on the server, never from the
+address of a request.
+
 All routes need the ``operator`` role
 (:func:`~meho_backplane.ui.auth.middleware.require_ui_operator`). A
 ``read_only`` session gets ``403`` before anything is read or made.
 
-With ``APPROVAL_PRESENCE_TOUCH=off`` no touch starts: the card address and
+With ``APPROVAL_PRESENCE_TOUCH=off`` no touch starts: the card step and
 the start give the normal approval window, also for a card that was open
 before the switch went off.
 """
@@ -290,16 +297,23 @@ def build_touch_router() -> APIRouter:
     """The touch routes of the console: the card, the start and the step that saves the decision."""
     router = APIRouter(tags=["ui-approvals"])
 
+    @router.post("/ui/approvals/{request_id}/touch", response_class=HTMLResponse)
+    async def approval_touch_card(
+        request: Request,
+        request_id: uuid.UUID,
+        session: UISessionContext = _require_operator,
+        reason: Annotated[str, Form(max_length=MAX_REASON_LENGTH)] = "",
+    ) -> HTMLResponse:
+        """The touch card, with the typed reason from the form body."""
+        return await _render_card(request, session, request_id, reason=reason)
+
     @router.get("/ui/approvals/{request_id}/touch", response_class=HTMLResponse)
     async def approval_touch(
         request: Request,
         request_id: uuid.UUID,
         session: UISessionContext = _require_operator,
-        reason: Annotated[str, Query(max_length=MAX_REASON_LENGTH)] = "",
     ) -> HTMLResponse:
-        """The touch card (an htmx request), or the result page (a page load)."""
-        if _routes._is_htmx(request):
-            return await _render_card(request, session, request_id, reason=reason)
+        """The result page of the touch."""
         return await render_touch_page(request, session, request_id)
 
     @router.post("/ui/approvals/{request_id}/touch/start")

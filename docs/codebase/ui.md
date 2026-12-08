@@ -1492,18 +1492,24 @@ builds the touch on that path.
 The full description is in [`approvals.md`](approvals.md), "Passkey
 touch in the console".
 
-All three routes need the `operator` role (`require_ui_operator`). A
+All touch routes need the `operator` role (`require_ui_operator`). A
 `read_only` session gets `403`, as on every console page that is not a
 read page for that role. The return from Keycloak checks the role too.
 With the setting `off`, no touch starts and none is accepted.
 
-- `GET /ui/approvals/{id}/touch`: as an htmx request from the approval
-  window it makes a touch challenge and renders the touch card
-  (`approvals/_touch.html`) into the window. As a page load it renders
-  the result page (`approvals/touch.html`) and makes no challenge. The
-  result page shows the stored status of the request and the touch that
-  the audit row of the approve recorded. It takes nothing from the
-  address.
+The reason a person typed travels in the form body of a POST, never in
+the address of a request. The same holds for every text a person types
+in the approval window (`tests/test_ui_approvals_reason_in_body.py`).
+
+- `POST /ui/approvals/{id}/touch`: the step from the approval window to
+  the touch card. It checks the session, the role and the CSRF token,
+  takes the typed reason from the form body, makes a touch challenge and
+  renders the touch card (`approvals/_touch.html`) into the window. The
+  card keeps the reason in a hidden form field for the next POST.
+- `GET /ui/approvals/{id}/touch`: the result page
+  (`approvals/touch.html`). It makes no challenge. The result page shows
+  the stored status of the request and the touch that the audit row of
+  the approve recorded. It takes nothing from the address.
 - `POST /ui/approvals/{id}/touch/start`: checks the session, the role and
   the CSRF token like every other console POST that changes something, then sends the browser to
   Keycloak. For an htmx request the answer is `204` with `HX-Redirect`,

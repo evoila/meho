@@ -1304,11 +1304,13 @@
           {% if approve_with_touch %}
           {#- #6215: a dangerous or destructive approve goes through the
               passkey touch card. The card shows the match code and sends
-              the person to Keycloak for the touch. -#}
+              the person to Keycloak for the touch. A POST: the typed
+              reason travels in the form body. -#}
           <form
-            hx-get="/ui/approvals/{{ request.id }}/touch"
+            hx-post="/ui/approvals/{{ request.id }}/touch"
             hx-target="#meho-approvals-modal-container"
             hx-swap="innerHTML"
+            hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
             hx-include="#meho-approval-reason"
             hx-disabled-elt="find button"
           >

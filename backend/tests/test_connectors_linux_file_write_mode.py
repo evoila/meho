@@ -10,7 +10,6 @@ test user. This checks what the script really does, not only its text.
 
 from __future__ import annotations
 
-import base64
 import os
 import shutil
 import stat
@@ -76,12 +75,10 @@ def _names(directory: Path) -> list[str]:
 
 
 _BUSY_SENTENCE = "another linux.file.write to this host is running, so nothing was changed"
-_KEPT_THERE = "a file whose name starts with .meho-keep. there holds the old content"
-
-
-def _folder_line(folder: Path) -> str:
-    """The status line with which the script names the real folder *folder*."""
-    return "===MEHO_WRITE_REAL_FOLDER===" + base64.b64encode(f"{folder}\n".encode()).decode()
+_KEPT_THERE = (
+    "in the folder that the path leads to, a file whose name starts with .meho-keep. "
+    "holds the old content"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -299,9 +296,8 @@ def test_failed_restore_is_an_error_with_a_fixed_sentence(tmp_path: Path) -> Non
                 str(target), proc.stdout, proc.returncode, backup=backup, validated=True
             )
         assert str(raised.value) == (
-            "validate failed and the old content could not be put back: in the real folder "
-            f"of the file ({work}), MEHO has not checked what the file holds now, and "
-            f"{_KEPT_THERE}"
+            "validate failed and the old content could not be put back: MEHO has not checked "
+            f"what the file holds now, and {_KEPT_THERE}"
         )
         assert str(target) not in str(raised.value)
         kept[0].unlink()
@@ -418,8 +414,8 @@ def test_new_file_that_cannot_be_removed_is_an_error(tmp_path: Path) -> None:
             str(target), proc.stdout, proc.returncode, backup=False, validated=True
         )
     assert str(raised.value) == (
-        "validate failed and the new file could not be removed: in the real folder of the "
-        f"file ({work}), MEHO has not checked what the file holds now"
+        "validate failed and the new file could not be removed: MEHO has not checked what "
+        "the file holds now"
     )
 
 
@@ -553,7 +549,7 @@ def test_backup_that_cannot_be_put_in_place_is_an_error(tmp_path: Path) -> None:
         )
     assert str(raised.value) == (
         "the new content is written and the check passed, but the backup could not be put "
-        f"in its place: in the real folder of the file ({work}), {_KEPT_THERE}"
+        f"in its place: {_KEPT_THERE}"
     )
 
 
@@ -816,7 +812,6 @@ def test_a_folder_made_at_the_path_during_a_failed_check_is_a_restore_error(
 
     assert proc.returncode == 5
     assert proc.stdout.splitlines() == [
-        _folder_line(folder),
         "===MEHO_WRITE_RESTORE_FAILED_FOLDER===",
     ]
     kept = [p for p in folder.iterdir() if p.name.startswith(".meho-keep.")]
@@ -828,8 +823,8 @@ def test_a_folder_made_at_the_path_during_a_failed_check_is_a_restore_error(
         )
     # The error says what is true: a folder has the name, and where the old content is.
     assert str(raised.value) == (
-        "validate failed and the old content could not be put back: in the real folder of "
-        f"the file ({folder}), a folder has the name of the file now, and {_KEPT_THERE}"
+        "validate failed and the old content could not be put back: a folder has the name "
+        f"of the file now, and {_KEPT_THERE}"
     )
 
 
@@ -850,7 +845,7 @@ def test_a_restore_that_fails_with_a_file_at_the_path_does_not_say_what_the_file
     )
 
     assert proc.returncode == 5
-    assert proc.stdout.splitlines() == [_folder_line(work), "===MEHO_WRITE_RESTORE_FAILED==="]
+    assert proc.stdout.splitlines() == ["===MEHO_WRITE_RESTORE_FAILED==="]
     assert target.read_text() == "other\n"
     kept = [p for p in work.iterdir() if p.name.startswith(".meho-keep.")]
     assert [p.read_text() for p in kept] == ["old\n"]
@@ -859,8 +854,8 @@ def test_a_restore_that_fails_with_a_file_at_the_path_does_not_say_what_the_file
             str(target), proc.stdout, proc.returncode, backup=False, validated=True
         )
     assert str(raised.value) == (
-        "validate failed and the old content could not be put back: in the real folder of "
-        f"the file ({work}), MEHO has not checked what the file holds now, and {_KEPT_THERE}"
+        "validate failed and the old content could not be put back: MEHO has not checked "
+        f"what the file holds now, and {_KEPT_THERE}"
     )
 
 
@@ -879,7 +874,6 @@ def test_a_restore_that_fails_with_nothing_at_the_path_says_so(tmp_path: Path) -
 
     assert proc.returncode == 5
     assert proc.stdout.splitlines() == [
-        _folder_line(work),
         "===MEHO_WRITE_RESTORE_FAILED_NOTHING===",
     ]
     assert not target.exists()
@@ -890,8 +884,8 @@ def test_a_restore_that_fails_with_nothing_at_the_path_says_so(tmp_path: Path) -
             str(target), proc.stdout, proc.returncode, backup=False, validated=True
         )
     assert str(raised.value) == (
-        "validate failed and the old content could not be put back: in the real folder of "
-        f"the file ({work}), nothing has the name of the file now, and {_KEPT_THERE}"
+        "validate failed and the old content could not be put back: nothing has the name "
+        f"of the file now, and {_KEPT_THERE}"
     )
 
 
@@ -907,7 +901,6 @@ def test_a_new_file_that_the_check_turned_into_a_folder_is_not_called_a_file(
 
     assert proc.returncode == 5
     assert proc.stdout.splitlines() == [
-        _folder_line(folder),
         "===MEHO_WRITE_REMOVE_FAILED_FOLDER===",
     ]
     assert target.is_dir()
@@ -916,8 +909,8 @@ def test_a_new_file_that_the_check_turned_into_a_folder_is_not_called_a_file(
             str(target), proc.stdout, proc.returncode, backup=False, validated=True
         )
     assert str(raised.value) == (
-        "validate failed and the new file could not be removed: in the real folder of the "
-        f"file ({folder}), a folder has the name of the file now"
+        "validate failed and the new file could not be removed: a folder has the name of "
+        "the file now"
     )
 
 
@@ -966,7 +959,7 @@ def test_a_kept_copy_that_cannot_be_removed_is_not_a_success(tmp_path: Path) -> 
         )
     assert str(raised.value) == (
         "the new content is in place and the check passed, but a copy of the old content "
-        f"could not be removed: in the real folder of the file ({work}), {_KEPT_THERE}"
+        f"could not be removed: {_KEPT_THERE}"
     )
     assert str(target) not in str(raised.value)
 
@@ -1524,10 +1517,10 @@ def test_the_check_runs_in_the_folder_where_the_script_started(
     assert seen.read_text() == f"{Path.cwd().resolve()}\n"
 
 
-def test_the_restore_error_names_the_folder_that_holds_the_saved_copy(
+def test_the_restore_error_names_no_folder_from_the_host(
     releases: tuple[Path, Path, Path],
 ) -> None:
-    """The link moves in the check. The error names the real folder, where the copy is."""
+    """The link moves in the check. The copy is in the real folder; the error names no folder."""
     release_a, release_b, current = releases
     (release_a / "app.conf").write_text("old\n")
     path = current / "app.conf"
@@ -1540,7 +1533,6 @@ def test_the_restore_error_names_the_folder_that_holds_the_saved_copy(
 
     assert proc.returncode == 5
     assert proc.stdout.splitlines() == [
-        _folder_line(release_a),
         "===MEHO_WRITE_RESTORE_FAILED_FOLDER===",
     ]
     kept = [p for p in release_a.iterdir() if p.name.startswith(".meho-keep.")]
@@ -1551,14 +1543,16 @@ def test_the_restore_error_names_the_folder_that_holds_the_saved_copy(
             str(path), proc.stdout, proc.returncode, backup=False, validated=True
         )
     assert str(raised.value) == (
-        "validate failed and the old content could not be put back: in the real folder of "
-        f"the file ({release_a}), a folder has the name of the file now, and {_KEPT_THERE}"
+        "validate failed and the old content could not be put back: a folder has the name "
+        f"of the file now, and {_KEPT_THERE}"
     )
-    assert str(release_b) not in str(raised.value)
-    assert str(current) not in str(raised.value)
+    for name in (release_a.name, release_b.name, current.name):
+        assert name not in str(raised.value)
 
 
-def test_the_restore_error_names_the_real_folder_by_the_name_it_has_now(folder: Path) -> None:
+def test_the_saved_copy_stays_in_the_real_folder_when_the_check_renames_it(
+    folder: Path,
+) -> None:
     """The check gives the real folder a new name. The saved copy is there, under that name."""
     (folder / "app.conf").write_text("old\n")
     renamed = folder.with_name("etc-renamed")
@@ -1572,7 +1566,6 @@ def test_the_restore_error_names_the_real_folder_by_the_name_it_has_now(folder: 
 
     assert proc.returncode == 5
     assert proc.stdout.splitlines() == [
-        _folder_line(renamed),
         "===MEHO_WRITE_RESTORE_FAILED_FOLDER===",
     ]
     kept = [p for p in renamed.iterdir() if p.name.startswith(".meho-keep.")]
@@ -1591,7 +1584,6 @@ def test_a_saved_copy_that_is_gone_is_not_reported_as_there(folder: Path) -> Non
 
     assert proc.returncode == 5
     assert proc.stdout.splitlines() == [
-        _folder_line(folder),
         "===MEHO_WRITE_KEPT_GONE===",
         "===MEHO_WRITE_RESTORE_FAILED_FOLDER===",
     ]
@@ -1600,7 +1592,94 @@ def test_a_saved_copy_that_is_gone_is_not_reported_as_there(folder: Path) -> Non
             str(target), proc.stdout, proc.returncode, backup=False, validated=True
         )
     assert str(raised.value) == (
-        "validate failed and the old content could not be put back: in the real folder of "
-        f"the file ({folder}), a folder has the name of the file now, and the copy of the "
-        "old content that MEHO saved there is gone"
+        "validate failed and the old content could not be put back: a folder has the name "
+        "of the file now, and the copy of the old content that MEHO saved in the folder that "
+        "the path leads to is gone"
     )
+
+
+def test_a_link_at_the_backup_name_to_a_file_outside_the_write_roots_is_not_followed(
+    folder: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    outside = tmp_path_factory.mktemp("outside") / "other.conf"
+    outside.write_text("other\n")
+    target = folder / "app.conf"
+    target.write_text("old\n")
+    backup = folder / "app.conf.meho.bak"
+    backup.symlink_to(outside)
+
+    proc = _run(build_file_write_script(str(target), "new\n", backup=True, validate_command=None))
+
+    assert proc.returncode == 0, proc.stderr
+    assert outside.read_text() == "other\n"
+    assert not backup.is_symlink()
+    assert backup.read_text() == "old\n"
+    assert target.read_text() == "new\n"
+    assert _leftover_temp_files(folder) == []
+
+
+def test_a_link_at_the_backup_name_to_a_file_inside_the_write_roots_is_not_followed(
+    folder: Path,
+) -> None:
+    inside = folder / "other.conf"
+    inside.write_text("other\n")
+    target = folder / "app.conf"
+    target.write_text("old\n")
+    backup = folder / "app.conf.meho.bak"
+    backup.symlink_to(inside)
+
+    proc = _run(build_file_write_script(str(target), "new\n", backup=True, validate_command=None))
+
+    assert proc.returncode == 0, proc.stderr
+    assert inside.read_text() == "other\n"
+    assert not backup.is_symlink()
+    assert backup.read_text() == "old\n"
+    assert _leftover_temp_files(folder) == []
+
+
+_CONTROL_SIGN_SENTENCE = (
+    "the real path of the folder of the file, or of a write root, holds a line break or "
+    "another control sign, so nothing was changed"
+)
+
+
+def test_a_folder_whose_name_is_a_write_root_and_a_line_break_is_refused(
+    tmp_path: Path, write_roots: tuple[str, ...]
+) -> None:
+    """The real folder is the write root with a line break at the end: a folder outside it."""
+    odd = Path(write_roots[0] + "\n")
+    odd.mkdir()
+    link = tmp_path / "conf"
+    link.symlink_to(odd)
+    target = link / "app.conf"
+
+    proc = _run(build_file_write_script(str(target), "new\n", backup=True, validate_command=None))
+
+    assert proc.returncode == 4
+    assert proc.stdout.splitlines() == ["===MEHO_WRITE_CONTROL_SIGN==="]
+    assert _names(odd) == []
+    with pytest.raises(LinuxWriteOwnMessageError) as raised:
+        parse_file_write_output(
+            str(target), proc.stdout, proc.returncode, backup=True, validated=False
+        )
+    assert str(raised.value) == _CONTROL_SIGN_SENTENCE
+
+
+def test_a_write_root_whose_real_path_holds_a_line_break_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    odd = tmp_path / "root\n"
+    odd.mkdir()
+    (tmp_path / "odd-root").symlink_to(odd)
+    good = tmp_path / "good"
+    good.mkdir()
+    monkeypatch.setattr(ops_write, "LINUX_WRITE_ROOTS", (str(tmp_path / "odd-root"), str(good)))
+    target = good / "app.conf"
+    target.write_text("old\n")
+
+    proc = _run(build_file_write_script(str(target), "new\n", backup=True, validate_command=None))
+
+    assert proc.returncode == 4
+    assert proc.stdout.splitlines() == ["===MEHO_WRITE_CONTROL_SIGN==="]
+    assert target.read_text() == "old\n"
+    assert _names(good) == ["app.conf"]

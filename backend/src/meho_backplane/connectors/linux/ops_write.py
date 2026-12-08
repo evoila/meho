@@ -66,8 +66,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import posixpath
-import re
 import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -149,10 +147,7 @@ class LinuxWriteOwnMessageError(ConnectorOwnMessage, LinuxWriteError):
     """A :class:`LinuxWriteError` whose message is a fixed sentence of MEHO.
 
     The message holds no host output and no secret, so an operation that sends
-    a secret still shows it (:class:`ConnectorOwnMessage`). One name from the
-    host can be in a ``linux.file.write`` message: the real folder of the
-    file, and only when it is a plain absolute path
-    (:func:`_file_write_real_folder`). ``remediation`` is
+    a secret still shows it (:class:`ConnectorOwnMessage`). ``remediation`` is
     the next step for the caller, also a fixed sentence of MEHO: the answer
     carries it as the ``remediation`` of the error.
     """
@@ -377,8 +372,7 @@ _FILE_WRITE_KEEP_NOT_REMOVED = "===MEHO_WRITE_KEEP_NOT_REMOVED==="
 _FILE_WRITE_OUTSIDE_ROOTS = "===MEHO_WRITE_OUTSIDE_ROOTS==="
 _FILE_WRITE_IS_LOCK_FILE = "===MEHO_WRITE_IS_LOCK_FILE==="
 _FILE_WRITE_KEPT_GONE = "===MEHO_WRITE_KEPT_GONE==="
-#: Start of the status line that names the real folder of the file, in base64.
-_FILE_WRITE_REAL_FOLDER = "===MEHO_WRITE_REAL_FOLDER==="
+_FILE_WRITE_CONTROL_SIGN = "===MEHO_WRITE_CONTROL_SIGN==="
 _SYSCTL_OK = "===MEHO_SYSCTL_OK==="
 _FW_OK = "===MEHO_FW_OK==="
 _FW_VALIDATE_FAILED = "===MEHO_FW_VALIDATE_FAILED==="
@@ -505,32 +499,41 @@ def _file_write_real_folder_lines(write_roots: tuple[str, ...]) -> list[str]:
     points somewhere else later changes nothing. ``unset path`` makes sure of
     it: with ``set -u``, a later step that reads the path text stops the
     script. The name of a real folder comes from the system (``env pwd -P``),
-    not from what the shell remembers.
+    not from what the shell remembers. ``real_of`` keeps every byte of that
+    name: a ``x`` after the output stops the shell from cutting line ends,
+    and only the one line end that ``pwd`` adds is taken off.
 
-    Before anything is changed, the real folder must be inside one of
-    *write_roots* (each root resolved the same way, compared with the folder
-    boundary). It must not be the folder of the lock file, and the file must
-    not be the lock file.
+    Before anything is changed, the real folder and the real path of each of
+    *write_roots* must hold no control sign (a line break, for example). The
+    real folder must be inside one of the roots (each root resolved the same
+    way, compared with the folder boundary). It must not be the folder of the
+    lock file, and the file must not be the lock file.
     """
     q_roots = " ".join(shlex.quote(root) for root in write_roots)
+    control = f'case "$got" in *[[:cntrl:]]*) echo "{_FILE_WRITE_CONTROL_SIGN}"; exit 4 ;; esac'
     return [
         'start="$PWD"',
         'name="$(basename -- "$path")"',
-        'real_of() { (cd -P -- "$1" 2>/dev/null && env pwd -P 2>/dev/null); }',
-        'if ! cd -P -- "$(dirname -- "$path")" 2>/dev/null || '
-        '! real="$(env pwd -P 2>/dev/null)"; then',
+        # Sets got to the real path of folder $1, with every byte of it.
+        'real_of() { got="$(cd -P -- "$1" 2>/dev/null && env pwd -P 2>/dev/null && echo x)" '
+        '|| return 1; got="${got%x}"; got="${got%$\'\\n\'}"; }',
+        'if ! cd -P -- "$(dirname -- "$path")" 2>/dev/null || ! real_of .; then',
         '  echo "===MEHO_WRITE_ERR:folder===" >&2; exit 4',
         "fi",
+        control,
+        'real="$got"',
         "unset path",
         'file="./$name"',
         f'backup="$file{_BACKUP_SUFFIX}"',
         "inside=0",
         f"for root in {q_roots}; do",
-        '  root_real="$(real_of "$root")" || continue',
-        '  case "$real/" in "$root_real"/*) inside=1 ;; esac',
+        '  real_of "$root" || continue',
+        f"  {control}",
+        '  case "$real/" in "$got"/*) inside=1 ;; esac',
         "done",
         f'if [ "$inside" != 1 ]; then echo "{_FILE_WRITE_OUTSIDE_ROOTS}"; exit 4; fi',
-        'lock_real="$(real_of "$(dirname -- "$lock")")"',
+        'lock_real=""',
+        'if real_of "$(dirname -- "$lock")"; then lock_real="$got"; fi',
         'if [ "$real" = "$lock_real" ] || [ "$file" -ef "$lock" ]; then',
         f'  echo "{_FILE_WRITE_IS_LOCK_FILE}"; exit 4',
         "fi",
@@ -540,14 +543,20 @@ def _file_write_real_folder_lines(write_roots: tuple[str, ...]) -> list[str]:
 def _file_write_keep_lines(*, with_check: bool) -> list[str]:
     """Script lines that save the old file before the new content is written.
 
-    Without a check: the requested backup, copied to the backup name. With a
-    check: a copy under a name of its own, which the check lines put back, move
-    to the backup name, or remove.
+    Without a check: the requested backup, copied to a new name of its own and
+    then renamed to the backup name. The rename replaces what has the backup
+    name, a link too, so the copy never writes through a link. With a check: a
+    copy under a name of its own, which the check lines put back, move to the
+    backup name, or remove.
     """
     if not with_check:
         return [
             'if [ "$exists" = 1 ] && [ "$do_backup" = 1 ]; then',
-            f'  if ! cp -a -- "$file" "$backup"; then stop "{_FILE_WRITE_BACKUP_FAILED}" 1; fi',
+            f'  keep="$(mktemp "./{_KEEP_PREFIX}XXXXXX")" || stop "{_FILE_WRITE_BACKUP_FAILED}" 1',
+            '  if ! cp -a -- "$file" "$keep" || ! mv -fT "$keep" "$backup"; then',
+            f'    stop "{_FILE_WRITE_BACKUP_FAILED}" 1',
+            "  fi",
+            '  keep=""',
             f'  echo "{_FILE_WRITE_BACKUP_MADE}"',
             "fi",
         ]
@@ -565,19 +574,14 @@ def _file_write_check_lines(validate_command: str) -> list[str]:
 
     The check runs in the folder where the script started, with the real path
     of the file as ``MEHO_FILE``. The rollback and the last step work in the
-    real folder. When one of them fails, ``say_where`` prints the name that
-    the real folder has now, and ``say_kept`` also says when the saved copy is
-    not there.
+    real folder. When one of them fails, ``say_kept`` says when the saved copy
+    is not there.
     """
     q_vb64 = shlex.quote(_b64(validate_command))
     return [
         'export MEHO_FILE="$real/$name"',
         f'vcmd="$(printf %s {q_vb64} | base64 -d)"',
-        # base64: a folder name can never read as a status line.
-        'say_where() { where="$(env pwd -P 2>/dev/null | base64 | tr -d "\\n")"; '
-        f'[ -z "$where" ] || echo "{_FILE_WRITE_REAL_FOLDER}$where"; }}',
-        'say_kept() { say_where; [ -e "$keep" ] || [ -L "$keep" ] || '
-        f'echo "{_FILE_WRITE_KEPT_GONE}"; }}',
+        f'say_kept() {{ [ -e "$keep" ] || [ -L "$keep" ] || echo "{_FILE_WRITE_KEPT_GONE}"; }}',
         # The validator writes to stderr, so its output never looks like a status line.
         # It does not get the lock (9<&-): a process it leaves running never holds it.
         'if ! (cd -- "$start" 2>/dev/null || cd /; exec bash -c "$vcmd") >&2 9<&-; then',
@@ -592,7 +596,6 @@ def _file_write_check_lines(validate_command: str) -> list[str]:
         "      exit 5",
         "    fi",
         '  elif ! rm -f "$file" || [ -e "$file" ] || [ -L "$file" ]; then',
-        "    say_where",
         f'    if [ -d "$file" ]; then echo "{_FILE_WRITE_REMOVE_FAILED_FOLDER}"',
         f'    else echo "{_FILE_WRITE_REMOVE_FAILED}"; fi',
         "    exit 5",
@@ -643,17 +646,19 @@ def build_file_write_script(
     rollback-on-fail. Every move names the exact file (``mv -T``), so a file
     is never moved into a folder that is at its destination.
 
-    Without a ``validate_command``, a requested backup is copied to the backup
-    name before the write. With one, the old file is first copied to a name of
-    its own (``mktemp``, :data:`_KEEP_PREFIX`), also when no backup was asked,
-    so two writes to one file never share it. After a failed validation that
+    Without a ``validate_command``, a requested backup is copied to a new name
+    in the real folder and renamed to the backup name before the write, so a
+    link at the backup name is replaced, never followed. With one, the old
+    file is first copied to a name of its own (``mktemp``,
+    :data:`_KEEP_PREFIX`), also when no backup was asked, so two writes to one
+    file never share it. After a failed validation that
     copy is moved back over the file. After a passed validation it is moved to
     the backup name, or removed when no backup was asked. A new file is removed
     after a failed validation. The script prints a status line only after the
     step it names has worked: when the old file cannot be kept or backed up it
     stops before the new content is written, when the old content cannot
-    be put back it says so, says what has the name of the file now, names the
-    real folder and says if the kept copy is still there, and when the kept
+    be put back it says so, says what has the name of the file now and says
+    if the kept copy is still there, and when the kept
     copy cannot be removed it says that the copy stays.
 
     When the file already exists, the temp file takes its mode and owner before
@@ -709,10 +714,9 @@ def build_file_write_script(
 
 
 #: Fixed sentences of ``linux.file.write``, by the status line the script
-#: prints. Each one holds no path of the call and no text from the host,
-#: but for ``{where}``: the real folder of the file, with its name when the
-#: script gave a plain one (:func:`_file_write_real_folder`). ``{kept}`` says
-#: if the saved copy of the old content is still in that folder.
+#: prints. Each one holds no path of the call and no text from the host.
+#: ``{kept}`` says if the saved copy of the old content is still in the
+#: folder that the path of the call leads to (:func:`_file_write_sentence`).
 _FILE_WRITE_OWN_MESSAGES: tuple[tuple[str, str], ...] = (
     (
         _FILE_WRITE_OUTSIDE_ROOTS,
@@ -722,6 +726,11 @@ _FILE_WRITE_OWN_MESSAGES: tuple[tuple[str, str], ...] = (
         _FILE_WRITE_IS_LOCK_FILE,
         "the path leads to the lock file of linux.file.write or to its folder, so "
         "nothing was changed",
+    ),
+    (
+        _FILE_WRITE_CONTROL_SIGN,
+        "the real path of the folder of the file, or of a write root, holds a line break "
+        "or another control sign, so nothing was changed",
     ),
     (
         _FILE_WRITE_TARGET_IS_FOLDER,
@@ -741,33 +750,33 @@ _FILE_WRITE_OWN_MESSAGES: tuple[tuple[str, str], ...] = (
     ),
     (
         _FILE_WRITE_RESTORE_FAILED,
-        "validate failed and the old content could not be put back: in {where}, MEHO has "
-        "not checked what the file holds now, and {kept}",
+        "validate failed and the old content could not be put back: MEHO has not checked "
+        "what the file holds now, and {kept}",
     ),
     (
         _FILE_WRITE_RESTORE_FAILED_FOLDER,
-        "validate failed and the old content could not be put back: in {where}, a folder "
-        "has the name of the file now, and {kept}",
+        "validate failed and the old content could not be put back: a folder has the name "
+        "of the file now, and {kept}",
     ),
     (
         _FILE_WRITE_RESTORE_FAILED_NOTHING,
-        "validate failed and the old content could not be put back: in {where}, nothing "
-        "has the name of the file now, and {kept}",
+        "validate failed and the old content could not be put back: nothing has the name "
+        "of the file now, and {kept}",
     ),
     (
         _FILE_WRITE_REMOVE_FAILED,
-        "validate failed and the new file could not be removed: in {where}, MEHO has not "
-        "checked what the file holds now",
+        "validate failed and the new file could not be removed: MEHO has not checked what "
+        "the file holds now",
     ),
     (
         _FILE_WRITE_REMOVE_FAILED_FOLDER,
-        "validate failed and the new file could not be removed: in {where}, a folder has "
-        "the name of the file now",
+        "validate failed and the new file could not be removed: a folder has the name of "
+        "the file now",
     ),
     (
         _FILE_WRITE_BACKUP_NOT_PLACED,
         "the new content is written and the check passed, but the backup could not be put "
-        "in its place: in {where}, {kept}",
+        "in its place: {kept}",
     ),
     (
         _FILE_WRITE_NO_LOCK_TOOL,
@@ -786,52 +795,29 @@ _FILE_WRITE_OWN_MESSAGES: tuple[tuple[str, str], ...] = (
     (
         _FILE_WRITE_KEEP_NOT_REMOVED,
         "the new content is in place and the check passed, but a copy of the old content "
-        "could not be removed: in {where}, {kept}",
+        "could not be removed: {kept}",
     ),
 )
 
-#: A real folder name that MEHO puts into a message: an absolute path of plain
-#: parts (letters, digits and ``. _ + @ : = , ~ -``). Any other name is not
-#: shown.
-_REAL_FOLDER_PATTERN: re.Pattern[str] = re.compile(r"(?:/[A-Za-z0-9._+@:=,~-]+)+")
-
-#: Longest real folder name that MEHO puts into a message (the path limit of Linux).
-_REAL_FOLDER_MAX_LEN: int = 4096
-
-
-def _file_write_real_folder(lines: list[str]) -> str | None:
-    """Return the real folder that the script named, or None when it is not shown.
-
-    The script prints the name in base64 on its own status line. MEHO takes it
-    only when it is a plain absolute path (:data:`_REAL_FOLDER_PATTERN`) with
-    no ``.`` or ``..`` part, so a message never carries other host text.
-    """
-    for line in lines:
-        if not line.startswith(_FILE_WRITE_REAL_FOLDER):
-            continue
-        try:
-            raw = base64.b64decode(line[len(_FILE_WRITE_REAL_FOLDER) :], validate=True)
-            folder = raw.decode("utf-8").removesuffix("\n")
-        except ValueError:
-            return None
-        plain = (
-            len(folder) <= _REAL_FOLDER_MAX_LEN
-            and _REAL_FOLDER_PATTERN.fullmatch(folder) is not None
-            and posixpath.normpath(folder) == folder
-        )
-        return folder if plain else None
-    return None
-
 
 def _file_write_sentence(template: str, lines: list[str]) -> str:
-    """Fill the real folder and the state of the saved copy into *template*."""
-    folder = _file_write_real_folder(lines)
-    where = "the real folder of the file" + (f" ({folder})" if folder else "")
+    """Fill the state of the saved copy into *template*.
+
+    The words are fixed. They name the folder only as the one that the path of
+    the call leads to, and the saved copy only by the start of the name that
+    MEHO gives it, so no name read from the host is in the sentence.
+    """
     if _FILE_WRITE_KEPT_GONE in lines:
-        kept = "the copy of the old content that MEHO saved there is gone"
+        kept = (
+            "the copy of the old content that MEHO saved in the folder that the path "
+            "leads to is gone"
+        )
     else:
-        kept = f"a file whose name starts with {_KEEP_PREFIX} there holds the old content"
-    return template.format(where=where, kept=kept)
+        kept = (
+            f"in the folder that the path leads to, a file whose name starts with "
+            f"{_KEEP_PREFIX} holds the old content"
+        )
+    return template.format(kept=kept)
 
 
 #: The next step for the caller, by status line. Each one is a fixed sentence
@@ -863,11 +849,11 @@ def parse_file_write_output(
     new file that could not be removed, a backup that could not be put in its
     place, a kept copy that could not be removed, a host without ``flock``, a
     lock file that could not be opened, a write that found another write
-    running, a real folder outside the write roots and a path that leads to the
-    lock file raise :class:`LinuxWriteOwnMessageError` with a fixed sentence
-    (:data:`_FILE_WRITE_OWN_MESSAGES`). It holds no path of the call. A
-    sentence that says where the old content is names the real folder of the
-    file (:func:`_file_write_sentence`). The error of a write that found another
+    running, a real folder outside the write roots, a real path with a control
+    sign and a path that leads to the lock file raise
+    :class:`LinuxWriteOwnMessageError` with a fixed sentence
+    (:data:`_FILE_WRITE_OWN_MESSAGES`). It holds no path of the call and no
+    name read from the host (:func:`_file_write_sentence`). The error of a write that found another
     write running also says the next step (:data:`_FILE_WRITE_REMEDIATIONS`).
     """
     lines = stdout.splitlines()

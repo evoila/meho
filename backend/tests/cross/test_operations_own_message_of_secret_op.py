@@ -12,7 +12,6 @@ plain error type and every vendor field stay hidden as before.
 from __future__ import annotations
 
 import ast
-import base64
 import json
 import uuid
 from collections.abc import Iterator
@@ -658,36 +657,33 @@ async def _file_write_is_lock_file(operator: Operator, target: Any, params: dict
     )
 
 
-def _real_folder_line(folder: str) -> str:
-    return "===MEHO_WRITE_REAL_FOLDER===" + base64.b64encode(folder.encode()).decode() + "\n"
+#: A folder name in the output of the host, next to the status line.
+_HOST_FOLDER_NAME = "/srv/app/release-a"
+
+_KEPT_IN_FOLDER = (
+    "in the folder that the path leads to, a file whose name starts with .meho-keep. "
+    "holds the old content"
+)
 
 
-async def _file_write_restore_failed_in_a_named_folder(
+async def _file_write_restore_failed_with_a_folder_name_from_the_host(
     operator: Operator, target: Any, params: dict[str, Any]
 ) -> Any:
-    stdout = _real_folder_line("/srv/app/release-a\n") + "===MEHO_WRITE_RESTORE_FAILED_FOLDER===\n"
+    stdout = f"{_HOST_FOLDER_NAME}\n===MEHO_WRITE_RESTORE_FAILED_FOLDER===\n"
     return await _file_write_with_host_output(operator, target, stdout, 5)
 
 
 async def _file_write_restore_failed_copy_gone(
     operator: Operator, target: Any, params: dict[str, Any]
 ) -> Any:
-    stdout = (
-        _real_folder_line("/srv/app/release-a\n")
-        + "===MEHO_WRITE_KEPT_GONE===\n===MEHO_WRITE_RESTORE_FAILED_NOTHING===\n"
-    )
+    stdout = "===MEHO_WRITE_KEPT_GONE===\n===MEHO_WRITE_RESTORE_FAILED_NOTHING===\n"
     return await _file_write_with_host_output(operator, target, stdout, 5)
 
 
-async def _file_write_restore_failed_in_a_folder_with_other_text(
-    operator: Operator, target: Any, params: dict[str, Any]
-) -> Any:
-    # A folder name that is not a plain path is never put into the message.
-    stdout = (
-        _real_folder_line("/srv/app/a folder with words\n")
-        + "===MEHO_WRITE_RESTORE_FAILED_FOLDER===\n"
+async def _file_write_control_sign(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_CONTROL_SIGN===\n", 4
     )
-    return await _file_write_with_host_output(operator, target, stdout, 5)
 
 
 @pytest.mark.asyncio
@@ -705,21 +701,18 @@ async def _file_write_restore_failed_in_a_folder_with_other_text(
         ),
         (
             _file_write_restore_failed,
-            "validate failed and the old content could not be put back: in the real folder "
-            "of the file, MEHO has not checked what the file holds now, and a file whose "
-            "name starts with .meho-keep. there holds the old content",
+            "validate failed and the old content could not be put back: MEHO has not checked "
+            "what the file holds now, and " + _KEPT_IN_FOLDER,
         ),
         (
             _file_write_restore_failed_folder,
-            "validate failed and the old content could not be put back: in the real folder "
-            "of the file, a folder has the name of the file now, and a file whose name "
-            "starts with .meho-keep. there holds the old content",
+            "validate failed and the old content could not be put back: a folder has the "
+            "name of the file now, and " + _KEPT_IN_FOLDER,
         ),
         (
             _file_write_restore_failed_nothing,
-            "validate failed and the old content could not be put back: in the real folder "
-            "of the file, nothing has the name of the file now, and a file whose name "
-            "starts with .meho-keep. there holds the old content",
+            "validate failed and the old content could not be put back: nothing has the "
+            "name of the file now, and " + _KEPT_IN_FOLDER,
         ),
         (
             _file_write_path_is_a_folder,
@@ -732,19 +725,18 @@ async def _file_write_restore_failed_in_a_folder_with_other_text(
         ),
         (
             _file_write_remove_failed,
-            "validate failed and the new file could not be removed: in the real folder of "
-            "the file, MEHO has not checked what the file holds now",
+            "validate failed and the new file could not be removed: MEHO has not checked "
+            "what the file holds now",
         ),
         (
             _file_write_remove_failed_folder,
-            "validate failed and the new file could not be removed: in the real folder of "
-            "the file, a folder has the name of the file now",
+            "validate failed and the new file could not be removed: a folder has the name "
+            "of the file now",
         ),
         (
             _file_write_backup_not_placed,
             "the new content is written and the check passed, but the backup could not be "
-            "put in its place: in the real folder of the file, a file whose name starts with "
-            ".meho-keep. there holds the old content",
+            "put in its place: " + _KEPT_IN_FOLDER,
         ),
         (
             _file_write_no_lock_tool,
@@ -763,8 +755,7 @@ async def _file_write_restore_failed_in_a_folder_with_other_text(
         (
             _file_write_keep_not_removed,
             "the new content is in place and the check passed, but a copy of the old content "
-            "could not be removed: in the real folder of the file, a file whose name starts "
-            "with .meho-keep. there holds the old content",
+            "could not be removed: " + _KEPT_IN_FOLDER,
         ),
         (
             _file_write_outside_roots,
@@ -776,22 +767,20 @@ async def _file_write_restore_failed_in_a_folder_with_other_text(
             "was changed",
         ),
         (
-            _file_write_restore_failed_in_a_named_folder,
-            "validate failed and the old content could not be put back: in the real folder "
-            "of the file (/srv/app/release-a), a folder has the name of the file now, and a "
-            "file whose name starts with .meho-keep. there holds the old content",
+            _file_write_restore_failed_with_a_folder_name_from_the_host,
+            "validate failed and the old content could not be put back: a folder has the "
+            "name of the file now, and " + _KEPT_IN_FOLDER,
         ),
         (
             _file_write_restore_failed_copy_gone,
-            "validate failed and the old content could not be put back: in the real folder "
-            "of the file (/srv/app/release-a), nothing has the name of the file now, and the "
-            "copy of the old content that MEHO saved there is gone",
+            "validate failed and the old content could not be put back: nothing has the "
+            "name of the file now, and the copy of the old content that MEHO saved in the "
+            "folder that the path leads to is gone",
         ),
         (
-            _file_write_restore_failed_in_a_folder_with_other_text,
-            "validate failed and the old content could not be put back: in the real folder "
-            "of the file, a folder has the name of the file now, and a file whose name "
-            "starts with .meho-keep. there holds the old content",
+            _file_write_control_sign,
+            "the real path of the folder of the file, or of a write root, holds a line "
+            "break or another control sign, so nothing was changed",
         ),
     ],
     ids=[
@@ -811,9 +800,9 @@ async def _file_write_restore_failed_in_a_folder_with_other_text(
         "keep-not-removed",
         "outside-roots",
         "is-lock-file",
-        "restore-failed-named-folder",
+        "restore-failed-folder-name-from-the-host",
         "restore-failed-copy-gone",
-        "restore-failed-folder-name-not-shown",
+        "control-sign",
     ],
 )
 async def test_dispatch_of_file_write_errors_shows_the_fixed_sentence_and_no_path(
@@ -832,6 +821,8 @@ async def test_dispatch_of_file_write_errors_shows_the_fixed_sentence_and_no_pat
     assert _SAMPLE_FILE_NAME not in (result.error or "")
     assert _SAMPLE_FILE_NAME not in json.dumps(result.extras)
     assert _SAMPLE_FILE_NAME not in json.dumps(payload["error"])
+    assert _HOST_FOLDER_NAME not in result.model_dump_json()
+    assert _HOST_FOLDER_NAME not in json.dumps(payload)
 
 
 @pytest.mark.asyncio

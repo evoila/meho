@@ -317,62 +317,17 @@ async def test_file_write_passes_the_write_roots_to_the_script() -> None:
     assert "for root in /etc /var/lib /run /opt /srv /usr/local; do" in script
 
 
-def _real_folder_status(raw: bytes) -> str:
-    line = "===MEHO_WRITE_REAL_FOLDER===" + base64.b64encode(raw).decode()
-    return f"{line}\n===MEHO_WRITE_RESTORE_FAILED_FOLDER===\n"
-
-
 @pytest.mark.parametrize(
     "folder", ["/srv/app/release-a", "/etc", "/opt/app_1/conf.d", "/var/lib/a+b@c:d=e,f~g"]
 )
-def test_file_write_error_names_a_plain_real_folder(folder: str) -> None:
-    with pytest.raises(LinuxWriteOwnMessageError) as raised:
-        parse_file_write_output(
-            "/etc/app/conf.yaml",
-            _real_folder_status(f"{folder}\n".encode()),
-            5,
-            backup=False,
-            validated=True,
-        )
-    assert f"in the real folder of the file ({folder}), a folder has the name" in str(raised.value)
-
-
-@pytest.mark.parametrize(
-    "raw",
-    [
-        b"/srv/app/a folder with words\n",
-        b"/srv/app/two\nlines\n",
-        b"/srv/app/../../root\n",
-        b"/srv/./app\n",
-        b"//srv/app\n",
-        b"/srv/app/\n",
-        b"srv/app\n",
-        b"/\n",
-        b"\n",
-        b"/srv/app/$(id)\n",
-        b"/srv/app/\xff\n",
-        b"/" + b"a" * 4096 + b"\n",
-    ],
-)
-def test_file_write_error_does_not_show_a_real_folder_that_is_not_a_plain_path(raw: bytes) -> None:
-    with pytest.raises(LinuxWriteOwnMessageError) as raised:
-        parse_file_write_output(
-            "/etc/app/conf.yaml", _real_folder_status(raw), 5, backup=False, validated=True
-        )
-    assert str(raised.value) == (
-        "validate failed and the old content could not be put back: in the real folder of "
-        "the file, a folder has the name of the file now, and a file whose name starts with "
-        ".meho-keep. there holds the old content"
-    )
-
-
-def test_file_write_error_does_not_show_a_real_folder_line_that_is_not_base64() -> None:
-    stdout = "===MEHO_WRITE_REAL_FOLDER===/srv/app\n===MEHO_WRITE_REMOVE_FAILED===\n"
+def test_file_write_error_names_no_folder_from_the_host(folder: str) -> None:
+    stdout = f"{folder}\n===MEHO_WRITE_RESTORE_FAILED_FOLDER===\n"
     with pytest.raises(LinuxWriteOwnMessageError) as raised:
         parse_file_write_output("/etc/app/conf.yaml", stdout, 5, backup=False, validated=True)
     assert str(raised.value) == (
-        "validate failed and the new file could not be removed: in the real folder of the "
-        "file, MEHO has not checked what the file holds now"
+        "validate failed and the old content could not be put back: a folder has the name "
+        "of the file now, and in the folder that the path leads to, a file whose name starts "
+        "with .meho-keep. holds the old content"
     )
 
 

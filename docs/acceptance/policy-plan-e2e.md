@@ -20,7 +20,7 @@ It has two scripts:
 ## What it proves
 
 On a real install, with real logins and real systems, that MEHO answers as
-the plan says. One case for each cell of four tables:
+the plan says. One case for each cell of five tables:
 
 | Table | One case for each | What MEHO must answer |
 | --- | --- | --- |
@@ -28,8 +28,10 @@ the plan says. One case for each cell of four tables:
 | The hard limit | kind of caller, also with an agent rule, and for a service agent with a standing grant | a `destructive` call waits |
 | Who approves | role, risk level, and how the approver is related to the request | may approve, or may not |
 | The rule table | rule | an operation that fits the rule has at least the rule's level |
+| The level of an imported operation | stored level and level that the confirmed facts give | the level in force (not covered yet, see "The tables it reads") |
 
-For each case it checks, on every way in that can show it:
+For each case of the first four tables it checks, on every way in that
+can show it:
 
 - the answer: runs, waits or refused;
 - who may approve it;
@@ -40,6 +42,53 @@ does not show who may approve, or a request that does not show
 `may_approve`, is a failed line.
 
 The cases hold every expected answer. The runner holds none.
+
+## The tables it reads
+
+The generator reads five tables of the data file, by these names:
+
+| Name in the data file | Cells with the plan of release 0.50 |
+| --- | --- |
+| `default_policy` | 12 |
+| `hard_limit` | 6 |
+| `approve` | 80 |
+| `rule_table` | 16 |
+| `imported_level` | 16 |
+
+That is 130 cells. `scripts/tests/test_policy_plan_e2e.py` reads the
+cells of these five tables straight from the data file, and fails when a
+cell has no case.
+
+**The level of an imported operation (`imported_level`).** An imported
+operation is one that came from an API file. Each cell says the level in
+force for one stored level and one level that the confirmed facts give.
+Each cell has a case, and a changed cell changes its case. But the
+runner cannot run these cases yet, so each line is "not covered", with
+that reason, and the runner makes no call for it. Why: MEHO shows the
+stored level of an imported operation, but no answer of MEHO shows its
+confirmed facts. So a run cannot tell which cell an operation stands
+for. "Not covered" is never counted as passed. In CI,
+`backend/tests/test_policy_level.py::test_every_imported_level_cell_of_the_plan_is_what_the_level_code_gives`
+checks each of these cells against the level code.
+
+**Tables it does not read.** A change in one of these changes no case:
+
+- `high_risk` (the high-risk raise). A case needs a target with the mark
+  "high risk". The stand-in file has no place for such a target, and the
+  runner sets no mark.
+- `imported_no_preview` (an imported operation with no preview). Its
+  rows need the same proof as `imported_level`: the confirmed facts of
+  an operation, which no answer of MEHO shows.
+- `role_rules`, `knowledge_rules`, `missing_attribute`, `attributes` and
+  `attribute_rules`. They hold rules and texts, not cells with one
+  answer each.
+
+In CI, `backend/tests/test_policy_level.py` runs each row of
+`imported_no_preview` through the level code, and
+`backend/tests/test_policy_plan_tables.py` checks the shape of
+`high_risk` and its docs table.
+
+## The ways in
 
 The ways in, for each kind of caller:
 
@@ -126,6 +175,10 @@ case:
   the check is "not covered". When MEHO answers HTTP 401 and the runner
   renews the token, it reads the grants again before it sends the call
   once more.
+- For an MCP call, the MCP session of the token is open before the
+  grants are read. A renewed token opens a session of its own, so the
+  runner opens that session first and reads the grants after it. Only
+  `call_operation` itself follows the read.
 - For an MCP `preview_operation` check it reads them right before the
   preview, and again after MEHO answers. The preview counts only when a
   grant of the first read still covers the call in the second read. Both
@@ -145,6 +198,15 @@ not counted for this reason keeps the answer and its audit ID. When MEHO
 shows another kind (for example `principal_kind: user`), this holds also
 when the answer or the audit row differs from the plan: that line is
 "not covered", not failed. A read or a call that fails stays a failure.
+
+**A failed read comes first.** When the read of a call's request or of
+its audit row fails (for example with HTTP 503), the call line is
+"fail", and its note names the failed read, for example "the request of
+the call could not be read (HTTP 503)". This is decided before the kind
+of login is looked at. So a kind that an earlier request showed never
+makes such a line "not covered". The line keeps the answer and its
+audit ID. The same holds in the set-up of an agent-rule case, and for a
+"who approves" case that needs that request.
 
 When the proof fails, the case is "not covered", with the reason, for
 example "no active delete grant of callers.service_agent_with_grant
@@ -251,8 +313,9 @@ plan's default policy, so no run can cover them. This holds for the
 default policy only: an operation's own rule can make even a `safe` call
 wait (`backend/tests/test_policy_model.py::test_an_operation_rule_waits_for_every_caller_also_at_safe`). Their line has the result "proven by
 test", and its note names the tests in the repo that prove the cell. With
-the plan of release 0.50 these are 33 of the 114 cells, so a run can cover
-at most 81:
+the plan of release 0.50 these are 33 of the 130 cells. The 16 cells of
+the level of an imported operation are "not covered" (see "The tables it
+reads"). So a run can cover at most 81:
 
 - A Reader's own request, and its own agent's request (8 cells). A
   Reader's call never waits: a change is refused, and a plain read runs
@@ -563,8 +626,8 @@ an example until the first real run on a test install gives the record.
 
 ```text
 policy plan test, run policy-plan-e2e-1a2b3c4d, install https://meho.example.test
-cells: 114; ran and equal: 64; ran and different: 2; proven by test: 33; not covered: 15 (of these, differs from the test: 0)
-lines: pass 107, fail 2, differs from the test 0, proven by test 33, not covered 15
+cells: 130; ran and equal: 64; ran and different: 2; proven by test: 33; not covered: 31 (of these, differs from the test: 0)
+lines: pass 107, fail 2, differs from the test 0, proven by test 33, not covered 31
 requests of this run rejected at the end: 34; may still wait: 0
 [FAIL] default_policy:caution:service_agent (rest): expected wait, got run; audit row 3f0c...
 ```
@@ -595,7 +658,7 @@ The result file (`--out`) has one JSON line per case and way in:
 
 Some cells are never covered by this runner: a request that can never
 wait is "proven by test" (see above), and the console way (Task #7715)
-is "not covered". A request with nobody
+and the level of an imported operation are "not covered". A request with nobody
 known behind it is covered only when the stand-in file names a login
 for it under `requesters`. An agent-rule or standing-grant case is
 covered only when the runner proves the rule or the grant.

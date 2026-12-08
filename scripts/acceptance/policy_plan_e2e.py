@@ -32,10 +32,19 @@ target and the connector that MEHO's own preview of the call names
 (``connector_id``), of the kind MEHO reads for the operation (a delete
 grant for a ``destructive`` one). It reads the grants again for each REST
 and MCP check of the case; for a real call it reads them after the preview
-that prepares the call, right before it sends the call. A check counts
-only after MEHO itself says that the login is a service login (the
-``principal_kind`` of a request of that login). Anything else makes the
-case "not covered", with the reason.
+that prepares the call, right before it sends the call. For an MCP call the
+MCP session is open first, so only the call itself follows the read. A
+check counts only after MEHO itself says that the login is a service login
+(the ``principal_kind`` of a request of that login). Anything else makes
+the case "not covered", with the reason.
+
+A read of a call's request or of its audit row that fails makes the call
+line "fail", with the failed read named. That is decided before the kind of
+login is looked at.
+
+A case of the table ``imported_level`` (the level of an imported operation)
+is "not covered": no answer of MEHO shows the confirmed facts of an imported
+operation, so a run cannot tell which cell an operation stands for.
 
 A "who approves" case whose request can never wait (the cases say so) is
 "proven by test": no run can cover it, and its note names the tests in the
@@ -169,6 +178,14 @@ ABOVE_LIMIT = "model:above_limit_waits"
 #: Why an explain line of an operation with parameters is not covered: explain
 #: asks about a call with no parameters, so it cannot ask the same call.
 EXPLAIN_PARAMS = "not covered: meho policy explain cannot send the call's parameters"
+
+#: Why every case of the table ``imported_level`` is not covered. MEHO shows the
+#: stored level of an imported operation, but not its confirmed facts.
+IMPORTED_LEVEL = (
+    "not covered: the runner cannot run this case yet: no answer of MEHO shows the "
+    "confirmed facts of an imported operation, so a run cannot tell which cell an "
+    "operation stands for"
+)
 
 #: The shapes of the fields a result line takes from an answer of MEHO.
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -668,9 +685,14 @@ class Runner:
 
         *before_send* gets the good preview that prepares the call, and runs
         right before each attempt of the call: nothing else is sent in
-        between. This holds also for the one attempt more after MEHO answered
-        HTTP 401 and the token was renewed. When it gives a reason, the call
-        is not sent (``{"sent": False, "stopped": <the reason>}``).
+        between. For an MCP call the MCP session of the token is opened
+        first, so only ``call_operation`` follows the check. This holds also
+        for the one attempt more after MEHO answered HTTP 401 and the token
+        was renewed. When it gives a reason, the call is not sent
+        (``{"sent": False, "stopped": <the reason>}``).
+
+        ``unread`` in the answer says why the read of the call's request
+        failed; None when it did not fail.
         """
         if not op.may_run:
             return {"sent": False, "why": f"the stand-in file does not let {op.op_id} run"}
@@ -692,16 +714,11 @@ class Runner:
             except RenewalError:
                 self.open_refs.pop(ref, None)
                 raise
-            stopped = before_send(preview.body) if before_send is not None else None
-            if stopped is not None:
-                # No attempt before this one was taken: no request can come from it.
-                self.open_refs.pop(ref, None)
-                return {"sent": False, "stopped": stopped}
-            self.open_refs[ref] = login.name
-            if way == "mcp":
-                answer = self.install.mcp(token, "call_operation", body, ref)
-            else:
-                answer = self.install.rest("POST", "/api/v1/operations/call", token, body, ref)
+            check = None if before_send is None else lambda: before_send(preview.body)
+            taken = self._attempt(login, token, way, body, ref, check)
+            if isinstance(taken, str):
+                return {"sent": False, "stopped": taken}
+            answer = taken
             if answer.code != 401 or not key.can_renew or attempt == 2:
                 break
             # HTTP 401: the call was not taken. Renew once, then check and send again.
@@ -709,7 +726,7 @@ class Runner:
             key.renew()
         reply = answer.body if isinstance(answer.body, dict) else {}
         # Every answer, good or failed, may name the request that the call saved.
-        request = self._collect(reply, ref, login)
+        request, unread = self._collect(reply, ref, login)
         clear = _good(answer, _GOOD_CALL) and answer_word(reply.get("status")) in ("run", "refused")
         # A known role limit: MEHO refused the call before it made any request.
         if clear or (_limit(answer) and request is None):
@@ -721,20 +738,56 @@ class Runner:
             "code": answer.code,
             "error": answer.error,
             "request": request,
+            "unread": unread,
         }
 
-    def _collect(self, reply: dict[str, Any], ref: str, login: Login) -> str | None:
+    def _attempt(
+        self,
+        login: Login,
+        token: str,
+        way: str,
+        body: dict[str, Any],
+        ref: str,
+        check: Callable[[], str | None] | None,
+    ) -> Reply | str:
+        """One attempt of a call: MEHO's answer; or why *check* stopped it (a text).
+
+        For an MCP call the MCP session of *token* is opened first: a renewed
+        token starts a session of its own. *check* runs after that, so only
+        the call itself follows it. When the session does not start, the
+        call is not sent, and the answer is the reply of the failed step.
+        """
+        start_failed = self.install.mcp_open(token) if way == "mcp" else None
+        if start_failed is None and check is not None:
+            stopped = check()
+            if stopped is not None:
+                # No attempt before this one was taken: no request can come from it.
+                self.open_refs.pop(ref, None)
+                return stopped
+        self.open_refs[ref] = login.name
+        if start_failed is not None:
+            return start_failed
+        if way == "mcp":
+            return self.install.mcp(token, "call_operation", body, ref)
+        return self.install.rest("POST", "/api/v1/operations/call", token, body, ref)
+
+    def _collect(
+        self, reply: dict[str, Any], ref: str, login: Login
+    ) -> tuple[str | None, str | None]:
         """The one place that collects the request IDs of the run's own calls.
 
         It reads every answer of a call, good or failed. A request is this
         run's only when a read shows the call's own work reference; only then
         may the cleanup reject it. A call without such a request keeps its work
         reference open: a ``[left]`` line.
+
+        It gives the request ID (None when the call has no request of this
+        run), and why the read of the request failed (None when it did not).
         """
         extras = reply.get("extras")
         request = extras.get("approval_request_id") if isinstance(extras, dict) else None
         if not isinstance(request, str) or not _UUID.fullmatch(request):
-            return None
+            return None, None
         read = self.install.rest("GET", f"/api/v1/approvals/{quote(request)}", self.s.admin.key)
         if not read.ok or read.body.get("work_ref") != ref:
             self.left.append(
@@ -742,12 +795,13 @@ class Runner:
                 f"but a read does not show the call's work reference {ref} "
                 f"({_http(read)}); not rejected"
             )
-            return None
+            unread = f"the request of the call could not be read ({_http(read)})"
+            return None, None if read.ok else unread
         self.requests[request] = login.name
         self.people_known[request] = read.body.get("people_behind_known")
         self._kinds[login.name] = read.body.get("principal_kind")
         self.open_refs.pop(ref, None)
-        return request
+        return request, None
 
     def audit_row(
         self, reply: dict[str, Any], ref: str, op: Operation
@@ -848,6 +902,9 @@ class Runner:
             ), None
         if not _good(answer, _GOOD_CALL):
             return _Failed(f"{where}: {_call_problem(answer)}"), None
+        if sent["unread"]:
+            # A read that failed is a fault, whatever the call answered.
+            return _Failed(f"{where}: {sent['unread']}"), None
         row, lookup_failed = self.audit_row(sent["reply"], sent["ref"], op)
         if isinstance(lookup_failed, _RoleLimit):
             # Also the admin's read of the audit row: a role limit is not a fault here.
@@ -1072,12 +1129,13 @@ class Runner:
         """One check of a standing-grant case: it counts only with the grant, read for this check.
 
         A real call: the grants are read after the preview that prepares the
-        call, right before each attempt of the call; without a grant the call
-        is not sent. A preview: the grants are read right before it, and
-        again after it; the preview counts only when a grant of the first
-        read still covers the call then. Both reads are matched with the
-        connector the preview names. The check counts only when MEHO itself
-        says that the login is a service login.
+        call, right before each attempt of the call (for an MCP call, after
+        its MCP session is open); without a grant the call is not sent. A
+        preview: the grants are read right before it, and again after it;
+        the preview counts only when a grant of the first read still covers
+        the call then. Both reads are matched with the connector the preview
+        names. The check counts only when MEHO itself says that the login is
+        a service login.
         """
         if way == "mcp_preview":
             read = self._read_grants(key, login, op)
@@ -1151,9 +1209,13 @@ class Runner:
         *not_counted* gets the line once MEHO answered and its audit row was
         read; its reason makes the line "not covered". The line keeps what
         MEHO answered and its audit ID. A call or a read that failed stays a
-        failure.
+        failure: a failed read of the call's request fails the line first,
+        and so does a failed read of its audit row. *not_counted* is not
+        asked then.
         """
         reply = sent["reply"]
+        if sent["unread"]:
+            line.fail(sent["unread"])
         # What MEHO already wrote stays on the line, also when the call failed:
         # the call's own audit ID first, then the row's.
         given = reply.get("audit_id")
@@ -1167,21 +1229,16 @@ class Runner:
         if not _good(Reply(sent["code"], reply), _GOOD_CALL):
             line.fail(_call_problem(Reply(sent["code"], reply, sent["error"])))
             return line
-        request = sent["request"]
-        self._made[(login.name, "token", level)] = (request, answer_word(reply.get("status")))
+        self._made[(login.name, "token", level)] = _made_of(sent)
         _check_answer(line, Reply(200, reply), "status")
         if row is None:
             if not lookup_failed:
                 line.fail("no audit row found for the call")
             return line
-        line.got["rule"] = shape(row.get("policy_rule"), pattern=_RULE)
-        line.got["caller_kind"] = shape(row.get("caller_kind"), _KINDS)
-        for key in ("rule", "caller_kind"):
-            if line.expected[key] is None:
-                line.note = "the rule name is not covered: the model names no rule for this answer"
-            elif line.got[key] != line.expected[key]:
-                line.fail(f"audit row {key}: expected {line.expected[key]}, got {line.got[key]}")
-        why = not_counted(line) if not_counted is not None else None
+        _check_audit_row(line, row)
+        if sent["unread"] or not_counted is None:
+            return line
+        why = not_counted(line)
         return line if why is None else line.not_covered(why)
 
     def _explain(self, line: Line, caller: str, login: Login, op: Operation) -> Line:
@@ -1327,7 +1384,7 @@ class Runner:
                 answer = Reply(sent["code"], error=sent["error"])
                 self._made[key] = (None, _Failed(f"the call {_answered(answer)}"))
             else:
-                self._made[key] = (sent["request"], answer_word(sent["reply"].get("status")))
+                self._made[key] = _made_of(sent)
         request, answer = self._made[key]
         if request is None:
             if isinstance(answer, _Failed) or answer.startswith("not sent"):
@@ -1359,6 +1416,39 @@ class Runner:
         elif self.levels.index(level) < self.levels.index(least):
             line.fail(f"level {level} is below {least}")
         return [line]
+
+    # --- the level of an imported operation -----------------------------------------
+
+    def _case_imported_level(self, case: dict[str, Any]) -> list[Line]:
+        """Not covered, for every case: see :data:`IMPORTED_LEVEL`. No call is made."""
+        line = Line(case["id"], "rest_preview", dict(case["expect"]))
+        return [line.not_covered(IMPORTED_LEVEL)]
+
+
+def _check_audit_row(line: Line, row: dict[str, Any]) -> None:
+    """Compare the rule and the kind of caller of the audit row *row* with what *line* expects.
+
+    A line that already failed keeps the note that says why.
+    """
+    line.got["rule"] = shape(row.get("policy_rule"), pattern=_RULE)
+    line.got["caller_kind"] = shape(row.get("caller_kind"), _KINDS)
+    for key in ("rule", "caller_kind"):
+        if line.expected[key] is None:
+            if line.result != FAIL:
+                line.note = "the rule name is not covered: the model names no rule for this answer"
+        elif line.got[key] != line.expected[key]:
+            line.fail(f"audit row {key}: expected {line.expected[key]}, got {line.got[key]}")
+
+
+def _made_of(sent: dict[str, Any]) -> tuple[str | None, str]:
+    """What a sent call with a good answer made: its request and its answer word.
+
+    When the read of its request failed, there is no request, and the second
+    part is that fault.
+    """
+    if sent["unread"]:
+        return None, _Failed(sent["unread"])
+    return sent["request"], answer_word(sent["reply"].get("status"))
 
 
 def _ruled_cell(

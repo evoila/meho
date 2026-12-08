@@ -2,13 +2,24 @@
 
 Each connector, operation group and operation can carry:
 
-- a **category**, for example `network` or `storage`;
+- a **category**: a name for the area of work of the operation, for
+  example `network` or `storage`;
 - **labels**: free `key=value` text;
 - a **risk level** that is higher than the one in the code;
 - an **"always wait"** mark: every call waits for approval.
 
 An operation takes the values of its group, and a group the values of its
 connector, unless they are set lower down.
+
+A category is used for two things. A `routing` entry can match on it, so
+it helps to decide who may approve a change that waits. And an agent and
+a person see it: in a `search_operations` hit, in the call contract and
+on an approval request. A category never raises or lowers a risk level,
+and it never decides by itself whether a call runs or waits.
+
+Since release 0.50, the `risk` key of an entry no longer decides whether
+a call runs or waits. The level in force decides: the level the operation
+was registered with and the stored raises ("The floors come last" below).
 
 All of this is behind the switch `POLICY_CLASSIFICATION` (Helm
 `config.policy.classification`). It is **off by default**. When it is off,
@@ -165,6 +176,17 @@ the call contract and the console all read `effective_policy_map`, so they
 show the same values. The returned `EffectivePolicy` carries `category`,
 `labels`, `rule_ref` and `always_wait`.
 
+This is the level MEHO shows, for example in a search hit and in the call
+contract. It is not the level that decides a call. Since release 0.50 the
+call decision (`decide_call` in `operations/decide_call.py`) reads the
+level in force (`call_level` in `operations/call_level.py`). It starts
+from the level the operation was registered with and adds the stored
+raises of the install and the tenant (`meho connector edit-op`). It never
+counts the `risk` of a classification entry. See [policy.md](policy.md),
+"The level in force" and "The decision of a call".
+`_with_classification` only copies the category into the result: the
+category takes no part in the level or in the approval.
+
 ## Where a person and an agent see it
 
 While the switch is on:
@@ -212,8 +234,10 @@ then entries by group do not match it.
 
 ## Changing a classification is a change of rights
 
-A category decides who may approve. So a change of a category, labels or
-the "always wait" mark is a change of rights.
+A category decides who may approve: a `routing` entry can match on it.
+So a change of a category, labels or the "always wait" mark is a change
+of rights. A category never raises or lowers a risk level, and it never
+decides by itself whether a call runs or waits.
 
 The change is the operation `policy.classify` on the connector
 `policy-registry-1.x` (`connectors/policy/`):

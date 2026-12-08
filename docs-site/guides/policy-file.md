@@ -105,6 +105,38 @@ classifications:
 - `labels` follow the same rules as a single label change: at most 32
   labels, a key of 1 to 63 characters, a value of 1 to 255 characters.
 
+## What a category is
+
+A category is a name for the area of work of an operation, for example
+`network` or `storage`. An operation that no entry gives a category has
+the default category, `other`.
+
+MEHO uses a category for three things:
+
+- **Who may approve.** A `routing` entry can match on a category. So the
+  category helps to decide who may approve a change that waits (see
+  [Who approves: routing](#who-approves-routing)). The install's routing
+  is checked with the category that the install's file alone gives the
+  operation.
+- **What an agent sees.** An agent sees the category and the labels in a
+  `search_operations` hit and in the call contract of an operation.
+- **What a person sees.** A person sees the category on an approval
+  request.
+
+A category never does these two things:
+
+- It never raises or lowers a risk level.
+- It never decides by itself whether a call runs or waits.
+
+Two things set the risk level of a call since release 0.50: the level of
+the operation in MEHO's code, and the stored raises
+(`meho connector edit-op`). The `risk` key of a classification entry no
+longer decides whether a call runs or waits.
+
+A `bindings` entry also has `categories` (see
+[Which login group is which team](#which-login-group-is-which-team)).
+MEHO stores them, but it does not read them yet.
+
 ## Who approves: routing
 
 The `routing` section says which login groups may approve a change that

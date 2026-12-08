@@ -1,22 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""An MCP fetch of an approved secret reveal is refused and uses up nothing.
+"""On MCP, ``call_operation`` with ``approval_request_id`` gives no secret value.
 
-``call_operation(connector_id, op_id, approval_request_id)``, behind the
-``MCP_REVEAL_FETCH`` switch (off by default), runs nothing for an approved
-``reveal_secret`` request: the answer is the fixed sentence and the address
-of the web console. These tests check:
+The input reads the state of the caller's own approval request, behind the
+``MCP_OWN_REQUEST_STATUS`` switch (off by default). An approved request
+stored with ``reveal_secret`` runs only on its value page in the web
+console. So for such a request that has not run yet, the call is refused
+with the fixed sentence and the address of the web console. These tests
+check:
 
-* with the switch off, ``call_operation`` lists no such input and no text
-  about it, and a call that sends it is refused as bad input;
-* with it on, an MCP fetch is refused, also a second time; nothing is
-  used up, and the value page still gives the value;
-* a wrong operation, extra inputs, another person and an agent are refused
-  and do not use up the one-time permission;
-* a person's ``reveal_secret: true`` on a plain read does not run, with the
-  switch on or off: it is refused, and its HTTP answer does not say
-  no-store, as the same call without ``reveal_secret``;
+* with the status switch off, ``call_operation`` lists no such input, and a
+  call that sends it is refused as bad input;
+* with it on, the call is refused, also a second time; each try writes one
+  audit row, nothing is used up, and the value page still gives the value;
+* the install variable of the removed MCP fetch changes nothing, on or off;
+* an approved request for a new credential is refused the same way;
+* a wrong operation, another person and an agent are refused and do not use
+  up the one-time permission;
+* a person's ``reveal_secret: true`` on a plain read does not run: it is
+  refused, and its HTTP answer does not say no-store, as the same call
+  without ``reveal_secret``;
 * a reveal call cannot run in the background: ``reveal_secret: true``
   with ``async: true`` is refused as bad input, and no run starts.
 """
@@ -35,13 +39,17 @@ from sqlalchemy import func, select
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import OperationRun
+from meho_backplane.db.models import AuditLog, OperationRun
 from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.operations import _validate, reset_dispatcher_caches
 from meho_backplane.operations._secret_values import REVEAL_NOT_IN_BACKGROUND
-from meho_backplane.operations.reveal_console_only import REVEAL_RULE_TEXT, reveal_refusal_text
-from meho_backplane.settings import get_settings
+from meho_backplane.operations.reveal_console_only import (
+    AGENT_REVEAL_REFUSED_TEXT,
+    REVEAL_RULE_TEXT,
+    reveal_refusal_text,
+)
+from meho_backplane.settings import Settings, get_settings
 from tests._reveal_fetch_helpers import (
     CONNECTOR_ID,
     MINT_OP,
@@ -53,7 +61,6 @@ from tests._reveal_fetch_helpers import (
     register_mint_op,
     register_plain_read,
     register_vault_read,
-    run_without_value,
 )
 from tests.mcp_test_fixtures import (
     build_operator,
@@ -65,6 +72,10 @@ from tests.mcp_test_fixtures import (
 #: The person who asked, on the default working surface (no ``mcp:admin``).
 _REQUESTER = build_operator(TenantRole.OPERATOR, scopes=frozenset())
 
+#: The install variable of the removed MCP fetch. MEHO no longer reads it.
+#: The name is put together here, so a search for it finds no code.
+_REMOVED_VARIABLE = "_".join(("MCP", "REVEAL", "FETCH"))
+
 
 class _Caller:
     """The operator the MCP route sees; a test can switch it."""
@@ -72,9 +83,13 @@ class _Caller:
     operator: Operator = _REQUESTER
 
 
-def _switch(monkeypatch: pytest.MonkeyPatch, *, on: bool, short: bool = False) -> None:
-    monkeypatch.setenv("MCP_REVEAL_FETCH", "true" if on else "false")
-    monkeypatch.setenv("MCP_SHORT_TOOL_TEXTS", "true" if short else "false")
+def _switch(
+    monkeypatch: pytest.MonkeyPatch, *, status: bool = True, removed: str | None = None
+) -> None:
+    """Set the status switch, and the removed variable when *removed* is given."""
+    monkeypatch.setenv("MCP_OWN_REQUEST_STATUS", "true" if status else "false")
+    if removed is not None:
+        monkeypatch.setenv(_REMOVED_VARIABLE, removed)
     get_settings.cache_clear()
 
 
@@ -108,7 +123,7 @@ async def vault_read(client: TestClient) -> AsyncIterator[None]:
     reset_dispatcher_caches()
 
 
-def _fetch(client: TestClient, request_id: UUID, **overrides: Any) -> Any:
+def _call(client: TestClient, request_id: UUID, **overrides: Any) -> Any:
     arguments = {
         "connector_id": CONNECTOR_ID,
         "op_id": READ_OP,
@@ -141,9 +156,21 @@ async def _value_still_there(request_id: UUID) -> None:
     assert result.result["data"]["password"] == SECRET_VALUE
 
 
+async def _audit_outcomes(path: str, request_id: UUID) -> list[Any]:
+    """The outcomes of the audit rows with *path* that name *request_id*."""
+    async with get_sessionmaker()() as session:
+        rows = (await session.scalars(select(AuditLog).where(AuditLog.path == path))).all()
+    return [
+        row.payload.get("outcome")
+        for row in rows
+        if str(row.payload.get("approval_request_id")) == str(request_id)
+    ]
+
+
 def _refusal(response: Any) -> dict[str, Any]:
     assert response.status_code == 200, response.text
     assert "pragma" not in response.headers
+    assert response.headers.get("cache-control") != "no-store"
     assert SECRET_VALUE not in response.text
     result = response.json()["result"]
     assert result["isError"] is True
@@ -152,16 +179,21 @@ def _refusal(response: Any) -> dict[str, Any]:
     return structured
 
 
+def test_the_setting_of_the_removed_fetch_is_gone() -> None:
+    assert _REMOVED_VARIABLE.lower() not in Settings.model_fields
+
+
 @pytest.mark.usefixtures("vault_read")
-async def test_switch_off_lists_nothing_and_refuses_the_input(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("removed", [None, "true", "false"], ids=["unset", "on", "off"])
+async def test_status_switch_off_lists_nothing_and_refuses_the_input(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, removed: str | None
 ) -> None:
-    _switch(monkeypatch, on=False)
+    _switch(monkeypatch, status=False, removed=removed)
     listed = _listed_call_operation(client)
     assert "approval_request_id" not in str(listed)
 
     request_id = await approved_reveal(_REQUESTER)
-    response = _fetch(client, request_id)
+    response = _call(client, request_id)
 
     assert response.status_code == 200, response.text
     body = response.json()
@@ -172,76 +204,62 @@ async def test_switch_off_lists_nothing_and_refuses_the_input(
 
 
 @pytest.mark.usefixtures("vault_read")
-@pytest.mark.parametrize("short", [False, True], ids=["full-text", "short-text"])
-async def test_switch_on_lists_the_input_and_its_text(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, short: bool
+@pytest.mark.parametrize("removed", [None, "true", "false"], ids=["unset", "on", "off"])
+async def test_an_approved_secret_request_is_refused_and_uses_up_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, removed: str | None
 ) -> None:
-    _switch(monkeypatch, on=True, short=short)
+    _switch(monkeypatch, removed=removed)
+    request_id = await approved_reveal(_REQUESTER)
+
+    for _ in range(2):
+        refused = _refusal(_call(client, request_id))
+        assert refused["extras"]["error_code"] == "reveal_console_only"
+        assert refused["extras"]["approval_request_id"] == str(request_id)
+        assert refused["error"] == f"reveal_console_only: {reveal_refusal_text()}"
+        assert refused.get("result") is None
+    # One row per try, and no row of a read of the stored result.
+    assert await _audit_outcomes("approval.status", request_id) == ["reveal_console_only"] * 2
+    assert await _audit_outcomes("approval.result", request_id) == []
+    assert await _audit_outcomes("approval.reveal", request_id) == []
+    await _value_still_there(request_id)
+
+
+@pytest.mark.usefixtures("vault_read")
+async def test_the_tool_text_promises_no_value(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _switch(monkeypatch, removed="true")
     listed = _listed_call_operation(client)
     text = listed["inputSchema"]["properties"]["approval_request_id"]["description"]
-    assert "is refused and runs nothing" in text
-    assert REVEAL_RULE_TEXT in text
-    # The tool text promises no fetch: no value, no time window.
+    assert "MEHO runs nothing" in text
     assert "returns the value" not in str(listed)
     assert "minutes of the approval" not in str(listed)
 
 
 @pytest.mark.usefixtures("vault_read")
-async def test_an_mcp_fetch_is_refused_and_uses_up_nothing(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _switch(monkeypatch, on=True)
-    request_id = await approved_reveal(_REQUESTER)
-
-    for _ in range(2):
-        refused = _refusal(_fetch(client, request_id))
-        assert refused["extras"]["error_code"] == "reveal_console_only"
-        assert refused["extras"]["approval_request_id"] == str(request_id)
-        assert refused["error"] == f"reveal_console_only: {reveal_refusal_text()}"
-    await _value_still_there(request_id)
-
-
-@pytest.mark.usefixtures("vault_read")
-async def test_a_fetch_of_a_new_credential_shows_no_value(
+async def test_an_approved_request_for_a_new_credential_shows_no_value(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An approved reveal of an operation that makes a new credential is refused too."""
-    _switch(monkeypatch, on=True)
+    _switch(monkeypatch)
     # The stand-in takes no store place: the real operation's params check is not under test.
     monkeypatch.delitem(_validate._PARAMS_CHECKS, MINT_OP, raising=False)
     request_id = await approved_reveal(_REQUESTER, None)
 
-    refused = _refusal(_fetch(client, request_id, op_id=MINT_OP))
+    refused = _refusal(_call(client, request_id, op_id=MINT_OP))
     assert refused["extras"]["error_code"] == "reveal_console_only"
-
-
-@pytest.mark.usefixtures("vault_read")
-@pytest.mark.parametrize("how", ["failed", "refused"])
-async def test_a_fetch_whose_run_gives_no_value_keeps_usual_headers(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, how: str
-) -> None:
-    """The approved run ends with an error or is refused: no value, no no-store."""
-    _switch(monkeypatch, on=True)
-    request_id = await run_without_value(monkeypatch, _REQUESTER, how)
-
-    response = _fetch(client, request_id)
-    assert response.status_code == 200, response.text
-    assert response.json()["result"]["structuredContent"]["status"] != "ok"
-    assert SECRET_VALUE not in response.text
-    assert "pragma" not in response.headers
-    assert response.headers.get("cache-control") != "no-store"
 
 
 @pytest.mark.usefixtures("vault_read")
 async def test_a_wrong_operation_is_refused_and_keeps_the_permission(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _switch(monkeypatch, on=True)
+    _switch(monkeypatch)
     request_id = await approved_reveal(_REQUESTER)
 
-    refused = _refusal(_fetch(client, request_id, op_id="vault.kv.list"))
+    refused = _refusal(_call(client, request_id, op_id="vault.kv.list"))
 
-    assert refused["extras"]["error_code"] == "reveal_wrong_operation"
+    assert refused["extras"]["error_code"] == "request_wrong_operation"
     await _value_still_there(request_id)
 
 
@@ -254,85 +272,54 @@ async def test_a_wrong_operation_is_refused_and_keeps_the_permission(
 async def test_extra_inputs_are_refused_as_bad_input(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any]
 ) -> None:
-    _switch(monkeypatch, on=True)
+    _switch(monkeypatch)
     request_id = await approved_reveal(_REQUESTER)
 
-    response = _fetch(client, request_id, **extra)
+    response = _call(client, request_id, **extra)
 
     body = response.json()
     assert body["error"]["code"] == -32602, body
-    assert body["error"]["data"]["reason"] == "reveal_fetch_extra_inputs"
+    assert SECRET_VALUE not in response.text
     await _value_still_there(request_id)
 
 
 @pytest.mark.usefixtures("vault_read")
-async def test_a_bad_request_id_is_refused_as_bad_input(
+async def test_another_person_gets_the_not_found_answer(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _switch(monkeypatch, on=True)
-    response = post_mcp(
-        client,
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": "call_operation",
-                "arguments": {
-                    "connector_id": CONNECTOR_ID,
-                    "op_id": READ_OP,
-                    "approval_request_id": "not-a-uuid",
-                },
-            },
-        },
-    )
-    assert response.json()["error"]["code"] == -32602
-
-
-@pytest.mark.usefixtures("vault_read")
-async def test_an_unknown_request_is_refused(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _switch(monkeypatch, on=True)
-    refused = _refusal(_fetch(client, UUID("00000000-0000-0000-0000-000000006273")))
-    assert refused["extras"]["error_code"] == "approval_request_not_found"
-
-
-@pytest.mark.usefixtures("vault_read")
-@pytest.mark.parametrize(
-    ("caller", "error_code"),
-    [
-        (_REQUESTER.model_copy(update={"sub": "someone-else"}), "not_request_owner"),
-        (
-            _REQUESTER.model_copy(update={"principal_kind": PrincipalKind.AGENT}),
-            "reveal_agent_refused",
-        ),
-    ],
-    ids=["another-person", "agent"],
-)
-async def test_another_person_or_an_agent_is_refused(
-    client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
-    caller: Operator,
-    error_code: str,
-) -> None:
-    _switch(monkeypatch, on=True)
+    _switch(monkeypatch)
     request_id = await approved_reveal(_REQUESTER)
-    _Caller.operator = caller
+    _Caller.operator = _REQUESTER.model_copy(update={"sub": "someone-else"})
 
-    response = _fetch(client, request_id)
+    refused = _refusal(_call(client, request_id))
 
-    assert _refusal(response)["extras"]["error_code"] == error_code
+    assert refused["extras"]["error_code"] == "approval_request_not_found"
+    assert reveal_refusal_text() not in refused["error"]
     await _value_still_there(request_id)
 
 
 @pytest.mark.usefixtures("vault_read")
-@pytest.mark.parametrize("switch_on", [False, True], ids=["switch-off", "switch-on"])
+async def test_an_agent_gets_the_agent_refusal(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _switch(monkeypatch)
+    request_id = await approved_reveal(_REQUESTER)
+    _Caller.operator = _REQUESTER.model_copy(update={"principal_kind": PrincipalKind.AGENT})
+
+    refused = _refusal(_call(client, request_id))
+
+    assert refused["extras"]["error_code"] == "agent_reveal_refused"
+    assert refused["error"] == f"agent_reveal_refused: {AGENT_REVEAL_REFUSED_TEXT}"
+    await _value_still_there(request_id)
+
+
+@pytest.mark.usefixtures("vault_read")
+@pytest.mark.parametrize("removed", ["false", "true"], ids=["off", "on"])
 @pytest.mark.parametrize("reveal", [True, False], ids=["reveal", "no-reveal"])
 async def test_a_token_call_never_says_no_store(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, reveal: bool, switch_on: bool
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, reveal: bool, removed: str
 ) -> None:
-    _switch(monkeypatch, on=switch_on)
+    _switch(monkeypatch, removed=removed)
     params: dict[str, Any] = {"reveal_secret": True} if reveal else {}
     response = post_mcp(
         client,
@@ -355,11 +342,10 @@ async def test_a_token_call_never_says_no_store(
 
 
 @pytest.mark.usefixtures("vault_read")
-@pytest.mark.parametrize("switch_on", [False, True], ids=["switch-off", "switch-on"])
 async def test_a_reveal_call_cannot_run_in_the_background(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, switch_on: bool
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _switch(monkeypatch, on=switch_on)
+    _switch(monkeypatch)
     async with get_sessionmaker()() as session:
         before = await session.scalar(select(func.count()).select_from(OperationRun))
     response = post_mcp(

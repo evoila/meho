@@ -11,9 +11,15 @@ import (
 	"github.com/evoila/meho/cli/internal/output"
 )
 
+// showValueStep says what the person who asked does to run an approved
+// request that shows secret values. It is the one way to the value, and
+// the words are those of the approve answer of the backplane
+// (SHOW_VALUE_STEP in operations/approved_reveal.py).
+const showValueStep = `presses "Show value" on its value page in the web console`
+
 // revealNotice is the line every approval view prints when the requester
 // asked for the hidden values of the answer (reveal_secret: true).
-const revealNotice = "Hidden values: approving runs nothing. It runs once, when the requester gets the secret values."
+const revealNotice = "Hidden values: approving runs nothing. It runs once, when the requester " + showValueStep + "."
 
 // dispatchWaitingForRequester is the dispatch_status of an approve of a
 // request that shows secret values (a read, or an operation that creates a
@@ -36,12 +42,12 @@ func viewWaitsForRequester(d *api.ApprovalRequestView) bool {
 		d.ResultState != nil && *d.ResultState == api.ApprovalResultStateNotStarted
 }
 
-// revealWay names the one way that gives the value of the approved reveal
-// id: the value page of the web console. MEHO returns a secret value only
-// there, for every operation. The command line does not know the address
-// of the console, so it names the path of the page.
-func revealWay(id string) string {
-	return fmt.Sprintf("on the value page of the web console, /ui/secret-values/%s", output.SafeText(id))
+// showValueStepFor is showValueStep with the value page of the approved
+// reveal id, as the approve answer of the backplane writes it. MEHO returns
+// a secret value only there, for every operation. The command line does not
+// know the address of the console, so it names the path of the page.
+func showValueStepFor(id string) string {
+	return fmt.Sprintf("%s (`/ui/secret-values/%s`)", showValueStep, output.SafeText(id))
 }
 
 // requesterFetchNote says what happens after the approve of such a request.
@@ -56,8 +62,8 @@ func requesterFetchNote(id string, d *api.ApprovalRequestView) string {
 			"run_approved_request in POST /api/v1/operations/call. Only they get the answer.", safe)
 	}
 	return fmt.Sprintf("Approved. The operation did not run. It runs once, when the person who asked "+
-		"gets the value, within the time limit (15 minutes by default), %s. After the "+
-		"time limit, they must ask again.", revealWay(id))
+		"%s, within the time limit (15 minutes by default). After the "+
+		"time limit, they must ask again.", showValueStepFor(id))
 }
 
 // approvedStep is the next step after the approve of such a request: the

@@ -244,6 +244,10 @@ def test_in_order_window_marks_only_the_reveal_step() -> None:
 
     assert response.status_code == 200, response.text
     assert response.text.count(_STEP_MARK) == 1
+    # The note of the step names the one way to the value: the button on the value page.
+    page = html.unescape(response.text)
+    assert f"It runs once, when the requester {SHOW_VALUE_STEP}." in page
+    assert "gets the hidden values" not in page
 
 
 # ---------------------------------------------------------------------------

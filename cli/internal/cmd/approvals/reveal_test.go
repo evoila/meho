@@ -35,6 +35,31 @@ func TestApprovePromptNamesAReveal(t *testing.T) {
 	}
 }
 
+// TestRevealTextsNameOnlyTheButtonOnTheValuePage: the line of every
+// approval view and the note after an approve say the same step as the
+// approve answer of the backplane, and name no other way to the value.
+func TestRevealTextsNameOnlyTheButtonOnTheValuePage(t *testing.T) {
+	step := `presses "Show value" on its value page in the web console`
+	if showValueStep != step {
+		t.Fatalf("the step must use the words of the approve answer; got %q", showValueStep)
+	}
+	note := requesterFetchNote(stubID, nil)
+	texts := map[string]string{"view line": revealNotice, "note": note, "help": inOrderHelp}
+	for name, text := range texts {
+		if !strings.Contains(text, step) {
+			t.Errorf("%s must name the button on the value page; got %q", name, text)
+		}
+		for _, gone := range []string{"/api/v1/", "POST", "meho secret", "call_operation", "MCP", "gets the"} {
+			if strings.Contains(text, gone) {
+				t.Errorf("%s must name only the value page, not %q; got %q", name, gone, text)
+			}
+		}
+	}
+	if !strings.Contains(note, step+" (`/ui/secret-values/"+stubID+"`)") {
+		t.Errorf("the note must name the value page of the request; got %q", note)
+	}
+}
+
 func TestNoRevealLineWithoutTheFlag(t *testing.T) {
 	for name, flag := range map[string]*bool{"absent": nil, "false": new(bool)} {
 		d := newApprovalView(t, "pending", "")

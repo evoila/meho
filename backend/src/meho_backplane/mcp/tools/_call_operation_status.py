@@ -12,11 +12,6 @@ follow that request. This module adds one:
 * Only with the switch ``MCP_OWN_REQUEST_STATUS`` on (off by default). With
   it off, :func:`status_for_settings` leaves the input and its text out of
   ``call_operation``, so the input check refuses it.
-* With ``MCP_REVEAL_FETCH`` also on, the handler first looks up the request
-  to see if it is the caller's own approved secret reveal
-  (:func:`is_approved_reveal`). That lookup only picks the path: it writes
-  no audit row and its result is not sent. A reveal goes to the fetch. Every
-  other request comes here, and the checks below begin.
 * Only ``connector_id``, ``op_id`` and ``approval_request_id`` may be sent.
   Any other input is refused as bad input (``-32602``). This is the first
   check of this module, so the request is not read for the answer and no
@@ -33,12 +28,19 @@ follow that request. This module adds one:
      inside the list, else ``connector_not_allowed``;
   3. ``connector_id`` and ``op_id`` are the ones of the request, else
      ``request_wrong_operation``. For a request made by a step of a
-     multi-step operation, they are the step's, not the operation's.
+     multi-step operation, they are the step's, not the operation's;
+  4. the request is not an approved request stored with ``reveal_secret``
+     that has not run yet. Such a request runs only on its value page in
+     the web console (:mod:`meho_backplane.operations.approved_reveal`), so
+     the call is refused with the reason code and the text of
+     :func:`~meho_backplane.operations.reveal_console_only.reveal_refusal`:
+     ``reveal_console_only`` with the fixed sentence and the console
+     address, or the agent refusal for an agent. Nothing runs and nothing
+     is used up. Once the person who asked has used the approval there,
+     the read answers with the stored state, which holds no value.
 
 * A read that passes the checks writes one ``approval.result`` audit row, as
   ``GET /api/v1/approvals/{id}/result`` does.
-* An approved secret reveal with ``MCP_REVEAL_FETCH`` on still goes to the
-  fetch of :mod:`._call_operation_reveal`, as before.
 
 The answer by state:
 
@@ -77,7 +79,6 @@ from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus, Aud
 from meho_backplane.mcp.audit import write_mcp_audit_row
 from meho_backplane.mcp.registry import ToolDefinition
 from meho_backplane.mcp.server import McpInvalidParamsError
-from meho_backplane.mcp.tools._call_operation_reveal import APPROVAL_REQUEST_ID
 from meho_backplane.operations._errors import result_awaiting_approval
 from meho_backplane.operations._target_connector_limit import stored_request_outside_limit
 from meho_backplane.operations.approval_queue import (
@@ -102,14 +103,18 @@ from meho_backplane.operations.approved_reveal import (
 from meho_backplane.operations.delivery_budget import bound_complete_response
 from meho_backplane.operations.deny_reasons import CONNECTOR_NOT_ALLOWED
 from meho_backplane.operations.requester_run_text import mcp_step
+from meho_backplane.operations.reveal_console_only import reveal_refusal
 from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice
 
 __all__ = [
-    "is_approved_reveal",
+    "APPROVAL_REQUEST_ID",
     "read_own_request_over_mcp",
     "status_for_settings",
 ]
+
+#: The ``call_operation`` input that names the caller's own approval request.
+APPROVAL_REQUEST_ID: Final[str] = "approval_request_id"
 
 #: The path of the audit row of a refused read.
 _REFUSAL_PATH: Final[str] = "approval.status"
@@ -166,12 +171,10 @@ def status_for_settings(definition: ToolDefinition) -> ToolDefinition:
     if not get_settings().mcp_own_request_status:
         return definition
     schema = definition.inputSchema
-    properties = dict(schema.get("properties", {}))
-    existing = properties.get(APPROVAL_REQUEST_ID)
-    text = _PROPERTY_TEXT
-    if existing is not None:
-        text = f"{_PROPERTY_TEXT} {existing['description']}"
-    properties[APPROVAL_REQUEST_ID] = {"type": "string", "format": "uuid", "description": text}
+    properties = {
+        **schema.get("properties", {}),
+        APPROVAL_REQUEST_ID: {"type": "string", "format": "uuid", "description": _PROPERTY_TEXT},
+    }
     return definition.model_copy(
         update={
             "description": definition.description + _TOOL_TEXT,
@@ -240,22 +243,17 @@ async def _owned_request(operator: Operator, request_id: uuid.UUID) -> ApprovalR
     return row if row.principal_sub == operator.sub else None
 
 
-async def is_approved_reveal(operator: Operator, arguments: dict[str, Any]) -> bool:
-    """True when ``approval_request_id`` names the caller's own approved secret reveal.
+def _waits_for_the_value_page(row: ApprovalRequest) -> bool:
+    """True for an approved request stored with ``reveal_secret`` that has not run yet.
 
-    Such a request goes to the value fetch while ``MCP_REVEAL_FETCH`` is on.
-    A bad id, an unknown request, and a request of another person or tenant
-    give ``False``, so they get the plain "not found" answer.
+    It runs once, on its value page in the web console. A call here that
+    names it is refused, so no caller takes this input for a way to the
+    answer of the request.
     """
-    try:
-        request_id = uuid.UUID(str(arguments[APPROVAL_REQUEST_ID]))
-    except ValueError:
-        return False
-    row = await _owned_request(operator, request_id)
     return (
-        row is not None
-        and is_secret_reveal(row)
+        is_secret_reveal(row)
         and row.status == ApprovalRequestStatus.APPROVED.value
+        and row.resumed_at is None
     )
 
 
@@ -428,6 +426,10 @@ async def read_own_request_over_mcp(
             _WRONG_OPERATION,
             f"The request is for `{owned.op_id}` on `{owned.connector_id}`. Send those.",
         )
+    if _waits_for_the_value_page(owned):
+        error_code, message = reveal_refusal(operator)
+        await _audit_refusal(operator, owned, error_code, _REFUSED_STATUS_CODE)
+        return _denied(op_id, request_id, error_code, message)
     try:
         async with get_sessionmaker()() as session:
             row = await read_approval_result(session, operator=operator, request_id=request_id)

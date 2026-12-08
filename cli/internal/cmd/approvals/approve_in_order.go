@@ -30,10 +30,10 @@ const inOrderHelp = "With --filter-work-ref REF --in-order, approve takes every 
 	"row and its own checks. After each step it reads how the run " +
 	"ended. It goes on only when the run was OK, or when the step is a " +
 	"read that shows secret values: approving a request that shows secret " +
-	"values runs nothing, and only the person who asked gets the value " +
-	"later. It stops at such a request that changes something (for " +
-	"example it creates a token): that change happens only when the " +
-	"person who asked gets the value. When the waiting " +
+	"values runs nothing. It runs once, when the person who asked " +
+	showValueStep + ". It stops at such a request that changes something " +
+	"(for example it creates a token): that change happens only then. " +
+	"When the waiting " +
 	"requester runs the step instead, it waits for that run's stored " +
 	"result (up to two minutes) and goes on only when it was OK. It " +
 	"stops at the first run that failed or was denied, at a run whose " +
@@ -240,10 +240,10 @@ func (r *inOrderRunner) runStep(ctx context.Context, item *api.ApprovalRequestVi
 		if item.RevealSecret != nil && *item.RevealSecret &&
 			item.ResultState != nil && *item.ResultState == api.ApprovalResultStateNotStarted {
 			return &stepStop{detail: fmt.Sprintf(
-				"approved earlier and not run yet. If it asked to show secret values, it runs "+
-					"only when the person who asked gets the value (%s), "+
+				"approved earlier and not run yet. It asked to show secret values, so it runs "+
+					"only when the person who asked %s, "+
 					"and this run cannot go past it before that. To go on now, approve the later "+
-					"steps by id", revealWay(step.ID))}
+					"steps by id", showValueStepFor(step.ID))}
 		}
 		if waitsForStepApproval(item) {
 			return &stepStop{detail: "approved earlier. " + stepWaitsStop}

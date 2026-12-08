@@ -1004,18 +1004,15 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
     `MCP_SHORT_TOOL_TEXTS` (`REVEAL_FLAG_SHORT_TEXT`, a shorter form,
     because that text has a size limit);
   - the answer to a call with the flag and `async: true`
-    (`_secret_values.REVEAL_NOT_IN_BACKGROUND`), and the text of the
-    `approval_request_id` input while `MCP_REVEAL_FETCH` is on;
-  - the texts of `POST /api/v1/operations/call` and of `POST
-    /api/v1/approvals/{id}/reveal` in the OpenAPI file. Both are built
-    from the constant: the part of the call route is added to its
-    docstring (`_with_reveal_text` in `api/v1/operations.py`), and the
-    fetch route has a `description` that says the route gives no value
-    and that a fetch uses up nothing. The route refuses before it checks
-    the approval, so the text does not say whether the approval was used
-    or is too old: it names the value page, which shows whether the value
-    can still be seen. The refusal of `run_approved_request` on such a
-    request says the same ("this call used up nothing");
+    (`_secret_values.REVEAL_NOT_IN_BACKGROUND`);
+  - the text of `POST /api/v1/operations/call` in the OpenAPI file. It is
+    built from the constant: the part of the call route is added to its
+    docstring (`_with_reveal_text` in `api/v1/operations.py`). No REST
+    route fetches an approved value. The refusal of `run_approved_request`
+    on a request stored with `reveal_secret` comes before the check of
+    the approval, so its text does not say whether the approval was used
+    or is too old: it says "this call used up nothing" and names the
+    value page, which shows whether the value can still be seen;
   - the note of a run approval that lists `vault.kv.read`
     (`operations/run_approval_notes.py`).
 

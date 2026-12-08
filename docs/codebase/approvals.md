@@ -543,16 +543,17 @@ Two kinds of rows carry a keyed hash of a call's params:
     with `reveal_secret: true`. Every other such call is refused before
     the policy gate and makes no request
     (`operations/reveal_console_only.py`). The approved request runs only
-    from the console's value page: a fetch over
-    `POST /api/v1/approvals/{id}/reveal` or MCP is refused
-    (`reveal_console_only`) and uses up nothing. A call with
+    from the console's value page. MEHO has no REST route that fetches
+    its value. On MCP, `call_operation` with `approval_request_id` is
+    refused for it while it has not run (`reveal_console_only`, with the
+    fixed sentence and the console address) and uses up nothing. A call with
     `run_approved_request` that also sends `reveal_secret: true` is
     refused the same way, and so is a re-run of a failed request whose
-    params send it. Each refusal answers only after its audit row is
-    saved; when the row cannot be saved, the answer is
+    params send it. Each of these two refusals answers only after its
+    audit row is saved; when the row cannot be saved, the answer is
     `audit_commit_failed` with `execution_outcome: "not_started"` and
-    `retry: true`. The REST fetch and the REST re-run send that answer
-    with HTTP 503, as the whole `detail`.
+    `retry: true`. The REST re-run sends that answer with HTTP 503, as
+    the whole `detail`.
 - **Audit rows** (`payload.params_hash` on dispatch, MCP and hosted-agent
   tool rows, and `operation_run.params_hash`) store the hash, not the params.
   They use the same keyed hash, but each secret-named value (`password`,
@@ -2908,7 +2909,8 @@ for the person who asked, not a run. The code is in
   is `true` for such a request (`waits_for_requester`). When the answer to
   `meho approvals approve --wait` is lost on the network, the CLI reads
   the request again. For such a request it does not wait for a run, and
-  prints how the person who asked gets the value.
+  prints the one way to the value: the person who asked presses "Show
+  value" on the value page of the request in the web console.
 - **An approve in order stops at a change that has not happened.**
   `ApprovalRequestView.reveal_changes_something` is `true` when such a
   request may change something when it runs (`is_write_reveal`). Only
@@ -2923,30 +2925,22 @@ for the person who asked, not a run. The code is in
   read they go on: a read changes nothing. On a later in-order run, a
   reveal approved earlier and not fetched yet still stops the run, with
   a message that it waits for the person who asked.
-- **The audit class of the fetch.** The HTTP record of `POST
-  /api/v1/approvals/{id}/reveal` has class `credential_read`, never a
-  plain `read`: its answer holds a secret value, and the run may change
-  something.
-- **The person who asked fetches the value.** `POST
-  /api/v1/approvals/{id}/reveal` (`api/v1/approval_reveal.py`), the
+- **The person who asked fetches the value on the value page.** The
   console's value page (`POST /ui/secret-values/{id}`, see the next
-  point) and, with `MCP_REVEAL_FETCH` on,
-  `call_operation` with `approval_request_id` on MCP
-  ([mcp.md](mcp.md#getting-an-approved-secret-value-on-mcp-mcp_reveal_fetch-off-by-default))
-  call `fetch_approved_reveal`. It runs the
+  point) calls `fetch_approved_reveal`. It runs the
   operation through `resume_dispatch_after_approval(..., requester_fetch=True)`
-  and gives the value only in that one answer. Only the fetch of the
-  console's value page gets the value: every other fetch is refused and
-  uses up nothing
-  ([redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-for-people-and-service-principals)).
+  and gives the value only in that one answer. No other place fetches
+  the value. There is no REST route for it. On
+  MCP, `call_operation` with `approval_request_id` is refused for an
+  approved request with `reveal_secret` that has not run yet, and uses up
+  nothing
+  ([mcp.md](mcp.md#reading-the-state-of-your-own-approval-request-mcp_own_request_status-off-by-default),
+  [redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-for-people-and-service-principals)).
   So the answer to the approver (`next_step`) and the refusal of
   `run_approved_request` name only the value page,
   `/ui/secret-values/{id}`, and its "Show value" button: opening the
-  page runs nothing. The text of the REST route in the OpenAPI file says
-  that the route gives no value and that a fetch uses up nothing. It does
-  not say whether the approval was used or is too old, because the route
-  refuses before it checks that: the value page shows whether the value
-  can still be seen.
+  page runs nothing. The command line says the same words
+  (`showValueStep` in `cli/internal/cmd/approvals/reveal.go`).
 - **The value page of the web console.** `/ui/secret-values/{id}`
   (`ui/routes/secret_values/`) shows the value of an approved request
   with `reveal_secret`, for every operation. It is the console's one
@@ -3001,7 +2995,7 @@ for the person who asked, not a run. The code is in
   operation that makes a new credential too, although its answer has only
   the place where the credential is stored, not the value. Each route opens
   `no_store.answer_scope` around the run and sets the headers only when
-  the answer was marked: `POST /api/v1/approvals/{id}/reveal`, `POST
+  the answer was marked: `POST
   /api/v1/operations/call`, MCP, and the console's operation page, Vault
   read page and value page. So these keep their usual headers: a
   refused fetch, a run that was refused (for example the target changed)
@@ -3011,7 +3005,7 @@ for the person who asked, not a run. The code is in
   plain read runs at once, with no approval, and says no-store too.
   Tests: `tests/test_approval_reveal_no_store.py`, `tests/test_ui_vault.py`,
   `tests/test_ui_operations.py`, `tests/test_ui_secret_values.py`,
-  `tests/test_mcp_reveal_fetch.py`.
+  `tests/test_mcp_approved_secret_request.py`.
 - **A reveal call cannot run in the background.** `reveal_secret: true`
   together with `async: true` is refused before any run starts: HTTP 422
   `reveal_secret_with_async` on `POST /api/v1/operations/call`, and bad
@@ -3039,8 +3033,8 @@ for the person who asked, not a run. The code is in
     with `meho operation call <connector> <op> --approval <id>`, or with
     MCP `call_operation` while `MCP_RUN_APPROVED_REQUEST` is on (off by
     default, `mcp/tools/_call_operation_run_approved.py`; see
-    [mcp.md](mcp.md)). `approval_request_id` keeps its own meanings (the
-    status read and the value fetch on MCP) and never runs a call.
+    [mcp.md](mcp.md)). `approval_request_id` keeps its own meaning (the
+    status read on MCP) and never runs a call.
   - **The checks.** All entries call `run_approved_call_for_requester`,
     which uses the same checks and the same one-resumer claim as the
     reveal (`run_once_for_requester`): same login, same tenant, same

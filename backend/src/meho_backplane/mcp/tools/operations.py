@@ -66,17 +66,12 @@ from meho_backplane.mcp.registry import (
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp.short_texts import with_short_text
 from meho_backplane.mcp.tools._call_operation_async import poll_call, submit_async_call
-from meho_backplane.mcp.tools._call_operation_reveal import (
-    APPROVAL_REQUEST_ID,
-    fetch_reveal_over_mcp,
-    reveal_fetch_for_settings,
-)
 from meho_backplane.mcp.tools._call_operation_run_approved import (
     run_approved_for_settings,
     run_approved_over_mcp,
 )
 from meho_backplane.mcp.tools._call_operation_status import (
-    is_approved_reveal,
+    APPROVAL_REQUEST_ID,
     read_own_request_over_mcp,
     status_for_settings,
 )
@@ -255,12 +250,12 @@ async def _call_operation_handler(
     (:mod:`meho_backplane.mcp.tools._operation_recall`), also when it
     starts in the background with ``async: true``. A check of a run with
     ``run_id`` does not. Each call (not a check) writes one call record
-    (:mod:`meho_backplane.operation_picks`). With ``MCP_REVEAL_FETCH`` on,
-    ``approval_request_id`` fetches the value of the caller's approved
-    secret reveal instead (:mod:`._call_operation_reveal`); it writes no
-    call record. With ``MCP_OWN_REQUEST_STATUS`` on, any other
-    ``approval_request_id`` reads the state of the caller's own request
-    (:mod:`._call_operation_status`); nothing runs. With
+    (:mod:`meho_backplane.operation_picks`). With ``MCP_OWN_REQUEST_STATUS``
+    on, ``approval_request_id`` reads the state of the caller's own request
+    (:mod:`._call_operation_status`); nothing runs, and it writes no call
+    record. It gives no secret value: for an approved request stored with
+    ``reveal_secret`` that has not run yet, the call is refused with the
+    fixed sentence and the console address. With
     ``MCP_RUN_APPROVED_REQUEST`` on, ``run_approved_request`` runs the
     caller's approved request once (:mod:`._call_operation_run_approved`).
     The answer of a call that the one who asked runs once after its approval
@@ -273,12 +268,7 @@ async def _call_operation_handler(
     if RUN_APPROVED_REQUEST in arguments:
         return await run_approved_over_mcp(operator, arguments)
     if APPROVAL_REQUEST_ID in arguments:
-        settings = get_settings()
-        if settings.mcp_own_request_status and not (
-            settings.mcp_reveal_fetch and await is_approved_reveal(operator, arguments)
-        ):
-            return with_mcp_step(await read_own_request_over_mcp(operator, arguments))
-        return await fetch_reveal_over_mcp(operator, arguments)
+        return with_mcp_step(await read_own_request_over_mcp(operator, arguments))
     call_arguments = dict(arguments)
     _clean_work_ref_argument(call_arguments)
     run_async = bool(call_arguments.pop("async", False))
@@ -814,15 +804,12 @@ _call_operation_short_text = with_short_text(CALL_OPERATION_SHORT, then=recall_s
 def _call_operation_for_settings(definition: ToolDefinition, operator: Operator) -> ToolDefinition:
     """``call_operation`` as shown under the current settings.
 
-    The fetch text of ``MCP_REVEAL_FETCH``, the status text of
-    ``MCP_OWN_REQUEST_STATUS`` and the run text of
+    The status text of ``MCP_OWN_REQUEST_STATUS`` and the run text of
     ``MCP_RUN_APPROVED_REQUEST`` are added last, so the short text of
     ``MCP_SHORT_TOOL_TEXTS`` does not replace them.
     """
     return run_approved_for_settings(
-        status_for_settings(
-            reveal_fetch_for_settings(_call_operation_short_text(definition, operator))
-        )
+        status_for_settings(_call_operation_short_text(definition, operator))
     )
 
 

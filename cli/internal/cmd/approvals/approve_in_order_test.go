@@ -499,7 +499,10 @@ func TestInOrderRerunStopsAtAnUnfetchedSecretRead(t *testing.T) {
 	if len(rec.decided) != 0 {
 		t.Fatalf("decided: got %v want none", rec.decided)
 	}
-	for _, want := range []string{"/ui/secret-values/" + inOrderID(1), "approve the later steps by id"} {
+	for _, want := range []string{
+		showValueStep + " (`/ui/secret-values/" + inOrderID(1) + "`)",
+		"approve the later steps by id",
+	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout missing %q:\n%s", want, stdout)
 		}

@@ -14187,63 +14187,6 @@
         }
       }
     },
-    "/api/v1/approvals/{request_id}/reveal": {
-      "post": {
-        "tags": [
-          "approvals"
-        ],
-        "summary": "Reveal Approved Request",
-        "description": "This route gives no secret value. A fetch by the person who asked is refused with HTTP 409: nothing runs, and the fetch uses up nothing. `detail` starts with `reveal_console_only` (`reveal_agent_refused` for an agent). MEHO shows secret values only in the web console, to a signed-in person. The value page of the request in the web console (`/ui/secret-values/{request_id}`) shows whether the value can still be seen. The approved operation of the request runs only when the person who asked presses \"Show value\" on its value page in the web console.",
-        "operationId": "reveal_approved_request_api_v1_approvals__request_id__reveal_post",
-        "parameters": [
-          {
-            "name": "request_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "title": "Request Id"
-            }
-          },
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "nullable": true,
-              "title": "Authorization"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApprovalRevealResult"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The fetch is refused, and MEHO could not save the audit record of the refusal. Nothing ran and nothing is used up. `detail` is the whole answer: `extras.error_code` is `audit_commit_failed`, `extras.execution_outcome` is `not_started` and `extras.retry` is `true`."
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/service-principals/grants": {
       "get": {
         "tags": [
@@ -30152,59 +30095,6 @@
         ],
         "title": "ApprovalResumeOutcomeView",
         "description": "What happened when an approved request ran (#3543).\n\nA summary read off the stored result envelope. The result body and the\nfree-text error stay on the owner-only ``/result`` read."
-      },
-      "ApprovalRevealResult": {
-        "properties": {
-          "approval_request_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Approval Request Id"
-          },
-          "status": {
-            "type": "string",
-            "title": "Status"
-          },
-          "op_id": {
-            "type": "string",
-            "title": "Op Id"
-          },
-          "result": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "items": {},
-                "type": "array"
-              }
-            ],
-            "nullable": true,
-            "title": "Result"
-          },
-          "error": {
-            "type": "string",
-            "nullable": true,
-            "title": "Error"
-          },
-          "audit_id": {
-            "type": "string",
-            "format": "uuid",
-            "nullable": true,
-            "title": "Audit Id"
-          }
-        },
-        "type": "object",
-        "required": [
-          "approval_request_id",
-          "status",
-          "op_id",
-          "result",
-          "error",
-          "audit_id"
-        ],
-        "title": "ApprovalRevealResult",
-        "description": "The run result of an approved reveal, for the person who asked."
       },
       "ApprovalScriptPageView": {
         "properties": {

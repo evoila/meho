@@ -235,7 +235,9 @@ var ruleRoles = []string{"Reader", "Operator", "Admin"}
 
 // printAgents prints the personal agent rules the file adds, changes and
 // removes, by name, and for each role the operations that start to run at
-// once. A file that changes no rule prints nothing.
+// once. An operation with a note (a Keycloak write that still waits in a
+// protected realm) has the note on the next line. A file that changes no
+// rule prints nothing.
 func printAgents(w io.Writer, diff map[string]any) {
 	parts, _ := diff["agents"].(map[string]any)
 	for _, kind := range []string{"added", "changed", "removed"} {
@@ -252,6 +254,9 @@ func printAgents(w io.Writer, diff map[string]any) {
 			fmt.Fprintf(w, "runs at once for %s: %s %s (%s, %s)\n", role,
 				sanitize(compactJSON(op["connector_id"])), sanitize(compactJSON(op["op_id"])),
 				sanitize(compactJSON(op["risk"])), sanitize(compactJSON(op["rule"])))
+			if note, ok := op["note"].(string); ok && note != "" {
+				fmt.Fprintf(w, "  note: %s\n", sanitize(note))
+			}
 		}
 	}
 }

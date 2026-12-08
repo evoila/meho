@@ -46,8 +46,8 @@ for agent runs (#811).
 ``dry_run=true`` and ``async=false`` keep the existing **inline** shape
 — the pipeline runs on the request and the full
 :class:`~meho_backplane.operations.ingest.IngestResponse` returns
-synchronously. ``dry_run`` is the parse-only fast path (no DB / LLM
-hops); small-spec callers and CI fixtures stay synchronous by leaving
+synchronously. ``dry_run`` is the fast path (no embedding, no LLM
+grouping, every write rolled back); small-spec callers and CI fixtures stay synchronous by leaving
 ``async`` unset. ``async`` is ignored on the dry-run path, mirroring
 the REST route.
 
@@ -136,6 +136,7 @@ from meho_backplane.operations.ingest import (
     get_job_registry,
     run_ingest_job,
 )
+from meho_backplane.operations.ingest.source_replacement import stored_specs
 
 __all__: list[str] = []
 
@@ -242,10 +243,16 @@ async def _ingest_handler(
     # with a structured error instead of a success-shaped handle plus an
     # unpollable ``failed`` job (#2214).
     _authorize_write_scope_or_invalid_params(service, tenant_id)
+    try:
+        # Each mark once per request, off the event loop; the service keeps them.
+        specs = await asyncio.to_thread(stored_specs, request.specs)
+    except SPEC_ERROR_TYPES as exc:
+        raise_invalid_params_for_spec_error(exc)
+    request = request.model_copy(update={"specs": specs})
     # Async offload only when the operator opted in *and* this is a real
-    # write — ``dry_run`` is the parse-only fast path that never blocks
-    # long enough to matter, so it stays inline and ``async`` is ignored
-    # there (mirrors the REST route).
+    # write — ``dry_run`` runs the register step and rolls it back, with
+    # no embedding and no grouping, so it stays inline and ``async`` is
+    # ignored there (mirrors the REST route).
     if bool(arguments.get("async", False)) and not request.dry_run:
         return await _spawn_async_ingest(
             service=service,
@@ -673,7 +680,8 @@ register_mcp_tool(
                         "block past the agent's tool-call deadline when "
                         "run inline. Poll meho_connector_ingest_status "
                         "with the returned job_id. Ignored when "
-                        "dry_run=true (the parse-only path stays inline)."
+                        "dry_run=true (the dry run runs the register "
+                        "step, rolls it back and stays inline)."
                     ),
                 },
                 "tenant_id": _TENANT_ID_PROPERTY,

@@ -509,14 +509,15 @@ async def test_a_default_is_built_from_the_params_after_the_tenant_rule() -> Non
 
 
 @pytest.mark.asyncio
-async def test_the_unjoin_summary_and_description_are_the_released_ones() -> None:
+async def test_the_unjoin_summary_and_description_promise_no_undo() -> None:
+    """The released texts, without "(re-enable to restore trust)"."""
     row = (await _rows())["msad.computer.unjoin"]
+    assert row.cannot_be_undone is True
     assert row.summary == "Disable an AD computer account via ``Disable-ADAccount``."
     assert row.description == (
         "Runs ``Disable-ADAccount -Identity <computer>`` — the machine can "
         "no longer authenticate to the domain, but the account object is "
-        "retained (re-enable to restore trust). The object removal is "
-        "``msad.computer.delete``."
+        "retained. The object removal is ``msad.computer.delete``."
     )
 
 

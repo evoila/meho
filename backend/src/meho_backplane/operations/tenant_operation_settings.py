@@ -151,9 +151,14 @@ async def _resolve_builtin_connector(
     *,
     tenant_id: uuid.UUID,
     connector_id: str,
+    connector: tuple[str, str, str] | None = None,
 ) -> tuple[str, str, str]:
-    """Return the connector triple; refuse a tenant copy or a missing built-in."""
-    product, version, impl_id = parse_connector_id(connector_id)
+    """Return the connector triple; refuse a tenant copy or a missing built-in.
+
+    *connector* is ``(product, version, impl_id)`` as a caller already
+    resolved it (the console review drawer); without it the id is parsed.
+    """
+    product, version, impl_id = connector or parse_connector_id(connector_id)
     same_connector = (
         EndpointDescriptor.product == product,
         EndpointDescriptor.version == version,
@@ -279,45 +284,60 @@ async def set_operation_setting(
     connector_id: str,
     op_id: str,
     enabled: bool | None,
+    connector: tuple[str, str, str] | None = None,
+    session: AsyncSession | None = None,
 ) -> TenantOperationSettingItem:
     """Set *tenant_id*'s own setting for one built-in operation.
 
     ``enabled=None`` removes the setting, so the tenant uses the install
     default again. The caller has already checked that *operator* may act
-    on *tenant_id*. Returns the operation with both values.
+    on *tenant_id*. Returns the operation with both values. *connector* is
+    the ``(product, version, impl_id)`` the caller resolved, if any.
+    With *session*, the write and its audit row go into the caller's
+    transaction, and the caller commits (the console review drawer).
     """
-    sessionmaker = get_sessionmaker()
-    async with sessionmaker() as session:
-        triple = await _resolve_builtin_connector(
-            session, tenant_id=tenant_id, connector_id=connector_id
-        )
-        ops = await _load_builtin_ops(
-            session, product=triple[0], version=triple[1], impl_id=triple[2], op_ids=[op_id]
-        )
-        if not ops:
-            raise TenantOperationSettingNotFoundError(
-                f"operation {op_id!r} not found on connector {connector_id!r}"
+    if session is None:
+        async with get_sessionmaker()() as own:
+            item = await set_operation_setting(
+                operator,
+                tenant_id=tenant_id,
+                connector_id=connector_id,
+                op_id=op_id,
+                enabled=enabled,
+                connector=connector,
+                session=own,
             )
-        changed = await _apply(
+            await own.commit()
+        return item
+    triple = await _resolve_builtin_connector(
+        session, tenant_id=tenant_id, connector_id=connector_id, connector=connector
+    )
+    ops = await _load_builtin_ops(
+        session, product=triple[0], version=triple[1], impl_id=triple[2], op_ids=[op_id]
+    )
+    if not ops:
+        raise TenantOperationSettingNotFoundError(
+            f"operation {op_id!r} not found on connector {connector_id!r}"
+        )
+    changed = await _apply(
+        session,
+        operator=operator,
+        tenant_id=tenant_id,
+        triple=triple,
+        op_ids=[op_id],
+        enabled=enabled,
+    )
+    if changed:
+        await _audit(
             session,
             operator=operator,
-            tenant_id=tenant_id,
-            triple=triple,
-            op_ids=[op_id],
-            enabled=enabled,
+            payload={
+                "connector_id": connector_id,
+                "target_tenant_id": str(tenant_id),
+                "op_id": op_id,
+                "tenant_enabled": enabled,
+            },
         )
-        if changed:
-            await _audit(
-                session,
-                operator=operator,
-                payload={
-                    "connector_id": connector_id,
-                    "target_tenant_id": str(tenant_id),
-                    "op_id": op_id,
-                    "tenant_enabled": enabled,
-                },
-            )
-            await session.commit()
     _, group_key, default_enabled = ops[0]
     return _item(op_id, group_key, default_enabled, enabled)
 
@@ -329,6 +349,8 @@ async def set_group_setting(
     connector_id: str,
     group_key: str,
     enabled: bool | None,
+    connector: tuple[str, str, str] | None = None,
+    session: AsyncSession | None = None,
 ) -> list[TenantOperationSettingItem]:
     """Set *tenant_id*'s own setting for every built-in operation in one group.
 
@@ -336,51 +358,64 @@ async def set_group_setting(
     operation in the group, the way the install-default group enable
     cascades onto each operation. ``enabled=None`` removes the settings.
     One audit row covers the whole group. Returns the group's operations.
+    *connector* is the ``(product, version, impl_id)`` the caller resolved, if any.
+    With *session*, the write and its audit row go into the caller's
+    transaction, and the caller commits (the console review drawer).
     """
-    sessionmaker = get_sessionmaker()
-    async with sessionmaker() as session:
-        product, version, impl_id = await _resolve_builtin_connector(
-            session, tenant_id=tenant_id, connector_id=connector_id
-        )
-        group_id = (
-            await session.execute(
-                select(OperationGroup.id).where(
-                    OperationGroup.tenant_id.is_(None),
-                    OperationGroup.product == product,
-                    OperationGroup.version == version,
-                    OperationGroup.impl_id == impl_id,
-                    OperationGroup.group_key == group_key,
-                )
+    if session is None:
+        async with get_sessionmaker()() as own:
+            items = await set_group_setting(
+                operator,
+                tenant_id=tenant_id,
+                connector_id=connector_id,
+                group_key=group_key,
+                enabled=enabled,
+                connector=connector,
+                session=own,
             )
-        ).scalar_one_or_none()
-        if group_id is None:
-            raise TenantOperationSettingNotFoundError(
-                f"group {group_key!r} not found on connector {connector_id!r}"
+            await own.commit()
+        return items
+    product, version, impl_id = await _resolve_builtin_connector(
+        session, tenant_id=tenant_id, connector_id=connector_id, connector=connector
+    )
+    group_id = (
+        await session.execute(
+            select(OperationGroup.id).where(
+                OperationGroup.tenant_id.is_(None),
+                OperationGroup.product == product,
+                OperationGroup.version == version,
+                OperationGroup.impl_id == impl_id,
+                OperationGroup.group_key == group_key,
             )
-        ops = await _load_builtin_ops(
-            session, product=product, version=version, impl_id=impl_id, group_id=group_id
         )
-        changed = await _apply(
+    ).scalar_one_or_none()
+    if group_id is None:
+        raise TenantOperationSettingNotFoundError(
+            f"group {group_key!r} not found on connector {connector_id!r}"
+        )
+    ops = await _load_builtin_ops(
+        session, product=product, version=version, impl_id=impl_id, group_id=group_id
+    )
+    changed = await _apply(
+        session,
+        operator=operator,
+        tenant_id=tenant_id,
+        triple=(product, version, impl_id),
+        op_ids=[op_id for op_id, _, _ in ops],
+        enabled=enabled,
+    )
+    if changed:
+        await _audit(
             session,
             operator=operator,
-            tenant_id=tenant_id,
-            triple=(product, version, impl_id),
-            op_ids=[op_id for op_id, _, _ in ops],
-            enabled=enabled,
+            payload={
+                "connector_id": connector_id,
+                "target_tenant_id": str(tenant_id),
+                "group_key": group_key,
+                "tenant_enabled": enabled,
+                "ops_changed_count": len(changed),
+            },
         )
-        if changed:
-            await _audit(
-                session,
-                operator=operator,
-                payload={
-                    "connector_id": connector_id,
-                    "target_tenant_id": str(tenant_id),
-                    "group_key": group_key,
-                    "tenant_enabled": enabled,
-                    "ops_changed_count": len(changed),
-                },
-            )
-            await session.commit()
     return [_item(op_id, key, default, enabled) for op_id, key, default in ops]
 
 

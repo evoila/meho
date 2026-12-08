@@ -565,6 +565,54 @@ async def test_confirm_needs_exactly_one_way(client: TestClient, body: dict[str,
     assert response.status_code == 422
 
 
+async def _hide_delete_row() -> None:
+    """Give ``DELETE:/items`` the owner package of a package that is not installed."""
+    async with get_sessionmaker()() as session, session.begin():
+        row = (
+            await session.execute(
+                select(EndpointDescriptor).where(EndpointDescriptor.op_id == "DELETE:/items")
+            )
+        ).scalar_one()
+        row.owner_package = "meho-connector-not-installed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"as_suggested": True},
+        {"operations": [_answer("GET:/items", effect="read"), _answer("POST:/items")]},
+        {
+            "operations": [
+                _answer("GET:/items", effect="read"),
+                _answer("POST:/items"),
+                _answer("DELETE:/items", deletes=True),
+            ]
+        },
+    ],
+    ids=["as-suggested", "answers-for-the-shown-rows", "answers-for-every-row"],
+)
+async def test_confirm_of_a_group_with_a_row_of_a_missing_package_is_refused(
+    client: TestClient, body: dict[str, Any]
+) -> None:
+    tenant = uuid.uuid4()
+    key, token = _token(tenant_id=tenant)
+    await _seed_rows(tenant_id=tenant)
+    await _hide_delete_row()
+
+    response = _post(client, key, token, _CONFIRM, body)
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == (
+        f"group {_GROUP!r}: 1 operation of this group belongs to a connector package "
+        "that is not installed, so the group cannot be confirmed. "
+        "Install the missing package, or remove the import. Nothing was stored."
+    )
+    assert all(row.effect is None for row in (await _rows()).values())
+    assert (await _group()).attributes_confirmed_by is None
+    assert await _audit_rows("meho_connector_confirm_group_attributes") == []
+
+
 # ---------------------------------------------------------------------------
 # "Switch on all reads by verb" is refused
 # ---------------------------------------------------------------------------

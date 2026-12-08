@@ -132,14 +132,17 @@ a terminal "decided" fragment), so they leave the cookie untouched.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Final
 
 import structlog
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.approval_sign_in import (
     WEB_FRESH_SIGN_IN_REMEDIATION,
+    ApprovalAuth,
     test_mode_robot_auth,
 )
 from meho_backplane.auth.fresh_sign_in import fresh_sign_in_challenge
@@ -148,12 +151,17 @@ from meho_backplane.auth.rbac import require_approvals_access
 from meho_backplane.connectors.linux.script_preview import ScriptPageOutOfRangeError
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
+from meho_backplane.operations.approval_chain_blocks import (
+    ChainBlock,
+    pending_chain_blocks,
+)
 from meho_backplane.operations.approval_context import (
     ReviewerContext,
     resolve_reviewer_context,
     resolve_target_names,
 )
 from meho_backplane.operations.approval_outcome_check import list_outcome_unknown
+from meho_backplane.operations.approval_presence import touch_applies
 from meho_backplane.operations.approval_queue import (
     MAX_REASON_LENGTH,
     ApprovalGroupForbiddenError,
@@ -216,6 +224,7 @@ from meho_backplane.ui.routes.approvals.run_watch import (
     start_approved_run,
 )
 from meho_backplane.ui.routes.approvals.sign_in import approve_sign_in_state, web_approval_auth
+from meho_backplane.ui.routes.approvals.touch_attempts import failed_start_note
 from meho_backplane.ui.routes.approvals.waiting import WaitingFirstPager
 from meho_backplane.ui.routes.work_ref_form import (
     filter_work_ref,
@@ -226,7 +235,11 @@ from meho_backplane.ui.templating import get_templates
 from meho_backplane.work_ref import WorkRefError
 from meho_backplane.yolo_mode import is_test_mode_robot
 
-__all__ = ["build_approvals_router"]
+__all__ = ["AmendApprovalAuth", "build_approvals_router"]
+
+#: A step that runs inside the transaction of an approve and gives back
+#: the proof of presence to record (:func:`_commit_decision`).
+AmendApprovalAuth = Callable[[AsyncSession, ApprovalAuth], Awaitable[ApprovalAuth]]
 
 log = structlog.get_logger(__name__)
 
@@ -405,17 +418,23 @@ async def _list_pending_for_session(session: UISessionContext) -> list[ApprovalR
 
 async def _list_panel_for_session(
     session: UISessionContext,
-) -> tuple[list[ApprovalRequest], dict[uuid.UUID, ChainPosition]]:
+) -> tuple[
+    list[ApprovalRequest],
+    dict[uuid.UUID, ChainPosition],
+    dict[uuid.UUID, tuple[ChainBlock, ...]],
+]:
     """List the pending requests for the bell panel, with chain steps (#3596).
 
     When any change ticket (``work_ref``) has two or more pending requests,
     the panel lists oldest first, so a chain reads in the order it was sent
     and the approver meets step 1 before step 2. Otherwise it keeps the
-    newest-first order. Returns the rows and the step of each grouped row.
+    newest-first order. Returns the rows, the step of each grouped row, and
+    the earlier steps of each row's ticket that did not run OK.
     """
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as db_session:
         positions = await pending_chain_positions(db_session, tenant_id=session.tenant_id)
+        blocks = await pending_chain_blocks(db_session, tenant_id=session.tenant_id)
         rows = await list_pending(
             db_session,
             tenant_id=session.tenant_id,
@@ -423,7 +442,7 @@ async def _list_panel_for_session(
             limit=_PENDING_LIMIT,
             order="oldest" if positions else "newest",
         )
-    return rows, positions
+    return rows, positions, blocks
 
 
 async def _list_history_for_session(
@@ -571,7 +590,13 @@ async def _get_request_or_404(session: UISessionContext, request_id: uuid.UUID) 
 
 async def _get_request_with_context_or_404(
     session: UISessionContext, request_id: uuid.UUID
-) -> tuple[ApprovalRequest, ReviewerContext, Delegation | None, ChainPosition | None]:
+) -> tuple[
+    ApprovalRequest,
+    ReviewerContext,
+    Delegation | None,
+    ChainPosition | None,
+    tuple[ChainBlock, ...],
+]:
     """Fetch one request + its resolved reviewer context in one session (#3353).
 
     The redacted, human-legible judging context (resolved target name,
@@ -587,7 +612,10 @@ async def _get_request_with_context_or_404(
     (#3596) is read in the same session too: a pending request that shares
     its ``work_ref`` with other pending requests is "step k of N", so the
     modal can name it and ask for one more confirm before an out-of-order
-    approve -- whichever link opened the modal.
+    approve -- whichever link opened the modal. The earlier steps of the
+    ticket that are finished and did not run OK are read in the same
+    session: those leave the step numbers, so without them a request whose
+    prerequisite was refused would read as step 1 with nothing said.
     """
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as db_session:
@@ -605,12 +633,17 @@ async def _get_request_with_context_or_404(
         reviewer_context = await resolve_reviewer_context(db_session, row)
         delegation = await get_decision_delegation(db_session, row)
         chain: ChainPosition | None = None
+        blocked: tuple[ChainBlock, ...] = ()
         if row.status == "pending" and row.work_ref is not None:
             positions = await pending_chain_positions(
                 db_session, tenant_id=session.tenant_id, work_ref=row.work_ref
             )
             chain = positions.get(row.id)
-    return row, reviewer_context, delegation, chain
+            blocks = await pending_chain_blocks(
+                db_session, tenant_id=session.tenant_id, work_ref=row.work_ref
+            )
+            blocked = blocks.get(row.id, ())
+    return row, reviewer_context, delegation, chain, blocked
 
 
 def build_approvals_router() -> APIRouter:
@@ -764,12 +797,15 @@ async def _list_baseline(session: UISessionContext, tab: str) -> int | None:
 
 async def _render_panel(request: Request, session: UISessionContext) -> HTMLResponse:
     """Render the pending-requests panel (the modal body listing the queue)."""
-    pending, positions = await _list_panel_for_session(session)
+    pending, positions, blocks = await _list_panel_for_session(session)
     operations = await operations_for(get_sessionmaker(), tenant_id=session.tenant_id, rows=pending)
     context: dict[str, object] = {
         "requests": [
             project_request_to_view(
-                row, chain=positions.get(row.id), operation=operation_of(operations, row)
+                row,
+                chain=positions.get(row.id),
+                operation=operation_of(operations, row),
+                chain_blocks=blocks.get(row.id, ()),
             )
             for row in pending
         ],
@@ -844,6 +880,9 @@ async def _build_history_context(
         positions = await pending_chain_positions(
             db_session, tenant_id=session.tenant_id, work_ref=work_ref_filter
         )
+        blocks = await pending_chain_blocks(
+            db_session, tenant_id=session.tenant_id, work_ref=work_ref_filter
+        )
     pending_tab = tab in ("pending", _FOR_YOU_TAB)
     resolved_order: ApprovalListOrder
     if order_choice == "oldest" or (order_choice == "" and pending_tab and positions):
@@ -878,14 +917,12 @@ async def _build_history_context(
             order=resolved_order,
             outcome_unknown=tab == _OUTCOME_UNKNOWN_TAB,
         )
-    # The "outcome unknown" rows name the target to check (#5026); the
-    # other tabs show the target in the modal only.
-    target_names: dict[uuid.UUID, str] = {}
-    if tab == _OUTCOME_UNKNOWN_TAB:
-        async with sessionmaker() as db_session:
-            target_names = await resolve_target_names(
-                db_session, tenant_id=session.tenant_id, requests=rows
-            )
+    # Every row names its target; an "outcome unknown" row names the
+    # target to check.
+    async with sessionmaker() as db_session:
+        target_names = await resolve_target_names(
+            db_session, tenant_id=session.tenant_id, requests=rows
+        )
     # What each operation does, for the whole page in one statement. An op
     # with no descriptor row is simply absent: the row then says the name is
     # not known rather than showing the id as if it were one.
@@ -904,6 +941,7 @@ async def _build_history_context(
                     chain=positions.get(row.id),
                     target_name=target_names.get(row.target_id) if row.target_id else None,
                     operation=operation_of(operations, row),
+                    chain_blocks=blocks.get(row.id, ()),
                 ),
                 "live": live.get(row.id),
                 "waiting_for_me": row.id in waiting,
@@ -1127,7 +1165,7 @@ async def _render_detail_modal(
     either way.
     """
     operator = await _resolve_operator(session)
-    approval, reviewer_context, delegation, chain = await _get_request_with_context_or_404(
+    approval, reviewer_context, delegation, chain, blocked = await _get_request_with_context_or_404(
         session, request_id
     )
 
@@ -1178,6 +1216,7 @@ async def _render_detail_modal(
             delegation,
             chain,
             operation=operation_of(operations, approval),
+            chain_blocks=blocked,
             reader=operator,
         ),
         "topology_impact": topology_impact,
@@ -1193,6 +1232,8 @@ async def _render_detail_modal(
         "fresh_sign_in_error": fresh_sign_in_error,
         "approve_needs_sign_in": approve_needs_sign_in,
         "sign_in_url": sign_in_url,
+        # #6215: the approve of this request goes through the passkey touch card.
+        "approve_with_touch": touch_applies(approval),
         "operator_sub": operator.sub,
         "status_pill_class": STATUS_PILL_CLASS,
         "result_state_pill": RESULT_STATE_PILL,
@@ -1244,6 +1285,9 @@ async def _decide(
             decision=decision,
             reason=reason,
             session_id=session.session_id,
+            # A passkey touch that could not start goes on the audit row of
+            # the approve. ``None`` with the switch off, and for most clicks.
+            amend_auth=failed_start_note(session.session_id, request_id),
         )
     except HTTPException as exc:
         # The page of a refused click can have HTTP 200, so the audit row of
@@ -1335,8 +1379,14 @@ async def _commit_decision(
     decision: str,
     reason: str,
     session_id: uuid.UUID,
+    amend_auth: AmendApprovalAuth | None = None,
 ) -> ApprovalRequest:
     """Run approve/reject in one transaction + publish; map errors to HTTP.
+
+    *amend_auth* runs inside the transaction of an approve, after the
+    sign-in check passed and before the approve. It gets the proof of the
+    sign-in and gives back the proof to record. The passkey touch uses it
+    to mark its challenge used and to add the result of the touch (#6215).
 
     An approve first needs the sign-in ``APPROVAL_SIGN_IN_LEVEL`` asks for
     (:func:`~meho_backplane.ui.routes.approvals.sign_in.web_approval_auth`,
@@ -1358,6 +1408,8 @@ async def _commit_decision(
         async with sessionmaker() as db_session:
             if decision == "approved":
                 approval_auth = await web_approval_auth(operator, session_id)
+                if amend_auth is not None:
+                    approval_auth = await amend_auth(db_session, approval_auth)
                 request = await approve_request(
                     db_session,
                     request_id,

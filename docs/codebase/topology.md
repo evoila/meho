@@ -685,7 +685,9 @@ separately via `resolve_node`.
    is logged and skipped — never inserted as a dangling FK.
 6. `_write_audit` adds **one `audit_log` row to the same
    session** — `method="REFRESH"`, `path="topology.refresh"`,
-   `payload={op_id, op_class:"read", target_id, <six counts>}`. Because
+   `payload={op_id, op_class:"read", target_id, <six counts>}`, and
+   `agent_session_id` set to the session of the call (the MCP session of
+   `meho_topology_refresh`, an agent run, or the CLI login session). Because
    the audit row is in the reconcile transaction, the spec's "no
    success without a committed audit row" invariant holds: an audit
    failure rolls the whole refresh back. No Broadcast event is
@@ -718,10 +720,21 @@ transaction, and adds its counts to the edge counts.
   never creates a node.
 - **Key.** Link edges are keyed by node ids, not names: the far node may
   share its `(kind, name)` with a node in another scope.
-- **Owner.** The refreshing target owns the `resolves-to` edges from its
-  nodes to nodes it does not own. A later refresh that no longer sends
-  the link, or no longer finds the far node, marks the edge as gone
-  (`last_seen = NULL`, history row). A curated edge is never marked as
+- **Owner.** Every link edge carries an owner record in its properties,
+  `link_owner_target_id`: the id of the target whose refresh wrote it,
+  with `TOPOLOGY_ESTATE_GRAPH` on and off. Answers show the record only
+  while the switch is on. A later refresh of that target that no longer
+  sends the link, or no longer finds the far node, marks the edge as gone
+  (`last_seen = NULL`, history row). A refresh never marks as gone an
+  edge that another target owns, also when two targets of one product
+  share a node. A second target that reports the same live edge leaves
+  it as it is, with no history row. An edge marked as gone comes back
+  with the next target that reports it as its owner. The owner finds its
+  link edges by the owner record, so it marks a link as gone also after
+  the start node moved to another target. An edge with no owner record (written by a release)
+  counts as a link edge only when it is a `resolves-to` edge, as in the
+  release. When the link reports such an edge again and the owner record
+  is the only change, the refresh adds it with no history row. A curated edge is never marked as
   gone; a refresh that finds it again only records the time. The plain
   edge pass never sees these edges, because the far node is not in its
   key map.
@@ -2236,7 +2249,7 @@ shape.
 
 ## Estate-graph switch (`TOPOLOGY_ESTATE_GRAPH`, default `false`)
 
-Migration `0204` adds `graph_node_identity` and nullable
+Migration `0205` adds `graph_node_identity` and nullable
 `sensor.graph_node_id`. All agent-facing and cross-target estate-graph
 behaviour is gated behind `Settings.topology_estate_graph`
 (`TOPOLOGY_ESTATE_GRAPH`, `AGENT_FACING`, default `false`):
@@ -2248,16 +2261,56 @@ behaviour is gated behind `Settings.topology_estate_graph`
   `topology/stitch.py`):** Only run during `refresh_target_topology` while
   `TOPOLOGY_ESTATE_GRAPH` is on. Auto-stitching joins assets across targets
   only on strong identifiers (`bios-uuid`, `cloud-id`, `serial`, `mac`,
-  `fqdn`) — never on private or public IP addresses alone.
+  `fqdn`) — never on private or public IP addresses alone. The stitcher
+  owns only the edges it made: an edge a connector or a link reports keeps
+  its owner, properties and history, and stays live while that source
+  reports it. A link that reports a stitched edge becomes its owner. The
+  stitcher takes over an edge only after its owner stopped reporting it.
+  It reads node ids and identity values in batches of at most 10,000, so
+  no statement goes over the PostgreSQL limit of bind parameters.
+- **Link edges (`topology/refresh_links.py`):** The `source_link_hint`
+  ownership mark is written only while the switch is on. With the switch
+  off, a link edge carries the link's own properties and its owner record
+  (see "Owner" above), and a refresh of an unchanged link records no
+  update.
+- **Answers with the switch off (`topology/query.py`):** The edges the
+  stitcher owns (`discovered_by = 'stitcher'`) and the `source_link_hint`
+  mark stay out of `query_topology` answers, also when a refresh stored
+  them while the switch was on. A `same-as` edge that a connector reports
+  stays in, as in the release. Walk, path, edges, history, timeline and
+  diff use this one owner rule. The history, timeline and diff statements
+  each hold it as a literal in SQL, so a page holds only rows the answer
+  shows. A history row counts by the owner it records: its `after` state,
+  or its `before` state for a removal. A row where a connector or a link
+  takes over a stitched edge shows, without its `before` state. A node
+  row of a walk or a path returns its stored properties.
 - **Passive harvesting (`operations/dispatcher.py`, `topology/observe.py`):**
   Runs only when `TOPOLOGY_ESTATE_GRAPH=true`, `secret_view == "hidden"`,
   and `descriptor_op_class(descriptor)` is not a credential class, with
-  `hide_secret_values(...)` applied before persisting properties.
+  `hide_secret_values(...)` applied before persisting properties. The
+  identity of the target root comes from the address stored on the target
+  row; a one-call address override (such as a `target.fqdn` of
+  `call_operation`) leaves no identity and no edge.
 - **MCP surfaces (`mcp/tools/topology.py`, `topology_refresh.py`,
   `sensors.py`, `agent/toolset_discovery.py`):** `query_topology`
-  `search` / `inspect` / `impact` (each routed through `bounded_answer`,
-  with per-sensor details gated on `mcp:admin` scope and large `inspect`
-  neighbors/identities/sensors stored in a result handle),
+  `search` / `inspect` / `impact` (each routed through `bounded_answer`).
+  Sensor rows appear only in `inspect`, only for an `mcp:admin` session, at
+  most 50 inline under `health.sensors` (`health.sensor_count` is the
+  total), and never in a stored result; large `inspect` neighbor and
+  identity lists go behind a result handle. `search`, `impact` and the
+  preview note give counts and states only. `inspect` uses the same
+  live-node and scope filters as `search` and `impact`, and all three take
+  `include_stale`. The live-node filter holds for a lookup by name, by
+  UUID and by identity (`ip`, `fqdn`, `mac`, `bios-uuid`, `serial`,
+  `cloud-id`, `moid`, `nsx-id`). A sensor without a graph node counts on
+  the target the sensor runner calls: the `name` of its stored target,
+  found by name first and then by alias. The target and live-node filters
+  come first; an exact identity match that passes them makes `search`
+  load only the matching nodes. Retired rows leave the candidates before
+  `inspect` and `impact` check that a name is unique. `inspect` and
+  `impact` refuse a missing or blank `target`. When another dependent lies past `depth`, `impact` reports
+  `completeness.state = incomplete` with `hop_limit`, and the preview and
+  approval note say the count is up to that depth.
   `meho_topology_refresh` (requires `TOPOLOGY_ESTATE_GRAPH=true`), and
   `meho_sensor_create`'s `graph_node` / `graph_node_id` inputs plus MCP
   `graph_node_id` output are exposed and accepted only while
@@ -2266,13 +2319,46 @@ behaviour is gated behind `Settings.topology_estate_graph`
   `ui/routes/approvals/routes.py`, `topology/advisory.py`):** Target-scoped
   `topology_impact` runs only while `TOPOLOGY_ESTATE_GRAPH=true`.
   `preview_operation` omits `topology_impact` whenever a hosted agent
-  connector allow-list or a restricted MCP tool profile applies, and omits
-  per-sensor rows without `mcp:admin`. The approval review window always
+  connector allow-list or a restricted MCP tool profile applies, and never
+  carries sensor rows. A preview with `policy_verdict` `deny` carries no
+  `topology_impact`. A service login gets the note only for a target its
+  read scope covers, and only when the scope also covers the target of
+  every node the walk reads, whatever the verdict is (the gate does not
+  check the read scope of a call that waits for approval). A walked node
+  with no target counts as the read scope counts a call with no target:
+  it needs a `no_target` entry. The note counts each
+  high-risk dependent node once, by its id, and each example names its
+  target (`app-01 on vc-prod`).
+  The approval review window always
   sets `allow_param_anchor=False` so agent params cannot steer what the
   approver sees.
 - **New populators (`keycloak`, `proxmox`):** Marked
-  `topology_requires_estate_graph_switch = True` so refreshing them while
-  the switch is off behaves identically to a no-populator product.
+  `topology_requires_estate_graph_switch = True`. While the switch is off,
+  a refresh or a scope repair of such a target makes no call to it, and the
+  refresh changes nothing in the saved graph and records no removal. The
+  scope repair uses the target's live stored nodes and the edges between
+  them as its answer (but see below for shared nodes), so the plan keeps
+  them in the target's scope: they are not set aside as not found again,
+  and the cut-over goes through.
+  A shared node counts for a target when the target's own node links to
+  it; a node further away counts only for the target that reported it
+  last. (A node two targets of one product shared carries the id of the
+  last one; an edge of the product to a target's own `target` node
+  proves the other claim. A target that reported a shared node further
+  away, and was not the last, loses it at the cut-over.) An edge between
+  two shared nodes, such as a host that mounts its datastore, stays only
+  with the target that reported it last; the other target keeps both
+  nodes but not the edge. A refresh with the switch on brings it back.
+  The stored rows keep their own `last_seen`. The node ids stay in the database
+  (subqueries), so a large target stays under the limit of bind
+  parameters. A
+  discovery that cannot read a complete, correct list fails the refresh
+  and the graph keeps what it has: a redirected read, an entry that is not
+  an object, a Proxmox resource with no type, a type that is not a
+  string, or a type with spaces (`" qemu "`), a Proxmox resource with no field that names it (a `node`
+  without `node` or `name`, for example), a Keycloak identity provider
+  with no `alias` and no `internalId`, or a Keycloak page that repeats the
+  previous page.
 
 ## Operator Console graph view (Topology UI v2)
 

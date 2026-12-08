@@ -5,8 +5,8 @@
     Use this form for tests and pilots. Talk to evoila before you run
     it in production.
 
-This chapter takes you from a plain Linux server to a running MEHO and
-a first login. Follow it from top to bottom.
+This chapter takes you from a plain Linux server to a running MEHO with
+its first target. Follow Steps 1 to 6 from top to bottom.
 
 !!! info "What you need before you start"
 
@@ -101,10 +101,10 @@ Have these ready too:
 - a way to take a VM snapshot or a backup of the machine before each
   [update](#update);
 - for each system that MEHO will manage, its address and a login for
-  MEHO. You add them after the install, with your first tenant (see
-  [the setup page](setup-page.md)).
+  MEHO. You add them after the install (see
+  [Step 6](#step-6-set-up-meho-for-your-team)).
 
-**Plan for a second platform admin.** An admin makes most changes of rights alone in the web console. A few changes in MEHO's own login realm need a platform admin other than you, and MEHO refuses some changes there completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin).
+**Plan for a second platform admin.** An admin makes most changes of rights alone in the web console. A few changes in MEHO's own login realm need a platform admin other than you, and MEHO refuses some changes there completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin). On this form you cannot add the second person yourself yet (see [Add more people](#add-more-people)).
 
 MEHO runs on your management network only, never on the internet. Users
 reach it on ports 80 and 443 from the management network. The MEHO
@@ -131,10 +131,10 @@ version 3 or newer. Version 2 cannot read the signature file of the
 release: it stops with `bundle does not contain cert for verification`.
 
 The tag of a release has a `v`, and the file names have none. For
-example, release `v0.48.0` has the download `meho-linux-0.48.0-amd64.tar`:
+example, release `v0.49.0` has the download `meho-linux-0.49.0-amd64.tar`:
 
 ```bash
-TAG=v0.48.0
+TAG=v0.49.0
 cosign verify-blob \
   --certificate-identity "https://github.com/evoila/meho/.github/workflows/linux-download.yml@refs/tags/$TAG" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
@@ -150,7 +150,7 @@ On Windows, use PowerShell. The signature check is the same command with
 PowerShell syntax. Go on only when it succeeds:
 
 ```powershell
-$Tag = "v0.48.0"
+$Tag = "v0.49.0"
 cosign verify-blob `
   --certificate-identity "https://github.com/evoila/meho/.github/workflows/linux-download.yml@refs/tags/$Tag" `
   --certificate-oidc-issuer https://token.actions.githubusercontent.com `
@@ -160,8 +160,8 @@ cosign verify-blob `
 Windows has no `sha256sum`. These two lines must show the same value:
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 meho-linux-0.48.0-amd64.tar).Hash.ToLower()
-(Select-String -Path SHA256SUMS-linux -Pattern 'meho-linux-0.48.0-amd64.tar').Line.Split(' ')[0]
+(Get-FileHash -Algorithm SHA256 meho-linux-0.49.0-amd64.tar).Hash.ToLower()
+(Select-String -Path SHA256SUMS-linux -Pattern 'meho-linux-0.49.0-amd64.tar').Line.Split(' ')[0]
 ```
 
 Copy the download and `SHA256SUMS-linux` to the server, for example with
@@ -300,11 +300,10 @@ change after it.
 5. **It writes the first-login passwords and the unseal key** to two
    files that only root can read. Nothing secret shows on the screen.
 6. **It installs the `meho` command** and writes the install record
-   `/etc/meho/install.json`. The record holds no secret. From v0.47.0, it
-   also writes the CA of the console certificate to
-   `/var/lib/meho/console-ca.crt` (see
-   [The console certificate](#the-console-certificate)). From v0.49.0,
-   the last line of the result names where to read the
+   `/etc/meho/install.json`. The record holds no secret. It also writes
+   the CA of the console certificate to `/var/lib/meho/console-ca.crt`
+   (see [The console certificate](#the-console-certificate)). The last
+   line of the result names where to read the
    [first-start list](first-start-checks.md) after the first login. MEHO
    shows the list only to a signed-in person.
 
@@ -313,8 +312,7 @@ has started, a second run finds a machine that is only partly installed,
 and it stops. Then run `sudo meho-host support-bundle` and send the file
 to evoila support (see [Get help from support](#get-help-from-support)).
 
-At the end, the script prints the result. From v0.49.0 it looks like
-this:
+At the end, the script prints the result:
 
 ```text
 install.sh: MEHO <version> is installed on meho.example.com.
@@ -331,11 +329,6 @@ You can run `meho login` on the server or on a laptop with the `meho`
 command (see [Tools for your laptop](laptop-tools.md)). In both cases the
 computer must trust the console CA first (see
 [The console certificate](#the-console-certificate)).
-
-Before v0.49.0, the result has no `Target networks` line. In v0.47.0
-and v0.48.0, the script reads the list itself and shows its lines under
-the last line. Before v0.47.0, the result has no `Console CA`
-line, and the last line says `First-start list: not in this version yet`.
 
 ## Step 4: First login
 
@@ -413,7 +406,7 @@ Your browsers and laptops do not know this CA. So:
 - the `meho` command and the Claude tools on your laptops refuse the
   certificate (see [Tools for your laptop](laptop-tools.md)).
 
-From v0.47.0, the install writes this CA to
+The install writes this CA to
 `/var/lib/meho/console-ca.crt`. The CA is not secret. Only root can open
 the folder, so read the file with `sudo`:
 
@@ -430,8 +423,7 @@ For production, use a certificate from your own CA.
 
 ### Use a certificate from your own CA
 
-From v0.47.0, `meho-host certificate` puts a certificate from your own CA
-in place.
+`meho-host certificate` puts a certificate from your own CA in place.
 
 1. Get a certificate for the DNS name of the install from your CA. It
    must be made for a TLS server: ask your CA team for the extended key
@@ -456,8 +448,7 @@ in place.
    `/var/lib/meho/console-ca.crt`. Its last line is the `console-certificate`
    line of `meho-host check`. With 30 days or less left, the line is a
    `[WARN]`.
-4. From v0.49.0, the command also gives your CA to MEHO, and MEHO
-   restarts. The console is away for about a minute. After that, the
+4. The command also gives your CA to MEHO, and MEHO restarts. The console is away for about a minute. After that, the
    `certificate` line of the first-start list is green.
 5. From v0.50.0, the command also empties the CA in the ConfigMap
    `meho-core-ca`, so it does not hand out the CA of the install's own
@@ -468,9 +459,7 @@ in place.
 
 An update keeps your certificate, and MEHO keeps trusting your CA. To
 replace the certificate, for example before it expires, run the command
-again with the new files. If you installed your certificate with an
-older version, run the command again after the update to v0.49.0, so the
-`certificate` line turns green.
+again with the new files.
 
 ### The unseal key
 
@@ -482,7 +471,7 @@ machine needs no person. The page
 says what this protects and what it does not.
 
 In keyholder mode, OpenBao stays sealed after a restart until a person
-unseals it with the key. From v0.47.0, `meho-host` switches the mode.
+unseals it with the key. `meho-host` switches the mode.
 
 To switch to keyholder mode:
 
@@ -516,16 +505,155 @@ OpenBao.
 Never give the key on the command line, because it would stay in the
 shell history. A script gives the key on standard input instead.
 
-!!! note "Before v0.47.0"
+## Step 6: Set up MEHO for your team
 
-    `meho-host certificate`, `meho-host keyholder` and `meho-host unseal`
-    come with v0.47.0. Ask evoila if you need your own certificate or
-    keyholder mode on an older version.
+MEHO now runs, and the admin is its only user. These steps make it
+ready for work. Do them in this order.
 
-**You now have a running MEHO and a logged-in admin.** Go on with
-[the setup page and the settings file](setup-page.md). The rest of this
-chapter is for later: updates, daily work, the operating system,
-security and uninstall.
+### Install the meho command on your laptop
+
+Most of the steps below use the `meho` command. On your laptop, follow
+Steps 1 to 3 of [Tools for your laptop](laptop-tools.md):
+
+1. Trust the console CA, the file `/var/lib/meho/console-ca.crt` from
+   the server (see [The console certificate](#the-console-certificate)).
+   Skip this when your own CA signed the certificate and your laptop
+   trusts that CA already.
+2. Install the `meho` command of the same version as MEHO.
+3. Log in as the admin, and check the login:
+
+    ```bash
+    meho login https://meho.example.com
+    meho status
+    ```
+
+    `meho status` shows your tenant and your role.
+
+Every other computer that opens the console needs the CA file too.
+
+### Set the target networks
+
+MEHO accepts a system on a private address only inside the target
+networks (see [The target networks](#the-target-networks)). When you
+gave `--target-networks` to the install, the `Target networks` line of
+its result shows the list, and you skip this step. Otherwise set the
+list now, on the server:
+
+```bash
+sudo meho-host target-networks 10.20.0.0/16,10.30.0.5:443
+```
+
+Use the networks of your own systems. MEHO restarts for this, and the
+console is away for about a minute.
+
+### Add your first target
+
+A target is one system that MEHO manages, for example a Linux server or
+a Kubernetes cluster. Each target names a product: the first part of the
+id of the connector that serves it. For example, the connector
+`linux-ssh-1.x` has the product `linux`. `meho connector list` shows the
+connectors of your MEHO, and [Connectors](../reference/connectors.md)
+describes them. The download holds the public connectors only. The
+VMware and VCF connectors come with
+[evoila's enterprise pack](../reference/connectors.md#evoilas-enterprise-pack).
+
+Each change below waits for a person's approval, and the admin may
+approve their own. Approve it in the web console on the page
+**Approvals**, or with `meho approvals approve <approval id>`. The
+command opens your browser for a fresh sign-in.
+
+1. Add the target, with your own name, product and address:
+
+    ```bash
+    meho targets add <name> --product <product> --host <address>
+    ```
+
+    The command prints an approval id. Approve it. Then read where MEHO
+    looks for the login of the target:
+
+    ```bash
+    meho targets describe <name>
+    #   ...
+    #   secret_ref:        tenants/<tenant-id>/<name>
+    ```
+
+2. Store the login of the target. Make a new file that only you can
+   read:
+
+    ```bash
+    CREDS="$(mktemp)"
+    ```
+
+    Open the file `$CREDS` in an editor, write the login, and save it.
+    The password then stays out of your shell history:
+
+    ```json
+    {"username": "<user>", "password": "<password>"}
+    ```
+
+    Send the file, with the mount `secret` and the `secret_ref` of item 1:
+
+    ```bash
+    meho vault kv put secret tenants/<tenant-id>/<name> --data @"$CREDS"
+    ```
+
+    The command prints an approval id. Approve it, and MEHO writes the
+    login into OpenBao. Then delete the file:
+
+    ```bash
+    rm -f "$CREDS"
+    ```
+
+3. Check that MEHO reaches the target:
+
+    ```bash
+    meho targets probe <name>
+    ```
+
+    You should see `reachable: true`.
+
+Most connectors want the fields `username` and `password`. Some want
+other fields, and some targets need TLS settings.
+[Register targets and secrets](../guides/targets-and-secrets.md) has
+the details, and the same steps in the web console.
+
+### Read the first-start list again
+
+Open `https://meho.example.com/ui/first-start`, or run
+`meho status --first-start`. The list now also checks that MEHO reaches
+your targets. Fix each red line. With the install's own certificate, the
+`certificate` line stays red.
+
+### Connect Claude
+
+Follow Steps 4 and 5 of
+[Tools for your laptop](laptop-tools.md#step-4-connect-claude-code-or-claude-desktop).
+They connect Claude Code or Claude Desktop to MEHO, and you ask MEHO one
+read-only question.
+
+### Add more people
+
+On this form you cannot add people yourself yet. The install made one
+login, the admin. More people, a company login and a second tenant all
+need changes in Keycloak, the login server of MEHO:
+
+- [Local users](login/local-users.md) and [AD / LDAP](login/ad-ldap.md)
+  use the Keycloak admin console. The install keeps it closed, and the
+  login for it is inside the built-in Kubernetes.
+- [Entra ID](login/entra-id.md) and
+  [authentik](company-login-authentik.md) use Helm values. This form
+  has no command that changes them.
+- [Add a tenant](../guides/tenant-bootstrap.md) needs the built-in
+  Keycloak as a target, with a Keycloak admin login. That login is also
+  inside the built-in Kubernetes.
+
+Ask evoila when you need more people.
+
+**MEHO is now ready for work.**
+[Run your first operations](../guides/first-operations.md) and the
+other guides in [Do real work](../guides/index.md) show what comes next.
+The rest of this chapter is for later: updates, daily work, the
+operating system, security and uninstall.
 
 ## Update
 
@@ -534,12 +662,15 @@ the same machine. There is no other update command.
 
 1. **Take a VM snapshot or a backup of the machine.** When an update
    fails, you go back to it. There is no other way back.
-2. Download and check the new download as in
+2. Read the [notes of each version](upgrades.md#version-specific-notes)
+   that the update crosses. Some name a step for the Linux server, for
+   example a command to run after the update.
+3. Download and check the new download as in
    [Step 2](#step-2-download-and-check). Copy it to the server and
    unpack it. The update checks the free space as the install does: 80 GB
    free under `/var/lib`. So delete the old download and its folder
    first.
-3. Run its install script, without the options of a first install:
+4. Run its install script, without the options of a first install:
 
     ```bash
     cd meho-linux-<new version>-amd64
@@ -556,14 +687,13 @@ the same machine. There is no other update command.
     10 minutes for the unseal. A keyholder then runs
     `sudo meho-host unseal` in a second SSH session.
 
-4. When the script is done, run `sudo meho-host check`.
+5. When the script is done, run `sudo meho-host check`.
 
 The update keeps the answers of the install with the target networks,
 the firewall with your SSH range, your certificate, the data, the
 passwords and the keys. It does not
-write the two first-login files again. From v0.47.0, it writes the CA file
-again and, as the install does, names where to read the first-start list
-at the end. From v0.50.0, its result also has the `Target networks` line
+write the two first-login files again. It writes the CA file again and,
+as the install does, names where to read the first-start list at the end. From v0.50.0, its result also has the `Target networks` line
 of the install: the list, or that there is none and the command that sets
 it.
 
@@ -797,16 +927,14 @@ other software are yours.
 MEHO connects to the systems it manages, and to the services that you
 set up for it yourself, for example an AI service (see
 [What leaves your network](../deployment-shapes.md#what-leaves-your-network)).
-From v0.47.0, the network rule of MEHO lets it connect to every address
-outside the built-in Kubernetes, on every port.
+The network rule of MEHO lets it connect to every address outside the
+built-in Kubernetes, on every port.
 
 MEHO also checks each system before it connects to it. It accepts a
 system on a private address only inside the target networks (see
 [The target networks](#the-target-networks)). Most systems of a data
 center have private addresses, so name their networks at the install or
-with `sudo meho-host target-networks`. Before v0.49.0, the target
-networks cannot be set on this form, so MEHO refuses every system on a
-private address.
+with `sudo meho-host target-networks`.
 
 Two things stay closed to MEHO:
 
@@ -816,9 +944,6 @@ Two things stay closed to MEHO:
 
 To limit where MEHO may connect, name narrow target networks, and use a
 firewall in your network.
-
-Before v0.47.0, MEHO on this form can connect only to its own parts, so
-it cannot reach the systems it manages. Update to v0.47.0 or later.
 
 ### The firewall file
 

@@ -13,9 +13,9 @@ These tests check:
   not change;
 * with the switch on, the text starts with the guide, and the guide names
   only tools on the session's tool list;
-* an approved ``reveal_secret`` call does not run by itself: with
-  ``MCP_REVEAL_FETCH`` on too, the guide says to call ``call_operation``
-  again with ``approval_request_id``, as the ``call_operation`` text does.
+* the approval step says the rule for ``reveal_secret: true``: the call is
+  refused and does not run. It says so with ``MCP_REVEAL_FETCH`` off and
+  on, and it never says how to get a value.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ from meho_backplane.mcp.call_flow_guide import (
 )
 from meho_backplane.mcp.registry import all_tools_for, get_tool
 from meho_backplane.mcp.server import _session_instructions
+from meho_backplane.operations.reveal_console_only import REVEAL_FLAG_TEXT
 from meho_backplane.settings import get_settings
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
@@ -92,9 +93,8 @@ async def _instructions(operator: Operator) -> str | None:
         return await _session_instructions(operator)
 
 
-@pytest.mark.parametrize("reveal_fetch", [False, True])
-def test_full_guide_fits_the_token_limit(reveal_fetch: bool) -> None:
-    guide = call_flow_guide(ALL_GUIDE_TOOLS, reveal_fetch=reveal_fetch)
+def test_full_guide_fits_the_token_limit() -> None:
+    guide = call_flow_guide(ALL_GUIDE_TOOLS)
     assert estimate_tokens(guide) <= MAX_GUIDE_TOKENS
     assert len(_STEP_LINE.findall(guide)) == len(CALL_FLOW_STEPS)
 
@@ -197,35 +197,22 @@ def _approval_step(guide: str) -> str:
 
 
 @pytest.mark.asyncio
-async def test_reveal_fetch_on_says_to_call_again_with_the_request_id(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("reveal_fetch", [False, True], ids=["fetch-off", "fetch-on"])
+async def test_the_approval_step_says_a_reveal_call_is_refused(
+    monkeypatch: pytest.MonkeyPatch, reveal_fetch: bool
 ) -> None:
-    _set_switch(monkeypatch, on=True, reveal_fetch=True)
+    _set_switch(monkeypatch, on=True, reveal_fetch=reveal_fetch)
     operator = _operator(TenantRole.OPERATOR)
     instructions = await _instructions(operator)
     assert instructions is not None
     step = _approval_step(instructions)
-    assert "`reveal_secret: true`" in step
-    assert "approval runs nothing" in step
-    assert "call `call_operation` again" in step
-    assert "`approval_request_id` to get the value" in step
-    # The guide matches the tool: call_operation takes the fetch input.
+    assert step.endswith(REVEAL_FLAG_TEXT)
+    assert "is refused and does not run" in step
+    # The step tells no way to a value, with the fetch switch off and on.
+    assert "to get the value" not in step
+    assert "gets the value" not in step
+    assert "approval_request_id` to" not in step
+    assert instructions.startswith(call_flow_guide(ALL_GUIDE_TOOLS))
+    # The switch still adds the input to the tool; the guide does not name it.
     call_tool = next(defn for defn in all_tools_for(operator) if defn.name == "call_operation")
-    assert "approval_request_id" in call_tool.inputSchema["properties"]
-    assert instructions.startswith(call_flow_guide(ALL_GUIDE_TOOLS, reveal_fetch=True))
-
-
-@pytest.mark.asyncio
-async def test_reveal_fetch_off_does_not_offer_the_fetch_call(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _set_switch(monkeypatch, on=True, reveal_fetch=False)
-    operator = _operator(TenantRole.OPERATOR)
-    instructions = await _instructions(operator)
-    assert instructions is not None
-    step = _approval_step(instructions)
-    assert "approval runs nothing" in step
-    assert "`approval_request_id` to get the value" not in step
-    assert "MEHO console or command line" in step
-    call_tool = next(defn for defn in all_tools_for(operator) if defn.name == "call_operation")
-    assert "approval_request_id" not in call_tool.inputSchema["properties"]
+    assert ("approval_request_id" in call_tool.inputSchema["properties"]) is reveal_fetch

@@ -137,6 +137,9 @@ spec:
             {{- with include "meho.postgres.runtimeRoleEnv" . }}
             {{- . | nindent 12 }}
             {{- end }}
+            {{- with include "meho.paramsHashKeyEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             # Operator-supplied extra env vars (full EnvVar shape).
             # Shared with the backplane Deployment so e.g. `SSL_CERT_FILE`

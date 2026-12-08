@@ -9,7 +9,9 @@ Reads only GET admin endpoints scoped to the target's configured
 * ``GET /admin/realms/{managed_realm}/identity-provider/instances``
   -> ``kind="identity-provider"`` nodes with ``realm --authenticates-via--> idp`` edges.
 
-Fails closed on any HTTP error (403/404/501/5xx) or non-object/non-array body.
+Fails closed on any HTTP error (403/404/501/5xx), a redirect, a
+non-object/non-array body, or an identity provider with no ``alias`` and no
+``internalId``, so a refresh never applies an incomplete list.
 """
 
 from __future__ import annotations
@@ -143,6 +145,10 @@ async def discover_keycloak_topology(
             raise ValueError(
                 f"Keycloak {idp_path} returned a non-object identity provider entry: "
                 f"{type(item).__name__}"
+            )
+        if not str(item.get("alias") or item.get("internalId") or "").strip():
+            raise ValueError(
+                f"Keycloak {idp_path} returned an identity provider with no alias or internalId"
             )
         idps.append(dict(item))
 

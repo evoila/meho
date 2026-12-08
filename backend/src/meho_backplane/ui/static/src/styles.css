@@ -674,3 +674,11 @@ html.meho-no-popover .meho-topbar__trigger[aria-expanded="true"] {
 [x-cloak] {
   display: none !important;
 }
+
+/*
+ * Keep small checkboxes visually distinct from radio buttons even when a
+ * theme sets --radius-selector: 0.5rem (50% of a 1rem checkbox-sm).
+ */
+.checkbox {
+  border-radius: 0.25rem;
+}

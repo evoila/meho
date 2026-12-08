@@ -290,7 +290,7 @@ async def test_k8s_node_provider_id_and_external_ip_gated_by_estate_graph_switch
                 system_uuid=bios_uuid,
             ),
             addresses=[
-                V1NodeAddress(type="InternalIP", address="10.0.0.10"),
+                V1NodeAddress(type="InternalIP", address="192.0.2.60"),
                 V1NodeAddress(type="ExternalIP", address="198.51.100.42"),
                 V1NodeAddress(type="Hostname", address="worker-1.example.test"),
             ],
@@ -335,7 +335,7 @@ async def test_k8s_node_provider_id_and_external_ip_gated_by_estate_graph_switch
         ident_pairs = {(i.key_type, i.key_value) for i in on_node.identities}
         assert ("cloud-id", provider_id) in ident_pairs
         assert ("bios-uuid", bios_uuid) in ident_pairs
-        assert ("ip", "10.0.0.10") in ident_pairs
+        assert ("ip", "192.0.2.60") in ident_pairs
         assert ("ip", "198.51.100.42") in ident_pairs
         assert ("fqdn", "worker-1.example.test") in ident_pairs
 

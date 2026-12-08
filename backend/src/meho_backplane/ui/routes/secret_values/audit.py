@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
@@ -50,13 +51,16 @@ from meho_backplane.ui.routes.secret_values.sign_in import is_fresh_secret_sign_
 
 __all__ = [
     "FAILED",
+    "NO_CONNECTOR",
     "REASONS",
     "RELEASED",
+    "REQUEST_REFUSED",
     "SECRET_VALUE_AUDIT_PATH",
     "SHOWN_IN_WEB_CONSOLE",
     "SIGN_IN_TOO_OLD",
     "SIGN_IN_TOO_OLD_AFTER_WRITE",
     "SIGN_IN_TOO_OLD_DURING_READ",
+    "DirectTry",
     "run_reason",
     "shown_field_names",
     "unmarked_run_reason",
@@ -78,6 +82,8 @@ SIGN_IN_TOO_OLD: Final[str] = "sign_in_too_old"
 SIGN_IN_TOO_OLD_DURING_READ: Final[str] = "sign_in_too_old_during_read"
 SIGN_IN_TOO_OLD_AFTER_WRITE: Final[str] = "sign_in_too_old_after_write"
 RUN_OK_NOTHING_RELEASED: Final[str] = "run_ok_nothing_released"
+NO_CONNECTOR: Final[str] = "no_connector"
+REQUEST_REFUSED: Final[str] = "request_refused"
 
 #: Every reason of a try that showed no value: its outcome and the status
 #: code of its row. ``docs/codebase/ui.md`` has the same list.
@@ -99,6 +105,9 @@ REASONS: Final[dict[str, tuple[str, int]]] = {
     "window_passed": (REFUSED, 409),
     "params_changed": (REFUSED, 409),
     "connector_not_allowed": (REFUSED, 409),
+    # The fetch refused the kind of caller: a service login, or an agent.
+    "console_only": (REFUSED, 403),
+    "agent_refused": (REFUSED, 403),
     # The run ended with this status and no value.
     "run_denied": (REFUSED, 409),
     "run_awaiting_approval": (REFUSED, 409),
@@ -107,9 +116,36 @@ REASONS: Final[dict[str, tuple[str, int]]] = {
     "no_value": (FAILED, 502),
     # The run ended ``ok``, and MEHO put no secret value back into its answer.
     RUN_OK_NOTHING_RELEASED: (FAILED, 502),
-    # The read stopped on an error, for example a store error.
+    # The Vault page found no Vault connector, so no read ran.
+    NO_CONNECTOR: (FAILED, 404),
+    # The route refused the request before the run, for example a ticket id
+    # that is too long on the Operations page.
+    REQUEST_REFUSED: (REFUSED, 422),
+    # The try stopped on an error, for example a store error.
     "error": (FAILED, 500),
 }
+
+
+@dataclass
+class DirectTry:
+    """What one direct run with ``reveal_secret`` did, for its one audit row.
+
+    The Vault and Operations pages use it. The try starts at ``error``: a
+    try that stops on an exception keeps it. It never holds a value.
+    """
+
+    reason: str | None = "error"
+    outcome: str | None = None
+    connector_id: str | None = None
+
+    def ends[R: Response](self, answer: R, reason: str | None, outcome: str | None = None) -> R:
+        """Record why the try ends, after its *answer* is built, and return the answer.
+
+        *reason* ``None`` asks for a ``released`` row. *outcome* replaces
+        the listed outcome of *reason* (:func:`write_secret_value_row`).
+        """
+        self.reason, self.outcome = reason, outcome
+        return answer
 
 
 def run_reason(status: str, fields: list[str]) -> str | None:

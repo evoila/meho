@@ -37,6 +37,7 @@ from meho_backplane.db.models import (
     GraphEdge,
     GraphHistoryChangeKind,
     GraphNode,
+    Target,
 )
 from meho_backplane.topology.history import (
     edge_snapshot,
@@ -434,6 +435,17 @@ async def upsert_observed_topology(
     )
 
 
+async def _registered_target_address(
+    session: AsyncSession, tenant_id: uuid.UUID, target_id: uuid.UUID
+) -> str | None:
+    """The address stored on the target row; a one-call address override never counts."""
+    stored = await session.get(Target, target_id)
+    if stored is None or stored.tenant_id != tenant_id:
+        return None
+    address = stored.fqdn or stored.host
+    return address if isinstance(address, str) and address else None
+
+
 async def harvest_read_operation(
     *,
     operator: Operator,
@@ -478,7 +490,6 @@ async def harvest_read_operation(
         edges=tuple(combined_edges),
         discovered_at=datetime.now(UTC),
     )
-    target_host = getattr(target, "fqdn", None) or getattr(target, "host", None)
     try:
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session, session.begin():
@@ -489,7 +500,9 @@ async def harvest_read_operation(
                 discovered_by=product,
                 hints=hints,
                 audit_id=audit_id,
-                target_host=target_host if isinstance(target_host, str) else None,
+                target_host=await _registered_target_address(
+                    session, operator.tenant_id, target_id
+                ),
             )
     except Exception:
         _log.warning(

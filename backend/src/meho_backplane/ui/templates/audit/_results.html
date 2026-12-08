@@ -3,63 +3,43 @@
   Copyright (c) 2026 evoila Group
 
   Audit-query result list partial (Initiative #1841 G10.15, Task #1944).
-
-  The HTMX swap target for the filter form (full block) and -- via the
-  extracted pager -- the forward-cursor "Load more" append. Also included
-  directly into ``index.html`` for the first (server-rendered) page so both
-  paths share identical markup.
-
-  Pager wiring (forward cursor, no back button):
-    * The substrate cursor is forward-only (``AuditQueryResult.next_cursor``):
-      "Load more" fetches ``/ui/audit/results?...&cursor=<next>&partial=rows``,
-      which returns ONLY the bare ``<li>`` rows (appended via
-      ``hx-swap="beforeend"`` so paging never drops the rows already shown)
-      plus an out-of-band re-render of the pager so its ``cursor`` advances to
-      the next page. Paging "back" is re-running the filter from page 1 -- no
-      back button is rendered.
-    * The "Load more" button ``hx-include``s the filter form so the next page
-      re-applies the active filters alongside the new cursor.
-
-  Error / empty states never 500: a bad ``since`` / ``until`` shorthand
-  renders ``duration_error`` inline; an unsupported filter renders
-  ``filter_error`` inline; a tampered cursor was already reset to page 1 by
-  the route. ``params`` / raw payload are not projected -- the row detail
-  drawer is T2.
-
-  Context variables:
-    rows            -- list[dict]: projected rows (id / ts / principal_sub /
-                       principal_name / target_name / op_id / op_class /
-                       badge_class / result_status / work_ref /
-                       agent_session_id / replay_enabled)
-    next_cursor     -- str | None: forward continuation token for "Load more"
-    has_more        -- bool: whether a further page exists
-    duration_error  -- str | None: inline since/until parse error
-    filter_error    -- str | None: inline unsupported-filter error
-    page_size       -- int: rows requested per page
-    class_counts    -- list[dict]: per record type (event class) counters for
-                       the same filters, ignoring the record type filter
-                       (#3747); each has value / label / count. Old rows count
-                       as "Legacy row"; they are never reclassified.
-    class_counts_since -- str | None: start of the counted window. With no
-                       "since" filter only the last 24 hours are counted.
+  Clickable record-type filter pills + full-width scannable audit list.
 -#}
-<div id="audit-results-inner" class="space-y-4">
+<div id="audit-results-inner" class="space-y-3 min-w-0">
   {% if class_counts %}
-    <ul class="flex flex-wrap gap-2" aria-label="Rows per record type">
-      {% for item in class_counts %}
-        <li
-          class="badge badge-outline gap-1{% if item.value == event_class_filter %} badge-primary{% endif %}"
-          data-event-class="{{ item.value }}"
-        >
-          <span>{{ item.label }}</span>
-          <span class="font-mono">{{ item.count }}</span>
-        </li>
-      {% endfor %}
-    </ul>
-    <p class="text-xs text-muted" data-testid="class-counts-window">
-      Counted since {{ class_counts_since }}{% if not since_filter %} (last 24 hours; set "since" to count further back){% endif %}.
-    </p>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <ul
+        class="flex flex-wrap items-center gap-1.5"
+        aria-label="Rows per record type"
+        x-data="{
+          pickClass(val) {
+            const sel = document.getElementById('audit-event-class-select');
+            if (!sel) return;
+            sel.value = (sel.value === val) ? '' : val;
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }"
+      >
+        {% for item in class_counts %}
+          <li data-event-class="{{ item.value }}">
+            <button
+              type="button"
+              class="badge badge-outline gap-1.5 cursor-pointer py-2.5 transition-colors hover:border-primary/60{% if item.value == event_class_filter %} badge-primary{% endif %}"
+              aria-pressed="{{ 'true' if item.value == event_class_filter else 'false' }}"
+              x-on:click="pickClass('{{ item.value }}')"
+            >
+              <span>{{ item.label }}</span>
+              <span class="font-mono font-semibold">{{ item.count }}</span>
+            </button>
+          </li>
+        {% endfor %}
+      </ul>
+      <p class="text-xs text-muted" data-testid="class-counts-window">
+        Counted since {{ class_counts_since }}{% if not since_filter %} (last 24 hours; set "since" to count further back){% endif %}.
+      </p>
+    </div>
   {% endif %}
+
   {% if duration_error %}
     <div role="alert" class="alert alert-warning">
       <span>
@@ -73,17 +53,22 @@
       <span>{{ filter_error }}</span>
     </div>
   {% elif rows %}
-    <ul
-      id="audit-results-rows"
-      class="divide-base-content/8 divide-y rounded-box border border-base-300 bg-base-100"
-      role="list"
-      aria-label="Audit rows"
-    >
-      {% include "audit/_results_rows.html" %}
-    </ul>
+    <div class="overflow-hidden rounded-box border border-base-300 bg-base-100">
+      <div class="hidden items-center gap-3 border-b border-base-300 bg-base-200/40 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-subtle lg:grid lg:grid-cols-[minmax(0,2.2fr)_minmax(0,1.4fr)_auto]">
+        <span>Operation &amp; Outcome</span>
+        <span>Context</span>
+        <span class="text-right">Actions</span>
+      </div>
+      <ul
+        id="audit-results-rows"
+        class="divide-base-content/8 divide-y"
+        role="list"
+        aria-label="Audit rows"
+      >
+        {% include "audit/_results_rows.html" %}
+      </ul>
+    </div>
 
-    {# Forward-cursor pager (rendered inline here; re-rendered OOB on each
-       "Load more" append so the cursor advances). #}
     {% include "audit/_results_pager.html" %}
   {% else %}
     <div class="card bg-base-100 border-base-300 border border-dashed shadow-sm">

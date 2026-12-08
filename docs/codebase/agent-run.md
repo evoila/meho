@@ -397,7 +397,8 @@ Settings (all in `Settings`, all opt-out via env):
   model with no price.
 - SQLite (the dev/test driver) returns naive datetimes from
   `timestamptz` columns; the chassis-wide "naive means UTC" convention
-  applies. PG returns tz-aware values (covered by the testcontainers
+  applies (`meho_backplane.db.timestamps.as_utc` attaches UTC to them).
+  PG returns tz-aware values (covered by the testcontainers
   replay suite).
 - The reaper's `resume` policy is **at-least-once** by construction:
   the original worker may still be alive (network-partitioned,

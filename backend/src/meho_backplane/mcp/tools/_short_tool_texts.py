@@ -18,6 +18,7 @@ from __future__ import annotations
 from typing import Final
 
 from meho_backplane.mcp.short_texts import ShortText
+from meho_backplane.operations.reveal_console_only import REVEAL_FLAG_SHORT_TEXT
 
 __all__ = [
     "ADD_TO_KNOWLEDGE_SHORT",
@@ -302,7 +303,7 @@ CALL_OPERATION_SHORT: Final = ShortText(
         "target.fqdn": "Host name for this call only.",
         "params": (
             "The operation's parameters. Unknown fields are refused. Secret values "
-            "are hidden; `reveal_secret: true` shows them to a person (audited)."
+            "are hidden. " + REVEAL_FLAG_SHORT_TEXT
         ),
         "work_ref": "Optional change-ticket reference.",
         "preview_hash": (

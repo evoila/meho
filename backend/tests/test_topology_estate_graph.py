@@ -59,31 +59,31 @@ def _op(tenant_id: uuid.UUID, sub: str = "topology-test-operator") -> Operator:
 
 
 def test_normalize_and_extract_identities() -> None:
-    assert normalize_identity("ip", "10.42.10.21/24") == ("ip", "10.42.10.21")
+    assert normalize_identity("ip", "192.0.2.21/24") == ("ip", "192.0.2.21")
     assert normalize_identity("ip", "127.0.0.1") is None
     assert normalize_identity("mac", "00-50-56-AA-BB-CC") == ("mac", "00:50:56:aa:bb:cc")
     assert normalize_identity("bios-uuid", "422e1234 5678 90ab cdef 1234567890ab") == (
         "bios-uuid",
         "422e1234-5678-90ab-cdef-1234567890ab",
     )
-    assert normalize_identity("fqdn", "ESXi-01.Lab.Local.") == ("fqdn", "esxi-01.lab.local")
+    assert normalize_identity("fqdn", "ESXi-01.Example.Com.") == ("fqdn", "esxi-01.example.com")
 
     hint = NodeHint(
         kind="vm",
         name="nested-esxi-01 (vm-101)",
         properties={
-            "guest_ips": ["10.42.10.21", "127.0.0.1"],
+            "guest_ips": ["192.0.2.21", "127.0.0.1"],
             "mac_addresses": ["00:50:56:AA:BB:CC"],
             "bios_uuid": "422E1234-5678-90AB-CDEF-1234567890AB",
-            "fqdn": "esxi-01.lab.local",
+            "fqdn": "esxi-01.example.com",
             "moid": "vm-101",
         },
     )
     extracted = extract_node_identities(hint)
-    assert ("ip", "10.42.10.21") in extracted
+    assert ("ip", "192.0.2.21") in extracted
     assert ("mac", "00:50:56:aa:bb:cc") in extracted
     assert ("bios-uuid", "422e1234-5678-90ab-cdef-1234567890ab") in extracted
-    assert ("fqdn", "esxi-01.lab.local") in extracted
+    assert ("fqdn", "esxi-01.example.com") in extracted
     assert ("moid", "vm-101") in extracted
 
 
@@ -102,13 +102,13 @@ async def test_nested_vcf_auto_stitching_sensor_health_and_explore() -> None:
 
     maker = get_sessionmaker()
     async with maker() as session, session.begin():
-        session.add(Tenant(id=tenant_id, slug=f"vcf-{tenant_id.hex[:8]}", name="VCF Lab"))
+        session.add(Tenant(id=tenant_id, slug=f"vcf-{tenant_id.hex[:8]}", name="Nested Estate"))
         outer_vc = Target(
             id=outer_vc_id,
             tenant_id=tenant_id,
-            name="vc-outer-lab",
+            name="vc-outer-01",
             product="vmware",
-            host="vc-outer.lab.local",
+            host="vc-outer.example.com",
             port=443,
             secret_ref="vault:secret/data/vc-outer",
             auth_model="shared_service_account",
@@ -116,9 +116,9 @@ async def test_nested_vcf_auto_stitching_sensor_health_and_explore() -> None:
         inner_vc = Target(
             id=inner_vc_id,
             tenant_id=tenant_id,
-            name="vc-nested-vcf01",
+            name="vc-inner-01",
             product="vmware",
-            host="vc-nested-01.lab.local",
+            host="vc-nested-01.example.com",
             port=443,
             secret_ref="vault:secret/data/vc-nested",
             auth_model="shared_service_account",
@@ -126,9 +126,9 @@ async def test_nested_vcf_auto_stitching_sensor_health_and_explore() -> None:
         inner_nsx = Target(
             id=inner_nsx_id,
             tenant_id=tenant_id,
-            name="nsx-nested-vcf01",
+            name="nsx-inner-01",
             product="nsx",
-            host="nsx-nested-01.lab.local",
+            host="nsx-nested-01.example.com",
             port=443,
             secret_ref="vault:secret/data/nsx-nested",
             auth_model="shared_service_account",
@@ -139,7 +139,7 @@ async def test_nested_vcf_auto_stitching_sensor_health_and_explore() -> None:
         # 1. Outer physical vCenter observes datastore + nested ESXi VM + nested vCenter VM
         outer_hints = TopologyHints(
             nodes=(
-                NodeHint(kind="target", name="vc-outer-lab"),
+                NodeHint(kind="target", name="vc-outer-01"),
                 NodeHint(
                     kind="datastore",
                     name="ds-nvme-01 (datastore-10)",
@@ -151,8 +151,8 @@ async def test_nested_vcf_auto_stitching_sensor_health_and_explore() -> None:
                     properties={
                         "power_state": "POWERED_ON",
                         "bios_uuid": bios_uuid,
-                        "guest_ips": ["10.42.10.21"],
-                        "fqdn": "esxi-01.vcf01.local",
+                        "guest_ips": ["192.0.2.21"],
+                        "fqdn": "esxi-01.nested.example.com",
                         "cpu_count": 16,
                         "memory_mb": 65536,
                     },
@@ -162,8 +162,8 @@ async def test_nested_vcf_auto_stitching_sensor_health_and_explore() -> None:
                     name="vc-nested-01-vm (vm-102)",
                     properties={
                         "power_state": "POWERED_ON",
-                        "guest_ips": ["10.42.10.10"],
-                        "fqdn": "vc-nested-01.lab.local",
+                        "guest_ips": ["192.0.2.10"],
+                        "fqdn": "vc-nested-01.example.com",
                     },
                 ),
             ),
@@ -192,27 +192,27 @@ async def test_nested_vcf_auto_stitching_sensor_health_and_explore() -> None:
             discovered_by="vmware",
             hints=outer_hints,
             audit_id=uuid.uuid4(),
-            target_host="vc-outer.lab.local",
+            target_host="vc-outer.example.com",
         )
 
         # 2. Inner nested VCF vCenter observes ESXi HostSystem + workload VM
         inner_hints = TopologyHints(
             nodes=(
-                NodeHint(kind="target", name="vc-nested-vcf01"),
+                NodeHint(kind="target", name="vc-inner-01"),
                 NodeHint(
                     kind="host",
-                    name="esxi-01.vcf01.local (host-10)",
+                    name="esxi-01.nested.example.com (host-10)",
                     properties={
                         "hardware_uuid": bios_uuid,
-                        "management_ip": "10.42.10.21",
-                        "fqdn": "esxi-01.vcf01.local",
+                        "management_ip": "192.0.2.21",
+                        "fqdn": "esxi-01.nested.example.com",
                         "version": "9.0.0",
                     },
                 ),
                 NodeHint(
                     kind="vm",
                     name="payments-db-01 (vm-501)",
-                    properties={"power_state": "POWERED_ON", "guest_ips": ["172.20.1.50"]},
+                    properties={"power_state": "POWERED_ON", "guest_ips": ["198.51.100.150"]},
                 ),
             ),
             edges=(
@@ -220,7 +220,7 @@ async def test_nested_vcf_auto_stitching_sensor_health_and_explore() -> None:
                     from_kind="vm",
                     from_name="payments-db-01 (vm-501)",
                     to_kind="host",
-                    to_name="esxi-01.vcf01.local (host-10)",
+                    to_name="esxi-01.nested.example.com (host-10)",
                     kind="runs-on",
                 ),
             ),
@@ -233,7 +233,7 @@ async def test_nested_vcf_auto_stitching_sensor_health_and_explore() -> None:
             discovered_by="vmware",
             hints=inner_hints,
             audit_id=uuid.uuid4(),
-            target_host="vc-nested-01.lab.local",
+            target_host="vc-nested-01.example.com",
         )
         # Should stitch: inner host -> outer nested ESXi VM AND inner target -> vc-nested-01-vm
         assert inner_res.stitched_edges >= 2
@@ -241,14 +241,14 @@ async def test_nested_vcf_auto_stitching_sensor_health_and_explore() -> None:
         # 3. Inner NSX Manager observes the same ESXi host as a transport node
         nsx_hints = TopologyHints(
             nodes=(
-                NodeHint(kind="target", name="nsx-nested-vcf01"),
+                NodeHint(kind="target", name="nsx-inner-01"),
                 NodeHint(
                     kind="host",
                     name="esxi-01 (tn-01)",
                     properties={
                         "nsx_type": "transport_node",
-                        "fqdn": "esxi-01.vcf01.local",
-                        "ip_addresses": ["10.42.10.21"],
+                        "fqdn": "esxi-01.nested.example.com",
+                        "ip_addresses": ["192.0.2.21"],
                     },
                 ),
             ),
@@ -262,7 +262,7 @@ async def test_nested_vcf_auto_stitching_sensor_health_and_explore() -> None:
             discovered_by="nsx",
             hints=nsx_hints,
             audit_id=uuid.uuid4(),
-            target_host="nsx-nested-01.lab.local",
+            target_host="nsx-nested-01.example.com",
         )
         assert nsx_res.stitched_edges >= 1
 
@@ -282,7 +282,7 @@ async def test_nested_vcf_auto_stitching_sensor_health_and_explore() -> None:
                 name="ds-nvme-01-free-space",
                 connector_id="vmware-rest-9.x",
                 op_id="vmware.datastore.get",
-                target={"id": str(outer_vc_id), "name": "vc-outer-lab"},
+                target={"id": str(outer_vc_id), "name": "vc-outer-01"},
                 graph_node_id=ds_node.id,
                 params={},
                 assertion={"path": "$.free_pct", "op": "gt", "value": 10},
@@ -317,7 +317,7 @@ async def test_nested_vcf_auto_stitching_sensor_health_and_explore() -> None:
         assert "same-as" in stitched_kinds
 
         # Search by IP across stitched estate
-        ip_search = await search_nodes(session, tenant_id, q="10.42.10.21")
+        ip_search = await search_nodes(session, tenant_id, q="192.0.2.21")
         assert ip_search["total_matched"] == 3  # outer VM + inner host + NSX host
 
         # Search unhealthy nodes (datastore critical + propagated dependents!)
@@ -367,7 +367,7 @@ async def test_nested_vcf_auto_stitching_sensor_health_and_explore() -> None:
     impact = await analyze_impact(op, "ds-nvme-01 (datastore-10)")
     impacted_names = {d["name"] for d in impact["dependents"]}
     assert "nested-esxi-01 (vm-101)" in impacted_names
-    assert "esxi-01.vcf01.local (host-10)" in impacted_names
+    assert "esxi-01.nested.example.com (host-10)" in impacted_names
     assert "payments-db-01 (vm-501)" in impacted_names
     assert impact["blast_radius_count"] >= 4
 
@@ -391,11 +391,11 @@ async def test_passive_read_harvester_merges_without_deleting() -> None:
         target = Target(
             id=target_id,
             tenant_id=tenant_id,
-            name="vc-lab-1",
+            name="vc-z",
             product="vmware",
-            host="vc-lab-1.example.test",
+            host="vc-z.example.test",
             port=443,
-            secret_ref="vault:secret/data/vc-lab-1",
+            secret_ref="vault:secret/data/vc-z",
             auth_model="shared_service_account",
         )
         session.add(target)
@@ -438,7 +438,7 @@ async def test_passive_read_harvester_merges_without_deleting() -> None:
             target=target,
             op_id="vmware.vm.list",
             payload={
-                "vms": [{"name": "app-01 (vm-1)", "power_state": "POWERED_ON", "ip": "10.0.0.5"}]
+                "vms": [{"name": "app-01 (vm-1)", "power_state": "POWERED_ON", "ip": "192.0.2.55"}]
             },
             audit_id=uuid.uuid4(),
         )
@@ -469,7 +469,7 @@ async def test_passive_read_harvester_merges_without_deleting() -> None:
                         select(GraphNodeIdentity).where(
                             GraphNodeIdentity.tenant_id == tenant_id,
                             GraphNodeIdentity.key_type == "ip",
-                            GraphNodeIdentity.key_value == "10.0.0.5",
+                            GraphNodeIdentity.key_value == "192.0.2.55",
                         )
                     )
                 )
@@ -490,7 +490,7 @@ async def test_stitch_preserves_superseded_by_and_conflict_markers() -> None:
     t1_id = uuid.uuid4()
     t2_id = uuid.uuid4()
     now = datetime.now(UTC)
-    fqdn = "esxi-sup.lab.test"
+    fqdn = "esxi-sup.example.com"
     bios_uuid = "422e9999-1111-2222-3333-444455556666"
 
     maker = get_sessionmaker()
@@ -646,7 +646,7 @@ async def test_stitch_hetzner_robot_physical_host_produces_runs_on() -> None:
                 "server_name": "esxi-bm-01.example.test",
                 "server_ip": "198.51.100.10",
                 "product": "AX102",
-                "dc": "FSN1-DC14",
+                "dc": "DC-A1",
                 "status": "ready",
                 "cancelled": False,
             }
@@ -832,6 +832,7 @@ async def test_reconcile_links_custom_kind_idempotent_and_soft_deletes() -> None
         a1, u1, r1 = await reconcile_links(
             session,
             tenant_id=tenant_id,
+            target_id=t1_id,
             discovered_by="kubernetes",
             links=(hint,),
             live_node_key_to_id=key_map,
@@ -846,6 +847,7 @@ async def test_reconcile_links_custom_kind_idempotent_and_soft_deletes() -> None
         a2, u2, r2 = await reconcile_links(
             session,
             tenant_id=tenant_id,
+            target_id=t1_id,
             discovered_by="kubernetes",
             links=(hint,),
             live_node_key_to_id=key_map,
@@ -860,6 +862,7 @@ async def test_reconcile_links_custom_kind_idempotent_and_soft_deletes() -> None
         a3, u3, r3 = await reconcile_links(
             session,
             tenant_id=tenant_id,
+            target_id=t1_id,
             discovered_by="kubernetes",
             links=(),
             live_node_key_to_id=key_map,
@@ -885,6 +888,7 @@ async def test_reconcile_links_custom_kind_idempotent_and_soft_deletes() -> None
         a4, u4, r4 = await reconcile_links(
             session,
             tenant_id=tenant_id,
+            target_id=t1_id,
             discovered_by="kubernetes",
             links=(hint,),
             live_node_key_to_id=key_map,
@@ -1013,7 +1017,7 @@ async def test_query_topology_edges_hides_stitched_edges_when_switch_off(
     assert ("vm-sw-1", "runs-on", "host-sw-1") in off_kinds
     assert ("vm-sw-1", "depends-on", "nsx-host-sw-1") in off_kinds
 
-    # Verify PG SQL default statements also filter stitched edges
+    # Verify PG SQL default statements also filter the edges the stitcher owns
     for sql_stmt in (
         query_mod._LIST_EDGES_SQL,
         query_mod._TRAVERSAL_SQL_REVERSE,
@@ -1022,8 +1026,9 @@ async def test_query_topology_edges_hides_stitched_edges_when_switch_off(
         query_mod._CLOSURE_STEP_SQL_FORWARD,
         query_mod._PATH_SQL,
     ):
-        assert "same-as" in sql_stmt.text
-        assert "stitch_key" in sql_stmt.text
+        # One owner rule: the stitcher's own edges, not every same-as edge.
+        assert "discovered_by, '') <> 'stitcher'" in sql_stmt.text
+        assert "same-as" not in sql_stmt.text
 
 
 @pytest.mark.asyncio
@@ -1032,9 +1037,9 @@ async def test_sensor_details_gated_and_four_hop_health_consistent_and_advisory_
     * 3-node VM -> Host -> critical Datastore chain reports identical 4-hop
       propagated ``critical`` health across ``search_nodes``, ``inspect_node``,
       and ``analyze_impact``;
-    * ``include_sensor_details=False`` omits per-sensor rows across ``inspect_node``,
-      ``analyze_impact``, and ``build_operation_topology_advisory``, while ``True``
-      exposes them;
+    * ``inspect_node`` shows sensor rows only with ``include_sensor_details=True``;
+      ``analyze_impact`` and ``build_operation_topology_advisory`` give counts
+      and states only;
     * ``build_operation_topology_advisory`` resolves via ``target_id`` when
       ``target_name`` is absent (and fails closed cross-tenant).
     """
@@ -1172,13 +1177,7 @@ async def test_sensor_details_gated_and_four_hop_health_consistent_and_advisory_
     assert ds_inspect_admin["health"]["sensors"][0]["op_id"] == "vmware.datastore.get"
     assert ds_inspect_admin["health"]["sensors"][0]["last_value"] == 3.1
 
-    impact_admin = await analyze_impact(op, "app-leaf-01", include_sensor_details=True)
-    assert (
-        impact_admin["unhealthy_upstream_causes"][0]["health"]["sensors"][0]["name"]
-        == "ds-crit-free-space"
-    )
-
-    # 4. Advisory resolves via target_id when target_name is None, and gates sensor rows
+    # 4. Advisory resolves via target_id when target_name is None, with no sensor rows
     adv_default = await build_operation_topology_advisory(
         tenant_id,
         target_id=vc_id,
@@ -1191,19 +1190,7 @@ async def test_sensor_details_gated_and_four_hop_health_consistent_and_advisory_
     assert adv_default["anchor"]["health"] == "critical"
     assert len(adv_default["upstream_unhealthy_root_causes"]) == 1
     assert "sensors" not in adv_default["upstream_unhealthy_root_causes"][0]["health"]
-
-    adv_admin = await build_operation_topology_advisory(
-        tenant_id,
-        target_id=vc_id,
-        params={"vm": "app-leaf-01"},
-        allow_param_anchor=True,
-        include_sensor_details=True,
-    )
-    assert adv_admin is not None
-    assert (
-        adv_admin["upstream_unhealthy_root_causes"][0]["health"]["sensors"][0]["name"]
-        == "ds-crit-free-space"
-    )
+    assert adv_default["upstream_unhealthy_root_causes"][0]["health"]["critical_count"] == 1
 
     # Cross-tenant target_id fails closed
     cross_adv = await build_operation_topology_advisory(other_tenant_id, target_id=vc_id)

@@ -5126,7 +5126,7 @@
           "operations"
         ],
         "summary": "Post Call",
-        "description": "Invoke :func:`~meho_backplane.operations.dispatch` for an op id.\n\nDelegates to :func:`call_operation`. The dispatcher contract is\n\"always return a structured result\"; errors land in the result\nenvelope (``status='error'`` + ``extras.error_code``) rather than\nHTTP 4xx. The route returns 200 on a structured-error envelope so\ncallers see the dispatcher's error_code in ``extras``.\n\nAsync governed dispatch (#3079): when the body carries ``async: true``\nthe route does **not** dispatch inline. It creates a durable\n``operation_run`` row, launches the governed dispatch on a background\ntask, and returns HTTP 202 + the run handle immediately \u2014\n``{\"run_id\", \"status\": \"pending\", \"async\": true}``. The caller polls /\ncancels via ``/api/v1/operations/runs/{handle}``; the completed\n``OperationResult`` envelope is persisted on the run, so a dropped\nresponse never loses the outcome (the motivating incident: an 83s\nvendor call whose 200 was lost in transit). Default (``async`` absent /\nfalse) is byte-identical to the pre-#3079 synchronous path below.\n\nTarget-failure contract (#136, completed by #2110 Option A): **every**\ntarget-failure mode returns HTTP 200 + the dispatcher envelope \u2014 a\nmissing / empty / ``name``-less target is\n``extras.error_code=\"target_required\"``, a ``target`` of a wrong JSON\ntype (e.g. ``target: 12345``) is\n``extras.error_code=\"target_invalid_type\"`` (carrying\n``extras.received_type``), a supplied name that resolves to no live\ntarget is ``extras.error_code=\"no_target\"``, and a name matching more\nthan one target (alias collision) is\n``extras.error_code=\"ambiguous_target\"`` \u2014 the resolution codes carry\nthe candidate ``matches``. No target-failure mode returns a 4xx: a\nconsumer's error handling is a single switch on ``extras.error_code``.\n\nCaller gone (#3696): on the synchronous path a client that disconnects\ndoes not stop the operation. It runs to the end, and its audit row\ncarries ``payload.caller_gone_at``. Use ``async: true`` for long work.\n\nRevealed values (#6273): when the answer carries values a person asked\nto see (``reveal_secret: true``), it says ``Cache-Control: no-store``\nand ``Pragma: no-cache`` (:mod:`meho_backplane.no_store`). Other\nanswers keep their usual headers. A reveal call cannot run in the\nbackground: ``reveal_secret: true`` with ``async: true`` is refused as\nbad input (``error_code=\"reveal_secret_with_async\"``). It runs at once,\nor through an approval.",
+        "description": "Invoke :func:`~meho_backplane.operations.dispatch` for an op id.\n\nDelegates to :func:`call_operation`. The dispatcher contract is\n\"always return a structured result\"; errors land in the result\nenvelope (``status='error'`` + ``extras.error_code``) rather than\nHTTP 4xx. The route returns 200 on a structured-error envelope so\ncallers see the dispatcher's error_code in ``extras``.\n\nAsync governed dispatch (#3079): when the body carries ``async: true``\nthe route does **not** dispatch inline. It creates a durable\n``operation_run`` row, launches the governed dispatch on a background\ntask, and returns HTTP 202 + the run handle immediately \u2014\n``{\"run_id\", \"status\": \"pending\", \"async\": true}``. The caller polls /\ncancels via ``/api/v1/operations/runs/{handle}``; the completed\n``OperationResult`` envelope is persisted on the run, so a dropped\nresponse never loses the outcome (the motivating incident: an 83s\nvendor call whose 200 was lost in transit). Default (``async`` absent /\nfalse) is byte-identical to the pre-#3079 synchronous path below.\n\nTarget-failure contract (#136, completed by #2110 Option A): **every**\ntarget-failure mode returns HTTP 200 + the dispatcher envelope \u2014 a\nmissing / empty / ``name``-less target is\n``extras.error_code=\"target_required\"``, a ``target`` of a wrong JSON\ntype (e.g. ``target: 12345``) is\n``extras.error_code=\"target_invalid_type\"`` (carrying\n``extras.received_type``), a supplied name that resolves to no live\ntarget is ``extras.error_code=\"no_target\"``, and a name matching more\nthan one target (alias collision) is\n``extras.error_code=\"ambiguous_target\"`` \u2014 the resolution codes carry\nthe candidate ``matches``. No target-failure mode returns a 4xx: a\nconsumer's error handling is a single switch on ``extras.error_code``.\n\nCaller gone (#3696): on the synchronous path a client that disconnects\ndoes not stop the operation. It runs to the end, and its audit row\ncarries ``payload.caller_gone_at``. Use ``async: true`` for long work.\n\n``reveal_secret``: A call with `reveal_secret: true` is refused and does not run. MEHO shows secret values only in the web console, to a signed-in person. Such a call returns no secret value. For an operation that takes the flag, the answer is ``status: \"denied\"`` with the reason code ``reveal_console_only`` (``agent_reveal_refused`` for an agent). With ``async: true`` such a call is refused as bad input (``error_code=\"reveal_secret_with_async\"``). An answer that is marked as one that holds a secret value says ``Cache-Control: no-store`` and ``Pragma: no-cache`` (:mod:`meho_backplane.no_store`).",
         "operationId": "post_call_api_v1_operations_call_post",
         "parameters": [
           {
@@ -5482,7 +5482,7 @@
           "connectors"
         ],
         "summary": "List Imported Groups Endpoint",
-        "description": "List every group with an imported operation, its confirmation and its counts.\n\n``enabled_op_count`` counts the imported operations of the group whose\n``is_enabled`` is true, the value the connector review read shows as\n``is_enabled``; a tenant's own setting for a built-in operation is not\npart of it. ``undeclared_op_count`` counts the imported operations of the\ngroup with an empty stored fact; every call of such an operation waits\nfor a person. ``attributes_confirmed_at`` is a UTC time with its offset.\n``connectors`` holds, per connector, the imported operations in no group.\nThe answer is not paged.",
+        "description": "List every group with an imported operation, its confirmation and its counts.\n\n``enabled_op_count`` counts the imported operations of the group whose\n``is_enabled`` is true, the value the connector review read shows as\n``is_enabled``; a tenant's own setting for a built-in operation is not\npart of it. ``undeclared_op_count`` counts the imported operations of the\ngroup with an empty stored fact; every call of such an operation waits\nfor a person. ``attributes_confirmed_at`` is a UTC time with its offset.\n``connectors`` holds, per connector, the imported operations in no group\nand, in ``ungrouped_undeclared_op_count``, the ones of them with an empty\nstored fact.\nThe answer is not paged.",
         "operationId": "list_imported_groups_endpoint_api_v1_connectors_imported_groups_get",
         "parameters": [
           {
@@ -5550,7 +5550,7 @@
           "connectors"
         ],
         "summary": "Ingest Endpoint",
-        "description": "Run the full ingestion pipeline (T1 \u2192 T2 \u2192 T3) for one connector.\n\nAsync (default; ``async=true``) fires the pipeline off the request\nthread via :func:`asyncio.create_task` and returns\n:class:`IngestJobHandle` at HTTP 202; the operator polls\n``GET /api/v1/connectors/ingest/jobs/{job_id}`` for completion.\nThis is the only mode that survives real-world vendor specs\nwithout tripping the kubelet liveness probe -- a vendor\nspec at 7.5 MB / 1275 ops blocks the event\nloop for ~30 s in the register + LLM-grouping phases, past\nthe 25 s liveness deadline. The 202 + job-id shape is the\n\"escape hatch must not crash the pod\" answer G0.16-T1 closes.\n\nSync (legacy; ``async=false``) runs the pipeline inline and\nreturns :class:`IngestResponse` at HTTP 200. Kept for small-spec\ncallers (CI tests with \u2264 100-op fixtures, ad-hoc shell scripts,\nthe v0.8.x clients that pre-date the async shape). Will not\nsurvive real-world specs and is documented as such in\n``docs/codebase/spec-ingestion.md`` and\n``docs/codebase/api-shape-conventions.md`` \u00a71.\n\n``dry_run=true`` parses every spec but writes nothing and is\nalways synchronous (the parse-only path is the fast leg per\nRDC #771 Finding 21 -- 30 s for the same spec, but with no DB\nor LLM hops and steady event-loop yields, well clear of the\nprobe deadline in practice). ``async`` is ignored on the dry-run\npath; the response carries the parser's ``inserted_count``\nprojection and ``grouping=None``.\n\nThe body accepts two mutually-exclusive request shapes (see\n:class:`IngestRequest`):\n\n* **Catalog-driven shape** (G0.14-T9 / #1150) \u2014 ``catalog_entry``\n  is a ``\"<product>/<version>\"`` reference; this handler resolves\n  it against the packaged catalog (:func:`load_catalog`) and\n  dispatches through the same ingest path as if the caller had\n  supplied the resolved quadruple.\n* **Explicit-quadruple shape** \u2014 ``product`` + ``version`` +\n  ``impl_id`` + ``specs[]`` carry the resolved triple plus the\n  spec sources. The MCP admin tool and historical clients use\n  this shape.\n\nTenant scoping (#2085, superseding the #1699 divergence): the\nbody's optional ``tenant_id`` selects the write scope with the\nMCP sibling ``meho_connector_ingest``'s semantics \u2014 omitted /\n``null`` \u2192 built-in / global (``tenant_id IS NULL``), own tenant\nUUID \u2192 tenant-curated, any other UUID \u2192 **synchronous 403 on\nboth branches** (#2208) via the eager route-level\n:func:`_authorize_write_scope_or_403` gate (run before the async\nbranch creates its job row; the service layer re-runs the same\npredicate as defence-in-depth). Both scopes sit behind the\nroute's ``tenant_admin`` gate. The dedup is scope-aware: an\nexplicit re-ingest under the *other* scope shadow-copies.",
+        "description": "Run the full ingestion pipeline (T1 \u2192 T2 \u2192 T3) for one connector.\n\nAsync (default; ``async=true``) fires the pipeline off the request\nthread via :func:`asyncio.create_task` and returns\n:class:`IngestJobHandle` at HTTP 202; the operator polls\n``GET /api/v1/connectors/ingest/jobs/{job_id}`` for completion.\nThis is the only mode that survives real-world vendor specs\nwithout tripping the kubelet liveness probe -- a vendor\nspec at 7.5 MB / 1275 ops blocks the event\nloop for ~30 s in the register + LLM-grouping phases, past\nthe 25 s liveness deadline. The 202 + job-id shape is the\n\"escape hatch must not crash the pod\" answer G0.16-T1 closes.\n\nSync (legacy; ``async=false``) runs the pipeline inline and\nreturns :class:`IngestResponse` at HTTP 200. Kept for small-spec\ncallers (CI tests with \u2264 100-op fixtures, ad-hoc shell scripts,\nthe v0.8.x clients that pre-date the async shape). Will not\nsurvive real-world specs and is documented as such in\n``docs/codebase/spec-ingestion.md`` and\n``docs/codebase/api-shape-conventions.md`` \u00a71.\n\n``dry_run=true`` runs the register phase in a rolled-back session,\nwrites nothing and is always synchronous (it computes no embedding\nand runs no LLM grouping, so it stays well clear of the probe\ndeadline in practice). ``async`` is ignored on the dry-run\npath; the response carries the refusal or the counts the real\nimport would give, and ``grouping=None``.\n\nThe body accepts two mutually-exclusive request shapes (see\n:class:`IngestRequest`):\n\n* **Catalog-driven shape** (G0.14-T9 / #1150) \u2014 ``catalog_entry``\n  is a ``\"<product>/<version>\"`` reference; this handler resolves\n  it against the packaged catalog (:func:`load_catalog`) and\n  dispatches through the same ingest path as if the caller had\n  supplied the resolved quadruple.\n* **Explicit-quadruple shape** \u2014 ``product`` + ``version`` +\n  ``impl_id`` + ``specs[]`` carry the resolved triple plus the\n  spec sources. The MCP admin tool and historical clients use\n  this shape.\n\nTenant scoping (#2085, superseding the #1699 divergence): the\nbody's optional ``tenant_id`` selects the write scope with the\nMCP sibling ``meho_connector_ingest``'s semantics \u2014 omitted /\n``null`` \u2192 built-in / global (``tenant_id IS NULL``), own tenant\nUUID \u2192 tenant-curated, any other UUID \u2192 **synchronous 403 on\nboth branches** (#2208) via the eager route-level\n:func:`_authorize_write_scope_or_403` gate (run before the async\nbranch creates its job row; the service layer re-runs the same\npredicate as defence-in-depth). Both scopes sit behind the\nroute's ``tenant_admin`` gate. The dedup is scope-aware: an\nexplicit re-ingest under the *other* scope shadow-copies.",
         "operationId": "ingest_endpoint_api_v1_connectors_ingest_post",
         "parameters": [
           {
@@ -14193,7 +14193,7 @@
           "approvals"
         ],
         "summary": "Reveal Approved Request",
-        "description": "Run an approved secret reveal once and return the value to the person who asked.",
+        "description": "This route gives no secret value. A fetch by the person who asked is refused with HTTP 409: nothing runs, and the fetch uses up nothing. `detail` starts with `reveal_console_only` (`reveal_agent_refused` for an agent). MEHO shows secret values only in the web console, to a signed-in person. The value page of the request in the web console (`/ui/secret-values/{request_id}`) shows whether the value can still be seen. The approved operation of the request runs only when the person who asked presses \"Show value\" on its value page in the web console.",
         "operationId": "reveal_approved_request_api_v1_approvals__request_id__reveal_post",
         "parameters": [
           {
@@ -14227,6 +14227,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The fetch is refused, and MEHO could not save the audit record of the refusal. Nothing ran and nothing is used up. `detail` is the whole answer: `extras.error_code` is `audit_commit_failed`, `extras.execution_outcome` is `not_started` and `extras.retry` is `true`."
           },
           "422": {
             "description": "Validation Error",
@@ -19384,6 +19387,21 @@
               "type": "string",
               "title": "Connector Id"
             }
+          },
+          {
+            "name": "prefer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "tenant",
+                "builtin",
+                "legacy"
+              ],
+              "type": "string",
+              "nullable": true,
+              "title": "Prefer"
+            }
           }
         ],
         "requestBody": {
@@ -19446,6 +19464,21 @@
             "schema": {
               "type": "string",
               "title": "Group Key"
+            }
+          },
+          {
+            "name": "prefer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "tenant",
+                "builtin",
+                "legacy"
+              ],
+              "type": "string",
+              "nullable": true,
+              "title": "Prefer"
             }
           }
         ],
@@ -19510,6 +19543,21 @@
               "type": "string",
               "title": "Group Key"
             }
+          },
+          {
+            "name": "prefer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "tenant",
+                "builtin",
+                "legacy"
+              ],
+              "type": "string",
+              "nullable": true,
+              "title": "Prefer"
+            }
           }
         ],
         "requestBody": {
@@ -19564,6 +19612,79 @@
               "type": "string",
               "title": "Connector Id"
             }
+          },
+          {
+            "name": "prefer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "tenant",
+                "builtin",
+                "legacy"
+              ],
+              "type": "string",
+              "nullable": true,
+              "title": "Prefer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/connectors/registry/{connector_id}/review/ungrouped": {
+      "get": {
+        "tags": [
+          "ui-connectors"
+        ],
+        "summary": "Ui Connectors Registry Review Ungrouped",
+        "description": "``GET .../{connector_id}/review/ungrouped`` -- the imported operations in no group.",
+        "operationId": "ui_connectors_registry_review_ungrouped_ui_connectors_registry__connector_id__review_ungrouped_get",
+        "parameters": [
+          {
+            "name": "connector_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Connector Id"
+            }
+          },
+          {
+            "name": "prefer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "tenant",
+                "builtin",
+                "legacy"
+              ],
+              "type": "string",
+              "nullable": true,
+              "title": "Prefer"
+            }
           }
         ],
         "responses": {
@@ -19596,7 +19717,7 @@
           "ui-connectors"
         ],
         "summary": "Ui Connectors Registry Review Confirm Groups",
-        "description": "``POST .../{connector_id}/review/confirm-groups`` -- confirm the ticked groups.\n\nThe route checks the read role of the drawer first. The service checks\nthe person, the role and every ticked group before it stores anything.\nThe ticked groups are read from the form, so this route takes no\ndependency that FastAPI could read as the body.",
+        "description": "``POST .../{connector_id}/review/confirm-groups`` -- confirm the ticked lines.\n\nThe route checks the read role of the drawer first. The service checks\nthe person, the role and every ticked group before it stores anything.\nThe ticked groups and the ticked line of the operations in no group\nare read from the form, so this route takes no dependency that FastAPI\ncould read as the body. The picked copy comes in the query string.",
         "operationId": "ui_connectors_registry_review_confirm_groups_ui_connectors_registry__connector_id__review_confirm_groups_post",
         "parameters": [
           {
@@ -19606,6 +19727,21 @@
             "schema": {
               "type": "string",
               "title": "Connector Id"
+            }
+          },
+          {
+            "name": "prefer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "tenant",
+                "builtin",
+                "legacy"
+              ],
+              "type": "string",
+              "nullable": true,
+              "title": "Prefer"
             }
           }
         ],
@@ -19658,6 +19794,21 @@
             "schema": {
               "type": "string",
               "title": "Op Id"
+            }
+          },
+          {
+            "name": "prefer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "tenant",
+                "builtin",
+                "legacy"
+              ],
+              "type": "string",
+              "nullable": true,
+              "title": "Prefer"
             }
           }
         ],
@@ -25255,6 +25406,166 @@
         }
       }
     },
+    "/ui/approvals/{request_id}/touch": {
+      "get": {
+        "tags": [
+          "ui-approvals"
+        ],
+        "summary": "Approval Touch",
+        "description": "The touch card (an htmx request), or the result page (a page load).",
+        "operationId": "approval_touch_ui_approvals__request_id__touch_get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Request Id"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 2000,
+              "default": "",
+              "title": "Reason"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/approvals/{request_id}/touch/start": {
+      "post": {
+        "tags": [
+          "ui-approvals"
+        ],
+        "summary": "Approval Touch Start",
+        "description": "Send the browser to Keycloak for the passkey touch (delegates below).",
+        "operationId": "approval_touch_start_ui_approvals__request_id__touch_start_post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_approval_touch_start_ui_approvals__request_id__touch_start_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/approvals/{request_id}/touch/finish": {
+      "get": {
+        "tags": [
+          "ui-approvals"
+        ],
+        "summary": "Approval Touch Finish",
+        "description": "Save the decision of a checked passkey touch (delegates to ``touch_return``).",
+        "operationId": "approval_touch_finish_ui_approvals__request_id__touch_finish_get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Request Id"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "State"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/runs/notices": {
       "get": {
         "tags": [
@@ -27213,7 +27524,7 @@
           "ui-audit"
         ],
         "summary": "Ui Audit Page",
-        "description": "``GET /ui/audit`` -- the full page: filter form + first result page.\n\nFilters are accepted on the full-page route too so a copy-pasted\nfiltered URL reproduces the operator's view (the form sets\n``hx-push-url`` on the fragment route, mirroring broadcast /\noperations). Sets + echoes the CSRF cookie so the form's ``hx-get``\npasses the double-submit check, even though every route here is GET.\n\n``?audit_id=<id>`` is the drawer deep-link: pasting an audit id into\na ticket opens the page with that row's detail drawer already\nrendered in the drawer slot. A missing / cross-tenant id resolves to\n``None`` and simply renders the page with no open drawer (the page\nitself is not a 404 -- only the drawer fragment is).\n\n``?agent_session_id=<id>`` is the T3 replay over-cap pivot's flat\nfilter (and the always-rendered \"View as flat query\" header link): it\nhas no visible form field but threads to ``query_audit`` so the page\nlands on that one session's rows -- the over-cap fallback's whole point\n-- rather than the unfiltered tenant-wide list.",
+        "description": "``GET /ui/audit`` -- the full page: filter form + first result page.\n\nFilters are accepted on the full-page route too so a copy-pasted\nfiltered URL reproduces the operator's view (the fragment route\nanswers with this page's address in ``HX-Push-Url``, as broadcast\ndoes). Sets + echoes the CSRF cookie so the form's ``hx-get``\npasses the double-submit check, even though every route here is GET.\n\n``?audit_id=<id>`` is the drawer deep-link: pasting an audit id into\na ticket opens the page with that row's detail drawer already\nrendered in the drawer slot. A missing / cross-tenant id resolves to\n``None`` and simply renders the page with no open drawer (the page\nitself is not a 404 -- only the drawer fragment is).\n\n``?agent_session_id=<id>`` is the T3 replay over-cap pivot's flat\nfilter (and the always-rendered \"View as flat query\" header link): it\nhas no visible form field but threads to ``query_audit`` so the page\nlands on that one session's rows -- the over-cap fallback's whole point\n-- rather than the unfiltered tenant-wide list.",
         "operationId": "ui_audit_page_ui_audit_get",
         "parameters": [
           {
@@ -27773,73 +28084,6 @@
         }
       }
     },
-    "/ui/vault/read": {
-      "get": {
-        "tags": [
-          "ui-vault"
-        ],
-        "summary": "Vault Read",
-        "description": "Render the secret read partial (``vault.kv.read``), reveal-gated.\n\nThe secret values reach the browser but are reveal-on-click +\ncopy-without-logging; the BFF never logs the envelope ``result``.",
-        "operationId": "vault_read_ui_vault_read_get",
-        "parameters": [
-          {
-            "name": "target",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 256,
-              "default": "",
-              "title": "Target"
-            }
-          },
-          {
-            "name": "mount",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 256,
-              "default": "secret",
-              "title": "Mount"
-            }
-          },
-          {
-            "name": "path",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 1024,
-              "default": "",
-              "title": "Path"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "text/html": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/ui/vault/versions": {
       "get": {
         "tags": [
@@ -27922,6 +28166,73 @@
               "text/html": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/vault/read": {
+      "get": {
+        "tags": [
+          "ui-vault"
+        ],
+        "summary": "Vault Read",
+        "description": "Render the secret read partial (``vault.kv.read``), reveal-gated.\n\nThe secret values reach the browser but are reveal-on-click +\ncopy-without-logging; the BFF never logs the envelope ``result``.\nOpening this address as a whole page runs no read: the answer is\na redirect (303) to the Vault page.",
+        "operationId": "vault_read_ui_vault_read_get",
+        "parameters": [
+          {
+            "name": "target",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "default": "",
+              "title": "Target"
+            }
+          },
+          {
+            "name": "mount",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "default": "secret",
+              "title": "Mount"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024,
+              "default": "",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -31674,6 +31985,26 @@
         "type": "object",
         "title": "Body_approval_reject_ui_approvals__request_id__reject_post"
       },
+      "Body_approval_touch_start_ui_approvals__request_id__touch_start_post": {
+        "properties": {
+          "challenge_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Challenge Id"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "challenge_id"
+        ],
+        "title": "Body_approval_touch_start_ui_approvals__request_id__touch_start_post"
+      },
       "Body_approvals_in_order_run_ui_approvals_in_order_post": {
         "properties": {
           "work_ref": {
@@ -32970,6 +33301,12 @@
             "maxLength": 16,
             "title": "Scope",
             "default": "global"
+          },
+          "replaces": {
+            "type": "string",
+            "maxLength": 2070,
+            "title": "Replaces",
+            "default": ""
           },
           "session_ctx": {
             "$ref": "#/components/schemas/UISessionContext",
@@ -39500,6 +39837,11 @@
           "ungrouped_imported_op_count": {
             "type": "integer",
             "title": "Ungrouped Imported Op Count"
+          },
+          "ungrouped_undeclared_op_count": {
+            "type": "integer",
+            "title": "Ungrouped Undeclared Op Count",
+            "description": "The imported operations in no group with an empty stored fact. Every call of such an operation waits for a person until an Admin confirms the line 'Operations in no group' in the console review drawer."
           }
         },
         "type": "object",
@@ -39507,7 +39849,8 @@
           "connector_id",
           "product",
           "scope",
-          "ungrouped_imported_op_count"
+          "ungrouped_imported_op_count",
+          "ungrouped_undeclared_op_count"
         ],
         "title": "ImportedConnectorRow",
         "description": "One connector with an imported operation: how many are in no group."
@@ -39943,7 +40286,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "IngestRequest",
-        "description": "POST body for ``/api/v1/connectors/ingest``.\n\nDrives a full pipeline run: parse every spec in *specs*, call\n:func:`register_ingested_operations` once per spec under the same\n``(product, version, impl_id)`` connector triple, then run\n:func:`run_llm_grouping` once for the whole connector. Multi-spec\ningestion (a product whose API is split across several spec files) lands as\nmultiple ``SpecSource`` entries in one request.\n\nTwo mutually-exclusive request shapes:\n\n* **Explicit-quadruple shape** \u2014 ``product`` + ``version`` +\n  ``impl_id`` + ``specs[]`` carry the resolved triple plus the\n  spec sources the caller already knows. The MCP admin tool and\n  the historical CLI manual mode use this shape.\n* **Catalog-driven shape** (G0.14-T9 / #1150) \u2014 ``catalog_entry``\n  carries a ``\"<product>/<version>\"`` reference; the route\n  handler resolves the entry against the packaged catalog (see\n  :mod:`meho_backplane.operations.ingest.catalog`) and fills in\n  ``product`` / ``version`` / ``impl_id`` / ``specs[]`` from the\n  catalog entry before dispatching through the existing ingest\n  path. REST-native agent runtimes that can't shell out to the\n  CLI use this shape; the CLI's ``--catalog`` flag has been\n  refactored to POST this shape rather than resolving the entry\n  client-side.\n\nThe two shapes are mutually exclusive: a body that sets\n``catalog_entry`` alongside any of ``product`` / ``version`` /\n``impl_id`` / ``specs[]`` fails 422 ``catalog_entry_conflict`` at\nthe validator below. A body that sets neither fails 422\n``ingest_request_underspecified``. ``base_url``, ``dry_run``, and\n``tenant_id`` are accepted in both shapes.\n\n``dry_run=True`` skips both the DB writes and the grouping pass:\nonly :func:`parse_openapi` runs, and the response carries\n:class:`IngestionResultModel` counts derived from the parse output\nplus ``grouping=None``. Operators use the dry-run path to validate\na spec before committing.\n\n``base_url`` is the optional default base URL for the auto-\nregistered :class:`GenericRestConnector` shim; ``None`` leaves\nthe shim unconfigured (the connector's eventual hand-coded\nsubclass at G3.x will set its own base URL).\n\n``tenant_id`` selects the write scope (#2085): ``None`` \u2014 whether\nthe field is omitted or explicitly ``null`` \u2014 targets the\nbuilt-in / global scope (``tenant_id IS NULL``), the same\nomit-equals-global semantics the MCP sibling\n``meho_connector_ingest`` documents. The operator's own tenant\nUUID targets their tenant-curated namespace; any other UUID is\nrejected (unless the operator holds ``platform_admin``, #3800)\nwith a synchronous 403 on both the sync and async\nbranches by :meth:`IngestionPipelineService.authorize_scope`\n(checked eagerly at the route before the async job row is\ncreated, #2208, and again inside the service as defence-in-depth).\nBefore #2085 the REST route resolved omission to the *caller's\ntenant*, diverging from the MCP surface \u2014 a consumer pasting the\nMCP-documented body into REST silently minted a tenant-scoped\nshadow copy of an existing global row (the dedup lookup is\nscope-aware and never matches across scopes).\n\n``extra=\"forbid\"`` rejects unknown body fields with 422\n``extra_forbidden`` (G0.9-T2 / #729) \u2014 silent-drop on a typo\nwould otherwise mean the pipeline runs with the wrong impl_id\nand the operator only finds out at review-time."
+        "description": "POST body for ``/api/v1/connectors/ingest``.\n\nDrives a full pipeline run: parse every spec in *specs*, call\n:func:`register_ingested_operations` once per spec under the same\n``(product, version, impl_id)`` connector triple, then run\n:func:`run_llm_grouping` once for the whole connector. Multi-spec\ningestion (a product whose API is split across several spec files) lands as\nmultiple ``SpecSource`` entries in one request.\n\nTwo mutually-exclusive request shapes:\n\n* **Explicit-quadruple shape** \u2014 ``product`` + ``version`` +\n  ``impl_id`` + ``specs[]`` carry the resolved triple plus the\n  spec sources the caller already knows. The MCP admin tool and\n  the historical CLI manual mode use this shape.\n* **Catalog-driven shape** (G0.14-T9 / #1150) \u2014 ``catalog_entry``\n  carries a ``\"<product>/<version>\"`` reference; the route\n  handler resolves the entry against the packaged catalog (see\n  :mod:`meho_backplane.operations.ingest.catalog`) and fills in\n  ``product`` / ``version`` / ``impl_id`` / ``specs[]`` from the\n  catalog entry before dispatching through the existing ingest\n  path. REST-native agent runtimes that can't shell out to the\n  CLI use this shape; the CLI's ``--catalog`` flag has been\n  refactored to POST this shape rather than resolving the entry\n  client-side.\n\nThe two shapes are mutually exclusive: a body that sets\n``catalog_entry`` alongside any of ``product`` / ``version`` /\n``impl_id`` / ``specs[]`` fails 422 ``catalog_entry_conflict`` at\nthe validator below. A body that sets neither fails 422\n``ingest_request_underspecified``. ``base_url``, ``dry_run``, and\n``tenant_id`` are accepted in both shapes.\n\n``dry_run=True`` runs the register phase of the real import and\nrolls it back, and skips the grouping pass: the response carries\nthe :class:`IngestionResultModel` counts (or the refusal) the real\nimport would give, plus ``grouping=None``. It writes nothing.\n\n``base_url`` is the optional default base URL for the auto-\nregistered :class:`GenericRestConnector` shim; ``None`` leaves\nthe shim unconfigured (the connector's eventual hand-coded\nsubclass at G3.x will set its own base URL).\n\n``tenant_id`` selects the write scope (#2085): ``None`` \u2014 whether\nthe field is omitted or explicitly ``null`` \u2014 targets the\nbuilt-in / global scope (``tenant_id IS NULL``), the same\nomit-equals-global semantics the MCP sibling\n``meho_connector_ingest`` documents. The operator's own tenant\nUUID targets their tenant-curated namespace; any other UUID is\nrejected (unless the operator holds ``platform_admin``, #3800)\nwith a synchronous 403 on both the sync and async\nbranches by :meth:`IngestionPipelineService.authorize_scope`\n(checked eagerly at the route before the async job row is\ncreated, #2208, and again inside the service as defence-in-depth).\nBefore #2085 the REST route resolved omission to the *caller's\ntenant*, diverging from the MCP surface \u2014 a consumer pasting the\nMCP-documented body into REST silently minted a tenant-scoped\nshadow copy of an existing global row (the dedup lookup is\nscope-aware and never matches across scopes).\n\n``extra=\"forbid\"`` rejects unknown body fields with 422\n``extra_forbidden`` (G0.9-T2 / #729) \u2014 silent-drop on a typo\nwould otherwise mean the pipeline runs with the wrong impl_id\nand the operator only finds out at review-time."
       },
       "IngestResponse": {
         "properties": {
@@ -46344,14 +46687,16 @@
             "type": "string",
             "format": "uuid",
             "nullable": true,
-            "title": "Graph Node Id"
+            "title": "Graph Node Id",
+            "x-omitempty": true
           },
           "graph_node": {
             "type": "string",
             "maxLength": 256,
             "minLength": 1,
             "nullable": true,
-            "title": "Graph Node"
+            "title": "Graph Node",
+            "x-omitempty": true
           },
           "params": {
             "additionalProperties": true,
@@ -46499,7 +46844,8 @@
             "type": "string",
             "format": "uuid",
             "nullable": true,
-            "title": "Graph Node Id"
+            "title": "Graph Node Id",
+            "x-omitempty": true
           },
           "params": {
             "additionalProperties": true,
@@ -46875,19 +47221,22 @@
             "type": "string",
             "format": "uuid",
             "nullable": true,
-            "title": "Graph Node Id"
+            "title": "Graph Node Id",
+            "x-omitempty": true
           },
           "graph_node": {
             "type": "string",
             "maxLength": 256,
             "minLength": 1,
             "nullable": true,
-            "title": "Graph Node"
+            "title": "Graph Node",
+            "x-omitempty": true
           },
           "clear_graph_node": {
             "type": "boolean",
             "nullable": true,
-            "title": "Clear Graph Node"
+            "title": "Clear Graph Node",
+            "x-omitempty": true
           },
           "status": {
             "type": "string",
@@ -47876,6 +48225,15 @@
             "maxLength": 20971520,
             "nullable": true,
             "title": "Content"
+          },
+          "replaces": {
+            "type": "string",
+            "maxLength": 2070,
+            "minLength": 1,
+            "nullable": true,
+            "title": "Replaces",
+            "description": "The address of an earlier source of this connector that this spec replaces. The import then updates that source's operations instead of refusing them as a clash. Only a person may set it: a call with an agent or service login is refused.",
+            "x-omitempty": true
           }
         },
         "additionalProperties": false,
@@ -48360,7 +48718,7 @@
           "high_risk": {
             "type": "boolean",
             "title": "High Risk",
-            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default.",
             "default": false
           },
           "high_risk_source": {
@@ -48371,7 +48729,7 @@
             ],
             "nullable": true,
             "title": "High Risk Source",
-            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
+            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark."
           },
           "created_at": {
             "type": "string",
@@ -48837,7 +49195,7 @@
           "high_risk": {
             "type": "boolean",
             "title": "High Risk",
-            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default.",
             "default": false
           },
           "high_risk_source": {
@@ -48848,7 +49206,7 @@
             ],
             "nullable": true,
             "title": "High Risk Source",
-            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
+            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark."
           },
           "created_at": {
             "type": "string",
@@ -49118,7 +49476,7 @@
           "high_risk": {
             "type": "boolean",
             "title": "High Risk",
-            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "description": "True when the target is high risk: it has the mark, or MEHO counts it as high risk by default.",
             "default": false
           },
           "high_risk_source": {
@@ -49129,7 +49487,7 @@
             ],
             "nullable": true,
             "title": "High Risk Source",
-            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
+            "description": "Who set the high risk mark: `meho` or `admin`. `meho` means that MEHO set the mark itself or applied a high-risk default: for one of MEHO's own components, for a Keycloak target that no Platform Admin has lowered, or for a target of a kind that MEHO counts as high risk while it cannot read its own settings. null when there is no mark."
           },
           "created_at": {
             "type": "string",

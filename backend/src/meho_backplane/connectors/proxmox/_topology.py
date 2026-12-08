@@ -193,6 +193,39 @@ def build_proxmox_topology_hints(
     )
 
 
+#: Per resource type, the fields of which at least one must name the resource.
+_IDENTITY_FIELDS: dict[str, tuple[str, ...]] = {
+    "node": ("node", "name"),
+    "storage": ("storage", "name"),
+    "qemu": ("name", "vmid"),
+    "lxc": ("name", "vmid"),
+}
+
+
+def _check_identity_fields(resource: Mapping[str, Any]) -> None:
+    """Fail the refresh when a resource has no type, or no field that names it.
+
+    Such an entry would drop out of the snapshot, and the refresh would
+    then mark the hosts and VMs MEHO knows as removed.
+    """
+    raw_type = resource.get("type")
+    # The type is used as sent: an empty value or one with spaces (" qemu ") is invalid.
+    if not isinstance(raw_type, str) or not raw_type or any(ch.isspace() for ch in raw_type):
+        raise RuntimeError(
+            "Proxmox /api2/json/cluster/resources listed an entry without a valid type"
+        )
+    rtype = raw_type.lower()
+    fields = _IDENTITY_FIELDS.get(rtype)
+    if fields is None:
+        return
+    if any(str(resource.get(field) or "").strip() for field in fields):
+        return
+    raise RuntimeError(
+        f"Proxmox /api2/json/cluster/resources listed a {rtype!r} entry without "
+        f"any of {', '.join(fields)}"
+    )
+
+
 async def discover_proxmox_topology(
     target_name: str,
     get_json: ProxmoxGetJson,
@@ -205,7 +238,13 @@ async def discover_proxmox_topology(
     raw = payload.get("data") if isinstance(payload, Mapping) else payload
     if not isinstance(raw, list):
         raise RuntimeError("Proxmox /api2/json/cluster/resources response did not carry a list")
-    resources = [dict(r) for r in raw if isinstance(r, Mapping)]
+    if not all(isinstance(r, Mapping) for r in raw):
+        raise RuntimeError(
+            "Proxmox /api2/json/cluster/resources listed an entry that is not an object"
+        )
+    resources = [dict(r) for r in raw]
+    for resource in resources:
+        _check_identity_fields(resource)
     return build_proxmox_topology_hints(
         target_name,
         resources,

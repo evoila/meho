@@ -7,7 +7,8 @@ One read lists every operation group that holds an imported operation, with
 its confirmation and its counts. An operator sees at once which groups still
 wait: a group with no confirmation, or with an operation whose stored facts
 are empty (``undeclared_op_count``). Per connector, the read also counts the
-imported operations that are in no group.
+imported operations that are in no group, and the ones of them whose stored
+facts are empty.
 
 The role is the one of the connector review read (Operator). The caller sees
 the install's connectors and the connectors of its own tenant. See
@@ -77,6 +78,13 @@ class ImportedConnectorRow(BaseModel):
     product: str = Field(description=_PRODUCT_TEXT)
     scope: ConnectorScope
     ungrouped_imported_op_count: int
+    ungrouped_undeclared_op_count: int = Field(
+        description=(
+            "The imported operations in no group with an empty stored fact. Every "
+            "call of such an operation waits for a person until an Admin confirms "
+            "the line 'Operations in no group' in the console review drawer."
+        )
+    )
 
 
 class ImportedGroupsResponse(BaseModel):
@@ -118,7 +126,9 @@ async def list_imported_groups_endpoint(
     part of it. ``undeclared_op_count`` counts the imported operations of the
     group with an empty stored fact; every call of such an operation waits
     for a person. ``attributes_confirmed_at`` is a UTC time with its offset.
-    ``connectors`` holds, per connector, the imported operations in no group.
+    ``connectors`` holds, per connector, the imported operations in no group
+    and, in ``ungrouped_undeclared_op_count``, the ones of them with an empty
+    stored fact.
     The answer is not paged.
     """
     async with get_sessionmaker()() as session:
@@ -153,6 +163,7 @@ async def list_imported_groups_endpoint(
                 product=c.product,
                 scope=_scope(c.tenant_id),
                 ungrouped_imported_op_count=c.ungrouped_imported_op_count,
+                ungrouped_undeclared_op_count=c.ungrouped_undeclared_op_count,
             )
             for c in counts.connectors
         ],

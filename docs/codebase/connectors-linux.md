@@ -196,6 +196,21 @@ back with no content. Those files always report size 0, so empty content is
 the kernel's empty answer, not an empty file. An empty regular file has
 `size_bytes: 0` and `zero_length: false`.
 
+A file the login may not read, a folder, and a read that fails after the
+open are errors, not empty content. `linux.file.read` raises
+`LinuxFileReadError`. Its text starts with `permission_denied`,
+`not_a_file` (a folder) or `read_failed`, and ends with the host's error
+line, cut to 200 characters. When the open fails, the command asks the
+host why with `head -c 0` in the C locale, so the reason does not depend
+on the language of the host. A failed read returns no part of the content.
+
+A missing file answers `exists=false`. The read command says "missing"
+only when the host's own answer is "No such file or directory" (also for
+a symlink whose target is gone). Every other answer is an error with the
+host's line: a folder the login may not search is `permission_denied`;
+a name that is too long or a part of the path that is not a folder is
+`read_failed`.
+
 ### Shared log read (`ops_logs_read.py`)
 
 `linux.logs.read` (group `logs`, risk level `safe`) is the log read with
@@ -490,8 +505,11 @@ The check runs twice:
    its path `(deleted)`), an error exit and an unclear answer (no
    reported path, more than one line, a path that is not clean hex) are
    refused too. A missing file
-   gives `exists=false` (`file.read`) or no rows (`log.tail`); a file
-   that exists but cannot be opened gives `exists=true` with no content.
+   gives `exists=false` (`file.read`) or no rows (`log.tail`). For
+   `file.read`, the reported path is checked first; then a folder, a file
+   that cannot be opened and a read that fails are errors
+   (`LinuxFileReadError`, with the host's error line). `log.tail` gives
+   no rows for a file that cannot be opened.
 
 Every refusal raises `PathConfinementError`. A root that is itself a
 symlink on a host (for example `/var/log` pointing elsewhere) is refused
@@ -664,6 +682,132 @@ read it. If the copy fails, the script stops before the rename: the old
 file stays as it was and the op returns `written: false`. A new file is
 created `0600` and owned by root. If a non-root service must read a new
 file, change its mode afterwards.
+
+`linux.file.write` writes regular files only. A write whose path is a link
+(of any kind: to a file, to a folder, or to nothing), a folder, a device
+or another thing that is not a regular file is refused. The script looks
+at the name in the real folder (see below) before any copy, backup or
+rename. The op ends as an error with a fixed sentence: the path is not a
+regular file, and nothing was changed. A path where nothing is there is
+written as a new file. So a backup is always a copy of a regular file.
+
+**One write per host at a time.** The script first takes the lock of the
+host, with `flock`, and holds it until its last step. So two
+`linux.file.write` calls to one host never run at the same time, with or
+without a `validate_command`.
+
+- The lock file is `/root/.meho-file-write.lock`. The script runs as root,
+  opens the file for writing and gives it mode 0600. The file is outside
+  every write root, so no `linux.file.write` can name it. It stays on the
+  host after the write. No file is made next to the written file.
+- The script itself holds the lock until it ends, also when MEHO's call has
+  ended or timed out. A write that died holds no lock.
+- Two writes to different folders of one host run one after the other. A
+  second write waits for up to 5 seconds. Then it is refused, and the file
+  is not changed: the error says that another `linux.file.write` to this
+  host is running, and its `remediation` says to send the same call again.
+  A call that is sent again is a new call and waits for approval again.
+- The target host needs the tool `flock` (in util-linux and in busybox). A
+  host without it is refused with a fixed sentence, and the file is not
+  changed.
+- When the lock file cannot be opened for writing (for example on a
+  read-only root file system), the write is refused with a fixed sentence,
+  and the file is not changed.
+- The `validate_command` does not get the lock. A process that it leaves
+  running does not hold it.
+- MEHO keeps its own `linux.file.write` calls apart.
+
+**The real folder of the file.** Right after the script has the lock, it
+finds the real folder of the file one time: the folder of the path, with
+every link resolved (`cd -P`). The script stays in that folder. Every later
+step works on that folder and the file name in it: the new file, the saved
+copy, the rename, the check, the rollback and a removal. No later step reads
+the path text of the call again. So a link in the path that points somewhere
+else during the write changes nothing: no file outside the real folder is
+changed or removed.
+
+- The script reads the real path of the folder, and of each write root,
+  with every byte. When one of them holds a line break or another control
+  sign, the write is refused with a fixed sentence. Nothing is changed.
+- MEHO passes the write roots to the script. The real folder must be inside
+  one of them. Each root is resolved the same way, and the compare keeps the
+  folder boundary. A write whose real folder is outside the write roots is
+  refused with a fixed sentence, also when a link inside a write root points
+  there. Nothing is changed. The check of the path text in MEHO, before any
+  SSH command, stays as it is.
+- A path that leads to the lock file, or to a file in the folder of the lock
+  file, is refused with a fixed sentence. Nothing is changed, and the lock
+  file stays the same file.
+- The `validate_command` gets the real path of the file as `MEHO_FILE`. It
+  runs in the folder where the script started.
+- The answer says `rolled_back: true` only when the old state is back in
+  the real folder.
+- A message that says where the old content is says "the folder where the
+  write started". It names no folder that the script read on the host.
+
+Every move in the script names the exact file (`mv -T`). So a file is never
+moved into a folder that is at its destination.
+
+**The old file during a check.** With a `validate_command`, the script first
+copies the old file to a name of its own in the same folder
+(`.meho-keep.XXXXXX`, made by `mktemp`). It does this also with
+`backup: false`. Each write has its own name, so two writes to one file
+never use each other's copy.
+
+- The check fails: the kept copy is moved back to the exact name of the
+  file in the real folder, and only then the answer says
+  `rolled_back: true`. A new file is removed.
+- The check passes: with `backup: true` the kept copy is moved to
+  `<file>.meho.bak`. With `backup: false` it is removed, and the script
+  checks that it is gone, so no extra file stays.
+
+Without a `validate_command`, a backup is copied to a new name of its own in
+the real folder (`.meho-keep.XXXXXX`) and then renamed to `<file>.meho.bak`,
+before the write. The rename replaces what has the backup name, a link
+too. So the copy never writes through a link at the backup name.
+
+`backup_path` names the backup only when it is on the host after the call:
+the script prints a status line after the backup is in its place, and the
+handler looks for that whole line. A new file has no backup, so
+`backup_path` is `null`. With `backup: false` it is `null` too. After a
+failed validation the write made no backup, so `backup_path` is `null` then
+as well.
+
+When the old file cannot be copied (for the backup or for the check), or
+the backup path is a folder, the script stops before the new content is
+written. The op ends as an error with a fixed sentence of MEHO: the file
+was not changed. The sentence holds no text from the host, so the caller
+sees it although `file.write` hides host text.
+
+The script says what happened only after the step has worked. So these
+cases end as an error with a fixed sentence, never as `rolled_back: true`
+or as a named backup:
+
+- The check fails and the kept copy cannot be moved back: the error says
+  what has the name of the file now, as far as the script can tell (a
+  folder, nothing, or a file whose content MEHO has not checked). It also
+  says that in the folder where the write started, a file whose name starts
+  with `.meho-keep.` holds the old content. When the script does not find
+  that copy any more, the error says that the copy is gone. The kept copy is
+  never moved into a folder that has the name of the file.
+- The check fails and the new file cannot be removed: the error says that
+  a folder has the name of the file now, or that MEHO has not checked what
+  the file holds.
+- The check passes and the kept copy cannot be moved to the backup name:
+  the new content is written, and the error says that in the folder where
+  the write started, a file whose name starts with `.meho-keep.` holds the
+  old content.
+- The check passes, no backup was asked, and the kept copy cannot be
+  removed: the new content is in place, and the error says that in the
+  folder where the write started, a file whose name starts with
+  `.meho-keep.` holds the old content.
+
+The sentences never name the file or a folder, so no file name from the
+request and no folder name from the host reaches the answer or the audit
+row.
+
+The validate command writes to stderr. So nothing it prints can look like a
+status line of the script.
 
 ### Put a secret in a file (`secret.move` to `linux:`)
 

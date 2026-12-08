@@ -999,11 +999,10 @@ def test_graph_kind_filter_preserves_upstream_propagated_health() -> None:
     assert "health-critical" in vm_el["classes"]
     assert "propagated" in vm_el["classes"]
 
-    summary = _extract_data_island(response.text, "topology-graph-health-summary")
-    assert isinstance(summary, dict)
-    assert summary["total"] == 1
-    assert summary["critical"] == 1
-    assert summary["unhealthy"] == 1
+    assert 'data-health-total="1"' in response.text
+    assert 'data-health-critical="1"' in response.text
+    assert 'data-health-unhealthy="1"' in response.text
+    assert 'id="topology-graph-health-summary"' not in response.text
 
 
 def test_graph_htmx_poll_updates_health_summary_counts() -> None:
@@ -1028,11 +1027,6 @@ def test_graph_htmx_poll_updates_health_summary_counts() -> None:
     assert 'data-health-healthy="1"' in poll_before.text
     assert 'data-health-critical="0"' in poll_before.text
     assert 'data-health-unhealthy="0"' in poll_before.text
-    summary_before = _extract_data_island(poll_before.text, "topology-graph-health-summary")
-    assert isinstance(summary_before, dict)
-    assert summary_before["healthy"] == 1
-    assert summary_before["critical"] == 0
-    assert summary_before["unhealthy"] == 0
 
     async def _flip_critical() -> None:
         sessionmaker = get_sessionmaker()
@@ -1051,11 +1045,6 @@ def test_graph_htmx_poll_updates_health_summary_counts() -> None:
     assert 'data-health-healthy="0"' in poll_after.text
     assert 'data-health-critical="2"' in poll_after.text
     assert 'data-health-unhealthy="2"' in poll_after.text
-    summary_after = _extract_data_island(poll_after.text, "topology-graph-health-summary")
-    assert isinstance(summary_after, dict)
-    assert summary_after["healthy"] == 0
-    assert summary_after["critical"] == 2
-    assert summary_after["unhealthy"] == 2
 
 
 def test_graph_emits_superseded_flag_on_superseded_edges() -> None:

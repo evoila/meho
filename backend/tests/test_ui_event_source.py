@@ -18,7 +18,7 @@ import uuid
 import warnings
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Self
 
 import pytest
 import respx
@@ -26,12 +26,14 @@ from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
+from pydantic import model_validator
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import EventSource as EventSourceORM
 from meho_backplane.db.models import Tenant
+from meho_backplane.event_source.schemas import EventSourceCreate, EventSourceUpdate
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
 from meho_backplane.ui.auth import build_router as build_ui_auth_router
@@ -45,6 +47,11 @@ from meho_backplane.ui.csrf import (
 )
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
+from meho_backplane.ui.routes.event_source.routes import (
+    _CORRECT_FIELDS_BANNER,
+    _split_field_errors,
+    _validation_banner,
+)
 from meho_backplane.ui.templating import reset_templating_for_testing
 
 from ._oidc_jwt_helpers import make_rsa_keypair, mint_token, mock_discovery_and_jwks, public_jwks
@@ -405,6 +412,30 @@ def test_new_form_renders_clean_with_no_field_errors() -> None:
     assert "data-error-for" not in body
 
 
+def test_new_form_slug_hint_is_in_plain_words() -> None:
+    """Create mode explains the slug the way edit mode does.
+
+    The create hint said "Globally unique; immutable after creation"; edit
+    mode already said it in plain words. Create is the last moment the
+    operator can still pick the slug, so it is the hint that matters most.
+    """
+    _seed_tenant()
+    session_id, jwks = _role_session(TenantRole.TENANT_ADMIN)
+    client, mock = _client(session_id, jwks)
+    try:
+        resp = client.get("/ui/event-sources/new")
+    finally:
+        mock.stop()
+    assert resp.status_code == 200, resp.text
+    # The hint wraps across template lines; compare with whitespace collapsed.
+    form = " ".join(_form_markup(resp.text).split())
+    assert "immutable" not in form.lower()
+    assert "Globally unique" not in form
+    assert "No other event source may use it." in form
+    assert "other systems use it in the address they send events to" in form
+    assert "You cannot change the name later." in form
+
+
 def test_create_bad_extras_json_names_the_extras_field() -> None:
     """Malformed Extras JSON is attributed to Extras, not just the banner (#384)."""
     _seed_tenant()
@@ -497,6 +528,115 @@ def test_create_slug_pattern_violation_names_the_slug_field() -> None:
     body = resp.text
     assert 'data-error-for="slug"' in body
     assert 'data-error-for="name"' not in body
+
+
+class _CreateWithModelError(EventSourceCreate):
+    """A create model with a model-level check, which Pydantic reports with no ``loc``."""
+
+    @model_validator(mode="after")
+    def _refuse(self) -> Self:
+        raise ValueError("test model error")
+
+
+class _UpdateWithModelError(EventSourceUpdate):
+    """An update model with a model-level check, which Pydantic reports with no ``loc``."""
+
+    @model_validator(mode="after")
+    def _refuse(self) -> Self:
+        raise ValueError("test model error")
+
+
+def test_create_error_with_no_form_field_reaches_the_banner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A model-level error is shown, not dropped.
+
+    Its ``loc`` is empty, so it has no ``error_for`` slot on the form. Before
+    the fix the page said "correct the highlighted fields" and highlighted
+    nothing.
+    """
+    monkeypatch.setattr(
+        "meho_backplane.ui.routes.event_source.routes.EventSourceCreate", _CreateWithModelError
+    )
+    _seed_tenant()
+    session_id, jwks = _role_session(TenantRole.TENANT_ADMIN)
+    client, mock = _client(session_id, jwks)
+    try:
+        resp = client.post(
+            "/ui/event-sources",
+            data={
+                "name": "Model Error",
+                "slug": "model-error",
+                "kind": "grafana",
+                "auth_strategy": "basic",
+                "status": "active",
+                "extras": "",
+                "secret": "",
+            },
+            **_csrf(session_id),
+        )
+    finally:
+        mock.stop()
+    assert resp.status_code == 200
+    body = resp.text
+    assert "data-write-error" in body
+    assert "test model error" in body
+    assert "highlighted fields" not in body
+    assert "data-error-for" not in body
+    assert _get_row("model-error") is None
+
+
+def test_edit_error_with_no_form_field_reaches_the_banner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The edit path shows a model-level error in the banner too."""
+    monkeypatch.setattr(
+        "meho_backplane.ui.routes.event_source.routes.EventSourceUpdate", _UpdateWithModelError
+    )
+    _seed_tenant()
+    _seed_event_source(slug="prod-am", status="active")
+    session_id, jwks = _role_session(TenantRole.TENANT_ADMIN)
+    client, mock = _client(session_id, jwks)
+    try:
+        resp = client.post(
+            "/ui/event-sources/prod-am/edit",
+            data={
+                "kind": "alertmanager",
+                "auth_strategy": "hmac-sha256",
+                "status": "paused",
+                "extras": "",
+                "secret": "",
+            },
+            **_csrf(session_id),
+        )
+    finally:
+        mock.stop()
+    assert resp.status_code == 200
+    body = resp.text
+    assert "data-write-error" in body
+    assert "test model error" in body
+    assert "highlighted fields" not in body
+    assert "data-error-for" not in body
+    row = _get_row("prod-am")
+    assert row is not None and row.status == "active"
+
+
+def test_split_places_form_fields_and_banners_the_rest() -> None:
+    """A field the form has is highlighted; any other key goes to the banner."""
+    placed, unplaced = _split_field_errors({"slug": "x", "__root__": "y"})
+    assert placed == {"slug": "x"}
+    assert unplaced == ["y"]
+    banner = _validation_banner(placed, unplaced)
+    assert "y" in banner
+    assert "highlighted fields" in banner
+
+
+def test_validation_banner_wording_follows_what_is_highlighted() -> None:
+    """The banner points at highlighted fields only when there are some."""
+    assert _validation_banner({"slug": "x"}, []) == _CORRECT_FIELDS_BANNER
+    only_unplaced = _validation_banner({}, ["first", "second"])
+    assert only_unplaced == "Could not save the event source: first; second"
+    assert "highlighted" not in only_unplaced
 
 
 def test_create_blank_secret_names_the_secret_field() -> None:

@@ -526,7 +526,9 @@ Two kinds of rows carry a keyed hash of a call's params:
     `meho_approvals_get`) carry the field (`false` when not asked). The
     console request window names it in the detail list on every status
     (`data-approval-reveal-secret`) and in the warning above Approve of a
-    pending request (`data-approval-gate-reveal-secret`). The in-order
+    pending request (`data-approval-gate-reveal-secret`). That warning says
+    that approving runs nothing: the operation runs once, when the person
+    who asked presses "Show value" (the words of `SHOW_VALUE_STEP`). The in-order
     window marks the step (`data-approval-in-order-reveal-secret`). The
     CLI prints the line "Hidden values: ..." in `meho approvals show` and
     in the prompt of `approve` for several requests or in order
@@ -2965,7 +2967,18 @@ for the person who asked, not a run. The code is in
   ([mcp.md](mcp.md#getting-an-approved-secret-value-on-mcp-mcp_reveal_fetch-off-by-default))
   call `fetch_approved_reveal`. It runs the
   operation through `resume_dispatch_after_approval(..., requester_fetch=True)`
-  and gives the value only in that one answer.
+  and gives the value only in that one answer. Only the fetch of the
+  console's value page gets the value: every other fetch is refused and
+  uses up nothing
+  ([redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-for-people-and-service-principals)).
+  So the answer to the approver (`next_step`) and the refusal of
+  `run_approved_request` name only the value page,
+  `/ui/secret-values/{id}`, and its "Show value" button: opening the
+  page runs nothing. The text of the REST route in the OpenAPI file says
+  that the route gives no value and that a fetch uses up nothing. It does
+  not say whether the approval was used or is too old, because the route
+  refuses before it checks that: the value page shows whether the value
+  can still be seen.
 - **The value page of the web console.** `/ui/secret-values/{id}`
   (`ui/routes/secret_values/`) shows the value of an approved request
   with `reveal_secret`, for every operation. It is the console's one
@@ -3035,7 +3048,8 @@ for the person who asked, not a run. The code is in
   together with `async: true` is refused before any run starts: HTTP 422
   `reveal_secret_with_async` on `POST /api/v1/operations/call`, and bad
   input (reason `reveal_secret_with_async`) on MCP `call_operation`. The
-  call runs at once, or through an approval.
+  answer says the rule: MEHO shows secret values only in the web
+  console, to a signed-in person.
 - **Once, and only for a short time.** The fetch must win the one-resumer
   claim, so a second fetch is refused (`reveal_already_used`). It must
   come within `APPROVAL_REVEAL_FETCH_WINDOW_SECONDS` (default 900, 15
@@ -3069,11 +3083,10 @@ for the person who asked, not a run. The code is in
     `not_request_owner`; another tenant and an unknown id get
     `approval_request_not_found`. A request stored with `reveal_secret` is
     refused with `is_a_reveal`; nothing is used up. Its text names only the
-    ways that give the answer of this operation: `POST
-    /api/v1/approvals/{id}/reveal` for every operation, MCP
-    `call_operation` with `approval_request_id` while `MCP_REVEAL_FETCH`
-    is on, and `meho secret read --approval` and the console button only
-    for `vault.kv.read`.
+    one place that gives the answer: the value page of the web console,
+    `/ui/secret-values/{id}`. The refusal comes before the check of the
+    approval, so the text promises no run: it says that the page shows
+    whether the value can still be seen.
   - **Size limit.** The answer of the run goes through the response size
     limit of every `call_operation` answer
     (`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`), on REST and on MCP. Over
@@ -3105,8 +3118,8 @@ for the person who asked, not a run. The code is in
     call ... --approval <id>` as the step. The approve and decide answers
     on REST carry the step in `dispatch_next_step`, and the command line
     prints that step. For a request stored with `reveal_secret`, the step
-    names the same ways as the `is_a_reveal` refusal above (one function,
-    `_reveal_ways`).
+    names the value page of the web console and its "Show value" button
+    (`_show_value_step`).
   - **Audit.** Each try writes one `approval.requester_run` audit row that
     names the request and the outcome; the run writes its own audit row.
     A try by another login of the same tenant writes a row with the
@@ -4555,7 +4568,8 @@ With the switch off, every operation keeps its level and its mark.
 A later step lets MEHO ask for a passkey touch before a `dangerous` or
 `destructive` approval (setting `APPROVAL_PRESENCE_TOUCH`, off by
 default). This section is the Keycloak part. It is inert until MEHO
-asks for the touch level; nothing in the backplane reads it yet.
+asks for the touch level. The console asks for it when the setting is
+`observe` (see "Passkey touch in the console" below).
 
 * **Realm file** (`deploy/charts/meho/charts/keycloak/files/meho-realm.json`):
   the realm attribute `acr.loa.map` maps `meho-touch` to level 3 (level 2
@@ -4703,6 +4717,166 @@ deletes rows that were never used and are older than 14 days. Used rows
 stay: the audit row names them by `challenge_id`. The table has no foreign
 key to the tenant, so rows of a deleted tenant stay until this clean-up
 removes them (used rows stay for good). The rows hold only hashes.
+
+## Passkey touch in the console (`APPROVAL_PRESENCE_TOUCH=observe`, #6215)
+
+With `APPROVAL_PRESENCE_TOUCH=observe`, an approve of a `dangerous` or
+`destructive` request in the approval window of the console also runs a
+passkey touch. The in-order approve of a change ticket ("Approve step k
+and go on") runs no touch in this step: it approves with the sign-in
+check only, and its audit row has no `presence_observe`. Task #6216
+builds the touch on that path. The sign-in check decides. The touch is
+only recorded: a
+failed touch never blocks the approval, and the audit row says why it
+failed. `safe` and `caution` approvals do not change. With the setting
+`off` (the default) nothing changes for anyone. Any other value stops
+the start. `/ready` shows the value as `approval_queue.presence_touch`.
+
+With the setting `off`, no touch starts and no touch that started before
+is accepted. The card address and the start give the normal approval
+window, also for a card that was open before the setting went off. The
+way back answers `400`, like an unknown `state`, and approves nothing. A
+plain approve records no touch.
+
+Code, all in `ui/routes/approvals/`: `touch.py` (the card, the start and
+the routes), `touch_return.py` (the way back, in two steps),
+`touch_result.py` (the result page), `touch_attempts.py` (a start that
+failed). Also `ui/auth/touch_token.py` (the ID token checks) and
+`operations/approval_presence.py` (`touch_applies`, `open_touch`).
+Templates: `approvals/_touch.html` (the card),
+`approvals/touch_return.html` (the page of the return),
+`approvals/touch.html` (the result page).
+
+**What the person sees.**
+
+1. In the approval window, the confirm step says "You will confirm with
+   your passkey". Its button opens the touch card.
+2. The card shows the request (operation, connector, target, risk
+   level, who asked), the 6-character match code and the button "Touch
+   to approve". The match code names this request; it is good for
+   `APPROVAL_PRESENCE_TOUCH_VALID_SECONDS`. The card says what approving
+   does: "Approving runs the operation at once", or, for a request that
+   waits for the one who asked (`waits_for_requester`), that the
+   operation does not run now. For a secret reveal it runs when the
+   requester fetches the value. For a call whose answer has a field only
+   the caller gets (`runs_when_called_again`, for example
+   `secret.handoff.export`), it runs when the requester sends the call
+   again with the approval id.
+3. The button sends the browser to Keycloak. The person touches the
+   passkey and comes back to the result page.
+4. A person with no passkey reads one sentence on the card that says
+   where to add one (the account page of Keycloak), and uses "Approve
+   without a passkey". That button is the normal approve.
+
+**Routes.** The three touch routes need the `operator` role
+(`require_ui_operator`), and so does the return from Keycloak. A
+`read_only` session gets `403` before MEHO reads the request, makes a
+challenge or saves a decision. No login group gives a `read_only` person
+the right to approve, so nobody who can approve is refused.
+
+| Route | What it does |
+| --- | --- |
+| `GET /ui/approvals/{id}/touch` (htmx, from the approval window) | Makes the touch challenge (`start_touch`, channel `web`) and renders the card. A person who cannot approve the request now (may not approve, sign-in too old, request decided, not one of the two levels, setting off) gets the normal approval window and no challenge. |
+| `GET /ui/approvals/{id}/touch` (a page load) | The result page: the status of the request as stored, and one sentence about the touch from the audit row of the approve. It says "your" touch and "your" sign-in only to the person who approved (`reviewed_by`); another person of the tenant reads neutral words. It takes nothing from the address, so a changed query value changes nothing. A request with no recorded touch shows only its status. Makes no challenge. |
+| `POST /ui/approvals/{id}/touch/start` | Session, role and CSRF checked like every console POST that changes something (`ui/csrf.py`). Takes the `challenge_id` of the card. Sends the browser to Keycloak with the console client: `acr_values=meho-touch`, `nonce` = the binding hash, PKCE. It does not send `max_age=0` (that asks for the password again). A challenge that can no longer be used gets a new card with a new match code. A start that fails is kept on the server (see "A touch that could not start"). |
+| `GET /ui/auth/callback` | The return from Keycloak. It is the one return address the console client has in Keycloak, so the login and the touch share it. The server-side flow of the `state` says which one it is (`PendingFlow.touch`); a touch goes to `handle_touch_callback`. It checks the touch and saves no decision. |
+| `GET /ui/approvals/{id}/touch/finish?state=...` | The step that saves the decision (`finish_touch`), for the console session that started the touch. |
+
+**The way back has two steps.** The session cookie of the console is
+`SameSite=Strict`. A browser leaves it out on the request that Keycloak
+sends it to. So that request cannot prove which console session the
+browser has now, and it must not save a decision.
+
+**Step 1, the return** (`handle_touch_callback`), in this order:
+
+1. Take the flow of the `state` and check the browser cookie of the
+   flow, as the login does. A failure is a `400`.
+2. Find the console session that started the touch. The flow keeps its
+   id. An ended session goes to the login. A return that still carries
+   the cookie of another console session is a `403`.
+3. Check the role of that session. A session that is `read_only` now
+   is a `403`. MEHO returns `403` before it swaps the touch code for
+   tokens, and it approves nothing.
+4. Swap the code for tokens and keep only the ID token. The other
+   tokens are dropped. The return never makes or replaces a console
+   session and stores no token.
+5. Check the ID token: the signature against the realm keys, the
+   issuer, the audience (the console client) and the end time
+   (`read_touch_id_token`). Then, each with its own reason
+   (`check_touch_claims`): `sub` is the console person; `nonce` is the
+   binding hash; `auth_time` is not before the challenge was made;
+   `acr` is `meho-touch`; `amr` has `hwk`. The level, the `nonce` and
+   the time decide; `amr` alone never does. The times are compared in
+   whole seconds, as the token carries them, with no leeway: a sign-in
+   in an earlier second than the challenge is
+   `auth_time_before_challenge`.
+6. Keep the flow again, now with the result of the touch (`ok` or the
+   reason), on the server. The limit on waiting sign-in flows
+   (`MAX_PENDING_FLOWS`) holds here too: at the limit, the oldest flow
+   goes. Nothing is approved, and the challenge is not marked used.
+7. Answer with a small page (`approvals/touch_return.html`) that makes
+   the browser load step 2 by itself. A redirect would not do: the
+   browser would still count the next request as one that Keycloak
+   started, and leave the session cookie out again.
+
+**Step 2, the decision** (`finish_touch`). This request is one of the
+console itself, so it carries the session cookie. With no session, the
+console sends the browser to the login, as on every page, and nothing is
+saved. Else, in this order:
+
+1. Check the role of the session of this request. A `read_only`
+   session is a `403`.
+2. Take the checked flow of the `state` and check the browser cookie of
+   the flow. An unknown or ended `state`, a flow that step 1 has not
+   checked, or a flow of another request is a `400`. The flow can be
+   taken once.
+3. Compare the session of this request with the session that started
+   the touch. Another session is a `403`: nothing is saved and nothing
+   is approved, under any name.
+4. Approve with the sign-in check of today (`_commit_decision`). In the
+   same transaction, a good touch marks its challenge used (`use_touch`:
+   unused, not ended, the request unchanged). When the approve is
+   refused, the transaction rolls back and the challenge stays unused.
+5. Approved: send the browser to the result page. Not approved: show
+   the result page at once, with the status of the request and the
+   reason. The page has the HTTP status of the refusal (`401`, `403` or
+   `409`), so the audit keeps a refused approve as a refusal, also with
+   `AUDIT_WRAPPER_ROWS_RETIRED=true`.
+
+**What is recorded.** The `approval_auth` block of the
+`approval.decision` audit row gets
+`presence_observe: {"result": ..., "challenge_id": ...}`. `result` is
+`ok` or one reason:
+
+| Reason | Meaning |
+| --- | --- |
+| `keycloak_refused` | Keycloak sent an error instead of a code. |
+| `code_exchange_failed`, `keycloak_unreachable` | The code could not be swapped for tokens. |
+| `token_not_readable` | The answer to the token request is not a token answer: for example an HTML page with status `200`, or a JSON object with a field of the wrong type (`_TokenAnswer` in `touch_token.py` is the one shape MEHO accepts). |
+| `id_token_missing`, `id_token_invalid`, `keys_unavailable` | No ID token, a token that fails the signature or standard checks, or the realm keys could not be loaded or read. |
+| `other_person`, `nonce_mismatch`, `auth_time_before_challenge`, `acr_not_touch_level`, `amr_without_passkey` | One claim check failed. |
+| `not_found`, `used`, `expired`, `request_changed` | The challenge row could not be used. |
+| `not_started_keycloak_unavailable`, `not_started_not_configured` | The touch could not start, and the person approved without a passkey. |
+
+The `presence` and `binding` fields stay empty in `observe`: they mean
+that a touch decided, and here the sign-in decided.
+
+**A touch that could not start.** When MEHO cannot build the request to
+Keycloak (Keycloak does not answer, its answer cannot be read, or the
+console has no login client), the card comes back with one sentence and
+the person can use "Approve without a passkey". MEHO keeps the failed
+start on the server, for the console session and the request
+(`touch_attempts.py`, in memory like the pending login flows, for one
+hour). The audit row of that approve then gets `presence_observe` with a
+`not_started_...` reason and the id of the challenge. So the audit tells
+an outage from a person who chose to approve without the touch. An
+approve with no `presence_observe` is one of two: "Approve without a
+passkey" with no failed start, or an in-order approve of a change
+ticket. A start that works drops the failed one.
+
+Tests: `tests/test_ui_approvals_touch.py` (a fake Keycloak that signs
+ID tokens). `tests/test_ui_approvals_in_order.py` pins that the in-order
+approve runs no touch.
 
 ## Catalog `safety_level` on every envelope (#1855)
 
@@ -5752,7 +5926,10 @@ shows that order on the surfaces an approver uses. Nothing here changes what
   first (`created_at`, then `id`). It returns a `ChainPosition(work_ref,
   step, total)` per request, only for groups with **two or more** pending
   requests. The numbers count pending requests only: once step 1 is
-  decided, the old step 2 becomes step 1 of the rest.
+  decided, the old step 2 becomes step 1 of the rest. That is the right
+  answer for "which waiting step comes first" and no answer for "may I
+  approve this one" -- a decided step leaves the numbering whether it ran
+  or not. The next section covers the second question.
 - **Sort order.** `list_pending(order="oldest"|"newest")` (default
   `newest`) and `GET /api/v1/approvals?order=` (default `newest`, so a
   client that does not send it gets the same answer as before). `oldest`
@@ -5799,12 +5976,103 @@ shows that order on the surfaces an approver uses. Nothing here changes what
 - **CLI.** `meho approvals list --order oldest|newest`; oldest is the
   default when `--filter-work-ref` is set (see the CLI section above).
 
+### An earlier step of the change ticket did not run
+
+Step numbers say which waiting step comes first. They cannot say that a
+step is missing its prerequisite, because a step that was refused,
+withdrawn, expired, or approved with a run that did not end OK is no
+longer pending: it leaves the numbering, and the step after it is
+numbered step 1 -- the one number that reads as "nothing earlier to worry
+about". A ticket left with one waiting step gets no numbers at all, since
+they are drawn only from two or more pending requests. So on the plain
+list an approver could approve a dependant right after its prerequisite
+was refused, with nothing said, and the dispatch is immediate.
+
+`operations/approval_chain_blocks.py` answers that second question.
+`pending_chain_blocks(session, tenant_id=…, work_ref=None)` reads every
+request of the tenant that has a `work_ref`, groups them by `work_ref`,
+walks each group oldest first (`created_at`, then `id` -- the order the
+step numbers use) and returns, per **pending** request, the earlier
+requests of the same ticket that are finished and did not run OK, oldest
+first. A request with no such earlier step is not in the answer.
+
+A finished step is fine only when it was approved **and** its run ended
+`executed`. That is the same test the in-order run uses to skip a step
+instead of stopping on it, so the group button and the plain list give
+the approver the same advice about the same chain:
+
+| The earlier request is | `ChainBlockReason` |
+|---|---|
+| `rejected` | `rejected` |
+| `expired`, no reviewer on the row | `expired` |
+| `expired` with a reviewer (approved, then nobody started the run in time) | `expired_after_approval` |
+| `withdrawn` (#4987) | `withdrawn` |
+| `approved`, stored result `awaiting_approval` | `waits_for_approval` |
+| `approved`, run `failed` | `failed` |
+| `approved`, run `uncertain` (#5025) | `uncertain` |
+| `approved`, run `started` (claimed, no stored result) | `not_ended` |
+| `approved`, run `not_started` | `not_run_yet` |
+| `approved`, run `executed` | *(none -- it ran)* |
+| `pending` | *(none -- the step numbers cover it)* |
+
+Two of those rows are why the run state alone is not enough. An
+`expired` row carries its reviewer when
+`expire_unclaimed_approved_requests` ended it, so it *was* decided and
+must not read as "nobody decided it". And a stored result of
+`awaiting_approval` is not an error: a step of that run asked for its own
+approval, so the message says so and names the new request when the run
+recorded its id -- the same reading the in-order run does.
+
+`CHAIN_BLOCK_REASON_TEXT` holds one sentence per reason, and
+`chain_block_message` builds the line each surface prints, so the panel,
+the list row and the modal cannot drift apart. The projection puts them
+on `request.chain_blocked` (`{id, op_id, reason, message}`, oldest
+first, empty when there are none).
+
+- **Bell panel and list row.** A pending row whose ticket has such a step
+  carries a warning badge; the panel also prints the sentence. The badge
+  has two forms, from `chain_block_headline`: "Earlier step did not run"
+  when every earlier step certainly never ran, and "Check earlier step"
+  when any of them is in `MAY_HAVE_RUN` (`failed`, `uncertain`,
+  `not_ended`, `waits_for_approval`) -- in all four the run started, so it
+  may already have changed something, and telling an approver such a step
+  "did not run" is what sends them to make the change a second time. A
+  parked run counts: it ran far enough for one of its own steps to ask for
+  an approval. The reasons left out are the ones where no run was ever
+  claimed -- refused, withdrawn, expired (either kind), and approved with
+  nothing claimed yet. Every reason belongs to exactly one of the two
+  sides, and a test fails when a new one belongs to neither. The row the live refresh re-renders
+  (`GET /ui/approvals/{id}/row`) carries the step number and the warning
+  too, so a refresh does not take them off the screen.
+- **One ticket, two stored forms.** Rows are grouped by the cleaned ticket
+  id and selected on the trimmed stored text, so a ticket whose rows were
+  stored with and without surrounding spaces is one chain on every
+  surface. Otherwise the filtered list would warn about a step that the
+  bell panel and the request's own dialog -- which look the ticket up by
+  one stored text -- would not.
+- **Detail modal.** The consequence banner names each earlier step and
+  what happened to it, and the Approve armer opens the same extra confirm
+  the out-of-order step opens (`data-approval-confirm="blocked-step"`
+  beside `data-approval-confirm="out-of-order"`; both arm `approve-early`,
+  so one gate covers both and neither can be clicked past). The button
+  then reads "Approve step k anyway", or "Approve anyway" when the ticket
+  has no step numbers to quote. Both the banner and the confirm take the
+  timing from the request: a `reveal_secret` request does not run when it
+  is approved -- it runs when the requester fetches the values -- so they
+  say that instead of "runs at once".
+- **Still a console prompt, not a server rule.** Nothing is refused, no
+  permission is added and no order is stored. A change ticket groups the
+  parks one ticket authorised; it is not proof that the steps depend on
+  each other, which is why the console speaks and the approver still
+  decides. REST and CLI are unchanged.
+
 ### Approve a change ticket's requests in order (#3597)
 
-Step numbers (#3596) show the order, but approving still runs one step at a
-time, and nothing stops an approver from approving step 3 after step 2's run
-failed. The in-order action approves the steps for the approver, oldest
-first, and stops at the first failure. It exists on the CLI and in the
+Step numbers (#3596) show the order, and the section above warns an
+approver who is about to approve a step whose earlier step did not run.
+Approving still runs one step at a time, though, so a long chain is a long
+row of single decisions. The in-order action approves the steps for the
+approver, oldest first, and stops at the first failure. It exists on the CLI and in the
 console. Each step is still an ordinary single approval: its own
 `approval.decision` audit row, its own self-approval (#1401), role and
 approver (#3243) checks. There is no bulk-approve endpoint and no new

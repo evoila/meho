@@ -9,6 +9,8 @@
   declares. A missing fact, or a level below the table with all nine facts
   declared, gives one warning that names it. A level above the table stays,
   with a warning.
+* A built-in operation above the table is left out when it gives no
+  ``level_reason``. A package operation above the table needs none.
 * ``level_reason`` is one line of text.
 
 The fake handler lives in this test module, so it counts as a package
@@ -133,7 +135,7 @@ _CHECKS = [
     (
         "read says yes",
         {**_CAUTION, **_READ, "interrupts_service": True},
-        {**_CAUTION, **_READ},
+        {"safety_level": "safe", "requires_approval": False, **_READ},
         "says yes to interrupts_service",
     ),
     (
@@ -473,6 +475,75 @@ async def test_a_level_above_the_table_stays_with_a_warning_that_carries_the_rea
     assert above[0]["table_level"] == "caution"
     assert above[0]["level_reason"] == "The vendor sends no undo for this call."
     assert not _events(logs, "operation_facts_warning")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("built_in")
+@pytest.mark.parametrize("kind", ["typed", "multi-step"])
+async def test_a_built_in_operation_above_the_table_needs_a_level_reason(
+    session: AsyncSession, kind: str
+) -> None:
+    above = {"safety_level": "dangerous", "requires_approval": True, **_CHANGE}
+    with capture_logs() as logs:
+        assert await _register(session, kind, **above) is None
+    left_out = _events(logs, "operation_left_out")
+    assert [line["op_id"] for line in left_out] == [_OP]
+    assert "is above the level of the rule table: 'caution' (rule change)" in left_out[0]["reason"]
+    assert "level_reason" in left_out[0]["reason"]
+
+    with capture_logs() as logs:
+        row = await _register(session, kind, level_reason="A made-up reason.", **above)
+    assert not _events(logs, "operation_left_out")
+    assert row is not None
+    assert (row.safety_level, row.requires_approval) == ("dangerous", True)
+    assert [w["level_reason"] for w in _events(logs, "operation_level_above_table")] == [
+        "A made-up reason."
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("built_in")
+async def test_a_built_in_operation_at_the_table_needs_no_level_reason(
+    session: AsyncSession,
+) -> None:
+    with capture_logs() as logs:
+        row = await _register(session, safety_level="caution", requires_approval=True, **_CHANGE)
+    assert not _events(logs, "operation_left_out")
+    assert row is not None
+    assert row.safety_level == "caution"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("built_in")
+async def test_a_pin_above_the_table_does_not_stand_in_for_the_level_reason(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(level_fit, "AS_ON_MAIN", {_KEY: ("dangerous", True)})
+    above = {"safety_level": "dangerous", "requires_approval": True, **_CHANGE}
+    with capture_logs() as logs:
+        assert await _register(session, **above) is None
+    assert "above the level of the rule table" in _events(logs, "operation_left_out")[0]["reason"]
+    row = await _register(session, level_reason="A made-up reason.", **above)
+    assert row is not None
+    assert (row.safety_level, row.requires_approval) == ("dangerous", True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["typed", "multi-step"])
+async def test_a_package_operation_above_the_table_registers_without_a_level_reason(
+    session: AsyncSession, kind: str
+) -> None:
+    with capture_logs() as logs:
+        row = await _register(
+            session, kind, safety_level="dangerous", requires_approval=True, **_CHANGE
+        )
+    assert not _events(logs, "operation_left_out")
+    assert row is not None
+    assert (row.safety_level, row.requires_approval) == ("dangerous", True)
+    above = _events(logs, "operation_level_above_table")
+    assert [(w["op_id"], w["table_level"], w["level_reason"]) for w in above] == [
+        (_OP, "caution", None)
+    ]
 
 
 @pytest.mark.asyncio

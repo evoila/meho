@@ -1165,7 +1165,8 @@ class _Marks(NamedTuple):
     *fit* is the comparison with the rule table (:func:`fit_to_table`);
     ``None`` skips the table checks. *declared* holds the nine declared facts.
     *address_mark* is whether the parameter schema marks an address
-    (``x-meho-caller-address``).
+    (``x-meho-caller-address``). *level_reason* is the line that says why the
+    level is above the rule table, or ``None``.
     """
 
     safety_level: str
@@ -1177,6 +1178,7 @@ class _Marks(NamedTuple):
     facts: OperationFacts | None = None
     declared: Mapping[str, object] | None = None
     address_mark: bool = False
+    level_reason: str | None = None
 
 
 def _hard_to_undo_on_safe(marks: _Marks) -> str | None:
@@ -1261,6 +1263,24 @@ def _built_in_level_below_table(marks: _Marks) -> str | None:
     )
 
 
+def _built_in_level_above_table_without_reason(marks: _Marks) -> str | None:
+    """Why a built-in level above the table is not allowed, or ``None``.
+
+    A built-in operation may sit above the table only with a ``level_reason``.
+    A pin does not stand in for the reason.
+    """
+    fit = marks.fit
+    if fit is None or not fit.built_in or marks.level_reason is not None:
+        return None
+    if LEVELS.index(fit.level) <= LEVELS.index(fit.table.level):
+        return None
+    return (
+        f"safety_level {fit.level!r} is above the level of the rule table: "
+        f"{fit.table.level!r} (rule {fit.table.rule}); a built-in operation above "
+        "the table says why in level_reason"
+    )
+
+
 #: The checks of an operation's marks against its risk level and against
 #: each other (a delete must answer ``cannot_be_undone``), and of a
 #: built-in operation's facts against the rule table. Each returns why the
@@ -1277,6 +1297,7 @@ _MARK_FIT_CHECKS: tuple[Callable[[_Marks], str | None], ...] = (
     _built_in_address_mark_differs,
     _built_in_read_says_yes,
     _built_in_level_below_table,
+    _built_in_level_above_table_without_reason,
 )
 
 
@@ -1315,6 +1336,7 @@ def _fit_marks(
         facts=facts,
         declared=declared,
         address_mark=has_caller_address(parameter_schema),
+        level_reason=level_reason,
     )
 
 
@@ -1808,7 +1830,9 @@ async def register_typed_operation(
         fact, or a level below the table, gives one warning
         (:mod:`meho_backplane.operations.level_fit`).
     level_reason
-        Optional: one line that says why the level is above the rule table.
+        One line that says why the level is above the rule table. A
+        built-in operation above the table is left out without it
+        (:data:`_MARK_FIT_CHECKS`); any other operation may leave it out.
         The warning for a level above the table carries it. Not stored.
     llm_instructions
         Optional structured agent guidance ("when to call",

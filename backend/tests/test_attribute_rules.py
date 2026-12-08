@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import select
+from structlog.testing import capture_logs
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
@@ -36,6 +37,7 @@ from meho_backplane.operations.attribute_rules import (
     lowest_level,
 )
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
+from meho_backplane.operations.level_fit import is_built_in
 from meho_backplane.operations.typed_register import clear_typed_op_snapshot
 from meho_backplane.policy.store import connector_id_of
 from meho_backplane.settings import get_settings
@@ -425,3 +427,46 @@ async def test_print_the_review_list() -> None:
     descriptors = await register_all_descriptors()
     assert descriptors
     print("\n" + review_list(descriptors))
+
+
+#: The built-in operations whose level is above the table, each with its reason.
+_ABOVE_THE_TABLE = {
+    "mssql.databases.create": (
+        "creates a database on a shared server; set on purpose, a move down needs the owner's word"
+    ),
+    "vault.sys.mounts.enable": (
+        "turns on a new store for secrets; set on purpose, a move down needs the owner's word"
+    ),
+    "wsfc.groups.online": (
+        "forcing a clustered role online can make two nodes run the same role; "
+        "the rule table has no fact for this"
+    ),
+}
+
+
+@pytest.mark.asyncio
+async def test_every_built_in_operation_above_the_table_gives_its_reason() -> None:
+    """No built-in operation is left out, and each one above the table says why."""
+    with capture_logs() as logs:
+        descriptors = await register_all_descriptors()
+    assert not [entry for entry in logs if entry["event"] == "operation_left_out"]
+
+    built_in = {
+        d.op_id: d for d in descriptors if d.tenant_id is None and is_built_in(d.handler_ref or "")
+    }
+    above = {
+        op_id: d.safety_level
+        for op_id, d in built_in.items()
+        if LEVELS.index(d.safety_level) > LEVELS.index(lowest_level(facts_of(d)).level)
+    }
+    reasons = {
+        entry["op_id"]: entry["level_reason"]
+        for entry in logs
+        if entry["event"] == "operation_level_above_table" and entry["op_id"] in built_in
+    }
+    assert set(reasons) == set(above)
+    assert all(reasons.values()), reasons
+    assert {op_id: reasons.get(op_id) for op_id in _ABOVE_THE_TABLE} == _ABOVE_THE_TABLE
+    assert {op_id: above.get(op_id) for op_id in _ABOVE_THE_TABLE} == dict.fromkeys(
+        _ABOVE_THE_TABLE, "dangerous"
+    )

@@ -22,6 +22,12 @@ with the file in the place of the tenant's stored one. So the list holds
 exactly the calls whose answer changes to "run", for every kind of
 operation, also a multi-step one.
 
+The card asks with no params, so it cannot know the realm of a Keycloak
+write. When the policy lets such a write run and only the gate's check
+of the realm makes it wait (rule ``model:protected_realm_waits``), the
+write starts to run in an ordinary realm. The card lists it, with the
+line :data:`PROTECTED_REALM_NOTE`.
+
 It reads the database and writes nothing. The rules themselves are in
 :mod:`meho_backplane.policy.agent_rules`.
 """
@@ -60,7 +66,19 @@ from meho_backplane.policy.explain_asker import WHAT_IF_SUB
 from meho_backplane.policy.limits import personal_agent_limit
 from meho_backplane.policy.store import connector_id_of
 
-__all__ = ["agents_plan"]
+__all__ = ["PROTECTED_REALM_NOTE", "agents_plan"]
+
+#: The line on a card item that runs in an ordinary realm only.
+PROTECTED_REALM_NOTE = (
+    "It starts to run in an ordinary realm. In a protected realm (MEHO's own login "
+    "realm, master, the admin realm of the target) it still waits for a person."
+)
+
+#: The rule of a call that runs by the policy and waits by the realm check alone.
+_REALM_RULE = "model:protected_realm_waits"
+
+#: The card's answer for a call that runs in an ordinary realm only.
+_ORDINARY_REALM = "runs_in_an_ordinary_realm"
 
 #: The tenant role of each rule role.
 _TENANT_ROLE: dict[str, TenantRole] = {
@@ -123,9 +141,9 @@ async def _runs_at_once(
     operation; the two policy files change only the run-or-wait answer.
     Each item names the connector, the operation, its level in force and
     the rule of the file for that role (:func:`rule_ref`), when one fits.
+    An item that runs in an ordinary realm only also has the line
+    ``note`` (:data:`PROTECTED_REALM_NOTE`).
     """
-    from meho_backplane.operations._validate import gate_decision
-
     out: dict[str, list[dict[str, str]]] = {role: [] for role in RULE_ROLES}
     for row in await _visible_rows(session, tenant_id):
         connector_id = connector_id_of(row)
@@ -141,23 +159,39 @@ async def _runs_at_once(
                 documents=after,
                 level=level,
             )
-            if (await gate_decision(facts)).verdict is not PermissionVerdict.AUTO_EXECUTE:
-                continue
-            stored = await gate_decision(replace(facts, documents=before))
-            if stored.verdict is PermissionVerdict.AUTO_EXECUTE:
+            planned = await _card_answer(facts)
+            if planned is None or await _card_answer(replace(facts, documents=before)):
                 continue
             rule = rule_for(rules, role, connector_id)
-            out[role].append(
-                {
-                    "connector_id": connector_id,
-                    "op_id": row.op_id,
-                    "risk": level.level,
-                    "rule": rule_ref(rule) if rule is not None else "",
-                }
-            )
+            item = {
+                "connector_id": connector_id,
+                "op_id": row.op_id,
+                "risk": level.level,
+                "rule": rule_ref(rule) if rule is not None else "",
+            }
+            if planned == _ORDINARY_REALM:
+                item["note"] = PROTECTED_REALM_NOTE
+            out[role].append(item)
     for items in out.values():
         items.sort(key=lambda item: (item["connector_id"], item["op_id"]))
     return out
+
+
+async def _card_answer(facts: CallFacts) -> str | None:
+    """How the card counts the gate's answer: ``"runs"``, :data:`_ORDINARY_REALM` or ``None``.
+
+    :data:`_ORDINARY_REALM` when the policy lets the call run and only the
+    gate's realm check makes it wait (:data:`_REALM_RULE`). ``None`` when
+    it does not run.
+    """
+    from meho_backplane.operations._validate import gate_decision
+
+    decision = await gate_decision(facts)
+    if decision.verdict is PermissionVerdict.AUTO_EXECUTE:
+        return "runs"
+    if decision.verdict is PermissionVerdict.NEEDS_APPROVAL and decision.rule == _REALM_RULE:
+        return _ORDINARY_REALM
+    return None
 
 
 async def _tenants_above_limit(session: AsyncSession, limit: str) -> list[dict[str, Any]]:
@@ -185,11 +219,14 @@ async def agents_plan(
 
     *document* is the planned document, without mistakes; *before* is the
     stored one of the same scope, and *install_document* the install's
-    stored file. With the ``CUSTOM_POLICY`` switch off, only the rules
-    added, changed and removed are shown (``agents``).
+    stored file. A tenant's plan shows the rules added, changed and removed
+    (``agents``) and what starts to run at once (``runs_at_once``) with any
+    state of the ``CUSTOM_POLICY`` switch, because the gate reads the stored
+    rules with any state of it. An install's plan lists the tenants above a
+    lowered limit (``agents_above_limit``) only with the switch on.
     """
-    if not custom_policy:
-        return (agents_diff(before, document) if scope == "tenant" else {}), []
+    if scope == "install" and not custom_policy:
+        return {}, []
     if scope == "install":
         limit = personal_agent_limit(document, custom_policy=True)
         found = await _tenants_above_limit(session, limit)

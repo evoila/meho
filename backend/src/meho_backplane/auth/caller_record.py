@@ -19,6 +19,8 @@ column ``audit_log.caller_kind``: ``person``, ``personal_agent``,
 
 The block is always written, also with ``AUDIT_CLIENT_IDENTITY`` off. That
 switch keeps its own ``client`` block, and this module does not change it.
+The row of an audit query is the one row with no block
+(:func:`is_audit_query`), over REST and over MCP alike.
 
 Three writers take the login directly and call :func:`caller_columns` and
 :func:`apply_caller_block`: the operation rows, the MCP rows and the
@@ -59,6 +61,7 @@ __all__ = [
     "bind_request_caller",
     "caller_columns",
     "caller_record_on",
+    "is_audit_query",
     "is_system_name",
     "reset_request_caller",
     "session_tool_name",
@@ -124,15 +127,39 @@ def _block(azp: str | None) -> dict[str, Any]:
     return {"azp": azp, "tool": _mcp_tool_name.get()}
 
 
+def is_audit_query(payload: dict[str, Any]) -> bool:
+    """True when *payload* is the row of an audit query: its operation reads the audit log.
+
+    The operation decides, not the row's ``op_class`` key: the class of the
+    ``op_id`` the row names (:func:`~meho_backplane.broadcast.events.resolve_op_class`),
+    with the class an MCP tool of that name declares. Such a row keeps only
+    its fixed keys, so it gets no ``caller`` block; its ``caller_kind``
+    column is still written.
+    """
+    op_id = payload.get("op_id")
+    if not isinstance(op_id, str):
+        return False
+    # Imported late: the broadcast and MCP modules import the audit modules.
+    from meho_backplane.broadcast.events import resolve_op_class
+    from meho_backplane.mcp.registry import get_tool
+
+    tool = get_tool(op_id)
+    declared = tool[0].op_class if tool is not None else None
+    return resolve_op_class(op_id, declared) == "audit_query"
+
+
 def apply_caller_block(payload: dict[str, Any], operator: Operator) -> None:
     """Put the ``caller`` block into *payload* for a ``personal_agent`` row.
 
     The block comes from the checked login, so it replaces any ``caller``
-    key that came another way.
+    key that came another way. The row of an audit query gets none
+    (:func:`is_audit_query`).
     """
     if not caller_record_on():
         return
-    if caller_kind(operator, resolve_actor_sub()) == "personal_agent":
+    if caller_kind(operator, resolve_actor_sub()) == "personal_agent" and not is_audit_query(
+        payload
+    ):
         payload[CALLER_PAYLOAD_KEY] = _block(operator.azp)
     else:
         payload.pop(CALLER_PAYLOAD_KEY, None)
@@ -191,24 +218,12 @@ def _kind_of_new_row(kwargs: dict[str, Any]) -> CallerKind | None:
     return "service_agent" if kwargs.get("actor_sub") else bound.kind
 
 
-def _aggregate_only(payload: dict[str, Any]) -> bool:
-    """True when *payload* is an aggregate-only row (for example an audit query's own row).
-
-    Such a row keeps only its fixed keys, so it gets no ``caller`` block;
-    its ``caller_kind`` column is still written.
-    """
-    # Imported late: the web interface's routes import the audit modules.
-    from meho_backplane.ui.routes.broadcast.aggregate_gate import AGGREGATE_ONLY_OP_CLASSES
-
-    return payload.get("op_class") in AGGREGATE_ONLY_OP_CLASSES
-
-
 @event.listens_for(AuditLog, "init")
 def _fill_caller_kind(_target: AuditLog, _args: Any, kwargs: dict[str, Any]) -> None:
     """Give a row the kind of its caller when its writer left it out.
 
     A ``personal_agent`` row also gets the ``caller`` block when its
-    payload has none and is not aggregate-only (:func:`_aggregate_only`).
+    payload has none and is not the row of an audit query (:func:`is_audit_query`).
     The payload is copied, not changed in place: the writer may still hold
     it. SQLAlchemy passes ``kwargs`` so that the
     listener may change it before ``__init__`` runs.
@@ -223,7 +238,7 @@ def _fill_caller_kind(_target: AuditLog, _args: Any, kwargs: dict[str, Any]) -> 
     payload = kwargs.get("payload")
     if kind != "personal_agent" or bound is None or not isinstance(payload, dict):
         return
-    if _aggregate_only(payload):
+    if is_audit_query(payload):
         return
     if CALLER_PAYLOAD_KEY not in payload:
         kwargs["payload"] = {**payload, CALLER_PAYLOAD_KEY: _block(bound.azp)}

@@ -710,7 +710,12 @@ records who called.
   later MCP request of a personal agent reads the name from that row of
   its session, same tenant and same login
   (`mcp/caller_tool.py::bind_tool_name`). MEHO never decides anything on
-  the tool name.
+  the tool name. The row of an audit query has no block, over REST and
+  over MCP alike: `is_audit_query` in `auth/caller_record.py` decides by
+  the operation the row names (its `op_id`, with the class an MCP tool
+  declares), and the REST listener and `apply_caller_block` both ask it.
+  Every other row keeps its block, also the row of
+  `POST /api/v1/approvals/{id}/reveal`.
 - **A call that runs after an approval** writes the kind of the login that
   runs it, the same login as the row's `operator_sub`: the approver when a
   person approves on a console, CLI or REST surface, the agent when MEHO's

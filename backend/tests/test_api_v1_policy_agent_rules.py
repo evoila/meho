@@ -18,8 +18,9 @@ row of the refused call and check that nothing waits.
   the next import, and the install's plan lists the tenant.
 * An agent login, a service login and a hosted agent run are refused before
   anything waits.
-* With the switch off, a file with ``agents`` is refused with "needs
-  CUSTOM_POLICY"; a stored part is ignored and the export leaves it out.
+* With the switch off, a file with ``agents`` is checked, and its card
+  shows the rules and, for each role, what starts to run at once. A stored
+  part is kept and exported.
 
 Drives the production ``meho_backplane.main:app``. DB is the autouse
 per-test SQLite + ``alembic upgrade head``.
@@ -272,7 +273,7 @@ async def test_a_hosted_agent_run_is_refused_before_anything_waits(embedding: As
 
 
 @pytest.mark.asyncio
-async def test_with_the_switch_off_agents_is_checked_and_shown(
+async def test_with_the_switch_off_agents_is_checked_and_the_card_lists_what_starts_to_run(
     client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("CUSTOM_POLICY", raising=False)
@@ -292,7 +293,12 @@ async def test_with_the_switch_off_agents_is_checked_and_shown(
     assert checked.json()["mistakes"] == []
     diff = preview.json()["diff"]
     assert [item["entry"]["name"] for item in diff["agents"]["added"]] == ["helper"]
-    assert "runs_at_once" not in diff
+    # The gate reads the stored rules with the switch off too, so the card lists what starts to run.
+    assert {role: a.inslim(items) for role, items in diff["runs_at_once"].items()} == {
+        "Reader": [],
+        "Operator": ["inslim.vm.restart"],
+        "Admin": ["inslim.vm.restart"],
+    }
 
 
 @pytest.mark.asyncio
@@ -319,7 +325,8 @@ async def test_with_the_switch_turned_off_again_a_stored_part_is_kept_and_shown(
     assert "agents:" in exported.text
     assert "inslim-1.x" in exported.text
     assert again.json()["message"] == NO_CHANGE, again.text
-    assert "runs_at_once" not in again.json()["diff"]
+    # Nothing new starts to run: each role's list is empty.
+    assert not any(again.json()["diff"]["runs_at_once"].values())
     assert [item["entry"]["name"] for item in edited.json()["diff"]["agents"]["removed"]] == [
         "helper"
     ]

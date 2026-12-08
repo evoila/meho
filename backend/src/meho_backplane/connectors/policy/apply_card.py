@@ -10,18 +10,18 @@ reader gets a copy: :func:`policy_card_as_read` for an approval card
 and :func:`with_short_lists` for the card that ``preview_operation`` gives.
 
 * With the ``CUSTOM_POLICY`` switch off, the plan has none of the parts that
-  only the switch adds: ``runs_at_once``, ``agents_above_limit`` and its
-  warnings, ``planned_with_custom_policy`` and
-  ``planned_with_install_limits``. A plan made with the switch off has none
-  of them, so it reads as it is stored. The ``limits``, ``agents`` and
-  ``approvals`` sections show with any state of the switch.
+  only the switch adds: ``agents_above_limit`` and its warnings,
+  ``planned_with_custom_policy`` and ``planned_with_install_limits``. A plan
+  made with the switch off has none of them, so it reads as it is stored.
+  The ``limits``, ``agents``, ``approvals`` and ``runs_at_once`` sections
+  show with any state of the switch: the gate reads the stored agent rules
+  with any state of it.
 * With the switch on, no reader gets ``planned_with_install_limits``. Only
   the run reads it, from the stored card.
-* With the switch on, a reader that gets the short form (every MCP answer,
-  and a caller that is not a person over REST) gets, for each role of
-  ``runs_at_once``, the count, the first :data:`SHORT_LIST_ITEMS` items, and
-  "N more" when there are more. A person over REST and in the web console
-  gets the whole list.
+* A reader that gets the short form (every MCP answer, and a caller that
+  is not a person over REST) gets, for each role of ``runs_at_once``, the
+  count, the first :data:`SHORT_LIST_ITEMS` items, and "N more" when there
+  are more. A person over REST and in the web console gets the whole list.
 
 An approval card is not an operation result, so it has no result link.
 """
@@ -50,7 +50,7 @@ PLANNED_WITH_INSTALL_KEY: Final[str] = "planned_with_install_limits"
 SHORT_LIST_ITEMS: Final[int] = 50
 
 #: The ``diff`` sections that only the switch adds.
-_SWITCHED_SECTIONS: Final[tuple[str, ...]] = ("runs_at_once", "agents_above_limit")
+_SWITCHED_SECTIONS: Final[tuple[str, ...]] = ("agents_above_limit",)
 
 #: The card keys that only the switch adds.
 _SWITCHED_KEYS: Final[tuple[str, ...]] = ("planned_with_custom_policy", PLANNED_WITH_INSTALL_KEY)
@@ -89,10 +89,8 @@ def diff_as_read(diff: Any, *, whole: bool) -> Any:
     """The ``diff`` of a stored plan as the reader gets it; *whole* gives each role's whole list."""
     if not isinstance(diff, dict):
         return diff
-    if not custom_policy_on(get_settings()):
-        if not any(key in diff for key in _SWITCHED_SECTIONS):
-            return diff
-        return {key: value for key, value in diff.items() if key not in _SWITCHED_SECTIONS}
+    if not custom_policy_on(get_settings()) and any(key in diff for key in _SWITCHED_SECTIONS):
+        diff = {key: value for key, value in diff.items() if key not in _SWITCHED_SECTIONS}
     return diff if whole else _diff_short(diff)
 
 
@@ -138,6 +136,6 @@ def policy_card_as_read(effect: dict[str, Any], whole: bool) -> dict[str, Any]:
         shown = _without_switched_parts(card)
     else:
         shown = _without_install_record(card)
-        if not whole:
-            shown = with_short_lists(shown)
+    if not whole:
+        shown = with_short_lists(shown)
     return effect if shown is card else {**effect, "preview": shown}

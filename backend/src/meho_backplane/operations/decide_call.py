@@ -46,7 +46,11 @@ The order:
    a Keycloak write in a protected realm (MEHO's own login realm,
    ``master``, the target's admin realm). Such a call never runs at once:
    no rule, no agent rule and no cover lets it run. It waits for a person
-   (``model:protected_realm_waits``), for every kind of caller.
+   and names the rule ``model:protected_realm_waits``, for every kind of
+   caller and every policy file, also when the policy alone makes it wait.
+   A call with no params (the import card, ``meho policy explain``) waits
+   by this check when the policy lets it run; when the policy makes it
+   wait, it keeps the rule of the policy.
 
 An **open row** is a typed or multi-step operation that leaves out one of
 the nine facts (:func:`~meho_backplane.operations.attribute_rules.leaves_out_a_fact`).
@@ -431,6 +435,7 @@ def _coverable(answer: ModelAnswer) -> bool:
         "model:destructive_waits",
         "model:always_waits",
         "model:operation_waits",
+        "model:protected_realm_waits",
     )
 
 
@@ -566,7 +571,7 @@ async def decide_call(facts: CallFacts) -> CallDecision:
     if answer.answer == "run" and inputs.below_role:
         # Below the operation's role no rule lets a machine login run, also not a safe read.
         answer = ModelAnswer("wait", "model:waits_for_person")
-    if answer.answer == "run" and await _input_needs_person(facts):
+    if (answer.answer == "run" or facts.params is not None) and await _input_needs_person(facts):
         answer = ModelAnswer("wait", "model:protected_realm_waits")
     if answer.answer == "run":
         return await _run(facts, answer, cover_reason, inputs.level)

@@ -5,16 +5,22 @@
 
 The protected realms are MEHO's own login realm, ``master`` and the admin
 realm of the target. The table below is generated: every kind of caller,
-three policies, a target that is high risk and one whose mark an admin
+two policies (the default one and one whose agent rules go up to
+``dangerous``), a target that is high risk and one whose mark an admin
 lowered, four realms and the five Keycloak writes that a person does not
 approve call by call everywhere. Each cell goes through the real call path
 (REST and MCP ``call_operation``; the web console and a hosted agent run
 in process) against a stand-in Keycloak.
 
-* In a protected realm no cell runs, and the stand-in gets no write.
+* In a protected realm no cell runs, the stand-in gets no write, and every
+  audit row of the call names the rule ``model:protected_realm_waits``,
+  with both policies.
 * In another realm the answer follows the policy: on a lowered target the
   stored agent rules let an Admin's token, service login and hosted agent
   run run a ``dangerous`` write; every other cell waits.
+* The card of a policy import that lets an Admin's token run ``dangerous``
+  writes names ``keycloak.group.create`` as a write that starts to run in
+  an ordinary realm, with the line that it waits in a protected realm.
 
 Fixture values are made up.
 """
@@ -47,6 +53,7 @@ from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.reducer import PassThroughReducer
+from meho_backplane.policy.agent_rules_plan import PROTECTED_REALM_NOTE
 from meho_backplane.policy.document import document_of, parse_policy_file
 from meho_backplane.settings import get_settings
 from tests._hard_to_undo_helpers import TENANT
@@ -186,16 +193,16 @@ async def _seed_target(name: str, extras: dict[str, str], *, lowered: bool) -> N
         session.add(row)
 
 
+def _doc(text: str) -> dict[str, Any]:
+    parsed = parse_policy_file(text.encode())
+    assert parsed.model is not None, parsed.mistakes
+    return document_of(parsed.model)
+
+
 async def _store(policy: str) -> None:
     files = _POLICIES[policy]
     if files is None:
         return
-
-    def _doc(text: str) -> dict[str, Any]:
-        parsed = parse_policy_file(text.encode())
-        assert parsed.model is not None, parsed.mistakes
-        return document_of(parsed.model)
-
     async with get_sessionmaker()() as session, session.begin():
         session.add(TenantPolicy(tenant_id=None, document=_doc(files[0]), set_by_sub="admin"))
         session.add(TenantPolicy(tenant_id=TENANT, document=_doc(files[1]), set_by_sub="admin"))
@@ -330,9 +337,63 @@ async def test_a_keycloak_write_in_a_protected_realm_waits_for_a_person(
     assert got == expected
     if protected:
         assert writes == []
-        assert set(await _rules(op_id)) <= {
-            "model:protected_realm_waits",
-            "model:waits_for_person",
-            "model:above_limit_waits",
-            "model:destructive_waits",
-        }
+        assert set(await _rules(op_id)) == {"model:protected_realm_waits"}
+
+
+@pytest.mark.asyncio
+async def test_the_import_card_names_a_keycloak_write_that_starts_to_run_in_an_ordinary_realm(
+    keycloak: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The install limit at ``dangerous`` and a tenant file whose rule lets a token run it.
+
+    The card lists ``keycloak.group.create`` for an Admin, with the line
+    about the protected realms. Once the file is stored, an Admin's token
+    runs the write in an ordinary realm of a lowered target, and the same
+    call in ``master`` waits under ``model:protected_realm_waits``.
+    """
+    del keycloak
+    monkeypatch.setenv("CUSTOM_POLICY", "true")
+    get_settings.cache_clear()
+    files = _POLICIES[_AGENTS_UP_TO_DANGEROUS]
+    assert files is not None
+    install, tenant = files
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(TenantPolicy(tenant_id=None, document=_doc(install), set_by_sub="admin"))
+    op_id = "keycloak.group.create"
+    for realm in ("normal_realm", "master"):
+        await _seed_target(f"kc-{realm.replace('_', '-')}", _REALMS[realm][0], lowered=True)
+    key = make_rsa_keypair("kid-protected-realm-card")
+    with respx.mock(assert_all_called=False) as mock:
+        mock_discovery_and_jwks(mock, public_jwks(key))
+        mock.route(host=_HOST).mock(side_effect=_keycloak)
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app), base_url="https://testserver"
+        ) as ac:
+            planned = await ac.post(
+                "/api/v1/policy/import",
+                params={"preview": "true"},
+                content=tenant.encode(),
+                headers={
+                    "Authorization": f"Bearer {_token(key, 'person_token', 'rest')}",
+                    "Content-Type": "application/yaml",
+                },
+            )
+            assert planned.status_code == 200, planned.text
+            admin = planned.json()["diff"]["runs_at_once"]["Admin"]
+            (item,) = [entry for entry in admin if entry["op_id"] == op_id]
+            assert item["note"] == PROTECTED_REALM_NOTE
+
+            async with get_sessionmaker()() as session, session.begin():
+                session.add(TenantPolicy(tenant_id=TENANT, document=_doc(tenant), set_by_sub="a"))
+            got: dict[str, str] = {}
+            for realm in ("normal_realm", "master"):
+                body = {
+                    "connector_id": _CONNECTOR,
+                    "op_id": op_id,
+                    "target": f"kc-{realm.replace('_', '-')}",
+                    "params": dict(_WRITES[op_id]),
+                }
+                got[realm] = await _call(ac, key, "person_token", "rest", body)
+    assert got["normal_realm"] in ("ok", "error"), got
+    assert got["master"] == "awaiting_approval", got
+    assert "model:protected_realm_waits" in await _rules(op_id)

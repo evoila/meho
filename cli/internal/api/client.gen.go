@@ -3776,6 +3776,43 @@ type BodyUiConnectorsEditSubmitUiConnectorsNamePatch struct {
 	VpnRequired *bool             `json:"vpn_required,omitempty"`
 }
 
+// BodyUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPost defines model for Body_ui_connectors_high_risk_mark_ui_connectors__name__high_risk_mark_post.
+type BodyUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPost struct {
+	// SessionCtx Per-request session identity exposed on ``request.state``.
+	//
+	// Frozen so a route handler that stashes the context on a logger
+	// or forwards it to a service layer cannot accidentally mutate
+	// fields downstream. The shape mirrors :class:`Operator` for the
+	// fields T5 (#866) needs to render an authenticated page header;
+	// ``raw_jwt`` / ``tenant_role`` are intentionally absent because
+	// the session-cookie path does not load them today (the encrypted
+	// row carries only the access token, not the decoded claims).
+	//
+	// ``tenant_slug`` / ``tenant_name`` are populated by the middleware
+	// from a same-request lookup against the ``tenant`` table (keyed on
+	// :attr:`tenant_id`). The fields are surfaced into every UI template
+	// by the chassis context processor so the page header's tenant chip
+	// renders the operator-readable name without each route having to
+	// re-fetch the row (G0.15-T9 #1217). Both are ``None`` only when the
+	// tenant row was deleted between session-creation and the request
+	// (an ops anomaly; the operator still authenticates fine, the chip
+	// just falls back to the tenant UUID).
+	//
+	// ``tenant_id`` is the session's current tenant (#5240).
+	// ``tenant_chosen`` is ``False`` while a person with several tenants
+	// has not picked one; the middleware then lets the request reach only
+	// the tenant picker. ``can_switch_tenant`` makes the sidebar tenant box
+	// a switch.
+	SessionCtx *UISessionContext `json:"session_ctx,omitempty"`
+	TargetId   *string           `json:"target_id,omitempty"`
+}
+
+// BodyUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPost defines model for Body_ui_connectors_high_risk_unmark_ui_connectors__name__high_risk_unmark_post.
+type BodyUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPost struct {
+	Reason   *string `json:"reason,omitempty"`
+	TargetId *string `json:"target_id,omitempty"`
+}
+
 // BodyUiConnectorsImportConfirmUiConnectorsImportConfirmPost defines model for Body_ui_connectors_import_confirm_ui_connectors_import_confirm_post.
 type BodyUiConnectorsImportConfirmUiConnectorsImportConfirmPost struct {
 	Pasted *string `json:"pasted"`
@@ -16542,6 +16579,12 @@ type UiConnectorsDeleteSubmitUiConnectorsNameDeletePostJSONRequestBody = UISessi
 // UiConnectorsEditModalUiConnectorsNameEditGetJSONRequestBody defines body for UiConnectorsEditModalUiConnectorsNameEditGet for application/json ContentType.
 type UiConnectorsEditModalUiConnectorsNameEditGetJSONRequestBody = UISessionContext
 
+// UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostFormdataRequestBody defines body for UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPost for application/x-www-form-urlencoded ContentType.
+type UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostFormdataRequestBody = BodyUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPost
+
+// UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostFormdataRequestBody defines body for UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPost for application/x-www-form-urlencoded ContentType.
+type UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostFormdataRequestBody = BodyUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPost
+
 // UiConnectorsReprobeUiConnectorsNameProbePostJSONRequestBody defines body for UiConnectorsReprobeUiConnectorsNameProbePost for application/json ContentType.
 type UiConnectorsReprobeUiConnectorsNameProbePostJSONRequestBody = UISessionContext
 
@@ -20300,6 +20343,16 @@ type ClientInterface interface {
 	UiConnectorsEditModalUiConnectorsNameEditGetWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	UiConnectorsEditModalUiConnectorsNameEditGet(ctx context.Context, name string, body UiConnectorsEditModalUiConnectorsNameEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithBody request with any body
+	UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithBody request with any body
+	UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConnectorsReprobeUiConnectorsNameProbePostWithBody request with any body
 	UiConnectorsReprobeUiConnectorsNameProbePostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -26938,6 +26991,54 @@ func (c *Client) UiConnectorsEditModalUiConnectorsNameEditGetWithBody(ctx contex
 
 func (c *Client) UiConnectorsEditModalUiConnectorsNameEditGet(ctx context.Context, name string, body UiConnectorsEditModalUiConnectorsNameEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiConnectorsEditModalUiConnectorsNameEditGetRequest(c.Server, name, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostRequestWithBody(c.Server, name, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostRequestWithFormdataBody(c.Server, name, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostRequestWithBody(c.Server, name, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostRequestWithFormdataBody(c.Server, name, body)
 	if err != nil {
 		return nil, err
 	}
@@ -51760,6 +51861,100 @@ func NewUiConnectorsEditModalUiConnectorsNameEditGetRequestWithBody(server strin
 	return req, nil
 }
 
+// NewUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostRequestWithFormdataBody calls the generic UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPost builder with application/x-www-form-urlencoded body
+func NewUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostRequestWithFormdataBody(server string, name string, body UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostFormdataRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	bodyStr, err := runtime.MarshalForm(body, nil)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = strings.NewReader(bodyStr.Encode())
+	return NewUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostRequestWithBody(server, name, "application/x-www-form-urlencoded", bodyReader)
+}
+
+// NewUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostRequestWithBody generates requests for UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPost with any type of body
+func NewUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "name", runtime.ParamLocationPath, name)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/connectors/%s/high-risk/mark", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostRequestWithFormdataBody calls the generic UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPost builder with application/x-www-form-urlencoded body
+func NewUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostRequestWithFormdataBody(server string, name string, body UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostFormdataRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	bodyStr, err := runtime.MarshalForm(body, nil)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = strings.NewReader(bodyStr.Encode())
+	return NewUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostRequestWithBody(server, name, "application/x-www-form-urlencoded", bodyReader)
+}
+
+// NewUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostRequestWithBody generates requests for UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPost with any type of body
+func NewUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "name", runtime.ParamLocationPath, name)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/connectors/%s/high-risk/unmark", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewUiConnectorsReprobeUiConnectorsNameProbePostRequest calls the generic UiConnectorsReprobeUiConnectorsNameProbePost builder with application/json body
 func NewUiConnectorsReprobeUiConnectorsNameProbePostRequest(server string, name string, body UiConnectorsReprobeUiConnectorsNameProbePostJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -60072,6 +60267,16 @@ type ClientWithResponsesInterface interface {
 	UiConnectorsEditModalUiConnectorsNameEditGetWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsEditModalUiConnectorsNameEditGetResponse, error)
 
 	UiConnectorsEditModalUiConnectorsNameEditGetWithResponse(ctx context.Context, name string, body UiConnectorsEditModalUiConnectorsNameEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsEditModalUiConnectorsNameEditGetResponse, error)
+
+	// UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithBodyWithResponse request with any body
+	UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse, error)
+
+	UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse, error)
+
+	// UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithBodyWithResponse request with any body
+	UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse, error)
+
+	UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse, error)
 
 	// UiConnectorsReprobeUiConnectorsNameProbePostWithBodyWithResponse request with any body
 	UiConnectorsReprobeUiConnectorsNameProbePostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsReprobeUiConnectorsNameProbePostResponse, error)
@@ -68792,6 +68997,50 @@ func (r UiConnectorsEditModalUiConnectorsNameEditGetResponse) StatusCode() int {
 	return 0
 }
 
+type UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiConnectorsReprobeUiConnectorsNameProbePostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -76376,6 +76625,40 @@ func (c *ClientWithResponses) UiConnectorsEditModalUiConnectorsNameEditGetWithRe
 		return nil, err
 	}
 	return ParseUiConnectorsEditModalUiConnectorsNameEditGetResponse(rsp)
+}
+
+// UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithBodyWithResponse request with arbitrary body returning *UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse
+func (c *ClientWithResponses) UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse, error) {
+	rsp, err := c.UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithBody(ctx, name, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse, error) {
+	rsp, err := c.UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithFormdataBody(ctx, name, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse(rsp)
+}
+
+// UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithBodyWithResponse request with arbitrary body returning *UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse
+func (c *ClientWithResponses) UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse, error) {
+	rsp, err := c.UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithBody(ctx, name, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse, error) {
+	rsp, err := c.UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithFormdataBody(ctx, name, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse(rsp)
 }
 
 // UiConnectorsReprobeUiConnectorsNameProbePostWithBodyWithResponse request with arbitrary body returning *UiConnectorsReprobeUiConnectorsNameProbePostResponse
@@ -89150,6 +89433,58 @@ func ParseUiConnectorsEditModalUiConnectorsNameEditGetResponse(rsp *http.Respons
 	}
 
 	response := &UiConnectorsEditModalUiConnectorsNameEditGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse parses an HTTP response from a UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostWithResponse call
+func ParseUiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse(rsp *http.Response) (*UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiConnectorsHighRiskMarkUiConnectorsNameHighRiskMarkPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse parses an HTTP response from a UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostWithResponse call
+func ParseUiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse(rsp *http.Response) (*UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiConnectorsHighRiskUnmarkUiConnectorsNameHighRiskUnmarkPostResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

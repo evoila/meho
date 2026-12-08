@@ -18498,6 +18498,110 @@
         }
       }
     },
+    "/ui/connectors/{name}/high-risk/mark": {
+      "post": {
+        "tags": [
+          "ui-connectors"
+        ],
+        "summary": "Ui Connectors High Risk Mark",
+        "description": "``POST /ui/connectors/{name}/high-risk/mark`` -- ask to set the mark.",
+        "operationId": "ui_connectors_high_risk_mark_ui_connectors__name__high_risk_mark_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_ui_connectors_high_risk_mark_ui_connectors__name__high_risk_mark_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/connectors/{name}/high-risk/unmark": {
+      "post": {
+        "tags": [
+          "ui-connectors"
+        ],
+        "summary": "Ui Connectors High Risk Unmark",
+        "description": "``POST /ui/connectors/{name}/high-risk/unmark`` -- ask to take the mark off.",
+        "operationId": "ui_connectors_high_risk_unmark_ui_connectors__name__high_risk_unmark_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_ui_connectors_high_risk_unmark_ui_connectors__name__high_risk_unmark_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/connectors/import": {
       "get": {
         "tags": [
@@ -33189,6 +33293,40 @@
         },
         "type": "object",
         "title": "Body_ui_connectors_edit_submit_ui_connectors__name__patch"
+      },
+      "Body_ui_connectors_high_risk_mark_ui_connectors__name__high_risk_mark_post": {
+        "properties": {
+          "target_id": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Target Id",
+            "default": ""
+          },
+          "session_ctx": {
+            "$ref": "#/components/schemas/UISessionContext",
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "title": "Body_ui_connectors_high_risk_mark_ui_connectors__name__high_risk_mark_post"
+      },
+      "Body_ui_connectors_high_risk_unmark_ui_connectors__name__high_risk_unmark_post": {
+        "properties": {
+          "target_id": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Target Id",
+            "default": ""
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "Body_ui_connectors_high_risk_unmark_ui_connectors__name__high_risk_unmark_post"
       },
       "Body_ui_connectors_import_confirm_ui_connectors_import_confirm_post": {
         "properties": {

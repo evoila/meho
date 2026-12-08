@@ -43,7 +43,9 @@ of the call (:class:`Call`), with one step each for the token, the MCP
 session, the preview, the call, the read of its request and the read of its
 audit row. A call counts as sent only when it went out: the clean-up looks
 for no request of a call that did not. A step that MEHO answers with HTTP
-401 gets one more try of its own, with a new token.
+401 gets one more try of its own, with a new token. A call that went out is
+kept for the "who approves" cases of its login and level: none of them
+sends it again, also when a read after it failed.
 
 A line passes only with a clean record. :meth:`Runner._save` saves every
 line, for every kind of case. First it reads the record of every call that
@@ -457,6 +459,8 @@ class Call:
     login: str
     #: What stands before the reasons in a report, for a call that is not a line's own.
     what: str = ""
+    #: The way in that the call takes: ``rest`` or ``mcp``.
+    way: str = "rest"
     steps: dict[str, Step] = field(default_factory=lambda: {name: Step() for name in STEPS})
     #: MEHO answered a step with HTTP 401, and the runner tried it once more.
     retried: bool = False
@@ -610,6 +614,8 @@ class Runner:
         self._line: Line | None = None
         self._used: dict[str, Call] = {}
         self._own: set[str] = set()
+        #: work reference -> what the line in work says before the report of that record.
+        self._said: dict[str, str] = {}
         #: (kind of caller, cover) -> the records of the calls of that set-up.
         self._set_up: dict[tuple[str, str], list[Call]] = {}
         #: request id -> ``people_behind_known`` as the admin read it.
@@ -618,8 +624,9 @@ class Runner:
         self.rejected = 0
         #: Why the clean-up could not renew the admin's token (None: it could, or had no need).
         self.cleanup_renewal: RenewalError | None = None
-        #: (login name, how, level) -> the call that makes the request of a "who approves" case.
-        self._made: dict[tuple[str, str, str], Call] = {}
+        #: (login name, how, level) -> the calls that a "who approves" case can
+        #: read its request from: each call of that login at that level that went out.
+        self._made: dict[tuple[str, str, str], list[Call]] = {}
         self._level_problem: dict[str, str] = {}
         #: login name -> its login ID (``sub``) from its health answer.
         self._subs: dict[str, str] = {}
@@ -712,8 +719,8 @@ class Runner:
 
     def _faults(self) -> list[str]:
         """Each record that the line in work reads and that has a failed step, as its report."""
-        reports = [record.report(*self._own) for record in self._used.values()]
-        return [text for text in reports if text]
+        reports = [(record.ref, record.report(*self._own)) for record in self._used.values()]
+        return [self._said.get(ref, "") + text for ref, text in reports if text]
 
     def _save(self, line: Line) -> None:
         """Save *line*. The one place that does, for every kind of case.
@@ -725,7 +732,7 @@ class Runner:
         faults = self._faults()
         if faults:
             line.result, line.note = FAIL, "; ".join(faults)
-        self._line, self._used, self._own = None, {}, set()
+        self._line, self._used, self._own, self._said = None, {}, set(), {}
         self.lines.append(line)
 
     def reject_all(self) -> None:
@@ -849,7 +856,7 @@ class Runner:
         request it saved, and its audit row (not with ``audit=False``). The
         line in work reads the record (:meth:`_save`).
         """
-        record = Call(self._ref(), login.name, what)
+        record = Call(self._ref(), login.name, what, way)
         self.calls.append(record)
         self._used[record.ref] = record
         try:
@@ -1094,6 +1101,7 @@ class Runner:
         """
         where = f"the agent-rule check of callers.{key} at {level}"
         record = self.call(login, op, "rest", what=f"{where}: ")
+        self._keep(login, level, record)
         if record.failures():
             # A failed step comes first. The lines of the case name each one (_save).
             return _Failed(record.report()), None
@@ -1363,7 +1371,8 @@ class Runner:
 
         def not_counted(checked: Line) -> str | None:
             # When MEHO shows another kind of login, the comparison with the
-            # plan is not counted, also one that failed.
+            # plan is not counted, also one that failed, with or without a
+            # read of the audit row.
             kind = self._kinds.get(login.name)
             other = isinstance(kind, str) and kind != _SERVICE_KIND
             return self._not_service(key, login) if checked.result == PASS or other else None
@@ -1409,7 +1418,12 @@ class Runner:
         known role limit, or a read that the role may not make) makes it
         "not covered" only when the answer matches the plan or is missing.
         *not_counted* gets the line once MEHO answered and its audit row was
-        read; its reason makes the line "not covered".
+        read; its reason makes the line "not covered". It also gets a line
+        whose answer differs while a read was refused, before that line fails.
+
+        The record of a call that went out is kept for the "who approves"
+        cases of the same login and level, also when a step after the call
+        failed (:meth:`_keep`).
         """
         reply, row = record.reply, record.steps["audit"].gave
         # What MEHO already wrote stays on the line, also when a step failed:
@@ -1421,18 +1435,12 @@ class Runner:
             line.audit_id = shape(row.get("id"), pattern=_UUID)
         if _good(record.answer, _GOOD_CALL):
             line.got["answer"] = shape(answer_word(reply.get("status")), _ANSWERS)
+        self._keep(login, level, record)
         if self._faults():
             return line
         why = record.refused()
-        if why is not None and _good(record.answer, _GOOD_CALL):
-            # The call's own answer comes first: a later read cannot hide that it differs.
-            _check_answer(line, Reply(200, reply), "status")
-            if line.result == FAIL:
-                line.fail(why)
-                return line
         if why is not None:
-            return line.not_covered(why)
-        self._made[(login.name, "token", level)] = record
+            return _clear_no(line, record, why, not_counted)
         _check_answer(line, Reply(200, reply), "status")
         if row is None:
             line.fail("no audit row found for the call")
@@ -1440,6 +1448,15 @@ class Runner:
         _check_audit_row(line, row)
         why = None if not_counted is None else not_counted(line)
         return line if why is None else line.not_covered(why)
+
+    def _keep(self, login: Login, level: str, record: Call) -> None:
+        """Keep *record* for the "who approves" cases of *login* at *level*, when its call went out.
+
+        Whatever a read after the call gave, such a case reads a kept record
+        and sends no call of its own (:meth:`_made_request`).
+        """
+        if record.sent:
+            self._made.setdefault((login.name, "token", level), []).append(record)
 
     def _explain(self, line: Line, caller: str, login: Login, op: Operation) -> Line:
         # No command line, or params: decided before, in _never_tested.
@@ -1491,7 +1508,7 @@ class Runner:
         found = self._approve_request(case)
         if isinstance(found, str):
             return [_mark(line, found)]
-        reader, record, request = found
+        reader, record, request, others = found
         # One more read about the requester's call: a step of its record.
         step, what = f"read as {reader.name}", "the approver's login could not read the request"
         path = f"/api/v1/approvals/{quote(request)}"
@@ -1509,7 +1526,7 @@ class Runner:
         else:
             line.fail("the request shows no may_approve (true or false)")
             return [line]
-        line.note = f"request {request}"
+        line.note = f"request {request}{others}"
         if case["relation"] in _PEOPLE_KNOWN:
             known = self.people_known.get(request)
             if known is not _PEOPLE_KNOWN[case["relation"]]:
@@ -1541,8 +1558,8 @@ class Runner:
                 )
         return self._approvals_refused[reader.name]
 
-    def _approve_request(self, case: dict[str, Any]) -> tuple[Login, Call, str] | str:
-        """The approver's login, the call that made a waiting request, that request; or why not."""
+    def _approve_request(self, case: dict[str, Any]) -> tuple[Login, Call, str, str] | str:
+        """The approver's login and what :meth:`_made_request` gives; or why there is no request."""
         reader = self.s.roles.get(case["role"])
         if reader is None:
             return f"the stand-in file names no login for the role {case['role']}"
@@ -1573,24 +1590,43 @@ class Runner:
 
     def _made_request(
         self, login: Login, how: str, level: str, op: Operation
-    ) -> tuple[Call, str] | str:
-        """The call of *login* at *level* and the waiting request it made; or why there is none.
+    ) -> tuple[Call, str, str] | str:
+        """The call of *login* at *level*, the waiting request it made, and a note; or why not.
 
-        A failed step of the call comes first, also when a read shows the
-        request that it saved: the line names each one (:meth:`_save`). A
-        fault is a :class:`_Failed`.
+        The call is one that went out before (:meth:`_keep`), when there is
+        one: then no call is sent here. The case reads a call with no failed
+        step and a request that a read showed. The note then names that call
+        and each other call with a failed step.
+
+        Without such a call, a failed step comes first, also when a read
+        shows the request that the call saved: the line fails and names each
+        call with a failed step (:meth:`_save`). A fault is a :class:`_Failed`.
         """
         key = (login.name, how, level)
         if key not in self._made:
-            # No call line made this call: the request alone is needed, not the audit row.
-            self._made[key] = self.call(login, op, "rest", audit=False)
-        record = self._used[self._made[key].ref] = self._made[key]
-        if record.failures():
-            return _Failed(record.report())
-        if record.request is not None:
-            return record, record.request
+            # No call went out yet: the request alone is needed, not the audit row.
+            self._made[key] = [self.call(login, op, "rest", audit=False)]
+        records = self._made[key]
+        failed = [record for record in records if record.failures()]
+        clean = [record for record in records if not record.failures()]
+        for record in clean:
+            if record.request is not None:
+                self._used[record.ref] = record
+                others = [f"; {_named(other)} is not used: {other.report()}" for other in failed]
+                mine = f" of {_named(record)}" if failed else ""
+                return record, record.request, mine + "".join(others)
+        if failed:
+            self._used.update({record.ref: record for record in failed})
+            if len(failed) > 1:
+                self._said = {record.ref: f"{_named(record)}: " for record in failed}
+            return _Failed("; ".join(self._faults()))
+        # No call made a request. A call that MEHO answered says why, before
+        # a call with a clear "no".
+        record = next((record for record in clean if record.refused() is None), clean[0])
+        self._used[record.ref] = record
         why = record.refused()
-        if why is not None:
+        # A refused read of the audit row says nothing about the request: the answer does.
+        if why is not None and why != record.steps["audit"].why:
             return why
         answer = answer_word(record.reply.get("status"))
         why = f"the call of {login.name} at {level} was answered {answer}, so no request waits"
@@ -1626,6 +1662,31 @@ class Runner:
         """Not covered, for every case: see :data:`IMPORTED_LEVEL`. No call is made."""
         line = Line(case["id"], "rest_preview", dict(case["expect"]))
         return [line.not_covered(IMPORTED_LEVEL)]
+
+
+def _named(record: Call) -> str:
+    """How a note names the call of *record* next to another call: its way in and work reference."""
+    way = {"rest": "REST", "mcp": "MCP"}[record.way]
+    return f"the {way} call (work reference {record.ref})"
+
+
+def _clear_no(line: Line, record: Call, why: str, not_counted: NotCounted | None) -> Line:
+    """The line of a call with a clear "no" of a step (*why*): "not covered", or failed.
+
+    The call's own answer comes first: a later read cannot hide that it
+    differs from the plan. Then the line fails and names *why* too. Only a
+    reason of *not_counted* (the kind of login that MEHO already showed)
+    makes such a line "not covered".
+    """
+    if _good(record.answer, _GOOD_CALL):
+        _check_answer(line, Reply(200, record.reply), "status")
+        if line.result == FAIL:
+            other = None if not_counted is None else not_counted(line)
+            if other is None:
+                line.fail(why)
+                return line
+            why = other
+    return line.not_covered(why)
 
 
 def _check_audit_row(line: Line, row: dict[str, Any]) -> None:

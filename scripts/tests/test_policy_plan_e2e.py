@@ -1289,11 +1289,26 @@ class RunnerTest(unittest.TestCase):
         why = "the request of the call could not be read (HTTP 503)"
         named = [x for x in lines if why in x["note"]]
         call = named[0]
-        self.assertEqual([(x["cell"], x["way"]) for x in named], [(CAUTION_SERVICE, "rest")])
-        self.assertEqual(call["result"], "fail")
+        self.assertEqual((call["cell"], call["way"]), (CAUTION_SERVICE, "rest"))
+        self.assertEqual((call["result"], call["note"]), ("fail", why))
         # The line keeps what MEHO answered, and its audit ID.
         self.assertEqual(call["got"]["answer"], "wait")
         self.assertIn(call["audit_id"], self.install.rows)
+        # The "who approves" cases of that login and level read the MCP call,
+        # which has no failed step. Each says so, and names the failed read.
+        self.assertEqual(
+            [(x["cell"], x["result"]) for x in named[1:]],
+            [
+                (f"approve:{role}:caution:any_agent", "pass")
+                for role in ("Operator", "Admin", "Platform Admin")
+            ],
+        )
+        for line in named[1:]:
+            self.assertRegex(
+                line["note"],
+                r"^request [0-9a-f-]{36} of the MCP call \(work reference [^ ()]+\); "
+                r"the REST call \(work reference [^ ()]+\) is not used: " + re.escape(why) + "$",
+            )
         # The request itself may still wait: the summary names it.
         self.assertIn("[left]", text)
 
@@ -2940,6 +2955,12 @@ USERS: dict[str, tuple[str, str, tuple[str, ...], str]] = {
 }
 #: A known role limit on the call itself, as a report names it.
 ROLE_LIMIT = "a known role limit: the login may not make this call (HTTP 403)"
+#: A call case of the agent login at dangerous, and a "who approves" case that
+#: needs a request of that login at that level.
+AGENT_CALL = "default_policy:dangerous:service_agent"
+AGENT_REQUEST = "approve:Admin:dangerous:any_agent"
+#: MEHO refuses a read for the role, as the HTTP layer gives it to the runner.
+ROLE_REFUSED = (403, {}, b'{"detail": "insufficient_role"}', "")
 
 
 def _steps_of(user: str, way: str) -> list[str]:
@@ -3436,6 +3457,383 @@ class CallRecordTest(unittest.TestCase):
                 "the call answered HTTP 200 with status error; "
                 "the request of the call could not be read (HTTP 503)",
             )
+
+    # --- a call that went out is not sent again for a "who approves" case ---------
+
+    def these_cases(self, ways: dict[str, list[str] | None]) -> None:
+        """Write a cases file with only the cases named in *ways*, each on the ways given there."""
+        cases = cases_module.generate(PLAN)
+        kept = []
+        for case_id, on in ways.items():
+            case = next(x for x in cases["cases"] if x["id"] == case_id)
+            if on is not None:
+                case["ways"] = on
+            if "proof" in case:
+                # The set-up of the agent rule then makes one call, at this level.
+                case["proof"]["levels"] = ["dangerous"]
+            kept.append(case)
+        cases["cases"] = kept
+        self.cases.write_text(json.dumps(cases), encoding="utf-8")
+
+    def run_wired(
+        self, open_: Any, edit: Any = _no_rules
+    ) -> tuple[int, str, str, list[dict[str, Any]]]:
+        """Run the cases file with *open_* between the runner and the made-up install."""
+        self.install.requests = {}
+        with unittest.mock.patch("policy_plan_install._open", open_):
+            return self.run_runner(edit=edit)
+
+    def request_of(self, ref: str) -> str:
+        """The ID of the request that the call with the work reference *ref* made."""
+        found = [r["id"] for r in self.install.requests.values() if r["work_ref"] == ref]
+        self.assertEqual(len(found), 1, self.install.requests)
+        return str(found[0])
+
+    def test_a_failed_audit_read_does_not_send_the_call_again(self) -> None:
+        # The agent login calls at dangerous on REST and on MCP. Then a "who
+        # approves" case needs a request of that login at that level. Every
+        # read of an audit row fails.
+        for kind in ("HTTP 503", "a timeout", "not JSON"):
+            with self.subTest(audit_read=kind):
+                answer, reason = FAILURES[kind]
+                wire = Wire({})
+
+                def open_(
+                    request: Any,
+                    ca_file: str | None = None,
+                    wire: Wire = wire,
+                    answer: tuple[Any, ...] = answer,
+                ) -> Any:
+                    if urlsplit(request.full_url).path.startswith("/api/v1/audit/"):
+                        return answer
+                    return wire(request, ca_file)
+
+                self.these_cases({AGENT_CALL: ["rest", "mcp_call"], AGENT_REQUEST: None})
+                code, text, _, lines = self.run_wired(open_)
+                self.assertEqual(code, 1, text)
+                # The "who approves" case reads the records of the calls that
+                # went out: it fails and names the failed read of each call. A
+                # line passes only with a clean record.
+                said = _says("audit", reason, "agent")
+                # Each call line sent its call once. No third call went out.
+                self.assertEqual(len(wire.went_out), 2)
+                self.assertEqual(len(set(wire.went_out)), 2)
+                rest, mcp = wire.went_out
+                both = (
+                    f"the REST call (work reference {rest}): {said}; "
+                    f"the MCP call (work reference {mcp}): {said}"
+                )
+                self.assertEqual(
+                    [(x["way"], x["result"], x["note"]) for x in lines],
+                    [
+                        ("rest", "fail", said),
+                        ("mcp_call", "fail", said),
+                        ("approval_read", "fail", both),
+                    ],
+                )
+                self.assertEqual(
+                    [r["status"] for r in self.install.requests.values()], ["rejected"] * 2
+                )
+                self.assertIn(
+                    "requests of this run rejected at the end: 2; may still wait: 0", text
+                )
+
+    def test_a_refused_audit_read_does_not_send_the_call_again(self) -> None:
+        # As above; every read of an audit row answers HTTP 403 insufficient_role.
+        # That is a clear "no" of the read, not a failed step.
+        self.install.refused_reads = {"audit"}
+        wire = Wire({})
+        self.these_cases({AGENT_CALL: ["rest", "mcp_call"], AGENT_REQUEST: None})
+        code, text, _, lines = self.run_wired(wire)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(
+            [(x["way"], x["result"]) for x in lines],
+            [("rest", "not covered"), ("mcp_call", "not covered"), ("approval_read", "pass")],
+        )
+        # The "who approves" case read the request of the first call.
+        self.assertEqual(len(wire.went_out), 2)
+        self.assertEqual(lines[2]["note"], f"request {self.request_of(wire.went_out[0])}")
+        self.assertEqual(len(self.install.requests), 2)
+
+    def test_a_who_approves_case_reads_the_call_whose_reads_all_worked(self) -> None:
+        # The audit read of only one of the two calls fails. The "who approves"
+        # case reads the record of the other call, and no third call goes out.
+        for failed, clean, skip in (("rest", "mcp_call", 0), ("mcp_call", "rest", 1)):
+            with self.subTest(failed=failed):
+                wire = Wire({"audit": FAILURES["HTTP 503"][0]}, {"audit": skip})
+                self.these_cases({AGENT_CALL: ["rest", "mcp_call"], AGENT_REQUEST: None})
+                code, text, _, lines = self.run_wired(wire)
+                self.assertEqual(code, 1, text)
+                self.assertEqual(wire.fail, {})
+                self.assertEqual(
+                    {x["way"]: x["result"] for x in lines},
+                    {failed: "fail", clean: "pass", "approval_read": "pass"},
+                )
+                self.assertEqual(len(wire.went_out), 2)
+                # The REST call went out first, the MCP call second. The line
+                # says which call it read, and the read that failed for the other.
+                refs = dict(zip(("rest", "mcp_call"), wire.went_out, strict=True))
+                names = {"rest": "REST", "mcp_call": "MCP"}
+                self.assertEqual(
+                    lines[2]["note"],
+                    f"request {self.request_of(refs[clean])} of the {names[clean]} call "
+                    f"(work reference {refs[clean]}); the {names[failed]} call "
+                    f"(work reference {refs[failed]}) is not used: "
+                    + _says("audit", "HTTP 503", "agent"),
+                )
+
+    def test_a_call_that_ran_is_not_sent_again_when_its_audit_read_is_refused(self) -> None:
+        # The REST call runs where the plan says it waits, so it makes no
+        # request. The read of its audit row answers HTTP 403 insufficient_role.
+        self.install.wrong_rest_answer = ("dangerous", "service_agent")
+        self.install.refused_reads = {"audit"}
+        wire = Wire({})
+        self.these_cases({AGENT_CALL: ["rest"], AGENT_REQUEST: None})
+        code, text, _, lines = self.run_wired(wire)
+        self.assertEqual(code, 1, text)
+        self.assertEqual([x["result"] for x in lines], ["fail", "not covered"])
+        # The "who approves" case says what the call answered, not the refused read.
+        self.assertEqual(
+            lines[1]["note"],
+            "the call of agent at dangerous was answered run, so no request waits",
+        )
+        self.assertEqual(len(wire.went_out), 1)
+        self.assertEqual(self.install.requests, {})
+
+    def test_a_who_approves_case_reads_the_call_of_the_agent_rule_check(self) -> None:
+        # The agent-rule check calls as the agent login at dangerous. Then a
+        # "who approves" case needs a request of that login at that level. It
+        # reads the record of that call, whatever the read of its audit row gave.
+        rule_case, login, _, before = USERS["the agent-rule set-up"]
+        for read, answer, result in (
+            ("works", None, "pass"),
+            ("HTTP 503", FAILURES["HTTP 503"][0], "fail"),
+            ("HTTP 403 insufficient_role", ROLE_REFUSED, "pass"),
+        ):
+            with self.subTest(audit_read=read):
+                wire = Wire({} if answer is None else {"audit": answer})
+                self.these_cases({rule_case: ["rest"], AGENT_REQUEST: None})
+                code, text, _, lines = self.run_wired(wire, _with(with_covers, _no_rules))
+                self.assertEqual(wire.fail, {})
+                # One call went out, and it made the one request of the run.
+                self.assertEqual(len(wire.went_out), 1, lines)
+                self.assertEqual(len(self.install.requests), 1)
+                request = self.request_of(wire.went_out[0])
+                self.assertEqual(
+                    [r["status"] for r in self.install.requests.values()], ["rejected"]
+                )
+                line = lines[-1]
+                self.assertEqual((line["way"], line["result"]), ("approval_read", result), line)
+                if result == "pass":
+                    self.assertEqual(line["note"], f"request {request}")
+                    continue
+                # The line names the read that failed, and the run fails.
+                self.assertEqual(line["note"], before + _says("audit", read, login))
+                self.assertEqual(code, 1, text)
+
+    def test_a_who_approves_case_reads_the_call_with_a_request_and_no_failed_step(self) -> None:
+        # The agent login calls at dangerous on REST and on MCP, and each call
+        # makes a request. The read of the audit row fails for one call (HTTP
+        # 503), and MEHO refuses it for the other (HTTP 403 insufficient_role).
+        # The "who approves" case reads the call with no failed step.
+        said = _says("audit", "HTTP 503", "agent")
+        names = {"rest": "REST", "mcp_call": "MCP"}
+        for failed, clean in (("rest", "mcp_call"), ("mcp_call", "rest")):
+            with self.subTest(failed=failed):
+                answers = [FAILURES["HTTP 503"][0], ROLE_REFUSED]
+                if failed == "mcp_call":
+                    answers.reverse()
+                wire = Wire({})
+
+                def open_(
+                    request: Any,
+                    ca_file: str | None = None,
+                    wire: Wire = wire,
+                    answers: list[tuple[Any, ...]] = answers,
+                ) -> Any:
+                    if urlsplit(request.full_url).path.startswith("/api/v1/audit/"):
+                        return answers.pop(0)
+                    return wire(request, ca_file)
+
+                self.these_cases({AGENT_CALL: ["rest", "mcp_call"], AGENT_REQUEST: None})
+                code, text, _, lines = self.run_wired(open_)
+                self.assertEqual(answers, [])
+                self.assertEqual(code, 1, text)
+                self.assertEqual(
+                    {x["way"]: x["result"] for x in lines},
+                    {failed: "fail", clean: "not covered", "approval_read": "pass"},
+                )
+                # Each call line sent its call once. No third call went out.
+                self.assertEqual(len(wire.went_out), 2)
+                self.assertEqual(len(self.install.requests), 2)
+                # The line says which call it read, and the read that failed for the other.
+                refs = dict(zip(("rest", "mcp_call"), wire.went_out, strict=True))
+                self.assertEqual(
+                    lines[2]["note"],
+                    f"request {self.request_of(refs[clean])} of the {names[clean]} call "
+                    f"(work reference {refs[clean]}); the {names[failed]} call "
+                    f"(work reference {refs[failed]}) is not used: {said}",
+                )
+
+    def test_a_who_approves_case_fails_when_the_only_request_is_of_a_call_with_a_failed_step(
+        self,
+    ) -> None:
+        # The REST call runs where the plan says it waits, so it makes no
+        # request. The MCP call makes one, and the read of its audit row fails.
+        # No call has a request and no failed step: the line fails.
+        self.install.wrong_rest_answer = ("dangerous", "service_agent")
+        wire = Wire({"audit": FAILURES["HTTP 503"][0]}, {"audit": 1})
+        self.these_cases({AGENT_CALL: ["rest", "mcp_call"], AGENT_REQUEST: None})
+        code, text, _, lines = self.run_wired(wire)
+        self.assertEqual(code, 1, text)
+        self.assertEqual(wire.fail, {})
+        said = _says("audit", "HTTP 503", "agent")
+        self.assertEqual(
+            [(x["way"], x["result"]) for x in lines],
+            [("rest", "fail"), ("mcp_call", "fail"), ("approval_read", "fail")],
+        )
+        self.assertEqual([x["note"] for x in lines[1:]], [said, said])
+        self.assertEqual(len(wire.went_out), 2)
+        self.assertEqual(len(self.install.requests), 1)
+
+    # --- the MCP session of a preview that is sent again has its own retry --------
+
+    def run_with_401_at_session_starts(
+        self, way: str, fail: dict[str, tuple[Any, ...]], later: int
+    ) -> tuple[Wire, int, str, list[dict[str, Any]]]:
+        """Run the agent login's call case on *way* alone; every login can renew its token.
+
+        *fail* names the steps whose first request answers HTTP 401. After
+        each such answer of a preview or of a session start, the next start
+        of an MCP session answers HTTP 401 too, *later* times in all.
+        """
+        unauthorized = FAILURES["HTTP 401"][0]
+        wire = Wire(dict.fromkeys(fail, unauthorized))
+        left = [unauthorized] * later
+
+        def open_(request: Any, ca_file: str | None = None) -> Any:
+            reply = wire(request, ca_file)
+            if wire.seen[-1] in ("preview", "session") and reply[0] == 401 and left:
+                wire.fail["session"] = left.pop()
+            return reply
+
+        self.install.renewals = []
+        self.install.refresh_of = {value: name for name, value in REFRESH.items()}
+        self.these_cases({AGENT_CALL: [way]})
+        edit = _with(_no_rules, with_renewal(self.install.url))
+        code, text, _, lines = self.run_wired(open_, edit)
+        self.assertEqual((wire.fail, left), ({}, []))
+        return wire, code, text, lines
+
+    def test_the_session_of_a_preview_that_is_sent_again_has_its_own_retry_after_http_401(
+        self,
+    ) -> None:
+        # preview_operation answers HTTP 401, and the runner renews the token.
+        # The first start of the MCP session of the new token answers HTTP 401
+        # too. That start gets a new token and one more try of its own; then
+        # the preview is sent a second time.
+        for way, steps in (
+            ("mcp_preview", ["session", "preview", "session", "session", "preview"]),
+            ("mcp_call", ["session", "preview", "session", "session", "preview", "send"]),
+        ):
+            with self.subTest(way=way):
+                wire, code, text, lines = self.run_with_401_at_session_starts(
+                    way, {"preview": ()}, 1
+                )
+                seen = [x for x in wire.seen if x in ("session", "preview", "send")]
+                self.assertEqual(seen, steps)
+                # The line gets its true verdict.
+                self.assertEqual([(x["way"], x["result"]) for x in lines], [(way, "pass")], lines)
+                self.assertEqual(code, 0, text)
+                self.assertNotIn("[left]", text)
+                # One renewal at the first use, one after each HTTP 401.
+                self.assertEqual(self.install.renewals.count("agent"), 3)
+
+    def test_the_first_session_start_and_the_preview_each_have_their_own_retry(self) -> None:
+        # The first start of the MCP session answers HTTP 401, and so does the
+        # first preview_operation. Each gets a new token and one more try.
+        fail: dict[str, tuple[Any, ...]] = {"session": (), "preview": ()}
+        wire, code, text, lines = self.run_with_401_at_session_starts("mcp_preview", fail, 0)
+        seen = [x for x in wire.seen if x in ("session", "preview")]
+        self.assertEqual(seen, ["session", "session", "preview", "session", "preview"])
+        self.assertEqual([x["result"] for x in lines], ["pass"], lines)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.install.renewals.count("agent"), 3)
+
+    def test_a_session_start_that_answers_http_401_twice_in_a_row_stops_the_preview(self) -> None:
+        # The one more try of a session start is one: the second HTTP 401 of
+        # the start stops the line, and the preview is not sent again.
+        wire, code, text, lines = self.run_with_401_at_session_starts(
+            "mcp_preview", {"preview": ()}, 2
+        )
+        seen = [x for x in wire.seen if x in ("session", "preview")]
+        self.assertEqual(seen, ["session", "preview", "session", "session"])
+        self.assertEqual(
+            [(x["result"], x["note"]) for x in lines],
+            [("fail", "the preview answered HTTP 401: the MCP session did not start")],
+        )
+        self.assertEqual(code, 1, text)
+        self.assertEqual(self.install.renewals.count("agent"), 3)
+
+    # --- a standing-grant line of a login that MEHO shows as a person -------------
+
+    def test_a_standing_grant_line_of_a_person_is_not_covered_also_with_a_refused_audit_read(
+        self,
+    ) -> None:
+        # The call's answer differs from the plan. For a login that MEHO shows
+        # as a person's the line is "not covered", whether the read of the audit
+        # row works or answers HTTP 403 insufficient_role. For a login that MEHO
+        # shows as a service login the same difference fails.
+        user = "a standing-grant line"
+        case_id = USERS[user][0]
+        not_service = (
+            "not covered: MEHO does not say that callers.service_agent_with_grant is a "
+            "service login (principal_kind: user); it reads standing grants only for a "
+            "service login"
+        )
+        refused = "a known role limit: the audit row could not be read (HTTP 403 insufficient_role)"
+        count = 0
+        for kind in ("user", "service"):
+            for way in USERS[user][2]:
+                for status, word in (("ok", "run"), ("denied", "refused")):
+                    for read in ("works", "HTTP 403"):
+                        with self.subTest(kind=kind, way=way, answer=word, read=read):
+                            count += 1
+                            person = kind == "user"
+                            self.install.principal_kinds = {"service": kind}
+                            self.install.row_kinds = {"service": "personal_agent"} if person else {}
+                            self.install.override = {"call": {"status": status}}
+                            self.install.refused_reads = {"audit"} if read == "HTTP 403" else set()
+                            _, _, code, text, _, lines = self.run_one(user, way, {})
+                            self.assertEqual([x["cell"] for x in lines], [case_id])
+                            line = lines[0]
+                            # The line keeps what MEHO answered, and its audit ID.
+                            self.assertEqual(line["got"]["answer"], word)
+                            self.assertIn(line["audit_id"], self.install.rows)
+                            if person:
+                                self.assertEqual(
+                                    (line["result"], line["note"]), ("not covered", not_service)
+                                )
+                                self.assertNotIn(f"[FAIL] {case_id}", text)
+                                continue
+                            self.assertEqual(line["result"], "fail", line)
+                            self.assertIn(f"expected wait, got {word}", line["note"])
+                            if read == "HTTP 403":
+                                self.assertIn(refused, line["note"])
+                            self.assertEqual(code, 1, text)
+        self.assertEqual(count, 2 * 2 * 2 * 2)
+
+    def test_a_standing_grant_line_with_no_known_kind_fails_on_a_wrong_answer(self) -> None:
+        # The REST call runs where the plan says it waits, so no request shows
+        # what kind of login MEHO sees. The read of its audit row is refused.
+        # Nothing says that the login is not a service login: the line fails.
+        self.install.wrong_rest_answer = ("destructive", "service_agent")
+        self.install.refused_reads = {"audit"}
+        runner, _, code, text, _, lines = self.run_one("a standing-grant line", "rest", {})
+        self.assertEqual(runner._kinds, {})
+        self.assertEqual([x["result"] for x in lines], ["fail"], lines)
+        self.assertIn("expected wait, got run", lines[0]["note"])
+        self.assertEqual(code, 1, text)
 
 
 class ReadGrantsTest(unittest.TestCase):

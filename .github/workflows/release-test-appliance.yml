@@ -338,8 +338,10 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/previous" "${RUNNER_TEMP}/download"
           cd "${RUNNER_TEMP}/previous"
           base="https://storage.googleapis.com/${BUCKET}/${PREVIOUS}"
+          # The OVA is several GB: a try stops only when it moves less than
+          # 1 KB per second for a minute, not after two minutes.
           for file in SHA256SUMS SHA256SUMS.cosign.bundle "meho-appliance-${PREVIOUS}.ova"; do
-            curl -fsSL --retry 3 --retry-all-errors -o "${file}" "${base}/${file}"
+            curl -fsSL --retry 3 --retry-all-errors --speed-limit 1024 --speed-time 60 -o "${file}" "${base}/${file}"
           done
           cosign verify-blob \
             --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/appliance-build.yml@refs/tags/v${PREVIOUS}" \

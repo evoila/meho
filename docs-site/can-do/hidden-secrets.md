@@ -57,7 +57,7 @@ More rules:
       again with the same `connector_id` and `op_id`, and
       `approval_request_id: <id>`. Send nothing else. This needs the
       switch `MCP_REVEAL_FETCH`, which is off by default. With it off, a
-      person who works through MCP uses the command line or the console.
+      person who works through MCP uses the web console.
     - A second try is refused, and it shows no value.
 - A built-in operation that makes a new credential stores it (in Vault,
   or for `vault.token.create_and_store` also in a Kubernetes Secret) and

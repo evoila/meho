@@ -152,6 +152,16 @@ the release owner approves it. Any other run (for example from a branch)
 signs `SHA256SUMS` with cosign and checks it, but never reads the signing
 key and never uploads.
 
+Before the release owner approves the publish job, they:
+
+1. start the appliance test on VCF 9 in our internal lab by hand, with the
+   OVA of this run, following the internal steps, and wait until it passes;
+2. check that the job `release-test` of this run (the vSphere 8 test) ran
+   and is green. If it did not run, for example because its test place is
+   not there, they start it by hand (`release-test-appliance.yml` with the
+   build run id, see "The appliance release test" below) or do the same
+   steps by hand.
+
 **The appliance release test.** The job `fresh-install` of
 `.github/workflows/release-test-appliance.yml` runs on the lab's runner.
 It imports the OVA twice, the way an admin does: `govc import.spec`, the

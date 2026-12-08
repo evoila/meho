@@ -172,9 +172,10 @@ case:
 - For a real call (REST, MCP `call_operation`) it reads them after the
   preview that prepares the call, right before it sends the call.
   Without a grant then, it does not send the call, and the result of
-  the check is "not covered". When MEHO answers HTTP 401 and the runner
-  renews the token, it reads the grants again before it sends the call
-  once more.
+  the check is "not covered". When MEHO answers the call with HTTP 401
+  and the runner renews the token, it reads the grants again before it
+  sends the call once more. Without a grant then, the call is not sent
+  again.
 - For an MCP call, the MCP session of the token is open before the
   grants are read. A renewed token opens a session of its own, so the
   runner opens that session first and reads the grants after it. Only
@@ -214,7 +215,8 @@ in this set-up (HTTP 403 `insufficient_role`) also makes the case "not
 covered", not failed. This holds for the call of the agent-rule check
 and the read of its audit row, and for the preview, the target read and
 the grants read of the standing-grant check. A read or call that fails
-for another reason makes the case fail.
+for another reason makes the case fail, also when another step of the
+same call met a role limit: the note then names both.
 
 An agent rule changes the answer for a whole kind of caller in the
 tenant, not for one login. So in a tenant with an agent rule, the
@@ -326,9 +328,39 @@ request. Each step is "not tried", "done" or "failed". A failed step
 keeps its own reason: the HTTP code, why there was no HTTP answer, or
 "HTTP 200, but not the expected JSON".
 
+A done step can also have given a clear "no" that is not a fault: a
+known role limit (HTTP 403 `insufficient_role`), or the runner's own
+check that stops the call (`may_run`, no active grant). The step keeps
+that reason too.
+
 Every result line, every note and the clean-up are made from this
 record. So:
 
+- **A line passes only with a clean record.** One function of the runner
+  saves every result line, for every kind of case: a call line, an
+  agent-rule case, a standing-grant case, a "who approves" case, and a
+  case of the table `imported_level` (it makes no call, so it has no
+  record). Before it saves a line, it reads the record of every call
+  that the line used: its own call, the calls of the set-up of its case,
+  and the call that made the request of a "who approves" case. When a
+  step failed, the line is "fail", and its note names every failed step
+  with its reason. Nothing else that the calls gave counts then. Some
+  examples:
+  - MEHO saves the request and then fails the call
+    (`audit_commit_failed`). A read shows the request. The "who
+    approves" case still fails, with "the call answered HTTP 200 with
+    status error". The clean-up rejects the request.
+  - MEHO refuses the call for the role (HTTP 403 `insufficient_role`),
+    and the lookup of the audit row answers HTTP 503. The line fails and
+    names both: "a known role limit: the login may not make this call
+    (HTTP 403); the audit rows could not be looked up (HTTP 503)". The
+    role limit alone is "not covered".
+  - The token of the login cannot be renewed. The line fails with "not
+    sent: the token of the login ... could not be renewed (...)", and
+    the run stops there.
+
+  A read that another line made about the same call (the read of another
+  approver's login) is a step of that other line only.
 - **Every failed step is named**, with its reason, also when two or
   three steps failed. An example: MEHO saves the request and then fails
   the call, and the read of that request fails too. The note is then
@@ -341,9 +373,14 @@ record. So:
   note starts with "not sent:", for example "not sent: the MCP session
   did not start (HTTP 503)". Such a call made no request. So the
   clean-up looks for none, and no `[left]` line names the call.
-- **The retry after HTTP 401 stays.** MEHO did not take a call that it
-  answered with HTTP 401. A login with a refresh token gets a new token
-  and one more attempt, and the record then holds the steps of that
+- **Each step has its own retry after HTTP 401.** MEHO did not take a
+  request that it answered with HTTP 401. A login with a refresh token
+  gets a new token, and the step one more try. The start of the MCP
+  session and the call each have a try of their own: a session start
+  that is tried again does not use up the second try of the call. Before
+  the call is sent a second time, the MCP session of the new token is
+  open and the runner's check runs again (for a standing-grant check:
+  the grants read). The record then holds the steps of that second
   attempt. When its MCP session does not start, the note says "not sent:
   the MCP session did not start, with the token renewed after HTTP 401
   (HTTP 503)".
@@ -556,8 +593,9 @@ A login with a refresh token gets a new token:
   is not known;
 - again when half of the new token's life (`expires_in` in the answer of
   the token address) has passed;
-- once more when MEHO answers HTTP 401. Then the call is sent again
-  once, with the new token.
+- once more when MEHO answers HTTP 401. Then that request is sent again
+  once, with the new token. The start of an MCP session and the call
+  that follows it each have this one more try.
 
 When the token address gives a new refresh token, the runner uses it
 from then on. Each new token and refresh token is hidden in every
@@ -566,10 +604,11 @@ output, like the ones from the environment.
 The clean-up at the end gets a new token for the admin login first. So
 it can reject the requests of the run also after a long run.
 
-When a renewal fails, the runner starts no new case. It still tries the
-clean-up, prints each request that may still wait as a `[left]` line,
-says which login's token could not be renewed, and ends with exit code
-1.
+When a renewal fails, the runner starts no new case. The line of the
+case that needed the token is "fail" and names the step. The runner
+still tries the clean-up, prints each request that may still wait as a
+`[left]` line, says which login's token could not be renewed, and ends
+with exit code 1.
 
 - A token answer that breaks off counts as a failed renewal.
 - When only the clean-up's renewal fails, the clean-up still makes every
@@ -724,11 +763,14 @@ plan.
 file, and the runner against a made-up install on 127.0.0.1
 (`scripts/tests/policy_plan_e2e_fixture.py`). The tests of an install with
 a CA of its own make a made-up CA with `openssl`. The class
-`CallRecordTest` is made from a table: it fails each step of a call in
-five ways (HTTP 401, 403, 503, a timeout, an answer that is not JSON),
-on REST and on MCP, alone and together with another step. Each time it
-checks that the report names exactly the failed steps and their reasons,
-and that a call counts as sent exactly when it went out. The CI job `policy-plan-e2e`
+`CallRecordTest` is made from a table: for each kind of case that makes
+a call, it fails each step of the call in five ways (HTTP 401, 403, 503,
+a timeout, an answer that is not JSON), and the call itself also with
+`audit_commit_failed`, on REST and on MCP, alone and together with
+another step. Each time it checks that the line is "fail", that it names
+exactly the failed steps and their reasons, that the run ends with exit
+code 1, and that a call counts as sent exactly when it went out. It also
+checks the two tries after HTTP 401. The CI job `policy-plan-e2e`
 in `.github/workflows/linux-server-test.yml` runs them:
 
 ```bash

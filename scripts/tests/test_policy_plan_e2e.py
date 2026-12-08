@@ -2812,11 +2812,14 @@ FAILURES: dict[str, tuple[tuple[Any, ...], str]] = {
 }
 #: The token address says these two in its own words.
 TOKEN_REASONS = {"a timeout": f"no answer: {TIMED_OUT}", "not JSON": "HTTP 200"}
+#: One more way for the call itself to fail: MEHO saves the request and then
+#: fails the call (``audit_commit_failed``). A read still shows the request.
+SAVED = "audit_commit_failed"
 
 #: How a report names each step that failed; ``{why}`` is the reason. ``lookup``
 #: is the step ``audit`` of a call whose answer gave no audit ID.
 SAYS = {
-    "token": "the token of the login {login} could not be renewed ({why})",
+    "token": "not sent: the token of the login {login} could not be renewed ({why})",
     "session": "not sent: the MCP session did not start ({why})",
     "preview": "not sent: the preview answered {why}",
     "send": "the call answered {why}",
@@ -2840,13 +2843,26 @@ USERS: dict[str, tuple[str, str, tuple[str, ...], str]] = {
         "the agent-rule check of callers.service_agent_with_rule at dangerous: ",
     ),
     "a who-approves line": ("approve:Admin:dangerous:unknown_requester", "lone", ("rest",), ""),
+    "a standing-grant line": (
+        "hard_limit:destructive:service_agent:standing_grant",
+        "service",
+        ("rest", "mcp"),
+        "",
+    ),
 }
+#: A known role limit on the call itself, as a report names it.
+ROLE_LIMIT = "a known role limit: the login may not make this call (HTTP 403)"
 
 
 def _steps_of(user: str, way: str) -> list[str]:
     """The steps of a call's record that *user* takes on *way*, in order."""
     steps = ["token", *(["session"] if way == "mcp" else []), "preview", "send", "request"]
     return [*steps, "approval" if user == "a who-approves line" else "audit"]
+
+
+def _call_level(user: str) -> str:
+    """The level of the call that the case of *user* makes."""
+    return "destructive" if user == "a standing-grant line" else "dangerous"
 
 
 def _says(step: str, why: str, login: str) -> str:
@@ -2864,12 +2880,17 @@ class Wire:
     """Stands between the runner and the made-up install.
 
     It gives the answer of *fail* to the first request of each step named
-    there, and sees the work reference of every call that goes out.
+    there, after it let *skip* requests of that step through. It sees the
+    step of every request, and the work reference of every call that goes out.
     """
 
-    def __init__(self, fail: dict[str, tuple[Any, ...]]) -> None:
+    def __init__(
+        self, fail: dict[str, tuple[Any, ...]], skip: dict[str, int] | None = None
+    ) -> None:
         self.fail = dict(fail)
+        self.skip = dict(skip or {})
         self.went_out: list[str] = []
+        self.seen: list[str | None] = []
         self._reads: dict[str, int] = {}
 
     def step_of(self, request: Any) -> str | None:
@@ -2891,6 +2912,8 @@ class Wire:
             return "audit"
         if path.startswith("/api/v1/audit/by-work-ref/"):
             return "lookup"
+        if path == "/api/v1/service-principals/grants":
+            return "grants"
         if request.get_method() == "GET" and re.fullmatch(r"/api/v1/approvals/[0-9a-f-]{36}", path):
             # The first read of a request is the admin's; the next is the approver's.
             self._reads[path] = self._reads.get(path, 0) + 1
@@ -2899,9 +2922,12 @@ class Wire:
 
     def __call__(self, request: Any, ca_file: str | None = None) -> Any:
         step = self.step_of(request)
+        self.seen.append(step)
         if step == "send":
             self.went_out.append(request.get_header("Meho-work-ref"))
-        if step in self.fail:
+        if step in self.fail and self.skip.get(step, 0) > 0:
+            self.skip[step] -= 1
+        elif step in self.fail:
             return self.fail.pop(step)
         return _open(request, ca_file)
 
@@ -2925,21 +2951,41 @@ class CallRecordTest(unittest.TestCase):
         self.cases.write_text(json.dumps(cases), encoding="utf-8")
 
     def run_one(
-        self, user: str, way: str, fail: dict[str, tuple[Any, ...]], *, saved: bool = False
+        self,
+        user: str,
+        way: str,
+        fail: dict[str, tuple[Any, ...]],
+        *,
+        saved: bool = False,
+        renew: bool = False,
+        after: Any = None,
     ) -> tuple[Any, Wire, int, str, str, list[dict[str, Any]]]:
         """Run only the case of *user* on *way*, with the steps of *fail* failing.
 
         The step ``token`` fails when the token falls due right before the
         call. With *saved*, MEHO saves the request of the call and then fails
-        the call. Gives the runner, the wire, and what the run printed and wrote.
+        the call. With *renew*, every login can renew its token. *after* gets
+        the wire after each request. Gives the runner, the wire, and what the
+        run printed and wrote.
         """
         self.only_case(user, way)
-        self.install.audit_commit_failed = ("dangerous", USERS[user][1]) if saved else None
+        login = USERS[user][1]
+        self.install.audit_commit_failed = (_call_level(user), login) if saved else None
+        self.install.grants = [grant()]
+        self.install.requests = {}
         # Each run starts with the refresh tokens of the environment.
         self.install.refresh_of = {value: name for name, value in REFRESH.items()}
         fail = dict(fail)
         token = fail.pop("token", None)
-        wire = Wire(fail)
+        # The set-up of a standing-grant case makes a preview of its own first.
+        wire = Wire(fail, {"preview": 1} if user == "a standing-grant line" else None)
+
+        def open_(request: Any, ca_file: str | None = None) -> Any:
+            reply = wire(request, ca_file)
+            if after is not None:
+                after(wire)
+            return reply
+
         runners: list[Any] = []
         real_preview = runner_module.Runner._preview
         real_end = runner_module.Runner.reject_all
@@ -2957,10 +3003,10 @@ class CallRecordTest(unittest.TestCase):
             real_end(runner)
 
         edit = _with(with_covers, _no_rules)
-        if token is not None:
+        if token is not None or renew:
             edit = _with(edit, with_renewal(self.install.url))
         with (
-            unittest.mock.patch("policy_plan_install._open", wire),
+            unittest.mock.patch("policy_plan_install._open", open_),
             unittest.mock.patch.object(runner_module.Runner, "_preview", preview),
             unittest.mock.patch.object(runner_module.Runner, "reject_all", end),
         ):
@@ -2979,18 +3025,33 @@ class CallRecordTest(unittest.TestCase):
                 self.assertFalse(record.open)
                 self.assertNotIn(record.ref, text)
 
-    def test_each_step_that_fails_is_named_with_its_reason_and_no_other_step(self) -> None:
+    def test_a_case_with_a_failed_step_fails_and_names_that_step_and_no_other(self) -> None:
+        # Every kind of case that makes a call, every step, every way to fail it.
         count = 0
         for user, (case_id, login, ways, where) in USERS.items():
             for way in ways:
                 for step in _steps_of(user, way):
-                    for kind, (answer, reason) in FAILURES.items():
+                    for kind in [*FAILURES, *([SAVED] if step == "send" else [])]:
                         with self.subTest(user=user, way=way, step=step, fails_with=kind):
                             count += 1
+                            if kind == SAVED:
+                                fail, reason = {}, ""
+                                said = where + SAVED_THEN_FAILED
+                            else:
+                                answer, reason = FAILURES[kind]
+                                fail = {step: answer}
+                                if step == "token":
+                                    reason = TOKEN_REASONS.get(kind, reason)
+                                said = where + _says(step, reason, login)
                             runner, wire, code, text, err, lines = self.run_one(
-                                user, way, {step: answer}
+                                user, way, fail, saved=kind == SAVED
                             )
+                            # The case never passes and never says only "not covered".
                             self.assertEqual(code, 1, text)
+                            self.assertEqual([x["cell"] for x in lines], [case_id])
+                            self.assertEqual((lines[0]["result"], lines[0]["note"]), ("fail", said))
+                            self.assertIn(f"[FAIL] {case_id} ", text)
+                            self.assertIn(said, text)
                             record = runner.calls[-1]
                             key = "read as admin" if step == "approval" else step
                             failed = [k for k, s in record.steps.items() if s.state == "failed"]
@@ -3000,20 +3061,107 @@ class CallRecordTest(unittest.TestCase):
                             self.assertEqual(record.sent, went_out)
                             self.assertEqual(len(wire.went_out), 1 if went_out else 0)
                             if step == "token":
-                                # The run stops: the report is the line that says why.
-                                why = TOKEN_REASONS.get(kind, reason)
-                                said = f"the run stopped: {_says(step, why, login)}\n"
-                                self.assertIn(said, err)
-                                self.assertEqual(record.steps[key].why, f"not sent: {said[17:-1]}")
-                                self.assertEqual(lines, [])
+                                # No token: the run also stops, and says why.
+                                self.assertIn(f"the run stopped: {said[len(where) + 10 :]}\n", err)
                                 self.assertNotIn("[left]", text)
-                                continue
-                            said = where + _says(step, reason, login)
-                            self.assertEqual([x["cell"] for x in lines], [case_id])
-                            self.assertEqual((lines[0]["result"], lines[0]["note"]), ("fail", said))
-                            self.assertIn(said, text)
-        # 21 steps (5 and 6 of a call line, 5 and 5 of the two others), each failed in 5 ways.
-        self.assertEqual(count, 21 * len(FAILURES))
+                            if kind == SAVED:
+                                # The request that the failed call saved is still cleaned up.
+                                self.assertEqual(
+                                    [r["status"] for r in self.install.requests.values()],
+                                    ["rejected"],
+                                )
+        # 32 steps (5 and 6 of a call line and of a standing-grant line, 5 and 5 of
+        # the two others), each failed in 5 ways; and the call itself in one more way.
+        self.assertEqual(count, 32 * len(FAILURES) + 6)
+
+    def test_an_imported_level_case_makes_no_call_so_no_step_of_it_can_fail(self) -> None:
+        cases = cases_module.generate(PLAN)
+        cases["cases"] = [x for x in cases["cases"] if x["table"] == "imported_level"][:1]
+        self.cases.write_text(json.dumps(cases), encoding="utf-8")
+        wire = Wire(dict.fromkeys(SAYS, FAILURES["HTTP 503"][0]))
+        with unittest.mock.patch("policy_plan_install._open", wire):
+            code, text, _, lines = self.run_runner(edit=_no_rules)
+        # Nothing of a call went out, so the wire failed nothing.
+        self.assertEqual((len(wire.fail), wire.went_out), (len(SAYS), []))
+        self.assertNotIn("preview", wire.seen)
+        self.assertEqual([x["result"] for x in lines], ["not covered"])
+        self.assertEqual(lines[0]["note"], runner_module.IMPORTED_LEVEL)
+        self.assertEqual(code, 1, text)
+
+    def test_a_who_approves_case_fails_when_its_call_failed_and_saved_a_request(self) -> None:
+        # MEHO saves the request and then fails the call. Every read works.
+        _, _, code, text, _, lines = self.run_one("a who-approves line", "rest", {}, saved=True)
+        self.assertEqual(code, 1, text)
+        self.assertEqual([(x["result"], x["note"]) for x in lines], [("fail", SAVED_THEN_FAILED)])
+        # The request of the failed case is kept for the clean-up.
+        self.assertEqual([r["status"] for r in self.install.requests.values()], ["rejected"])
+        self.assertIn("requests of this run rejected at the end: 1; may still wait: 0", text)
+
+    def test_a_role_refusal_and_a_failed_audit_lookup_are_both_named(self) -> None:
+        # MEHO refuses the call for the role (HTTP 403 insufficient_role), and
+        # the lookup of its audit row answers HTTP 503.
+        lookup = _says("lookup", "HTTP 503", "")
+        for user in ("the agent-rule set-up", "a call line", "a standing-grant line"):
+            _, login, _, where = USERS[user]
+            with self.subTest(user=user):
+                self.install.call_refused = {(login, _call_level(user))}
+                fail = {"lookup": FAILURES["HTTP 503"][0]}
+                runner, wire, code, text, _, lines = self.run_one(user, "rest", fail)
+                self.assertEqual(code, 1, text)
+                self.assertEqual(wire.fail, {})
+                said = f"{where}{ROLE_LIMIT}; {lookup}"
+                self.assertEqual([(x["result"], x["note"]) for x in lines], [("fail", said)])
+                self.check_records(runner, wire, text)
+                # Without the failed lookup, the role limit alone is "not covered".
+                _, _, _, _, _, lines = self.run_one(user, "rest", {})
+                self.assertEqual([x["result"] for x in lines], ["not covered"])
+                self.assertIn(ROLE_LIMIT, lines[0]["note"])
+
+    def test_the_session_start_and_the_call_each_have_their_own_retry_after_http_401(
+        self,
+    ) -> None:
+        # The first start of the MCP session answers HTTP 401, and so does the
+        # first call_operation. Each gets a new token and one more try.
+        fail = {"session": FAILURES["HTTP 401"][0], "send": FAILURES["HTTP 401"][0]}
+        runner, wire, code, text, _, lines = self.run_one(
+            "a standing-grant line", "mcp", fail, renew=True
+        )
+        self.assertEqual(wire.fail, {})
+        record = runner.calls[-1]
+        # The call was sent twice. Before the second time the session of the
+        # new token was started, and the grants were read again.
+        self.assertEqual(wire.went_out, [record.ref, record.ref])
+        steps = [x for x in wire.seen if x in ("session", "grants", "send")]
+        # The first "grants" is the read of the set-up, before the call.
+        self.assertEqual(
+            steps,
+            ["grants", "session", "session", "grants", "send", "session", "grants", "send"],
+        )
+        # The case gets its true verdict.
+        self.assertEqual([x["result"] for x in lines], ["pass"], lines)
+        self.assertEqual(record.failures(), [])
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("[left]", text)
+
+    def test_a_grant_that_is_gone_before_the_second_try_stops_the_call(self) -> None:
+        # As above; the grant is revoked after the first call_operation went out.
+        def revoke(wire: Wire) -> None:
+            if wire.went_out:
+                self.install.grants[0]["revoked_at"] = "2026-01-01T00:00:00+00:00"
+
+        fail = {"session": FAILURES["HTTP 401"][0], "send": FAILURES["HTTP 401"][0]}
+        runner, wire, _, text, _, lines = self.run_one(
+            "a standing-grant line", "mcp", fail, renew=True, after=revoke
+        )
+        self.assertEqual(wire.fail, {})
+        # The grants were read again for the second try, and the call was not sent again.
+        self.assertEqual(len(wire.went_out), 1)
+        steps = [x for x in wire.seen if x in ("session", "grants", "send")]
+        self.assertEqual(steps[-3:], ["send", "session", "grants"])
+        self.assertEqual([x["result"] for x in lines], ["not covered"])
+        self.assertIn("no active delete grant of callers.", lines[0]["note"])
+        self.assertFalse(runner.calls[-1].sent)
+        self.assertNotIn("[left]", text)
 
     def test_when_two_or_three_steps_fail_each_one_is_named(self) -> None:
         kinds = list(FAILURES)
@@ -3050,7 +3198,7 @@ class CallRecordTest(unittest.TestCase):
                                 k for k, s in runner.calls[-1].steps.items() if s.state == "failed"
                             ]
                             self.assertEqual(failed, [names.get(step, step) for step in steps])
-        self.assertEqual(count, (4 + 4 + 4 + 1) * len(kinds))
+        self.assertEqual(count, (4 * 5 + 1) * len(kinds))
 
     def test_a_call_that_works_has_no_failed_step_and_is_not_left(self) -> None:
         for user, (_, _, ways, _) in USERS.items():

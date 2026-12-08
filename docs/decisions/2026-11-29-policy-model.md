@@ -411,6 +411,7 @@ The project owner decided this on 4 December 2026, and made simpler on 8 Decembe
 - **Who sets it.** MEHO sets it by itself on its own secret store, its own login system and its own database. An Admin or a Platform Admin can set it on any other target.
 - **Who takes it off.** Only a Platform Admin takes it off. Taking it off waits for a person. No agent can do it.
 - **The raise.** On a high-risk target, and inside MEHO, a change of rights or a call that stores or makes a credential (in the code: a credential `write` or `mint`) is `destructive`. It always waits, and only an Admin or a Platform Admin approves it. The raise never lowers a level.
+- **A raised call and its preview.** A call that the mark raises to `destructive` waits for an Admin, also when its operation has no preview. A missing preview does not refuse a raised call. An operation whose own level is `destructive` still needs its preview first. The project owner decided this on 8 December 2026.
 - **One rule for covers, on every target.** A standing grant and a run approval never cover `destructive` (decision 4). The mark adds no second rule: it only raises the level of a change of rights and of a call that stores or makes a credential. Every other call keeps its level on a high-risk target.
 - **The approval card says it.** The card says when the mark raised a level.
 - **Not part of release 0.50:** more than one class of target, for example test, production and control plane, each with its own row in the grid. That gets its own design after release 0.50. Until then there is one mark.

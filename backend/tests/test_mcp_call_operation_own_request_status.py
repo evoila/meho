@@ -17,9 +17,9 @@ state of the caller's own request and runs nothing, behind the
   refused before any other check, and the answer names nothing outside it;
 * a read writes one ``approval.result`` audit row and changes no request;
 * a stored result stays inside the response size limit with the added fields;
-* an approved request stored with ``reveal_secret`` that has not run yet is
-  refused with the fixed sentence and the console address; one that still
-  waits, and one that already ran on the value page, get their state;
+* a request stored with ``reveal_secret`` is refused with the fixed sentence
+  and the console address, and gets no state: one that is approved, one
+  that still waits, and one that already ran on the value page;
 * each refusal writes one audit row with its reason and no ``approval.result``
   row, and a stored result in the wrong shape gives a structured answer;
 * the waiting answer has the ``audit_id`` and the note of the first answer.
@@ -599,28 +599,39 @@ async def test_an_approved_secret_reveal_is_refused_and_gets_no_state(
     assert await _result_rows() == before
 
 
-@pytest.mark.usefixtures("vault_read")
-async def test_a_secret_reveal_that_ran_on_the_value_page_reads_state_without_the_value(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _switch(monkeypatch, status=True)
-    request_id = await approved_reveal(_REQUESTER)
-    shown = await fetch_on_value_page(_REQUESTER, request_id)
-    assert shown.status == "ok", shown.error
-
-    response = _call(client, request_id, connector_id=REVEAL_CONNECTOR, op_id=REVEAL_OP)
-
+def _is_the_refusal_with_no_state(response: Any, request_id: uuid.UUID) -> None:
     answer = _answer(response)
-    assert answer["status"] == "ok", answer
-    assert answer["extras"]["result_state"] == "executed"
-    assert answer["extras"]["secret_value_withheld"] is True
+    assert answer["status"] == "denied", answer
+    assert answer["error"] == f"reveal_console_only: {reveal_refusal_text()}"
+    assert answer["extras"] == {
+        "error_code": "reveal_console_only",
+        "approval_request_id": str(request_id),
+    }
     assert answer.get("result") is None
     assert SECRET_VALUE not in response.text
     assert response.headers.get("cache-control") != "no-store"
 
 
 @pytest.mark.usefixtures("vault_read")
-async def test_a_secret_reveal_that_still_waits_reads_state_only(
+async def test_a_secret_reveal_that_ran_on_the_value_page_is_refused_and_gets_no_state(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _switch(monkeypatch, status=True)
+    request_id = await approved_reveal(_REQUESTER)
+    shown = await fetch_on_value_page(_REQUESTER, request_id)
+    assert shown.status == "ok", shown.error
+    before = await _result_rows()
+
+    response = _call(client, request_id, connector_id=REVEAL_CONNECTOR, op_id=REVEAL_OP)
+
+    _is_the_refusal_with_no_state(response, request_id)
+    assert "executed" not in response.text
+    assert "secret_value_withheld" not in response.text
+    assert await _result_rows() == before
+
+
+@pytest.mark.usefixtures("vault_read")
+async def test_a_secret_reveal_that_still_waits_is_refused_and_gets_no_state(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _switch(monkeypatch, status=True)
@@ -628,11 +639,8 @@ async def test_a_secret_reveal_that_still_waits_reads_state_only(
 
     response = _call(client, request_id, connector_id=REVEAL_CONNECTOR, op_id=REVEAL_OP)
 
-    answer = _answer(response)
-    assert answer["status"] == "awaiting_approval"
-    assert answer["extras"]["approval_request_id"] == str(request_id)
-    assert SECRET_VALUE not in response.text
-    assert response.headers.get("cache-control") != "no-store"
+    _is_the_refusal_with_no_state(response, request_id)
+    assert "awaiting_approval" not in response.text
 
 
 async def _status_rows() -> list[AuditLog]:

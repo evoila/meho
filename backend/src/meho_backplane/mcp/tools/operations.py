@@ -253,9 +253,9 @@ async def _call_operation_handler(
     (:mod:`meho_backplane.operation_picks`). With ``MCP_OWN_REQUEST_STATUS``
     on, ``approval_request_id`` reads the state of the caller's own request
     (:mod:`._call_operation_status`); nothing runs, and it writes no call
-    record. It gives no secret value: for an approved request stored with
-    ``reveal_secret`` that has not run yet, the call is refused with the
-    fixed sentence and the console address. With
+    record. It gives no secret value: for a request stored with
+    ``reveal_secret``, in every state of the request, the call is refused
+    with the fixed sentence and the console address. With
     ``MCP_RUN_APPROVED_REQUEST`` on, ``run_approved_request`` runs the
     caller's approved request once (:mod:`._call_operation_run_approved`).
     The answer of a call that the one who asked runs once after its approval

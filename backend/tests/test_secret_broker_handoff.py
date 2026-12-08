@@ -1430,6 +1430,24 @@ async def test_a_cancel_after_a_refused_claim_keeps_the_row_of_the_try(
         assert "execution_outcome" not in row.resume_result["extras"]
 
 
+def _is_the_console_only_refusal(answer: dict[str, Any]) -> None:
+    """The fixed refusal of a call that names a request stored with ``reveal_secret``."""
+    assert answer["status"] == "denied", answer
+    assert answer["error"] == f"reveal_console_only: {reveal_refusal_text()}"
+    assert "result_state" not in answer["extras"]
+    assert "run_ended_without_outcome" not in json.dumps(answer)
+
+
+async def _stored_result(request_id: UUID) -> dict[str, Any]:
+    """The result MEHO stored on the request. The web console reads it."""
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request_id)
+    assert row is not None
+    assert row.resume_result is not None
+    stored: dict[str, Any] = row.resume_result
+    return stored
+
+
 @pytest.mark.parametrize("reveal", [False, True])
 async def test_a_status_read_after_a_cancel_says_the_approval_was_used(
     instances: _Instances,
@@ -1457,16 +1475,25 @@ async def test_a_status_read_after_a_cancel_says_the_approval_was_used(
 
     status = await _call_operation_handler(asker, {**_CALL, "approval_request_id": str(request_id)})
 
-    # The status says the approval was used and no outcome was recorded.
     # It does not say the operation is running, and names no step to run it.
     text = json.dumps(status)
-    assert status["status"] == "error", status
-    assert status["extras"]["error_code"] == "run_ended_without_outcome"
-    assert "The approval was used" in status["error"]
     assert "is running" not in text
     assert "run_approved_request" not in text
     assert "/reveal" not in text
     assert "--approval" not in text
+    if reveal:
+        # A request stored with ``reveal_secret`` gets no state on MCP. The
+        # stored result still says that the approval was used.
+        _is_the_console_only_refusal(status)
+        stored = await _stored_result(request_id)
+        assert stored["extras"]["error_code"] == "run_ended_without_outcome"
+        assert "The approval was used" in stored["error"]
+        assert stored["extras"]["execution_outcome"] == "uncertain"
+        return
+    # The status says the approval was used and no outcome was recorded.
+    assert status["status"] == "error", status
+    assert status["extras"]["error_code"] == "run_ended_without_outcome"
+    assert "The approval was used" in status["error"]
     # An export changes something: MEHO does not know if it happened.
     assert status["extras"]["result_state"] == "uncertain"
     assert status["extras"]["remediation"].startswith("MEHO does not know")
@@ -1561,11 +1588,17 @@ async def test_a_cancel_inside_the_claim_after_its_commit_stores_the_result(
             way="reveal" if reveal else "call",
         )
 
-    # The claim is committed, so the status says the approval was used.
+    # The claim is committed, so the stored result says the approval was used.
     assert not await _still_usable(request_id)
+    stored = await _stored_result(request_id)
+    assert stored["extras"]["error_code"] == "run_ended_without_outcome", stored
     status = await _call_operation_handler(asker, {**_CALL, "approval_request_id": str(request_id)})
-    assert status["extras"]["error_code"] == "run_ended_without_outcome", status
     assert "is running" not in json.dumps(status)
+    if reveal:
+        # A request stored with ``reveal_secret`` gets no state on MCP.
+        _is_the_console_only_refusal(status)
+    else:
+        assert status["extras"]["error_code"] == "run_ended_without_outcome", status
 
 
 #: The response size limit of the size tests, and a handoff token that makes

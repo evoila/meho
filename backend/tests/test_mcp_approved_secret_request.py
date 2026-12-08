@@ -4,16 +4,18 @@
 """On MCP, ``call_operation`` with ``approval_request_id`` gives no secret value.
 
 The input reads the state of the caller's own approval request, behind the
-``MCP_OWN_REQUEST_STATUS`` switch (off by default). An approved request
-stored with ``reveal_secret`` runs only on its value page in the web
-console. So for such a request that has not run yet, the call is refused
-with the fixed sentence and the address of the web console. These tests
-check:
+``MCP_OWN_REQUEST_STATUS`` switch (off by default). A request stored with
+``reveal_secret`` runs only on its value page in the web console. So a call
+that names such a request is refused with the fixed sentence and the
+address of the web console. These tests check:
 
 * with the status switch off, ``call_operation`` lists no such input, and a
   call that sends it is refused as bad input;
-* with it on, the call is refused, also a second time; each try writes one
-  audit row, nothing is used up, and the value page still gives the value;
+* with it on, the refusal is the answer in every state of the request (it
+  waits, it is approved, the approval is used, it is rejected, expired or
+  withdrawn), and it holds no value, no result and no state of the request;
+* the call is refused also a second time; each try writes one audit row,
+  nothing is used up, and the value page still gives the value;
 * the install variable of the removed MCP fetch changes nothing, on or off;
 * an approved request for a new credential is refused the same way;
 * a wrong operation, another person and an agent are refused and do not use
@@ -27,6 +29,7 @@ check:
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from uuid import UUID
@@ -39,7 +42,7 @@ from sqlalchemy import func, select
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditLog, OperationRun
+from meho_backplane.db.models import ApprovalRequest, AuditLog, OperationRun
 from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.operations import _validate, reset_dispatcher_caches
@@ -58,6 +61,7 @@ from tests._reveal_fetch_helpers import (
     SECRET_VALUE,
     approved_reveal,
     fetch_on_value_page,
+    parked_reveal,
     register_mint_op,
     register_plain_read,
     register_vault_read,
@@ -183,6 +187,71 @@ def test_the_setting_of_the_removed_fetch_is_gone() -> None:
     assert _REMOVED_VARIABLE.lower() not in Settings.model_fields
 
 
+#: Every state of a request stored with ``reveal_secret``.
+_STATES = ["waiting", "approved", "used", "rejected", "expired", "withdrawn"]
+
+#: Words that would tell the state of a request. The refusal holds none.
+_STATE_WORDS = (
+    "awaiting_approval",
+    "approval_status",
+    "result_state",
+    "next_step",
+    "secret_value_withheld",
+    "executed",
+    "rejected",
+    "expired",
+    "withdrawn",
+)
+
+
+async def _secret_request_in(state: str) -> UUID:
+    """A request of ``_REQUESTER`` stored with ``reveal_secret``, in *state*."""
+    if state == "waiting":
+        return await parked_reveal(_REQUESTER)
+    if state in ("approved", "used"):
+        request_id = await approved_reveal(_REQUESTER)
+        if state == "used":
+            shown = await fetch_on_value_page(_REQUESTER, request_id)
+            assert shown.status == "ok", shown.error
+        return request_id
+    request_id = await parked_reveal(_REQUESTER)
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request_id)
+        assert row is not None
+        row.status = state
+        await session.commit()
+    return request_id
+
+
+@pytest.mark.usefixtures("vault_read")
+@pytest.mark.parametrize("state", _STATES)
+async def test_a_secret_request_is_refused_in_every_state(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    _switch(monkeypatch)
+    request_id = await _secret_request_in(state)
+
+    response = _call(client, request_id)
+
+    refused = _refusal(response)
+    # The fixed sentence and the console address, and nothing of the request.
+    assert refused["error"] == f"reveal_console_only: {reveal_refusal_text()}"
+    assert refused["extras"] == {
+        "error_code": "reveal_console_only",
+        "approval_request_id": str(request_id),
+    }
+    assert refused.get("result") is None
+    assert refused.get("handle") is None
+    assert refused.get("audit_id") is None
+    # ``data_notice`` is a fixed text of every answer; it is not about this request.
+    about_the_request = json.dumps({k: v for k, v in refused.items() if k != "data_notice"})
+    for word in _STATE_WORDS:
+        assert word not in about_the_request, word
+    # One row of the try, and no row of a read of the stored result.
+    assert await _audit_outcomes("approval.status", request_id) == ["reveal_console_only"]
+    assert await _audit_outcomes("approval.result", request_id) == []
+
+
 @pytest.mark.usefixtures("vault_read")
 @pytest.mark.parametrize("removed", [None, "true", "false"], ids=["unset", "on", "off"])
 async def test_status_switch_off_lists_nothing_and_refuses_the_input(
@@ -201,6 +270,26 @@ async def test_status_switch_off_lists_nothing_and_refuses_the_input(
     assert "approval_request_id" in body["error"]["message"]
     assert SECRET_VALUE not in response.text
     await _value_still_there(request_id)
+
+
+@pytest.mark.usefixtures("vault_read")
+@pytest.mark.parametrize("state", _STATES)
+async def test_status_switch_off_refuses_the_input_in_every_state_and_reads_no_request(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """The tool has no such input, so the call is bad input before any request is read."""
+    _switch(monkeypatch, status=False)
+    request_id = await _secret_request_in(state)
+
+    response = _call(client, request_id)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["error"]["code"] == -32602, body
+    assert "approval_request_id" in body["error"]["message"]
+    assert SECRET_VALUE not in response.text
+    assert await _audit_outcomes("approval.status", request_id) == []
+    assert await _audit_outcomes("approval.result", request_id) == []
 
 
 @pytest.mark.usefixtures("vault_read")

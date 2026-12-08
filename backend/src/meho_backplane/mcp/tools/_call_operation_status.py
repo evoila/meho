@@ -29,20 +29,22 @@ follow that request. This module adds one:
   3. ``connector_id`` and ``op_id`` are the ones of the request, else
      ``request_wrong_operation``. For a request made by a step of a
      multi-step operation, they are the step's, not the operation's;
-  4. the request is not an approved request stored with ``reveal_secret``
-     that has not run yet. Such a request runs only on its value page in
-     the web console (:mod:`meho_backplane.operations.approved_reveal`), so
-     the call is refused with the reason code and the text of
+  4. the request is not stored with ``reveal_secret``. Such a request runs
+     only on its value page in the web console
+     (:mod:`meho_backplane.operations.approved_reveal`), so the call is
+     refused with the reason code and the text of
      :func:`~meho_backplane.operations.reveal_console_only.reveal_refusal`:
      ``reveal_console_only`` with the fixed sentence and the console
-     address, or the agent refusal for an agent. Nothing runs and nothing
-     is used up. Once the person who asked has used the approval there,
-     the read answers with the stored state, which holds no value.
+     address, or the agent refusal for an agent. This holds in every state
+     of the request: it still waits, it is approved, the approval is used,
+     it is rejected, expired or withdrawn. The answer holds no value, no
+     result and no state of the request. Nothing runs and nothing is used
+     up.
 
 * A read that passes the checks writes one ``approval.result`` audit row, as
   ``GET /api/v1/approvals/{id}/result`` does.
 
-The answer by state:
+The answer by state, for a request that is not stored with ``reveal_secret``:
 
 * waiting: the same ``awaiting_approval`` answer the first call got, with its
   ``audit_id`` and its note about a change of rights;
@@ -95,7 +97,6 @@ from meho_backplane.operations.approval_queue import (
     rights_change_note,
 )
 from meho_backplane.operations.approved_reveal import (
-    SHOW_VALUE_STEP,
     is_secret_reveal,
     runs_when_called_again,
     waits_for_requester,
@@ -243,20 +244,6 @@ async def _owned_request(operator: Operator, request_id: uuid.UUID) -> ApprovalR
     return row if row.principal_sub == operator.sub else None
 
 
-def _waits_for_the_value_page(row: ApprovalRequest) -> bool:
-    """True for an approved request stored with ``reveal_secret`` that has not run yet.
-
-    It runs once, on its value page in the web console. A call here that
-    names it is refused, so no caller takes this input for a way to the
-    answer of the request.
-    """
-    return (
-        is_secret_reveal(row)
-        and row.status == ApprovalRequestStatus.APPROVED.value
-        and row.resumed_at is None
-    )
-
-
 async def _audit_refusal(
     operator: Operator, request: ApprovalRequest, outcome: str, status_code: int
 ) -> None:
@@ -313,7 +300,6 @@ async def _answer_for(row: ApprovalRequest) -> dict[str, Any]:
                 0.0,
                 audit_id=row.request_audit_id,
                 note=await rights_change_note(row),
-                reveal=bool(row.reveal_secret),
             ).model_dump(mode="json")
         )
     if row.status == ApprovalRequestStatus.APPROVED.value:
@@ -368,11 +354,6 @@ def _approved_answer(row: ApprovalRequest) -> dict[str, Any]:
         )
     elif runs_when_called_again(row):
         next_step = f"Approved. The operation did not run. {mcp_step(row.id)}"
-    elif is_secret_reveal(row):
-        next_step = (
-            "Approved. The operation did not run. It runs once, when the person "
-            f"who asked {SHOW_VALUE_STEP}."
-        )
     else:
         next_step = "Approved. The operation is running. Call again later to read the result."
     return with_data_notice(
@@ -389,7 +370,11 @@ def _approved_answer(row: ApprovalRequest) -> dict[str, Any]:
 async def read_own_request_over_mcp(
     operator: Operator, arguments: dict[str, Any]
 ) -> dict[str, Any]:
-    """Answer with the state of the caller's own approval request. Nothing runs."""
+    """Answer with the state of the caller's own approval request. Nothing runs.
+
+    The caller's own request stored with ``reveal_secret`` gets no state:
+    the call is refused, in every state of the request.
+    """
     if not get_settings().mcp_own_request_status:
         raise McpInvalidParamsError(
             "`approval_request_id` is not an input of call_operation here",
@@ -426,7 +411,9 @@ async def read_own_request_over_mcp(
             _WRONG_OPERATION,
             f"The request is for `{owned.op_id}` on `{owned.connector_id}`. Send those.",
         )
-    if _waits_for_the_value_page(owned):
+    if is_secret_reveal(owned):
+        # It runs once, on its value page in the web console. The answer is
+        # the same in every state of the request and tells none of it.
         error_code, message = reveal_refusal(operator)
         await _audit_refusal(operator, owned, error_code, _REFUSED_STATUS_CODE)
         return _denied(op_id, request_id, error_code, message)

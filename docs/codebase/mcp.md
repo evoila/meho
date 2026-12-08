@@ -2286,17 +2286,27 @@ The read checks no agent grant.
 - The code is in `mcp/tools/_call_operation_status.py`. The handler hands
   the call over when it has `approval_request_id`. The call runs nothing,
   makes no new request and writes no call record.
-- The call gives no secret value. An approved request stored with
-  `reveal_secret` runs only on its value page in the web console
-  ([approvals.md](approvals.md)). So for such a request that has not run
-  yet, the call is refused with `status: "denied"`: the reason code
-  `reveal_console_only`, the fixed sentence and the address of the web
-  console (`reveal_console_only.reveal_refusal`), or the agent refusal
+- The call gives no secret value. A request stored with `reveal_secret`
+  runs only on its value page in the web console
+  ([approvals.md](approvals.md)). So for such a request, the call is
+  refused with `status: "denied"`: the reason code `reveal_console_only`,
+  the fixed sentence and the address of the web console
+  (`reveal_console_only.reveal_refusal`), or the agent refusal
   (`agent_reveal_refused`) for an agent. Nothing runs and nothing is used
-  up. A request with `reveal_secret` in any other state gets its state
-  like any other request: one that still waits, one that was rejected,
-  expired or withdrawn, and one that the person who asked already ran on
-  the value page (the stored result holds no value).
+  up. The answer is the same in every state of the request:
+
+  | State of the request with `reveal_secret` | Answer on MCP |
+  |---|---|
+  | waits for approval | the refusal |
+  | approved, not run yet | the refusal |
+  | approved, and the person who asked used the approval on the value page | the refusal |
+  | rejected, expired or withdrawn | the refusal |
+
+  The answer holds no value, no result and no state of the request. The
+  checks 4 to 6 below run first, so the refusal tells no other caller
+  that the request exists. With the switch off, the tool has no such
+  input: the input check of every tool call refuses the call with
+  `-32602` before any request is read.
 - Only `connector_id`, `op_id` and `approval_request_id` may be sent
   (`-32602`, `own_request_status_extra_inputs`). `connector_id` and `op_id`
   must be the ones of the request (`request_wrong_operation`). For a request
@@ -2312,9 +2322,8 @@ The read checks no agent grant.
      target are inside the list (`connector_not_allowed`);
   6. `connector_id` and `op_id` are the ones of the request
      (`request_wrong_operation`);
-  7. the request is not an approved one stored with `reveal_secret` that
-     has not run yet (`reveal_console_only`, or `agent_reveal_refused` for
-     an agent);
+  7. the request is not stored with `reveal_secret`
+     (`reveal_console_only`, or `agent_reveal_refused` for an agent);
   8. the read, the only step that writes the `approval.result` row;
   9. the answer.
 - A request of another login, of another tenant and an unknown id all get

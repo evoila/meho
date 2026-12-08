@@ -545,8 +545,8 @@ Two kinds of rows carry a keyed hash of a call's params:
     (`operations/reveal_console_only.py`). The approved request runs only
     from the console's value page. MEHO has no REST route that fetches
     its value. On MCP, `call_operation` with `approval_request_id` is
-    refused for it while it has not run (`reveal_console_only`, with the
-    fixed sentence and the console address) and uses up nothing. A call with
+    refused for it in every state (`reveal_console_only`, with the fixed
+    sentence and the console address) and uses up nothing. A call with
     `run_approved_request` that also sends `reveal_secret: true` is
     refused the same way, and so is a re-run of a failed request whose
     params send it. Each of these two refusals answers only after its
@@ -2931,9 +2931,9 @@ for the person who asked, not a run. The code is in
   operation through `resume_dispatch_after_approval(..., requester_fetch=True)`
   and gives the value only in that one answer. No other place fetches
   the value. There is no REST route for it. On
-  MCP, `call_operation` with `approval_request_id` is refused for an
-  approved request with `reveal_secret` that has not run yet, and uses up
-  nothing
+  MCP, `call_operation` with `approval_request_id` is refused for every
+  request with `reveal_secret`, in every state of the request, and uses
+  up nothing
   ([mcp.md](mcp.md#reading-the-state-of-your-own-approval-request-mcp_own_request_status-off-by-default),
   [redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-for-people-and-service-principals)).
   So the answer to the approver (`next_step`) and the refusal of

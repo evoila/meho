@@ -1,0 +1,62 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The result page of the passkey touch of a console approve (#6215).
+
+  The browser lands here after MEHO saved the decision of a touch. The
+  page says where the request is now and how the touch went. Both come
+  from what MEHO stored, never from the address. It makes no touch
+  challenge.
+
+  Context:
+    approval     -- ApprovalRequest: the stored request, as it is now
+    touch_text   -- str | None: one sentence about the result of the touch
+    touch_ok     -- bool: Keycloak confirmed the touch
+    approved     -- bool: the stored request is approved
+    own          -- bool: the person who sees the page made the approve
+    refused_text -- str | None: one sentence when MEHO did not approve
+-#}
+{% extends "base.html" %}
+
+{% block page_title %}Passkey touch &middot; MEHO Operator Console{% endblock %}
+
+{% block content %}
+<section class="mx-auto max-w-xl space-y-4" data-testid="approval-touch-result">
+  <h1 class="text-2xl font-semibold">Passkey touch</h1>
+  <p class="text-sm">
+    Request for <span class="font-mono">{{ approval.op_id }}</span>
+    via <span class="font-mono">{{ approval.connector_id }}</span>:
+    <span class="font-semibold" data-testid="approval-touch-status">{{ approval.status }}</span>.
+  </p>
+  {% if refused_text %}
+    <div class="alert alert-error text-sm" role="alert" data-testid="approval-touch-refused">
+      {{ refused_text }} Open the request to see what to do.
+    </div>
+  {% endif %}
+  {% if touch_text %}
+    <div class="alert {{ 'alert-success' if touch_ok else 'alert-warning' }} text-sm" role="status" data-testid="approval-touch-outcome">
+      {{ touch_text }}
+      {% if approved and not touch_ok %}
+        {% if own %}
+          MEHO approved the request with your sign-in, as before.
+        {% else %}
+          MEHO approved the request with the sign-in of the approver.
+        {% endif %}
+      {% endif %}
+    </div>
+  {% endif %}
+  <div class="flex flex-wrap gap-2">
+    <button
+      type="button"
+      class="btn btn-sm btn-primary"
+      hx-get="/ui/approvals/{{ approval.id }}"
+      hx-target="#meho-approvals-modal-container"
+      hx-swap="innerHTML"
+    >
+      Open the request
+    </button>
+    <a class="btn btn-sm btn-ghost" href="/ui/approvals">All approvals</a>
+  </div>
+</section>
+{% endblock %}

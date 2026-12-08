@@ -72,7 +72,7 @@ def _keycloak_connector() -> KeycloakConnector:
 
 def test_build_proxmox_topology_hints_nodes_vms_lxc_and_storage() -> None:
     hints = build_proxmox_topology_hints(
-        "pve-lab",
+        "pve-site",
         [
             {
                 "type": "node",
@@ -124,7 +124,7 @@ def test_build_proxmox_topology_hints_nodes_vms_lxc_and_storage() -> None:
 
     assert_valid_topology_hints(hints, require_target_root=True)
     node_keys = {(n.kind, n.name) for n in hints.nodes}
-    assert ("target", "pve-lab") in node_keys
+    assert ("target", "pve-site") in node_keys
     assert ("host", "pve-01.example.test") in node_keys
     assert ("datastore", "pve-01.example.test:nvme-zfs") in node_keys
     assert ("vm", "app-01.example.test (101)") in node_keys
@@ -135,7 +135,7 @@ def test_build_proxmox_topology_hints_nodes_vms_lxc_and_storage() -> None:
     assert ds_node.properties["storage"] == "nvme-zfs"
 
     edges = {(e.from_kind, e.from_name, e.kind, e.to_kind, e.to_name) for e in hints.edges}
-    assert ("host", "pve-01.example.test", "belongs-to", "target", "pve-lab") in edges
+    assert ("host", "pve-01.example.test", "belongs-to", "target", "pve-site") in edges
     assert (
         "host",
         "pve-01.example.test",

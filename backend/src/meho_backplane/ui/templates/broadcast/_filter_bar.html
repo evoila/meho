@@ -2,76 +2,68 @@
   SPDX-License-Identifier: Apache-2.0
   Copyright (c) 2026 evoila Group
 
-  Broadcast filter bar (Task #868 work item #3). Two controls:
-
-    * principal -- free-text, exact-match on the announcement's
-      ``principal_sub``.
-    * target    -- <select> of the tenant's target names (G0.3 registry);
-      matches an announcement's ``target`` or any of its ``targets``.
-
-  Broadcast shows only agent announcements (#3762), so the bar has no
-  operation filters. Both filters are server-side: they ``hx-get`` to
-  ``/ui/broadcast/feed`` and swap the ``#broadcast-feed`` fragment so the
-  re-rendered fragment's ``sse-connect`` URL carries them -- the server
-  drops non-matching announcements before they reach the browser.
-
-  Phone layout (#6000)
-  --------------------
-  Below the ``md`` width the two fields fold away behind a "Filters"
-  button, so the newest announcements sit at the top of the screen. The
-  button opens and closes them (Alpine ``filtersOpen``). From ``md`` up
-  the button is hidden and the fields always show, as before. Without
-  JavaScript the fields stay visible.
+  Broadcast filter toolbar: instant client-side text search + phase
+  pills alongside server-side Target and Principal HTMX stream filters.
+  Collapses behind a "Filters" toggle below ``md`` on phones (#6000).
+  The search text and the phase pill are kept in the ``broadcastFilters``
+  store, outside the ``#broadcast-feed`` element that a Target or
+  Principal change replaces. The fragment answer sets ``HX-Push-Url`` to
+  the full ``/ui/broadcast`` address with the chosen filters.
 -#}
 {% from "_icons.html" import icon %}
 <form
-  class="card bg-base-100 border-base-300 border shadow-sm"
+  class="rounded-box border border-base-300 bg-base-100 shadow-sm"
   x-data="{ filtersOpen: false }"
   hx-get="/ui/broadcast/feed"
   hx-target="#broadcast-feed"
   hx-swap="outerHTML"
   hx-trigger="change from:find select[name=target], input changed delay:300ms from:find input[name=principal]"
   hx-include="[name=principal], [name=target]"
-  hx-push-url="true"
   role="search"
   aria-label="Filter agent announcements"
   onsubmit="return false;"
 >
   <button
     type="button"
-    class="btn btn-ghost btn-md justify-between md:hidden"
+    class="btn btn-ghost btn-md w-full justify-between md:hidden"
     aria-controls="broadcast-filter-fields"
     aria-expanded="false"
     :aria-expanded="filtersOpen.toString()"
     x-on:click="filtersOpen = !filtersOpen"
   >
-    Filters
+    <span class="flex items-center gap-2">
+      {{ icon("search", class="size-4") }}
+      Filters
+    </span>
     {{ icon("chevron-down", class="size-4") }}
   </button>
+
   <div
     id="broadcast-filter-fields"
-    class="card-body grid gap-3 md:grid-cols-2"
+    class="space-y-3 p-3 md:p-3.5"
     :class="filtersOpen ? '' : 'max-md:hidden'"
   >
-    {# ---------- principal ---------- #}
-    <label class="form-control">
-      <span class="label-text">Principal</span>
-      <input
-        type="search"
-        name="principal"
-        value="{{ principal_filter }}"
-        placeholder="Exact sub match"
-        class="input input-bordered input-sm"
-        aria-label="Filter announcements by principal sub"
-      />
-    </label>
+    <div class="grid gap-2.5 md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)]">
+      {# ---------- instant full-text search ---------- #}
+      <label class="relative flex items-center">
+        <span class="sr-only">Search announcements</span>
+        <span class="pointer-events-none absolute left-2.5 text-subtle">
+          {{ icon("search", class="size-3.5") }}
+        </span>
+        <input
+          type="search"
+          x-model.debounce.150ms="$store.broadcastFilters.q"
+          placeholder="Search announcements, agent, target, or ticket…"
+          class="input input-bordered input-sm w-full pl-8"
+          aria-label="Search announcements"
+          autocomplete="off"
+        />
+      </label>
 
-    {# ---------- target ---------- #}
-    <label class="form-control">
-      <span class="label-text">Target</span>
+      {# ---------- target dropdown (server-side SSE filter) ---------- #}
       <select
         name="target"
-        class="select select-bordered select-sm"
+        class="select select-bordered select-sm w-full"
         aria-label="Filter announcements by target"
       >
         <option value="" {% if not target_filter %}selected{% endif %}>All targets</option>
@@ -81,6 +73,44 @@
           </option>
         {% endfor %}
       </select>
-    </label>
+
+      {# ---------- principal (server-side SSE filter) ---------- #}
+      <input
+        type="search"
+        name="principal"
+        value="{{ principal_filter }}"
+        placeholder="Agent / principal sub (exact)"
+        class="input input-bordered input-sm w-full font-mono text-xs"
+        aria-label="Filter announcements by principal sub"
+      />
+    </div>
+
+    {# ---------- phase quick-filter pills ---------- #}
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by phase">
+        <span class="text-xs text-subtle mr-1">Phase:</span>
+        {% for key, label in [("all", "All"), ("start", "Start"), ("update", "Update"), ("completed", "Completed")] %}
+          <button
+            type="button"
+            class="btn btn-xs"
+            :class="$store.broadcastFilters.phase === '{{ key }}' ? 'btn-primary' : 'btn-ghost'"
+            :aria-pressed="($store.broadcastFilters.phase === '{{ key }}').toString()"
+            x-on:click="$store.broadcastFilters.phase = '{{ key }}'"
+          >
+            {{ label }}
+          </button>
+        {% endfor %}
+      </div>
+
+      <button
+        type="button"
+        class="btn btn-ghost btn-xs text-subtle"
+        x-show="$store.broadcastFilters.q || $store.broadcastFilters.phase !== 'all'"
+        x-cloak
+        x-on:click="$store.broadcastFilters.q = ''; $store.broadcastFilters.phase = 'all'"
+      >
+        Clear search
+      </button>
+    </div>
   </div>
 </form>

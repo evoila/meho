@@ -16,7 +16,7 @@ Strictly fail-open: any DB or lookup error logs at debug level and returns
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from urllib.parse import quote
 
@@ -84,29 +84,89 @@ def _candidate_anchors(
     return candidates
 
 
+def _count(n: int, noun: str) -> str:
+    """``n`` and *noun*, with the plural ``s`` when *n* is not one."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
 def _format_summary(
     *,
     anchor_name: str,
     dependent_count: int,
     by_kind: Mapping[str, int],
     high_risk: list[str],
-    unhealthy_upstream: list[dict[str, Any]],
+    high_risk_count: int,
+    unhealthy_upstream_count: int,
+    depth: int,
+    depth_limit_reached: bool,
 ) -> str:
-    if dependent_count == 0:
+    if dependent_count == 0 and not depth_limit_reached:
         base = f"{anchor_name} has no tracked downstream dependents"
     else:
         breakdown = ", ".join(
             f"{cnt} {kind}" for kind, cnt in sorted(by_kind.items(), key=lambda kv: (-kv[1], kv[0]))
         )
         base = f"Affects {dependent_count} downstream asset(s) ({breakdown})"
+        if depth_limit_reached:
+            base = (
+                f"Affects {dependent_count} downstream asset(s) up to {depth} hops "
+                f"({breakdown}); more lie past {depth} hops"
+            )
     notes: list[str] = []
-    if high_risk:
-        notes.append(f"{len(high_risk)} high-risk ({', '.join(high_risk[:3])})")
-    if unhealthy_upstream:
-        notes.append(f"{len(unhealthy_upstream)} unhealthy upstream sensor(s)")
+    if high_risk_count:
+        examples = ", ".join(high_risk[:3])
+        notes.append(f"{_count(high_risk_count, 'high-risk dependent')} ({examples})")
+    if unhealthy_upstream_count:
+        notes.append(_count(unhealthy_upstream_count, "unhealthy upstream node"))
     if notes:
         return f"{base}; {'; '.join(notes)}."
     return f"{base}."
+
+
+def _advisory_from_impact(
+    result: Mapping[str, Any], query: str, target_name: str
+) -> dict[str, Any]:
+    """The compact advisory of one :func:`analyze_impact` *result*."""
+    root = result.get("root") or {}
+    anchor_name = str(root.get("name") or query)
+    anchor_kind = root.get("kind")
+    dep_count = int(result.get("blast_radius_count") or 0)
+    by_kind = dict(result.get("by_kind") or {})
+    high_risk = [str(item) for item in (result.get("high_risk_impacted") or [])]
+    unhealthy_up = list(result.get("unhealthy_upstream_causes") or [])
+    # The lists are cut to examples; the totals come from the walk itself.
+    high_risk_count = int(result.get("high_risk_impacted_count") or len(high_risk))
+    unhealthy_up_count = int(result.get("unhealthy_upstream_count") or len(unhealthy_up))
+    depth = int(result.get("depth") or 0)
+    depth_limit_reached = bool(result.get("depth_limit_reached"))
+    topo_url = f"/ui/topology?view=graph&from={quote(anchor_name, safe='')}"
+    if isinstance(anchor_kind, str) and anchor_kind:
+        topo_url += f"&from_kind={quote(anchor_kind, safe='')}"
+    return {
+        "anchor": {
+            "name": anchor_name,
+            "kind": anchor_kind,
+            "target_name": target_name,
+            "health": (root.get("health") or {}).get("effective_state", "none"),
+        },
+        "dependent_count": dep_count,
+        "dependent_count_complete": not depth_limit_reached,
+        "depth": depth,
+        "dependents_by_kind": by_kind,
+        "high_risk_dependents": high_risk[:10],
+        "upstream_unhealthy_root_causes": unhealthy_up[:5],
+        "summary": _format_summary(
+            anchor_name=anchor_name,
+            dependent_count=dep_count,
+            by_kind=by_kind,
+            high_risk=high_risk,
+            high_risk_count=high_risk_count,
+            unhealthy_upstream_count=unhealthy_up_count,
+            depth=depth,
+            depth_limit_reached=depth_limit_reached,
+        ),
+        "topology_url": topo_url,
+    }
 
 
 async def build_operation_topology_advisory(
@@ -116,7 +176,7 @@ async def build_operation_topology_advisory(
     target_name: str | None = None,
     params: Mapping[str, Any] | None = None,
     allow_param_anchor: bool = False,
-    include_sensor_details: bool = False,
+    may_read_targets: Callable[[set[uuid.UUID | None]], Awaitable[bool]] | None = None,
 ) -> dict[str, Any] | None:
     """Compute a compact, target-scoped topology blast-radius advisory, or ``None``.
 
@@ -126,8 +186,12 @@ async def build_operation_topology_advisory(
     When *allow_param_anchor* is ``False`` (the default, used by the Approval
     Review modal), operation *params* are never inspected so an agent cannot
     steer the approver's blast-radius banner by choosing parameter values.
-    When *include_sensor_details* is ``False`` (the default), individual sensor
-    rows are omitted from upstream root-cause entries.
+    Health carries counts and states only, never sensor rows. When another
+    dependent lies past the walk's depth, ``dependent_count_complete`` is
+    ``False`` and the summary says the count is up to that depth.
+    With *may_read_targets*, there is no advisory when the walk reads a node
+    the caller may not read: a node of such a target, or a node with no
+    target (``None``) that the caller may not read.
     """
     clean_target_name = (
         target_name.strip() if isinstance(target_name, str) and target_name.strip() else None
@@ -169,45 +233,15 @@ async def build_operation_topology_advisory(
                     query,
                     kind=kind,
                     target_id=resolved_target_id,
-                    include_sensor_details=include_sensor_details,
+                    include_walk_targets=may_read_targets is not None,
                 )
             except (NodeNotFoundError, AmbiguousNodeError):
                 continue
-            root = result.get("root") or {}
-            anchor_name = str(root.get("name") or query)
-            anchor_kind = root.get("kind")
-            dep_count = int(result.get("blast_radius_count") or 0)
-            by_kind = dict(result.get("by_kind") or {})
-            high_risk = [str(item) for item in (result.get("high_risk_impacted") or [])]
-            unhealthy_up = list(result.get("unhealthy_upstream_causes") or [])
-            if not include_sensor_details:
-                for entry in unhealthy_up:
-                    health_blob = entry.get("health")
-                    if isinstance(health_blob, dict):
-                        health_blob.pop("sensors", None)
-            topo_url = f"/ui/topology?view=graph&from={quote(anchor_name, safe='')}"
-            if isinstance(anchor_kind, str) and anchor_kind:
-                topo_url += f"&from_kind={quote(anchor_kind, safe='')}"
-            return {
-                "anchor": {
-                    "name": anchor_name,
-                    "kind": anchor_kind,
-                    "target_name": resolved_target_name,
-                    "health": (root.get("health") or {}).get("effective_state", "none"),
-                },
-                "dependent_count": dep_count,
-                "dependents_by_kind": by_kind,
-                "high_risk_dependents": high_risk[:10],
-                "upstream_unhealthy_root_causes": unhealthy_up[:5],
-                "summary": _format_summary(
-                    anchor_name=anchor_name,
-                    dependent_count=dep_count,
-                    by_kind=by_kind,
-                    high_risk=high_risk,
-                    unhealthy_upstream=unhealthy_up,
-                ),
-                "topology_url": topo_url,
-            }
+            if may_read_targets is not None and not await may_read_targets(
+                result.pop("walk_target_ids")
+            ):
+                return None
+            return _advisory_from_impact(result, query, resolved_target_name)
     except Exception as exc:  # pragma: no cover - fail-open safety net
         _log.debug(
             "topology_advisory_skipped",

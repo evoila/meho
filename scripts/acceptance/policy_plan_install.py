@@ -390,6 +390,14 @@ class Install:
 
         return _signed_in(token, send)
 
+    def mcp_open(self, token: str) -> Reply | None:
+        """Open the MCP session of *token* now; the reply of the step that failed, else None.
+
+        The session is kept, so the next :meth:`mcp` call with *token* sends
+        only its ``tools/call``.
+        """
+        return self._mcp_session(token)[1]
+
     def _mcp_headers(self, token: str, work_ref: str) -> dict[str, str]:
         headers = {
             "Authorization": f"Bearer {token}",

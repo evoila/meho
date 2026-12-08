@@ -17,7 +17,7 @@ import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import httpx
@@ -29,10 +29,12 @@ import meho_backplane
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors import OperationResult
 from meho_backplane.connectors.base import Connector, ConnectorOwnMessage
+from meho_backplane.connectors.linux import LINUX_OPS, LinuxSshConnector
 from meho_backplane.connectors.linux.ops_write import (
     LinuxWriteError,
     LinuxWriteOwnMessageError,
     _resolve_sudo_password,
+    linux_file_write,
 )
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.connectors.rke2 import ops_snapshot as rke2_snapshot
@@ -515,3 +517,148 @@ async def test_dispatch_of_rke2_token_rotate_without_sudo_is_an_error_with_its_r
     assert "no sudo_password / password" in result.extras["exception_message"]
     assert payload["error"]["exception_message"] == result.extras["exception_message"]
     assert VENDOR_TEXT_WITHHELD not in result.model_dump_json()
+
+
+_FILE_WRITE = next(op for op in LINUX_OPS if op.op_id == "linux.file.write")
+
+
+_SAMPLE_WRITE_PATH = "/etc/app/sample-payroll-export.conf"
+_SAMPLE_FILE_NAME = "sample-payroll-export"
+
+
+async def _file_write_with_host_output(
+    operator: Operator, target: Any, stdout: str, exit_status: int
+) -> Any:
+    connector = LinuxSshConnector()
+    proc = MagicMock(stdout=stdout, stderr="", exit_status=exit_status)
+    secret = {"username": "root", "sudo_password": "not-a-real-sudo-pass"}
+    with (
+        patch.object(connector, "_resolve_secret", AsyncMock(return_value=secret)),
+        patch(
+            "meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo",
+            AsyncMock(return_value=proc),
+        ),
+    ):
+        return await linux_file_write(
+            connector,
+            target,
+            {"path": _SAMPLE_WRITE_PATH, "content": "x", "validate_command": "false"},
+            operator,
+        )
+
+
+async def _file_write_backup_copy_failed(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_BACKUP_FAILED===\n", 4
+    )
+
+
+async def _file_write_backup_place_is_a_folder(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_BACKUP_IS_FOLDER===\n", 4
+    )
+
+
+async def _file_write_restore_failed(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_RESTORE_FAILED===\n", 5
+    )
+
+
+async def _file_write_path_is_a_folder(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_TARGET_IS_FOLDER===\n", 4
+    )
+
+
+async def _file_write_keep_failed(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
+    return await _file_write_with_host_output(operator, target, "===MEHO_WRITE_KEEP_FAILED===\n", 4)
+
+
+async def _file_write_remove_failed(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_REMOVE_FAILED===\n", 5
+    )
+
+
+async def _file_write_backup_not_placed(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    return await _file_write_with_host_output(
+        operator, target, "===MEHO_WRITE_BACKUP_NOT_PLACED===\n", 6
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_dispatch_env")
+@pytest.mark.parametrize(
+    ("handler", "sentence"),
+    [
+        (
+            _file_write_backup_copy_failed,
+            "backup failed: the copy of the file could not be made, so the file was not changed",
+        ),
+        (
+            _file_write_backup_place_is_a_folder,
+            "backup failed: the backup place of this file is a folder, so the file was not changed",
+        ),
+        (
+            _file_write_restore_failed,
+            "validate failed and the old content could not be put back: the file holds the "
+            "new content, and a file whose name starts with .meho-keep. in the same folder "
+            "holds the old content",
+        ),
+        (
+            _file_write_path_is_a_folder,
+            "the path is a folder, not a file, so nothing was changed",
+        ),
+        (
+            _file_write_keep_failed,
+            "the old content could not be kept for the time of the check, so the file was "
+            "not changed",
+        ),
+        (
+            _file_write_remove_failed,
+            "validate failed and the new file could not be removed: the file holds the new content",
+        ),
+        (
+            _file_write_backup_not_placed,
+            "the new content is written and the check passed, but the backup could not be "
+            "put in its place: a file whose name starts with .meho-keep. in the same folder "
+            "holds the old content",
+        ),
+    ],
+    ids=[
+        "backup-copy-failed",
+        "backup-place-is-a-folder",
+        "restore-failed",
+        "path-is-a-folder",
+        "keep-failed",
+        "remove-failed",
+        "backup-not-placed",
+    ],
+)
+async def test_dispatch_of_file_write_errors_shows_the_fixed_sentence_and_no_path(
+    handler: Any, sentence: str
+) -> None:
+    tags = list(_FILE_WRITE.tags)
+    assert sends_secret(_FILE_WRITE.op_id, tags)
+
+    result, payload = await _dispatch(handler, op_id=_FILE_WRITE.op_id, tags=tags)
+
+    assert result.status == "error"
+    assert result.extras["exception_class"] == "LinuxWriteOwnMessageError"
+    assert result.extras["exception_message"] == sentence
+    assert payload["error"]["exception_message"] == result.extras["exception_message"]
+    assert VENDOR_TEXT_WITHHELD not in result.model_dump_json()
+    assert _SAMPLE_FILE_NAME not in (result.error or "")
+    assert _SAMPLE_FILE_NAME not in json.dumps(result.extras)
+    assert _SAMPLE_FILE_NAME not in json.dumps(payload["error"])

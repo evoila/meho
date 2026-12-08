@@ -9,11 +9,13 @@
 # signed form-2 download of that tag from the GitHub release, checks the
 # signature and the checksum, builds the OVA, and keeps the OVA,
 # SHA256SUMS-ova and the CIS scan's result list (#4640) as workflow
-# artifacts. A run on every release tag comes once the release test
-# exists (#4816).
+# artifacts.
 #
-# Two jobs. The build job runs on the lab's runner, reads nothing secret
-# but the lab's own settings, and gets only read rights. The publish job
+# Three jobs. The build job runs on the lab's runner, reads nothing secret
+# but the lab's own settings, and gets only read rights. The release-test
+# job (release-test-appliance.yml, #4816) imports that OVA on the lab
+# cluster and checks it; the publish job waits for it, so a red test stops
+# the release. The publish job
 # runs on a GitHub-hosted runner. It checks the OVA, signs SHA256SUMS with
 # cosign (keyless, like linux-download.yml) and checks the signature. A
 # release run (input publish, started from the tag itself) also makes and
@@ -233,9 +235,32 @@ jobs:
           if-no-files-found: warn
           retention-days: 3
 
+  release-test:
+    name: Release test of the OVA
+    needs: build
+    # GitHub allows no timeout-minutes on a calling job; the called job has
+    # its own. actions: read is for a run by hand of the called workflow.
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/release-test-appliance.yml
+    secrets:
+      GOVC_URL: ${{ secrets.GOVC_URL }}
+      GOVC_USERNAME: ${{ secrets.GOVC_USERNAME }}
+      GOVC_PASSWORD: ${{ secrets.GOVC_PASSWORD }}
+      MEHO_LAB_DATASTORE: ${{ secrets.MEHO_LAB_DATASTORE }}
+      MEHO_LAB_FOLDER: ${{ secrets.MEHO_LAB_FOLDER }}
+      MEHO_LAB_RESOURCE_POOL: ${{ secrets.MEHO_LAB_RESOURCE_POOL }}
+      MEHO_LAB_NETWORK: ${{ secrets.MEHO_LAB_NETWORK }}
+      MEHO_BUILD_GATEWAY: ${{ secrets.MEHO_BUILD_GATEWAY }}
+      MEHO_BUILD_DNS: ${{ secrets.MEHO_BUILD_DNS }}
+      MEHO_TEST_ADDRESS_A: ${{ secrets.MEHO_TEST_ADDRESS_A }}
+      MEHO_TEST_ADDRESS_B: ${{ secrets.MEHO_TEST_ADDRESS_B }}
+      MEHO_TEST_ADMIN_NETWORK: ${{ secrets.MEHO_TEST_ADMIN_NETWORK }}
+
   publish:
     name: Sign and publish the appliance release files
-    needs: build
+    needs: [build, release-test]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     # A release run is a run with the input publish, started from the tag

@@ -49,6 +49,7 @@ from meho_backplane.auth.agent_principals import (
     AgentPrincipalRead,
     AgentPrincipalService,
 )
+from meho_backplane.db.timestamps import as_utc
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import (
     CSRF_COOKIE_NAME,
@@ -110,7 +111,8 @@ def _row_context(principal: AgentPrincipalRead) -> dict[str, object]:
         "owner_sub": principal.owner_sub,
         "revoked": principal.revoked,
         "created_by_sub": principal.created_by_sub,
-        "created_at": principal.created_at,
+        # SQLite returns this column naive; the template prints "UTC".
+        "created_at": as_utc(principal.created_at),
     }
 
 

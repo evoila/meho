@@ -180,7 +180,7 @@ async def _exchange(
         _ensure_client_configured(settings)
         endpoints = await resolve_oidc_endpoints()
         pending = await get_verifier_store().pop(state) if state else None
-        if pending is None or pending.session_id is None:
+        if pending is None or pending.session_id is None or pending.touch is not None:
             raise OAuthFlowError("unknown_or_expired_state")
         _verify_browser_binding(pending, browser_binding)
         token = await _post_to_token_endpoint(

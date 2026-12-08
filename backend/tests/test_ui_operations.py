@@ -101,6 +101,7 @@ from tests._secret_value_sign_in import (
     audit_write_takes,
     keep_second_sign_in,
     second_sign_in_token,
+    secret_value_row_status_codes,
     time_passes_during,
 )
 
@@ -1092,6 +1093,51 @@ def test_operations_ui_run_call_says_no_store_only_when_it_reveals(
     assert (response.headers.get("pragma") == "no-cache") is reveal
 
 
+@pytest.mark.parametrize("reveal", [True, False], ids=["reveal", "no-reveal"])
+def test_operations_ui_run_call_sends_the_page_mark_only_when_it_reveals(
+    monkeypatch: pytest.MonkeyPatch, reveal: bool
+) -> None:
+    """A call with ``reveal_secret`` says that it comes from a value page; no other call does."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register_recording_gh_connector()
+    _seed_ingested_op(tenant_id=None)
+    _seed_gh_target(tenant_id=_TENANT_A)
+    marks: list[bool] = []
+
+    async def _recording_call(
+        operator: Any, arguments: dict[str, Any], *, console_value_page: bool = False
+    ) -> dict[str, Any]:
+        marks.append(console_value_page)
+        return {"status": "ok", "op_id": "GET:/user", "result": {}, "extras": {}}
+
+    # A reveal call runs inline in the route; any other call runs in the
+    # background run, which calls the dispatcher itself.
+    monkeypatch.setattr(operations_routes, "call_operation", _recording_call)
+    monkeypatch.setattr("meho_backplane.operations.meta_tools.call_operation", _recording_call)
+    client, mock, csrf = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=0,
+    )
+    with mock:
+        response = client.post(
+            "/ui/operations/call",
+            headers=_csrf_headers(csrf),
+            data={
+                "connector_id": "gh-rest-3",
+                "op_id": "GET:/user",
+                "target": "gh-prod",
+                "params": '{"reveal_secret": true}' if reveal else "{}",
+            },
+        )
+    assert response.status_code == 200, response.text
+    if reveal:
+        assert marks == [True]
+    else:
+        assert True not in marks
+
+
 def _secret_value_rows() -> list[dict[str, Any]]:
     """The payloads of the ``secret_value.web_console`` audit rows."""
 
@@ -1535,6 +1581,130 @@ def test_operations_ui_reveal_call_writes_exactly_one_row(
     rows = _secret_value_rows()
     assert [(row["outcome"], row["reason"]) for row in rows] == [_OPERATIONS_ROW_TABLE[case]]
     assert rows[0]["target"] == target
+    assert _TABLE_VALUE not in str(rows)
+
+
+def _recorded_runs(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Stand in for the inline run; return the list that gets the arguments of each run."""
+    runs: list[dict[str, Any]] = []
+
+    async def _run(operator: Any, arguments: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
+        runs.append(arguments)
+        mark_answer_holds_secret()
+        result = {"password": _TABLE_VALUE}
+        return {"status": "ok", "op_id": "GET:/user", "result": result, "extras": {}}
+
+    monkeypatch.setattr(operations_routes, "call_operation", _run)
+    return runs
+
+
+def _post_call(client: TestClient, csrf: str, *, params: str, work_ref: str = "") -> Any:
+    """One ``POST /ui/operations/call`` for the target ``gh-prod``."""
+    return client.post(
+        "/ui/operations/call",
+        headers=_csrf_headers(csrf),
+        data={
+            "connector_id": "gh-rest-3",
+            "op_id": "GET:/user",
+            "target": "gh-prod",
+            "params": params,
+            "work_ref": work_ref,
+        },
+    )
+
+
+#: A ticket id that is one character longer than the rule allows.
+_TOO_LONG_TICKET_ID = "t" * 257
+
+
+@pytest.mark.parametrize("second_sign_in_age", [200, 301], ids=["fresh", "too-old"])
+def test_operations_ui_reveal_call_with_a_too_long_ticket_id_keeps_its_422_and_writes_one_row(
+    monkeypatch: pytest.MonkeyPatch, second_sign_in_age: int
+) -> None:
+    """The route refuses a ticket id that is too long: the same 422, nothing runs, one row.
+
+    The answer and the row do not depend on the sign-in: the ticket id is checked first.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    runs = _recorded_runs(monkeypatch)
+    client, mock, csrf = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=second_sign_in_age,
+    )
+    with mock:
+        response = _post_call(
+            client, csrf, params='{"reveal_secret": true}', work_ref=_TOO_LONG_TICKET_ID
+        )
+    assert response.status_code == 422, response.text
+    assert "at most 256 characters" in response.text
+    assert runs == []
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("refused", "request_refused")]
+    assert rows[0]["op_id"] == "GET:/user"
+    assert rows[0]["connector_id"] == "gh-rest-3"
+    assert rows[0]["target"] == "gh-prod"
+    assert secret_value_row_status_codes() == [422]
+
+
+def test_operations_ui_call_without_reveal_and_a_too_long_ticket_id_writes_no_value_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call that asks for no secret value is no try: the 422 comes with no value row."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    received = _patch_call_operation(monkeypatch, {"status": "ok", "op_id": "GET:/user"})
+    client, mock, csrf = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=200,
+    )
+    with mock:
+        response = _post_call(client, csrf, params="{}", work_ref=_TOO_LONG_TICKET_ID)
+    assert response.status_code == 422, response.text
+    assert received == []
+    assert _secret_value_rows() == []
+
+
+def _stop_with_an_error(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """The function *name* of the Operations routes raises when the route calls it."""
+
+    def _raise(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("the route stopped here")
+
+    monkeypatch.setattr(operations_routes, name, _raise)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["has_fresh_secret_sign_in", "call_operation", "_render_call_envelope", "set_no_store"],
+    ids=["sign-in-check", "run", "after-a-marked-run", "after-the-answer-is-drawn"],
+)
+def test_operations_ui_reveal_call_that_stops_on_an_exception_writes_one_failed_row(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """An exception in the route body gives one row: ``failed`` with the reason ``error``.
+
+    Also after a run whose answer holds the value: the answer was not
+    built, so the row does not say ``released``.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _recorded_runs(monkeypatch)
+    _stop_with_an_error(monkeypatch, name)
+    client, mock, csrf = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=200,
+    )
+    with mock, pytest.raises(RuntimeError, match="the route stopped here"):
+        _post_call(client, csrf, params='{"reveal_secret": true}')
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("failed", "error")]
+    assert rows[0]["op_id"] == "GET:/user"
+    assert rows[0]["target"] == "gh-prod"
+    assert secret_value_row_status_codes() == [500]
     assert _TABLE_VALUE not in str(rows)
 
 

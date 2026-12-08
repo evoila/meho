@@ -1,0 +1,47 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The tenant's own on or off setting for every operation of one group, at
+  the top of the group body of the review drawer (``_review_group_body.html``).
+
+  Shown to an Admin of the tenant on an install-wide connector
+  (``tenant_settable``). Each switch PUTs
+  ``.../review/tenant-setting/groups/{group_key}``; the group body renders
+  again, so each row shows its new setting. "Use the install default"
+  removes the tenant's setting of every operation in the group. "On for
+  this tenant" and "Use the install default" can turn operations on, so
+  they ask first, like the "disabled" button of a row. A refused switch
+  answers with a panel in ``data-group-tenant-setting-result``.
+
+  Context contract:
+    * ``connector_id``    -- str: the ``<impl_id>-<version>`` key.
+    * ``group_key``       -- str: the group.
+    * ``tenant_settable`` -- bool (default false): show the switches.
+    * ``csrf_token``      -- str: the minted double-submit token.
+    * ``copy_query``      -- str: ``?prefer=<copy>`` of the picked copy, or empty.
+-#}
+{% if tenant_settable | default(false) %}
+  {%- set group_url = "/ui/connectors/registry/" ~ connector_id ~ "/review/tenant-setting/groups/" ~ (group_key | urlencode) ~ (copy_query | default("")) -%}
+  <div class="flex flex-wrap items-center gap-1 text-xs mb-2" data-group-tenant-controls="{{ group_key }}">
+    <span class="text-muted mr-1">Every operation of this group, for this tenant:</span>
+    {% for value, label, confirm in [
+      ("on", "On for this tenant", "Enable every operation of this group for dispatch in this tenant? This makes them callable by agents."),
+      ("off", "Off for this tenant", none),
+      ("default", "Use the install default", "Use the install default for every operation of this group in this tenant? Operations that are on by default become callable by agents."),
+    ] %}
+      <form
+        hx-put="{{ group_url }}"
+        hx-target="closest [data-group-body]"
+        hx-swap="innerHTML"
+        hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+        {% if confirm %}hx-confirm="{{ confirm }}"{% endif %}
+        data-control-form="group_tenant_setting"
+      >
+        <input type="hidden" name="enabled" value="{{ value }}" />
+        <button type="submit" class="btn btn-xs btn-ghost" data-control="group_tenant_setting" data-value="{{ value }}">{{ label }}</button>
+      </form>
+    {% endfor %}
+    <div class="basis-full empty:hidden" data-group-tenant-setting-result aria-live="polite"></div>
+  </div>
+{% endif %}

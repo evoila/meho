@@ -224,23 +224,43 @@ _DEFAULT_DEPTH = 16
 _DEFAULT_MAX_HOPS = 8
 
 
-def _is_stitched_edge_row(
-    source: str,
-    kind: str,
-    discovered_by: str | None,
-    properties: Mapping[str, Any] | None,
-) -> bool:
-    """Return ``True`` for auto-stitched estate-graph edges hidden when switch is off."""
-    if source != "auto":
-        return False
-    props = properties or {}
-    return bool(
-        kind == "same-as"
-        or discovered_by == "stitcher"
-        or props.get("stitched") is True
-        or props.get("stitch_key") is not None
-        or props.get("stitched_by") is not None
-    )
+#: Edge properties an answer shows only while ``TOPOLOGY_ESTATE_GRAPH`` is on.
+_ESTATE_GRAPH_EDGE_PROPERTIES: Final[frozenset[str]] = frozenset(
+    {"source_link_hint", "link_owner_target_id"}
+)
+
+
+def released_edge_properties(properties: Mapping[str, Any] | None) -> dict[str, Any]:
+    """*properties* of an edge as an answer shows them under the current switch.
+
+    With ``TOPOLOGY_ESTATE_GRAPH`` off, the keys only the switch writes stay
+    out, also when a refresh stored them while the switch was on.
+    """
+    props = dict(properties or {})
+    if not _ESTATE_GRAPH_EDGE_PROPERTIES & props.keys() or _estate_graph_enabled():
+        return props
+    return {k: v for k, v in props.items() if k not in _ESTATE_GRAPH_EDGE_PROPERTIES}
+
+
+def _is_stitched_edge_row(source: str, discovered_by: str | None) -> bool:
+    """Return ``True`` for an edge the stitcher owns: hidden while the switch is off."""
+    return source == "auto" and discovered_by == "stitcher"
+
+
+# The three edge history reads (timeline, history, diff) each hold the same
+# literal rule. It keeps the history rows of stitched edges out while
+# ``:show_stitched_marker`` is NULL (``TOPOLOGY_ESTATE_GRAPH`` off), in the
+# ``WHERE`` clause that the ``LIMIT`` counts. A history row is hidden when the
+# owner the row records is the stitcher: its ``after`` snapshot, or its
+# ``before`` snapshot for a removal, is an auto edge with ``discovered_by``
+# ``stitcher``. That is the same owner rule as the live reads. A row where a
+# connector or a link takes over a stitched edge counts as theirs; its
+# ``before`` snapshot is left out of the answer (see :func:`_released_snapshot`).
+
+
+def _show_stitched_marker() -> str | None:
+    """Bind value of ``:show_stitched_marker``: set only while the switch is on."""
+    return "x" if _estate_graph_enabled() else None
 
 
 def _row_to_node(row: Row[Any]) -> TopologyNode:
@@ -374,11 +394,7 @@ _TRAVERSAL_SQL_REVERSE = text(
           AND (
               e.source <> 'auto'
               OR (
-                  e.kind <> 'same-as'
-                  AND COALESCE(e.discovered_by, '') <> 'stitcher'
-                  AND COALESCE(e.properties->>'stitched', '') <> 'true'
-                  AND e.properties->>'stitch_key' IS NULL
-                  AND e.properties->>'stitched_by' IS NULL
+                  COALESCE(e.discovered_by, '') <> 'stitcher'
               )
           )
           AND (
@@ -538,11 +554,7 @@ _TRAVERSAL_SQL_FORWARD = text(
           AND (
               e.source <> 'auto'
               OR (
-                  e.kind <> 'same-as'
-                  AND COALESCE(e.discovered_by, '') <> 'stitcher'
-                  AND COALESCE(e.properties->>'stitched', '') <> 'true'
-                  AND e.properties->>'stitch_key' IS NULL
-                  AND e.properties->>'stitched_by' IS NULL
+                  COALESCE(e.discovered_by, '') <> 'stitcher'
               )
           )
           AND (
@@ -788,11 +800,7 @@ _CLOSURE_STEP_SQL_REVERSE = text(
           AND (
               e.source <> 'auto'
               OR (
-                  e.kind <> 'same-as'
-                  AND COALESCE(e.discovered_by, '') <> 'stitcher'
-                  AND COALESCE(e.properties->>'stitched', '') <> 'true'
-                  AND e.properties->>'stitch_key' IS NULL
-                  AND e.properties->>'stitched_by' IS NULL
+                  COALESCE(e.discovered_by, '') <> 'stitcher'
               )
           )
           AND (
@@ -988,11 +996,7 @@ _CLOSURE_STEP_SQL_FORWARD = text(
           AND (
               e.source <> 'auto'
               OR (
-                  e.kind <> 'same-as'
-                  AND COALESCE(e.discovered_by, '') <> 'stitcher'
-                  AND COALESCE(e.properties->>'stitched', '') <> 'true'
-                  AND e.properties->>'stitch_key' IS NULL
-                  AND e.properties->>'stitched_by' IS NULL
+                  COALESCE(e.discovered_by, '') <> 'stitcher'
               )
           )
           AND (
@@ -1677,11 +1681,7 @@ _PATH_SQL = text(
           AND (
               source <> 'auto'
               OR (
-                  kind <> 'same-as'
-                  AND COALESCE(discovered_by, '') <> 'stitcher'
-                  AND COALESCE(properties->>'stitched', '') <> 'true'
-                  AND properties->>'stitch_key' IS NULL
-                  AND properties->>'stitched_by' IS NULL
+                  COALESCE(discovered_by, '') <> 'stitcher'
               )
           )
           AND (CAST(:include_stale AS boolean) OR last_seen IS NOT NULL)
@@ -1702,11 +1702,7 @@ _PATH_SQL = text(
           AND (
               source <> 'auto'
               OR (
-                  kind <> 'same-as'
-                  AND COALESCE(discovered_by, '') <> 'stitcher'
-                  AND COALESCE(properties->>'stitched', '') <> 'true'
-                  AND properties->>'stitch_key' IS NULL
-                  AND properties->>'stitched_by' IS NULL
+                  COALESCE(discovered_by, '') <> 'stitcher'
               )
           )
           AND (CAST(:include_stale AS boolean) OR last_seen IS NOT NULL)
@@ -2100,11 +2096,7 @@ _LIST_EDGES_SQL = text(
       AND (
           e.source <> 'auto'
           OR (
-              e.kind <> 'same-as'
-              AND COALESCE(e.discovered_by, '') <> 'stitcher'
-              AND COALESCE(e.properties->>'stitched', '') <> 'true'
-              AND e.properties->>'stitch_key' IS NULL
-              AND e.properties->>'stitched_by' IS NULL
+              COALESCE(e.discovered_by, '') <> 'stitcher'
           )
       )
       AND (CAST(:kind AS text) IS NULL OR e.kind = :kind)
@@ -2206,9 +2198,16 @@ def _row_to_edge(row: Row[Any]) -> TopologyEdge:
         ),
         kind=m["kind"],
         source=m["source"],
-        properties=m["properties"] or {},
-        last_seen=m["last_seen"],
+        properties=released_edge_properties(m["properties"]),
+        last_seen=_aware(m["last_seen"]),
     )
+
+
+def _aware(value: Any) -> Any:
+    """*value* with UTC as its zone when it is a naive datetime (SQLite)."""
+    if isinstance(value, datetime) and value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value
 
 
 async def _resolve_ref_or_empty(
@@ -2239,6 +2238,34 @@ async def _resolve_ref_or_empty(
     except NodeNotFoundError:
         return None
     return node.id
+
+
+def _edge_list_conditions(
+    *,
+    kind: str | None,
+    class_kinds: list[str] | None,
+    class_excluded_kinds: list[str] | None,
+    source: str | None,
+    from_node_id: UUID | None,
+    to_node_id: UUID | None,
+) -> list[Any]:
+    """The optional ``WHERE`` conditions of :func:`_list_edges_sqlite`."""
+    from meho_backplane.db.models import GraphEdge
+
+    conditions: list[Any] = []
+    if kind is not None:
+        conditions.append(GraphEdge.kind == kind)
+    if class_kinds is not None:
+        conditions.append(GraphEdge.kind.in_(class_kinds))
+    if class_excluded_kinds is not None:
+        conditions.append(GraphEdge.kind.not_in(class_excluded_kinds))
+    if source is not None:
+        conditions.append(GraphEdge.source == source)
+    if from_node_id is not None:
+        conditions.append(GraphEdge.from_node_id == from_node_id)
+    if to_node_id is not None:
+        conditions.append(GraphEdge.to_node_id == to_node_id)
+    return conditions
 
 
 async def _list_edges_sqlite(
@@ -2290,18 +2317,16 @@ async def _list_edges_sqlite(
             or_(to_node.source_scope.is_(None), to_node.source_scope.not_like("legacy:%")),
         )
     )
-    if kind is not None:
-        stmt = stmt.where(GraphEdge.kind == kind)
-    if class_kinds is not None:
-        stmt = stmt.where(GraphEdge.kind.in_(class_kinds))
-    if class_excluded_kinds is not None:
-        stmt = stmt.where(GraphEdge.kind.not_in(class_excluded_kinds))
-    if source is not None:
-        stmt = stmt.where(GraphEdge.source == source)
-    if from_node_id is not None:
-        stmt = stmt.where(GraphEdge.from_node_id == from_node_id)
-    if to_node_id is not None:
-        stmt = stmt.where(GraphEdge.to_node_id == to_node_id)
+    stmt = stmt.where(
+        *_edge_list_conditions(
+            kind=kind,
+            class_kinds=class_kinds,
+            class_excluded_kinds=class_excluded_kinds,
+            source=source,
+            from_node_id=from_node_id,
+            to_node_id=to_node_id,
+        )
+    )
 
     stmt = stmt.order_by(desc(GraphEdge.last_seen).nulls_last(), asc(GraphEdge.id))
     rows = (await session.execute(stmt)).all()
@@ -2309,38 +2334,13 @@ async def _list_edges_sqlite(
     for row in rows:
         m = row._mapping
         props = m["properties"] or {}
-        if not include_stitched and _is_stitched_edge_row(
-            m["source"], m["kind"], m["discovered_by"], props
-        ):
+        if not include_stitched and _is_stitched_edge_row(m["source"], m["discovered_by"]):
             continue
         if conflicts_only:
             conflicts = props.get("conflicts_with") if isinstance(props, Mapping) else None
             if not isinstance(conflicts, list) or len(conflicts) == 0:
                 continue
-        last_seen = m["last_seen"]
-        if isinstance(last_seen, datetime) and last_seen.tzinfo is None:
-            last_seen = last_seen.replace(tzinfo=UTC)
-        filtered.append(
-            TopologyEdge(
-                id=m["id"],
-                from_endpoint=TopologyEdgeEndpoint(
-                    id=m["from_id"],
-                    kind=m["from_kind"],
-                    name=m["from_name"],
-                    source_scope=m["from_source_scope"],
-                ),
-                to_endpoint=TopologyEdgeEndpoint(
-                    id=m["to_id"],
-                    kind=m["to_kind"],
-                    name=m["to_name"],
-                    source_scope=m["to_source_scope"],
-                ),
-                kind=m["kind"],
-                source=m["source"],
-                properties=props,
-                last_seen=last_seen,
-            )
-        )
+        filtered.append(_row_to_edge(row))
     return filtered[offset : offset + limit]
 
 
@@ -2710,7 +2710,7 @@ async def list_nodes(
     # rather than at module top avoids a circular-import risk with the
     # broader topology package and matches the existing per-helper
     # localisation pattern in this module.
-    from sqlalchemy import and_, asc, desc, func, or_, select
+    from sqlalchemy import asc, desc, func, or_, select
 
     from meho_backplane.db.models import GraphEdge, GraphNode
 
@@ -2731,10 +2731,8 @@ async def list_nodes(
         children_count_filters.append(
             or_(
                 GraphEdge.source != "auto",
-                and_(
-                    GraphEdge.kind != "same-as",
-                    or_(GraphEdge.discovered_by.is_(None), GraphEdge.discovered_by != "stitcher"),
-                ),
+                GraphEdge.discovered_by.is_(None),
+                GraphEdge.discovered_by != "stitcher",
             )
         )
 
@@ -2970,6 +2968,18 @@ _TIMELINE_EDGE_SQL = text(
       AND (CAST(:since_marker AS text) IS NULL OR h.valid_from >= :since)
       AND (CAST(:until_marker AS text) IS NULL OR h.valid_from <= :until)
       AND (
+          CAST(:show_stitched_marker AS text) IS NOT NULL
+          OR NOT (
+              COALESCE(h.snapshot->'after'->>'source', h.snapshot->'before'->>'source', '')
+                  = 'auto'
+              AND COALESCE(
+                  h.snapshot->'after'->>'discovered_by',
+                  h.snapshot->'before'->>'discovered_by',
+                  ''
+              ) = 'stitcher'
+          )
+      )
+      AND (
           :target_id IS NULL
           OR h.edge_id IN (
               SELECT e.id FROM graph_edge e
@@ -3134,6 +3144,7 @@ def _build_timeline_bind_params(
         "cursor_src": cursor_pos.source if cursor_pos is not None else "node",
         "cursor_marker": "x" if cursor_pos is not None else None,
         "limit": per_side_fetch,
+        "show_stitched_marker": _show_stitched_marker(),
     }
 
 
@@ -3367,6 +3378,18 @@ _HISTORY_EDGE_SQL = text(
         h.valid_from    AS valid_from
     FROM graph_edge_history h
     WHERE h.tenant_id = :tenant_id
+      AND (
+          CAST(:show_stitched_marker AS text) IS NOT NULL
+          OR NOT (
+              COALESCE(h.snapshot->'after'->>'source', h.snapshot->'before'->>'source', '')
+                  = 'auto'
+              AND COALESCE(
+                  h.snapshot->'after'->>'discovered_by',
+                  h.snapshot->'before'->>'discovered_by',
+                  ''
+              ) = 'stitcher'
+          )
+      )
       AND h.edge_id IN (
           SELECT e.id FROM graph_edge e
           WHERE e.tenant_id = :tenant_id
@@ -3384,6 +3407,30 @@ _HISTORY_EDGE_SQL = text(
     bindparam("since", type_=DateTime(timezone=True)),
     bindparam("until", type_=DateTime(timezone=True)),
 )
+
+
+def _released_snapshot(source: str, snapshot: dict[str, Any] | None) -> dict[str, Any] | None:
+    """*snapshot* of an edge without the switch-only properties in ``before`` and ``after``.
+
+    A ``before`` state that the stitcher owns is left out (``None``).
+    """
+    if snapshot is None or source != "edge" or _estate_graph_enabled():
+        return snapshot
+    out = dict(snapshot)
+    before = out.get("before")
+    if isinstance(before, dict) and _is_stitched_edge_row(
+        str(before.get("source")), before.get("discovered_by")
+    ):
+        out["before"] = None
+    for side in ("before", "after"):
+        state = out.get(side)
+        if not isinstance(state, dict) or not isinstance(state.get("properties"), dict):
+            continue
+        props = state["properties"]
+        released = released_edge_properties(props)
+        if released != props:
+            out[side] = {**state, "properties": released}
+    return out
 
 
 def _row_to_history_entry(row: Row[Any], source: str) -> TopologyHistoryEntry:
@@ -3422,7 +3469,7 @@ def _row_to_history_entry(row: Row[Any], source: str) -> TopologyHistoryEntry:
         source=source,
         change_kind=m["change_kind"],
         resource_id=m["resource_id"],
-        snapshot=snapshot,
+        snapshot=_released_snapshot(source, snapshot),
         audit_id=m["audit_id"],
     )
 
@@ -3505,11 +3552,9 @@ async def query_history(
             tenant.
         since: Optional lower bound on ``valid_from``. Inclusive.
         until: Optional upper bound on ``valid_from``. Inclusive.
-        include_edges: When ``True``, also walk every history row for
-            edges incident to the anchor (joined via the inner
-            subquery on ``graph_edge.from_node_id`` /
-            ``graph_edge.to_node_id``). The merged result still
-            orders newest-first.
+        include_edges: When ``True``, also walk the history rows of edges
+            incident to the anchor, newest-first with the node rows; with
+            ``TOPOLOGY_ESTATE_GRAPH`` off, without the rows of stitched edges.
         limit: Hard cap on returned rows (1..``_MAX_HISTORY_ROWS``).
             Defaults to the ceiling because per-resource history is
             bounded by retention; tighter caps would silently
@@ -3549,6 +3594,7 @@ async def query_history(
             "until": until,
             "until_marker": "x" if until is not None else None,
             "limit": limit,
+            "show_stitched_marker": _show_stitched_marker(),
         }
         node_result = await session.execute(_HISTORY_NODE_SQL, bind_params)
         node_rows = [_row_to_history_entry(row, "node") for row in node_result.fetchall()]
@@ -3756,6 +3802,18 @@ _DIFF_EDGE_SQL = text(
         WHERE h.tenant_id = :tenant_id
           AND h.valid_from > :ts1
           AND h.valid_from <= :ts2
+          AND (
+              CAST(:show_stitched_marker AS text) IS NOT NULL
+              OR NOT (
+                  COALESCE(h.snapshot->'after'->>'source', h.snapshot->'before'->>'source', '')
+                      = 'auto'
+                  AND COALESCE(
+                      h.snapshot->'after'->>'discovered_by',
+                      h.snapshot->'before'->>'discovered_by',
+                      ''
+                  ) = 'stitcher'
+              )
+          )
     ),
     grouped AS (
         SELECT
@@ -4115,6 +4173,7 @@ async def query_diff(
         "tenant_id": operator.tenant_id,
         "ts1": ts1,
         "ts2": ts2,
+        "show_stitched_marker": _show_stitched_marker(),
         # Bound the fetch at the SQL layer to the first
         # ``_DIFF_HARD_CAP + 1`` distinct resources per side (#987) so a
         # wide window cannot materialise the whole history slice in

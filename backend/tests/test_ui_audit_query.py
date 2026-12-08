@@ -932,3 +932,172 @@ def test_audit_pages_read_only_forbidden_403_no_rows(path: str) -> None:
     assert response.status_code == 403, response.text
     assert response.json() == {"detail": "operator_required"}
     assert "hidden.from.readers" not in response.text
+
+
+# ---------------------------------------------------------------------------
+# The one-line summary of a row
+# ---------------------------------------------------------------------------
+
+_SUMMARY_P = '<p class="text-xs leading-snug [overflow-wrap:anywhere] '
+
+
+def _results_body() -> str:
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        response = _authenticated_client(session_id).get("/ui/audit/results")
+    assert response.status_code == 200, response.text
+    return response.text
+
+
+def _summary_lines(body: str) -> list[str]:
+    """Each summary paragraph as ``<tone class>|<text>``."""
+    lines = []
+    for chunk in body.split(_SUMMARY_P)[1:]:
+        tone, rest = chunk.split('">', 1)
+        lines.append(f"{tone}|{rest.split('</p>', 1)[0].strip()}")
+    return lines
+
+
+def test_audit_list_shows_no_summary_for_a_row_the_drawer_withholds() -> None:
+    """An ``audit.query`` row stored as ``read`` is still withheld, as in the drawer."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_audit_row(
+        tenant_id=_TENANT_A,
+        second=0,
+        op_id="audit.query",
+        op_class="read",
+        payload_extra={"reason": "looking for the operator of a change"},
+    )
+    body = _results_body()
+
+    assert "audit.query" in body
+    assert "looking for the operator of a change" not in body
+    assert _summary_lines(body) == []
+
+
+def test_audit_list_shows_the_stored_error_code_of_a_failed_row_in_red() -> None:
+    """The dispatcher stores the error under ``payload["error"]``; the list reads it."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_audit_row(
+        tenant_id=_TENANT_A,
+        second=0,
+        op_id="vsphere.vm.poweron",
+        op_class="write",
+        status_code=502,
+        payload_extra={"error": {"error_code": "upstream_unreachable"}},
+    )
+    body = _results_body()
+
+    assert _summary_lines(body) == ["text-error|upstream_unreachable"]
+
+
+def test_audit_list_shows_the_reason_of_an_approved_row_as_plain_text() -> None:
+    """A ``reason`` on a successful decision row is not shown in red."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_audit_row(
+        tenant_id=_TENANT_A,
+        second=0,
+        op_id="vsphere.vm.poweron",
+        op_class="write",
+        status_code=200,
+        payload_extra={"reason": "covered by a standing grant"},
+    )
+    body = _results_body()
+
+    assert _summary_lines(body) == ["text-muted|covered by a standing grant"]
+    assert "text-error" not in body
+
+
+def _seed_denied_row(second: int, reason_code: str, reason: str) -> None:
+    _seed_audit_row(
+        tenant_id=_TENANT_A,
+        second=second,
+        op_id="vsphere.vm.poweron",
+        op_class="write",
+        status_code=403,
+        payload_extra={
+            "error": {"error_code": "denied", "reason_code": reason_code, "reason": reason}
+        },
+    )
+
+
+def test_audit_list_tells_a_missing_role_from_a_refused_grant() -> None:
+    """A denied row shows its reason code and reason, not only ``denied``."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_denied_row(0, "role_insufficient", "the role Reader cannot change targets")
+    _seed_denied_row(1, "agent_grant_denied", "no grant covers this target")
+    body = _results_body()
+
+    assert sorted(_summary_lines(body)) == [
+        "text-error|denied (agent_grant_denied): no grant covers this target",
+        "text-error|denied (role_insufficient): the role Reader cannot change targets",
+    ]
+
+
+def test_audit_presets_keep_the_full_page_address() -> None:
+    """The results fragment pushes ``/ui/audit?...``, and that address opens the full page."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        fragment = client.get(
+            "/ui/audit/results",
+            params={"since": "24h", "target": "", "result_status": "error"},
+        )
+        pushed = fragment.headers["HX-Push-Url"]
+        page = client.get(pushed)
+        more = client.get("/ui/audit/results", params={"since": "24h", "partial": "rows"})
+
+    assert fragment.status_code == 200, fragment.text
+    assert pushed == "/ui/audit?result_status=error&since=24h"
+    assert page.status_code == 200, page.text
+    assert 'id="audit-filter-form"' in page.text
+    assert 'value="24h"' in page.text.split('x-ref="sinceInput"', 1)[1].split("/>", 1)[0]
+    # "Load more" appends rows and leaves the address as it is.
+    assert "HX-Push-Url" not in more.headers
+
+
+def test_audit_time_buttons_follow_the_since_value() -> None:
+    """The highlighted time button is bound to the Since value, also after a manual edit."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        response = _authenticated_client(session_id).get("/ui/audit?since=24h")
+    assert response.status_code == 200, response.text
+    body = response.text
+
+    form = body.split('id="audit-filter-form"', 1)[1].split(">", 1)[0]
+    assert "this.since = this.$refs.sinceInput ? this.$refs.sinceInput.value : ''" in form
+    assert "this.since = el.value;" in form
+    for preset in ("1h", "24h", "7d", "30d"):
+        button = body.split(f'data-since-preset="{preset}"', 1)[0].rsplit("<button", 1)[1]
+        assert f":class=\"since === '{preset}' ? 'btn-primary'" in button
+        # No server-side highlight that a click could leave behind.
+        assert "btn-primary" not in button.split(":class=", 1)[0]
+    since_input = body.split('x-ref="sinceInput"', 1)[1].split("/>", 1)[0]
+    assert 'x-on:input="since = $event.target.value"' in since_input
+    assert 'value="24h"' in since_input
+
+
+def test_audit_address_keeps_a_filter_value_with_spaces() -> None:
+    """A reload of the pushed address shows the same rows as the filter answer."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_audit_row(
+        tenant_id=_TENANT_A, second=0, op_id="vsphere.vm.of.op.actor", operator_sub="op actor"
+    )
+    _seed_audit_row(
+        tenant_id=_TENANT_A, second=1, op_id="vsphere.vm.of.actor", operator_sub="actor"
+    )
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        fragment = client.get("/ui/audit/results", params={"principal": " actor"})
+        pushed = fragment.headers["HX-Push-Url"]
+        page = client.get(pushed)
+
+    assert fragment.status_code == 200, fragment.text
+    assert page.status_code == 200, page.text
+    assert pushed == "/ui/audit?principal=+actor"
+    for body in (fragment.text, page.text):
+        assert "vsphere.vm.of.op.actor" in body
+        assert "vsphere.vm.of.actor" not in body

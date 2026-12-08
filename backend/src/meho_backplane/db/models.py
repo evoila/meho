@@ -2534,10 +2534,11 @@ class SpecProvenance(Base):
 
     Columns:
 
-    * ``uri`` — the audit label exactly as the operator presented it
-      (``spec:`` / ``https://`` / ``file:///`` / ``docs:`` form
-      preserved). It is *not* a trust signal on its own; ``origin`` +
-      ``sha256`` are.
+    * ``uri`` — the stored form of the source
+      (:func:`~meho_backplane.operations.ingest.spec_address.stored_spec_address`):
+      a label as typed, or a web address without its name and password,
+      query and fragment, with a mark in their place. It is *not* a trust
+      signal on its own; ``origin`` + ``sha256`` are.
     * ``sha256`` — hex digest over the **raw spec bytes** (fetched body
       or uploaded content), computed at the ``_load_spec_bytes`` trust
       boundary before any YAML/JSON decode. Different content under the

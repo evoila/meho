@@ -1,18 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Tests for Alembic migration ``0204_topology_identity_and_sensor_link``.
+"""Tests for Alembic migration ``0205_topology_identity_and_sensor_link``.
 
 The migration creates the ``graph_node_identity`` table (with its uniqueness
 and lookup indexes plus key_type / key_value CHECK constraints) and adds the
 nullable ``sensor.graph_node_id`` FK column and index. The tests check:
 
-* ``upgrade`` from ``0203`` creates ``graph_node_identity`` with its columns,
+* ``upgrade`` from ``0204`` creates ``graph_node_identity`` with its columns,
   indexes, foreign keys, and CHECK constraints, and adds ``sensor.graph_node_id``
   (defaulting to ``NULL`` on pre-existing ``sensor`` rows without losing data).
 * CHECK constraints on ``graph_node_identity`` accept valid lowercase keys and
   refuse uppercase / out-of-range values.
-* ``downgrade`` back to ``0203`` drops ``sensor.graph_node_id``, its index/FK,
+* ``downgrade`` back to ``0204`` drops ``sensor.graph_node_id``, its index/FK,
   and ``graph_node_identity`` while preserving existing ``sensor`` rows.
 * ``upgrade -> downgrade -> upgrade`` round-trips cleanly.
 """
@@ -34,8 +34,8 @@ from meho_backplane.db.engine import reset_engine_for_testing
 from meho_backplane.db.migrations import alembic_config
 from meho_backplane.settings import get_settings
 
-_REVISION = "0204"
-_DOWN_REVISION = "0203"
+_REVISION = "0205"
+_DOWN_REVISION = "0204"
 
 _IDENTITY_COLUMNS = {"id", "tenant_id", "node_id", "key_type", "key_value", "last_seen"}
 _IDENTITY_INDEXES = {
@@ -52,7 +52,7 @@ _IDENTITY_CHECKS = {
 @pytest.fixture
 def alembic_cfg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[tuple[Config, str]]:
     """Pin env, reset caches, return an Alembic config + sync URL."""
-    db_path = tmp_path / "migration_0204.db"
+    db_path = tmp_path / "migration_0205.db"
     async_url = f"sqlite+aiosqlite:///{db_path}"
     sync_url = f"sqlite:///{db_path}"
     monkeypatch.setenv("DATABASE_URL", async_url)
@@ -90,8 +90,8 @@ def _seed_tenant_node_and_sensor(sync_url: str) -> tuple[str, str, str]:
     _run(
         sync_url,
         "INSERT INTO tenant (id, slug, name, created_at) "
-        "VALUES (:id, :slug, 'Migration 0204 Tenant', CURRENT_TIMESTAMP)",
-        {"id": tenant_id, "slug": f"m0204-{tenant_id[:8]}"},
+        "VALUES (:id, :slug, 'Migration 0205 Tenant', CURRENT_TIMESTAMP)",
+        {"id": tenant_id, "slug": f"m0205-{tenant_id[:8]}"},
     )
     _run(
         sync_url,

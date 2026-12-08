@@ -66,7 +66,9 @@ from meho_backplane.operations.approval_queue import (
     get_request,
     list_pending,
 )
+from meho_backplane.operations.approved_reveal import SHOW_VALUE_STEP
 from meho_backplane.operations.platform_admin_card import card_for_reader
+from meho_backplane.operations.reveal_console_only import REVEAL_RULE_TEXT
 from meho_backplane.settings import get_settings
 
 #: Canonical op ids — same as the REST routes for transport-independent audit rows.
@@ -431,7 +433,8 @@ register_mcp_tool(
             "would do) so an operator can decide before approving. "
             "`reveal_secret: true` means the requester asked for the "
             "hidden values of the answer. Approving runs nothing: the "
-            "operation runs once, when the requester gets the values. "
+            f"operation runs once, when the requester {SHOW_VALUE_STEP}. "
+            f"{REVEAL_RULE_TEXT} "
             "Cross-tenant / absent ids return approval_request_not_found. "
             "Pass either `approval_request_id` (canonical name) "
             "or the deprecated `id` alias."

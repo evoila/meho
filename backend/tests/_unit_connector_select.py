@@ -160,6 +160,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_declared_reads_send_no_change.py",
     # Who may get secret values back, read from every module in the package.
     "tests/cross/test_reveal_console_only_source.py",
+    # Texts about ``reveal_secret``, read from every module in the package.
+    "tests/cross/test_reveal_secret_texts.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

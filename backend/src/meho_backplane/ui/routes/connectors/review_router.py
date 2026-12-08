@@ -15,6 +15,7 @@ Route inventory::
     GET   /ui/connectors/registry/{connector_id}/review
     GET   /ui/connectors/registry/{connector_id}/review/groups/{group_key}
     GET   /ui/connectors/registry/{connector_id}/review/waiting-groups
+    GET   /ui/connectors/registry/{connector_id}/review/ungrouped
     POST  /ui/connectors/registry/{connector_id}/review/groups/{group_key}/confirm-attributes
     POST  /ui/connectors/registry/{connector_id}/review/confirm-groups
     PATCH /ui/connectors/registry/{connector_id}/operations/{op_id:path}
@@ -53,10 +54,11 @@ from __future__ import annotations
 
 from functools import partial
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.operations.ingest.connector_copies import CopyName
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
     require_ui_operator,
@@ -71,6 +73,7 @@ from meho_backplane.ui.routes.connectors.operator import (
 from meho_backplane.ui.routes.connectors.review_attributes import submit_confirm
 from meho_backplane.ui.routes.connectors.review_bulk import (
     GROUP_CONFIRMED_EVENT,
+    render_ungrouped_operations,
     render_waiting_groups,
     submit_bulk_confirm,
 )
@@ -98,6 +101,10 @@ _require_operator_dep = Depends(require_ui_operator)
 _require_session_dep = Depends(require_ui_session)
 _role_probe_dep = Depends(resolve_role_probe)
 _require_admin_dep = Depends(resolve_operator_or_403)
+#: The copy the person picked in the drawer (``tenant``, ``builtin``,
+#: ``legacy``): the ``prefer`` value of the REST review read. Left out, an id
+#: stored in more than one copy answers ``409``.
+_prefer_query = Query(default=None)
 
 
 async def _drawer_handler(
@@ -105,6 +112,7 @@ async def _drawer_handler(
     connector_id: str,
     session_ctx: UISessionContext = _require_session_dep,
     role_probe: OperatorRoleProbe = _role_probe_dep,
+    prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
     """``GET .../{connector_id}/review`` -- the drawer shell (lazy accordion)."""
     operator = await _resolve_operator(session_ctx)
@@ -114,6 +122,7 @@ async def _drawer_handler(
         session_ctx=session_ctx,
         operator=operator,
         is_tenant_admin=role_probe.is_tenant_admin,
+        prefer=prefer,
     )
 
 
@@ -123,6 +132,7 @@ async def _group_body_handler(
     group_key: str,
     session_ctx: UISessionContext = _require_session_dep,
     role_probe: OperatorRoleProbe = _role_probe_dep,
+    prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
     """``GET .../{connector_id}/review/groups/{group_key}`` -- one group's ops."""
     operator = await _resolve_operator(session_ctx)
@@ -133,6 +143,7 @@ async def _group_body_handler(
         session_ctx=session_ctx,
         operator=operator,
         is_tenant_admin=role_probe.is_tenant_admin,
+        prefer=prefer,
     )
 
 
@@ -158,6 +169,7 @@ async def _edit_handler(
     reason: str | None = Form(default=None, max_length=MAX_REASON_CHARS),
     session_ctx: UISessionContext = _require_operator_dep,
     operator: Operator = _require_admin_dep,
+    prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
     """``PATCH .../{connector_id}/operations/{op_id:path}`` -- one per-op edit."""
     # FastAPI hands an EMPTY form value (``requires_approval=``) to the
@@ -180,6 +192,7 @@ async def _edit_handler(
         session_ctx=session_ctx,
         operator=operator,
         reason=reason,
+        prefer=prefer,
     )
 
 
@@ -189,6 +202,7 @@ async def _confirm_handler(
     group_key: str,
     session_ctx: UISessionContext = _require_session_dep,
     role_probe: OperatorRoleProbe = _role_probe_dep,
+    prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
     """``POST .../{connector_id}/review/groups/{group_key}/confirm-attributes``.
 
@@ -209,6 +223,7 @@ async def _confirm_handler(
         group_key=group_key,
         operator=operator,
         require_read_role=partial(_require_operator_role, operator),
+        prefer=prefer,
     )
     if panel is not None:
         return panel
@@ -219,6 +234,7 @@ async def _confirm_handler(
         session_ctx=session_ctx,
         operator=operator,
         is_tenant_admin=role_probe.is_tenant_admin,
+        prefer=prefer,
     )
     response.headers["HX-Trigger"] = GROUP_CONFIRMED_EVENT
     return response
@@ -236,6 +252,7 @@ async def _waiting_groups_handler(
     request: Request,
     connector_id: str,
     session_ctx: UISessionContext = _require_session_dep,
+    prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
     """``GET .../{connector_id}/review/waiting-groups`` -- the "not confirmed" table."""
     operator = await _resolve_operator(session_ctx)
@@ -245,6 +262,20 @@ async def _waiting_groups_handler(
         session_ctx=session_ctx,
         operator=operator,
         can_confirm=_can_confirm(operator),
+        prefer=prefer,
+    )
+
+
+async def _ungrouped_handler(
+    request: Request,
+    connector_id: str,
+    session_ctx: UISessionContext = _require_session_dep,
+    prefer: CopyName | None = _prefer_query,
+) -> HTMLResponse:
+    """``GET .../{connector_id}/review/ungrouped`` -- the imported operations in no group."""
+    operator = await _resolve_operator(session_ctx)
+    return await render_ungrouped_operations(
+        request, connector_id=connector_id, operator=operator, prefer=prefer
     )
 
 
@@ -252,13 +283,15 @@ async def _bulk_confirm_handler(
     request: Request,
     connector_id: str,
     session_ctx: UISessionContext = _require_session_dep,
+    prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
-    """``POST .../{connector_id}/review/confirm-groups`` -- confirm the ticked groups.
+    """``POST .../{connector_id}/review/confirm-groups`` -- confirm the ticked lines.
 
     The route checks the read role of the drawer first. The service checks
     the person, the role and every ticked group before it stores anything.
-    The ticked groups are read from the form, so this route takes no
-    dependency that FastAPI could read as the body.
+    The ticked groups and the ticked line of the operations in no group
+    are read from the form, so this route takes no dependency that FastAPI
+    could read as the body. The picked copy comes in the query string.
     """
     operator = await _resolve_operator(session_ctx)
     form = await request.form()
@@ -266,9 +299,11 @@ async def _bulk_confirm_handler(
         request,
         connector_id=connector_id,
         ticked=[value for value in form.getlist("group") if isinstance(value, str)],
+        ungrouped=[value for value in form.getlist("ungrouped") if isinstance(value, str)],
         session_ctx=session_ctx,
         operator=operator,
         can_confirm=_can_confirm(operator),
+        prefer=prefer,
     )
 
 
@@ -335,6 +370,13 @@ def build_review_router() -> APIRouter:
         _waiting_groups_handler,
         methods=["GET"],
         name="ui_connectors_registry_review_waiting_groups",
+        response_class=HTMLResponse,
+    )
+    router.add_api_route(
+        "/ui/connectors/registry/{connector_id}/review/ungrouped",
+        _ungrouped_handler,
+        methods=["GET"],
+        name="ui_connectors_registry_review_ungrouped",
         response_class=HTMLResponse,
     )
     router.add_api_route(

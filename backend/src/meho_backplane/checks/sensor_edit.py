@@ -48,6 +48,7 @@ from meho_backplane.checks.schemas import (
     _NAME_MAX_LENGTH,
     _OP_ID_MAX_LENGTH,
     _TIMEZONE_MAX_LENGTH,
+    OMIT_WHEN_UNSET,
     SensorCreate,
     SensorParams,
     SensorRead,
@@ -126,9 +127,11 @@ class SensorUpdate(BaseModel):
     cron_expr: Annotated[str, Field(min_length=1, max_length=_CRON_EXPR_MAX_LENGTH)] | None = None
     timezone: Annotated[str, Field(min_length=1, max_length=_TIMEZONE_MAX_LENGTH)] | None = None
     severity: SensorSeverity | None = None
-    graph_node_id: uuid.UUID | None = None
-    graph_node: Annotated[str, Field(min_length=1, max_length=256)] | None = None
-    clear_graph_node: bool | None = None
+    graph_node_id: Annotated[uuid.UUID | None, Field(json_schema_extra=OMIT_WHEN_UNSET)] = None
+    graph_node: Annotated[
+        str | None, Field(min_length=1, max_length=256, json_schema_extra=OMIT_WHEN_UNSET)
+    ] = None
+    clear_graph_node: Annotated[bool | None, Field(json_schema_extra=OMIT_WHEN_UNSET)] = None
     status: Literal["active", "paused"] | None = None
 
     @model_validator(mode="after")

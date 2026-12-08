@@ -69,6 +69,7 @@ from jinja2 import (
 from starlette.requests import Request
 
 from meho_backplane.connector_packages import installed_connector_packages
+from meho_backplane.operations.approved_reveal import SHOW_VALUE_STEP
 from meho_backplane.policy.switches import custom_policy_on
 from meho_backplane.sandbox_mode import sandbox_mode_active
 from meho_backplane.settings import get_settings
@@ -160,6 +161,9 @@ def get_jinja_env() -> Environment:
         # set once at boot, so drawing a page reads no settings.
         _ENV.globals["yolo_banner_on"] = yolo_banner_on
         _ENV.globals["test_mode_banner"] = TEST_MODE_BANNER
+        # What the person who asked does to run an approved request stored
+        # with ``reveal_secret``: the same words as the tool and REST texts.
+        _ENV.globals["show_value_step"] = SHOW_VALUE_STEP
         # Installed connector packages (#5036): the same list GET /version
         # shows, rendered next to the deployed version on the dashboard.
         _ENV.globals["connector_packages"] = installed_connector_packages

@@ -32,12 +32,14 @@ from meho_backplane.connectors.registry import clear_registry, register_connecto
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations._handler_resolve import reset_handler_cache
+from meho_backplane.operations._vendor_text import sends_secret
 from meho_backplane.settings import get_settings
 from tests._freeipa_fixtures import (
     ALL_ANSWERS,
     FREEIPA_VERSION,
     HBACTEST,
     HOST_ROW,
+    error_answer,
     find_answer,
     register,
     run,
@@ -274,3 +276,25 @@ async def test_invalid_params_are_refused_before_any_call(
     assert result.status == "error"
     assert calls == []
     assert login.call_count == 0
+
+
+def test_no_freeipa_operation_counts_as_one_that_sends_a_secret() -> None:
+    secret = [op.op_id for op in FREEIPA_TYPED_OPS if sends_secret(op.op_id, op.tags)]
+    assert secret == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_pwpolicy_read_keeps_freeipas_error_text(
+    _stub_embedding: AsyncMock, session: AsyncSession
+) -> None:
+    await register()
+    missing = error_answer("NotFound", 4001, "admins: password policy not found")
+    result, _, _ = await run(
+        "freeipa.pwpolicy.show", {"group": "admins"}, {"pwpolicy_show": missing}
+    )
+
+    assert result.status == "error"
+    message = result.extras["exception_message"]
+    assert "withheld" not in message
+    assert "NotFound 4001" in message
+    assert "admins: password policy not found" in message

@@ -71,6 +71,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_raw_session
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.db.timestamps import as_utc
 from meho_backplane.targets.high_risk import high_risk_view
 from meho_backplane.targets.never_answered import NEVER_ANSWERED_TEXT, never_answered_ids
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
@@ -120,25 +121,6 @@ class _SortDirection(StrEnum):
 _STALE_THRESHOLD: Final[timedelta] = timedelta(hours=24)
 
 
-def _coerce_utc_aware(ts: datetime) -> datetime:
-    """Normalise *ts* to a tz-aware UTC :class:`datetime`.
-
-    The ``DateTime(timezone=True)`` ORM column round-trips tz-aware
-    on PostgreSQL but the SQLite ``aiosqlite`` driver hands back
-    naive datetimes (the chassis test fixture leaves the connection's
-    ``detect_types`` flag unset; the column is stored as an ISO
-    string and reconstructed without the offset). The handler does
-    timedelta arithmetic between the live "now" (tz-aware) and the
-    row's ``updated_at``, so a naive value raises ``TypeError: can't
-    subtract offset-naive and offset-aware datetimes`` mid-render.
-    Coercing here keeps the substrate dialect-portable without
-    teaching the column shape about the dialect mismatch.
-    """
-    if ts.tzinfo is None:
-        return ts.replace(tzinfo=UTC)
-    return ts
-
-
 def _target_status(target: TargetORM, *, now: datetime) -> Literal["ok", "stale", "never"]:
     """Classify a target's freshness for the table's status column.
 
@@ -156,7 +138,7 @@ def _target_status(target: TargetORM, *, now: datetime) -> Literal["ok", "stale"
     # ORM stores ``updated_at`` tz-aware on PG; on the SQLite test
     # dialect the round-trip drops tzinfo so we coerce here before
     # the comparison.
-    if now - _coerce_utc_aware(target.updated_at) >= _STALE_THRESHOLD:
+    if now - as_utc(target.updated_at) >= _STALE_THRESHOLD:
         return "stale"
     return "ok"
 
@@ -342,7 +324,7 @@ def _render_rows(
                 "vpn_required": t.vpn_required,
                 "high_risk": high_risk,
                 "high_risk_source": high_risk_source,
-                "last_probed_at": _coerce_utc_aware(t.updated_at),
+                "last_probed_at": as_utc(t.updated_at),
                 "status": _target_status(t, now=now),
                 "never_answered": t.id in never_answered,
             }

@@ -74,6 +74,7 @@ from meho_backplane.db.models import (
     GraphHistoryChangeKind,
     GraphNode,
 )
+from meho_backplane.operations._audit import resolve_audit_session_id
 from meho_backplane.operations._handler_resolve import (
     forget_target_if_changed,
     get_or_create_connector_instance,
@@ -1010,7 +1011,8 @@ async def _write_audit(
     The audit row is added to the **same** session as the reconcile so
     the spec's "no success without a committed audit row" invariant
     holds: if the audit insert fails the whole refresh rolls back. No
-    Broadcast event is published (#3758).
+    Broadcast event is published (#3758). The row carries the session of
+    the call: the MCP session, the agent run, or the CLI login session.
     """
     counts = {
         "added_nodes": result.added_nodes,
@@ -1026,6 +1028,7 @@ async def _write_audit(
             event_class=AuditEventClass.OPERATION_EXECUTION,
             occurred_at=datetime.now(UTC),
             operator_sub=operator.sub,
+            agent_session_id=resolve_audit_session_id(),
             tenant_id=operator.tenant_id,
             target_id=target_id,
             method=_AUDIT_METHOD,
@@ -1109,6 +1112,7 @@ async def _apply_reconcile(
         link_counts = await reconcile_links(
             session,
             tenant_id=tenant_id,
+            target_id=target_id,
             discovered_by=discovered_by,
             links=hints.links,
             live_node_key_to_id=live_key_to_id,
@@ -1209,6 +1213,48 @@ def _has_populator(connector_cls: type[Connector]) -> bool:
     return True
 
 
+def _switch_holds_discovery(connector_cls: type[Any]) -> bool:
+    """``True`` when *connector_cls* needs ``TOPOLOGY_ESTATE_GRAPH`` and the switch is off.
+
+    Then MEHO calls no discovery for the target and keeps its saved graph as it is.
+    """
+    if not getattr(connector_cls, "topology_requires_estate_graph_switch", False):
+        return False
+    from meho_backplane.settings import get_settings
+
+    return not get_settings().topology_estate_graph
+
+
+async def _record_held_refresh(
+    operator: Operator,
+    target_id: uuid.UUID,
+    discovered_by: str,
+    started: float,
+) -> RefreshResult:
+    """Write only the audit row of a refresh the switch holds; the graph stays as it is."""
+    result = RefreshResult(
+        target_id=target_id,
+        added_nodes=0,
+        added_edges=0,
+        updated_nodes=0,
+        updated_edges=0,
+        removed_nodes=0,
+        removed_edges=0,
+        duration_ms=(time.perf_counter() - started) * 1000.0,
+        no_populator_for_product=discovered_by,
+        populated_products=_populated_products(),
+    )
+    async with get_sessionmaker()() as session, session.begin():
+        await _write_audit(
+            session=session,
+            audit_id=uuid.uuid4(),
+            operator=operator,
+            target_id=target_id,
+            result=result,
+        )
+    return result
+
+
 def _populated_products() -> tuple[str, ...]:
     """Sorted product slugs whose registered connector ships a populator.
 
@@ -1255,6 +1301,8 @@ async def _invoke_discover_topology(
     :meth:`~meho_backplane.connectors.kubernetes.connector.KubernetesConnector.execute`
     to detect operator-aware typed handlers.
     """
+    if _switch_holds_discovery(type(connector)):
+        return TopologyHints(nodes=(), edges=(), discovered_at=datetime.now(UTC))
     method = connector.discover_topology
     params = inspect.signature(method).parameters
     if "operator" in params:
@@ -1319,11 +1367,13 @@ async def refresh_target_topology(
     # A kept login must follow a change of the target, here as in a dispatch.
     await forget_target_if_changed(target)
     # #2093 — discriminate the two all-zero-count no-op classes. A
-    # connector inheriting the base discover_topology no-op (or gated behind
-    # an off switch) returns an empty snapshot every time; stamping the gap
+    # connector inheriting the base discover_topology no-op
+    # returns an empty snapshot every time; stamping the gap
     # on the result (rather than skipping the reconcile) keeps the refresh
     # semantics intact — the empty snapshot still soft-deletes stale nodes
     # this target adopted earlier, and the audit/broadcast contract is unchanged.
+    if _switch_holds_discovery(connector_cls):
+        return await _record_held_refresh(operator, target_id, discovered_by, started)
     no_populator_for_product: str | None = None
     populated_products: tuple[str, ...] | None = None
     if _has_populator(connector_cls):

@@ -4676,8 +4676,11 @@ async def dispatch(
             if is_draining() and not _approved:
                 _log.info("dispatch_refused_shutting_down", op_id=op_id, operator_sub=operator.sub)
                 return shutting_down_result(op_id)
-            caller_payload: dict[str, Any] = {}
+            # The operation decides whether the row gets a caller block: the row of
+            # an audit query gets none, also when it is still running at shutdown.
+            caller_payload: dict[str, Any] = {"op_id": op_id}
             apply_caller_block(caller_payload, operator)
+            del caller_payload["op_id"]
             with agent_no_grant_log_scope(new=True):
                 async with track_operation(
                     op_id=op_id,

@@ -66,6 +66,11 @@ from meho_backplane.operations.secondary_target_policy import (
     SecondaryTargetWrite,
     secondary_target_refusal,
 )
+from meho_backplane.operations.service_read_scope_schemas import (
+    ReadScopeEntry,
+    ServiceReadScopeSet,
+)
+from meho_backplane.operations.service_read_scopes import ServiceReadScopeService
 from meho_backplane.policy.agent_rules_plan import PROTECTED_REALM_NOTE
 from meho_backplane.policy.document import document_of, parse_policy_file
 from meho_backplane.settings import get_settings
@@ -512,6 +517,58 @@ async def test_the_check_of_a_second_target_says_both_realm_cases_in_one_line(
     assert "needs approval" in refusal
     assert REALM_NOT_KNOWN in refusal
     assert "rule model:protected_realm_waits" in refusal
+
+
+@pytest.mark.asyncio
+async def test_a_service_login_outside_its_read_scope_is_not_told_that_the_write_runs(
+    keycloak: None,
+) -> None:
+    """The reason without params says what the realm check allows, not that the call runs.
+
+    The service login's read scope names another target. The check of a
+    second target (no params) says that the realm check lets the write pass
+    and that the other checks still apply; the call itself, with params, in
+    an ordinary realm, is refused by the read scope.
+    """
+    del keycloak
+    for realm in ("normal_realm", "master"):
+        await _seed_target(f"kc-{realm.replace('_', '-')}", _REALMS[realm][0], lowered=True)
+    await _store(_AGENTS_UP_TO_DANGEROUS)
+    service = _service()
+    other = await _target("kc-master")
+    await ServiceReadScopeService().set(
+        TENANT,
+        service.sub,
+        "op-admin",
+        ServiceReadScopeSet(entries=[ReadScopeEntry(target_id=other.id)]),
+    )
+    ordinary = await _target("kc-normal-realm")
+    write = SecondaryTargetWrite(
+        connector_id=_CONNECTOR, op_ids=(_STEP,), target_label="Keycloak target"
+    )
+    refusal = await secondary_target_refusal(service, write, ordinary)
+    assert refusal is not None
+    assert REALM_NOT_KNOWN in refusal
+    assert "runs at once" not in refusal
+    assert "the other checks of the call still apply" in refusal
+
+    product, version, impl_id = parse_connector_id(_CONNECTOR)
+    descriptor = await lookup_descriptor(
+        tenant_id=TENANT, product=product, version=version, impl_id=impl_id, op_id=_STEP
+    )
+    assert descriptor is not None
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(host=_HOST).mock(side_effect=_keycloak)
+        verdict, reason = await policy_gate(
+            operator=service,
+            descriptor=descriptor,
+            target=ordinary,
+            connector_id=_CONNECTOR,
+            params=dict(_WRITES[_STEP]),
+            decide_only=True,
+        )
+    assert verdict is PermissionVerdict.DENY, reason
+    assert reason is not None and "read_scope_denied" in reason
 
 
 @pytest.mark.asyncio

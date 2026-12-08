@@ -25,7 +25,8 @@ operation, also a multi-step one.
 The card asks with no params, so it cannot know the realm of a Keycloak
 write. When the policy lets such a write run and only the gate's check
 of the realm makes it wait (rule ``model:protected_realm_waits``), the
-write starts to run in an ordinary realm. The card lists it, with the
+write can start to run in an ordinary realm, when the target's risk level
+allows it (the card asks with no target). The card lists it, with the
 line :data:`PROTECTED_REALM_NOTE`.
 
 It reads the database and writes nothing. The rules themselves are in
@@ -70,8 +71,9 @@ __all__ = ["PROTECTED_REALM_NOTE", "agents_plan"]
 
 #: The line on a card item that runs in an ordinary realm only.
 PROTECTED_REALM_NOTE = (
-    "It starts to run in an ordinary realm. In a protected realm (MEHO's own login "
-    "realm, master, the admin realm of the target) it still waits for a person."
+    "It can start to run in an ordinary realm when the target's risk level allows it. "
+    "In a protected realm (MEHO's own login realm, master, the admin realm of the "
+    "target) it waits for a person."
 )
 
 #: The card's answer for a call that runs in an ordinary realm only.

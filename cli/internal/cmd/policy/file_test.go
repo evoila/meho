@@ -330,8 +330,9 @@ func TestDiffPrintsTheRuleChangesAndWhatRunsAtOnceForEachRole(t *testing.T) {
 }
 
 func TestDiffPrintsTheNoteOfAnOperationThatRunsAtOnce(t *testing.T) {
-	const note = "It starts to run in an ordinary realm. In a protected realm " +
-		"(MEHO's own login realm, master, the admin realm of the target) it still waits for a person."
+	const note = "It can start to run in an ordinary realm when the target's risk level allows it. " +
+		"In a protected realm (MEHO's own login realm, master, the admin realm of the target) " +
+		"it waits for a person."
 	var got seen
 	srv := server(t, 200, `{"preview":true,"ok":true,"scope":"tenant","mistakes":[],"warnings":[],`+
 		`"no_change":false,"file_sha256":"a","based_on":"b","diff":{`+

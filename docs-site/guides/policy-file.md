@@ -470,9 +470,10 @@ agents:
 - `meho policy diff` prints each rule the file adds, changes or removes,
   by name, and for each role the operations that start to run at once.
 - A Keycloak write in the list has a note, in the plan (`note`) and as a
-  second line in `meho policy diff`: it starts to run in an ordinary
-  realm. In a protected realm (MEHO's own login realm, `master`, the
-  admin realm of the target) it still waits for a person.
+  second line in `meho policy diff`: it can start to run in an ordinary
+  realm when the target's risk level allows it. In a protected realm
+  (MEHO's own login realm, `master`, the admin realm of the target) it
+  waits for a person.
 - The install's file never holds `agents`. When a platform admin lowers
   the outer limit, the install's import plan lists each tenant with a rule
   above the new limit (`agents_above_limit`). Only a platform admin who

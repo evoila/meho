@@ -16,7 +16,8 @@ the audit rows:
   row is ``service_agent``. The acting agent counts before the web session;
 * a check of the check runner: ``system``, the kind its login has;
 * a person's token call that MEHO stopped at shutdown: its "unfinished"
-  row keeps the kind, saved when the call started.
+  row keeps the kind, saved when the call started. The unfinished row of
+  an audit query has no caller block, as its finished row.
 
 Fixture values are made up.
 """
@@ -217,15 +218,23 @@ async def test_a_check_of_the_check_runner_writes_system(
 
 
 @pytest.mark.parametrize(
-    ("principal_kind", "kind", "block"),
+    ("principal_kind", "op_id", "kind", "block"),
     [
-        (PrincipalKind.USER, "personal_agent", {"azp": "meho-cli", "tool": "Claude Code"}),
-        (PrincipalKind.SERVICE, "service_agent", None),
+        (
+            PrincipalKind.USER,
+            "demo.slow",
+            "personal_agent",
+            {"azp": "meho-cli", "tool": "Claude Code"},
+        ),
+        (PrincipalKind.SERVICE, "demo.slow", "service_agent", None),
+        # An audit query: its unfinished row gets no caller block either.
+        (PrincipalKind.USER, "audit.loose_rows", "personal_agent", None),
     ],
 )
 async def test_a_call_stopped_at_shutdown_keeps_its_kind(
     monkeypatch: pytest.MonkeyPatch,
     principal_kind: PrincipalKind,
+    op_id: str,
     kind: str,
     block: dict[str, Any] | None,
 ) -> None:
@@ -245,7 +254,7 @@ async def test_a_call_stopped_at_shutdown_keeps_its_kind(
     call_context.run(bind_mcp_tool_name, "Claude Code")
     running = asyncio.create_task(
         dispatcher.dispatch(
-            operator=person, connector_id="demo-1.x", op_id="demo.slow", target=None, params={}
+            operator=person, connector_id="demo-1.x", op_id=op_id, target=None, params={}
         ),
         context=call_context,
     )
@@ -260,7 +269,7 @@ async def test_a_call_stopped_at_shutdown_keeps_its_kind(
             await running
         shutdown_drain.reset_drain_state()
 
-    (row,) = await _rows(path="demo.slow")
+    (row,) = await _rows(path=op_id)
     assert row.payload["result_status"] == "unfinished"
     assert (row.operator_sub, row.caller_kind) == ("person-token", kind)
     assert row.payload.get("caller") == block

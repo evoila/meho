@@ -260,7 +260,9 @@ of `docs-site/guides/policy-file.md`.
   the policy lets such a write run and only the realm check of the gate
   makes it wait (`model:protected_realm_waits`), the list names it with
   the line `note` (`PROTECTED_REALM_NOTE` in `policy/agent_rules_plan.py`):
-  it starts to run in an ordinary realm and waits in a protected realm.
+  it can start to run in an ordinary realm when the target's risk level
+  allows it, and waits in a protected realm. The card asks with no target,
+  so a high-risk target that makes the write wait is not known to it.
   An install plan
   gets `agents_above_limit` (each tenant with a stored rule above the
   file's limit, one warning each) only when there is such a tenant.
@@ -575,9 +577,11 @@ What `decide_call` reads, in this order:
    (MEHO's own login realm, `master`, the admin realm of the target)
    never runs at once, for every kind of caller, with every policy, also
    on a target whose high-risk mark a Platform Admin lowered. It waits for
-   a person, and only a platform admin approves it. Its audit row names
-   the rule `model:protected_realm_waits` with every policy, also when the
-   policy alone makes the call wait (the default policy). A call with no
+   a person, and only a platform admin approves it. For a write without a
+   per-call mark, the audit row names the rule `model:protected_realm_waits`
+   with every policy, also when the policy alone makes the call wait (the
+   default policy). A write with a per-call mark waits on every call, in
+   every realm, and its row names the rule of its per-call wait. A call with no
    params (the import card, the pre-check of a step in a preview, the
    check of a second target) keeps the rule of the policy when the policy
    makes it wait. `meho policy explain` asks with empty params, so the
@@ -585,7 +589,9 @@ What `decide_call` reads, in this order:
    cannot tell the realm: the answer is "wait" under
    `model:protected_realm_waits`, and its reason says both cases in one
    line (`REALM_NOT_KNOWN` in `operations/decide_call.py`): in an ordinary
-   realm it runs at once, in a protected realm a person approves it. The
+   realm the realm check lets it pass and the other checks of the call
+   still apply (for example the read scope of a service login), in a
+   protected realm a person approves it. The
    step pre-check (`preview_step_verdict`) names such steps with that
    line. The step gate and the call have the params, so they give the
    answer for the realm of the call. The check is

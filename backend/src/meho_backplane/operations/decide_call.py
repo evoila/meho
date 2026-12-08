@@ -45,9 +45,12 @@ The order:
    (:func:`~meho_backplane.operations.grant_cover_check.grant_cover_refusal`):
    a Keycloak write in a protected realm (MEHO's own login realm,
    ``master``, the target's admin realm). Such a call never runs at once:
-   no rule, no agent rule and no cover lets it run. It waits for a person
-   and names the rule ``model:protected_realm_waits``, for every kind of
-   caller and every policy file, also when the policy alone makes it wait.
+   no rule, no agent rule and no cover lets it run. It waits for a person.
+   A Keycloak write without a per-call mark names the rule
+   ``model:protected_realm_waits``, for every kind of caller and every
+   policy file, also when the policy alone makes it wait. A write with a
+   per-call mark has no such check: it waits on every call, in every realm,
+   and names the rule of its per-call wait.
    A call with no params (the import card, the pre-check of a step, the
    check of a second target) waits by this check when the policy lets it
    run, and its reason says both cases in one line
@@ -165,9 +168,10 @@ REALM_RULE: Final[str] = "model:protected_realm_waits"
 #: The text of that rule for an asker that gives no params: the policy lets the
 #: call run, and the realm it writes is not known.
 REALM_NOT_KNOWN: Final[str] = (
-    "this check does not know the realm of the write: in an ordinary realm it runs at "
-    "once; in a protected realm (MEHO's own login realm, master, or the admin realm of "
-    "the target) a person approves it"
+    "this check does not know the realm of the write: in an ordinary realm the realm "
+    "check lets it pass, and the other checks of the call still apply; in a protected "
+    "realm (MEHO's own login realm, master, or the admin realm of the target) a person "
+    "approves it"
 )
 
 #: The end of the wait reason of an agent, a service login or a hosted run below the role.

@@ -299,8 +299,9 @@ The preview does not know the params of a step either. A step that is a
 Keycloak write waits only in a protected realm (MEHO's own login realm,
 `master`, the admin realm of the target). When the policy lets such a
 step run, the preview says "waits", and the reason names the step and
-says both cases in one line: in an ordinary realm it runs at once, in a
-protected realm a person approves it. Both
+says both cases in one line: in an ordinary realm the realm check lets
+it pass and the other checks of the call still apply, in a protected
+realm a person approves it. Both
 surfaces stay `OPERATOR`-gated at the route / tool layer.
 
 ## Envelope shape

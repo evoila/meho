@@ -3894,7 +3894,7 @@ type BodyUiConnectorsRegistryIngestSubmitUiConnectorsRegistryIngestPost struct {
 type BodyUiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdReviewOperationPatch struct {
 	CustomDescription *string `json:"custom_description"`
 	IsEnabled         *string `json:"is_enabled"`
-	OpId              *string `json:"op_id"`
+	OpId              string  `json:"op_id"`
 	Reason            *string `json:"reason"`
 	RequiresApproval  *string `json:"requires_approval"`
 	SafetyLevel       *string `json:"safety_level"`

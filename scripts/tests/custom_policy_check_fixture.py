@@ -198,6 +198,20 @@ def post_row(
     }
 
 
+#: The address of the console's edit of one operation of the connector k8s.
+CONSOLE_EDIT_PATH = "/ui/connectors/registry/k8s/review/operation"
+
+
+def console_edit_row(
+    step: str, op: str, sub: str = "admin-0", status_code: int = 400, connector: str = "k8s"
+) -> dict[str, Any]:
+    """The audit row of the console's edit of one operation: it names the connector and the op."""
+    path = f"/ui/connectors/registry/{connector}/review/operation"
+    row = post_row(step, path, sub, status_code, "PATCH")
+    row["payload"] = {"review_connector_id": connector, "review_op_id": op}
+    return row
+
+
 def edit_row(
     step: str,
     op: str,
@@ -386,12 +400,7 @@ def _person_steps(a: dict[str, dict[str, Any]]) -> None:
     a["c6-agent-approve-rows"] = rows(
         post_row("c6-agent-approve", "/api/v1/approvals/req-harmless/approve", "agent-1", 403)
     )
-    a["c8-console-rows"] = rows(
-        post_row(
-            "c8-console", "/ui/connectors/registry/k8s/review/operation", "admin-0", 400,
-            "PATCH",
-        )
-    )  # fmt: skip
+    a["c8-console-rows"] = rows(console_edit_row("c8-console", "k8s.annotate"))
     a["c8-edits"] = rows()
     a["c8-level"] = preview("caution", "h-c8")
     a["c8-token"] = {

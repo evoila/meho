@@ -22,9 +22,11 @@ Route inventory::
     PATCH /ui/connectors/registry/{connector_id}/review/ungrouped/operation
 
 The routes are console routes: they stay out of the generated API schema.
-The two routes of one operation read the op id from the form field
-``op_id`` of the row, never from the path: a browser and a proxy change
-signs like ``./``, ``//`` and ``%2F`` in a path.
+The two routes of one operation read the op id from the required form
+field ``op_id`` of the row, never from the path: a browser and a proxy
+change signs like ``./``, ``//`` and ``%2F`` in a path. The audit row of
+each of these two requests names the connector and the op id
+(:func:`~meho_backplane.ui.routes.connectors.review_drawer.name_op_in_audit_row`).
 
 Each route asks for what the "enabled / disabled" button of an operation
 row asks for: a console session, the CSRF token, and the Admin role of the
@@ -122,7 +124,7 @@ from meho_backplane.ui.routes.connectors.review_drawer import (
     _validate_connector_id,
     _validate_group_key,
     _validate_op_id,
-    op_id_of_form,
+    name_op_in_audit_row,
     render_group_body,
 )
 from meho_backplane.ui.routes.connectors.review_ungrouped_rows import render_ungrouped_row
@@ -462,7 +464,7 @@ def _refusal_text(exc: HTTPException) -> str:
 async def _op_tenant_setting_handler(
     request: Request,
     connector_id: str,
-    op_id: str | None = Form(default=None),
+    op_id: str = Form(min_length=1),
     enabled: str | None = Form(default=None),
     row: str | None = Form(default=None),
     group: str | None = Form(default=None),
@@ -476,7 +478,7 @@ async def _op_tenant_setting_handler(
     return await submit_op_tenant_setting(
         request,
         connector_id=connector_id,
-        op_id=op_id_of_form(op_id),
+        op_id=op_id,
         enabled=_parse_tenant_setting(enabled),
         shown_group=_parse_shown_group(row, group),
         shown=_parse_shown(shown_default, shown_setting),
@@ -510,7 +512,7 @@ async def _group_tenant_setting_handler(
 async def _ungrouped_switch_handler(
     request: Request,
     connector_id: str,
-    op_id: str | None = Form(default=None),
+    op_id: str = Form(min_length=1),
     is_enabled: str | None = Form(default=None),
     prefer: CopyName | None = _prefer_query,
     session_ctx: UISessionContext = _require_operator_dep,
@@ -520,7 +522,7 @@ async def _ungrouped_switch_handler(
     return await submit_ungrouped_switch(
         request,
         connector_id=connector_id,
-        op_id=op_id_of_form(op_id),
+        op_id=op_id,
         is_enabled=_parse_is_enabled(is_enabled),
         session_ctx=session_ctx,
         operator=operator,
@@ -544,6 +546,7 @@ def build_review_switch_router() -> APIRouter:
         name="ui_connectors_registry_review_op_tenant_setting",
         response_class=HTMLResponse,
         include_in_schema=False,
+        dependencies=[Depends(name_op_in_audit_row)],
     )
     router.add_api_route(
         "/ui/connectors/registry/{connector_id}/review/tenant-setting/groups/{group_key}",
@@ -560,5 +563,6 @@ def build_review_switch_router() -> APIRouter:
         name="ui_connectors_registry_review_ungrouped_switch",
         response_class=HTMLResponse,
         include_in_schema=False,
+        dependencies=[Depends(name_op_in_audit_row)],
     )
     return router

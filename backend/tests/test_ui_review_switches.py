@@ -32,6 +32,8 @@
   drawer shows no tenant switch, and the drawer and the REST routes find
   no connector. An id that two stored connectors have is refused by both,
   and the answer names each connector.
+* The audit row of the request of each control of one operation names the
+  connector and the op id, for a stored edit and for a refused one.
 * A tenant switch of one operation sends the install default and the tenant
   setting its row showed. When the stored state is another one, nothing is
   stored, and the row comes back with the stored state and one line that
@@ -85,6 +87,11 @@ from meho_backplane.operations.ingest.api_schemas import SpecSource
 from meho_backplane.operations.ingest.pipeline import IngestionPipelineService
 from meho_backplane.operations.ingest.ungrouped_confirm import OP_CONFIRM_UNGROUPED_ATTRIBUTES
 from meho_backplane.operations.tenant_operation_settings import OP_TENANT_OPERATION_SETTING
+from meho_backplane.ui.auth import UISessionMiddleware
+from meho_backplane.ui.auth import build_router as build_ui_auth_router
+from meho_backplane.ui.csrf import CSRFMiddleware
+from meho_backplane.ui.routes import build_router as build_ui_router
+from tests import test_ui_connectors_registry_review as registry_review_tests
 from tests._oidc_jwt_helpers import (
     make_rsa_keypair,
     mint_token,
@@ -1877,3 +1884,83 @@ def test_a_click_on_a_row_whose_op_id_has_a_path_sign_changes_only_that_operatio
     # No address of a row holds a part of an op id: the op id travels in the form.
     assert addresses
     assert not [address for address in addresses if "items" in address or "list" in address]
+
+
+# ---------------------------------------------------------------------------
+# The audit row of the request of a control of one operation
+# ---------------------------------------------------------------------------
+
+
+def _app_with_request_audit() -> FastAPI:
+    """The console app of the drawer tests, with the audit row of each request."""
+    app = FastAPI()
+    app.add_middleware(AuditMiddleware)
+    app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(CSRFMiddleware)
+    app.add_middleware(UISessionMiddleware)
+    app.include_router(build_ui_auth_router())
+    app.include_router(build_ui_router())
+    return app
+
+
+def _request_rows() -> list[tuple[str, str, int, object, object]]:
+    """Per request to a control of one operation: method, path, status, connector, op id."""
+    paths = {_EDIT, _SETTING, _SWITCH}
+
+    async def _do() -> list[tuple[str, str, int, object, object]]:
+        async with get_sessionmaker()() as session:
+            rows = await session.execute(
+                select(AuditLog).where(AuditLog.path.in_(paths)).order_by(AuditLog.occurred_at)
+            )
+            return [
+                (
+                    row.method,
+                    row.path,
+                    row.status_code,
+                    row.payload.get("review_connector_id"),
+                    row.payload.get("review_op_id"),
+                )
+                for row in rows.scalars()
+            ]
+
+    return asyncio.run(_do())
+
+
+def test_the_audit_row_of_a_drawer_edit_names_the_connector_and_the_operation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_import()
+    monkeypatch.setattr(registry_review_tests, "_build_app", _app_with_request_audit)
+    admin = _person(monkeypatch, platform_admin=True)
+    try:
+        stored = _send(admin, "PATCH", _EDIT, {**_GROUPED, "is_enabled": "true"})
+        # A risk level that is no risk level: the edit is refused.
+        refused = _send(admin, "PATCH", _EDIT, {**_LOOSE, "safety_level": "no-such-level"})
+        setting = _send(
+            admin,
+            "PUT",
+            _SETTING,
+            {**_GROUPED, "enabled": "off", **_IN_GROUP, **_shown(default=True)},
+        )
+        switch = _send(admin, "PATCH", _SWITCH, {**_LOOSE, "is_enabled": "true"})
+    finally:
+        admin.stop()
+    operator = _person(monkeypatch, TenantRole.OPERATOR)
+    try:
+        no_role = _send(operator, "PATCH", _EDIT, {**_LOOSE, "is_enabled": "false"})
+    finally:
+        operator.stop()
+
+    statuses = [answer.status_code for answer in (stored, refused, setting, switch, no_role)]
+    assert statuses == [200, 400, 200, 200, 403]
+    assert "Edit rejected" in refused.text
+    assert _request_rows() == [
+        ("PATCH", _EDIT, 200, _CONNECTOR_ID, _OP_ID),
+        ("PATCH", _EDIT, 400, _CONNECTOR_ID, _NO_GROUP_OP),
+        ("PUT", _SETTING, 200, _CONNECTOR_ID, _OP_ID),
+        ("PATCH", _SWITCH, 200, _CONNECTOR_ID, _NO_GROUP_OP),
+        ("PATCH", _EDIT, 403, _CONNECTOR_ID, _NO_GROUP_OP),
+    ]
+    # The refused edits changed nothing.
+    assert _enabled(None, _NO_GROUP_OP)
+    assert [entry["op_id"] for entry in _audit(OP_EDIT_OP)] == [_OP_ID, _NO_GROUP_OP]

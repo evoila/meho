@@ -2230,8 +2230,12 @@ itself only. Other tenants keep the install default.
   browser and a proxy change signs like `./`, `//` and `%2F` in the path
   of an address, and the path of an imported API can hold any of them.
   In the form the op id reaches the server as the row has it, so a click
-  on a row changes the operation of that row and no other one. A request
-  without `op_id` gets `422`. The row or
+  on a row changes the operation of that row and no other one. `op_id` is
+  a required form field: a request without it gets `422`, and the API
+  file names it as required for the per-op edit. The path of such a
+  request names no operation, so the audit row of the request holds two
+  fields of its own: `review_connector_id` and `review_op_id`
+  (`name_op_in_audit_row`, also on a refused request). The row or
   the group body renders again after the click. A switch that can turn
   an operation on asks first, like the "disabled" button of a row. The
   routes need the Admin role of the tenant, like the per-op edit. They

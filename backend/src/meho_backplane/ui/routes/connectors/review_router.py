@@ -34,9 +34,11 @@ Route-ordering contract (first-match-wins)
 
 ``connector_id`` (``<impl_id>-<version>``) and ``group_key`` (snake_case,
 max 64) are slash-free, so they use plain string path params. No route
-takes an op id in its path: the per-op PATCH reads it from the form field
-``op_id`` of the row, so an op id with a ``./``, a ``//`` or a ``%2F`` in
-it reaches the server as the row has it.
+takes an op id in its path: the per-op PATCH reads it from the required
+form field ``op_id`` of the row, so an op id with a ``./``, a ``//`` or a
+``%2F`` in it reaches the server as the row has it. The audit row of the
+request names the connector and the op id
+(:func:`~meho_backplane.ui.routes.connectors.review_drawer.name_op_in_audit_row`).
 
 The umbrella :func:`~meho_backplane.ui.routes.connectors.build_router`
 includes this router **before** the ``GET /ui/connectors/{name}`` detail
@@ -81,7 +83,7 @@ from meho_backplane.ui.routes.connectors.review_drawer import (
     GROUP_KEY_MAX,
     _require_operator_role,
     _require_review_role,
-    op_id_of_form,
+    name_op_in_audit_row,
     render_group_body,
     render_review_drawer,
     submit_op_edit,
@@ -150,8 +152,9 @@ async def _group_body_handler(
 async def _edit_handler(
     request: Request,
     connector_id: str,
-    # The op id of the row, as a form field: never a part of the path.
-    op_id: str | None = Form(default=None),
+    # The op id of the row, as a form field: never a part of the path. It
+    # is required: a request without it names no operation and gets 422.
+    op_id: str = Form(min_length=1),
     # ``Form(default=None)`` (not ``Form(...)``) so an omitted field flows
     # to the handler as "no edit to this field" rather than tripping
     # FastAPI's own raw-body 422 -- the review drawer owns the per-field
@@ -181,7 +184,7 @@ async def _edit_handler(
     return await submit_op_edit(
         request,
         connector_id=connector_id,
-        op_id=op_id_of_form(op_id),
+        op_id=op_id,
         custom_description=custom_description,
         safety_level=safety_level,
         requires_approval=_parse_flag(
@@ -392,5 +395,6 @@ def build_review_router() -> APIRouter:
         methods=["PATCH"],
         name="ui_connectors_registry_op_edit",
         response_class=HTMLResponse,
+        dependencies=[Depends(name_op_in_audit_row)],
     )
     return router

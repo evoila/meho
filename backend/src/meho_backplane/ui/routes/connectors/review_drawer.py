@@ -48,8 +48,10 @@ string path params. ``op_id`` is the natural key ``f"{method}:{path}"``
 API can hold any sign: ``./``, ``//``, ``%2F``, ``?``, ``#``. A browser
 and a proxy change such signs in the path of a URL, so no route of the
 drawer takes an op id as a part of its path. Every control of a row sends
-the op id as the form field ``op_id`` (:func:`op_id_of_form`), and this
-module passes it straight through to ``apply_op_edit``.
+the op id as the required form field ``op_id``, and this module passes it
+straight through to ``apply_op_edit``. The path of such a request names no
+operation, so the audit row of the request holds the connector and the op
+id as fields of its own (:func:`name_op_in_audit_row`).
 
 Governance footgun
 ------------------
@@ -102,7 +104,7 @@ __all__ = [
     "GROUP_KEY_MAX",
     "OP_ID_MAX",
     "REVIEW_EDIT_REFUSED_HEADER",
-    "op_id_of_form",
+    "name_op_in_audit_row",
     "render_group_body",
     "render_op_row",
     "render_review_drawer",
@@ -167,15 +169,26 @@ def _validate_op_id(op_id: str) -> None:
         raise HTTPException(status_code=404, detail=f"operation {op_id!r} not found")
 
 
-def op_id_of_form(op_id: str | None) -> str:
-    """The op id a control of a row sent in its form field ``op_id``.
+async def name_op_in_audit_row(request: Request, connector_id: str) -> None:
+    """Put the connector and the op id of a row's control into the audit row of its request.
 
-    Every control of a row sends it; a request without one is hand-made
-    and gets ``422``.
+    A dependency of the three routes of one operation (the edit, the
+    tenant setting, the switch in no group). The path of these requests
+    holds no op id, so the audit row gets the fields ``review_connector_id``
+    and ``review_op_id``. It runs before the role check of the route, so the
+    row of a refused request names its operation too. A value longer than
+    an id can be is left out.
     """
-    if not op_id:
-        raise HTTPException(status_code=422, detail="send op_id: the operation of the row")
-    return op_id
+    form = await request.form()
+    op_id = form.get("op_id")
+    structlog.contextvars.bind_contextvars(
+        audit_review_connector_id=(
+            connector_id if 0 < len(connector_id) <= CONNECTOR_ID_MAX else None
+        ),
+        audit_review_op_id=(
+            op_id if isinstance(op_id, str) and 0 < len(op_id) <= OP_ID_MAX else None
+        ),
+    )
 
 
 async def _tenant_switches_reach(
@@ -627,8 +640,8 @@ async def submit_op_edit(
 
     Builds an :class:`EditOpBody` from the submitted controls and calls
     :func:`apply_op_edit` in-process (TENANT_ADMIN -- the route gates
-    it). The ``op_id`` is the form field of the row
-    (:func:`op_id_of_form`) and is passed straight through.
+    it). The ``op_id`` is the form field of the row and is passed straight
+    through.
 
     On success the response's ``warnings`` (the ``unreplaced_auto_shim``
     enable-time advisory) ride into the re-rendered row -- the edit landed,

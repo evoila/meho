@@ -228,13 +228,27 @@ _FILE_WRITE_LOCK_WAIT_S: int = 5
 #: script ends a check that runs longer. MEHO waits 60 seconds for the script
 #: (``run_remote_bash_with_sudo``). The longest script run is the wait for the
 #: lock, this limit and :data:`_FILE_WRITE_CHECK_STOP_WAIT_S`: 5 + 40 + 5
-#: seconds. That leaves 10 seconds for the sign-in of sudo, the write, the
-#: rollback and the status line.
+#: seconds. The hard stop signal takes up to
+#: :data:`_FILE_WRITE_CHECK_HARD_STOP_ROUNDS` more seconds. That leaves 8
+#: seconds for the sign-in of sudo, the write, the rollback and the status
+#: line.
 _FILE_WRITE_CHECK_LIMIT_S: int = 40
 
 #: Seconds the processes of an ended check get to stop after the normal stop
 #: signal (``TERM``). The ones that still run then get the hard one (``KILL``).
 _FILE_WRITE_CHECK_STOP_WAIT_S: int = 5
+
+#: How many times the script looks again, one second apart, for a process of
+#: the check that is left after the hard stop signal.
+_FILE_WRITE_CHECK_HARD_STOP_ROUNDS: int = 2
+
+#: Name of the environment variable that marks the processes of one check. Its
+#: value is new for each run of the write script.
+_FILE_WRITE_CHECK_MARK: str = "MEHO_FILE_WRITE_CHECK"
+
+#: Exit code of the timer when it ended the check and cannot tell that no
+#: process of the check is left.
+_FILE_WRITE_TIMER_NOT_SURE: int = 3
 
 #: Suffix of the sibling backup ``linux.file.write`` writes before replacing an
 #: existing file, so the park-time preview can echo a deterministic path and
@@ -387,6 +401,7 @@ _FILE_WRITE_KEPT_GONE = "===MEHO_WRITE_KEPT_GONE==="
 _FILE_WRITE_CONTROL_SIGN = "===MEHO_WRITE_CONTROL_SIGN==="
 _FILE_WRITE_ROOT_NOT_THERE = "===MEHO_WRITE_ROOT_NOT_THERE==="
 _FILE_WRITE_CHECK_TIMED_OUT = "===MEHO_WRITE_CHECK_TIMED_OUT==="
+_FILE_WRITE_CHECK_MAY_RUN = "===MEHO_WRITE_CHECK_TIMED_OUT_MAY_RUN==="
 _SYSCTL_OK = "===MEHO_SYSCTL_OK==="
 _FW_OK = "===MEHO_FW_OK==="
 _FW_VALIDATE_FAILED = "===MEHO_FW_VALIDATE_FAILED==="
@@ -602,40 +617,85 @@ def _file_write_keep_lines(*, with_check: bool) -> list[str]:
 def _file_write_check_run_lines(limit_s: int) -> list[str]:
     """Script lines that run the check for at most *limit_s* seconds.
 
-    They set ``check_exit``: the exit code of the check, or ``timeout`` when
-    the script ended the check. The check and its timer are two background
-    commands. With job control on (``set -m``), bash gives each of them a
-    process group of its own, so one signal reaches the check and every child
-    process it started. Bash does all of this itself: the lines need no tool
-    such as ``timeout`` or ``setsid``.
+    They set ``check_exit``: the exit code of the check, ``timeout`` when the
+    script ended the check and found no process of it left, or
+    ``timeout_may_run`` when it ended the check and cannot tell that. The
+    check and its timer are two background commands. With job control on
+    (``set -m``), bash gives each of them a process group of its own, so one
+    signal reaches the check and every process in its group.
+
+    A process that the check started can leave that group. So the check also
+    starts with a mark in its environment (:data:`_FILE_WRITE_CHECK_MARK`,
+    with a value that is new for each run), and every process it starts gets
+    the mark from it. ``find_marked`` reads the environment of each process
+    under ``/proc`` and keeps the pid of each one with the mark. It compares
+    only, and prints nothing. Bash does all of this itself: the lines need no
+    tool such as ``timeout``, ``setsid`` or ``grep``.
 
     The timer sleeps for *limit_s* seconds. Then it ends the check: first the
-    normal stop signal (``TERM``), and after
-    :data:`_FILE_WRITE_CHECK_STOP_WAIT_S` seconds the hard one (``KILL``) for
-    what still runs. When the check ends in time, the script stops the timer.
-    A timer that has started to end the check ignores that stop and exits
-    with 0, so its exit code says which of the two happened. Neither the check
-    nor the timer gets the lock (``9<&-``).
+    normal stop signal (``TERM``) for the group and for each marked process,
+    and after :data:`_FILE_WRITE_CHECK_STOP_WAIT_S` seconds the hard one
+    (``KILL``) for what still runs. After the hard signal it looks again, up
+    to :data:`_FILE_WRITE_CHECK_HARD_STOP_ROUNDS` times. When the check ends
+    in time, the script stops the timer. A timer that has started to end the
+    check ignores that stop, so its exit code says what happened: 0 when it
+    ended the check and no marked process is left, and
+    :data:`_FILE_WRITE_TIMER_NOT_SURE` when it cannot tell. It cannot tell
+    when it did not find the mark on the check itself (the host shows no
+    environment under ``/proc``, or the check runs without its mark), or when
+    a marked process is still there after the last hard signal. Neither the
+    check nor the timer gets the lock (``9<&-``).
     """
     return [
-        # Signal $1 to every process of the check, or to the check alone when it has no group.
+        # The dot at the end: no mark is the start of another one.
+        f'mark="{_FILE_WRITE_CHECK_MARK}=$$.$RANDOM.$RANDOM.$RANDOM."',
+        # Signal $1 to the group of the check, or to the check alone when it has no group.
         (
             'signal_check() { kill "-$1" -- "-$check_pid" 2>/dev/null '
             '|| kill "-$1" "$check_pid" 2>/dev/null; }'
         ),
+        # Sets found to the pid of each process that has the mark in its environment.
+        "find_marked() {",
+        "  local f part",
+        '  found=""',
+        "  for f in /proc/[0-9]*/environ; do",
+        # read drops the zero bytes between the entries, so one read takes them all.
+        "    while IFS= read -r -d $'\\001' part || [ -n \"$part\" ]; do",
+        '      case "$part" in *"$mark"*)',
+        '        f="${f%/environ}"; found="$found ${f#/proc/}"; break ;;',
+        "      esac",
+        '    done < "$f"',
+        "  done 2>/dev/null",
+        "}",
+        # Find the marked processes, then signal $1 to the group of the check and to each of them.
+        (
+            'signal_all() { local pid; find_marked; signal_check "$1"; '
+            'for pid in $found; do kill "-$1" "$pid" 2>/dev/null; done; }'
+        ),
         "set -m",
         # The validator writes to stderr, so its output never looks like a status line.
         # It does not get the lock (9<&-): a process it leaves running never holds it.
-        '(cd -- "$start" 2>/dev/null || cd /; exec bash -c "$vcmd") >&2 9<&- &',
+        '(cd -- "$start" 2>/dev/null || cd /; export "$mark"; exec bash -c "$vcmd") >&2 9<&- &',
         "check_pid=$!",
         "(",
         f"  sleep {limit_s}",
         # From here on the timer ends the check, and a stop of the timer does nothing.
         "  trap '' TERM",
-        "  signal_check TERM",
+        "  signal_all TERM",
+        # The check itself has the mark. Without it here, the timer cannot tell what is left.
+        "  sure=0",
+        '  case " $found " in *" $check_pid "*) sure=1 ;; esac',
         f"  left={_FILE_WRITE_CHECK_STOP_WAIT_S}",
-        '  while [ "$left" -gt 0 ] && signal_check 0; do sleep 1; left=$((left - 1)); done',
-        "  signal_check KILL",
+        '  while [ "$left" -gt 0 ]; do',
+        '    signal_check 0 || { find_marked; [ -n "$found" ]; } || break',
+        "    sleep 1; left=$((left - 1))",
+        "  done",
+        f"  left={_FILE_WRITE_CHECK_HARD_STOP_ROUNDS}",
+        '  while signal_all KILL; [ -n "$found" ]; do',
+        f'    [ "$left" -gt 0 ] || exit {_FILE_WRITE_TIMER_NOT_SURE}',
+        "    sleep 1; left=$((left - 1))",
+        "  done",
+        f'  [ "$sure" = 1 ] || exit {_FILE_WRITE_TIMER_NOT_SURE}',
         "  exit 0",
         ") >/dev/null 2>&1 9<&- &",
         "timer_pid=$!",
@@ -643,7 +703,11 @@ def _file_write_check_run_lines(limit_s: int) -> list[str]:
         'wait "$check_pid" 2>/dev/null',
         "check_exit=$?",
         'kill -TERM -- "-$timer_pid" 2>/dev/null || kill -TERM "$timer_pid" 2>/dev/null',
-        'if wait "$timer_pid" 2>/dev/null; then check_exit=timeout; fi',
+        'wait "$timer_pid" 2>/dev/null',
+        'case "$?" in',
+        "  0) check_exit=timeout ;;",
+        f"  {_FILE_WRITE_TIMER_NOT_SURE}) check_exit=timeout_may_run ;;",
+        "esac",
     ]
 
 
@@ -654,7 +718,9 @@ def _file_write_check_lines(validate_command: str, limit_s: int) -> list[str]:
     of the file as ``MEHO_FILE``, for at most *limit_s* seconds
     (:func:`_file_write_check_run_lines`). A check that the script ended
     counts as a failed check: the same lines put the old content back, and
-    the last status line says which of the two it was. The rollback and the
+    the last status line says which of the two it was, and for an ended check
+    also when the script cannot tell that no process of it is left. The
+    rollback and the
     last step work in the real folder. When one of them fails, ``say_kept``
     says when the saved copy is not there.
     """
@@ -680,8 +746,11 @@ def _file_write_check_lines(validate_command: str, limit_s: int) -> list[str]:
         f'    else echo "{_FILE_WRITE_REMOVE_FAILED}"; fi',
         "    exit 5",
         "  fi",
-        f'  if [ "$check_exit" = timeout ]; then echo "{_FILE_WRITE_CHECK_TIMED_OUT}"',
-        f'  else echo "{_FILE_WRITE_VALIDATE_FAILED}"; fi',
+        '  case "$check_exit" in',
+        f'    timeout) echo "{_FILE_WRITE_CHECK_TIMED_OUT}" ;;',
+        f'    timeout_may_run) echo "{_FILE_WRITE_CHECK_MAY_RUN}" ;;',
+        f'    *) echo "{_FILE_WRITE_VALIDATE_FAILED}" ;;',
+        "  esac",
         "  exit 3",
         "fi",
         'if [ -n "$keep" ]; then',
@@ -932,6 +1001,22 @@ _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE: str = (
     "so MEHO ended it and put the old content back (a new file is removed)"
 )
 
+#: The ``error`` of the answer after a check that the script ended, when the
+#: script cannot tell that no process of the check is left. A fixed sentence
+#: too.
+_FILE_WRITE_CHECK_MAY_RUN_SENTENCE: str = (
+    f"the check (validate_command) ran over its time limit of {_FILE_WRITE_CHECK_LIMIT_S} "
+    "seconds, so MEHO ended it and put the old content back (a new file is removed); MEHO "
+    "cannot tell if every process that the check started has ended, so one of them may "
+    "still run on the host"
+)
+
+#: The ``error`` sentence of an ended check, by the status line of the script.
+_FILE_WRITE_ENDED_CHECK_SENTENCES: dict[str, str] = {
+    _FILE_WRITE_CHECK_TIMED_OUT: _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE,
+    _FILE_WRITE_CHECK_MAY_RUN: _FILE_WRITE_CHECK_MAY_RUN_SENTENCE,
+}
+
 #: The next step for the caller, by status line. Each one is a fixed sentence
 #: of MEHO, like the messages above.
 _FILE_WRITE_REMEDIATIONS: dict[str, str] = {
@@ -954,7 +1039,10 @@ def parse_file_write_output(
     rolled back: the old content is back in place, or the new file is removed.
     ``===MEHO_WRITE_CHECK_TIMED_OUT===`` (exit 3) means the same after a check
     that the script ended, and the answer also has the fixed ``error``
-    sentence :data:`_FILE_WRITE_CHECK_TIMED_OUT_SENTENCE`;
+    sentence :data:`_FILE_WRITE_CHECK_TIMED_OUT_SENTENCE`.
+    ``===MEHO_WRITE_CHECK_TIMED_OUT_MAY_RUN===`` (exit 3) means that too, and
+    that the script cannot tell that no process of the check is left: the
+    ``error`` is :data:`_FILE_WRITE_CHECK_MAY_RUN_SENTENCE`;
     ``===MEHO_WRITE_OK===`` means the write landed (and validated, when a
     validate command was supplied).
     Each status is a whole stdout line. ``backup_path`` names the backup only
@@ -982,8 +1070,8 @@ def parse_file_write_output(
             )
     made_backup = backup and _FILE_WRITE_BACKUP_MADE in status
     backup_path = confined_path + _BACKUP_SUFFIX if made_backup else None
-    timed_out = _FILE_WRITE_CHECK_TIMED_OUT in status
-    if timed_out or _FILE_WRITE_VALIDATE_FAILED in status:
+    ended = [text for line, text in _FILE_WRITE_ENDED_CHECK_SENTENCES.items() if line in status]
+    if ended or _FILE_WRITE_VALIDATE_FAILED in status:
         rolled_back: dict[str, Any] = {
             "written": False,
             "path": confined_path,
@@ -991,8 +1079,8 @@ def parse_file_write_output(
             "validated": False,
             "rolled_back": True,
         }
-        if timed_out:
-            rolled_back["error"] = _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE
+        if ended:
+            rolled_back["error"] = ended[0]
         return rolled_back
     if _FILE_WRITE_OK in status and exit_status in (0, None):
         return {
@@ -1872,8 +1960,10 @@ _FILE_WRITE_OP = LinuxOp(
         "the old content back when it fails, also with backup=false, so a bad "
         "config never stays live. "
         f"validate_command may run for {_FILE_WRITE_CHECK_LIMIT_S} seconds: a check "
-        "that runs longer is ended with its child processes, the old content is put "
+        "that runs longer is ended with the processes it started, the old content is put "
         "back as after a failed check, and the answer has an error sentence that says so. "
+        "When MEHO cannot tell if every process of the check has ended, the sentence says "
+        "that one may still run on the host. "
         "An existing file keeps its mode and owner (for example 0644 root:root "
         "stays 0644 root:root); a new file is created 0600, owned by root. "
         "Root runs need sudo_password (or password) in the target's Vault secret. "

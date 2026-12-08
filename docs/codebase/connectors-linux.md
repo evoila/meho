@@ -716,10 +716,22 @@ without a `validate_command`.
 - The `validate_command` does not get the lock. A process that it leaves
   running does not hold it.
 - A `validate_command` may run for 40 seconds: the script ends a check that
-  runs longer, with its child processes (first the normal stop signal, and
-  5 seconds later the hard one for what still runs), puts the old content
+  runs longer, with the processes it started (first the normal stop signal,
+  and 5 seconds later the hard one for what still runs), puts the old content
   back as after a failed check, and the answer has `rolled_back: true` and
   an `error` sentence that says the check did not end in time.
+- The script finds the processes of a check in two ways. One is the process
+  group of the check. The other is a mark in the environment of the check
+  (`MEHO_FILE_WRITE_CHECK`, with a new value for each write): every process
+  that the check starts gets the mark from it, also one that leaves the
+  process group. For the mark, the script reads the environment of the
+  processes under `/proc` with bash alone. It compares only, and it stores
+  and prints nothing.
+- When the script cannot tell that no process of the check is left, the
+  `error` sentence says that one may still run on the host. This is the
+  case when the script does not find the mark on the check itself (the host
+  shows no environment under `/proc`, or the check runs without its mark),
+  or when a marked process is still there after the hard signal.
 - MEHO keeps its own `linux.file.write` calls apart.
 
 **The real folder of the file.** Right after the script has the lock, it

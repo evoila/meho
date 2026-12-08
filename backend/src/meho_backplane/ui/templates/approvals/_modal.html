@@ -1094,18 +1094,26 @@
     >
       {{ icon("shield-check", class="size-5 shrink-0") }}
       <div>
-        <h4 class="text-sm font-semibold">Deciding runs the parked write</h4>
-        <p class="text-xs [overflow-wrap:anywhere]">
-          Approving dispatches <span class="font-mono">{{ request.op_id }}</span>
-          via <span class="font-mono">{{ request.connector_id }}</span>
-          immediately &mdash; there is no un-approve. Denying is terminal; the
-          requester must re-file.
-        </p>
-        {% if request.reveal_secret %}
+        {% if runs_on_approve %}
+          <h4 class="text-sm font-semibold">Deciding runs the parked write</h4>
+          <p class="text-xs [overflow-wrap:anywhere]">
+            Approving dispatches <span class="font-mono">{{ request.op_id }}</span>
+            via <span class="font-mono">{{ request.connector_id }}</span>
+            immediately &mdash; there is no un-approve. Denying is terminal; the
+            requester must re-file.
+          </p>
+        {% else %}
+          <h4 class="text-sm font-semibold">Approving runs nothing</h4>
+          <p class="text-xs [overflow-wrap:anywhere]">
+            <span class="font-mono">{{ request.op_id }}</span>
+            via <span class="font-mono">{{ request.connector_id }}</span>
+            does not run when you approve &mdash; there is no un-approve. Denying
+            is terminal; the requester must re-file.
+          </p>
           <p class="mt-1 text-xs font-semibold [overflow-wrap:anywhere]" data-approval-gate-reveal-secret>
             Approving lets the requester see the hidden values once: the
-            operation runs when they fetch the values, within a short time.
-            The answer shows the secret values in clear text to them only.
+            operation runs once, when the person who asked {{ show_value_step }},
+            within a short time. The value shows in clear text to them only.
           </p>
         {% endif %}
         {% if out_of_order %}

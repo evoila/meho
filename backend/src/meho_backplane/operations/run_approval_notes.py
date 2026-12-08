@@ -8,9 +8,10 @@ credential. A new request that lists one is refused. A request made before
 this rule can still list one: the answer of show and approve names the
 entry in ``entries_that_wait`` when its calls wait for a person, so the
 add-on that asks and the person who approves both see it. A read that
-returns no secret value runs at once and gets no note. A read that shows a
-secret only with ``reveal_secret`` (``vault.kv.read``) gets a note that
-says only those calls wait.
+returns no secret value runs at once and gets no note. A read that hides its
+values unless the call has ``reveal_secret`` (``vault.kv.read``) gets a note
+about those calls only: over a token, the command line or MCP such a call is
+refused and makes no approval request, and from the web console it waits.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import uuid
 from collections.abc import Sequence
 
 from meho_backplane.operations.credential_read import has_credential_read_floor
+from meho_backplane.operations.reveal_console_only import REVEAL_RULE_TEXT
 from meho_backplane.operations.run_approval_schemas import (
     RunApprovalEntry,
     RunApprovalRead,
@@ -80,8 +82,10 @@ def _wait_reason(op_id: str, stored_class: str | None) -> str | None:
         )
     if has_credential_read_floor(op_id, reveal_secret=True, stored_op_class=stored_class):
         return (
-            f"op {op_id!r} reads a credential. A run approval never covers it: "
-            "each call with reveal_secret waits for a person"
+            f"op {op_id!r} reads a credential. A run approval never covers a call with "
+            "reveal_secret. Over a token, the command line or MCP such a call is refused "
+            f"before any approval request exists: it does not wait. {REVEAL_RULE_TEXT} "
+            "A call from the web console waits for a person"
         )
     return None
 

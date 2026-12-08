@@ -88,34 +88,56 @@ cd backend/
   in `static/src/styles.css`).
 - **Redis, optional.** The console starts and its pages load without it;
   only the live event feed stays empty. For the feed, run Redis in Docker
-  on port 6380. `run.sh` starts this container again on every run:
+  on port 6380:
 
   ```bash
   docker run -d --name meho-redis-dev -p 6380:6379 redis:7-alpine
   ```
 
+  `run.sh` tries to start this container again on every run. It says
+  nothing when that fails, for example when Docker is not running.
+  `docker ps` shows whether the container is up.
+
 ### Steps
 
-1. Copy the example environment file:
+1. Install the dependencies. The first time, this downloads Python 3.14
+   and every package, which can take a few minutes:
+
+   ```bash
+   uv sync
+   ```
+
+2. Copy the example environment file:
 
    ```bash
    cp dev/.env.dev.example dev/.env.dev
    ```
 
-2. Set `UI_SESSION_ENCRYPTION_KEY` in `dev/.env.dev`. The file gives the
-   command that makes a key. Without it the server starts, but the login
-   fails. The file says what each of the other values is for; the
-   defaults work.
-3. Start the loop:
+3. Make a key for the console session:
+
+   ```bash
+   uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+   ```
+
+   Paste it after `UI_SESSION_ENCRYPTION_KEY=` in `dev/.env.dev`. Without
+   it the server starts, but the login fails. The file says what each of
+   the other values is for; the defaults work.
+4. Start the loop:
 
    ```bash
    bash dev/run.sh
    ```
 
-   The script finds its own folder, so it also works from elsewhere: from
-   the repo root it is `bash backend/dev/run.sh`. The first start creates `dev/meho-dev.db` and runs every migration,
-   which takes a moment.
-4. Open <http://localhost:8800/ui/>. Use `localhost`, not `127.0.0.1`:
+   The script finds its own folder, so from the repo root
+   `bash backend/dev/run.sh` works too. The first start creates
+   `dev/meho-dev.db` and runs every migration, which takes about a
+   minute before the server answers.
+
+   Start-up logs some warnings that are expected in this dev setup, such
+   as `embedding_preload_failed`, `params_hash_key_missing` and
+   `approval_release_binding_off`. They do not stop the console from
+   working.
+5. Open <http://localhost:8800/ui/>. Use `localhost`, not `127.0.0.1`:
    the console refuses forms from an address other than `BACKPLANE_URL`.
    The page sends you through `/dev/login`, which makes a session for a
    dev operator and brings you back.
@@ -125,7 +147,7 @@ cd backend/
 - `/dev/login` signs you in as "Dev Operator".
   `http://localhost:8800/dev/login?name=Ada%20Lovelace` picks another
   display name. `?name=` gives a session with no name, like a login token
-  without a `name` claim.
+  without a `name` claim; the top bar then shows "Account".
 - The session cookie is called `__Host-meho_session`. The `__Host-`
   prefix needs a secure cookie, so use a browser that treats
   `http://localhost` as secure, such as Chrome or Firefox. If the browser

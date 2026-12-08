@@ -5,7 +5,7 @@
 **Initiatives:** [#7283](https://github.com/evoila/meho/issues/7283) (operations declare their attributes), [#7321](https://github.com/evoila/meho/issues/7321) (one decision for every call), [#7322](https://github.com/evoila/meho/issues/7322) (prove that the build equals the plan).
 **Replaces:** [2026-11-25-custom-policy-model.md](2026-11-25-custom-policy-model.md) and [sandbox-mode.md](sandbox-mode.md). **Changes:** [approval-groups-and-self-approval.md](approval-groups-and-self-approval.md), [2026-11-18-four-default-roles.md](2026-11-18-four-default-roles.md) and more records. See "This record replaces" below.
 **Changed on 2 December 2026:** one platform admin is enough for a change of rights in MEHO's own login realm: the platform admin who asked may approve it. See decision 4, "Keycloak writes". Not built yet for a request made with a token, the command line or MCP.
-**Changed on 4 December 2026:** the record names the mark "high risk" on a target (decision 14). For a new install, an agent with no grant can do nothing by default from release 0.50. See decision 11, "Policy, sign-in and approval".
+**Changed on 4 December 2026:** the record names the mark "high risk" on a target (decision 14). From release 0.50, an agent with no grant is refused on every install (changed again on 8 December 2026). See decision 11, "Policy, sign-in and approval".
 
 Most of this record is not built yet. Where it says "MEHO will", the code does not do it today.
 
@@ -19,7 +19,7 @@ Most of this record is not built yet. Where it says "MEHO will", the code does n
 - **One approve rule:** an Operator approves up to `dangerous`, an Admin also `destructive`. No special cases.
 - **A multi-step operation is one official kind of operation,** with one level and one approval.
 - **A secret value is shown only in the web console,** to a person who signed in again a short time before. No command line, REST or MCP answer holds a secret value, and a call that makes a credential stores it in Vault (decision 13).
-- **One mark on a target: "high risk".** On such a target a change of rights or a credential write is `destructive`, and no grant covers a `dangerous` call (decision 14).
+- **One mark on a target: "high risk".** On such a target a change of rights or a credential write is `destructive` (decision 14).
 - **Signing in is not approving.** Later, an approval can ask for a signature: one touch for one request. It is off by default. While signatures are off, a normal session is enough to approve.
 - **One test mode, `YOLO_MODE`,** for test installs. It replaces sandbox mode.
 - **No switch** between the old model and the new one. The new model is the only one.
@@ -314,9 +314,9 @@ MEHO reads 319 install variables today. A check of every one sorted them into 28
 
 - The sign-in rules live in the platform policy: the session lengths (`UI_SESSION_SLIDING_EXTENSION_SECONDS`, `UI_SESSION_ABSOLUTE_LIFETIME_SECONDS`), how often the web console checks a reading person again (`UI_SESSION_READ_REVALIDATION_SECONDS`), and a second factor at sign-in.
 - These move into the platform policy too: the longest time a request may wait (`APPROVAL_DEFAULT_TTL_SECONDS`), the freshness time for dangerous settings (`PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`), the passkey touch (`APPROVAL_PRESENCE_TOUCH_VALID_SECONDS`), and the login labels that count as a one-time code for a signature (`APPROVAL_ONE_TIME_CODE_ACR_VALUES`).
-- The rule that an agent login with no matching grant is refused (`AGENT_GRANT_REQUIRED`) stays a rule in the platform policy.
-  - **Changed on 4 December 2026.** For a new install the rule is on by default from release 0.50: a new agent can do nothing until it has a grant. The project owner decided this on 10 November 2026 and confirmed it on 4 December 2026. Before this change, this record said that the rule does not become the default.
-  - An install that is upgraded keeps its setting. Its agents keep the "read everything" grant that the upgrade gave them.
+- An agent login with no matching grant is refused. This holds on every install, new and upgraded, from release 0.50. There is no setting for it: the setting `AGENT_GRANT_REQUIRED` leaves.
+  - **Changed on 8 December 2026.** The project owner decided: "No exceptions, no keeping the setting. Every install works the same." Before this change, this record said that the rule does not become the default (29 November), and then that it is on by default only for a new install (4 December).
+  - The upgrade hands out no grant and removes none. Before the upgrade, an admin makes a grant for each agent that must keep working. The upgrade note says so.
 - The stop of all agent runs (`AGENT_RUNS_DISABLED_GLOBAL`) goes to the platform policy. It works without a restart.
 - **The agent stop for one tenant** (`AGENT_RUNS_DISABLED_TENANTS`): each tenant admin can stop the agents of their own tenant. The platform admin can stop any tenant. A tenant admin cannot lift a stop that the platform admin set. This stop is part of the tenant policy.
 - Whether an approval needs a signature, and for which levels, is set on the running system. A tenant adds levels only after the platform admin turned signatures on.
@@ -405,14 +405,14 @@ The project owner decided this on 1 December 2026. It is stricter than the rest 
 
 ### 14. High-risk targets
 
-The project owner decided this on 4 December 2026. The mark and its raise of a level are partly built already. This record did not name them until now.
+The project owner decided this on 4 December 2026, and made simpler on 8 December 2026 (no second rule for covers). The mark and its raise of a level are partly built already. This record did not name them until now.
 
 - **One mark.** A target can have one mark: "high risk".
 - **Who sets it.** MEHO sets it by itself on its own secret store, its own login system and its own database. An Admin or a Platform Admin can set it on any other target.
 - **Who takes it off.** Only a Platform Admin takes it off. Taking it off waits for a person. No agent can do it.
 - **The raise.** On a high-risk target, and inside MEHO, a change of rights or a call that stores or makes a credential (in the code: a credential `write` or `mint`) is `destructive`. It always waits, and only an Admin or a Platform Admin approves it. The raise never lowers a level.
-- **No cover for `dangerous`.** New with this decision: on a high-risk target a standing grant and a run approval never cover a `dangerous` call. It waits for a person every time. On every other target decision 4 holds as before.
-- **The approval card says it.** The card says when the mark raised a level, and when it took the cover of a grant away.
+- **One rule for covers, on every target.** A standing grant and a run approval never cover `destructive` (decision 4). The mark adds no second rule: it only raises the level of a change of rights and of a call that stores or makes a credential. Every other call keeps its level on a high-risk target.
+- **The approval card says it.** The card says when the mark raised a level.
 - **Not part of release 0.50:** more than one class of target, for example test, production and control plane, each with its own row in the grid. That gets its own design after release 0.50. Until then there is one mark.
 
 ## What goes away
@@ -508,5 +508,5 @@ The older records keep their text. Each one should get one status line at the to
 - [governed-delete-operations.md](governed-delete-operations.md): the `destructive` level and its preview.
 - `docs/codebase/approvals.md`: how approvals work today.
 - `docs/codebase/policy-classification.md`: how levels are given today.
-- The Tasks for high-risk targets (decision 14): [#7457](https://github.com/evoila/meho/issues/7457) (the raise of the level), [#7458](https://github.com/evoila/meho/issues/7458) (a target stores the mark, and MEHO marks its own systems), [#7460](https://github.com/evoila/meho/issues/7460) (who sets the mark and who takes it off, and the sentence on the approval card) and [#7818](https://github.com/evoila/meho/issues/7818) (no grant covers a `dangerous` call on a high-risk target).
-- The Task for the default of decision 11: [#6294](https://github.com/evoila/meho/issues/6294) (a new agent needs a grant by default).
+- The Tasks for high-risk targets (decision 14): [#7457](https://github.com/evoila/meho/issues/7457) (the raise of the level), [#7458](https://github.com/evoila/meho/issues/7458) (a target stores the mark, and MEHO marks its own systems) and [#7460](https://github.com/evoila/meho/issues/7460) (who sets the mark and who takes it off, and the sentence on the approval card).
+- The Tasks for the default of decision 11: [#6294](https://github.com/evoila/meho/issues/6294) (a new agent needs a grant by default; merged) and [#7988](https://github.com/evoila/meho/issues/7988) (the rule holds on every install, and the setting leaves).

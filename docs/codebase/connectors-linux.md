@@ -683,9 +683,13 @@ file stays as it was and the op returns `written: false`. A new file is
 created `0600` and owned by root. If a non-root service must read a new
 file, change its mode afterwards.
 
-A path that is a folder (or a link to a folder) is refused before any
-step. The op ends as an error with a fixed sentence, and nothing in the
-folder changes.
+`linux.file.write` writes regular files only. A write whose path is a link
+(of any kind: to a file, to a folder, or to nothing), a folder, a device
+or another thing that is not a regular file is refused. The script looks
+at the name in the real folder (see below) before any copy, backup or
+rename. The op ends as an error with a fixed sentence: the path is not a
+regular file, and nothing was changed. A path where nothing is there is
+written as a new file. So a backup is always a copy of a regular file.
 
 **One write per host at a time.** The script first takes the lock of the
 host, with `flock`, and holds it until its last step. So two
@@ -738,8 +742,8 @@ changed or removed.
   runs in the folder where the script started.
 - The answer says `rolled_back: true` only when the old state is back in
   the real folder.
-- A message that says where the old content is says "the folder that the
-  path leads to". It names no folder that the script read on the host.
+- A message that says where the old content is says "the folder where the
+  write started". It names no folder that the script read on the host.
 
 Every move in the script names the exact file (`mv -T`). So a file is never
 moved into a folder that is at its destination.
@@ -782,7 +786,7 @@ or as a named backup:
 - The check fails and the kept copy cannot be moved back: the error says
   what has the name of the file now, as far as the script can tell (a
   folder, nothing, or a file whose content MEHO has not checked). It also
-  says that in the folder that the path leads to, a file whose name starts
+  says that in the folder where the write started, a file whose name starts
   with `.meho-keep.` holds the old content. When the script does not find
   that copy any more, the error says that the copy is gone. The kept copy is
   never moved into a folder that has the name of the file.
@@ -790,12 +794,12 @@ or as a named backup:
   a folder has the name of the file now, or that MEHO has not checked what
   the file holds.
 - The check passes and the kept copy cannot be moved to the backup name:
-  the new content is written, and the error says that in the folder that
-  the path leads to, a file whose name starts with `.meho-keep.` holds the
+  the new content is written, and the error says that in the folder where
+  the write started, a file whose name starts with `.meho-keep.` holds the
   old content.
 - The check passes, no backup was asked, and the kept copy cannot be
   removed: the new content is in place, and the error says that in the
-  folder that the path leads to, a file whose name starts with
+  folder where the write started, a file whose name starts with
   `.meho-keep.` holds the old content.
 
 The sentences never name the file or a folder, so no file name from the

@@ -76,8 +76,12 @@ def _names(directory: Path) -> list[str]:
 
 _BUSY_SENTENCE = "another linux.file.write to this host is running, so nothing was changed"
 _KEPT_THERE = (
-    "in the folder that the path leads to, a file whose name starts with .meho-keep. "
+    "in the folder where the write started, a file whose name starts with .meho-keep. "
     "holds the old content"
+)
+_NOT_REGULAR_SENTENCE = (
+    "the path is a link, a folder or another thing that is not a regular file, so nothing "
+    "was changed"
 )
 
 
@@ -380,20 +384,6 @@ def test_new_file_with_a_failing_check_leaves_no_file(folder: Path, backup: bool
     assert _names(folder) == []
 
 
-def test_failed_check_puts_back_a_link_that_points_nowhere(folder: Path) -> None:
-    target = folder / "app.conf"
-    target.symlink_to(folder / "missing")
-
-    proc = _run(
-        build_file_write_script(str(target), "bad\n", backup=False, validate_command="false")
-    )
-
-    assert proc.returncode == 3
-    assert "===MEHO_WRITE_VALIDATE_FAILED===" in proc.stdout
-    assert target.is_symlink()
-    assert _names(folder) == ["app.conf"]
-
-
 def test_new_file_that_cannot_be_removed_is_an_error(tmp_path: Path) -> None:
     """A new file that stays after a failed check is never called "rolled back"."""
     work = tmp_path / "etc"
@@ -446,22 +436,7 @@ def test_a_folder_as_the_path_is_refused_and_not_changed(
             backup=backup,
             validated=validate_command is not None,
         )
-    assert str(raised.value) == "the path is a folder, not a file, so nothing was changed"
-
-
-def test_a_link_to_a_folder_as_the_path_is_refused(folder: Path) -> None:
-    real = folder / "conf.d"
-    real.mkdir()
-    link = folder / "link"
-    link.symlink_to(real)
-
-    proc = _run(build_file_write_script(str(link), "new\n", backup=True, validate_command="false"))
-
-    assert proc.returncode == 4
-    assert "===MEHO_WRITE_TARGET_IS_FOLDER===" in proc.stdout
-    assert _names(real) == []
-    assert _names(folder) == ["conf.d", "link"]
-    assert link.is_symlink()
+    assert str(raised.value) == _NOT_REGULAR_SENTENCE
 
 
 def test_old_file_that_cannot_be_kept_stops_the_write(tmp_path: Path) -> None:
@@ -785,17 +760,99 @@ def test_a_host_without_flock_is_refused_before_any_change(tmp_path: Path) -> No
     )
 
 
-def test_a_link_to_the_backup_name_keeps_the_old_content(folder: Path) -> None:
-    """When the path is a link to its own backup name, the old content is never lost."""
+@pytest.mark.parametrize("validate_command", [None, "true"])
+def test_a_link_to_the_backup_name_keeps_the_old_content(
+    folder: Path, validate_command: str | None
+) -> None:
+    """When the path is a link to its own backup name, the write is refused and changes nothing."""
     backup = folder / "app.conf.meho.bak"
     backup.write_text("old\n")
     target = folder / "app.conf"
     target.symlink_to("app.conf.meho.bak")
 
-    _run(build_file_write_script(str(target), "new\n", backup=True, validate_command="true"))
+    proc = _run(
+        build_file_write_script(
+            str(target), "new\n", backup=True, validate_command=validate_command
+        )
+    )
 
+    assert proc.returncode == 4
+    assert proc.stdout.splitlines() == ["===MEHO_WRITE_NOT_A_REGULAR_FILE==="]
+    assert _names(folder) == ["app.conf", "app.conf.meho.bak"]
+    assert os.readlink(target) == "app.conf.meho.bak"
     assert not backup.is_symlink()
     assert backup.read_text() == "old\n"
+
+
+def _state(directory: Path) -> dict[str, str]:
+    """Each name in *directory* with where it points (a link) or what it holds."""
+    state = {}
+    for p in sorted(directory.iterdir()):
+        if p.is_symlink():
+            state[p.name] = "-> " + os.readlink(p)
+        elif p.is_dir():
+            state[p.name] = "<folder> " + ",".join(_names(p))
+        else:
+            state[p.name] = p.read_text()
+    return state
+
+
+_LINK_KINDS = ("own-backup", "other-file", "outside-the-roots", "folder", "nowhere")
+
+
+def _make_link(kind: str, folder: Path, outside: Path) -> None:
+    """Put at ``folder/app.conf`` a link of *kind*, with the things it points to."""
+    target = folder / "app.conf"
+    if kind == "own-backup":
+        (folder / "app.conf.meho.bak").write_text("old\n")
+        target.symlink_to("app.conf.meho.bak")
+    elif kind == "other-file":
+        (folder / "other.conf").write_text("other\n")
+        target.symlink_to("other.conf")
+    elif kind == "outside-the-roots":
+        target.symlink_to(outside / "outside.conf")
+    elif kind == "folder":
+        (folder / "conf.d").mkdir()
+        (folder / "conf.d" / "a.conf").write_text("a\n")
+        target.symlink_to("conf.d")
+    else:
+        target.symlink_to("missing")
+
+
+@pytest.mark.parametrize("validate_command", [None, "true", "false"])
+@pytest.mark.parametrize("backup", [True, False])
+@pytest.mark.parametrize("kind", _LINK_KINDS)
+def test_a_link_at_the_path_is_refused_and_changes_nothing_on_either_side(
+    folder: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    kind: str,
+    backup: bool,
+    validate_command: str | None,
+) -> None:
+    """Only a regular file is written. A link at the path, of any kind, is refused."""
+    outside = tmp_path_factory.mktemp("outside")
+    (outside / "outside.conf").write_text("outside\n")
+    _make_link(kind, folder, outside)
+    before = (_state(folder), _state(outside))
+
+    proc = _run(
+        build_file_write_script(
+            str(folder / "app.conf"), "new\n", backup=backup, validate_command=validate_command
+        )
+    )
+
+    assert proc.returncode == 4
+    assert proc.stdout.splitlines() == ["===MEHO_WRITE_NOT_A_REGULAR_FILE==="]
+    assert (_state(folder), _state(outside)) == before
+    with pytest.raises(LinuxWriteOwnMessageError) as raised:
+        parse_file_write_output(
+            str(folder / "app.conf"),
+            proc.stdout,
+            proc.returncode,
+            backup=backup,
+            validated=validate_command is not None,
+        )
+    assert str(raised.value) == _NOT_REGULAR_SENTENCE
 
 
 def test_a_folder_made_at_the_path_during_a_failed_check_is_a_restore_error(
@@ -1520,7 +1577,10 @@ def test_the_check_runs_in_the_folder_where_the_script_started(
 def test_the_restore_error_names_no_folder_from_the_host(
     releases: tuple[Path, Path, Path],
 ) -> None:
-    """The link moves in the check. The copy is in the real folder; the error names no folder."""
+    """The link moves in the check. The copy stays in the folder where the write started.
+
+    The error says that folder in fixed words: the path leads to another folder at the end.
+    """
     release_a, release_b, current = releases
     (release_a / "app.conf").write_text("old\n")
     path = current / "app.conf"
@@ -1593,8 +1653,8 @@ def test_a_saved_copy_that_is_gone_is_not_reported_as_there(folder: Path) -> Non
         )
     assert str(raised.value) == (
         "validate failed and the old content could not be put back: a folder has the name "
-        "of the file now, and the copy of the old content that MEHO saved in the folder that "
-        "the path leads to is gone"
+        "of the file now, and the copy of the old content that MEHO saved in the folder where "
+        "the write started is gone"
     )
 
 

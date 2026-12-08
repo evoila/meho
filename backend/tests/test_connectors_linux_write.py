@@ -326,7 +326,7 @@ def test_file_write_error_names_no_folder_from_the_host(folder: str) -> None:
         parse_file_write_output("/etc/app/conf.yaml", stdout, 5, backup=False, validated=True)
     assert str(raised.value) == (
         "validate failed and the old content could not be put back: a folder has the name "
-        "of the file now, and in the folder that the path leads to, a file whose name starts "
+        "of the file now, and in the folder where the write started, a file whose name starts "
         "with .meho-keep. holds the old content"
     )
 

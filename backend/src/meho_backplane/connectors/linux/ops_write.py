@@ -360,7 +360,7 @@ _FILE_WRITE_BACKUP_IS_FOLDER = "===MEHO_WRITE_BACKUP_IS_FOLDER==="
 _FILE_WRITE_RESTORE_FAILED = "===MEHO_WRITE_RESTORE_FAILED==="
 _FILE_WRITE_RESTORE_FAILED_FOLDER = "===MEHO_WRITE_RESTORE_FAILED_FOLDER==="
 _FILE_WRITE_RESTORE_FAILED_NOTHING = "===MEHO_WRITE_RESTORE_FAILED_NOTHING==="
-_FILE_WRITE_TARGET_IS_FOLDER = "===MEHO_WRITE_TARGET_IS_FOLDER==="
+_FILE_WRITE_NOT_A_REGULAR_FILE = "===MEHO_WRITE_NOT_A_REGULAR_FILE==="
 _FILE_WRITE_KEEP_FAILED = "===MEHO_WRITE_KEEP_FAILED==="
 _FILE_WRITE_REMOVE_FAILED = "===MEHO_WRITE_REMOVE_FAILED==="
 _FILE_WRITE_REMOVE_FAILED_FOLDER = "===MEHO_WRITE_REMOVE_FAILED_FOLDER==="
@@ -515,8 +515,10 @@ def _file_write_real_folder_lines(write_roots: tuple[str, ...]) -> list[str]:
         'start="$PWD"',
         'name="$(basename -- "$path")"',
         # Sets got to the real path of folder $1, with every byte of it.
-        'real_of() { got="$(cd -P -- "$1" 2>/dev/null && env pwd -P 2>/dev/null && echo x)" '
-        '|| return 1; got="${got%x}"; got="${got%$\'\\n\'}"; }',
+        (
+            'real_of() { got="$(cd -P -- "$1" 2>/dev/null && env pwd -P 2>/dev/null && echo x)" '
+            '|| return 1; got="${got%x}"; got="${got%$\'\\n\'}"; }'
+        ),
         'if ! cd -P -- "$(dirname -- "$path")" 2>/dev/null || ! real_of .; then',
         '  echo "===MEHO_WRITE_ERR:folder===" >&2; exit 4',
         "fi",
@@ -639,8 +641,11 @@ def build_file_write_script(
     copy, the rename, the rollback and a removal. A real folder outside
     *write_roots* (default :data:`LINUX_WRITE_ROOTS`) is refused, also when a
     link inside a write root points there. The folder of the lock file and
-    the lock file itself are refused too. A refused write changes nothing. A
-    file name that is a folder is refused before any step. Then:
+    the lock file itself are refused too. A refused write changes nothing.
+    Only a regular file is written: when the name of the file in the real
+    folder is a link of any kind, a folder, a device or a socket, the write
+    is refused before any step, so a backup is always a copy of a regular
+    file. A file that is not there is written as a new file. Then:
     keep or back up the old file -> atomic write (``umask 077``, base64 ->
     same-dir temp -> rename) -> optional ``validate_command`` ->
     rollback-on-fail. Every move names the exact file (``mv -T``), so a file
@@ -685,7 +690,11 @@ def build_file_write_script(
         'tmp=""',
         *_file_write_lock_lines(),
         *_file_write_real_folder_lines(roots),
-        f'if [ -d "$file" ]; then echo "{_FILE_WRITE_TARGET_IS_FOLDER}"; exit 4; fi',
+        # Only a regular file is written: a link of any kind, a folder, a device or a socket
+        # at the name is refused before any copy, backup or rename.
+        'if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then',
+        f'  echo "{_FILE_WRITE_NOT_A_REGULAR_FILE}"; exit 4',
+        "fi",
         "exists=0",
         'if [ -e "$file" ] || [ -L "$file" ]; then exists=1; fi',
         # Stop before the new content is in place: remove what the script made.
@@ -702,8 +711,10 @@ def build_file_write_script(
         # Keep the mode and owner of a file that is already there: the rename
         # would otherwise leave it 0600 root:root and lock out a non-root daemon.
         'if [ -f "$file" ]; then',
-        '  owner="$(stat -L -c %u:%g "$file")" && mode="$(stat -L -c %a "$file")" && '
-        'chown "$owner" "$tmp" && chmod "$mode" "$tmp" || stop "===MEHO_WRITE_ERR:mode===" 2',
+        (
+            '  owner="$(stat -L -c %u:%g "$file")" && mode="$(stat -L -c %a "$file")" && '
+            'chown "$owner" "$tmp" && chmod "$mode" "$tmp" || stop "===MEHO_WRITE_ERR:mode===" 2'
+        ),
         "fi",
         'if ! mv -fT "$tmp" "$file"; then stop "===MEHO_WRITE_ERR:mv===" 2; fi',
     ]
@@ -716,7 +727,7 @@ def build_file_write_script(
 #: Fixed sentences of ``linux.file.write``, by the status line the script
 #: prints. Each one holds no path of the call and no text from the host.
 #: ``{kept}`` says if the saved copy of the old content is still in the
-#: folder that the path of the call leads to (:func:`_file_write_sentence`).
+#: folder where the write started (:func:`_file_write_sentence`).
 _FILE_WRITE_OWN_MESSAGES: tuple[tuple[str, str], ...] = (
     (
         _FILE_WRITE_OUTSIDE_ROOTS,
@@ -733,8 +744,9 @@ _FILE_WRITE_OWN_MESSAGES: tuple[tuple[str, str], ...] = (
         "or another control sign, so nothing was changed",
     ),
     (
-        _FILE_WRITE_TARGET_IS_FOLDER,
-        "the path is a folder, not a file, so nothing was changed",
+        _FILE_WRITE_NOT_A_REGULAR_FILE,
+        "the path is a link, a folder or another thing that is not a regular file, so "
+        "nothing was changed",
     ),
     (
         _FILE_WRITE_BACKUP_IS_FOLDER,
@@ -803,18 +815,19 @@ _FILE_WRITE_OWN_MESSAGES: tuple[tuple[str, str], ...] = (
 def _file_write_sentence(template: str, lines: list[str]) -> str:
     """Fill the state of the saved copy into *template*.
 
-    The words are fixed. They name the folder only as the one that the path of
-    the call leads to, and the saved copy only by the start of the name that
-    MEHO gives it, so no name read from the host is in the sentence.
+    The words are fixed. They name the folder only as the folder where the
+    write started (the real folder that the script found at its start), and
+    the saved copy only by the start of the name that MEHO gives it, so no
+    name read from the host is in the sentence.
     """
     if _FILE_WRITE_KEPT_GONE in lines:
         kept = (
-            "the copy of the old content that MEHO saved in the folder that the path "
-            "leads to is gone"
+            "the copy of the old content that MEHO saved in the folder where the write "
+            "started is gone"
         )
     else:
         kept = (
-            f"in the folder that the path leads to, a file whose name starts with "
+            f"in the folder where the write started, a file whose name starts with "
             f"{_KEEP_PREFIX} holds the old content"
         )
     return template.format(kept=kept)
@@ -844,8 +857,8 @@ def parse_file_write_output(
     validate command was supplied).
     Each status is a whole stdout line. ``backup_path`` names the backup only
     when the script made one and it is still on the host. A rolled-back write
-    made no backup, so it names none. A path that is a folder, an old file that
-    could not be kept or backed up, old content that could not be put back, a
+    made no backup, so it names none. A path that is not a regular file, an old
+    file that could not be kept or backed up, old content that could not be put back, a
     new file that could not be removed, a backup that could not be put in its
     place, a kept copy that could not be removed, a host without ``flock``, a
     lock file that could not be opened, a write that found another write

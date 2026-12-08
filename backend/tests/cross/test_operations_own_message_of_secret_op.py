@@ -587,11 +587,11 @@ async def _file_write_restore_failed_nothing(
     )
 
 
-async def _file_write_path_is_a_folder(
+async def _file_write_path_not_a_regular_file(
     operator: Operator, target: Any, params: dict[str, Any]
 ) -> Any:
     return await _file_write_with_host_output(
-        operator, target, "===MEHO_WRITE_TARGET_IS_FOLDER===\n", 4
+        operator, target, "===MEHO_WRITE_NOT_A_REGULAR_FILE===\n", 4
     )
 
 
@@ -661,7 +661,7 @@ async def _file_write_is_lock_file(operator: Operator, target: Any, params: dict
 _HOST_FOLDER_NAME = "/srv/app/release-a"
 
 _KEPT_IN_FOLDER = (
-    "in the folder that the path leads to, a file whose name starts with .meho-keep. "
+    "in the folder where the write started, a file whose name starts with .meho-keep. "
     "holds the old content"
 )
 
@@ -715,8 +715,9 @@ async def _file_write_control_sign(operator: Operator, target: Any, params: dict
             "name of the file now, and " + _KEPT_IN_FOLDER,
         ),
         (
-            _file_write_path_is_a_folder,
-            "the path is a folder, not a file, so nothing was changed",
+            _file_write_path_not_a_regular_file,
+            "the path is a link, a folder or another thing that is not a regular file, so "
+            "nothing was changed",
         ),
         (
             _file_write_keep_failed,
@@ -775,7 +776,7 @@ async def _file_write_control_sign(operator: Operator, target: Any, params: dict
             _file_write_restore_failed_copy_gone,
             "validate failed and the old content could not be put back: nothing has the "
             "name of the file now, and the copy of the old content that MEHO saved in the "
-            "folder that the path leads to is gone",
+            "folder where the write started is gone",
         ),
         (
             _file_write_control_sign,
@@ -789,7 +790,7 @@ async def _file_write_control_sign(operator: Operator, target: Any, params: dict
         "restore-failed",
         "restore-failed-folder",
         "restore-failed-nothing",
-        "path-is-a-folder",
+        "path-not-a-regular-file",
         "keep-failed",
         "remove-failed",
         "remove-failed-folder",

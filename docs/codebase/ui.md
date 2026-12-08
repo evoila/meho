@@ -180,12 +180,23 @@ Two artifacts ship in the backend image:
 
 ### Local dev workflow
 
+To open the console with a login, use `backend/dev/run.sh`, as described
+in [Run the web console](../../backend/README.md#run-the-web-console).
+It runs the two commands below for you, migrates the database first and
+adds a dev login. The app started below has no dev login: `/ui/` pages
+send you to the Keycloak login, which fails with
+`ui_oauth_not_configured` unless a Keycloak client is set up.
+
 The same standalone CLI runs locally in watch mode alongside
-`uvicorn --reload`:
+`uvicorn --reload`. The commands use the binary that
+[Run the web console](../../backend/README.md#what-you-need) downloads
+into `backend/dev/bin/`; a `tailwindcss` from Homebrew does not work here.
+Started this way, nothing migrates the database: after a pull with new
+migrations, run `uv run alembic upgrade head` in `backend/` first.
 
 ```bash
 # Terminal 1 -- watch + recompile on template edits
-tailwindcss \
+backend/dev/bin/tailwindcss \
   -i backend/src/meho_backplane/ui/static/src/styles.css \
   -o backend/src/meho_backplane/ui/static/dist/tailwind.css \
   --watch

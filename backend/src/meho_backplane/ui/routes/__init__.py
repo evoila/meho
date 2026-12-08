@@ -130,6 +130,7 @@ from meho_backplane.ui.routes.topology import build_router as build_topology_rou
 from meho_backplane.ui.routes.vault import (
     build_vault_router,
     build_vault_status_router,
+    build_vault_value_read_router,
     build_vault_writes_router,
 )
 
@@ -166,6 +167,7 @@ __all__ = [
     "build_topology_router",
     "build_vault_router",
     "build_vault_status_router",
+    "build_vault_value_read_router",
     "build_vault_writes_router",
 ]
 
@@ -353,12 +355,14 @@ def build_router() -> APIRouter:
     # before the stubs.
     router.include_router(build_first_start_router())
     # Vault / secrets console KV browser (G10.18-T1 #1956): ``/ui/vault`` +
-    # ``/ui/vault/list`` + ``/ui/vault/read`` + ``/ui/vault/versions``. The
+    # ``/ui/vault/list`` + ``/ui/vault/versions``. The
     # literal sub-route segments register before any future ``{param}``
     # route inside that router (first-match-wins); registered before the
     # stubs aggregate so its concrete paths win the first-match-wins lookup
     # against the placeholder ``/ui/{slug}``.
     router.include_router(build_vault_router())
+    # The value read of the KV browser: ``/ui/vault/read``, in its own module.
+    router.include_router(build_vault_value_read_router())
     # Vault / secrets console confirm-gated WRITES (G10.18-T2 #1957):
     # ``GET /ui/vault/{put,delete,move}/confirm`` (the unmissable confirm
     # modals) + the CSRF-gated ``POST /ui/vault/{put,delete,move}`` dispatch

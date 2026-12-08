@@ -27913,73 +27913,6 @@
         }
       }
     },
-    "/ui/vault/read": {
-      "get": {
-        "tags": [
-          "ui-vault"
-        ],
-        "summary": "Vault Read",
-        "description": "Render the secret read partial (``vault.kv.read``), reveal-gated.\n\nThe secret values reach the browser but are reveal-on-click +\ncopy-without-logging; the BFF never logs the envelope ``result``.",
-        "operationId": "vault_read_ui_vault_read_get",
-        "parameters": [
-          {
-            "name": "target",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 256,
-              "default": "",
-              "title": "Target"
-            }
-          },
-          {
-            "name": "mount",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 256,
-              "default": "secret",
-              "title": "Mount"
-            }
-          },
-          {
-            "name": "path",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 1024,
-              "default": "",
-              "title": "Path"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "text/html": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/ui/vault/versions": {
       "get": {
         "tags": [
@@ -28062,6 +27995,73 @@
               "text/html": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/vault/read": {
+      "get": {
+        "tags": [
+          "ui-vault"
+        ],
+        "summary": "Vault Read",
+        "description": "Render the secret read partial (``vault.kv.read``), reveal-gated.\n\nThe secret values reach the browser but are reveal-on-click +\ncopy-without-logging; the BFF never logs the envelope ``result``.\nOpening this address as a whole page runs no read: the answer is\na redirect (303) to the Vault page.",
+        "operationId": "vault_read_ui_vault_read_get",
+        "parameters": [
+          {
+            "name": "target",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "default": "",
+              "title": "Target"
+            }
+          },
+          {
+            "name": "mount",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "default": "secret",
+              "title": "Mount"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024,
+              "default": "",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }

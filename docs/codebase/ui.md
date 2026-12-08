@@ -1382,10 +1382,14 @@ The web console is the one place where MEHO shows a secret value.
   covers every value opened inside the 300 seconds. When it is older, the
   page shows the notice `secret_values/_sign_in_needed.html`: no value,
   and a link to sign in again that comes back to the same page.
-- **The console's own direct runs.** The Vault read (`GET /ui/vault/read`)
+- **The console's own direct runs.** The Vault read (`GET /ui/vault/read`,
+  `ui/routes/vault/value_read.py`)
   and a call with `reveal_secret` on the Operations page
   (`POST /ui/operations/call`) use the same check before they run. Without
-  it nothing runs and the result shows the same notice. On the Operations
+  it nothing runs and the result shows the same notice. Opening the Vault
+  read address as a whole page (a browser navigation, not an htmx request)
+  is no try: the route answers with a redirect (`303`) to `/ui/vault`
+  before anything runs. No read runs and no row is written. On the Operations
   page the sign-in comes back to
   `/ui/operations?connector_id=<id>&op=<op_id>&target=<name>`
   (`operations_page_path`): that address opens the run window of the
@@ -1422,6 +1426,22 @@ The web console is the one place where MEHO shows a secret value.
   - `denied`: `run_denied`;
   - `awaiting_approval`: `run_awaiting_approval`.
 
+  On these two pages a try starts in the route body, after MEHO loaded the
+  person of the session. From there on, every try writes exactly one row,
+  in one place, after the outcome is known (`DirectTry` in
+  `ui/routes/secret_values/audit.py`; the route bodies have the shape of
+  the value page). A try that stops before the run writes its row too:
+  - no Vault connector (Vault page): `failed` / `no_connector`;
+  - the route refuses the request (Operations page: a ticket id that is too
+    long, which keeps its `422` answer): `refused` / `request_refused`;
+  - an exception in the route body: `failed` / `error`. The reason is set
+    only after the answer is built, so a try that stops on an exception
+    never says `released`.
+
+  A request that is refused before the route body (no session, the role
+  check, the CSRF check, a field that the framework refuses) is no try.
+  The request's own audit row covers it.
+
   `outcome` is `released`, `refused` or `failed`.
   `released` means that MEHO built the answer with the secret values put back and let it go to the browser; the row is written before the answer leaves, so it does not say that the browser got it.
   `reason` says why no value was released (`REASONS` in
@@ -1441,7 +1461,9 @@ The web console is the one place where MEHO shows a secret value.
   | `run_error` | `failed` | The run ended with an error. |
   | `run_ok_nothing_released` | `failed` | Vault and Operations pages: the run ended `ok`, and MEHO put no secret value back into its answer. |
   | `no_value` | `failed` | The run ended `ok` with no hidden field that has a value, for example `{"data": {}}`. The value page shows no field of the result and says that the request has no hidden value. |
-  | `error` | `failed` | The lookup or the read stopped on an error, for example a database error. `not_found` comes only from a lookup that answered "no such request". |
+  | `no_connector` | `failed` | Vault page: no Vault connector is ingested, so no read ran. The row has no `connector_id`. |
+  | `request_refused` | `refused` | Operations page: the route refused the request before the run, for example a ticket id that is too long. The answer is the same `422` as before. |
+  | `error` | `failed` | The try stopped on an error, for example a database error. On the Vault and Operations pages: any exception in the route body. `not_found` comes only from a lookup that answered "no such request". |
 - Tests: `backend/tests/test_ui_secret_values.py`,
   `backend/tests/test_ui_vault.py`, `backend/tests/test_ui_operations.py`.
 

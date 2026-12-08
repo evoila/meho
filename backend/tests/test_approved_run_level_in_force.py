@@ -388,6 +388,56 @@ async def test_agent_wait_with_a_card_with_no_level_keeps_todays_check() -> None
     assert len(_RUNS) == 1
 
 
+async def _drop_registered_level(request_id: uuid.UUID) -> None:
+    """The card as one made before the two levels: only ``safety_level``, the row's level."""
+    async with get_sessionmaker()() as session:
+        request = await session.get(ApprovalRequest, request_id)
+        assert request is not None
+        effect = dict(request.proposed_effect or {})
+        effect.pop("registered_level", None)
+        request.proposed_effect = effect
+        await session.commit()
+
+
+@pytest.mark.usefixtures("op")
+async def test_agent_wait_with_a_card_from_before_the_two_levels_keeps_todays_check() -> None:
+    """An old card's ``safety_level`` is the row's level, not a level in force.
+
+    After the "high risk" mark the call's level in force is ``destructive``,
+    but the card holds no level in force to compare with. Only the row's own
+    level counts, and it did not change: the call runs.
+    """
+    await _grant(_OP, "needs-approval")
+    request_id = await _park(_operator())
+    await _approve(request_id)
+    await _drop_registered_level(request_id)
+    await _mark_high_risk()
+
+    envelope = await _agent_wait(request_id)
+
+    assert envelope["status"] == "ok", envelope
+    assert len(_RUNS) == 1
+
+
+@pytest.mark.usefixtures("op")
+async def test_agent_wait_with_a_card_from_before_the_two_levels_is_refused_when_its_row_rose() -> (
+    None
+):
+    """An old card is no way around the row-level check: a row that rose is refused."""
+    await _grant(_OP, "needs-approval")
+    request_id = await _park(_operator())
+    await _approve(request_id)
+    await _drop_registered_level(request_id)
+    await _raise_row("destructive")
+
+    envelope = await _agent_wait(request_id)
+
+    assert envelope["status"] == "denied", envelope
+    assert envelope["extras"]["reason_code"] != LEVEL_ROSE_SINCE_APPROVAL
+    assert "is now 'destructive', higher than the approved one" in envelope["extras"]["reason"]
+    assert _RUNS == []
+
+
 # --- The first run on the REST approve route ------------------------------------------
 
 

@@ -17,9 +17,23 @@ a person see it: in a `search_operations` hit, in the call contract and
 on an approval request. A category never raises or lowers a risk level,
 and it never decides by itself whether a call runs or waits.
 
-Since release 0.50, the `risk` key of an entry no longer decides whether
-a call runs or waits. The level in force decides: the level the operation
-was registered with and the stored raises ("The floors come last" below).
+Since release 0.50, the level in force decides whether a call runs or
+waits ("The floors come last" below). It starts from the level the
+operation was registered with and the stored raises. Two more things can
+raise it further:
+
+- the target, for example a target marked high risk;
+- the steps of a multi-step operation.
+
+The `risk` key of an entry is skipped for this level. So a `risk` or an
+"always wait" in an entry is no sure way to make a call wait. To make
+every call of an operation wait, name the operation under
+`approvals.operations` of the policy file.
+
+For one kind of operation, an entry can still make a call wait: an
+operation that leaves out one of its nine facts. There,
+`risk: destructive` or "always wait" gives the operation the approval
+flag, and each call counts at least as `dangerous`.
 
 All of this is behind the switch `POLICY_CLASSIFICATION` (Helm
 `config.policy.classification`). It is **off by default**. When it is off,
@@ -181,11 +195,20 @@ contract. It is not the level that decides a call. Since release 0.50 the
 call decision (`decide_call` in `operations/decide_call.py`) reads the
 level in force (`call_level` in `operations/call_level.py`). It starts
 from the level the operation was registered with and adds the stored
-raises of the install and the tenant (`meho connector edit-op`). It never
-counts the `risk` of a classification entry. See [policy.md](policy.md),
+raises of the install and the tenant (`meho connector edit-op`). The
+declared steps of a multi-step operation and the high-risk mark of the
+target can raise it further. It never counts the `risk` of a
+classification entry as a level. See [policy.md](policy.md),
 "The level in force" and "The decision of a call".
 `_with_classification` only copies the category into the result: the
 category takes no part in the level or in the approval.
+
+One case still reads the entry: an operation that leaves out one of its
+nine facts (`is_open_row`). `_open_row_floor` in
+`operations/call_level.py` reads the approval flag of the looked-up row.
+`_with_classification` sets that flag for `risk: destructive` and for
+"always wait". Each call of such an operation then counts at least as
+`dangerous`.
 
 ## Where a person and an agent see it
 

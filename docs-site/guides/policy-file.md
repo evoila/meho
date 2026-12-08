@@ -98,10 +98,11 @@ classifications:
 - An entry sets one or more of: `category`, `labels`, `risk`
   (`safe`, `caution`, `dangerous`, `destructive`) and `always_wait`.
 - Since release 0.50, `risk` and `always_wait` no longer decide whether a
-  call runs or waits. The decision reads only the parts `agents`,
-  `limits` and `approvals`. To raise the level of an operation, make a
-  raise for it (`meho connector edit-op`). To make it wait on every call,
-  name it under `approvals.operations`.
+  call runs or waits. One kind of operation is the exception: see
+  [What a category is](#what-a-category-is). The decision reads only the
+  parts `agents`, `limits` and `approvals`. To raise the level of an
+  operation, make a raise for it (`meho connector edit-op`). To make it
+  wait on every call, name it under `approvals.operations`.
 - `labels` follow the same rules as a single label change: at most 32
   labels, a key of 1 to 63 characters, a value of 1 to 255 characters.
 
@@ -109,7 +110,8 @@ classifications:
 
 A category is a name for the area of work of an operation, for example
 `network` or `storage`. An operation that no entry gives a category has
-the default category, `other`.
+the default category. The install's file can set it with
+`taxonomy.default`. The built-in value is `other`.
 
 MEHO uses a category for three things:
 
@@ -128,10 +130,24 @@ A category never does these two things:
 - It never raises or lowers a risk level.
 - It never decides by itself whether a call runs or waits.
 
-Two things set the risk level of a call since release 0.50: the level of
-the operation in MEHO's code, and the stored raises
-(`meho connector edit-op`). The `risk` key of a classification entry no
-longer decides whether a call runs or waits.
+Since release 0.50, the risk level of a call starts from two things: the
+level of the operation in MEHO's code, and the stored raises
+(`meho connector edit-op`). Two more things can raise it further:
+
+- the target, for example a target marked high risk;
+- the steps of a multi-step operation.
+
+MEHO skips the `risk` key of a classification entry when it works out
+this level. So a `risk` in an entry is no sure way to make a call wait.
+To make every call of an operation wait, name the operation under
+`approvals.operations` (see [Stricter approvals](#stricter-approvals)).
+
+For one kind of operation, an entry can still make a call wait: an
+operation whose code leaves out one of its facts (every connector
+package operation today). An entry with `risk: destructive` or
+`always_wait: true` gives such an operation the approval mark. MEHO then
+counts each call of it at least as `dangerous`. So the call waits like
+a `dangerous` call.
 
 A `bindings` entry also has `categories` (see
 [Which login group is which team](#which-login-group-is-which-team)).
@@ -656,11 +672,13 @@ refused, and the message names the entry and the operation.
   example `{match: {connector: X, group: <group>, op: <op-id>}, risk: <level>}`.
   Without the group, the new entry is less specific than the refused
   one, and the file is refused again.
-- Which install values make **every** call wait: `always_wait: true` and
-  `risk: destructive`. With `risk: dangerous`, a call waits too, but
-  two things can still let it run without a new approval: a standing
-  grant of a service account, and a run approval of a service account.
-  An agent grant cannot: a `dangerous` call of an agent always waits.
+- Since release 0.50, `always_wait: true` and `risk: destructive` in an
+  install entry are no sure way to make **every** call wait (see
+  [What a category is](#what-a-category-is)). To make every call of an
+  operation wait, name the operation under `approvals.operations` in the
+  install's file (see [Stricter approvals](#stricter-approvals)). Then
+  the operation waits for every caller in every tenant. No rule, standing
+  grant or run approval lets it run.
 - An install entry matches connectors by their id, not by product. A
   connector that a tenant registers itself, under its own id, is matched
   only by an install entry with a wildcard connector, for example

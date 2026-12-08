@@ -574,7 +574,9 @@ agent in the `service_agent` column. The stricter answer wins.
 the nine facts (`is_open_row`, `leaves_out_a_fact`). Every connector
 package operation is one today. For an open row, the code's approval mark,
 a credential op class, an address parameter or the root shell mark make
-the level at least `dangerous`. No agent rule counts for it: it reads the
+the level at least `dangerous`. The approval flag that a classification
+entry gives (`risk: destructive` or "always wait") counts like the code's
+mark. No agent rule counts for it: it reads the
 default cells. A standing grant and a run approval cover it, and grant
 create checks it, exactly as before release 0.50.
 

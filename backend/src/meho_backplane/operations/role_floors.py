@@ -165,18 +165,21 @@ def asks_for_change(descriptor: EndpointDescriptor, params: dict[str, Any] | Non
     waits for approval, a write (class ``write``, or marked by its connector
     as a safe write), a credential write or mint, a change of rights, and a
     multi-step operation that registers a step list
-    (:func:`~meho_backplane.operations.governed_subops.register_governed_subops`).
+    (:func:`~meho_backplane.operations.governed_subops.register_governed_subops`),
+    unless it is itself a declared read and every step on its list is a
+    declared read (:func:`~meho_backplane.operations.declared_effects.is_declared_read`).
     A multi-step operation with no step list counts by its own class.
 
     A ``safe`` read is not a change. An operation that declares the effect
     ``read`` is no change at any level (also a credential read), unless it
-    changes rights or its params write a credential: a Reader's call of it
+    changes rights or its params write a credential, by the code's rules or
+    by the row's stored facts (``changes_rights``, a ``credential`` that is
+    written or made): a Reader's call of it
     gets the answer of its level. Every other operation is judged as above,
     by its level and its class.
     """
     from meho_backplane.broadcast.events import resolve_op_class
     from meho_backplane.op_classes import is_credential_capable, is_safe_write
-    from meho_backplane.operations.governed_subops import governed_subops_for
     from meho_backplane.operations.grant_approval import is_rights_change_op
     from meho_backplane.operations.rights_change_console import params_write_credential
 
@@ -184,7 +187,12 @@ def asks_for_change(descriptor: EndpointDescriptor, params: dict[str, Any] | Non
     if descriptor.safety_level != "safe" or descriptor.requires_approval:
         if getattr(descriptor, "effect", None) == "read":
             # A declared read above safe (a credential read, for example) asks for no change.
-            return is_rights_change_op(op_id) or params_write_credential(op_id, params)
+            return (
+                is_rights_change_op(op_id)
+                or params_write_credential(op_id, params)
+                or _stored_facts_change(descriptor)
+                or _steps_ask_for_change(descriptor)
+            )
         return True
     if getattr(descriptor, "policy_always_wait", False):
         return True
@@ -193,7 +201,41 @@ def asks_for_change(descriptor: EndpointDescriptor, params: dict[str, Any] | Non
         return True
     if is_rights_change_op(op_id) or params_write_credential(op_id, params):
         return True
-    return descriptor.source_kind == "composite" and governed_subops_for(op_id) is not None
+    return _steps_ask_for_change(descriptor)
+
+
+#: The stored credential facts of a row that stores or makes a credential.
+_CREDENTIAL_CHANGES: Final[frozenset[str]] = frozenset({"write", "mint"})
+
+
+def _stored_facts_change(descriptor: EndpointDescriptor) -> bool:
+    """True when the row's stored facts say the call changes rights or stores or makes a credential.
+
+    A declared read is accepted only when these facts agree with it.
+    """
+    return getattr(descriptor, "changes_rights", None) is True or (
+        getattr(descriptor, "credential", None) in _CREDENTIAL_CHANGES
+    )
+
+
+def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
+    """True for a multi-step operation with a step list that is not all declared reads.
+
+    The operation must itself declare the effect ``read`` and each step on
+    its list must be a declared read of the list's connector; a step that
+    was never registered, or declares no effect, counts as a change.
+    """
+    from meho_backplane.operations.declared_effects import is_declared_read
+    from meho_backplane.operations.governed_subops import governed_subops_for
+
+    if descriptor.source_kind != "composite":
+        return False
+    surface = governed_subops_for(descriptor.op_id)
+    if surface is None:
+        return False
+    if getattr(descriptor, "effect", None) != "read":
+        return True
+    return not all(is_declared_read(surface.connector_id, step) for step in surface.sub_op_ids)
 
 
 def reader_change_denial(

@@ -1145,8 +1145,9 @@ runs nothing. The same check covers a new call and a re-run by the
 requester (`POST /api/v1/approvals/{id}/rerun`), checked with the role in
 the caller's token at the re-run: a requester whose role is now Reader is
 refused, and the operation does not run. A multi-step operation that
-registers a step list is a change, so a Reader's agent login or hosted run
-is refused before the call waits, and in a run after an approval a change
+registers a step list is a change, unless it is a declared read and every
+step on its list is a declared read; a change of that kind refuses a
+Reader's agent login or hosted run before the call waits, and in a run after an approval a change
 step of a Reader's agent is refused and not sent. A
 preview is not a change. The rule, the sentence and the places MEHO checks it:
 [agent-permission-model.md](agent-permission-model.md#a-reader-cannot-ask-for-a-change-operationsrole_floorspy).

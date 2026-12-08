@@ -50,6 +50,7 @@ from meho_backplane.operations.approval_queue import (
     approve_request,
     resume_dispatch_after_approval,
 )
+from meho_backplane.operations.declared_effects import record_declared_effect
 from meho_backplane.operations.deny_reasons import (
     AGENT_GRANT_DENIED,
     AGENT_NO_GRANT,
@@ -463,6 +464,9 @@ async def _register_multi_step_op(stub: AsyncMock) -> None:
     )
     # Each step has a stored row, as on an install: a step with none counts as destructive.
     await store_step_rows("vault-1.x", ("GET:/v1/secret/data/{path}", _WRITE_STEP))
+    # The read step declares the effect "read", as its connector registers it; the
+    # write step declares none, so it is a write step.
+    record_declared_effect("vault-1.x", "GET:/v1/secret/data/{path}", "read")
 
 
 async def _seed_vault_target() -> Target:

@@ -198,10 +198,10 @@ kind, the check is "not covered", with that reason. A call line that is
 not counted for this reason keeps the answer and its audit ID. When MEHO
 shows another kind (for example `principal_kind: user`), this holds also
 when the answer or the audit row differs from the plan: that line is
-"not covered", not failed. It holds with and without the audit row: when
-MEHO refuses the read of the audit row for the role (HTTP 403
-`insufficient_role`), the line has the same result and the same note. A
-read or a call that fails stays a failure.
+"not covered", not failed. When the call's answer differs from the plan,
+the line has this result and this note also when MEHO refuses the read
+of the audit row for the role (HTTP 403 `insufficient_role`). A read or
+a call that fails stays a failure.
 
 **A failed step comes first.** When a step of a call fails, for example
 the read of its request or of its audit row with HTTP 503, the call
@@ -823,8 +823,9 @@ its MCP session, that a call that went out (of a call line or of the
 agent-rule check) is not sent again after a failed or refused read of
 its audit row, which call a "who approves" case reads when one of two
 has a failed step, and that a standing-grant line of a login that MEHO
-shows as a person has the same result with and without its audit row.
-The CI job `policy-plan-e2e`
+shows as a person, with an answer that differs from the plan, has the
+same result and note with and without its audit row. The CI job
+`policy-plan-e2e`
 in `.github/workflows/linux-server-test.yml` runs them:
 
 ```bash

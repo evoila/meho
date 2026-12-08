@@ -17,17 +17,21 @@ This test reads the backplane source and fails when:
   under another name;
 * a function other than the one asker of a console value page asks that
   page for a value. The asker is the function that the audit row of the
-  try is written around: the top-level function itself, not another
-  function with the same short name. On the Vault page, asking is a call
+  try is written around. The check goes by the name: every call of a name
+  that ends in a page function name counts as a call of that page
+  function, as a bare name (``_dispatch(...)``) or reached through
+  anything (``page._dispatch(...)``). On the Vault page, asking is a call
   of the run function ``_dispatch`` with ``reveal_secret`` set to anything
-  other than the constant ``False``; on the other two pages it is any call
-  of the page function. The check first finds which function a name refers
-  to: the definition in the page's own file, or an import of it, also
-  through another module. A function that only has the same short name is
-  not read;
-* a page function is named without a direct call: it gets another name, or
-  goes on as a value. The check reads direct calls only, so it does not
-  follow such a name;
+  other than the constant ``False``, or with ``*`` or ``**`` arguments; on
+  the other two pages it is any call. Such a call passes in two cases
+  only. It is the approved call: it stands directly in the body of the
+  top-level asker in its file, not in a function, a lambda or a generator
+  nested there. Or the file itself proves that the bare name is another
+  function: its one own top-level function, or an import from the module
+  that defines that one. What the check cannot tell fails;
+* the name of a page function stands for something other than a call, a
+  function definition or an import that keeps the name: it gets another
+  name, goes on as a value, or is a text;
 * the function that puts values back (``reveal_hidden_values``) has more
   than one caller, or that caller is not ``_protect_secret_values``;
 * any function other than ``_secret_view`` picks the ``"revealed"`` view,
@@ -37,6 +41,7 @@ This test reads the backplane source and fails when:
 from __future__ import annotations
 
 import ast
+import functools
 from pathlib import Path
 from typing import Final
 
@@ -66,6 +71,8 @@ _ASKERS: Final[dict[str, tuple[str, str]]] = {
     _VAULT_RUN: ("ui/routes/vault/value_read.py", "_try_read"),
     "_try_show": ("ui/routes/secret_values/routes.py", "_show"),
 }
+#: The file of each page function, by the name of the function.
+_PAGE_FILES: Final[dict[str, str]] = {name: file for file, name in _PAGE_FUNCTIONS.items()}
 
 
 def _modules() -> list[tuple[str, ast.Module]]:
@@ -138,21 +145,33 @@ def _top_level_function(
     return found[0] if len(found) == 1 else None
 
 
-def _inside(tree: ast.Module, name: str | None) -> set[int]:
-    """The ids of the nodes inside the top-level function *name* of *tree*.
+#: Code in one of these runs later, when the function around it has returned.
+_RUNS_LATER: Final = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.GeneratorExp)
+
+
+def _directly_inside(tree: ast.Module, name: str | None) -> set[int]:
+    """The ids of the nodes that stand directly in the body of the top-level function *name*.
 
     It is the function itself: a method or an inner function with the same
-    short name is not it.
+    short name is not it. Code in a function, a lambda or a generator nested
+    in the body is not in it: that code can run after the function returned.
     """
     function = _top_level_function(tree, name) if name is not None else None
-    return {id(node) for node in ast.walk(function)} if function is not None else set()
+    found: set[int] = set()
+    todo: list[ast.AST] = list(function.body) if function is not None else []
+    while todo:
+        node = todo.pop()
+        if not isinstance(node, _RUNS_LATER):
+            found.add(id(node))
+            todo.extend(ast.iter_child_nodes(node))
+    return found
 
 
 def _mark_problems(relative: str, tree: ast.Module) -> list[str]:
     problems: list[str] = []
     docstrings = _docstrings(tree)
     passed_on = _passed_on(tree)
-    page_function = _inside(tree, _PAGE_FUNCTIONS.get(relative))
+    page_function = _directly_inside(tree, _PAGE_FUNCTIONS.get(relative))
     fields: set[int] = set()
     for node in ast.walk(tree):
         line = getattr(node, "lineno", 0)
@@ -220,88 +239,119 @@ def _imported_from(relative: str, node: ast.ImportFrom) -> str:
     return ".".join([*package, *([node.module] if node.module else [])])
 
 
-def _page_function_names(modules: list[tuple[str, ast.Module]]) -> dict[tuple[str, str], str]:
-    """Each name that refers to a page function, as (module, name), with that function.
+@functools.cache
+def _carriers(tree: ast.Module) -> dict[str, list[ast.AST]]:
+    """Each node of *tree* that carries a page function name, by that name.
 
-    A page function has its own name in its own file. An import gives it a
-    name in another module, also when it imports from a module that itself
-    imported the function.
+    It is every place of the name: a use, a definition, an import, a
+    parameter, a text. A star import carries every name: it can bring any.
+    The answer is kept for each tree, as the check reads a tree more than once.
     """
-    names = {(_module_name(file), function): function for file, function in _PAGE_FUNCTIONS.items()}
-    imports = [
-        (_module_name(relative), _imported_from(relative, node), alias)
-        for relative, tree in modules
+    found: dict[str, list[ast.AST]] = {name: [] for name in _PAGE_FILES}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.alias) and node.name == "*":
+            carried = set(_PAGE_FILES)
+        else:
+            carried = {
+                value
+                for _, field in ast.iter_fields(node)
+                for value in (field if isinstance(field, list) else [field])
+                if isinstance(value, str) and value in _PAGE_FILES
+            }
+        for name in carried:
+            found[name].append(node)
+    return found
+
+
+def _import_sources(relative: str, tree: ast.Module) -> dict[int, str]:
+    """The module that each ``from ... import`` name of *tree* comes from, by the id of the name."""
+    return {
+        id(alias): _imported_from(relative, node)
         for node in ast.walk(tree)
         if isinstance(node, ast.ImportFrom)
         for alias in node.names
-    ]
-    grew = True
-    while grew:
-        grew = False
-        for module, source, alias in imports:
-            if alias.name == "*":
-                given = {name: names[owner, name] for owner, name in list(names) if owner == source}
-            elif (source, alias.name) in names:
-                given = {alias.asname or alias.name: names[source, alias.name]}
-            else:
-                continue
-            for local, function in given.items():
-                if (module, local) not in names:
-                    names[module, local] = function
-                    grew = True
-    return names
+    }
 
 
-def _module_aliases(relative: str, tree: ast.Module) -> dict[str, str]:
-    """The local names that an import of *tree* gives a module, with its dotted name."""
-    aliases: dict[str, str] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            aliases.update({a.asname: a.name for a in node.names if a.asname})
-        elif isinstance(node, ast.ImportFrom):
-            source = _imported_from(relative, node)
-            aliases.update({a.asname or a.name: f"{source}.{a.name}" for a in node.names})
-    return aliases
+def _is_another_function(
+    relative: str,
+    tree: ast.Module,
+    name: str,
+    carriers: list[ast.AST],
+    others: frozenset[tuple[str, str]],
+) -> bool:
+    """True when the file *relative* itself proves that the bare *name* is not the page function.
 
-
-def _dotted(node: ast.expr) -> str | None:
-    """``a.b.c`` for a name or a chain of attributes, else ``None``."""
-    parts: list[str] = []
-    while isinstance(node, ast.Attribute):
-        parts.append(node.attr)
-        node = node.value
-    return ".".join([node.id, *reversed(parts)]) if isinstance(node, ast.Name) else None
-
-
-def _page_function_uses(
-    relative: str, tree: ast.Module, names: dict[tuple[str, str], str]
-) -> list[tuple[str, ast.expr, ast.Call | None]]:
-    """Each use of a page function in *tree*: (page function, name or attribute, its call).
-
-    The check first finds which function a name refers to: *names* holds the
-    names of this module that refer to a page function. A function that only
-    has the same short name is not a use. The call is ``None`` when the name
-    is not called there: it gets another name, or goes on as a value.
+    The proof: the file is not the file of the page function, and each place
+    that gives the name a meaning there is the file's one own top-level
+    function, or an import from a module in *others*. Any other such place,
+    and no such place at all, is no proof.
     """
-    module = _module_name(relative)
-    aliases = _module_aliases(relative, tree)
+    if relative == _PAGE_FILES[name]:
+        return False
+    own = _top_level_function(tree, name)
+    sources = _import_sources(relative, tree)
+    givers = [
+        node
+        for node in carriers
+        if not isinstance(node, ast.Attribute)
+        and not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load))
+    ]
+    return bool(givers) and all(
+        node is own or (sources.get(id(node)), name) in others for node in givers
+    )
+
+
+def _other_functions(modules: list[tuple[str, ast.Module]]) -> frozenset[tuple[str, str]]:
+    """(module, name) for each module with its own top-level function named like a page function."""
+    return frozenset(
+        (_module_name(relative), name)
+        for relative, tree in modules
+        for name, carriers in _carriers(tree).items()
+        if _is_another_function(relative, tree, name, carriers, frozenset())
+    )
+
+
+def _keeps_the_name(node: ast.AST, name: str) -> bool:
+    """True when *node* is a function definition, or an import that keeps *name*."""
+    if isinstance(node, ast.alias):
+        return node.name == "*" or (node.name == name and node.asname in (None, name))
+    return isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+
+
+def _open_uses(
+    relative: str, tree: ast.Module, others: frozenset[tuple[str, str]]
+) -> list[tuple[str, ast.AST, ast.Call | None]]:
+    """Each place of a page function name in *tree* that the check must judge.
+
+    It is (page function, node, its call). The check goes by the name: a
+    called name that ends in a page function name counts as that page
+    function, reached through anything. Left out is only a bare name that
+    the file proves to be another function (:func:`_is_another_function`).
+    The call is ``None`` when the name stands for something other than a
+    call, a function definition or an import that keeps the name.
+    """
+    uses: list[tuple[str, ast.AST, ast.Call | None]] = []
+    if not any(_carriers(tree).values()):
+        return uses
     calls = {id(call.func): call for call in ast.walk(tree) if isinstance(call, ast.Call)}
-    uses: list[tuple[str, ast.expr, ast.Call | None]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name):
-            key = (module, node.id)
-        elif isinstance(node, ast.Attribute) and (base := _dotted(node.value)) is not None:
-            head, dot, rest = base.partition(".")
-            key = (aliases.get(head, head) + dot + rest, node.attr)
-        else:
-            continue
-        if key in names:
-            uses.append((names[key], node, calls.get(id(node))))
-    return sorted(uses, key=lambda use: (use[1].lineno, use[1].col_offset))
+    for name, carriers in _carriers(tree).items():
+        another = _is_another_function(relative, tree, name, carriers, others)
+        for node in carriers:
+            if isinstance(node, ast.Name) and another:
+                continue
+            if isinstance(node, (ast.Name, ast.Attribute)) and id(node) in calls:
+                uses.append((name, node, calls[id(node)]))
+            elif not _keeps_the_name(node, name):
+                uses.append((name, node, None))
+    return uses
 
 
 def _asks_for_a_value(call: ast.Call) -> bool:
     """True when *call* can carry ``reveal_secret`` other than the constant ``False``."""
+    if any(isinstance(argument, ast.Starred) for argument in call.args):
+        # ``*arguments``: the check cannot see what is passed.
+        return True
     for keyword in call.keywords:
         if keyword.arg is None:
             # ``**mapping``: the mapping can hold the keyword.
@@ -312,38 +362,48 @@ def _asks_for_a_value(call: ast.Call) -> bool:
 
 
 def _value_asks(
-    relative: str, tree: ast.Module, names: dict[tuple[str, str], str]
+    relative: str, tree: ast.Module, others: frozenset[tuple[str, str]]
 ) -> list[tuple[str, int, bool]]:
-    """Each ask for a value in *tree*: (page function, line, whether its asker makes it)."""
+    """Each ask for a value in *tree*: (page function, line, whether it is the approved call)."""
     asks: list[tuple[str, int, bool]] = []
-    for page_function, _, call in _page_function_uses(relative, tree, names):
+    for page_function, _, call in _open_uses(relative, tree, others):
         # The Vault run function also runs reads that ask for no value.
         if call is None or (page_function == _VAULT_RUN and not _asks_for_a_value(call)):
             continue
         asker_file, asker = _ASKERS[page_function]
-        by_the_asker = relative == asker_file and id(call) in _inside(tree, asker)
-        asks.append((page_function, call.lineno, by_the_asker))
+        approved = relative == asker_file and id(call) in _directly_inside(tree, asker)
+        asks.append((page_function, call.lineno, approved))
     return asks
 
 
+#: The rule that a problem of the ask check names.
+_NAME_RULE: Final[str] = (
+    "a call of this name passes only when this file has its own top-level function "
+    "with the name, or imports the name from the module that defines that one"
+)
+_NOT_A_CALL: Final[str] = (
+    "for something other than a call, a function definition or an import that keeps "
+    "the name; the check goes by this name, so nothing else may carry it"
+)
+
+
 def _value_ask_problems(
-    relative: str, tree: ast.Module, names: dict[tuple[str, str], str]
+    relative: str, tree: ast.Module, others: frozenset[tuple[str, str]]
 ) -> list[str]:
     problems: list[tuple[int, str]] = []
-    for page_function, use, call in _page_function_uses(relative, tree, names):
+    for page_function, node, call in _open_uses(relative, tree, others):
         if call is None:
-            problems.append(
-                (
-                    use.lineno,
-                    f"names {page_function} without calling it; the check reads direct "
-                    "calls only, so a page function gets no other name and is not handed on",
-                )
-            )
-    for page_function, line, by_the_asker in _value_asks(relative, tree, names):
-        if not by_the_asker:
+            line = getattr(node, "lineno", 0)
+            problems.append((line, f"uses the name {page_function} {_NOT_A_CALL}"))
+    for page_function, line, approved in _value_asks(relative, tree, others):
+        if not approved:
             asker_file, asker = _ASKERS[page_function]
             problems.append(
-                (line, f"asks {page_function} for a value; only {asker} in {asker_file} may")
+                (
+                    line,
+                    f"asks {page_function} for a value; only {asker} in {asker_file} may, "
+                    f"directly in its own body; {_NAME_RULE}",
+                )
             )
     return [f"{relative}:{line}: {problem}" for line, problem in sorted(problems)]
 
@@ -431,6 +491,23 @@ def test_the_mark_check_finds_a_mark_set_in_another_function_named_like_the_page
         "    async def _dispatch(self, operator, arguments):\n"
         "        return await call_operation(operator, arguments, console_value_page=True)\n"
     )
+
+    problems = _mark_problems("ui/routes/vault/routes.py", ast.parse(source))
+
+    assert [problem.split(": ", 1)[1] for problem in problems] == ["sets the mark"]
+
+
+@pytest.mark.parametrize(
+    "nested",
+    [
+        "    async def later():\n        return await {call}\n    return later\n",
+        "    return lambda: {call}\n",
+    ],
+)
+def test_the_mark_check_finds_a_mark_set_in_code_nested_in_the_page_function(nested: str) -> None:
+    """Only code that stands directly in the body of the page function may set the mark."""
+    call = "call_operation(operator, arguments, console_value_page=True)"
+    source = "async def _dispatch(operator, arguments):\n" + nested.format(call=call)
 
     problems = _mark_problems("ui/routes/vault/routes.py", ast.parse(source))
 
@@ -529,15 +606,15 @@ def test_one_place_picks_the_revealed_view_and_it_asks_the_function() -> None:
 
 def test_only_the_asker_of_each_console_value_page_asks_for_a_value() -> None:
     modules = _modules()
-    names = _page_function_names(modules)
+    others = _other_functions(modules)
     problems: list[str] = []
     asked: set[str] = set()
     for relative, tree in modules:
-        problems.extend(_value_ask_problems(relative, tree, names))
+        problems.extend(_value_ask_problems(relative, tree, others))
         asked.update(
             page_function
-            for page_function, _, by_the_asker in _value_asks(relative, tree, names)
-            if by_the_asker
+            for page_function, _, approved in _value_asks(relative, tree, others)
+            if approved
         )
         if relative == _VAULT_PAGE:
             problems.extend(_vault_run_parameter_problems(tree))
@@ -546,11 +623,8 @@ def test_only_the_asker_of_each_console_value_page_asks_for_a_value() -> None:
     assert asked == set(_ASKERS)
 
 
-_IMPORT_RUN: Final[str] = "from meho_backplane.ui.routes.vault.routes import _dispatch\n"
-_NOT_CALLED: Final[str] = (
-    "without calling it; the check reads direct calls only, "
-    "so a page function gets no other name and is not handed on"
-)
+_VAULT_ROUTES: Final[str] = "meho_backplane.ui.routes.vault.routes"
+_IMPORT_RUN: Final[str] = f"from {_VAULT_ROUTES} import _dispatch\n"
 
 
 def _copy_with(relative: str, added: str) -> tuple[ast.Module, int]:
@@ -561,7 +635,21 @@ def _copy_with(relative: str, added: str) -> tuple[ast.Module, int]:
 
 def _ask_problems(relative: str, tree: ast.Module, *others: tuple[str, ast.Module]) -> list[str]:
     """The problems of *tree* as the file *relative*, read together with *others*."""
-    return _value_ask_problems(relative, tree, _page_function_names([(relative, tree), *others]))
+    return _value_ask_problems(relative, tree, _other_functions([(relative, tree), *others]))
+
+
+def _asks(relative: str, line: int, page_function: str = _VAULT_RUN) -> str:
+    """The problem of a call in *relative* at *line* that asks *page_function* for a value."""
+    asker_file, asker = _ASKERS[page_function]
+    return (
+        f"{relative}:{line}: asks {page_function} for a value; only {asker} in {asker_file} "
+        f"may, directly in its own body; {_NAME_RULE}"
+    )
+
+
+def _not_a_call(relative: str, line: int, page_function: str) -> str:
+    """The problem of the name *page_function* in *relative* at *line* that is no call."""
+    return f"{relative}:{line}: uses the name {page_function} {_NOT_A_CALL}"
 
 
 @pytest.mark.parametrize(
@@ -581,10 +669,7 @@ def test_the_ask_check_finds_a_second_function_that_asks_the_vault_page(relative
         "    )\n",
     )
 
-    assert _ask_problems(relative, tree) == [
-        f"{relative}:{first + 1}: asks _dispatch for a value; "
-        "only _try_read in ui/routes/vault/value_read.py may"
-    ]
+    assert _ask_problems(relative, tree) == [_asks(relative, first + 1)]
 
 
 @pytest.mark.parametrize(
@@ -596,6 +681,7 @@ def test_the_ask_check_finds_a_second_function_that_asks_the_vault_page(relative
         "reveal_secret=1",
         "reveal_secret='False'",
         "**options",  # a mapping can hold the keyword
+        "*options",  # the check cannot see what is passed
     ],
 )
 def test_the_ask_check_finds_an_ask_that_is_not_the_constant_false(argument: str) -> None:
@@ -606,10 +692,7 @@ def test_the_ask_check_finds_an_ask_that_is_not_the_constant_false(argument: str
 
     problems = _ask_problems("ui/routes/other.py", ast.parse(source))
 
-    assert problems == [
-        "ui/routes/other.py:3: asks _dispatch for a value; "
-        "only _try_read in ui/routes/vault/value_read.py may"
-    ]
+    assert problems == [_asks("ui/routes/other.py", 3)]
 
 
 def test_the_ask_check_finds_an_ask_from_a_function_named_like_the_asker_in_another_file() -> None:
@@ -620,10 +703,7 @@ def test_the_ask_check_finds_an_ask_from_a_function_named_like_the_asker_in_anot
 
     problems = _ask_problems("ui/routes/other.py", ast.parse(source))
 
-    assert problems == [
-        "ui/routes/other.py:3: asks _dispatch for a value; "
-        "only _try_read in ui/routes/vault/value_read.py may"
-    ]
+    assert problems == [_asks("ui/routes/other.py", 3)]
 
 
 @pytest.mark.parametrize("page_function", sorted(_ASKERS))
@@ -645,10 +725,7 @@ def test_the_ask_check_finds_an_ask_from_another_function_with_the_short_name_of
         f"        return await {page_function}(*arguments, reveal_secret=True)\n",
     )
 
-    assert _ask_problems(asker_file, tree) == [
-        f"{asker_file}:{first + 2}: asks {page_function} for a value; "
-        f"only {asker} in {asker_file} may"
-    ]
+    assert _ask_problems(asker_file, tree) == [_asks(asker_file, first + 2, page_function)]
 
 
 def test_the_ask_check_takes_no_asker_that_is_defined_twice() -> None:
@@ -672,6 +749,9 @@ def test_the_ask_check_takes_no_asker_that_is_defined_twice() -> None:
         ("shows = {'show': _try_show}\n", 0),
         ("show = partial(_try_show)\n", 0),
         ("show = getattr(_try_show, '__call__')\n", 0),
+        ("show = getattr(page, '_try_show')\n", 0),  # the name as a text
+        ("_try_show = other\n", 0),  # the name gets another meaning
+        ("from .routes import _try_show as show\n", 0),  # an import that changes the name
         ("def _keep():\n    show = _try_show\n    return show\n", 1),  # a local name
         ("def _keep(show=_try_show):\n    return show\n", 0),
         ("def _keep():\n    return _try_show\n", 1),
@@ -685,9 +765,7 @@ def test_the_ask_check_finds_a_page_function_that_gets_another_name(added: str, 
         added + "async def _again(*arguments):\n    return await show(*arguments)\n",
     )
 
-    assert _ask_problems(relative, tree) == [
-        f"{relative}:{first + line}: names _try_show {_NOT_CALLED}"
-    ]
+    assert _ask_problems(relative, tree) == [_not_a_call(relative, first + line, "_try_show")]
 
 
 def test_the_ask_check_finds_another_name_for_a_page_function_in_the_asker_too() -> None:
@@ -700,9 +778,7 @@ def test_the_ask_check_finds_another_name_for_a_page_function_in_the_asker_too()
         "    return await show(request)\n"
     )
 
-    assert _ask_problems(relative, ast.parse(source)) == [
-        f"{relative}:4: names _try_show {_NOT_CALLED}"
-    ]
+    assert _ask_problems(relative, ast.parse(source)) == [_not_a_call(relative, 4, "_try_show")]
 
 
 def test_the_ask_check_finds_another_name_for_a_page_function_of_an_imported_module() -> None:
@@ -714,79 +790,152 @@ def test_the_ask_check_finds_another_name_for_a_page_function_of_an_imported_mod
     )
 
     assert _ask_problems("ui/routes/other.py", ast.parse(source)) == [
-        f"ui/routes/other.py:2: names _dispatch {_NOT_CALLED}"
+        _not_a_call("ui/routes/other.py", 2, "_dispatch")
     ]
 
 
 @pytest.mark.parametrize(
     ("relative", "imports", "callee"),
     [
-        (
-            "ui/routes/other.py",
-            "from meho_backplane.ui.routes.vault.routes import _dispatch as run_vault",
-            "run_vault",
-        ),
-        (
-            "ui/routes/other.py",
-            "import meho_backplane.ui.routes.vault.routes as vault_routes",
-            "vault_routes._dispatch",
-        ),
+        ("ui/routes/other.py", f"from {_VAULT_ROUTES} import _dispatch", "_dispatch"),
+        ("ui/routes/other.py", f"import {_VAULT_ROUTES} as vault_routes", "vault_routes._dispatch"),
         (
             "ui/routes/other.py",
             "from meho_backplane.ui.routes.vault import routes",
             "routes._dispatch",
         ),
-        (
-            "ui/routes/other.py",
-            "import meho_backplane.ui.routes.vault.routes",
-            "meho_backplane.ui.routes.vault.routes._dispatch",
-        ),
-        ("ui/routes/vault/other.py", "from .routes import _dispatch as run_vault", "run_vault"),
+        ("ui/routes/other.py", f"import {_VAULT_ROUTES}", f"{_VAULT_ROUTES}._dispatch"),
         ("ui/routes/vault/other.py", "from . import routes as page", "page._dispatch"),
         ("ui/routes/vault/__init__.py", "from .routes import _dispatch", "_dispatch"),
         ("ui/routes/operations/other.py", "from ..vault.routes import _dispatch", "_dispatch"),
+        # A module that was assigned to another name.
+        (
+            "ui/routes/other.py",
+            f"import {_VAULT_ROUTES} as routes\npage = routes",
+            "page._dispatch",
+        ),
+        # A module that a third module imported and passes on.
+        ("ui/routes/other.py", "from .middle import page", "page._dispatch"),
+        # The name comes from a third module that does not define it.
+        ("ui/routes/other.py", "from .middle import _dispatch", "_dispatch"),
+        ("ui/routes/other.py", "from .middle import *", "_dispatch"),
+        # Nothing in the file says what the name is.
+        ("ui/routes/other.py", "", "_dispatch"),
+        ("ui/routes/other.py", "", "client._dispatch"),
+        ("ui/routes/other.py", "", "pages['vault']._dispatch"),
+        ("ui/routes/other.py", "", "load_page()._dispatch"),
     ],
 )
-def test_the_ask_check_finds_an_ask_under_an_imported_name(
+def test_the_ask_check_finds_an_ask_by_the_name_of_the_run_function(
     relative: str, imports: str, callee: str
 ) -> None:
+    """A call of the name asks the Vault page, whatever the name is reached through."""
     source = (
         f"{imports}\n"
         "async def _read(operator):\n"
         f"    await {callee}(operator, 'c', 'op', '', '', '', reveal_secret=True)\n"
     )
+    middle = ast.parse(f"from {_VAULT_ROUTES} import _dispatch\nimport {_VAULT_ROUTES} as page\n")
 
-    assert _ask_problems(relative, ast.parse(source)) == [
-        f"{relative}:3: asks _dispatch for a value; "
-        "only _try_read in ui/routes/vault/value_read.py may"
+    problems = _ask_problems(relative, ast.parse(source), ("ui/routes/middle.py", middle))
+
+    assert problems == [_asks(relative, len(source.splitlines()))]
+
+
+def test_the_ask_check_finds_an_ask_where_one_name_stands_for_two_modules() -> None:
+    """An import of the status page in one function proves nothing for a call in another."""
+    source = (
+        f"import {_VAULT_ROUTES} as page\n"
+        "async def _status(operator):\n"
+        "    from meho_backplane.ui.routes.vault import status as page\n"
+        "    return await page._dispatch(operator, 'c', 'op')\n"
+        "async def _read(*arguments):\n"
+        "    return await page._dispatch(*arguments, reveal_secret=True)\n"
+    )
+
+    assert _ask_problems("ui/routes/other.py", ast.parse(source)) == [
+        _asks("ui/routes/other.py", 6)
     ]
 
 
 @pytest.mark.parametrize(
-    ("imports", "callee"),
+    "imports",
     [
-        ("from meho_backplane.ui.routes.middle import run_vault", "run_vault"),
-        ("from meho_backplane.ui.routes.middle import run_vault as run", "run"),
-        ("from meho_backplane.ui.routes import middle", "middle.run_vault"),
-        ("from meho_backplane.ui.routes.middle import *", "run_vault"),
+        f"from {_VAULT_ROUTES} import _dispatch as run_vault",
+        "from .middle import _dispatch as run_vault",
+        "from .vault.routes import _dispatch as run_vault",
     ],
 )
-@pytest.mark.parametrize("middle_file", ["ui/routes/middle.py", "ui/routes/middle/__init__.py"])
-def test_the_ask_check_finds_an_ask_under_a_name_from_a_module_that_imported_it(
-    middle_file: str, imports: str, callee: str
+def test_the_ask_check_finds_an_import_that_gives_the_run_function_another_name(
+    imports: str,
 ) -> None:
-    middle = ast.parse("from meho_backplane.ui.routes.vault.routes import _dispatch as run_vault\n")
+    """A call of the other name is not a call by the name, so the check fails the import."""
     source = (
         f"{imports}\n"
         "async def _read(operator):\n"
-        f"    await {callee}(operator, 'c', 'op', '', '', '', reveal_secret=True)\n"
+        "    await run_vault(operator, 'c', 'op', '', '', '', reveal_secret=True)\n"
+    )
+    middle = ast.parse(f"from {_VAULT_ROUTES} import _dispatch\n")
+
+    problems = _ask_problems(
+        "ui/routes/other.py", ast.parse(source), ("ui/routes/middle.py", middle)
     )
 
-    problems = _ask_problems("ui/routes/other.py", ast.parse(source), (middle_file, middle))
+    assert problems == [_not_a_call("ui/routes/other.py", 1, "_dispatch")]
 
-    assert problems == [
-        "ui/routes/other.py:3: asks _dispatch for a value; "
-        "only _try_read in ui/routes/vault/value_read.py may"
+
+@pytest.mark.parametrize(
+    ("page_function", "nested"),
+    [
+        # A callback that the asker returns runs after the asker.
+        (name, nested)
+        for name in sorted(_ASKERS)
+        for nested in [
+            "    async def later():\n        return await {call}\n    return later\n",
+            "    return lambda: {call}\n",
+            "    return (await {call} for _ in range(1))\n",
+        ]
+    ],
+)
+def test_the_ask_check_finds_an_ask_in_code_nested_in_the_asker(
+    page_function: str, nested: str
+) -> None:
+    asker_file, asker = _ASKERS[page_function]
+    call = f"{page_function}(*arguments, reveal_secret=True)"
+    source = (
+        f"from {_module_name(_PAGE_FILES[page_function])} import {page_function}\n"
+        f"async def {asker}(*arguments):\n" + nested.format(call=call)
+    )
+    line = next(n for n, text in enumerate(source.splitlines(), 1) if call in text)
+
+    assert _ask_problems(asker_file, ast.parse(source)) == [_asks(asker_file, line, page_function)]
+
+
+@pytest.mark.parametrize("page_function", sorted(_ASKERS))
+def test_the_ask_check_lets_the_approved_call_pass(page_function: str) -> None:
+    """The approved call stands directly in the body of the top-level asker, in its file."""
+    asker_file, asker = _ASKERS[page_function]
+    source = (
+        f"from {_module_name(_PAGE_FILES[page_function])} import {page_function}\n"
+        f"async def {asker}(*arguments):\n"
+        "    with scope():\n"
+        f"        answer = await {page_function}(*arguments, reveal_secret=True)\n"
+        "    return answer\n"
+    )
+    tree = ast.parse(source)
+
+    assert _ask_problems(asker_file, tree) == []
+    assert _value_asks(asker_file, tree, frozenset()) == [(page_function, 4, True)]
+
+
+@pytest.mark.parametrize("page_function", sorted(_ASKERS))
+def test_the_ask_check_lets_the_approved_call_of_the_real_source_pass(page_function: str) -> None:
+    asker_file, _ = _ASKERS[page_function]
+    tree, _ = _copy_with(asker_file, "")
+
+    assert _ask_problems(asker_file, tree) == []
+    assert [ask[0] for ask in _value_asks(asker_file, tree, frozenset()) if ask[2]] == [
+        page_function
     ]
 
 
@@ -802,6 +951,7 @@ def test_the_ask_check_finds_an_ask_under_a_name_from_a_module_that_imported_it(
 def test_the_ask_check_lets_another_function_with_the_name_of_the_run_function_pass(
     relative: str, call: str
 ) -> None:
+    """The file defines its own top-level function with the name: that is the proof."""
     tree, _ = _copy_with(
         relative, f"async def _again(filters, operator):\n    return await {call}\n"
     )
@@ -809,7 +959,75 @@ def test_the_ask_check_lets_another_function_with_the_name_of_the_run_function_p
     assert _ask_problems(relative, tree) == []
 
 
-def test_the_ask_check_reads_no_function_that_only_has_the_name_of_a_page_function() -> None:
+_ASK_BY_AN_IMPORTED_NAME: Final[str] = (
+    "from .middle import _dispatch\n"
+    "async def _read(filters):\n"
+    "    return await _dispatch(filters, reveal_secret=True)\n"
+)
+
+
+def test_the_ask_check_lets_a_name_pass_that_is_imported_from_the_module_that_defines_it() -> None:
+    middle = ast.parse(
+        "async def _dispatch(filters, *, reveal_secret=False):\n    return filters\n"
+    )
+
+    problems = _ask_problems(
+        "ui/routes/other.py", ast.parse(_ASK_BY_AN_IMPORTED_NAME), ("ui/routes/middle.py", middle)
+    )
+
+    assert problems == []
+
+
+@pytest.mark.parametrize(
+    "middle",
+    [
+        f"from {_VAULT_ROUTES} import _dispatch\n",  # it passes the run function on
+        "from .far import _dispatch\n",  # it passes on a name from one more module
+        "class Page:\n    async def _dispatch(self):\n        return None\n",  # only a method
+        "",
+    ],
+)
+def test_the_ask_check_takes_no_import_as_proof_from_a_module_that_does_not_define_the_name(
+    middle: str,
+) -> None:
+    problems = _ask_problems(
+        "ui/routes/other.py",
+        ast.parse(_ASK_BY_AN_IMPORTED_NAME),
+        ("ui/routes/middle.py", ast.parse(middle)),
+    )
+
+    assert problems == [_asks("ui/routes/other.py", 3)]
+
+
+@pytest.mark.parametrize(
+    "added",
+    [
+        f"from {_VAULT_ROUTES} import _dispatch\n",  # the run function comes in under the name too
+        f"from {_VAULT_ROUTES} import *\n",  # a star import can bring the name
+        "_dispatch = other\n",
+        "def _keep(_dispatch):\n    return None\n",  # a parameter with the name
+        "async def _dispatch(filters):\n    return filters\n",  # a second function with the name
+    ],
+)
+def test_the_ask_check_takes_no_own_function_as_proof_when_the_name_has_a_second_meaning(
+    added: str,
+) -> None:
+    source = (
+        "async def _dispatch(filters, *, reveal_secret=False):\n"
+        "    return filters\n"
+        f"{added}"
+        "async def _read(filters):\n"
+        "    return await _dispatch(filters, reveal_secret=True)\n"
+    )
+    relative = "ui/routes/other.py"
+
+    problems = _ask_problems(relative, ast.parse(source))
+
+    assert _asks(relative, len(source.splitlines())) in problems
+
+
+def test_the_ask_check_goes_by_the_name_also_where_a_class_has_a_method_with_it() -> None:
+    """Only the bare name of the file's own top-level function is proven to be another function."""
     source = (
         "async def _dispatch(filters, *, reveal_secret=False):\n"
         "    return filters\n"
@@ -818,13 +1036,20 @@ def test_the_ask_check_reads_no_function_that_only_has_the_name_of_a_page_functi
         "        return options\n"
         "    async def read(self, client, options):\n"
         "        await _dispatch(options, reveal_secret=True)\n"
+        "        await client._dispatch(options)\n"
         "        await self._try_show(**options)\n"
         "        await client._dispatch(reveal_secret=True)\n"
         "        await client._try_reveal_call()\n"
         "        return self._try_show\n"
     )
+    relative = "ui/routes/other.py"
 
-    assert _ask_problems("ui/routes/other.py", ast.parse(source)) == []
+    assert _ask_problems(relative, ast.parse(source)) == [
+        _asks(relative, 9, "_try_show"),
+        _asks(relative, 10),
+        _asks(relative, 11, "_try_reveal_call"),
+        _not_a_call(relative, 12, "_try_show"),
+    ]
 
 
 def test_the_ask_check_lets_a_vault_read_without_a_value_pass() -> None:
@@ -894,8 +1119,4 @@ def test_the_ask_check_finds_a_second_caller_of_the_page_function_of_the_other_p
         f"    return await {page_function}(request, session, operator, form, attempt)\n",
     )
 
-    asker_file, asker = _ASKERS[page_function]
-    assert _ask_problems(relative, tree) == [
-        f"{relative}:{first + 2}: asks {page_function} for a value; "
-        f"only {asker} in {asker_file} may"
-    ]
+    assert _ask_problems(relative, tree) == [_asks(relative, first + 2, page_function)]

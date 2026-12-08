@@ -15,8 +15,10 @@
   either way.
 
   The card says what approving does. Most requests run at once. A request
-  that waits for the one who asked (a secret reveal, for example) runs
-  nothing on the approve: it runs when the requester fetches the value.
+  that waits for the one who asked runs nothing on the approve. A secret
+  reveal runs when the requester fetches the value. A call whose answer
+  has a field only the caller gets (a secret handoff export, for example)
+  runs when the requester sends the call again with the approval id.
 
   Context:
     approval      -- ApprovalRequest: the stored request
@@ -28,7 +30,9 @@
     reason        -- str: the reason the person typed for the approve
     notice        -- str | None: one sentence above the card
     waits_for_requester -- bool: approving runs nothing; the requester
-                     runs the operation once, when they fetch the value
+                     runs the operation once
+    calls_again   -- bool: the requester runs it by sending the call again
+                     with the approval id, not by fetching the value
     account_url   -- str: the person's account page in Keycloak
     csrf_token    -- str: double-submit token for the two POSTs
 -#}
@@ -78,8 +82,13 @@
       Touch ID, Windows Hello or a security key. Then you come back here.
       {% if waits_for_requester %}
         <span data-testid="approval-touch-waits-for-requester">
+          {% if calls_again %}
+          Approving lets the requester send the call again with the approval id.
+          The operation runs when the requester sends it again, not now.
+          {% else %}
           Approving lets the requester fetch the value.
           The operation runs when the requester fetches the value, not now.
+          {% endif %}
         </span>
       {% else %}
         Approving runs the operation at once.

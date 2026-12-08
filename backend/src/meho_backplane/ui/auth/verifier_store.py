@@ -39,7 +39,8 @@ Size limit
 ----------
 
 The store holds at most :data:`MAX_PENDING_FLOWS` flows. A new flow at the
-limit drops the oldest one first (insertion order is age order).
+limit drops the oldest one first (insertion order is age order). A flow
+that is kept again after a :meth:`PKCEVerifierStore.pop` counts the same way.
 """
 
 from __future__ import annotations
@@ -185,11 +186,7 @@ class PKCEVerifierStore:
             ]
             for key in stale:
                 del self._flows[key]
-            # A repeated ``state`` replaces its entry: drop it first so it
-            # moves to the newest position.
-            self._flows.pop(state, None)
-            while len(self._flows) >= MAX_PENDING_FLOWS:
-                del self._flows[next(iter(self._flows))]
+            self._make_room(state)
             self._flows[state] = PendingFlow(
                 code_verifier=code_verifier,
                 return_to=return_to,
@@ -223,10 +220,22 @@ class PKCEVerifierStore:
 
         The flow keeps the time it was first made, so it ends when it
         would have ended anyway. The passkey touch uses this between the
-        return from Keycloak and the step that saves the decision.
+        return from Keycloak and the step that saves the decision. The
+        limit of :data:`MAX_PENDING_FLOWS` holds here too.
         """
         async with self._lock:
+            self._make_room(state)
             self._flows[state] = flow
+
+    def _make_room(self, state: str) -> None:
+        """Make room for the flow of *state*; the caller holds the lock.
+
+        A repeated ``state`` replaces its entry: it is dropped first, so it
+        moves to the newest position. At the limit, the oldest flow goes.
+        """
+        self._flows.pop(state, None)
+        while len(self._flows) >= MAX_PENDING_FLOWS:
+            del self._flows[next(iter(self._flows))]
 
     async def is_touch(self, state: str) -> bool:
         """Whether the live flow for *state* is a passkey touch (#6215).

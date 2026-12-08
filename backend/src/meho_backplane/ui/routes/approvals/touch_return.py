@@ -256,7 +256,8 @@ async def finish_touch(
        the mark on the challenge. The result of the touch goes on the
        audit row. A failed touch does not stop the approve.
     4. Approved: send the browser to the result page. Not approved: show
-       the result page at once, with the reason.
+       the result page at once, with the reason and the HTTP status of the
+       refusal (``401``, ``403`` or ``409``).
     """
     _pending, touch, session_id = await _flow_of(request, state, checked=True)
     if touch.request_id != request_id:
@@ -297,8 +298,9 @@ async def finish_touch(
     except HTTPException as exc:
         if exc.status_code == status.HTTP_404_NOT_FOUND:
             raise
-        # The answer is a page with HTTP 200, so the audit row of this
-        # request says that MEHO refused the approve.
+        # The answer is the result page with the HTTP status of the
+        # refusal, so the audit middleware keeps this request as a refusal.
+        # The audit row also names the kind of refusal.
         structlog.contextvars.bind_contextvars(
             audit_outcome="refused",
             audit_error={"error_code": _routes._refusal_code(exc.detail)},
@@ -318,6 +320,8 @@ async def finish_touch(
         response = await render_touch_page(
             request, session, request_id, touch=recorded[0], refused=refused
         )
+        if refused is not None:
+            response.status_code = refused
         response.headers["cache-control"] = "no-store"
     else:
         # The approval is saved. The run goes to the background, as after

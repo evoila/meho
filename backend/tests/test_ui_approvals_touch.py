@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import re
+import secrets
 import time
 import uuid
 from collections.abc import Iterator
@@ -32,9 +34,12 @@ from urllib.parse import parse_qs, urlparse
 import httpx2
 import pytest
 import respx
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+from starlette.middleware import Middleware
 
+from meho_backplane.audit import AuditMiddleware
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
@@ -45,6 +50,7 @@ from meho_backplane.db.models import (
     WebSession,
 )
 from meho_backplane.features import build_features_block
+from meho_backplane.operations._secret_values import _CALLER_ONLY_FIELDS
 from meho_backplane.settings import Settings, get_settings
 from meho_backplane.ui.auth import flow as oauth_flow
 from meho_backplane.ui.auth.routes import SESSION_COOKIE_NAME
@@ -52,7 +58,7 @@ from meho_backplane.ui.auth.session_store import revoke_session
 from meho_backplane.ui.auth.touch_token import TOUCH_OK, check_touch_claims
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRF_HEADER_NAME
 from meho_backplane.ui.routes.approvals.touch_result import TOUCH_RESULT_TEXT
-from tests._console_app import console_app, console_app_guard
+from tests._console_app import build_console_app, console_app, console_app_guard
 from tests.conftest import make_rsa_keypair, mint_token, public_jwks
 from tests.test_ui_approvals import (
     _HX_HEADERS,
@@ -494,6 +500,32 @@ def test_the_card_of_a_secret_reveal_says_that_the_run_waits_for_the_requester()
     plain = touch.card()
     assert "Approving runs the operation at once." in plain.text
     assert 'data-testid="approval-touch-waits-for-requester"' not in plain.text
+
+
+def test_the_card_of_a_handoff_export_says_that_the_requester_sends_the_call_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A secret handoff with reveal off runs when the requester sends the call again."""
+    monkeypatch.setitem(_CALLER_ONLY_FIELDS, "secret.handoff.export", frozenset({"handoff_token"}))
+    touch = _Touch()
+    touch.rid = _seed_request(
+        tenant_id=_TENANT_A,
+        principal_sub=_REQUESTER_SUB,
+        op_id="secret.handoff.export",
+        connector_id="secret-broker-1.x",
+        proposed_effect={
+            "op_id": "secret.handoff.export",
+            "connector_id": "secret-broker-1.x",
+            "safety_level": "dangerous",
+        },
+        reveal_secret=False,
+    )
+    card = touch.card()
+    assert 'data-testid="approval-touch-waits-for-requester"' in card.text
+    assert "Approving lets the requester send the call again with the approval id." in card.text
+    assert "The operation runs when the requester sends it again, not now." in card.text
+    assert "fetch" not in card.text
+    assert "at once" not in card.text
 
 
 # ---------------------------------------------------------------------------
@@ -1156,22 +1188,29 @@ def test_a_failed_token_request_is_recorded_and_does_not_block(
     assert touch.recorded() == {"result": reason, "challenge_id": str(challenge.id)}
 
 
-@pytest.mark.parametrize(
-    "answer",
-    [
-        httpx2.Response(200, html="<html><body>Sign in</body></html>"),
-        httpx2.Response(200, text=""),
-        httpx2.Response(200, json=["not", "an", "object"]),
-    ],
-    ids=["html", "empty", "json-list"],
-)
+def _not_json_bodies() -> dict[str, bytes]:
+    """Token answers that are not a JSON object, built at run time."""
+    word = secrets.token_hex(4)
+    return {
+        "html": f"<html><body>Sign in {word}</body></html>".encode(),
+        "empty": b"",
+        "json-list": json.dumps(["not", "an", "object"]).encode(),
+        "json-null": b"null",
+        "json-number": str(secrets.randbelow(1000)).encode(),
+        "json-text": json.dumps(word).encode(),
+        "cut-off-object": json.dumps({"id_token": word})[:-1].encode(),
+        "not-utf8": b"\xff\xfe" + word.encode(),
+    }
+
+
+@pytest.mark.parametrize("body", list(_not_json_bodies().values()), ids=list(_not_json_bodies()))
 def test_a_token_answer_that_cannot_be_read_is_recorded_and_does_not_block(
-    monkeypatch: pytest.MonkeyPatch, answer: httpx2.Response
+    monkeypatch: pytest.MonkeyPatch, body: bytes
 ) -> None:
     """Keycloak, or a proxy in front of it, answers ``200`` with no token answer."""
     touch = _Touch()
     challenge = touch.begin()
-    response = touch.callback(monkeypatch, answer)
+    response = touch.callback(monkeypatch, httpx2.Response(200, content=body))
     assert response.status_code == 302, response.text
     assert _request_status(touch.rid) == _APPROVED
     assert touch.recorded() == {"result": "token_not_readable", "challenge_id": str(challenge.id)}
@@ -1182,6 +1221,63 @@ def test_a_token_answer_that_cannot_be_read_is_recorded_and_does_not_block(
     assert auth["method"] == "fresh_sign_in"
     (row,) = _challenges()
     assert row.used_at is None
+
+
+#: The fields of a token answer that MEHO reads with a type (``_TokenAnswer``).
+_TEXT_FIELDS = ("id_token", "access_token", "refresh_token", "token_type", "scope")
+_NUMBER_FIELDS = ("expires_in", "refresh_expires_in")
+
+
+def _wrong_types() -> dict[str, tuple[str, object]]:
+    """One token answer field with a value of the wrong type, for each field and type."""
+    number = secrets.randbelow(900) + 100
+    common: list[object] = [{"seconds": number}, [str(number)], True, number + 0.5]
+    cases: dict[str, tuple[str, object]] = {}
+    for field in _TEXT_FIELDS:
+        for value in [*common, number]:
+            cases[f"{field}-{type(value).__name__}"] = (field, value)
+    for field in _NUMBER_FIELDS:
+        for value in [*common, str(number), float("inf")]:
+            label = "inf" if value == float("inf") else type(value).__name__
+            cases[f"{field}-{label}"] = (field, value)
+    return cases
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), list(_wrong_types().values()), ids=list(_wrong_types())
+)
+def test_a_token_answer_with_a_field_of_the_wrong_type_is_recorded_and_does_not_block(
+    monkeypatch: pytest.MonkeyPatch, field: str, value: object
+) -> None:
+    """A good touch, but one field of the JSON answer has the wrong type: ``token_not_readable``."""
+    touch = _Touch()
+    challenge = touch.begin()
+    answer = {**touch.answer(touch.id_token(challenge)), field: value}
+    body = json.dumps(answer).encode()
+    response = touch.callback(
+        monkeypatch,
+        httpx2.Response(200, content=body, headers={"content-type": "application/json"}),
+    )
+    assert response.status_code == 302, response.text
+    assert _request_status(touch.rid) == _APPROVED
+    assert touch.recorded() == {"result": "token_not_readable", "challenge_id": str(challenge.id)}
+    touch.resume.assert_awaited_once()
+
+
+@pytest.mark.parametrize("field", ["id_token", "access_token", "refresh_token", "expires_in"])
+def test_a_token_answer_without_a_field_does_not_block(
+    monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    """Only the ID token is needed: without it the reason is ``id_token_missing``."""
+    touch = _Touch()
+    challenge = touch.begin()
+    answer = touch.answer(touch.id_token(challenge))
+    del answer[field]
+    response = touch.callback(monkeypatch, answer)
+    assert response.status_code == 302, response.text
+    assert _request_status(touch.rid) == _APPROVED
+    result = "id_token_missing" if field == "id_token" else TOUCH_OK
+    assert touch.recorded() == {"result": result, "challenge_id": str(challenge.id)}
 
 
 def test_a_touch_keycloak_refused_is_recorded_and_does_not_block(
@@ -1377,7 +1473,8 @@ def test_the_sign_in_check_of_today_still_decides(monkeypatch: pytest.MonkeyPatc
     touch.operator = _admin(sign_in_age=3600)
     response = touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
     # The page says at once why nothing was approved; the address carries no result.
-    assert response.status_code == 200, response.text
+    # It has the HTTP status of the refusal.
+    assert response.status_code == 401, response.text
     assert 'data-testid="approval-touch-status">pending<' in response.text
     assert "MEHO did not approve the request: your sign-in is too old for an approval." in (
         response.text
@@ -1405,12 +1502,60 @@ def test_a_request_decided_in_the_meantime_is_not_approved_again(
 
     _run(_reject())
     response = touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
-    assert response.status_code == 200, response.text
+    assert response.status_code == 409, response.text
     assert 'data-testid="approval-touch-status">rejected<' in response.text
     assert "it was already decided, or its time has passed" in response.text
     assert "MEHO approved the request" not in response.text
     assert _request_status(touch.rid) == ApprovalRequestStatus.REJECTED.value
     touch.resume.assert_not_awaited()
+
+
+def _audited_app() -> FastAPI:
+    """A console app with the audit middleware, innermost as in production."""
+    app = build_console_app()
+    app.user_middleware.append(Middleware(AuditMiddleware))
+    return app
+
+
+def _finish_rows(request_id: uuid.UUID) -> list[AuditLog]:
+    async def _do() -> list[AuditLog]:
+        async with get_sessionmaker()() as session:
+            rows = await session.execute(
+                select(AuditLog).where(AuditLog.path == f"/ui/approvals/{request_id}/touch/finish")
+            )
+            return list(rows.scalars())
+
+    return _run(_do())
+
+
+@pytest.mark.parametrize(
+    ("retired", "event_class"),
+    [(False, "legacy_request"), (True, "policy_decision")],
+    ids=["wrapper-rows-on", "wrapper-rows-retired"],
+)
+def test_a_refused_approve_of_a_touch_is_a_refusal_row_in_the_audit(
+    monkeypatch: pytest.MonkeyPatch, retired: bool, event_class: str
+) -> None:
+    """The sign-in is too old: the audit keeps the refusal, also with the wrapper rows retired."""
+    monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
+    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true" if retired else "false")
+    get_settings.cache_clear()
+    touch = _Touch()
+    touch.client = TestClient(_audited_app(), base_url="https://testserver", follow_redirects=False)
+    touch.client.cookies.set(SESSION_COOKIE_NAME, str(touch.session_id))
+    touch.client.cookies.set(CSRF_COOKIE_NAME, touch.csrf)
+    challenge = touch.begin()
+    touch.operator = _admin(sign_in_age=3600)
+    response = touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
+    assert response.status_code == 401, response.text
+    assert _request_status(touch.rid) == _PENDING
+    (row,) = _finish_rows(touch.rid)
+    assert (row.event_class, row.status_code, row.operator_sub) == (
+        event_class,
+        401,
+        _REVIEWER_SUB,
+    )
+    assert row.payload["outcome"] == "refused"
 
 
 def test_a_normal_console_login_still_makes_a_session(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1489,6 +1634,45 @@ def test_the_result_page_shows_the_stored_result_of_a_failed_touch(
     assert "The sign-in did not reach the passkey touch level." in page
     assert "MEHO approved the request with your sign-in, as before." in page
     assert "Keycloak confirmed your passkey touch." not in page
+
+
+def _second_operator(touch: _Touch) -> None:
+    """Open the next pages as another admin of the same tenant, in their own console session."""
+    second_sub = f"second-{uuid.uuid4().hex[:8]}"
+    other_session = _seed_session_sync(tenant_id=_TENANT_A, operator_sub=second_sub)
+    touch.operator = _operator(tenant_id=_TENANT_A, sub=second_sub, role=TenantRole.TENANT_ADMIN)
+    touch.client = _client(other_session)
+
+
+def _result_section(page: str) -> str:
+    return page.split('data-testid="approval-touch-result"')[1].split("</section>")[0]
+
+
+def test_the_result_page_credits_the_touch_only_to_the_person_who_approved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    touch = _Touch()
+    challenge = touch.begin()
+    touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
+    assert "Keycloak confirmed your passkey touch." in _page(touch, "")
+    _second_operator(touch)
+    page = _page(touch, "")
+    assert 'data-testid="approval-touch-status">approved<' in page
+    assert "Keycloak confirmed the passkey touch of the approver." in page
+    assert "your" not in _result_section(page)
+
+
+def test_the_result_page_of_a_failed_touch_names_no_sign_in_of_another_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    touch = _Touch()
+    challenge = touch.begin()
+    touch.callback(monkeypatch, touch.answer(touch.id_token(challenge, acr="1")))
+    _second_operator(touch)
+    page = _page(touch, "")
+    assert "The sign-in did not reach the passkey touch level." in page
+    assert "MEHO approved the request with the sign-in of the approver." in page
+    assert "your" not in _result_section(page)
 
 
 def test_the_result_page_of_an_approve_without_a_touch_shows_only_the_status() -> None:

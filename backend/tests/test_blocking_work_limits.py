@@ -497,6 +497,23 @@ async def test_pending_login_flows_never_exceed_the_cap(monkeypatch: pytest.Monk
     assert newest is not None
 
 
+async def test_a_flow_kept_again_after_a_pop_holds_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Full store, one flow taken for its check, one new login, the checked flow kept again."""
+    monkeypatch.setattr("meho_backplane.ui.auth.verifier_store.MAX_PENDING_FLOWS", 5)
+    store = PKCEVerifierStore()
+    for n in range(5):
+        await store.put(f"s{n}", code_verifier="v", return_to="/ui/", browser_binding="b")
+    taken = await store.pop("s2")
+    assert taken is not None
+    await store.put("s5", code_verifier="v", return_to="/ui/", browser_binding="b")
+    await store.put_back("s2", taken)
+    assert store.size() == 5
+    assert await store.pop("s0") is None
+    assert await store.pop("s2") == taken
+
+
 async def test_repeated_state_does_not_grow_the_store() -> None:
     store = PKCEVerifierStore()
     for _ in range(3):

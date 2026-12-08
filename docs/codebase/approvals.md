@@ -4734,9 +4734,12 @@ Templates: `approvals/_touch.html` (the card),
    to approve". The match code names this request; it is good for
    `APPROVAL_PRESENCE_TOUCH_VALID_SECONDS`. The card says what approving
    does: "Approving runs the operation at once", or, for a request that
-   waits for the one who asked (`waits_for_requester`, for example a
-   secret reveal), that the operation runs when the requester fetches
-   the value, not now.
+   waits for the one who asked (`waits_for_requester`), that the
+   operation does not run now. For a secret reveal it runs when the
+   requester fetches the value. For a call whose answer has a field only
+   the caller gets (`runs_when_called_again`, for example
+   `secret.handoff.export`), it runs when the requester sends the call
+   again with the approval id.
 3. The button sends the browser to Keycloak. The person touches the
    passkey and comes back to the result page.
 4. A person with no passkey reads one sentence on the card that says
@@ -4752,7 +4755,7 @@ the right to approve, so nobody who can approve is refused.
 | Route | What it does |
 | --- | --- |
 | `GET /ui/approvals/{id}/touch` (htmx, from the approval window) | Makes the touch challenge (`start_touch`, channel `web`) and renders the card. A person who cannot approve the request now (may not approve, sign-in too old, request decided, not one of the two levels, setting off) gets the normal approval window and no challenge. |
-| `GET /ui/approvals/{id}/touch` (a page load) | The result page: the status of the request as stored, and one sentence about the touch from the audit row of the approve. It takes nothing from the address, so a changed query value changes nothing. A request with no recorded touch shows only its status. Makes no challenge. |
+| `GET /ui/approvals/{id}/touch` (a page load) | The result page: the status of the request as stored, and one sentence about the touch from the audit row of the approve. It says "your" touch and "your" sign-in only to the person who approved (`reviewed_by`); another person of the tenant reads neutral words. It takes nothing from the address, so a changed query value changes nothing. A request with no recorded touch shows only its status. Makes no challenge. |
 | `POST /ui/approvals/{id}/touch/start` | Session, role and CSRF checked like every console POST that changes something (`ui/csrf.py`). Takes the `challenge_id` of the card. Sends the browser to Keycloak with the console client: `acr_values=meho-touch`, `nonce` = the binding hash, PKCE. It does not send `max_age=0` (that asks for the password again). A challenge that can no longer be used gets a new card with a new match code. A start that fails is kept on the server (see "A touch that could not start"). |
 | `GET /ui/auth/callback` | The return from Keycloak. It is the one return address the console client has in Keycloak, so the login and the touch share it. The server-side flow of the `state` says which one it is (`PendingFlow.touch`); a touch goes to `handle_touch_callback`. It checks the touch and saves no decision. |
 | `GET /ui/approvals/{id}/touch/finish?state=...` | The step that saves the decision (`finish_touch`), for the console session that started the touch. |
@@ -4786,8 +4789,9 @@ browser has now, and it must not save a decision.
    in an earlier second than the challenge is
    `auth_time_before_challenge`.
 6. Keep the flow again, now with the result of the touch (`ok` or the
-   reason), on the server. Nothing is approved, and the challenge is
-   not marked used.
+   reason), on the server. The limit on waiting sign-in flows
+   (`MAX_PENDING_FLOWS`) holds here too: at the limit, the oldest flow
+   goes. Nothing is approved, and the challenge is not marked used.
 7. Answer with a small page (`approvals/touch_return.html`) that makes
    the browser load step 2 by itself. A redirect would not do: the
    browser would still count the next request as one that Keycloak
@@ -4813,7 +4817,9 @@ saved. Else, in this order:
    refused, the transaction rolls back and the challenge stays unused.
 5. Approved: send the browser to the result page. Not approved: show
    the result page at once, with the status of the request and the
-   reason.
+   reason. The page has the HTTP status of the refusal (`401`, `403` or
+   `409`), so the audit keeps a refused approve as a refusal, also with
+   `AUDIT_WRAPPER_ROWS_RETIRED=true`.
 
 **What is recorded.** The `approval_auth` block of the
 `approval.decision` audit row gets
@@ -4824,7 +4830,7 @@ saved. Else, in this order:
 | --- | --- |
 | `keycloak_refused` | Keycloak sent an error instead of a code. |
 | `code_exchange_failed`, `keycloak_unreachable` | The code could not be swapped for tokens. |
-| `token_not_readable` | The answer to the token request is not a token answer, for example an HTML page with status `200`. |
+| `token_not_readable` | The answer to the token request is not a token answer: for example an HTML page with status `200`, or a JSON object with a field of the wrong type (`_TokenAnswer` in `touch_token.py` is the one shape MEHO accepts). |
 | `id_token_missing`, `id_token_invalid`, `keys_unavailable` | No ID token, a token that fails the signature or standard checks, or the realm keys could not be loaded or read. |
 | `other_person`, `nonce_mismatch`, `auth_time_before_challenge`, `acr_not_touch_level`, `amr_without_passkey` | One claim check failed. |
 | `not_found`, `used`, `expired`, `request_changed` | The challenge row could not be used. |

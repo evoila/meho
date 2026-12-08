@@ -1481,8 +1481,10 @@ With the setting `off`, no touch starts and none is accepted.
 - `GET /ui/approvals/{id}/touch/finish?state=...`: a request of the
   console itself, so it carries the session cookie. It saves the
   decision only when that session is the one that started the touch.
-  Another session gets `403` and nothing is saved. The flow can be used
-  once, and only by the browser that started it. The browser-binding
+  Another session gets `403` and nothing is saved. An approve that MEHO
+  refuses shows the result page with the HTTP status of the refusal
+  (`401`, `403` or `409`), so the audit keeps it as a refusal. The flow
+  can be used once, and only by the browser that started it. The browser-binding
   cookie of a touch flow has the path `/ui` (a login keeps `/ui/auth`),
   so the browser sends it on this route too.
 

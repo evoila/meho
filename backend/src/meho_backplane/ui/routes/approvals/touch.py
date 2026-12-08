@@ -61,7 +61,7 @@ from meho_backplane.operations.approval_queue import (
     approval_risk_level,
 )
 from meho_backplane.operations.approval_rights import approve_right
-from meho_backplane.operations.approved_reveal import waits_for_requester
+from meho_backplane.operations.approved_reveal import runs_when_called_again, waits_for_requester
 from meho_backplane.policy.routing_floor import current_install_floor
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.flow import OAuthFlowConfigurationError, build_authorization_request
@@ -179,6 +179,9 @@ async def _render_card(
         "notice": notice,
         # Approving such a request runs nothing: the one who asked runs it once.
         "waits_for_requester": waits_for_requester(approval),
+        # Of those, a call whose answer has a field only the caller gets:
+        # the one who asked sends the call again with the approval id.
+        "calls_again": runs_when_called_again(approval),
         "account_url": _account_url(),
         "csrf_token": csrf_token,
     }

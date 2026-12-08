@@ -14,6 +14,7 @@
     touch_text   -- str | None: one sentence about the result of the touch
     touch_ok     -- bool: Keycloak confirmed the touch
     approved     -- bool: the stored request is approved
+    own          -- bool: the person who sees the page made the approve
     refused_text -- str | None: one sentence when MEHO did not approve
 -#}
 {% extends "base.html" %}
@@ -37,7 +38,11 @@
     <div class="alert {{ 'alert-success' if touch_ok else 'alert-warning' }} text-sm" role="status" data-testid="approval-touch-outcome">
       {{ touch_text }}
       {% if approved and not touch_ok %}
-        MEHO approved the request with your sign-in, as before.
+        {% if own %}
+          MEHO approved the request with your sign-in, as before.
+        {% else %}
+          MEHO approved the request with the sign-in of the approver.
+        {% endif %}
       {% endif %}
     </div>
   {% endif %}

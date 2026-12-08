@@ -17,8 +17,11 @@ swaps the code for the ID token and checks it:
 * :func:`check_touch_claims` checks what the token says about the touch:
   the person, the ``nonce``, the time, the level and the method.
 
-An answer of Keycloak that cannot be read (for example an HTML page with
-status ``200``) is a failure with a reason, like every other one.
+An answer of Keycloak that cannot be read is a failure with a reason,
+like every other one: ``token_not_readable``. That is an answer that is
+not a JSON object (for example an HTML page with status ``200``), and a
+JSON object with a field of the wrong type (:class:`_TokenAnswer` is the
+one shape MEHO accepts).
 
 Every failure has its own reason, a short machine-readable word. No token
 is ever logged.
@@ -36,6 +39,7 @@ import httpx
 import httpx2
 from authlib.integrations.base_client.errors import MismatchingStateError, OAuthError
 from authlib.jose import JsonWebKey, JsonWebToken
+from pydantic import BaseModel, ConfigDict
 
 from meho_backplane.auth.approval_sign_in import TOUCH_AMR, TOUCH_LEVEL_ACR
 from meho_backplane.auth.jwt import (
@@ -74,7 +78,7 @@ class TouchTokenError(Exception):
     * ``code_exchange_failed``: Keycloak did not swap the code for tokens.
     * ``keycloak_unreachable``: the token request did not reach Keycloak.
     * ``token_not_readable``: the answer to the token request is not a
-      token answer, for example an HTML page.
+      token answer, for example an HTML page or a field of the wrong type.
     * ``id_token_missing``: the answer had no ID token.
     * ``keys_unavailable``: the realm keys could not be loaded or read.
     * ``id_token_invalid``: the signature, the issuer, the audience or the
@@ -84,6 +88,26 @@ class TouchTokenError(Exception):
     def __init__(self, reason: str) -> None:
         self.reason = reason
         super().__init__(reason)
+
+
+class _TokenAnswer(BaseModel):
+    """The one shape of a token answer that MEHO reads for a touch.
+
+    Each field is optional, but a field that is there has its own type
+    (RFC 6749 section 5.1, OIDC Core 1.0 section 3.1.3.3). Other fields
+    are allowed and not read.
+    """
+
+    model_config = ConfigDict(strict=True, extra="allow", frozen=True)
+
+    id_token: str | None = None
+    access_token: str | None = None
+    refresh_token: str | None = None
+    token_type: str | None = None
+    scope: str | None = None
+    expires_in: int | None = None
+    expires_at: int | None = None
+    refresh_expires_in: int | None = None
 
 
 async def fetch_touch_id_token(
@@ -106,17 +130,20 @@ async def fetch_touch_id_token(
             state=state,
             pending=pending,
         )
+        answer = _TokenAnswer.model_validate(token)
     except (OAuthFlowError, MismatchingStateError, OAuthError) as exc:
         raise TouchTokenError("code_exchange_failed") from exc
     except (httpx.HTTPError, httpx2.HTTPError) as exc:
         raise TouchTokenError("keycloak_unreachable") from exc
-    except ValueError as exc:
-        # The answer is not JSON, or not a JSON object.
+    except (ValueError, TypeError, ArithmeticError) as exc:
+        # The answer is not JSON, not a JSON object, or a field has the
+        # wrong type. The token client of Authlib raises ``TypeError`` or
+        # ``OverflowError`` for some of them, and the shape check raises a
+        # ``ValueError``.
         raise TouchTokenError("token_not_readable") from exc
-    id_token = token.get("id_token")
-    if not isinstance(id_token, str) or not id_token:
+    if not answer.id_token:
         raise TouchTokenError("id_token_missing")
-    return id_token
+    return answer.id_token
 
 
 def _decode(id_token: str, jwks: dict[str, Any], settings: Settings) -> dict[str, Any]:

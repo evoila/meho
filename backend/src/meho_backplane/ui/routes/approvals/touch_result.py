@@ -13,6 +13,10 @@ recorded touch shows only its status.
 The step that saves the decision renders the same page when MEHO did not
 approve. It then passes the result of the touch and the refusal it has
 just seen itself.
+
+The page speaks to the person as "your" touch and "your" sign-in only
+when that person made the approve. Another person of the tenant who opens
+the page reads the same facts in neutral words.
 """
 
 from __future__ import annotations
@@ -68,6 +72,9 @@ _REFUSED_TEXT: Final[dict[int, str]] = {
 }
 _REFUSED_DEFAULT_TEXT: Final[str] = "MEHO did not approve the request."
 
+#: The sentence of a good touch for a person who did not make the approve.
+_OTHER_PERSON_OK_TEXT: Final[str] = "Keycloak confirmed the passkey touch of the approver."
+
 
 def touch_page(request_id: uuid.UUID) -> str:
     """The address of the result page of *request_id*."""
@@ -111,17 +118,25 @@ async def render_touch_page(
     """Render the result page: where the request is now, and how the touch went.
 
     A page load passes neither *touch* nor *refused*: the page shows the
-    stored status and the recorded touch. The step that saves the decision
-    passes the result of the touch it had, and the HTTP status of the
-    refusal, when MEHO did not approve.
+    stored status and the recorded touch, in "your" words only for the
+    person who approved. The step that saves the decision passes the
+    result of the touch it had, and the HTTP status of the refusal, when
+    MEHO did not approve.
     """
     approval = await _routes._get_request_or_404(session, request_id)
+    # The step that saves the decision speaks to the person who made it.
+    own = True
     if touch is None and refused is None:
         touch = await _recorded_touch(approval)
+        own = approval.reviewed_by == session.operator_sub
+    touch_text = TOUCH_RESULT_TEXT.get(touch) if touch else None
+    if touch == TOUCH_OK and not own:
+        touch_text = _OTHER_PERSON_OK_TEXT
     context: dict[str, object] = {
         "approval": approval,
-        "touch_text": TOUCH_RESULT_TEXT.get(touch) if touch else None,
+        "touch_text": touch_text,
         "touch_ok": touch == TOUCH_OK,
+        "own": own,
         "approved": (refused is None and approval.status == ApprovalRequestStatus.APPROVED.value),
         "refused_text": (
             None if refused is None else _REFUSED_TEXT.get(refused, _REFUSED_DEFAULT_TEXT)

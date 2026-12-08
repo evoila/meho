@@ -108,19 +108,27 @@ def _form_error(
     mode: str,
     token: str,
     values: dict[str, str],
-    error: str,
+    error: str | None = None,
     errors: dict[str, str] | None = None,
 ) -> HTMLResponse:
     """Re-render the form with an inline error and refresh the CSRF cookie.
 
-    *error* is the page-level banner (kept for failures no single field
-    owns -- a Vault write, a 5xx). *errors* maps a form field name to the
-    message rendered beside that field.
+    *errors* maps a field name to its message. A name the form has a slot
+    for (:data:`_FORM_FIELDS`) is shown beside that field; any other name
+    would be shown nowhere, so its message goes into the banner instead.
+
+    *error* is the page-level banner for a failure no single field owns
+    (a Vault write, a 5xx, the name/slug 409). Leave it ``None`` on the
+    validation path and the banner is built from *errors*: it says
+    "correct the highlighted fields" only when a field is highlighted.
     """
+    placed, unplaced = _split_field_errors(errors or {})
+    if error is None:
+        error = _validation_banner(placed, unplaced)
     response = get_templates().TemplateResponse(
         request,
         "event_source/form.html",
-        _form_context(mode=mode, csrf_token=token, values=values, error=error, errors=errors),
+        _form_context(mode=mode, csrf_token=token, values=values, error=error, errors=placed),
     )
     _set_csrf_cookie(response, token)
     return response
@@ -148,6 +156,40 @@ _CONFLICT_FIELDS: Final[tuple[str, ...]] = ("name", "slug")
 _CORRECT_FIELDS_BANNER: Final[str] = (
     "Could not save the event source — please correct the highlighted fields."
 )
+
+#: The fields ``event_source/form.html`` has an ``error_for(...)`` slot for.
+#: Must match those calls. An error keyed to any other name -- ``__root__``
+#: from a model-level validator, say -- has no place beside a control, so
+#: :func:`_form_error` shows it in the banner instead of dropping it.
+_FORM_FIELDS: Final = frozenset(
+    {"name", "slug", "kind", "auth_strategy", "status", "extras", "secret"}
+)
+
+
+def _split_field_errors(errors: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """Split *errors* into ``(placed, unplaced)``.
+
+    *placed* keeps the entries the form can show beside a field; *unplaced*
+    is the messages of every other entry, in order.
+    """
+    placed = {field: msg for field, msg in errors.items() if field in _FORM_FIELDS}
+    unplaced = [msg for field, msg in errors.items() if field not in _FORM_FIELDS]
+    return placed, unplaced
+
+
+def _validation_banner(placed: dict[str, str], unplaced: list[str]) -> str:
+    """The banner for a validation failure.
+
+    Messages with no field are spelled out; "the highlighted fields" is
+    mentioned only when at least one field is highlighted.
+    """
+    if not unplaced:
+        return _CORRECT_FIELDS_BANNER
+    banner = f"Could not save the event source: {'; '.join(unplaced)}"
+    if placed:
+        banner += " — also correct the highlighted fields."
+    return banner
+
 
 #: Form field name -> the enum that validates it. ``status`` is the form's
 #: field name; the handler binds it as ``status_value`` to dodge the builtin.
@@ -298,7 +340,6 @@ async def _create(
             mode="create",
             token=token,
             values=submitted,
-            error=_CORRECT_FIELDS_BANNER,
             errors=field_errors,
         )
     try:
@@ -387,7 +428,6 @@ async def _edit(
             mode="edit",
             token=token,
             values=submitted,
-            error=_CORRECT_FIELDS_BANNER,
             errors=field_errors,
         )
     try:

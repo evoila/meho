@@ -51,6 +51,9 @@ Coverage matrix (mirrors the Task #451 acceptance criteria):
   ``forward`` / ``reverse``; ``relation_class`` keeps only reviewed
   kinds; rows carry ``last_seen`` and the walked edge's source and
   ``last_seen``; a missing endpoint can be told apart from no route.
+* With ``TOPOLOGY_ESTATE_GRAPH`` off a walk and a path return the stored
+  node properties, follow a ``same-as`` edge a connector reports, and
+  leave out an edge the stitcher owns.
 """
 
 from __future__ import annotations
@@ -71,6 +74,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db import engine as engine_module
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import GraphEdge, GraphNode, Target
+from meho_backplane.settings import get_settings
 from meho_backplane.topology import query as query_module
 from meho_backplane.topology.evidence import classify_freshness
 from meho_backplane.topology.query import (
@@ -1926,3 +1930,68 @@ async def test_bounded_closure_complete_answer_continues_through_shared_handle(
     for intruder in (other_caller, other_tenant):
         with pytest.raises(result_query_core.ResultHandleNotFoundError):
             await result_query_core.read_result_window(intruder, handle_id, 0, 50)
+
+
+async def test_switch_off_walk_and_path_show_stored_properties_and_hide_only_stitched_edges(
+    pg_engine: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With ``TOPOLOGY_ESTATE_GRAPH`` off a walk and a path return node rows
+    with their stored properties. They follow a ``same-as`` edge that a
+    connector reports and leave out an edge the stitcher owns.
+    """
+    monkeypatch.delenv("TOPOLOGY_ESTATE_GRAPH", raising=False)
+    get_settings.cache_clear()
+    stored = {"provider_id": "cloud://worker-01", "external_ip": "198.51.100.7"}
+    now = datetime.now(UTC)
+
+    def node(kind: str, name: str, properties: dict[str, Any]) -> GraphNode:
+        return GraphNode(
+            id=uuid.uuid4(),
+            tenant_id=TENANT_A_ID,
+            kind=kind,
+            name=name,
+            source="auto",
+            properties=properties,
+            discovered_by="test",
+            last_seen=now,
+        )
+
+    worker = node("node", "worker-01", stored)
+    vm = node("vm", "vm-a", {})
+    reported = node("host", "esxi-a", {})
+    stitched = node("host", "esxi-s", {})
+
+    def edge(from_node: GraphNode, to_node: GraphNode, kind: str, owner: str) -> GraphEdge:
+        return GraphEdge(
+            id=uuid.uuid4(),
+            tenant_id=TENANT_A_ID,
+            from_node_id=from_node.id,
+            to_node_id=to_node.id,
+            kind=kind,
+            source="auto",
+            properties={"stitched": True} if owner == "stitcher" else {},
+            discovered_by=owner,
+            last_seen=now,
+        )
+
+    async with get_sessionmaker()() as session, session.begin():
+        session.add_all([worker, vm, reported, stitched])
+        await session.flush()
+        session.add_all(
+            [
+                edge(worker, vm, "runs-on", "kubernetes"),
+                edge(vm, reported, "same-as", "vmware"),
+                edge(vm, stitched, "same-as", "stitcher"),
+            ]
+        )
+
+    operator = _operator(TENANT_A_ID)
+    walk = await find_dependencies(operator, "worker-01")
+    assert {n.name for n in walk} == {"worker-01", "vm-a", "esxi-a"}
+    assert next(n for n in walk if n.name == "worker-01").properties == stored
+
+    path = await find_path(operator, "worker-01", "esxi-a")
+    assert path is not None
+    assert [n.name for n in path.nodes] == ["worker-01", "vm-a", "esxi-a"]
+    assert path.nodes[0].properties == stored
+    assert await find_path(operator, "worker-01", "esxi-s") is None

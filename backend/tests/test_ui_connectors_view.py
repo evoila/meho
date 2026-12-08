@@ -41,6 +41,7 @@ Suite shape:
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import os
 import re
@@ -92,6 +93,7 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.high_risk import HIGH_RISK_SOURCE_DESCRIPTION
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
 from meho_backplane.ui.auth import build_router as build_ui_auth_router
 from meho_backplane.ui.auth.errors import ui_session_expired_exception_handler
@@ -650,6 +652,28 @@ def test_list_shows_the_high_risk_mark() -> None:
     marked = {name for name, row in rows if "high risk" in row}
     assert marked == {"store"}
     assert "Set by MEHO" in dict(rows)["store"]
+
+
+def test_list_badge_of_a_keycloak_target_says_meho_applied_a_default() -> None:
+    """A Keycloak target that is not MEHO's login system has MEHO's default mark.
+
+    Its badge says that MEHO set the mark or applied a high-risk default, in the
+    words of the source field, and not that the target is MEHO's own component.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_target(tenant_id=_TENANT_A, name="idp", product="keycloak", host="idp.example.test")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        response = client.get("/ui/connectors")
+    assert response.status_code == 200, response.text
+    rows = dict(re.findall(r"<tr data-target-name=\"([^\"]+)\">(.*?)</tr>", response.text, re.S))
+    row = html.unescape(rows["idp"])
+    title = "Set by MEHO: MEHO set the mark itself or applied a high-risk default"
+    assert "high risk" in row
+    assert f'title="{title}"' in row
+    assert "own components" not in row
+    assert title.removeprefix("Set by MEHO: ") in HIGH_RISK_SOURCE_DESCRIPTION
 
 
 _FAILED_PROBE: dict[str, Any] = {

@@ -42,9 +42,9 @@ CLAUDE.md narrow-waist agent surface (postulate 5):
   :func:`~meho_backplane.operations.dispatch` (op_ids
   ``topology.annotate`` / ``topology.unannotate`` on the synthetic
   ``topology-graph-1.x`` connector) so the policy gate runs per call:
-  an AGENT principal's write parks as a durable approval request
-  (``status: awaiting_approval`` in the tool result) while a human
-  ``tenant_admin`` keeps the default-allow immediate path.
+  every caller's write waits as a durable approval request
+  (``status: awaiting_approval`` in the tool result) until a person
+  approves it, unless a standing grant or a run approval covers it.
 
 Why direct substrate calls, not REST wrappers
 =============================================
@@ -132,7 +132,11 @@ from meho_backplane.mcp.server import (
 )
 from meho_backplane.mcp.short_texts import with_short_text
 from meho_backplane.mcp.tools._short_tool_texts import LIST_TARGETS_SHORT, QUERY_TOPOLOGY_SHORT
-from meho_backplane.mcp.tools._topology_answer import COMPLETENESS_SCHEMA, bounded_answer
+from meho_backplane.mcp.tools._topology_answer import (
+    COMPLETENESS_SCHEMA,
+    AnswerLimit,
+    bounded_answer,
+)
 from meho_backplane.operations._lookup import connector_product_known, parse_connector_id
 from meho_backplane.operations._target_connector_limit import (
     allowed_connectors_var,
@@ -143,7 +147,12 @@ from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.operations.meta_tools import UnknownConnectorError
 from meho_backplane.settings import get_settings
-from meho_backplane.targets.high_risk import agent_sees_mark, high_risk_view
+from meho_backplane.targets.high_risk import (
+    HIGH_RISK_DESCRIPTION,
+    HIGH_RISK_SOURCE_DESCRIPTION,
+    agent_sees_mark,
+    high_risk_view,
+)
 from meho_backplane.topology.evidence import (
     FRESHNESS_COPY,
     OBSERVATION_NOTE,
@@ -562,6 +571,112 @@ def estate_graph_for_settings(definition: ToolDefinition) -> ToolDefinition:
     )
 
 
+#: Most sensor rows an ``inspect`` answer carries inline for an
+#: ``mcp:admin`` session. ``health.sensor_count`` gives the total.
+_INSPECT_SENSOR_ROWS_MAX: Final[int] = 50
+
+
+def _required_target(arguments: dict[str, Any], kind: str) -> str:
+    """The non-blank ``target`` of an ``inspect`` / ``impact`` call, or the input error."""
+    target = arguments.get("target")
+    if not isinstance(target, str) or not target.strip():
+        raise McpInvalidParamsError(
+            f"query_topology(kind={kind!r}) requires `target`: a node name, ID, "
+            "or canonical IP/FQDN/UUID"
+        )
+    return target
+
+
+async def _inspect_facet(operator: Operator, arguments: dict[str, Any]) -> dict[str, Any]:
+    """``inspect``: one node with identities, neighbors and live health.
+
+    Neighbors and identities go out through :func:`bounded_answer`, so a
+    large answer keeps them behind a result handle. Sensor rows never go
+    there: an ``mcp:admin`` session gets at most
+    :data:`_INSPECT_SENSOR_ROWS_MAX` of them inline under ``health``, any
+    other session gets the counts and states only.
+    """
+    can_see_sensor_rows = MCP_ADMIN_SCOPE in operator.scopes
+    res = await inspect_node(
+        operator,
+        _required_target(arguments, "inspect"),
+        kind=arguments.get("node_kind"),
+        include_stale=bool(arguments.get("include_stale", False)),
+        include_sensor_details=can_see_sensor_rows,
+    )
+    deps_rows = res.pop("dependencies")
+    dependents_rows = res.pop("dependents")
+    identities_rows = res.pop("identities", [])
+    health = dict(res.get("health") or {})
+    sensor_rows = list(health.pop("sensors", None) or [])
+    if can_see_sensor_rows:
+        health["sensors"] = sensor_rows[:_INSPECT_SENSOR_ROWS_MAX]
+        health["sensors_truncated"] = len(sensor_rows) > _INSPECT_SENSOR_ROWS_MAX
+    res["health"] = health
+    detail_rows: list[dict[str, Any]] = (
+        [{"section": "neighbor", "direction": "dependency", **row} for row in deps_rows]
+        + [{"section": "neighbor", "direction": "dependent", **row} for row in dependents_rows]
+        + [{"section": "identity", **row} for row in identities_rows]
+    )
+    answer = await bounded_answer(
+        operator,
+        {
+            "kind": "inspect",
+            "dependency_count": len(deps_rows),
+            "dependent_count": len(dependents_rows),
+            "identity_count": len(identities_rows),
+            **res,
+        },
+        "details",
+        detail_rows,
+        query_limit=None,
+        limits={},
+    )
+    if "details" in answer and "handle" not in answer:
+        inline_details = answer.pop("details")
+        answer["neighbors"] = [
+            {k: v for k, v in row.items() if k != "section"}
+            for row in inline_details
+            if row.get("section") == "neighbor"
+        ]
+        answer["identities"] = [
+            {k: v for k, v in row.items() if k != "section"}
+            for row in inline_details
+            if row.get("section") == "identity"
+        ]
+    return answer
+
+
+async def _impact_facet(operator: Operator, arguments: dict[str, Any]) -> dict[str, Any]:
+    """``impact``: health-enriched blast radius, with counts and states only.
+
+    When another dependent lies past ``depth``, ``completeness`` names
+    ``hop_limit`` and the answer is incomplete.
+    """
+    depth_arg = int(arguments.get("depth") or _DEPTH_DEFAULT)
+    res = await analyze_impact(
+        operator,
+        _required_target(arguments, "impact"),
+        kind=arguments.get("node_kind"),
+        depth=depth_arg,
+        include_stale=bool(arguments.get("include_stale", False)),
+    )
+    dependent_rows = res.pop("dependents")
+    query_limit: AnswerLimit | None = None
+    if res.get("depth_limit_reached"):
+        query_limit = "hop_limit"
+    elif res.get("dependents_truncated"):
+        query_limit = "row_limit"
+    return await bounded_answer(
+        operator,
+        {"kind": "impact", **res},
+        "dependents",
+        dependent_rows,
+        query_limit=query_limit,
+        limits={"depth": depth_arg},
+    )
+
+
 async def _query_topology_handler(
     operator: Operator,
     arguments: dict[str, Any],
@@ -640,85 +755,10 @@ async def _query_topology_answer(
                 query_limit="row_limit" if res.get("truncated") else None,
                 limits={"limit": search_limit},
             )
-        can_see_sensor_details = MCP_ADMIN_SCOPE in operator.scopes
         if kind == "inspect":
-            res = await inspect_node(
-                operator,
-                arguments["target"],
-                kind=arguments.get("node_kind"),
-                include_sensor_details=can_see_sensor_details,
-            )
-            deps_rows = res.pop("dependencies")
-            dependents_rows = res.pop("dependents")
-            identities_rows = res.pop("identities", [])
-            health = dict(res.get("health") or {})
-            sensor_rows = health.pop("sensors", None) if can_see_sensor_details else None
-            health.pop("sensors", None)
-            res["health"] = health
-            detail_rows: list[dict[str, Any]] = (
-                [{"section": "neighbor", "direction": "dependency", **row} for row in deps_rows]
-                + [
-                    {"section": "neighbor", "direction": "dependent", **row}
-                    for row in dependents_rows
-                ]
-                + [{"section": "identity", **row} for row in identities_rows]
-                + [{"section": "sensor", **row} for row in (sensor_rows or [])]
-            )
-            answer = await bounded_answer(
-                operator,
-                {
-                    "kind": kind,
-                    "dependency_count": len(deps_rows),
-                    "dependent_count": len(dependents_rows),
-                    "identity_count": len(identities_rows),
-                    **res,
-                },
-                "details",
-                detail_rows,
-                query_limit=None,
-                limits={},
-            )
-            if "details" in answer and "handle" not in answer:
-                inline_details = answer.pop("details")
-                answer["neighbors"] = [
-                    {k: v for k, v in row.items() if k != "section"}
-                    for row in inline_details
-                    if row.get("section") == "neighbor"
-                ]
-                answer["identities"] = [
-                    {k: v for k, v in row.items() if k != "section"}
-                    for row in inline_details
-                    if row.get("section") == "identity"
-                ]
-                if can_see_sensor_details:
-                    answer["health"] = {
-                        **answer["health"],
-                        "sensors": [
-                            {k: v for k, v in row.items() if k != "section"}
-                            for row in inline_details
-                            if row.get("section") == "sensor"
-                        ],
-                    }
-            return answer
+            return await _inspect_facet(operator, arguments)
         if kind == "impact":
-            depth_arg = int(arguments.get("depth") or _DEPTH_DEFAULT)
-            res = await analyze_impact(
-                operator,
-                arguments["target"],
-                kind=arguments.get("node_kind"),
-                depth=depth_arg,
-                include_stale=bool(arguments.get("include_stale", False)),
-                include_sensor_details=can_see_sensor_details,
-            )
-            dependent_rows = res.pop("dependents")
-            return await bounded_answer(
-                operator,
-                {"kind": kind, **res},
-                "dependents",
-                dependent_rows,
-                query_limit="row_limit" if res.get("dependents_truncated") else None,
-                limits={"depth": depth_arg},
-            )
+            return await _impact_facet(operator, arguments)
         # kind == "path" — the enum + schema guarantee no other value.
         return await _path_facet(operator, arguments)
     except AmbiguousNodeError as exc:
@@ -2037,15 +2077,14 @@ register_mcp_tool(
                             "high_risk": {
                                 "type": "boolean",
                                 "description": (
-                                    "True when the target is high risk: it has the "
-                                    "mark, or it is one of MEHO's own components. "
-                                    "Only present while AGENT_TARGET_HIGH_RISK is on."
+                                    f"{HIGH_RISK_DESCRIPTION} Only present while "
+                                    "AGENT_TARGET_HIGH_RISK is on."
                                 ),
                             },
                             "high_risk_source": {
                                 "type": ["string", "null"],
                                 "enum": ["meho", "admin", None],
-                                "description": "Who set the mark: `meho` or `admin`.",
+                                "description": HIGH_RISK_SOURCE_DESCRIPTION,
                             },
                         },
                         "required": ["id", "name", "aliases", "product", "host"],
@@ -2098,9 +2137,9 @@ register_mcp_tool(
 # handlers call :func:`~meho_backplane.operations.dispatch` with the
 # targetless typed op ids registered by
 # :mod:`meho_backplane.connectors.topology.ops` — the single seam where
-# ``policy_gate`` runs, so an AGENT principal's write parks as a durable
-# approval request while a human ``tenant_admin`` executes immediately
-# (default-allow). The typed-op handler unwraps params and calls the
+# ``policy_gate`` runs, so every caller's write waits as a durable
+# approval request until a person approves it, unless a standing grant or
+# a run approval covers it. The typed-op handler unwraps params and calls the
 # service primitive (which owns resolve / validate / upsert / §6
 # conflict scan / audit / broadcast), so the MCP front stays a thin
 # parameter shim, not a re-derivation of the write path. CLAUDE.md
@@ -2118,7 +2157,7 @@ register_mcp_tool(
 _ANNOTATE_TOOL_NAME: Final[str] = "meho_topology_annotate"
 _UNANNOTATE_TOOL_NAME: Final[str] = "meho_topology_unannotate"
 
-#: Result shape of a parked (agent-principal) topology write. The
+#: Result shape of a topology write that waits for approval. The
 #: policy gate returned ``needs-approval``: a durable ApprovalRequest
 #: row exists and the write executes only when a human approves it
 #: (``/ui/approvals``, ``meho approvals list``, ``meho_approvals_*``).
@@ -2163,9 +2202,10 @@ def with_parked_shape(response_schema: dict[str, Any]) -> dict[str, Any]:
     """Widen an executed-result outputSchema with the parked alternative.
 
     Every gated topology write returns either the executed domain shape
-    (human principal, or approved re-dispatch) or the
-    :data:`PARKED_OUTPUT_SCHEMA` envelope (agent principal parked by the
-    policy gate) — a tagged union the schema expresses as ``oneOf``.
+    (a standing grant or a run approval covers the call, or approved
+    re-dispatch) or the :data:`PARKED_OUTPUT_SCHEMA` envelope (the call
+    waits at the policy gate) — a tagged union the schema expresses as
+    ``oneOf``.
     """
     return {"type": "object", "oneOf": [response_schema, PARKED_OUTPUT_SCHEMA]}
 
@@ -2189,9 +2229,9 @@ async def dispatch_topology_write(
 
     * ``ok`` — return the typed-op handler's domain payload verbatim
       (byte-identical to the pre-#2537 direct-call return shape).
-    * ``awaiting_approval`` — the AGENT-principal park. Returned as a
+    * ``awaiting_approval`` — the call waits for approval. Returned as a
       structured envelope (not an error): the proposal succeeded and
-      the approval id is what the agent needs to reference next.
+      the approval id is what the caller needs to reference next.
     * ``denied`` — policy refusal → ``-32602`` (mirrors the transport's
       ``forbidden`` RBAC rejections, which also ride invalid-params).
     * ``error`` with a known domain ``exception_class`` (or a schema
@@ -2306,7 +2346,7 @@ async def _annotate_handler(
     """Route a ``meho_topology_annotate`` call through the dispatcher (#2537).
 
     :func:`dispatch_topology_write` owns the whole translation: policy
-    gate (agents park, humans execute), the typed-op handler's call into
+    gate (the call waits for approval), the typed-op handler's call into
     :func:`~meho_backplane.topology.annotate.annotate_edge`, and the
     result / error mapping back to the MCP wire contract.
     """

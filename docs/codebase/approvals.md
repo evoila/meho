@@ -526,7 +526,9 @@ Two kinds of rows carry a keyed hash of a call's params:
     `meho_approvals_get`) carry the field (`false` when not asked). The
     console request window names it in the detail list on every status
     (`data-approval-reveal-secret`) and in the warning above Approve of a
-    pending request (`data-approval-gate-reveal-secret`). The in-order
+    pending request (`data-approval-gate-reveal-secret`). That warning says
+    that approving runs nothing: the operation runs once, when the person
+    who asked presses "Show value" (the words of `SHOW_VALUE_STEP`). The in-order
     window marks the step (`data-approval-in-order-reveal-secret`). The
     CLI prints the line "Hidden values: ..." in `meho approvals show` and
     in the prompt of `approve` for several requests or in order
@@ -2965,7 +2967,18 @@ for the person who asked, not a run. The code is in
   ([mcp.md](mcp.md#getting-an-approved-secret-value-on-mcp-mcp_reveal_fetch-off-by-default))
   call `fetch_approved_reveal`. It runs the
   operation through `resume_dispatch_after_approval(..., requester_fetch=True)`
-  and gives the value only in that one answer.
+  and gives the value only in that one answer. Only the fetch of the
+  console's value page gets the value: every other fetch is refused and
+  uses up nothing
+  ([redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-for-people-and-service-principals)).
+  So the answer to the approver (`next_step`) and the refusal of
+  `run_approved_request` name only the value page,
+  `/ui/secret-values/{id}`, and its "Show value" button: opening the
+  page runs nothing. The text of the REST route in the OpenAPI file says
+  that the route gives no value and that a fetch uses up nothing. It does
+  not say whether the approval was used or is too old, because the route
+  refuses before it checks that: the value page shows whether the value
+  can still be seen.
 - **The value page of the web console.** `/ui/secret-values/{id}`
   (`ui/routes/secret_values/`) shows the value of an approved request
   with `reveal_secret`, for every operation. It is the console's one
@@ -3035,7 +3048,8 @@ for the person who asked, not a run. The code is in
   together with `async: true` is refused before any run starts: HTTP 422
   `reveal_secret_with_async` on `POST /api/v1/operations/call`, and bad
   input (reason `reveal_secret_with_async`) on MCP `call_operation`. The
-  call runs at once, or through an approval.
+  answer says the rule: MEHO shows secret values only in the web
+  console, to a signed-in person.
 - **Once, and only for a short time.** The fetch must win the one-resumer
   claim, so a second fetch is refused (`reveal_already_used`). It must
   come within `APPROVAL_REVEAL_FETCH_WINDOW_SECONDS` (default 900, 15
@@ -3069,11 +3083,10 @@ for the person who asked, not a run. The code is in
     `not_request_owner`; another tenant and an unknown id get
     `approval_request_not_found`. A request stored with `reveal_secret` is
     refused with `is_a_reveal`; nothing is used up. Its text names only the
-    ways that give the answer of this operation: `POST
-    /api/v1/approvals/{id}/reveal` for every operation, MCP
-    `call_operation` with `approval_request_id` while `MCP_REVEAL_FETCH`
-    is on, and `meho secret read --approval` and the console button only
-    for `vault.kv.read`.
+    one place that gives the answer: the value page of the web console,
+    `/ui/secret-values/{id}`. The refusal comes before the check of the
+    approval, so the text promises no run: it says that the page shows
+    whether the value can still be seen.
   - **Size limit.** The answer of the run goes through the response size
     limit of every `call_operation` answer
     (`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`), on REST and on MCP. Over
@@ -3105,8 +3118,8 @@ for the person who asked, not a run. The code is in
     call ... --approval <id>` as the step. The approve and decide answers
     on REST carry the step in `dispatch_next_step`, and the command line
     prints that step. For a request stored with `reveal_secret`, the step
-    names the same ways as the `is_a_reveal` refusal above (one function,
-    `_reveal_ways`).
+    names the value page of the web console and its "Show value" button
+    (`_show_value_step`).
   - **Audit.** Each try writes one `approval.requester_run` audit row that
     names the request and the outcome; the run writes its own audit row.
     A try by another login of the same tenant writes a row with the
@@ -5752,7 +5765,10 @@ shows that order on the surfaces an approver uses. Nothing here changes what
   first (`created_at`, then `id`). It returns a `ChainPosition(work_ref,
   step, total)` per request, only for groups with **two or more** pending
   requests. The numbers count pending requests only: once step 1 is
-  decided, the old step 2 becomes step 1 of the rest.
+  decided, the old step 2 becomes step 1 of the rest. That is the right
+  answer for "which waiting step comes first" and no answer for "may I
+  approve this one" -- a decided step leaves the numbering whether it ran
+  or not. The next section covers the second question.
 - **Sort order.** `list_pending(order="oldest"|"newest")` (default
   `newest`) and `GET /api/v1/approvals?order=` (default `newest`, so a
   client that does not send it gets the same answer as before). `oldest`
@@ -5799,12 +5815,103 @@ shows that order on the surfaces an approver uses. Nothing here changes what
 - **CLI.** `meho approvals list --order oldest|newest`; oldest is the
   default when `--filter-work-ref` is set (see the CLI section above).
 
+### An earlier step of the change ticket did not run
+
+Step numbers say which waiting step comes first. They cannot say that a
+step is missing its prerequisite, because a step that was refused,
+withdrawn, expired, or approved with a run that did not end OK is no
+longer pending: it leaves the numbering, and the step after it is
+numbered step 1 -- the one number that reads as "nothing earlier to worry
+about". A ticket left with one waiting step gets no numbers at all, since
+they are drawn only from two or more pending requests. So on the plain
+list an approver could approve a dependant right after its prerequisite
+was refused, with nothing said, and the dispatch is immediate.
+
+`operations/approval_chain_blocks.py` answers that second question.
+`pending_chain_blocks(session, tenant_id=…, work_ref=None)` reads every
+request of the tenant that has a `work_ref`, groups them by `work_ref`,
+walks each group oldest first (`created_at`, then `id` -- the order the
+step numbers use) and returns, per **pending** request, the earlier
+requests of the same ticket that are finished and did not run OK, oldest
+first. A request with no such earlier step is not in the answer.
+
+A finished step is fine only when it was approved **and** its run ended
+`executed`. That is the same test the in-order run uses to skip a step
+instead of stopping on it, so the group button and the plain list give
+the approver the same advice about the same chain:
+
+| The earlier request is | `ChainBlockReason` |
+|---|---|
+| `rejected` | `rejected` |
+| `expired`, no reviewer on the row | `expired` |
+| `expired` with a reviewer (approved, then nobody started the run in time) | `expired_after_approval` |
+| `withdrawn` (#4987) | `withdrawn` |
+| `approved`, stored result `awaiting_approval` | `waits_for_approval` |
+| `approved`, run `failed` | `failed` |
+| `approved`, run `uncertain` (#5025) | `uncertain` |
+| `approved`, run `started` (claimed, no stored result) | `not_ended` |
+| `approved`, run `not_started` | `not_run_yet` |
+| `approved`, run `executed` | *(none -- it ran)* |
+| `pending` | *(none -- the step numbers cover it)* |
+
+Two of those rows are why the run state alone is not enough. An
+`expired` row carries its reviewer when
+`expire_unclaimed_approved_requests` ended it, so it *was* decided and
+must not read as "nobody decided it". And a stored result of
+`awaiting_approval` is not an error: a step of that run asked for its own
+approval, so the message says so and names the new request when the run
+recorded its id -- the same reading the in-order run does.
+
+`CHAIN_BLOCK_REASON_TEXT` holds one sentence per reason, and
+`chain_block_message` builds the line each surface prints, so the panel,
+the list row and the modal cannot drift apart. The projection puts them
+on `request.chain_blocked` (`{id, op_id, reason, message}`, oldest
+first, empty when there are none).
+
+- **Bell panel and list row.** A pending row whose ticket has such a step
+  carries a warning badge; the panel also prints the sentence. The badge
+  has two forms, from `chain_block_headline`: "Earlier step did not run"
+  when every earlier step certainly never ran, and "Check earlier step"
+  when any of them is in `MAY_HAVE_RUN` (`failed`, `uncertain`,
+  `not_ended`, `waits_for_approval`) -- in all four the run started, so it
+  may already have changed something, and telling an approver such a step
+  "did not run" is what sends them to make the change a second time. A
+  parked run counts: it ran far enough for one of its own steps to ask for
+  an approval. The reasons left out are the ones where no run was ever
+  claimed -- refused, withdrawn, expired (either kind), and approved with
+  nothing claimed yet. Every reason belongs to exactly one of the two
+  sides, and a test fails when a new one belongs to neither. The row the live refresh re-renders
+  (`GET /ui/approvals/{id}/row`) carries the step number and the warning
+  too, so a refresh does not take them off the screen.
+- **One ticket, two stored forms.** Rows are grouped by the cleaned ticket
+  id and selected on the trimmed stored text, so a ticket whose rows were
+  stored with and without surrounding spaces is one chain on every
+  surface. Otherwise the filtered list would warn about a step that the
+  bell panel and the request's own dialog -- which look the ticket up by
+  one stored text -- would not.
+- **Detail modal.** The consequence banner names each earlier step and
+  what happened to it, and the Approve armer opens the same extra confirm
+  the out-of-order step opens (`data-approval-confirm="blocked-step"`
+  beside `data-approval-confirm="out-of-order"`; both arm `approve-early`,
+  so one gate covers both and neither can be clicked past). The button
+  then reads "Approve step k anyway", or "Approve anyway" when the ticket
+  has no step numbers to quote. Both the banner and the confirm take the
+  timing from the request: a `reveal_secret` request does not run when it
+  is approved -- it runs when the requester fetches the values -- so they
+  say that instead of "runs at once".
+- **Still a console prompt, not a server rule.** Nothing is refused, no
+  permission is added and no order is stored. A change ticket groups the
+  parks one ticket authorised; it is not proof that the steps depend on
+  each other, which is why the console speaks and the approver still
+  decides. REST and CLI are unchanged.
+
 ### Approve a change ticket's requests in order (#3597)
 
-Step numbers (#3596) show the order, but approving still runs one step at a
-time, and nothing stops an approver from approving step 3 after step 2's run
-failed. The in-order action approves the steps for the approver, oldest
-first, and stops at the first failure. It exists on the CLI and in the
+Step numbers (#3596) show the order, and the section above warns an
+approver who is about to approve a step whose earlier step did not run.
+Approving still runs one step at a time, though, so a long chain is a long
+row of single decisions. The in-order action approves the steps for the
+approver, oldest first, and stops at the first failure. It exists on the CLI and in the
 console. Each step is still an ordinary single approval: its own
 `approval.decision` audit row, its own self-approval (#1401), role and
 approver (#3243) checks. There is no bulk-approve endpoint and no new

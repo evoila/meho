@@ -196,6 +196,10 @@ fails.
 - A pull request that only moves code must not change how a page looks.
   One that does change the look says so in its title.
 - A bug fix ships with a test that fails before and passes after.
+- A time read from the database goes through `as_utc` from
+  `meho_backplane.db.timestamps` before date arithmetic or a printed
+  "UTC". SQLite returns it without a time zone. Do not write another
+  helper, and do not import one from another page's module.
 - Accessibility is not a follow-up: real `<button>` and `<a>`, a label on
   every field, a title on every dialog, visible focus, and keyboard
   access to everything the mouse can reach.

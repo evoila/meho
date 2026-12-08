@@ -91,20 +91,20 @@ rules:
 
     rules = load_declarative_rules_from_yaml(yaml_file)
     assert len(rules) == 1
-    target = SimpleNamespace(name="avi-vcf9", product="avi", host="avi.vcf9.local", port=443)
+    target = SimpleNamespace(name="avi-01", product="avi", host="avi.vcf.example.com", port=443)
     payload = {
         "results": [
             {
                 "name": "vs-payments-https",
                 "disabled": False,
-                "vip": [{"ip_address": {"addr": "10.42.20.100"}}],
-                "dns_info": [{"fqdn": "payments.vcf9.local"}],
+                "vip": [{"ip_address": {"addr": "192.0.2.100"}}],
+                "dns_info": [{"fqdn": "payments.vcf.example.com"}],
                 "pool_name": "pool-payments-443",
             },
             {
                 "name": "vs-skipped",
                 "disabled": True,
-                "vip": [{"ip_address": {"addr": "10.42.20.199"}}],
+                "vip": [{"ip_address": {"addr": "192.0.2.199"}}],
             },
         ]
     }
@@ -112,18 +112,18 @@ rules:
     assert hints is not None
     assert_valid_topology_hints(hints, require_target_root=True)
     node_names = {(n.kind, n.name) for n in hints.nodes}
-    assert ("target", "avi-vcf9") in node_names
+    assert ("target", "avi-01") in node_names
     assert ("virtual-service", "vs-payments-https") in node_names
     assert ("pool", "pool-payments-443") in node_names
     assert ("virtual-service", "vs-skipped") not in node_names
     vs_node = next(n for n in hints.nodes if n.kind == "virtual-service")
     assert extract_node_identities(vs_node) == {
-        ("ip", "10.42.20.100"),
-        ("fqdn", "payments.vcf9.local"),
+        ("ip", "192.0.2.100"),
+        ("fqdn", "payments.vcf.example.com"),
     }
     assert extract_values(payload, "results[*].vip[*].ip_address.addr") == [
-        "10.42.20.100",
-        "10.42.20.199",
+        "192.0.2.100",
+        "192.0.2.199",
     ]
 
     # merge_topology_hints deduplicates nodes & edges cleanly
@@ -170,12 +170,12 @@ async def test_expanded_stitch_rules_baremetal_lb_edr_backup_and_k8s() -> None:
         session.add(Tenant(id=tenant_id, slug="wave-a-stitch", name="Wave A Stitch"))
         for tid, name, prod, host in [
             (hetzner_tid, "hetzner-prod", "hetzner", "robot-ws.your-server.de"),
-            (vsphere_tid, "vc-mgmt", "vmware", "vc-mgmt.lab.local"),
-            (k8s_tid, "k8s-workload", "kubernetes", "k8s-api.lab.local"),
-            (avi_tid, "avi-ctrl", "avi", "avi.lab.local"),
+            (vsphere_tid, "vc-mgmt", "vmware", "vc-mgmt.example.com"),
+            (k8s_tid, "k8s-workload", "kubernetes", "k8s-api.example.com"),
+            (avi_tid, "avi-ctrl", "avi", "avi.example.com"),
             (falcon_tid, "crowdstrike-eu", "falcon", "api.eu-1.crowdstrike.com"),
-            (nw_tid, "networker-01", "networker", "nw.lab.local"),
-            (sddc_tid, "sddc-mgr", "sddc_manager", "sddc.lab.local"),
+            (nw_tid, "networker-01", "networker", "nw.example.com"),
+            (sddc_tid, "sddc-mgr", "sddc_manager", "sddc.example.com"),
         ]:
             session.add(
                 Target(
@@ -204,7 +204,7 @@ async def test_expanded_stitch_rules_baremetal_lb_edr_backup_and_k8s() -> None:
                     NodeHint(
                         kind="baremetal",
                         name="ax102-01",
-                        properties={"server_ip": "10.10.0.11", "fqdn": "esxi-01.lab.local"},
+                        properties={"server_ip": "198.51.100.111", "fqdn": "esxi-01.example.com"},
                     ),
                 ),
                 edges=(
@@ -220,36 +220,39 @@ async def test_expanded_stitch_rules_baremetal_lb_edr_backup_and_k8s() -> None:
             ),
         )
 
-        # 2. vSphere: host on 10.10.0.11 + K8s worker VM + app VM
+        # 2. vSphere: host on 198.51.100.111 + K8s worker VM + app VM
         await upsert_observed_topology(
             session,
             tenant_id=tenant_id,
             target_id=vsphere_tid,
             discovered_by="vmware",
-            target_host="vc-mgmt.lab.local",
+            target_host="vc-mgmt.example.com",
             audit_id=uuid.uuid4(),
             hints=TopologyHints(
                 nodes=(
                     NodeHint(kind="target", name="vc-mgmt"),
                     NodeHint(
                         kind="host",
-                        name="esxi-01.lab.local",
-                        properties={"management_ip": "10.10.0.11", "fqdn": "esxi-01.lab.local"},
+                        name="esxi-01.example.com",
+                        properties={
+                            "management_ip": "198.51.100.111",
+                            "fqdn": "esxi-01.example.com",
+                        },
                     ),
                     NodeHint(
                         kind="vm",
                         name="k8s-worker-01 (vm-201)",
                         properties={
                             "bios_uuid": k8s_vm_uuid,
-                            "guest_ips": ["10.42.30.21"],
-                            "fqdn": "k8s-worker-01.lab.local",
+                            "guest_ips": ["192.0.2.131"],
+                            "fqdn": "k8s-worker-01.example.com",
                         },
                     ),
                 ),
                 edges=(
                     EdgeHint(
                         from_kind="host",
-                        from_name="esxi-01.lab.local",
+                        from_name="esxi-01.example.com",
                         to_kind="target",
                         to_name="vc-mgmt",
                         kind="belongs-to",
@@ -258,7 +261,7 @@ async def test_expanded_stitch_rules_baremetal_lb_edr_backup_and_k8s() -> None:
                         from_kind="vm",
                         from_name="k8s-worker-01 (vm-201)",
                         to_kind="host",
-                        to_name="esxi-01.lab.local",
+                        to_name="esxi-01.example.com",
                         kind="runs-on",
                     ),
                 ),
@@ -269,14 +272,14 @@ async def test_expanded_stitch_rules_baremetal_lb_edr_backup_and_k8s() -> None:
         # 3. Kubernetes node with vsphere:// provider_id
         k8s_node = SimpleNamespace(
             metadata=SimpleNamespace(
-                name="k8s-worker-01.lab.local",
+                name="k8s-worker-01.example.com",
                 labels={"node-role.kubernetes.io/worker": ""},
                 creation_timestamp=now,
             ),
             spec=SimpleNamespace(provider_id=f"vsphere://{k8s_vm_uuid}", taints=[]),
             status=SimpleNamespace(
                 conditions=[SimpleNamespace(type="Ready", status="True")],
-                addresses=[SimpleNamespace(type="InternalIP", address="10.42.30.21")],
+                addresses=[SimpleNamespace(type="InternalIP", address="192.0.2.131")],
                 node_info=SimpleNamespace(
                     kubelet_version="v1.31.2",
                     kernel_version="6.8.0",
@@ -311,8 +314,8 @@ async def test_expanded_stitch_rules_baremetal_lb_edr_backup_and_k8s() -> None:
                     NodeHint(kind="target", name="avi-ctrl"),
                     NodeHint(
                         kind="pool-member",
-                        name="pool-k8s:10.42.30.21:443",
-                        properties={"fqdn": "k8s-worker-01.lab.local", "ip": "10.42.30.21"},
+                        name="pool-k8s:192.0.2.131:443",
+                        properties={"fqdn": "k8s-worker-01.example.com", "ip": "192.0.2.131"},
                     ),
                 ),
                 edges=(),
@@ -350,7 +353,7 @@ async def test_expanded_stitch_rules_baremetal_lb_edr_backup_and_k8s() -> None:
                     NodeHint(
                         kind="backup-client",
                         name="nw-client-k8s-worker-01",
-                        properties={"fqdn": "k8s-worker-01.lab.local"},
+                        properties={"fqdn": "k8s-worker-01.example.com"},
                     ),
                 ),
                 edges=(),
@@ -368,8 +371,8 @@ async def test_expanded_stitch_rules_baremetal_lb_edr_backup_and_k8s() -> None:
                     NodeHint(kind="target", name="sddc-mgr"),
                     NodeHint(
                         kind="appliance",
-                        name="vc-mgmt.lab.local",
-                        properties={"fqdn": "vc-mgmt.lab.local"},
+                        name="vc-mgmt.example.com",
+                        properties={"fqdn": "vc-mgmt.example.com"},
                     ),
                 ),
                 edges=(),
@@ -400,10 +403,11 @@ async def test_expanded_stitch_rules_baremetal_lb_edr_backup_and_k8s() -> None:
             for e in edges
             if e.discovered_by == "stitcher"
         }
-        assert ("esxi-01.lab.local", "runs-on", "ax102-01") in stitched_triples
-        assert ("k8s-worker-01.lab.local", "runs-on", "k8s-worker-01 (vm-201)") in stitched_triples
+        assert ("esxi-01.example.com", "runs-on", "ax102-01") in stitched_triples
+        worker_triple = ("k8s-worker-01.example.com", "runs-on", "k8s-worker-01 (vm-201)")
+        assert worker_triple in stitched_triples
         assert (
-            "pool-k8s:10.42.30.21:443",
+            "pool-k8s:192.0.2.131:443",
             "routes-through",
             "k8s-worker-01 (vm-201)",
         ) in stitched_triples
@@ -417,7 +421,7 @@ async def test_expanded_stitch_rules_baremetal_lb_edr_backup_and_k8s() -> None:
             "protects",
             "k8s-worker-01 (vm-201)",
         ) in stitched_triples
-        assert ("vc-mgmt", "same-as", "vc-mgmt.lab.local") in stitched_triples
+        assert ("vc-mgmt", "same-as", "vc-mgmt.example.com") in stitched_triples
 
     # Also verify Hetzner Robot identity hints pass contract validation
     hetzner_hints = build_hetzner_hints(
@@ -468,9 +472,9 @@ async def test_declarative_rule_harvests_via_read_operation() -> None:
         target = Target(
             id=target_id,
             tenant_id=tenant_id,
-            name="pve-lab-01",
+            name="pve-site-01",
             product="proxmox",
-            host="pve01.lab.local",
+            host="pve01.example.com",
             port=8006,
             secret_ref="vault:secret/data/pve01",
             auth_model="shared_service_account",
@@ -491,7 +495,7 @@ async def test_declarative_rule_harvests_via_read_operation() -> None:
             operator=op,
             target=target,
             op_id="proxmox.vm.list",
-            payload={"vms": [{"name": "pve-web-01", "status": "running", "ip": "10.50.0.10"}]},
+            payload={"vms": [{"name": "pve-web-01", "status": "running", "ip": "203.0.113.50"}]},
             audit_id=uuid.uuid4(),
         )
         assert res is not None
@@ -505,7 +509,7 @@ async def test_declarative_rule_harvests_via_read_operation() -> None:
 def test_merge_topology_hints_preserves_and_deduplicates_links_in_order() -> None:
     """Merging snapshots (e.g. DNS hints) preserves ``links`` in order without duplicates."""
     now = datetime.now(UTC)
-    target = SimpleNamespace(name="bind9-corp", product="dns", host="dns.example.test", port=53)
+    target = SimpleNamespace(name="dns-01", product="dns", host="dns.example.test", port=53)
     link_fqdn = LinkHint(
         from_kind="dns-record",
         from_name="app.example.test",

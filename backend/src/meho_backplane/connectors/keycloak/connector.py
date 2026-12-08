@@ -106,7 +106,11 @@ from meho_backplane.connectors._shared.vault_creds import (
     _require_secret_ref,
 )
 from meho_backplane.connectors._shared.vcf_auth import is_acceptable_auth_model
-from meho_backplane.connectors.adapters.http import HttpConnector, _retryable
+from meho_backplane.connectors.adapters.http import (
+    HttpConnector,
+    _retryable,
+    follow_no_redirect,
+)
 from meho_backplane.connectors.keycloak._paths import (
     _ADMIN_REALM_PATH,
     _CLIENTS_PATH,
@@ -1731,26 +1735,37 @@ class KeycloakConnector(HttpConnector):
         page_size = 100
         max_pages = 100
 
+        # Discovery reads only the path it names: a redirect ends the refresh
+        # instead of reading another realm's list under this one.
         async def get_json(path: str) -> Any:
-            return await self._get_admin_json(target, path, operator=eff_operator)
+            with follow_no_redirect():
+                return await self._get_admin_json(target, path, operator=eff_operator)
 
         async def get_list(path: str) -> list[Any]:
             rows: list[Any] = []
+            previous: list[Any] | None = None
             for page in range(max_pages):
-                batch = await self._get_admin_list(
-                    target,
-                    path,
-                    operator=eff_operator,
-                    params={"first": page * page_size, "max": page_size},
-                    strict=True,
-                )
+                with follow_no_redirect():
+                    batch = await self._get_admin_list(
+                        target,
+                        path,
+                        operator=eff_operator,
+                        params={"first": page * page_size, "max": page_size},
+                        strict=True,
+                    )
                 if not isinstance(batch, list):
                     raise ValueError(
                         f"expected a JSON array from {path}, got {type(batch).__name__}"
                     )
+                if batch and batch == previous:
+                    raise ValueError(
+                        f"Keycloak {path} returned the same page twice; it does not "
+                        "page with first/max, so the list is not complete"
+                    )
                 rows.extend(batch)
                 if len(batch) < page_size:
                     return rows
+                previous = batch
             raise RuntimeError(
                 f"Keycloak {path} exceeded {max_pages * page_size} identity providers; "
                 "refusing incomplete topology snapshot"

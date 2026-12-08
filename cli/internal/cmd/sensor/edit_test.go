@@ -195,3 +195,33 @@ func TestRunPauseAndResumeSendStatusAlone(t *testing.T) {
 		})
 	}
 }
+
+func TestRunEditLeavesGraphNodeFieldsOutWhenUnset(t *testing.T) {
+	var raw map[string]any
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/sensors/"+stubSensorID, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(body, &raw); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(fakeSensor(t, "interval"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	seedXDGAndToken(t, srv.URL)
+
+	if _, stderr, err := runEditCmd(t, stubSensorID,
+		"--severity", "degraded",
+		"--backplane", srv.URL); err != nil {
+		t.Fatalf("edit: %v; stderr=%s", err, stderr)
+	}
+	if raw["severity"] != "degraded" {
+		t.Fatalf("set field missing from body: %v", raw)
+	}
+	for _, field := range []string{"graph_node", "graph_node_id", "clear_graph_node"} {
+		if _, ok := raw[field]; ok {
+			t.Errorf("%s must be left out of the edit body when unset; got %v", field, raw)
+		}
+	}
+}

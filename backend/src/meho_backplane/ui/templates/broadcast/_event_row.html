@@ -2,135 +2,162 @@
   SPDX-License-Identifier: Apache-2.0
   Copyright (c) 2026 evoila Group
 
-  Broadcast announcement-row partial (Task #867; agent announcements only
-  since #3762).
+  Broadcast announcement row partial (shared by Live feed, Last-24h
+  replay, and Wall monitor).
 
-  This is the server-authored Jinja2 markup for one feed row. It is
-  emitted inside an Alpine ``<template x-for="ev in visibleEvents">`` in
-  ``_feed.html`` and ``_history.html`` so the column structure and the
-  badge palette are authored here (server-side, one reviewable template)
-  while the per-event data binding is Alpine client-side.
+  Trust boundary: every agent-authored field (``activity``, ``target``,
+  ``targets``, ``work_ref``, ``owner_sub``, ``principal_sub``) is bound
+  strictly via ``x-text`` (textContent), NEVER ``x-html``.
 
-  Broadcast carries only announcements that trusted agents publish on
-  purpose (#3736, #3758). People read them here; they cannot publish.
-  Operations are not on Broadcast: the audit log is their record.
-
-  Columns (reverse-chronological list; newest prepended):
-    time · agent · announcement text · phase · targets · claim details.
-
-  Bound fields on ``ev`` (an ``AgentAnnouncementEvent``): ev.ts,
-  ev.principal_sub, ev.owner_sub, ev.phase, ev.activity (agent-authored,
-  UNTRUSTED — rendered escaped via ``x-text``, never innerHTML),
-  ev.target/ev.targets, ev.work_ref, ev.planned_op_class, ev.ttl_minutes.
-
-  Phone layout (#6000): below the ``sm`` width the row uses a 6-column
-  grid and drops the column header. Line one: time and agent. Line two:
-  the announcement text. Line three: the details button and the targets.
-  The phase and claim columns show from ``sm`` up. On a phone a tap on the
-  row folds out a details block under it (``detailsOpen``, local to the
-  row): the phase, the full text without cutting, the targets and the
-  claim details. The small button does the same and carries
-  ``aria-expanded`` for screen readers.
-
-  ``wall`` (default ``false``): when the row renders inside the
-  wall-monitor feed (``broadcast/wall.html`` includes ``_feed.html`` with
-  ``wall=True``), the row uses taller padding + a larger type scale so
-  it is legible on a full-screen team-room monitor. The in-chrome feed
-  and the history pane render with the default (compact) density.
+  Layout:
+    * Full-width scannable row with color-coded left phase border.
+    * Top meta bar: phase badge, agent identity, clickable target pills
+      (pivot to Audit), clickable change-ticket badge (pivot to Audit),
+      claim metadata, the exact UTC time, and an
+      expand/collapse toggle that works on BOTH desktop and phone.
+    * Body: full-width wrapped prose (up to 3 lines collapsed; complete
+      ``whitespace-pre-wrap`` when expanded) — never crushed into a
+      160px single-line ``truncate`` cell.
+    * Expanded panel (desktop AND phone): full metadata breakdown +
+      direct Audit deep-links + Copy button.
 -#}
 {% set wall = wall | default(false) %}
-{#- Every agent-authored field (``activity`` / ``target`` / ``targets`` /
-    ``work_ref``) is bound via ``x-text``, which sets ``textContent`` — the
-    browser escapes it, so an announcement whose ``activity`` contains
-    ``<script>`` / quotes / markup renders as inert quoted prose and is
-    never interpreted (the trust boundary on ``AgentAnnouncementEvent``).
-    Trusted structured fields (``phase`` / ``planned_op_class`` /
-    ``ttl_minutes``) render as chips. -#}
 <li
-  x-data="{ detailsOpen: false }"
-  class="grid grid-cols-6 items-center gap-x-2 gap-y-1 border-l-2 border-l-secondary sm:grid-cols-12 sm:gap-2 {% if wall %}px-4 py-4 text-base{% else %}px-3 py-2 text-sm{% endif %}"
+  x-data="{ detailsOpen: false, copyState: '' }"
+  class="group border-l-4 transition-colors hover:bg-base-200/35 {% if wall %}px-5 py-4{% else %}px-4 py-3{% endif %}"
+  :class="phaseBorderClass(ev.phase)"
   role="listitem"
   :data-event-id="rowKey(ev)"
   :aria-label="rowAriaLabel(ev)"
-  x-on:click="detailsOpen = !detailsOpen"
 >
-  {# ---------- timestamp ---------- #}
-  <span class="col-span-2 font-mono text-xs text-muted">
-    <time :datetime="ev.ts" x-text="formatTs(ev.ts)"></time>
-  </span>
+  <div class="space-y-1.5">
+    {# ---------- Top metadata strip ---------- #}
+    <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+      <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+        {# Phase badge #}
+        <span
+          class="badge badge-sm font-medium capitalize"
+          :class="phaseBadgeClass(ev.phase)"
+          x-text="phaseLabel(ev.phase)"
+        ></span>
 
-  {# ---------- agent ---------- #}
-  <span class="col-span-4 truncate sm:col-span-2">
-    <span
-      class="badge badge-secondary badge-sm gap-1"
-      :title="'Published by agent ' + (ev.owner_sub || ev.principal_sub || '')"
-    >
-      <span aria-hidden="true">&#x1F4E3;</span>
-      <span class="truncate" x-text="ev.owner_sub || ev.principal_sub"></span>
-    </span>
-  </span>
+        {# The agent that published. The row names no one else. #}
+        <span
+          class="badge badge-outline badge-sm gap-1 font-mono text-xs"
+          :title="'Agent ' + publisherOf(ev)"
+          data-broadcast-publisher
+        >
+          <span x-text="publisherOf(ev)"></span>
+        </span>
 
-  {# ---------- activity (agent-authored, UNTRUSTED → quoted + escaped) ---------- #}
-  <span class="col-span-6 truncate sm:col-span-3">
-    <span
-      class="border-l-2 border-base-300 pl-2 italic text-muted"
-      :title="ev.activity"
-      x-text="ev.activity"
-    ></span>
-  </span>
+        {# Target chips -- each pivots directly into Audit #}
+        <template x-for="tgt in announcementTargetList(ev)" :key="tgt">
+          <a
+            :href="auditUrlForTarget(tgt)"
+            class="badge badge-ghost badge-sm font-mono text-xs hover:badge-outline"
+            :title="'Open audit history for target ' + tgt"
+            x-text="tgt"
+          ></a>
+        </template>
 
-  {# ---------- phase chip ---------- #}
-  <span class="hidden sm:col-span-1 sm:block">
-    <span
-      class="badge badge-sm"
-      :class="phaseBadgeClass(ev.phase)"
-      x-text="ev.phase || 'update'"
-    ></span>
-  </span>
+        {# Change ticket (work_ref) -- pivots directly into Audit #}
+        <template x-if="ev.work_ref">
+          <a
+            :href="auditUrlForWorkRef(ev.work_ref)"
+            class="badge badge-neutral badge-sm font-mono text-xs"
+            :title="'Open audit history for change ticket ' + ev.work_ref"
+            x-text="ev.work_ref"
+          ></a>
+        </template>
 
-  {# ---------- phone only: the button that folds out the details ---------- #}
-  <button
-    type="button"
-    class="btn btn-ghost btn-xs col-span-1 sm:hidden"
-    :aria-expanded="detailsOpen ? 'true' : 'false'"
-    aria-label="Announcement details"
-    x-on:click.stop="detailsOpen = !detailsOpen"
-  >
-    <span aria-hidden="true" x-text="detailsOpen ? '&#x25BE;' : '&#x25B8;'"></span>
-  </button>
+        {# Planned op class + TTL #}
+        <template x-if="ev.planned_op_class || ev.ttl_minutes != null">
+          <span
+            class="text-xs text-subtle"
+            x-text="[ev.planned_op_class ? ('will ' + ev.planned_op_class.replace(/_/g, ' ')) : '', ev.ttl_minutes != null ? ('TTL ' + ev.ttl_minutes + 'm') : ''].filter(Boolean).join(' · ')"
+          ></span>
+        </template>
+      </div>
 
-  {# ---------- target(s) ---------- #}
-  <span class="col-span-5 truncate text-xs text-muted sm:col-span-2">
-    <span :title="announcementTargets(ev)" x-text="announcementTargets(ev) || '—'"></span>
-  </span>
+      {# Right side: exact time + desktop & mobile expand button #}
+      <div class="flex shrink-0 items-center gap-2">
+        <time
+          class="font-mono text-xs text-subtle tabular-nums"
+          :datetime="ev.ts"
+          x-text="formatUtcTs(ev.ts)"
+        ></time>
+        <button
+          type="button"
+          class="btn btn-ghost btn-xs gap-1 text-subtle"
+          :aria-expanded="detailsOpen ? 'true' : 'false'"
+          aria-label="Announcement details"
+          x-on:click="detailsOpen = !detailsOpen"
+        >
+          <span x-text="detailsOpen ? 'Less' : 'Details'"></span>
+          <span aria-hidden="true" x-text="detailsOpen ? '▴' : '▾'"></span>
+        </button>
+      </div>
+    </div>
 
-  {# ---------- claim details: planned_op_class · TTL · work_ref ---------- #}
-  <span class="hidden truncate text-xs sm:col-span-2 sm:block">
-    <span
-      class="text-subtle"
-      :title="announcementMeta(ev)"
-      x-text="announcementMeta(ev) || '—'"
-    ></span>
-  </span>
-
-  {# ---------- phone only: the details folded out by a tap ----------
-     The same fields the sm-and-up columns show, in full and wrapped.
-     Agent-authored text stays on ``x-text``. -#}
-  <div
-    class="col-span-6 space-y-1 text-xs sm:hidden"
-    x-show="detailsOpen"
-    data-announcement-details
-  >
-    <span
-      class="badge badge-sm"
-      :class="phaseBadgeClass(ev.phase)"
-      x-text="ev.phase || 'update'"
-    ></span>
+    {# ---------- Announcement body (full width, readable without clicking) ---------- #}
     <p
-      class="whitespace-pre-wrap border-l-2 border-base-300 pl-2 italic [overflow-wrap:anywhere]"
+      class="cursor-pointer leading-relaxed text-base-content [overflow-wrap:anywhere] {% if wall %}text-base{% else %}text-sm{% endif %}"
+      :class="detailsOpen ? 'whitespace-pre-wrap' : 'line-clamp-3'"
+      x-on:click="detailsOpen = !detailsOpen"
       x-text="ev.activity"
     ></p>
-    <p class="[overflow-wrap:anywhere] text-muted" x-text="announcementTargets(ev) || '—'"></p>
-    <p class="[overflow-wrap:anywhere] text-subtle" x-text="announcementMeta(ev) || '—'"></p>
+
+    {# ---------- Expanded detail panel (works on BOTH desktop and phone) ---------- #}
+    <div
+      class="mt-2 rounded-box border border-base-300 bg-base-200/40 p-3 text-xs space-y-2.5"
+      x-show="detailsOpen"
+      x-cloak
+      data-announcement-details
+    >
+      <dl class="grid grid-cols-1 gap-x-6 gap-y-1.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div>
+          <dt class="text-subtle">Timestamp (UTC)</dt>
+          <dd class="font-mono" x-text="formatUtcTs(ev.ts)"></dd>
+        </div>
+        <div>
+          <dt class="text-subtle">Agent</dt>
+          <dd class="font-mono [overflow-wrap:anywhere]" x-text="publisherOf(ev) || '—'"></dd>
+        </div>
+        <div>
+          <dt class="text-subtle">Targets</dt>
+          <dd class="font-mono [overflow-wrap:anywhere]" x-text="announcementTargets(ev) || '—'"></dd>
+        </div>
+        <div>
+          <dt class="text-subtle">Claim metadata</dt>
+          <dd class="[overflow-wrap:anywhere]" x-text="announcementMeta(ev) || '—'"></dd>
+        </div>
+      </dl>
+
+      <div class="flex flex-wrap items-center gap-2 border-t border-base-300/70 pt-2">
+        <template x-if="ev.work_ref">
+          <a
+            :href="auditUrlForWorkRef(ev.work_ref)"
+            class="btn btn-outline btn-xs"
+          >
+            Audit ticket <span class="font-mono" x-text="ev.work_ref"></span>
+          </a>
+        </template>
+        <template x-if="ev.target || (ev.targets && ev.targets.length)">
+          <a
+            :href="auditUrlForTarget(ev.target || ev.targets[0])"
+            class="btn btn-outline btn-xs"
+          >
+            Audit target <span class="font-mono" x-text="ev.target || ev.targets[0]"></span>
+          </a>
+        </template>
+        <button
+          type="button"
+          class="btn btn-ghost btn-xs"
+          x-on:click="copyText(ev.activity).then((ok) => { copyState = ok ? 'copied' : 'failed'; setTimeout(() => copyState = '', 1500); })"
+        >
+          <span x-text="copyState === 'copied' ? 'Copied' : (copyState === 'failed' ? 'Copy failed' : 'Copy text')"></span>
+        </button>
+      </div>
+    </div>
   </div>
 </li>

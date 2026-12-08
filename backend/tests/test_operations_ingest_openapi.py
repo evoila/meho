@@ -1728,7 +1728,7 @@ def test_http_fetch_html_content_type_raises_upstream_not_spec() -> None:
         with pytest.raises(UpstreamNotSpecError) as exc_info:
             parse_openapi(portal_url)
     assert exc_info.value.upstream_url == portal_url
-    assert exc_info.value.content_type == "text/html; charset=utf-8"
+    assert exc_info.value.content_type == "text/html"
 
 
 def test_http_fetch_missing_content_type_raises_upstream_not_spec() -> None:

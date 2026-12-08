@@ -47,6 +47,8 @@ LOGINS = {
     "agent": {"kind": "agent", "role": "Operator"},
     # An agent login with nobody known behind it.
     "lone": {"kind": "agent", "role": "Operator"},
+    # A service login: MEHO reads standing grants only for its calls.
+    "service": {"kind": "service", "role": "Operator"},
 }
 
 #: The made-up tokens of the logins, made at run time: no file holds one.
@@ -84,6 +86,48 @@ FAKE_RULES = {
         for c in ("person", "personal_agent", "service_agent")
     },
 }
+
+#: How far an agent call may run, by the role of its login (``ROLE_LIMITS``
+#: of ``backend/src/meho_backplane/policy/model.py``).
+ROLE_LIMITS = {
+    "Reader": "safe",
+    "Operator": "caution",
+    "Admin": "dangerous",
+    "Platform Admin": "dangerous",
+}
+
+#: How far an agent rule can let a role run (``ROLE_LIMITS`` of
+#: ``backend/src/meho_backplane/policy/agent_rules.py``). A platform admin
+#: counts as ``Admin``.
+RULE_ROLE_LIMITS = {"Reader": "safe", "Operator": "caution", "Admin": "dangerous"}
+
+#: ``principal_kind`` of a request, by the kind of the login that made it.
+PRINCIPAL_KINDS = {"person": "user", "agent": "agent", "service": "service"}
+
+#: The one target of the stand-in operations, as MEHO's target read shows it.
+TARGET = {
+    "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, "demo-a.example.test")),
+    "name": "demo-a",
+    "product": "demo",
+}
+
+
+def grant(**fields: Any) -> dict[str, Any]:
+    """An active delete grant of the service login for the destructive operation on the target."""
+    return {
+        "id": str(uuid.uuid4()),
+        "principal_sub": "service",
+        "op_id": "demo.destructive",
+        "connector_id": "demo-1.0",
+        "target_id": TARGET["id"],
+        "target_product": None,
+        "target_name_pattern": None,
+        "expires_at": None,
+        "revoked_at": None,
+        "delete_grant": True,
+        **fields,
+    }
+
 
 #: The operation of each level, and of each rule of the rule table.
 LEVEL_OPS = {level: f"demo.{level}" for level in PLAN["levels"]}
@@ -127,6 +171,17 @@ def stand_in_text(url: str, cli: str | None) -> str:
     return json.dumps(data, indent=2)
 
 
+def with_covers(data: dict[str, Any]) -> None:
+    """An edit of the stand-in file: name the logins of the agent-rule and standing-grant cases."""
+    data["callers"].update(
+        {
+            "personal_agent_with_rule": "operator",
+            "service_agent_with_rule": "agent",
+            "service_agent_with_grant": "service",
+        }
+    )
+
+
 def stand_in_env() -> dict[str, str]:
     env = {f"PPE_{name.upper()}_TOKEN": token for name, token in TOKENS.items()}
     env.update({f"PPE_{name.upper()}_REFRESH": token for name, token in REFRESH.items()})
@@ -147,6 +202,10 @@ def with_renewal(url: str) -> Any:
 def _answer(level: str, column: str) -> str:
     row = next(r for r in PLAN["default_policy"] if r["level"] == level)
     return row[column]["answer"]
+
+
+def _at_or_below(level: str, limit: str) -> bool:
+    return bool(PLAN["levels"].index(level) <= PLAN["levels"].index(limit))
 
 
 def _relation_kind(column: str) -> str:
@@ -238,6 +297,49 @@ class FakeInstall:
         self.no_may_approve = False
         #: Someone approved every request before the end: a reject answers 409.
         self.approved_first = False
+        #: Kinds of caller that an agent rule of the tenant lets run at
+        #: caution and dangerous, and the rule MEHO names for such a call.
+        self.agent_rule_columns: set[str] = set()
+        self.agent_rule_name = "model:agent_cell_runs"
+        #: The agent rules of the tenant's policy file (``agents``: caller,
+        #: roles, up_to) and the outer limits of the install's file
+        #: (``limits``). The fake reads them as the new policy model does.
+        self.agent_rules: list[dict[str, Any]] = []
+        self.agent_limits: dict[str, str] = {}
+        #: The connector that MEHO picks for every call, whatever the call
+        #: names (default: the connector the call names).
+        self.picked_connector: str | None = None
+        #: login -> ``principal_kind`` on its requests (default: by its kind).
+        self.principal_kinds: dict[str, str | None] = {}
+        #: login -> ``caller_kind`` on the audit rows of its calls (default: by its kind).
+        self.row_kinds: dict[str, str] = {}
+        #: (login, way, fields): the first call of that login on that way
+        #: ("rest" or "mcp") answers HTTP 401; the renewal that follows
+        #: gives every grant these fields (it ends or is revoked).
+        self.end_grants_on_401: tuple[str, str, dict[str, Any]] | None = None
+        self._gave_401 = False
+        self._renewal_ends_grants: str | None = None
+        #: (login, n, fields): while the n-th preview of that login runs,
+        #: every grant gets these fields (it ends or is revoked).
+        self.end_grants_on_preview: tuple[str, int, dict[str, Any]] | None = None
+        self.previews_of: dict[str, int] = {}
+        #: The reads ("target", "grants", "audit") that answer HTTP 403 insufficient_role.
+        self.refused_reads: set[str] = set()
+        #: After this many grants reads, every grants read answers that 403.
+        self.refuse_grants_after: int | None = None
+        #: Logins whose read of the approvals list answers HTTP 503.
+        self.approvals_list_fails: set[str] = set()
+        #: The standing grants of the tenant, and the query of each grants read.
+        self.grants: list[dict[str, Any]] = []
+        self.grant_reads: list[dict[str, list[str]]] = []
+        #: The HTTP code of every grants read (default: the grants).
+        self.grants_code: int | None = None
+        #: After this many grants reads, every grant gets these fields (it
+        #: ends or is revoked between two checks).
+        self.end_grants_after: tuple[int, dict[str, Any]] | None = None
+        #: (login, level): MEHO refuses the call of that login at that level
+        #: with HTTP 403 insufficient_role, after a good preview.
+        self.call_refused: set[tuple[str, str]] = set()
         #: Per agent login: what its requests say in people_behind_known.
         self.people_behind_known: dict[str, bool] = {"agent": True, "lone": False}
         #: The detail of the 403 that a Reader gets when it reads a request.
@@ -331,6 +433,10 @@ class FakeInstall:
         self.given_refresh.append(refresh)
         self.renewals.append(login)
         self.log[-1]["renewed"] = login
+        if self.end_grants_on_401 is not None and self._renewal_ends_grants == login:
+            self._renewal_ends_grants = None
+            for one in self.grants:
+                one.update(self.end_grants_on_401[2])
         reply: dict[str, Any] = {
             "access_token": token,
             "token_type": "Bearer",
@@ -356,19 +462,55 @@ class FakeInstall:
         return cases_module._approvers(PLAN, level, _relation_kind(column))
 
     def decide(self, level: str, column: str, login: str, op_id: str) -> tuple[str, str]:
-        """The answer and its rule: the plan's cell, with the fake's own rule names."""
+        """The answer and its rule: the plan's cell, with the fake's own rule names.
+
+        An agent rule of the tenant lets its kind of caller run at caution and
+        dangerous, as the new policy model does: a login of that kind runs
+        up to the limit of its role, and above it waits
+        (``model:above_limit_waits``).
+        """
+        if level in ("caution", "dangerous") and self.cell_runs(column, level):
+            limits = [ROLE_LIMITS[LOGINS[login]["role"]]]
+            if column not in self.agent_rule_columns:
+                limits.append(self.agent_limits.get(column, "safe"))
+            if all(_at_or_below(level, limit) for limit in limits):
+                return "run", self.agent_rule_name
+            return "wait", "model:above_limit_waits"
         return _answer(level, column), FAKE_RULES[(level, column)]
+
+    def cell_runs(self, column: str, level: str) -> bool:
+        """Whether the agent rules let *column* run at *level*.
+
+        As ``_cell_runs`` of ``backend/src/meho_backplane/policy/model.py``:
+        every role that can reach *level* needs a rule, and each of its rules
+        must reach *level*.
+        """
+        if column in self.agent_rule_columns:
+            return True
+        rules = [rule for rule in self.agent_rules if rule["caller"] == column]
+        roles = [role for role, limit in RULE_ROLE_LIMITS.items() if _at_or_below(level, limit)]
+        for role in roles:
+            of_role = [rule for rule in rules if role in rule["roles"]]
+            if not of_role or any(not _at_or_below(level, rule["up_to"]) for rule in of_role):
+                return False
+        return bool(roles)
 
     def preview(self, body: dict[str, Any], login: str) -> dict[str, Any]:
         level = self.level_of(body.get("op_id", ""))
         if level is None:
             return {"status": "error", "extras": {"error_code": "unknown_op"}}
+        self.previews_of[login] = self.previews_of.get(login, 0) + 1
+        ends = self.end_grants_on_preview
+        if ends is not None and (login, self.previews_of[login]) == ends[:2]:
+            for one in self.grants:
+                one.update(ends[2])
         answer = "run"
         if level in LEVEL_OPS:
             answer = self.decide(level, self.column_of(login), login, body["op_id"])[0]
         verdict = {"run": "auto-execute", "wait": "needs-approval"}[answer]
         reply = {
             "status": self.preview_status.get(body["op_id"], "ok"),
+            "connector_id": self.picked_connector or body.get("connector_id"),
             "safety_level": level,
             "policy_verdict": verdict,
             "preview_hash": f"hash-{level}",
@@ -399,7 +541,7 @@ class FakeInstall:
             "work_ref": ref,
             "policy_decision": answer,
             "policy_rule": "model:wrong" if self.wrong_rule == (level, column) else rule,
-            "caller_kind": column,
+            "caller_kind": self.row_kinds.get(login, column),
             **self.override.get("row", {}),
         }
         reply: dict[str, Any] = {"status": "ok" if answer == "run" else "awaiting_approval"}
@@ -470,6 +612,8 @@ class FakeInstall:
         row = next(r for r in PLAN["approve"] if r["role"] == role and r["level"] == found["level"])
         may = found["status"] == "pending" and row[relation] == "yes"
         reply = {**found, "may_approve": may, "may_approve_reason": "ok" if may else "role_too_low"}
+        kind = PRINCIPAL_KINDS[LOGINS[requester]["kind"]]
+        reply["principal_kind"] = self.principal_kinds.get(requester, kind)
         if known is not None and LOGINS[reader]["kind"] == "person":
             reply["people_behind_known"] = known
         reply.update(self.override.get("approval", {}))
@@ -585,6 +729,13 @@ class FakeInstall:
         if path == "/api/v1/operations/preview" and login in self.preview_fails:
             h._send(500, {"detail": "internal error"})
             return
+        is_call = path == "/api/v1/operations/call"
+        if self._first_call_401(login, "rest" if is_call else self._mcp_call(path, body)):
+            h._send(401, {"detail": "not signed in"})
+            return
+        if is_call and (login, self.level_of(body.get("op_id", ""))) in self.call_refused:
+            h._send(403, {"detail": "insufficient_role"})
+            return
         if path == "/api/v1/operations/call" and self.no_reply:
             level = self.level_of(body.get("op_id", ""))
             if (level, self.column_of(login)) == self.no_reply:
@@ -593,6 +744,22 @@ class FakeInstall:
                 h.close_connection = True
                 return
         h._send(*self._answer(method, path, query, body, login, ref, h))
+
+    @staticmethod
+    def _mcp_call(path: str, body: Any) -> str | None:
+        """``"mcp"`` for an MCP ``call_operation``; else None."""
+        if path != "/mcp" or not isinstance(body, dict) or body.get("method") != "tools/call":
+            return None
+        return "mcp" if body["params"]["name"] == "call_operation" else None
+
+    def _first_call_401(self, login: str, way: str | None) -> bool:
+        """Whether this call answers HTTP 401 for :attr:`end_grants_on_401`; at most once."""
+        ends = self.end_grants_on_401
+        if ends is None or self._gave_401 or (login, way) != ends[:2]:
+            return False
+        self._gave_401 = True
+        self._renewal_ends_grants = login
+        return True
 
     def health_of(self, login: str, tenant: str | None) -> tuple[int, Any]:
         """Health as MEHO answers it: the tenant check first, then the role check."""
@@ -618,6 +785,8 @@ class FakeInstall:
             return 200, self.explain(body)
         if path == "/mcp":
             return self.mcp(body, login, ref)
+        if path.startswith("/api/v1/audit/") and "audit" in self.refused_reads:
+            return 403, {"detail": "insufficient_role"}
         if path.startswith("/api/v1/audit/show/"):
             if self.audit_show_code:
                 return self.audit_show_code, {"detail": "unavailable"}
@@ -626,6 +795,31 @@ class FakeInstall:
         if path.startswith("/api/v1/audit/by-work-ref/"):
             wanted = unquote(path.removeprefix("/api/v1/audit/by-work-ref/"))
             return 200, {"rows": [r for r in self.rows.values() if r["work_ref"] == wanted]}
+        if path == "/api/v1/service-principals/grants":
+            self.grant_reads.append(query)
+            if self.end_grants_after and len(self.grant_reads) > self.end_grants_after[0]:
+                for one in self.grants:
+                    one.update(self.end_grants_after[1])
+            after = self.refuse_grants_after
+            if "grants" in self.refused_reads or (
+                after is not None and len(self.grant_reads) > after
+            ):
+                return 403, {"detail": "insufficient_role"}
+            if self.grants_code:
+                return self.grants_code, {"detail": "unavailable"}
+            sub = query.get("principal_sub", [None])[0]
+            offset, limit = int(query["offset"][0]), int(query["limit"][0])
+            found = [g for g in self.grants if sub is None or g["principal_sub"] == sub]
+            return 200, {"grants": found[offset : offset + limit]}
+        if path.startswith("/api/v1/targets/") and "target" in self.refused_reads:
+            return 403, {"detail": "insufficient_role"}
+        if path.startswith("/api/v1/targets/"):
+            name = unquote(path.removeprefix("/api/v1/targets/"))
+            return (200, TARGET) if name == TARGET["name"] else (404, {"detail": "not found"})
+        if path == "/api/v1/approvals" and LOGINS[login]["role"] == "Reader":
+            return 403, {"detail": self.reader_403_detail}
+        if path == "/api/v1/approvals" and login in self.approvals_list_fails:
+            return 503, {"detail": "unavailable"}
         if path == "/api/v1/approvals":
             wanted = query.get("work_ref", [None])[0]
             status = query.get("status", ["pending"])[0]

@@ -66,7 +66,7 @@ The new model has one source of truth for the level, one grid, one approve rule 
 | Attribute | The coder's test | Example |
 |---|---|---|
 | Effect: read or change | "Read": with any input, the call changes nothing in the target system and nothing stored in MEHO. The test looks at what the operation does. Rows that MEHO writes for audit, or to hand over the result, do not count. Anything else is "change". | `vault.kv.list` is a read. `rke2.etcd-snapshot.save` is a change: it writes a file. |
-| Credential | "Read": the answer can hold a secret value. "Make": the call makes a new credential and stores it in Vault; its answer names the place. "Store": it sets or stores a password, key, token or certificate. "Use": the request carries a secret but stores none. | `k8s.secret.read_to_ref` is "read". `vault.kv.list` has none: it returns key names only. |
+| Credential | "Read": the answer can hold a secret value. "Make": the call makes a new credential and stores it in Vault; its answer names the place. "Store": it sets or stores a password, key, token or certificate. "Use": the request carries a secret but stores none. | `vault.kv.read` is "read". `vault.kv.list` has none: it returns key names only. |
 | Changes rights | The call changes who or what may reach or use something in the target: a login, a group or role, an access list, a firewall rule. | `freeipa.sudorule.create` yes. `bind9.record.add` no. |
 | Address from the caller | A parameter is a host or a web address that MEHO or the target then connects to. | `pfsense.diag.ping` yes. `vault.kv.read` no: it uses the stored target. |
 | Cannot be undone | No later call of the same connector brings back the same thing, with nothing lost. For every delete the coder must answer this with yes or no. A missing answer counts as yes. | An overwrite of a value that keeps no copy of the old one: yes. A change of one setting that can be set back: no. |
@@ -76,6 +76,8 @@ The new model has one source of truth for the level, one grid, one approve rule 
 | Deletes | The call removes an object, an entry or a membership, in the target or in MEHO. | `mssql.databases.drop`: deletes, cannot be undone: `destructive`. `keycloak.group.member.remove`: deletes, can be undone: `dangerous`. |
 
 "Deletes" and "cannot be undone" are two attributes, because some deletes can be undone. A stop is not "cannot be undone": a start brings it back.
+
+A change that only adds something is not "cannot be undone", also when MEHO has no operation that removes it again. (Decided by the owner on 4 December 2026.)
 
 **The rule table: attributes to risk level.**
 

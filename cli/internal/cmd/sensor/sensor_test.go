@@ -849,3 +849,36 @@ func TestSanitizeCellNeutralizesControlChars(t *testing.T) {
 		t.Errorf("printable text altered: %q", sanitizeCell(printable))
 	}
 }
+
+func TestRunCreateLeavesGraphNodeFieldsOutWhenUnset(t *testing.T) {
+	raw := runCreateCapturingRawBody(t, "", stubAssertion)
+	for _, field := range []string{"graph_node", "graph_node_id"} {
+		if _, ok := raw[field]; ok {
+			t.Errorf("%s must be left out of the create body when unset; got %v", field, raw)
+		}
+	}
+}
+
+func TestRunListJSONLeavesGraphNodeIDOutWhenTheAnswerHasNone(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/sensors", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(api.SensorListResponse{
+			Items: []api.SensorRead{fakeSensor(t, "interval")},
+		})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	seedXDGAndToken(t, srv.URL)
+
+	cmd, stdout, stderr := newRunCmd(t)
+	if err := runList(cmd, listOptions{BackplaneOverride: srv.URL, JSONOut: true}); err != nil {
+		t.Fatalf("runList: %v; stderr=%s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), stubSensorID) {
+		t.Fatalf("expected the sensor in the JSON output; got %q", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "graph_node_id") {
+		t.Errorf("graph_node_id must stay out of --json when the answer has none; got %q", stdout.String())
+	}
+}

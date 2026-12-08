@@ -835,39 +835,15 @@
 
     function updateHealthSummaryFromIsland() {
       const wrapper = document.getElementById("topology-graph-data-wrapper");
-      const summary = readJsonIsland("topology-graph-health-summary");
-      const total =
-        summary && typeof summary.total === "number"
-          ? summary.total
-          : readIntAttr(wrapper, "data-health-total");
+      const total = readIntAttr(wrapper, "data-health-total");
       const nodeCount = wrapper ? readIntAttr(wrapper, "data-node-count") : total;
       const edgeCount = wrapper ? readIntAttr(wrapper, "data-edge-count") : 0;
-      const critical =
-        summary && typeof summary.critical === "number"
-          ? summary.critical
-          : readIntAttr(wrapper, "data-health-critical");
-      const warning =
-        summary && typeof summary.warning === "number"
-          ? summary.warning
-          : summary && typeof summary.degraded === "number"
-            ? summary.degraded
-            : readIntAttr(wrapper, "data-health-degraded");
-      const healthy =
-        summary && typeof summary.healthy === "number"
-          ? summary.healthy
-          : readIntAttr(wrapper, "data-health-healthy");
-      const unhealthy =
-        summary && typeof summary.unhealthy === "number"
-          ? summary.unhealthy
-          : readIntAttr(wrapper, "data-health-unhealthy");
-      const monitored =
-        summary && typeof summary.monitored === "number"
-          ? summary.monitored
-          : readIntAttr(wrapper, "data-health-monitored");
-      const stitched =
-        summary && typeof summary.stitched === "number"
-          ? summary.stitched
-          : readIntAttr(wrapper, "data-health-stitched");
+      const critical = readIntAttr(wrapper, "data-health-critical");
+      const warning = readIntAttr(wrapper, "data-health-warning");
+      const healthy = readIntAttr(wrapper, "data-health-healthy");
+      const unhealthy = readIntAttr(wrapper, "data-health-unhealthy");
+      const monitored = readIntAttr(wrapper, "data-health-monitored");
+      const stitched = readIntAttr(wrapper, "data-health-stitched");
 
       const nodeCountEl = document.getElementById("topology-node-count");
       if (nodeCountEl) nodeCountEl.textContent = String(nodeCount);

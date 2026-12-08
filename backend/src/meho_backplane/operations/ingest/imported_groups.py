@@ -18,7 +18,8 @@ One read for every group that holds an imported operation
   operation waits for a person.
 
 The same statement counts, per connector, the imported operations that are
-in no group.
+in no group (``ungrouped_imported_op_count``), and the ones of them with an
+empty stored fact (``ungrouped_undeclared_op_count``).
 
 The caller sees the install's rows (``tenant_id IS NULL``) and the rows of
 its own tenant. Rows of a connector package that is not installed are left
@@ -29,9 +30,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, and_, case, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
@@ -76,6 +78,7 @@ class UngroupedImportedCount:
     version: str
     impl_id: str
     ungrouped_imported_op_count: int
+    ungrouped_undeclared_op_count: int
 
 
 def undeclared_clause() -> ColumnElement[bool]:
@@ -127,25 +130,9 @@ def _as_utc(value: datetime | None) -> datetime | None:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
-async def imported_counts(
-    session: AsyncSession,
-    *,
-    tenant_id: UUID,
-    connector_id: str | None = None,
-) -> ImportedCounts:
-    """Every group and connector visible to *tenant_id* with an imported operation.
-
-    One SQL statement reads both, so the group counts and the ungrouped
-    counts describe the same moment: an operation that an import moves
-    into a group is counted once, in the group or in no group.
-
-    *connector_id* keeps the connector whose shown id
-    (``<impl_id>-<version>``) is this string, character for character. A group counts only the
-    imported rows of its own scope. Every connector with an imported
-    operation is in ``connectors``, also with a count of ``0``. Both lists
-    are sorted by connector and scope; the groups also by group key.
-    """
-    stmt = (
+def _counts_stmt(tenant_id: UUID, connector_id: str | None) -> Select[Any]:
+    """One row per connector scope and group (``NULL`` for no group), with the counts."""
+    return (
         select(
             EndpointDescriptor.tenant_id,
             EndpointDescriptor.product,
@@ -165,6 +152,12 @@ async def imported_counts(
             func.sum(case((EndpointDescriptor.is_enabled.is_(True), 1), else_=0)),
             func.sum(case((undeclared_clause(), 1), else_=0)),
             func.sum(case((EndpointDescriptor.group_id.is_(None), 1), else_=0)),
+            func.sum(
+                case(
+                    (and_(EndpointDescriptor.group_id.is_(None), undeclared_clause()), 1),
+                    else_=0,
+                )
+            ),
         )
         .outerjoin(
             OperationGroup,
@@ -182,11 +175,33 @@ async def imported_counts(
             OperationGroup.id,
         )
     )
+
+
+async def imported_counts(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    connector_id: str | None = None,
+) -> ImportedCounts:
+    """Every group and connector visible to *tenant_id* with an imported operation.
+
+    One SQL statement reads both, so the group counts and the ungrouped
+    counts describe the same moment: an operation that an import moves
+    into a group is counted once, in the group or in no group.
+
+    *connector_id* keeps the connector whose shown id
+    (``<impl_id>-<version>``) is this string, character for character. A group counts only the
+    imported rows of its own scope. Every connector with an imported
+    operation is in ``connectors``, also with a count of ``0``. Both lists
+    are sorted by connector and scope; the groups also by group key.
+    """
+    stmt = _counts_stmt(tenant_id, connector_id)
     groups: list[ImportedGroupCounts] = []
-    ungrouped: dict[tuple[UUID | None, str, str, str], int] = {}
+    ungrouped: dict[tuple[UUID | None, str, str, str], tuple[int, int]] = {}
     for row in (await session.execute(stmt)).all():
         key = (row[0], row[1], row[2], row[3])
-        ungrouped[key] = ungrouped.get(key, 0) + int(row[17] or 0)
+        count, undeclared = ungrouped.get(key, (0, 0))
+        ungrouped[key] = (count + int(row[17] or 0), undeclared + int(row[18] or 0))
         if row[4] is None:
             continue
         groups.append(
@@ -213,8 +228,9 @@ async def imported_counts(
             version=key[2],
             impl_id=key[3],
             ungrouped_imported_op_count=count,
+            ungrouped_undeclared_op_count=undeclared,
         )
-        for key, count in ungrouped.items()
+        for key, (count, undeclared) in ungrouped.items()
     ]
     return ImportedCounts(
         groups=sorted(

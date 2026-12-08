@@ -29,7 +29,7 @@ from meho_backplane.main import app
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.no_store import NO_STORE_HEADERS, answer_scope, mark_answer_holds_secret
 from meho_backplane.operations import _validate, approval_queue, reset_dispatcher_caches
-from meho_backplane.operations.reveal_console_only import reveal_refusal_text
+from meho_backplane.operations.reveal_console_only import REVEAL_RULE_TEXT, reveal_refusal_text
 from meho_backplane.settings import get_settings
 from tests._reveal_fetch_helpers import (
     CONNECTOR_ID,
@@ -150,6 +150,9 @@ async def test_rest_reveal_whose_refusal_row_fails_gives_the_audit_failure_error
     assert reveal_refusal_text() not in answer.text
     assert SECRET_VALUE not in answer.text
     assert not _says_no_store(answer)
+    # The API description declares this answer.
+    declared = app.openapi()["paths"]["/api/v1/approvals/{request_id}/reveal"]["post"]
+    assert "audit_commit_failed" in declared["responses"]["503"]["description"]
     # Nothing was used up: the value page still gives the value once.
     shown = await fetch_on_value_page(_REQUESTER, request_id)
     assert shown.result is not None
@@ -239,7 +242,8 @@ async def test_rest_reveal_call_cannot_run_in_the_background(client: TestClient)
     assert answer.status_code == 422, answer.text
     detail = answer.json()["detail"]
     assert detail["error_code"] == "reveal_secret_with_async"
-    assert "without `async`" in detail["message"]
+    assert REVEAL_RULE_TEXT in detail["message"]
+    assert "without `reveal_secret`" in detail["message"]
     assert SECRET_VALUE not in answer.text
     assert await _run_count() == before
 

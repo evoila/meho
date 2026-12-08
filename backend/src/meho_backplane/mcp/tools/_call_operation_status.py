@@ -94,6 +94,7 @@ from meho_backplane.operations.approval_queue import (
     rights_change_note,
 )
 from meho_backplane.operations.approved_reveal import (
+    SHOW_VALUE_STEP,
     is_secret_reveal,
     runs_when_called_again,
     waits_for_requester,
@@ -372,7 +373,7 @@ def _approved_answer(row: ApprovalRequest) -> dict[str, Any]:
     elif is_secret_reveal(row):
         next_step = (
             "Approved. The operation did not run. It runs once, when the person "
-            "who asked gets the value."
+            f"who asked {SHOW_VALUE_STEP}."
         )
     else:
         next_step = "Approved. The operation is running. Call again later to read the result."

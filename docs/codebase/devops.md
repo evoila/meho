@@ -632,7 +632,11 @@ is `meho.keycloakSettings` in `_core-keycloak.tpl` (#4591).
 | --- | --- | --- |
 | `corePostgres` | `DATABASE_URL` from `<release>-core-postgres-meho`, key `url` (`migrate` init container, helm test pod; the running backplane uses `<release>-core-postgres-meho-app`, #5699); NetworkPolicy egress by pod | `postgres.credentialsSecret` (or that name), `eso.enabled` |
 | `coreVault` | `VAULT_ADDR=http://<release>-vault:<coreVault.service.port>`, `VAULT_OIDC_ROLE=meho-mcp`, `VAULT_OIDC_MOUNT_PATH=jwt`, `VAULT_SCHEDULER_TOKEN_FILE` from `<release>-core-vault-scheduler` (an optional Secret volume, so the pod starts before the setup Job made it, and the file is read at every use); NetworkPolicy egress by pod | `vault.address`, `config.vaultAddr`; `config.credentialBackend` must be `vault`; `extraEnv` must not set `VAULT_KV_TENANT_SCOPE_PREFIX` empty |
-| any part | `APPROVAL_HANDOFF_ENCRYPTION_KEY` from `<release>-core-approval-handoff` while `approvalHandoff.enabled` is unset; `PARAMS_HASH_KEY` from `<release>-core-params-hash` while `paramsHashKey.secretName` is empty; the Ingress certificate `<release>-core-tls` while `ingress.tls.secretName` is empty | |
+| any part | `APPROVAL_HANDOFF_ENCRYPTION_KEY` from `<release>-core-approval-handoff` while `approvalHandoff.enabled` is unset; `PARAMS_HASH_KEY` from `<release>-core-params-hash` while `paramsHashKey.secretName` is empty (the `migrate` init container and the migration Job get the same key); the Ingress certificate `<release>-core-tls` while `ingress.tls.secretName` is empty | |
+
+With your own PostgreSQL and a separate runtime database login, set
+`paramsHashKey.secretName`: the pods and the containers that run
+migrations then use the same params hash key.
 
 **Tenant separation.** The setup Job makes one login role, `meho-mcp`, for
 every tenant: it copies the token's `tenant_id` into the login, and the
@@ -3248,6 +3252,14 @@ misses can install them. When neither is true, the check fails. It only
 checks: it installs nothing and changes no apt file. The setting
 `MEHO_CI_I18N_DIR` gives another folder than `/usr/share/i18n`; the tests
 use it for their fake locale files.
+
+The check asks the archive for a file, not for a folder:
+`dists/<release>/InRelease`, which every release has. The archive can
+answer 403 for a folder while its files answer 200. `<release>` is the
+release name of the runner image (for example `noble`), from
+`UBUNTU_CODENAME` or else `VERSION_CODENAME` in `/etc/os-release`. Without
+a release name the check fails. The setting `MEHO_CI_OS_RELEASE` gives
+another file than `/etc/os-release`; the tests use it.
 
 In the worst case that still passes, the five hosts and the archive take 11
 minutes (two tries of 30 seconds, two pauses and a third try of 30 seconds

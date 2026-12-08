@@ -148,7 +148,9 @@ The workflow has three jobs:
 
 A release run is a run with `publish` on that started from the tag. Only a
 release run uses the GitHub environment `release`, so the job waits until
-the release owner approves it. Any other run (for example from a branch)
+the release owner approves it. Before the release owner approves it, they check
+that the appliance test on VCF 9 in our internal lab is green for this
+tag. That test runs outside this repository. Any other run (for example from a branch)
 signs `SHA256SUMS` with cosign and checks it, but never reads the signing
 key and never uploads.
 

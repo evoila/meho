@@ -19,6 +19,10 @@ Each cell names the line of the owner's policy plan (29 November 2026,
   Admin, also with no preview (the project owner's decision of
   8 December 2026): an Operator's approve is refused, an Admin's is taken.
 
+A cell passes only on the planned answer: a refusal must have the planned
+reason code, and the audit row of a call is the row the door names, with
+the caller, the kind of caller and the rule that decided.
+
 The operations are the built-in ones (``vault.kv.read``, ``targets.probe``,
 ``spaces.assign``) and one made-up change of rights.
 """
@@ -26,6 +30,7 @@ The operations are the built-in ones (``vault.kv.read``, ``targets.probe``,
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import Iterator
 from typing import Any
 
@@ -33,11 +38,19 @@ import pytest
 from sqlalchemy import select, update
 
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor, Target, TenantPolicy
+from meho_backplane.db.models import EndpointDescriptor, Target, TenantPolicy
 from meho_backplane.policy.document import document_of, parse_policy_file
 from meho_backplane.policy.store import connector_id_of
 from tests._hard_to_undo_helpers import TENANT, add_connector, seed_target
-from tests._policy_doors_helpers import CALLER_KIND, Doors, audit_rows, doors_env, seed_tenant
+from tests._policy_doors_helpers import (
+    CALLER_KIND,
+    DOOR_ROLE_REFUSAL,
+    READER_CHANGE,
+    Doors,
+    check_call_row,
+    doors_env,
+    seed_tenant,
+)
 from tests.approval_table import register_all_descriptors
 from tests.test_policy_doors_grid import READER_DOOR_REFUSAL_UNTIL_7977
 from tests.test_policy_doors_grid import _grid as grid_cells
@@ -114,29 +127,31 @@ _READER_READS = [
 def test_a_reader_s_read_above_safe(
     built_in: dict[str, str], op_id: str, column: str, door: str
 ) -> None:
-    got = Doors(column, "Reader").ask(door, _call(built_in, op_id))
-    if (
-        op_id,
-        column,
-        "Reader",
-        door,
-    ) in READER_DOOR_REFUSAL_UNTIL_7977 or op_id == "targets.probe":
-        assert got == "refuse"
+    doors = Doors(column, "Reader")
+    got = doors.ask(door, _call(built_in, op_id))
+    if (op_id, column, "Reader", door) in READER_DOOR_REFUSAL_UNTIL_7977:
+        assert (got.answer, got.reason) == ("refuse", DOOR_ROLE_REFUSAL[door]), got
         return
-    assert got == "wait"
-    rows = audit_rows(op_id)
-    assert rows, "a call writes an audit row"
-    assert {(row.caller_kind, row.policy_rule) for row in rows} == {
-        (CALLER_KIND[column], "model:waits_for_person")
-    }
+    if op_id == "targets.probe":
+        assert (got.answer, got.reason) == ("refuse", READER_CHANGE), got
+        return
+    assert (got.answer, got.reason) == ("wait", ""), got
+    check_call_row(
+        got, op_id=op_id, sub=doors.sub, kind=CALLER_KIND[column], rule="model:waits_for_person"
+    )
 
 
 def test_the_list_of_reader_cells_that_wait_for_7977_holds_21_cells_of_the_tables() -> None:
-    """The list names only real cells of the tables, and all 21 of them."""
+    """The list names only real cells of the tables, and all 21 of them.
+
+    10 are call cells, 7 are preview cells and 4 are explain cells.
+    """
     built = {tuple(cell.values[:4]) for cell in grid_cells()}
     built |= {(p.values[0], p.values[1], "Reader", p.values[2]) for p in _READER_READS}
     assert len(READER_DOOR_REFUSAL_UNTIL_7977) == 21
     assert built >= READER_DOOR_REFUSAL_UNTIL_7977
+    by_kind = Counter(door.rsplit("_", 1)[1] for *_, door in READER_DOOR_REFUSAL_UNTIL_7977)
+    assert by_kind == {"call": 10, "preview": 7, "explain": 4}
 
 
 # -- below the role an operation needs ---------------------------------------
@@ -174,41 +189,62 @@ def _store_agent_rule() -> None:
     asyncio.run(_do())
 
 
+#: (login, door, answer, reason code, rule, plan line) for an Operator below the Admin role.
+_BELOW_ROLE_ANSWERS = (
+    ("person", "console_call", "refuse", "denied", "model:role_floor", "L39"),
+    ("personal_agent", "rest_call", "refuse", "denied", "model:role_floor", "L39"),
+    ("personal_agent", "mcp_call", "refuse", "denied", "model:role_floor", "L39"),
+    ("agent_login", "rest_call", "wait", "", "model:waits_for_person", "decision_waits_as_on_main"),
+    ("agent_login", "mcp_call", "wait", "", "model:waits_for_person", "decision_waits_as_on_main"),
+    (
+        "service_login",
+        "rest_call",
+        "wait",
+        "",
+        "model:waits_for_person",
+        "decision_waits_as_on_main",
+    ),
+    (
+        "service_login",
+        "mcp_call",
+        "wait",
+        "",
+        "model:waits_for_person",
+        "decision_waits_as_on_main",
+    ),
+)
 _BELOW_ROLE = [
     pytest.param(
         column,
         door,
-        rule,
+        stored,
         answer,
-        id=f"below_role-spaces.assign-{column}-Operator-{door}-{rule}-{lines}",
+        reason,
+        rule,
+        id=f"below_role-spaces.assign-{column}-Operator-{door}-{stored}-{lines}",
     )
-    for rule in ("no_agent_rule", "agent_rule")
-    for column, door, answer, lines in (
-        ("person", "console_call", "refuse", "L39"),
-        ("personal_agent", "rest_call", "refuse", "L39"),
-        ("personal_agent", "mcp_call", "refuse", "L39"),
-        ("agent_login", "rest_call", "wait", "decision_waits_as_on_main"),
-        ("agent_login", "mcp_call", "wait", "decision_waits_as_on_main"),
-        ("service_login", "rest_call", "wait", "decision_waits_as_on_main"),
-        ("service_login", "mcp_call", "wait", "decision_waits_as_on_main"),
-    )
+    for stored in ("no_agent_rule", "agent_rule")
+    for column, door, answer, reason, rule, lines in _BELOW_ROLE_ANSWERS
 ]
 
 
-@pytest.mark.parametrize(("column", "door", "rule", "answer"), _BELOW_ROLE)
+@pytest.mark.parametrize(("column", "door", "stored", "answer", "reason", "rule"), _BELOW_ROLE)
 def test_a_caller_below_the_operation_s_role(
-    built_in: dict[str, str], column: str, door: str, rule: str, answer: str
+    built_in: dict[str, str],
+    column: str,
+    door: str,
+    stored: str,
+    answer: str,
+    reason: str,
+    rule: str,
 ) -> None:
     """``spaces.assign`` needs the Admin role; an Operator asks for it."""
-    if rule == "agent_rule":
+    if stored == "agent_rule":
         _store_agent_rule()
-    got = Doors(column, "Operator").ask(door, _call(built_in, "spaces.assign"))
-    assert got == answer
-    if answer == "wait":
-        rows = audit_rows("spaces.assign")
-        assert rows, "a call writes an audit row"
-        assert {row.caller_kind for row in rows} == {CALLER_KIND[column]}
-        assert all(row.policy_rule is not None for row in rows)
+    doors = Doors(column, "Operator")
+    got = doors.ask(door, _call(built_in, "spaces.assign"))
+    assert (got.answer, got.reason) == (answer, reason), got
+    check_call_row(got, op_id="spaces.assign", sub=doors.sub, kind=CALLER_KIND[column], rule=rule)
 
 
 # -- raised to destructive by a high-risk target ------------------------------
@@ -257,27 +293,23 @@ _RAISED = [
 ]
 
 
-def _request_ids() -> list[str]:
-    async def _read() -> list[str]:
-        async with get_sessionmaker()() as session:
-            return [str(row.id) for row in (await session.scalars(select(ApprovalRequest))).all()]
-
-    return asyncio.run(_read())
-
-
 @pytest.mark.parametrize(("column", "role", "door"), _RAISED)
 def test_a_call_its_target_raises_to_destructive_waits_for_an_admin_also_with_no_preview(
     rights_box: None, column: str, role: str, door: str
 ) -> None:
     del rights_box
     body = {"connector_id": _CONNECTOR, "op_id": _RIGHTS, "target": _BOX, "params": {}}
-    assert Doors(column, role).ask(door, body) == "wait"
-    rows = audit_rows(_RIGHTS)
-    assert rows, "a call writes an audit row"
-    assert {row.policy_rule for row in rows} == {"model:destructive_waits"}
-    (request_id,) = _request_ids()
-    assert Doors("person", "Operator").approve(request_id) == 403
-    assert Doors("person", "Admin").approve(request_id) == 200
+    doors = Doors(column, role)
+    got = doors.ask(door, body)
+    assert (got.answer, got.reason) == ("wait", ""), got
+    check_call_row(
+        got, op_id=_RIGHTS, sub=doors.sub, kind=CALLER_KIND[column], rule="model:destructive_waits"
+    )
+    code, answer = Doors("person", "Operator").approve(got.approval_request_id)
+    assert code == 403, answer
+    assert answer["detail"].startswith("approval_group_required:"), answer
+    code, answer = Doors("person", "Admin").approve(got.approval_request_id)
+    assert (code, answer["decision"]) == (200, "approved"), answer
 
 
 def test_the_cells_use_the_stored_rows(built_in: dict[str, str]) -> None:

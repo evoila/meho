@@ -12,9 +12,12 @@ not from the code: each cell names the line of the plan that decides it
   ``destructive`` wait.
 * What is ``safe``, every caller may run, also an agent (L35).
 * Refusals come from the role: a Reader may not run a change (L39).
-* A ``destructive`` operation needs a preview first (L188). The made-up
-  ``destructive`` operation has no preview, so its call is refused, and its
-  preview says the call waits.
+* A ``destructive`` operation needs a preview first (L188). Each
+  ``destructive`` call runs twice. With no preview it is refused: the
+  made-up operation has no preview and the call names none. With a valid
+  preview it waits: a second made-up operation has a preview that shows what
+  else is affected, the cell asks the door's own preview for the hash and
+  sends it with the call.
 * A hosted agent run never does more than its person may do (L37), so it
   takes the agent column.
 
@@ -25,30 +28,53 @@ are both the plan's service agent, L38 and L399). Each door is a real route:
 REST call and preview, MCP ``call_operation`` and ``preview_operation``, the
 explain route, and the console's call and preview. A hosted agent run and
 the ``system`` caller have no route of their own; they ask the same
-meta-tools in process. Each call's audit row names the rule that decided
-and the kind of caller (L40).
+meta-tools in process.
+
+A cell passes only on the planned answer:
+
+* a refusal must have the planned reason code;
+* a call's audit row is the row the door names, and it names the caller, the
+  kind of caller and the rule that decided (L40);
+* a call that waits stored its approval request;
+* a preview's audit row names the rule too. The console preview page shows
+  the request and not the answer, so this row is what tells "runs" from
+  "waits" there;
+* explain names the rule of a call that waits, and for a ``destructive``
+  call it lists the preview check among the checks it did not make.
+
+:data:`NOT_RUN` names every cell of the full table that this module does not
+run, with the reason. A control fails when a cell is in neither.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Final
 
 import pytest
 import structlog
 
 from meho_backplane.auth.delegation import ACTOR_SUB_KEY, delegated_operator
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.operations._preview import PreviewContext, register_preview_builder
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
 from tests._hard_to_undo_helpers import TENANT, add_connector, seed_target
 from tests._policy_doors_helpers import (
+    ALL_DOORS,
     CALLER_KIND,
+    DOOR_ROLE_REFUSAL,
     DOORS,
+    READER_CHANGE,
+    Answer,
     Doors,
-    audit_rows,
+    check_call_row,
+    check_preview_row,
     doors_env,
-    preview_rows,
+    read_call,
+    read_explain,
+    read_preview,
     seed_tenant,
 )
 from tests.test_policy_switch_cells import _CONNECTOR, _FACTS, _PRODUCT, _op_id, _register
@@ -62,6 +88,22 @@ _TENANT_ROLE = {
     "Admin": TenantRole.TENANT_ADMIN,
     "Platform Admin": TenantRole.TENANT_ADMIN,
 }
+#: A ``destructive`` operation with a preview that shows what else is affected.
+_PREVIEWED = "cellbox.box.destructive_previewed"
+#: The two ways each ``destructive`` call runs.
+_PREVIEWS = ("no_preview", "valid_preview")
+#: The preview door that gives the hash for each call door.
+_PREVIEW_DOOR = {
+    "console_call": "console_preview",
+    "rest_call": "rest_preview",
+    "mcp_call": "mcp_preview",
+    "inproc_call": "inproc_preview",
+}
+#: The agent of the hosted run.
+_HELPER = "agent:cell-helper"
+
+#: One cell of the table: level, login, role, door, and the preview of a ``destructive`` call.
+Cell = tuple[str, str, str, str, str]
 
 
 #: Expected until #7977: each of these Reader cells expects today's door refusal.
@@ -79,6 +121,66 @@ READER_DOOR_REFUSAL_UNTIL_7977: frozenset[tuple[str, str, str, str]] = frozenset
     ]
 )
 
+_TOKEN_IS_A_PERSONAL_AGENT = (
+    "the person login is the console session; a person's token at this door "
+    "is the login personal_agent"
+)
+_NO_CONSOLE_SESSION = "this login has a token and no console session"
+#: A login and a door that do not exist together, with the reason.
+_NO_SUCH_DOOR: Final[dict[tuple[str, str], str]] = {
+    ("person", "rest_call"): _TOKEN_IS_A_PERSONAL_AGENT,
+    ("person", "rest_preview"): _TOKEN_IS_A_PERSONAL_AGENT,
+    ("person", "mcp_call"): _TOKEN_IS_A_PERSONAL_AGENT,
+    ("person", "mcp_preview"): _TOKEN_IS_A_PERSONAL_AGENT,
+    ("personal_agent", "console_call"): _NO_CONSOLE_SESSION,
+    ("personal_agent", "console_preview"): _NO_CONSOLE_SESSION,
+    ("agent_login", "console_call"): _NO_CONSOLE_SESSION,
+    ("agent_login", "console_preview"): _NO_CONSOLE_SESSION,
+    ("service_login", "console_call"): _NO_CONSOLE_SESSION,
+    ("service_login", "console_preview"): _NO_CONSOLE_SESSION,
+}
+_A_READER_GETS_NO_PREVIEW = (
+    "a Reader is refused at the preview door, so there is no valid preview hash to send"
+)
+
+
+def _previews(level: str, door: str) -> tuple[str, ...]:
+    """The ways a call of *level* runs at *door*: two for a ``destructive`` call, else one."""
+    return _PREVIEWS if level == "destructive" and door.endswith("_call") else ("",)
+
+
+#: Every cell of the full table that this module does not run, with the reason.
+NOT_RUN: Final[dict[Cell, str]] = {
+    **{
+        (level, column, role, door, preview): reason
+        for (column, door), reason in _NO_SUCH_DOOR.items()
+        for level in _LEVELS
+        for role in _ROLES
+        for preview in _previews(level, door)
+    },
+    **{
+        ("destructive", column, "Reader", door, "valid_preview"): _A_READER_GETS_NO_PREVIEW
+        for column, doors in DOORS.items()
+        for door in doors
+        if door.endswith("_call")
+    },
+}
+
+
+@dataclass(frozen=True)
+class Expected:
+    """The planned answer of one cell.
+
+    ``reason`` is the reason code of a refusal. ``rule`` is the rule the
+    audit row of the request names; it is empty when no rule decided (a
+    door refused the role). ``lines`` are the plan lines.
+    """
+
+    answer: str
+    reason: str = ""
+    rule: str = ""
+    lines: str = ""
+
 
 def plan_answer(level: str, column: str, role: str) -> tuple[str, str]:
     """The answer of the plan for a call, and the plan lines that decide it."""
@@ -93,21 +195,9 @@ def plan_answer(level: str, column: str, role: str) -> tuple[str, str]:
     return "wait", "L27-L33"
 
 
-def door_answer(answer: str, level: str, door: str) -> tuple[str, str]:
-    """What *door* shows for a call whose answer is *answer*, and the extra plan line."""
-    if answer == "refuse":
-        return "refuse", ""
-    if level == "destructive" and door.endswith("_call"):
-        # It needs a preview first; the call names none.
-        return "refuse", "+L188"
-    if door == "console_preview":
-        # The console preview page shows the request, not the answer.
-        return "shown", ""
-    return answer, ""
-
-
 def expected_rule(level: str, column: str, answer: str) -> str:
     """The rule id the audit row names for a call that runs or waits."""
+    del column
     if level == "destructive":
         return "model:destructive_waits"
     if answer == "run":
@@ -115,38 +205,83 @@ def expected_rule(level: str, column: str, answer: str) -> str:
     return "model:waits_for_person"
 
 
+def _at_the_gate(level: str, column: str, answer: str, lines: str, preview: str) -> Expected:
+    """What a call or a preview shows when the policy gate decides *answer*."""
+    rule = expected_rule(level, column, answer)
+    if preview == "no_preview":
+        # It needs a preview first; the call names none.
+        return Expected("refuse", "preview_binding_required", rule, f"{lines}+L188")
+    if preview == "valid_preview":
+        return Expected("wait", rule=rule, lines=f"{lines}+L188")
+    return Expected(answer, rule=rule, lines=lines)
+
+
+def expected(level: str, column: str, role: str, door: str, preview: str) -> Expected:
+    """The planned answer of one cell of the grid at *door*."""
+    answer, lines = plan_answer(level, column, role)
+    if (level, column, role, door) in READER_DOOR_REFUSAL_UNTIL_7977:
+        return Expected("refuse", DOOR_ROLE_REFUSAL[door], lines=f"{lines}-door_refuses_until_7977")
+    if answer == "refuse":
+        # A call door names the change; a preview door and explain refuse the role.
+        reason = READER_CHANGE if door.endswith("_call") else DOOR_ROLE_REFUSAL[door]
+        return Expected("refuse", reason, lines=lines)
+    planned = _at_the_gate(level, column, answer, lines, preview)
+    if door == "console_preview":
+        # The console preview page shows the request, not the answer.
+        return Expected("shown", rule=planned.rule, lines=lines)
+    if door == "rest_explain" and answer == "run":
+        # Explain gives a reason, and so a rule, only for a call that does not run at once.
+        return Expected("run", lines=lines)
+    return planned
+
+
+def _id(*parts: str) -> str:
+    return "-".join(part for part in parts if part).replace(" ", "_")
+
+
 def _grid() -> list[Any]:
     cells = []
     for level in _LEVELS:
         for column, doors in DOORS.items():
             for role in _ROLES:
-                answer, lines = plan_answer(level, column, role)
                 for door in doors:
-                    if door == "rest_explain" and level == "destructive" and answer != "refuse":
-                        # Not in the plan: explain knows no preview, and the call
-                        # waits with one and is refused without one.
-                        continue
-                    expect = answer
-                    shown, extra = door_answer(answer, level, door)
-                    if (level, column, role, door) in READER_DOOR_REFUSAL_UNTIL_7977:
-                        expect, shown, extra = "refuse", "refuse", "-door_refuses_until_7977"
-                    cells.append(
-                        pytest.param(
-                            level,
-                            column,
-                            role,
-                            door,
-                            expect,
-                            shown,
-                            id=f"{level}-{column}-{role}-{door}-{lines}{extra}".replace(" ", "_"),
+                    for preview in _previews(level, door):
+                        if (level, column, role, door, preview) in NOT_RUN:
+                            continue
+                        expect = expected(level, column, role, door, preview)
+                        cells.append(
+                            pytest.param(
+                                level,
+                                column,
+                                role,
+                                door,
+                                preview,
+                                expect,
+                                id=_id(level, column, role, door, expect.lines, preview),
+                            )
                         )
-                    )
     return cells
+
+
+async def _what_else_is_affected(ctx: PreviewContext) -> dict[str, Any]:
+    """The block a ``destructive`` call needs before it may wait for approval."""
+    del ctx
+    return {
+        "blast_radius": {
+            "object": {"kind": "box", "id": "box-1"},
+            "children": [],
+            "irreversibility": "permanent",
+        }
+    }
 
 
 @pytest.fixture
 def box(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """The made-up operations, one for each level, and a target that is not high risk."""
+    """The made-up operations, one for each level, and a target that is not high risk.
+
+    A second ``destructive`` operation has a preview that shows what else
+    is affected.
+    """
     with doors_env(monkeypatch):
         add_connector(_PRODUCT["product"], _PRODUCT["version"], _PRODUCT["impl_id"])
         seed_tenant()
@@ -154,41 +289,112 @@ def box(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         async def _seed() -> None:
             for level, facts in _FACTS.items():
                 await _register(_op_id(level), level, **facts)
+            await _register(_PREVIEWED, "destructive", **_FACTS["destructive"])
             await seed_target(_TARGET, product="cellbox", version="1.x")
 
         asyncio.run(_seed())
+        register_preview_builder(_PREVIEWED, _what_else_is_affected, blast_radius=True)
         yield
+        # Take the mark off again; the shared test setup puts the builders back.
+        register_preview_builder(_PREVIEWED, _what_else_is_affected)
 
 
-def _body(level: str) -> dict[str, Any]:
-    return {"connector_id": _CONNECTOR, "op_id": _op_id(level), "target": _TARGET, "params": {}}
+def _body(op_id: str) -> dict[str, Any]:
+    return {"connector_id": _CONNECTOR, "op_id": op_id, "target": _TARGET, "params": {}}
 
 
-def _check_rows(rows: list[Any], kind: str | None, rule: str) -> None:
-    for row in rows:
-        if kind is not None:
-            assert row.caller_kind == kind, (row.path, row.caller_kind, row.policy_rule)
-        assert row.policy_rule == rule, (row.path, row.caller_kind, row.policy_rule)
+def _cell_op(level: str, preview: str) -> str:
+    return _PREVIEWED if preview == "valid_preview" else _op_id(level)
 
 
-@pytest.mark.parametrize(("level", "column", "role", "door", "answer", "shown"), _grid())
+def _check_explained(got: Answer, level: str, expect: Expected) -> None:
+    """Explain names the rule of a wait, and the preview check only for ``destructive``."""
+    assert got.body["today"]["verdict"] == expect.answer, got.body
+    if expect.rule:
+        assert f"rule {expect.rule}" in got.body["today"]["reason"], got.body
+    not_checked = got.body["not_checked"]
+    assert ("destructive_preview_binding" in not_checked) == (level == "destructive"), not_checked
+
+
+def test_every_cell_of_the_table_is_run_or_named_as_not_run() -> None:
+    """A control: the full table is the cells of the grid and the cells of ``NOT_RUN``."""
+    every = {
+        (level, column, role, door, preview)
+        for level in _LEVELS
+        for column in DOORS
+        for role in _ROLES
+        for door in ALL_DOORS
+        for preview in _previews(level, door)
+    }
+    run = [tuple(cell.values[:5]) for cell in _grid()]
+    assert len(run) == len(set(run)) == 309
+    assert len(NOT_RUN) == 187
+    assert not set(run) & set(NOT_RUN)
+    assert sorted(every - set(run) - set(NOT_RUN)) == []
+    assert set(run) | set(NOT_RUN) == every
+    assert all(NOT_RUN.values())
+
+
+@pytest.mark.parametrize(
+    ("read", "body"),
+    [
+        (read_call, {"status": "error", "extras": {"error_code": "connector_error"}}),
+        (read_call, {"status": "denied", "extras": {}}),
+        (read_preview, {"status": "denied", "policy_verdict": "needs-approval"}),
+        (read_preview, {"status": "error", "policy_verdict": "auto-execute"}),
+        (read_preview, {"status": "unavailable", "policy_verdict": "auto-execute"}),
+        (read_explain, {"status": "error", "answer": "run", "error": "unknown_op"}),
+    ],
+    ids=[
+        "call-failed_operation",
+        "call-denied_with_no_code",
+        "preview-denied_with_a_wait_verdict",
+        "preview-error_with_a_run_verdict",
+        "preview-unavailable_with_no_code",
+        "explain-error_with_an_answer",
+    ],
+)
+def test_an_error_is_never_an_answer(read: Any, body: dict[str, Any]) -> None:
+    """A control: a door answer that is an error stays an error, with its text."""
+    got = read(body)
+    assert got.answer.startswith("error: "), got
+    assert got.answer not in ("run", "wait", "refuse", "shown")
+
+
+@pytest.mark.parametrize(("level", "column", "role", "door", "preview", "expect"), _grid())
 def test_each_cell_through_each_door(
-    box: None, level: str, column: str, role: str, door: str, answer: str, shown: str
+    box: None, level: str, column: str, role: str, door: str, preview: str, expect: Expected
 ) -> None:
     del box
-    got = Doors(column, role).ask(door, _body(level))
-    assert got == shown
-    if answer == "refuse":
-        # L40 names the rule that let a call run; a refused call ran nothing.
+    doors = Doors(column, role)
+    op_id = _cell_op(level, preview)
+    sent: dict[str, Any] = {}
+    if preview == "valid_preview":
+        sent["preview_hash"] = doors.ask(_PREVIEW_DOOR[door], _body(op_id)).preview_hash
+        assert sent["preview_hash"], "the preview door gives a hash"
+    got = doors.ask(door, _body(op_id), extra=sent)
+    assert (got.answer, got.reason) == (expect.answer, expect.reason), got
+    if door == "rest_explain":
+        if expect.answer != "refuse":
+            _check_explained(got, level, expect)
+        return
+    if not expect.rule:
+        # A door refused the role before any rule decided: the reason code is the proof.
         return
     kind = CALLER_KIND[column]
-    rule = expected_rule(level, column, answer)
     if door.endswith("_call"):
-        rows = audit_rows(_op_id(level))
-        assert rows, "a call writes an audit row"
-        _check_rows(rows, kind, rule)
-    elif door in ("rest_preview", "mcp_preview"):
-        _check_rows(preview_rows(), kind, rule)
+        check_call_row(
+            got,
+            op_id=op_id,
+            sub=doors.sub,
+            kind=kind,
+            rule=expect.rule,
+            preview_hash=sent.get("preview_hash", ""),
+        )
+        return
+    if door == "console_preview":
+        assert op_id in got.body, "the page is the preview of this operation"
+    check_preview_row(got, sub=doors.sub, kind=kind, rule=expect.rule)
 
 
 # -- a hosted agent run and the system caller: the meta-tools in process ----
@@ -206,65 +412,82 @@ def _person(role: str) -> Operator:
     )
 
 
-def _in_process(operator: Operator, door: str, level: str, *, actor: str | None) -> str:
+def _in_process(
+    operator: Operator, door: str, body: dict[str, Any], *, actor: str | None
+) -> Answer:
     async def _do() -> dict[str, Any]:
         if actor is None:
-            return await _meta(operator, door, level)
+            return await _meta(operator, door, body)
         with structlog.contextvars.bound_contextvars(**{ACTOR_SUB_KEY: actor}):
-            return await _meta(operator, door, level)
+            return await _meta(operator, door, body)
 
     answer = asyncio.run(_do())
-    if door == "inproc_call":
-        status = answer.get("status")
-        return {"ok": "run", "awaiting_approval": "wait", "denied": "refuse"}.get(
-            str(status), f"status {status}: {answer}"
-        )
-    verdict = answer.get("policy_verdict")
-    if verdict is None and answer.get("status") == "denied":
-        return "refuse"
-    return {"auto-execute": "run", "needs-approval": "wait", "deny": "refuse"}.get(
-        str(verdict), f"preview {verdict}: {answer}"
-    )
+    return read_call(answer) if door == "inproc_call" else read_preview(answer)
 
 
-async def _meta(operator: Operator, door: str, level: str) -> dict[str, Any]:
+async def _meta(operator: Operator, door: str, body: dict[str, Any]) -> dict[str, Any]:
     if door == "inproc_call":
-        return await call_operation(operator, _body(level))
-    return await preview_operation(operator, _body(level))
+        return await call_operation(operator, body)
+    return await preview_operation(operator, body)
+
+
+def _hosted_expected(level: str, role: str, door: str, preview: str) -> Expected:
+    """The planned answer of a hosted run: the agent column (L37), decided at the gate."""
+    answer, lines = plan_answer(level, "service_login", role)
+    lines = f"{lines}+L37"
+    if answer == "refuse" and door == "inproc_call":
+        return Expected("refuse", "insufficient_role", "gate:reader_change", lines)
+    if answer == "refuse":
+        return Expected("refuse", READER_CHANGE, lines=lines)
+    return _at_the_gate(level, "service_login", answer, lines, preview)
 
 
 def _hosted() -> list[Any]:
-    cells = []
-    for level in _LEVELS:
-        for role in _ROLES:
-            answer, lines = plan_answer(level, "service_login", role)
-            for door in ("inproc_call", "inproc_preview"):
-                shown, extra = door_answer(answer, level, door)
-                cells.append(
-                    pytest.param(
-                        level,
-                        role,
-                        door,
-                        answer,
-                        shown,
-                        id=f"{level}-hosted_run-{role}-{door}-{lines}+L37{extra}".replace(" ", "_"),
-                    )
-                )
-    return cells
+    return [
+        pytest.param(
+            level,
+            role,
+            door,
+            preview,
+            expect,
+            id=_id(level, "hosted_run", role, door, expect.lines, preview),
+        )
+        for level in _LEVELS
+        for role in _ROLES
+        for door in ("inproc_call", "inproc_preview")
+        for preview in _previews(level, door)
+        for expect in [_hosted_expected(level, role, door, preview)]
+    ]
 
 
-@pytest.mark.parametrize(("level", "role", "door", "answer", "shown"), _hosted())
+@pytest.mark.parametrize(("level", "role", "door", "preview", "expect"), _hosted())
 def test_each_cell_of_a_hosted_agent_run(
-    box: None, level: str, role: str, door: str, answer: str, shown: str
+    box: None, level: str, role: str, door: str, preview: str, expect: Expected
 ) -> None:
     del box
-    operator = delegated_operator(_person(role))
-    assert _in_process(operator, door, level, actor="agent:cell-helper") == shown
-    if door == "inproc_call" and answer != "refuse":
-        rows = audit_rows(_op_id(level))
-        assert rows, "a call writes an audit row"
-        # The plan does not name the kind of caller of a hosted run.
-        _check_rows(rows, None, expected_rule(level, "service_login", answer))
+    person = _person(role)
+    operator = delegated_operator(person)
+    op_id = _cell_op(level, preview)
+    sent: dict[str, Any] = {}
+    if preview == "valid_preview":
+        seen = _in_process(operator, "inproc_preview", _body(op_id), actor=_HELPER)
+        sent["preview_hash"] = seen.preview_hash
+        assert sent["preview_hash"], "the preview gives a hash"
+    got = _in_process(operator, door, {**_body(op_id), **sent}, actor=_HELPER)
+    assert (got.answer, got.reason) == (expect.answer, expect.reason), got
+    if door == "inproc_call":
+        # A hosted run is a service agent, also when a person started it (L37).
+        check_call_row(
+            got,
+            op_id=op_id,
+            sub=person.sub,
+            kind="service_agent",
+            rule=expect.rule,
+            preview_hash=sent.get("preview_hash", ""),
+        )
+    elif expect.answer == "wait":
+        # A preview in process has no request, so no audit row: its reason names the rule.
+        assert f"rule {expect.rule}" in got.body["policy_reason"], got.body
 
 
 @pytest.mark.parametrize("door", ["inproc_call", "inproc_preview"])
@@ -277,4 +500,8 @@ def test_the_system_caller_runs_a_safe_read(box: None, door: str) -> None:
         tenant_id=TENANT,
         tenant_role=TenantRole.OPERATOR,
     )
-    assert _in_process(operator, door, "safe", actor=None) == "run"
+    op_id = _op_id("safe")
+    got = _in_process(operator, door, _body(op_id), actor=None)
+    assert (got.answer, got.reason) == ("run", ""), got
+    if door == "inproc_call":
+        check_call_row(got, op_id=op_id, sub=operator.sub, kind="system", rule="model:safe_runs")

@@ -6,9 +6,13 @@
 The policy plan removes the rule "an Admin's own change of rights runs at
 once in the web console" (L192, L379): the level and the approve rule decide.
 ``keycloak.group.member.add`` is ``dangerous``, so a person's call waits
-(L26). The call goes through the console's real route,
-``POST /ui/operations/call``, with a console session, against a stand-in
-Keycloak. Nothing is written to Keycloak.
+(L26). A Keycloak target counts as high risk, and a change of rights on a
+high-risk target is raised to ``destructive`` (the plan's table of
+high-risk targets). So the audit row of the call names the rule
+``model:destructive_waits`` and the kind of caller ``person``. The call
+goes through the console's real route, ``POST /ui/operations/call``, with a
+console session, against a stand-in Keycloak. Nothing is written to
+Keycloak.
 """
 
 from __future__ import annotations
@@ -27,7 +31,7 @@ from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.reducer import PassThroughReducer
 from meho_backplane.settings import get_settings
 from tests._hard_to_undo_helpers import TENANT
-from tests._policy_doors_helpers import Doors, doors_env, seed_tenant
+from tests._policy_doors_helpers import Doors, check_call_row, doors_env, seed_tenant
 from tests.test_rights_change_console_run import (
     _ADD,
     _CONNECTOR_ID,
@@ -98,8 +102,10 @@ def test_an_admin_s_own_change_of_rights_in_the_console_waits(
     body = {"connector_id": _CONNECTOR_ID, "op_id": _ADD, "target": _TARGET_NAME, "params": _PARAMS}
     with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
         put = _mount(mock, group=_PLAIN_GROUP)
-        got = Doors("person", role).ask("console_call", body)
+        doors = Doors("person", role)
+        got = doors.ask("console_call", body)
 
-    assert got == "wait"
+    assert (got.answer, got.reason) == ("wait", ""), got
+    check_call_row(got, op_id=_ADD, sub=doors.sub, kind="person", rule="model:destructive_waits")
     assert not put.called
     assert len(asyncio.run(_requests())) == 1

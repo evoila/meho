@@ -17,9 +17,19 @@ The doors are the real routes of the app: ``POST /api/v1/operations/call``
 and ``/preview`` (what the command line sends), MCP ``call_operation`` and
 ``preview_operation`` over ``POST /mcp``, ``POST /api/v1/policy/explain``
 (``meho policy explain``), and the console's ``POST /ui/operations/call`` and
-``/ui/operations/preview``. Every door gives one plain answer: ``run``,
-``wait`` or ``refuse``. The console preview page shows no run or wait
-answer, so that door gives ``shown`` for a preview that is not refused.
+``/ui/operations/preview``.
+
+Every door gives an :class:`Answer`: ``run``, ``wait`` or ``refuse``, and for
+a refusal the reason code of the door. Only the exact statuses of the routes
+count. Every other answer (an error status, a failed operation, an unknown
+HTTP code) comes back as ``error: ...`` with its text, so it never equals an
+expected answer. The console preview page shows the request, not the answer,
+so that door gives ``shown``; the audit row of the preview request names the
+rule that decided.
+
+:func:`check_call_row` and :func:`check_preview_row` read the audit row of
+one request: the row the door names, with the caller, the kind of caller
+and the rule.
 """
 
 from __future__ import annotations
@@ -28,8 +38,9 @@ import asyncio
 import json
 import re
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import Any, Final
 
@@ -43,6 +54,7 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import ApprovalRequest, AuditLog, Tenant
 from meho_backplane.main import app as main_app
+from meho_backplane.operations.role_floors import READER_CHANGE_SENTENCE
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
 from meho_backplane.ui.auth.flow import clear_discovery_cache, reset_verifier_store_for_testing
@@ -71,10 +83,72 @@ DOORS: Final[dict[str, tuple[str, ...]]] = {
     "service_login": ("rest_call", "rest_preview", "mcp_call", "mcp_preview", "rest_explain"),
 }
 
-_CALL_STATUS: Final = {"ok": "run", "awaiting_approval": "wait", "denied": "refuse"}
-_VERDICT: Final = {"auto-execute": "run", "needs-approval": "wait", "deny": "refuse"}
+#: Every door there is. A login has only the doors of :data:`DOORS`.
+ALL_DOORS: Final[tuple[str, ...]] = (
+    "console_call",
+    "console_preview",
+    "rest_call",
+    "rest_preview",
+    "mcp_call",
+    "mcp_preview",
+    "rest_explain",
+)
+
+#: The refusal each door gives a login below the Operator role.
+DOOR_ROLE_REFUSAL: Final[dict[str, str]] = {
+    "console_call": "operator_required",
+    "console_preview": "operator_required",
+    "rest_call": "insufficient_role",
+    "rest_preview": "insufficient_role",
+    "rest_explain": "insufficient_role",
+    "mcp_call": "forbidden: 'call_operation' requires a higher role",
+    "mcp_preview": "forbidden: 'preview_operation' requires a higher role",
+}
+
+#: The refusal of a Reader's call that asks for a change: the code and its sentence.
+READER_CHANGE: Final[str] = f"insufficient_role: {READER_CHANGE_SENTENCE}"
+
+#: How an MCP tool error starts when the tool refuses the caller's role.
+_MCP_ROLE_REFUSALS: Final[tuple[str, ...]] = ("forbidden: ", "insufficient_role: ")
 #: The ``sub`` of each machine login; the switch's token helper uses these.
 _SUB: Final = {"agent_login": _AGENT, "service_login": _SERVICE}
+
+
+@dataclass(frozen=True)
+class Answer:
+    """What one door gave for one request.
+
+    ``answer`` is ``run``, ``wait``, ``refuse`` or ``shown``. Any other text
+    starts with ``error:`` and is never an expected answer. ``reason`` is
+    the reason code of a refusal. ``audit_id`` is the audit row the door
+    names for the call, ``request_id`` the id of the HTTP request.
+    """
+
+    answer: str
+    reason: str = ""
+    audit_id: str | None = None
+    request_id: str | None = None
+    body: Any = field(default=None, repr=False)
+
+    @property
+    def preview_hash(self) -> str:
+        """The preview hash a preview door gave, or an empty text."""
+        if isinstance(self.body, dict):
+            return str(self.body.get("preview_hash") or "")
+        found = re.search(r'name="preview_hash" value="([0-9a-f]{64})"', str(self.body))
+        return found.group(1) if found is not None else ""
+
+    @property
+    def approval_request_id(self) -> str:
+        """The id of the approval request a waiting call names, or an empty text."""
+        if isinstance(self.body, dict):
+            return str((self.body.get("extras") or {}).get("approval_request_id") or "")
+        found = re.search(r"data-approval-request-id>([0-9a-f-]{36})<", str(self.body))
+        return found.group(1) if found is not None else ""
+
+
+def _error(what: str, body: Any) -> Answer:
+    return Answer(f"error: {what}: {str(body)[:300]}", body=body)
 
 
 def _reset() -> None:
@@ -176,7 +250,9 @@ class Doors:
         headers = {"Authorization": f"Bearer {self.token(mcp=mcp)}"}
         return self.client.post(path, json=body, headers=headers)
 
-    def _mcp(self, tool: str, arguments: dict[str, Any]) -> tuple[int, Any]:
+    def _mcp(
+        self, tool: str, arguments: dict[str, Any], read: Callable[[dict[str, Any]], Answer]
+    ) -> Answer:
         response = self._post(
             "/mcp",
             {
@@ -187,18 +263,26 @@ class Doors:
             },
             mcp=True,
         )
-        if response.status_code != 200:
-            return response.status_code, response.text
-        answer = response.json()
-        if "error" in answer:
-            message = str(answer["error"].get("message", ""))
-            # A role refusal of the tool itself: the same as a 403 on REST.
-            refused = message.startswith("forbidden") or "Reader" in message
-            return (403 if refused else 200), answer
-        return 200, answer["result"].get("structuredContent", answer["result"])
+        request_id = response.headers.get("x-request-id")
+        body = _json(response)
+        if response.status_code != 200 or not isinstance(body, dict):
+            return _error(f"mcp http {response.status_code}", body)
+        if "error" in body:
+            message = str((body["error"] or {}).get("message", ""))
+            if message.startswith(_MCP_ROLE_REFUSALS):
+                # The tool refuses the role: the same as a 403 on REST.
+                return Answer("refuse", message, request_id=request_id, body=body)
+            return _error("mcp error", body)
+        content = (body.get("result") or {}).get("structuredContent")
+        if not isinstance(content, dict):
+            return _error("mcp result", body)
+        return replace(read(content), request_id=request_id)
 
-    def approve(self, request_id: str) -> int:
-        """This login approves the stored request over REST, as an approver; gives the HTTP code."""
+    def approve(self, request_id: str) -> tuple[int, Any]:
+        """This login approves the stored request over REST, as an approver.
+
+        Gives the HTTP code and the answer.
+        """
 
         async def _params() -> Any:
             async with get_sessionmaker()() as session:
@@ -221,24 +305,24 @@ class Doors:
                 json={"params": params},
                 headers={"Authorization": f"Bearer {token}"},
             )
-        return int(response.status_code)
+        return int(response.status_code), _json(response)
 
-    def ask(self, door: str, body: dict[str, Any], *, extra: dict[str, Any] | None = None) -> str:
-        """The plain answer of *door* for the call in *body*; the raw answer on a surprise."""
+    def ask(
+        self, door: str, body: dict[str, Any], *, extra: dict[str, Any] | None = None
+    ) -> Answer:
+        """What *door* gives for the call in *body*; *extra* goes only to a call door."""
         with self.signed_in():
             return self._ask(door, body, extra or {})
 
-    def _ask(self, door: str, body: dict[str, Any], extra: dict[str, Any]) -> str:
+    def _ask(self, door: str, body: dict[str, Any], extra: dict[str, Any]) -> Answer:
         if door == "rest_call":
-            response = self._post("/api/v1/operations/call", {**body, **extra})
-            return _from_call(response.status_code, _json(response))
+            return _rest(self._post("/api/v1/operations/call", {**body, **extra}), read_call)
         if door == "rest_preview":
-            response = self._post("/api/v1/operations/preview", body)
-            return _from_preview(response.status_code, _json(response))
+            return _rest(self._post("/api/v1/operations/preview", body), read_preview)
         if door == "mcp_call":
-            return _from_call(*self._mcp("call_operation", {**body, **extra}))
+            return self._mcp("call_operation", {**body, **extra}, read_call)
         if door == "mcp_preview":
-            return _from_preview(*self._mcp("preview_operation", body))
+            return self._mcp("preview_operation", body, read_preview)
         if door == "rest_explain":
             question: dict[str, Any] = {
                 "connector_id": body["connector_id"],
@@ -249,11 +333,10 @@ class Doors:
                 question["target"] = body["target"]
             if self.column == "person":
                 question["via"] = "web"
-            response = self._post("/api/v1/policy/explain", question)
-            return _from_explain(response.status_code, _json(response))
+            return _rest(self._post("/api/v1/policy/explain", question), read_explain)
         return self._console_door(door, body, extra)
 
-    def _console_door(self, door: str, body: dict[str, Any], extra: dict[str, Any]) -> str:
+    def _console_door(self, door: str, body: dict[str, Any], extra: dict[str, Any]) -> Answer:
         csrf = self._console()
         form = {
             "connector_id": body["connector_id"],
@@ -265,23 +348,17 @@ class Doors:
         headers = {"X-CSRF-Token": csrf, "HX-Request": "true"}
         path = "/ui/operations/call" if door == "console_call" else "/ui/operations/preview"
         response = self.client.post(path, data=form, headers=headers)
+        request_id = response.headers.get("x-request-id")
         if response.status_code == 403:
-            return "refuse"
+            return _door_refusal(_json(response), request_id)
         if response.status_code != 200:
-            return f"http {response.status_code}: {response.text[:300]}"
-        if door == "console_call":
-            found = re.search(r'data-run-status="([a-z_]+)"', response.text)
-            if found is None:
-                return f"no status: {response.text[:300]}"
-            return _CALL_STATUS.get(found.group(1), found.group(1))
-        found = re.search(r'data-preview-status="([a-z_]+)"', response.text)
-        status = found.group(1) if found is not None else "none"
-        if status in ("ok", "unavailable"):
-            # "unavailable": the operation has no literal request to show; nothing is refused.
-            return "shown"
-        if "insufficient_role" in response.text or status == "denied":
-            return "refuse"
-        return f"preview {status}: {response.text[:300]}"
+            return _error(f"http {response.status_code}", response.text)
+        read = _read_run_page if door == "console_call" else _read_preview_page
+        return replace(
+            read(response.text),
+            request_id=request_id,
+            audit_id=response.headers.get("meho-audit-id"),
+        )
 
 
 def _json(response: Any) -> Any:
@@ -291,62 +368,171 @@ def _json(response: Any) -> Any:
         return response.text
 
 
-def _from_call(code: int, answer: Any) -> str:
-    if code == 403:
-        return "refuse"
-    if code != 200 or not isinstance(answer, dict):
-        return f"http {code}: {str(answer)[:300]}"
-    status = answer.get("status")
-    if isinstance(status, str) and status in _CALL_STATUS:
-        return _CALL_STATUS[status]
-    if status == "error" and (answer.get("extras") or {}).get("error_code") == "connector_error":
-        # The gate let the call run; the operation itself failed.
-        return "run"
-    return f"status {status}: {str(answer)[:300]}"
+def _rest(response: Any, read: Callable[[dict[str, Any]], Answer]) -> Answer:
+    request_id = response.headers.get("x-request-id")
+    body = _json(response)
+    if response.status_code == 403:
+        return _door_refusal(body, request_id)
+    if response.status_code != 200 or not isinstance(body, dict):
+        return _error(f"http {response.status_code}", body)
+    return replace(read(body), request_id=request_id)
 
 
-def _from_preview(code: int, answer: Any) -> str:
-    if code == 403:
-        return "refuse"
-    if code != 200 or not isinstance(answer, dict):
-        return f"http {code}: {str(answer)[:300]}"
-    verdict = answer.get("policy_verdict")
-    if isinstance(verdict, str) and verdict in _VERDICT:
-        return _VERDICT[verdict]
-    if answer.get("status") == "denied":
-        return "refuse"
-    return f"preview {answer.get('status')}: {str(answer)[:300]}"
+def _door_refusal(body: Any, request_id: str | None) -> Answer:
+    """A 403 of a route: its ``detail`` code, with the sentence when the route gives one."""
+    if not isinstance(body, dict) or not isinstance(body.get("detail"), str):
+        return _error("http 403", body)
+    reason = body["detail"]
+    if body.get("message"):
+        reason = f"{reason}: {body['message']}"
+    return Answer("refuse", reason, request_id=request_id, body=body)
 
 
-def _from_explain(code: int, answer: Any) -> str:
-    if code == 403:
-        return "refuse"
-    if code != 200 or not isinstance(answer, dict):
-        return f"http {code}: {str(answer)[:300]}"
-    return str(answer.get("answer"))
+def read_call(body: dict[str, Any]) -> Answer:
+    """The answer of a call: only ``ok``, ``awaiting_approval`` and a ``denied`` with its code."""
+    status = body.get("status")
+    audit_id = body.get("audit_id")
+    code = (body.get("extras") or {}).get("error_code")
+    if status == "ok":
+        return Answer("run", audit_id=audit_id, body=body)
+    if status == "awaiting_approval":
+        return Answer("wait", audit_id=audit_id, body=body)
+    if status == "denied" and code:
+        return Answer("refuse", str(code), audit_id=audit_id, body=body)
+    return _error(f"status {status}", body)
 
 
-def audit_rows(op_id: str) -> list[AuditLog]:
-    """The audit rows about *op_id*: a run, a request, a refusal or a preview."""
+def read_preview(body: dict[str, Any]) -> Answer:
+    """The answer of a preview that was made; a preview that failed is an error."""
+    status = body.get("status")
+    code = (body.get("extras") or {}).get("error_code")
+    # "unavailable" with this code: the operation has no literal request to show.
+    if status != "ok" and (status, code) != ("unavailable", "preview_unavailable"):
+        return _error(f"preview status {status}", body)
+    verdict = body.get("policy_verdict")
+    if verdict == "auto-execute":
+        return Answer("run", body=body)
+    if verdict == "needs-approval":
+        return Answer("wait", body=body)
+    if verdict == "deny":
+        return Answer("refuse", str(body.get("policy_reason") or ""), body=body)
+    return _error(f"preview verdict {verdict}", body)
 
+
+def read_explain(body: dict[str, Any]) -> Answer:
+    if body.get("status") != "ok" or body.get("error") is not None:
+        return _error(f"explain status {body.get('status')}", body)
+    answer = body.get("answer")
+    if answer in ("run", "wait"):
+        return Answer(str(answer), body=body)
+    if answer == "refuse":
+        return Answer("refuse", str((body.get("today") or {}).get("reason") or ""), body=body)
+    return _error(f"explain answer {answer}", body)
+
+
+def _marked(text: str, mark: str) -> str:
+    """The value the page marks with *mark*, or an empty text."""
+    found = re.search(mark, text)
+    return found.group(1) if found is not None else ""
+
+
+def _read_run_page(text: str) -> Answer:
+    status = _marked(text, r'data-run-status="([a-z_]+)"')
+    if status == "ok":
+        return Answer("run", body=text)
+    if status == "awaiting_approval":
+        return Answer("wait", body=text)
+    code = _marked(text, r"data-run-error-code>([a-z_]+)<")
+    if status == "denied" and code:
+        return Answer("refuse", code, body=text)
+    return _error(f"run status {status or 'none'}", text)
+
+
+def _read_preview_page(text: str) -> Answer:
+    status = _marked(text, r'data-preview-status="([a-z_]+)"')
+    code = _marked(text, r"data-preview-error-code>([a-z_]+)<")
+    # "unavailable" with this code: the operation has no literal request to show.
+    if status == "ok" or (status, code) == ("unavailable", "preview_unavailable"):
+        return Answer("shown", body=text)
+    return _error(f"preview status {status or 'none'}", text)
+
+
+def _all_rows() -> list[AuditLog]:
     async def _read() -> list[AuditLog]:
         async with get_sessionmaker()() as session:
             rows = (await session.scalars(select(AuditLog).order_by(AuditLog.occurred_at))).all()
         return list(rows)
 
+    return asyncio.run(_read())
+
+
+def audit_rows(op_id: str) -> list[AuditLog]:
+    """The audit rows about *op_id*: a run, a request or a refusal."""
     return [
-        row
-        for row in asyncio.run(_read())
-        if row.path == op_id or (row.payload or {}).get("op_id") == op_id
+        row for row in _all_rows() if row.path == op_id or (row.payload or {}).get("op_id") == op_id
     ]
 
 
-def preview_rows() -> list[AuditLog]:
-    """The audit rows of preview requests."""
+def _check_who_and_rule(row: AuditLog, sub: str, kind: str, rule: str) -> None:
+    found = (row.operator_sub, row.caller_kind, row.policy_rule)
+    wanted = (sub, kind, rule)
+    assert found == wanted, f"the audit row {row.path} names {found}, not {wanted}"
 
-    async def _read() -> list[AuditLog]:
+
+def _stored_request(request_id: str) -> ApprovalRequest | None:
+    async def _read() -> ApprovalRequest | None:
         async with get_sessionmaker()() as session:
-            rows = (await session.scalars(select(AuditLog).order_by(AuditLog.occurred_at))).all()
-        return [row for row in rows if "preview" in (row.path or "")]
+            return await session.get(ApprovalRequest, uuid.UUID(request_id))
 
     return asyncio.run(_read())
+
+
+def check_call_row(
+    got: Answer, *, op_id: str, sub: str, kind: str, rule: str, preview_hash: str = ""
+) -> None:
+    """The audit row of the call behind *got* names the caller, the kind and the rule.
+
+    The call wrote one row about *op_id*, and it is the row the door names.
+    A call that waits also stored its approval request, with *preview_hash*
+    when the call sent one.
+    """
+    rows = audit_rows(op_id)
+    found = [(str(row.id), row.path) for row in rows]
+    assert [row_id for row_id, _ in found] == [got.audit_id], (
+        f"the call must write one audit row about {op_id}, the row the door names "
+        f"({got.audit_id}); found {found}"
+    )
+    (row,) = rows
+    _check_who_and_rule(row, sub, kind, rule)
+    shape = (row.method, row.path, row.status_code)
+    if got.answer == "run":
+        assert shape == ("DISPATCH", op_id, 200), shape
+    elif got.answer == "refuse":
+        assert shape == ("DISPATCH", op_id, 403), shape
+    else:
+        assert got.answer == "wait", got
+        assert shape == ("APPROVAL", "approval.request", 202), shape
+        request_id = got.approval_request_id
+        assert request_id, f"a call that waits names its approval request: {got}"
+        assert row.payload["approval_request_id"] == request_id, row.payload
+        request = _stored_request(request_id)
+        assert request is not None, "a call that waits stores an approval request"
+        assert request.op_id == op_id, request.op_id
+        if preview_hash:
+            assert request.preview_hash == preview_hash, request.preview_hash
+
+
+def check_preview_row(got: Answer, *, sub: str, kind: str, rule: str) -> None:
+    """The audit row of the preview request behind *got* names the caller, the kind and the rule."""
+    assert got.request_id, got
+    wanted = uuid.UUID(got.request_id)
+    rows = [
+        row
+        for row in _all_rows()
+        if row.request_id is not None
+        and uuid.UUID(str(row.request_id)) == wanted
+        and "preview" in (row.path or "")
+    ]
+    assert len(rows) == 1, f"one audit row of the preview request: {[row.path for row in rows]}"
+    (row,) = rows
+    _check_who_and_rule(row, sub, kind, rule)

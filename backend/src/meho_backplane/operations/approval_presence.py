@@ -28,7 +28,10 @@ differs and the touch is refused.
 
 Nothing calls these functions while the ``APPROVAL_PRESENCE_TOUCH`` switch
 is off. A daily clean-up (:func:`start_presence_challenge_cleanup`) deletes
-rows that were never used and are older than 14 days.
+rows that were never used and are older than 14 days. The same clean-up
+deletes the kept failed starts
+(:class:`~meho_backplane.db.models.ApprovalPresenceFailedStart`) of every
+request that no longer waits.
 """
 
 from __future__ import annotations
@@ -54,6 +57,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     APPROVAL_PRESENCE_CHANNELS,
     ApprovalPresenceChallenge,
+    ApprovalPresenceFailedStart,
     ApprovalRequest,
     ApprovalRequestStatus,
 )
@@ -461,7 +465,12 @@ async def use_touch(
 
 
 async def delete_unused_challenges(*, now: datetime | None = None) -> int:
-    """Delete rows never used and older than 14 days; return how many went."""
+    """Delete rows never used and older than 14 days; return how many went.
+
+    The same run deletes the kept failed starts of every request that no
+    longer waits: it was approved, rejected or withdrawn, it ended, or it
+    is gone.
+    """
     cutoff = (now or datetime.now(UTC)) - timedelta(days=UNUSED_CHALLENGE_RETENTION_DAYS)
     async with get_sessionmaker()() as session:
         result = await session.execute(
@@ -470,9 +479,24 @@ async def delete_unused_challenges(*, now: datetime | None = None) -> int:
                 ApprovalPresenceChallenge.created_at < cutoff,
             )
         )
+        failed_starts = await session.execute(
+            delete(ApprovalPresenceFailedStart).where(
+                ApprovalPresenceFailedStart.request_id.not_in(
+                    select(ApprovalRequest.id).where(
+                        ApprovalRequest.status == ApprovalRequestStatus.PENDING.value
+                    )
+                )
+            )
+        )
         await session.commit()
     dropped = result.rowcount if isinstance(result, CursorResult) else 0
-    _log().info("approval_touch_cleanup_done", dropped_rows=dropped)
+    _log().info(
+        "approval_touch_cleanup_done",
+        dropped_rows=dropped,
+        dropped_failed_starts=(
+            failed_starts.rowcount if isinstance(failed_starts, CursorResult) else 0
+        ),
+    )
     return dropped
 
 

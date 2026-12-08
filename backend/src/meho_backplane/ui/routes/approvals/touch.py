@@ -21,9 +21,9 @@ The steps:
   every console POST) sends the browser to Keycloak with the console
   client: ``acr_values=meho-touch`` and ``nonce`` = the binding hash of
   the challenge. It does not send ``max_age=0``: that asks for the
-  password again, not for the passkey. A start that fails is kept on the
-  server (:mod:`.touch_attempts`), so an approve without a passkey after
-  it says so on its audit row.
+  password again, not for the passkey. A start that fails is kept in the
+  database (:mod:`.touch_attempts`), so an approve without a passkey after
+  it says so on its audit row, also after a restart of MEHO.
 * Keycloak sends the browser back to ``/ui/auth/callback``, the one return
   address the console client has. That request checks the touch and saves
   nothing. ``GET /ui/approvals/{id}/touch/finish`` then saves the
@@ -212,9 +212,9 @@ async def _start(
     read the card, or it is not this person's) gets a new card with a new
     match code. When MEHO cannot build the request to Keycloak, the card
     comes back with one sentence: the person can still approve without the
-    touch, as before. The failed start is kept on the server, so the audit
-    row of that approve says that a touch was tried and why it did not
-    start.
+    touch, as before. The failed start is kept in the database, so the
+    audit row of that approve says that a touch was tried and why it did
+    not start.
     """
     if get_settings().approval_presence_touch == "off":
         return await _routes._render_detail_modal(request, session, request_id)
@@ -258,13 +258,17 @@ async def _start(
             touch_result=not_started,
             challenge_id=str(challenge.id),
         )
-        note_failed_start(
-            session.session_id, request_id, challenge_id=challenge.id, reason=not_started
+        await note_failed_start(
+            session.session_id,
+            request_id,
+            tenant_id=session.tenant_id,
+            challenge_id=challenge.id,
+            reason=not_started,
         )
         return await _render_card(
             request, session, request_id, reason=reason, notice=_NOT_STARTED_NOTICE[not_started]
         )
-    forget_failed_start(session.session_id, request_id)
+    await forget_failed_start(session.session_id, request_id, tenant_id=session.tenant_id)
     log.info(
         "ui_approval_touch_redirect",
         state_ref=_state_ref(state),

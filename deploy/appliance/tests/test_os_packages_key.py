@@ -5,7 +5,8 @@
 
 build.sh runs against the stub govc of test_build.py, and against a stub
 ssh and scp that keep the build VM's files in a local folder. The keys are
-made fresh in each run, as in test_release_files.py. One test then signs an
+made fresh in each run, as in test_release_files.py. The stub dpkg -i
+unpacks the package meho-os-packages-keyring into the "image". One test then signs an
 OS-package file with the test key (os-packages.sh) and lets the checks of
 install.sh --os-packages read it with the keyring the build put into the
 "image". They need gpg, apt-ftparchive, dpkg-deb and apt-get; the CI job
@@ -28,16 +29,17 @@ KEYRING = "/etc/apt/keyrings/meho-os-packages.gpg"
 # The key in deploy/appliance/os-packages-key.asc. A change of that file
 # must change this line too.
 REAL_FINGERPRINT = "9890C588F75999F409F9F0417177C597B4C114E5"
-INSTALL = f"sudo install -D -o root -g root -m 0644 meho-os-packages.gpg {KEYRING}"
+INSTALL = "sudo dpkg -i meho-os-packages-keyring.deb"
 
-# The build VM's files are under $VM_ROOT. scp of the keyring lands in the
-# build user's home; the install command copies it to the keyring path; the
-# read-back answers from there, or $VM_STAT when a test sets it.
+# The build VM's files are under $VM_ROOT. scp of the keyring package lands
+# in the build user's home; dpkg -i unpacks it into $VM_ROOT and notes it
+# as installed; the read-back answers from there, or $VM_STAT when a test
+# sets it.
 STUB_SCP = """#!/usr/bin/env bash
 printf 'scp %s\\n' "$*" >>"$SSH_LOG"
 args=("$@")
 case ${args[-1]} in
-    *:meho-os-packages.gpg) mkdir -p "$VM_ROOT/home" && cp "${args[-2]}" "$VM_ROOT/home/meho-os-packages.gpg" ;;
+    *:meho-os-packages-keyring.deb) mkdir -p "$VM_ROOT/home" && cp "${args[-2]}" "$VM_ROOT/home/meho-os-packages-keyring.deb" ;;
 esac
 """
 
@@ -45,11 +47,13 @@ STUB_SSH = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >>"$SSH_LOG"
 key=$VM_ROOT/etc/apt/keyrings/meho-os-packages.gpg
 case "$*" in
-    *"install -D"*meho-os-packages.gpg*)
-        mkdir -p "${key%/*}" && mv "$VM_ROOT/home/meho-os-packages.gpg" "$key" ;;
-    *"stat -c"*)
+    *"dpkg -i meho-os-packages-keyring.deb"*)
+        dpkg-deb -x "$VM_ROOT/home/meho-os-packages-keyring.deb" "$VM_ROOT" &&
+            rm "$VM_ROOT/home/meho-os-packages-keyring.deb" && touch "$VM_ROOT/installed" ;;
+    *"dpkg-query"*)
         [[ -z ${VM_STAT:-} ]] || { printf '%s\\n' "$VM_STAT"; exit 0; }
-        printf 'root:root 644\\n%s  /etc/apt/keyrings/meho-os-packages.gpg\\n' "$(sha256sum <"$key" | cut -d ' ' -f 1)" ;;
+        [[ -e $VM_ROOT/installed ]] || exit 1
+        printf 'install ok installed\\nroot:root 644\\n%s  /etc/apt/keyrings/meho-os-packages.gpg\\n' "$(sha256sum <"$key" | cut -d ' ' -f 1)" ;;
 esac
 """
 
@@ -72,15 +76,10 @@ class OsPackagesKeyTest(unittest.TestCase):
         cls.gpg = release_files.Gpg(Path(cls.keys_dir.name))
         cls.secret = {
             "test": cls.gpg.make_key("test", release_files.TEST_UID)[0],
-            "real": cls.make_key_without_expiry("real", release_files.OTHER_UID),
+            # A key like the real one: sign only, no expiry date. Without
+            # "never", gpg gives the key a default expiry date.
+            "real": cls.gpg.make_key("real", release_files.OTHER_UID, "sign", "never")[0],
         }
-
-    @classmethod
-    def make_key_without_expiry(cls, name: str, uid: str) -> str:
-        """A key like the real one: sign only, no expiry date. Without
-        "never", gpg gives the key a default expiry date."""
-        cls.gpg.run(name, "--quick-generate-key", uid, "ed25519", "sign", "never")
-        return cls.gpg.run(name, "--armor", "--export-secret-keys").decode()
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -135,11 +134,12 @@ class OsPackagesKeyTest(unittest.TestCase):
 
         fingerprint = self.gpg.fingerprint("test")
         self.assertIn(
-            f"[ok]   the OVA gets the public key {fingerprint} for the OS-package file",
+            f"[ok]   meho-os-packages-keyring {test_build.VERSION} holds the public key(s) {fingerprint}",
             result.stdout,
         )
         self.assertIn(
-            f"[ok]   evoila's public key for the OS-package file is in {KEYRING} (root:root, 0644)",
+            f"[ok]   evoila's public key for the OS-package file is in {KEYRING} (root:root, 0644), "
+            "from the package meho-os-packages-keyring",
             result.stdout,
         )
         self.assertIn(INSTALL, self.ssh_lines())
@@ -148,7 +148,7 @@ class OsPackagesKeyTest(unittest.TestCase):
         self.assertFalse(keyring.startswith(b"-----BEGIN"))
         self.assertEqual(self.gpg.run("test", "--export"), keyring)
 
-        package_file = self.sign_os_packages(self.secret["test"])
+        package_file = self.sign_os_packages("test")
         check = self.installer_key_check(package_file)
 
         self.assertEqual(0, check.returncode, check.stdout + check.stderr)
@@ -161,13 +161,14 @@ class OsPackagesKeyTest(unittest.TestCase):
         self.key_file("test")
         self.run_build("--from-step", "3")
 
-        check = self.installer_key_check(self.sign_os_packages(self.secret["real"]))
+        check = self.installer_key_check(self.sign_os_packages("real"))
 
         self.assertEqual(1, check.returncode, check.stdout)
         self.assertIn("apt could not read the OS-package file", check.stderr)
 
-    def sign_os_packages(self, secret_key: str) -> Path:
-        """An OS-package file with one package, made by os-packages.sh."""
+    def sign_os_packages(self, signer: str) -> Path:
+        """An OS-package file with one package, made by os-packages.sh and
+        signed with the key of the home <signer>."""
         tree = self.root / "deb-tree"
         (tree / "DEBIAN").mkdir(parents=True)
         (tree / "DEBIAN" / "control").write_text(
@@ -183,7 +184,10 @@ class OsPackagesKeyTest(unittest.TestCase):
         )
         out = self.root / "os-packages"
         env = {k: v for k, v in self.env.items() if not k.startswith("MEHO_")}
-        env["MEHO_OS_PACKAGES_SIGNING_KEY"] = secret_key
+        env["MEHO_OS_PACKAGES_SIGNING_KEY"] = self.secret[signer]
+        env["MEHO_OS_PACKAGES_PUBLIC_KEY_FILE"] = str(
+            self.gpg.public_file(self.root / f"{signer}-public.asc", signer)
+        )
         subprocess.run(
             [str(release_files.OS_PACKAGES), test_build.VERSION, str(debs), str(out)],
             env=env, check=True, capture_output=True, timeout=120,
@@ -217,7 +221,7 @@ class OsPackagesKeyTest(unittest.TestCase):
             result.stdout,
         )
         self.assertIn("meho-firststart.service", self.ssh_lines())
-        self.assertNotIn("meho-os-packages.gpg", self.ssh_lines())
+        self.assertNotIn("meho-os-packages", self.ssh_lines())
         self.assertFalse(self.image_keyring().exists())
 
     def test_a_release_build_without_the_key_file_stops_before_the_build_vm(self) -> None:
@@ -249,7 +253,7 @@ class OsPackagesKeyTest(unittest.TestCase):
 
         result = self.run_build()
 
-        self.assertIn(f"[ok]   the OVA gets the public key {fingerprint}", result.stdout)
+        self.assertIn(f"holds the public key(s) {fingerprint}", result.stdout)
         self.assertIn(f"The VM {test_build.VM} already exists in vCenter.", result.stderr)
 
     def test_a_release_build_with_a_key_that_expires_stops(self) -> None:
@@ -271,7 +275,7 @@ class OsPackagesKeyTest(unittest.TestCase):
 
         result = self.run_build()
 
-        self.assertIn(f"[ok]   the OVA gets the public key {REAL_FINGERPRINT}", result.stdout)
+        self.assertIn(f"holds the public key(s) {REAL_FINGERPRINT}", result.stdout)
         self.assertIn(f"The VM {test_build.VM} already exists in vCenter.", result.stderr)
 
     def test_a_release_build_without_the_fingerprint_stops(self) -> None:
@@ -292,7 +296,7 @@ class OsPackagesKeyTest(unittest.TestCase):
 
         result = self.run_build()
 
-        self.assert_stopped_before_the_build_vm(result, "is not the real key")
+        self.assert_stopped_before_the_build_vm(result, "does not hold the signing key")
 
     def test_a_secret_key_in_the_file_stops_without_printing_it(self) -> None:
         self.key_file("secret", self.secret["test"])
@@ -303,15 +307,30 @@ class OsPackagesKeyTest(unittest.TestCase):
         body = self.secret["test"].splitlines()[2]
         self.assertNotIn(body, result.stdout + result.stderr)
 
-    def test_two_keys_in_the_file_stop(self) -> None:
-        both = self.root / "both.gpg"
-        both.write_bytes(self.gpg.run("test", "--export") + self.gpg.run("real", "--export"))
-        self.gpg.run("both", "--import", str(both))
-        self.key_file("both")
+    def test_two_keys_for_a_key_change_go_into_the_image(self) -> None:
+        self.env["MEHO_OS_PACKAGES_PUBLIC_KEY_FILE"] = str(
+            self.gpg.public_file(self.root / "both.asc", "test", "real")
+        )
+        self.env["MEHO_OS_PACKAGES_KEY_FINGERPRINT"] = self.gpg.fingerprint("real")
+
+        result = self.run_build("--from-step", "3")
+
+        self.assertIn(INSTALL, self.ssh_lines())
+        self.assertEqual(
+            sorted([self.gpg.fingerprint("test"), self.gpg.fingerprint("real")]),
+            self.gpg.fingerprints(self.image_keyring()),
+            result.stdout + result.stderr,
+        )
+
+    def test_three_keys_in_the_file_stop(self) -> None:
+        self.gpg.run("third", "--quick-generate-key", release_files.OTHER_UID, "ed25519")
+        self.env["MEHO_OS_PACKAGES_PUBLIC_KEY_FILE"] = str(
+            self.gpg.public_file(self.root / "three.asc", "test", "real", "third")
+        )
 
         result = self.run_build()
 
-        self.assert_stopped_before_the_build_vm(result, "holds 2 keys, not one")
+        self.assert_stopped_before_the_build_vm(result, "holds 3 keys")
 
     def test_a_file_that_is_not_a_key_stops(self) -> None:
         self.key_file("garbage", "not a key\n")
@@ -319,6 +338,16 @@ class OsPackagesKeyTest(unittest.TestCase):
         result = self.run_build()
 
         self.assert_stopped_before_the_build_vm(result, "gpg cannot read the public key")
+
+    def test_a_keyring_package_that_is_not_installed_stops(self) -> None:
+        self.key_file("test")
+        self.env["VM_STAT"] = "unknown ok not-installed"
+
+        result = self.run_build("--from-step", "3")
+
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn("the package meho-os-packages-keyring must be installed", result.stderr)
+        self.assertNotIn("harden.sh", self.ssh_lines())
 
     def test_a_key_that_is_not_right_on_the_build_vm_stops(self) -> None:
         self.key_file("test")

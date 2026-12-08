@@ -260,6 +260,22 @@ async def run_approver_may_approve(level: str) -> bool:
     return run is not None and await _approver_may_approve_high_risk(run)
 
 
+async def _rise_covered(run: ApprovedRun, level: str) -> bool:
+    """True when the approval of *run* covers a rise of its call to *level*.
+
+    The one rule for a rise after the approval, for the row's own level and
+    for the level in force: a rise to ``destructive`` is not covered; a rise
+    to ``dangerous`` is covered when the person who approved may approve
+    that level (:func:`_approver_may_approve_high_risk`); a rise to a lower
+    level is covered.
+    """
+    if level == "destructive":
+        return False
+    if level == "dangerous":
+        return await _approver_may_approve_high_risk(run)
+    return True
+
+
 async def _risk_refusal(run: ApprovedRun | None, descriptor: EndpointDescriptor) -> str | None:
     """Why the approval of *run* does not cover the risk level now, or ``None``.
 
@@ -275,16 +291,14 @@ async def _risk_refusal(run: ApprovedRun | None, descriptor: EndpointDescriptor)
         if level != "destructive":
             return None
         return f"the risk level of {run.op_id!r} is now {level!r}, and the request has none stamped"
-    if now <= approved:
+    if now <= approved or await _rise_covered(run, level):
         return None
     if level == "destructive":
         return f"the risk level of {run.op_id!r} is now {level!r}, higher than the approved one"
-    if level == "dangerous" and not await _approver_may_approve_high_risk(run):
-        return (
-            f"the risk level of {run.op_id!r} is now {level!r}, and the person who "
-            "approved it may not approve that level"
-        )
-    return None
+    return (
+        f"the risk level of {run.op_id!r} is now {level!r}, and the person who "
+        "approved it may not approve that level"
+    )
 
 
 async def _level_in_force_refusal(
@@ -304,10 +318,11 @@ async def _level_in_force_refusal(
     (:func:`~meho_backplane.operations.decide_call._card_level` and
     :func:`~meho_backplane.operations.dispatcher.stamp_card_levels`). So a
     call that only the floor of an open row raised compares as its card
-    was stamped, and resumes as before. A rise
-    to ``destructive`` is refused. A rise to ``dangerous`` is refused when
-    the person who approved may not approve that level, as in
-    :func:`_risk_refusal`. A card with no level in force (see
+    was stamped, and resumes as it was approved. A rise is decided by the
+    same rule as in :func:`_risk_refusal` (:func:`_rise_covered`): a rise
+    to ``destructive`` is refused, a rise to ``dangerous`` is refused when
+    the person who approved may not approve that level, and a rise to
+    ``caution`` resumes. A card with no level in force (see
     :func:`_approved_run_of`) is not checked here.
     """
     from meho_backplane.operations.call_level import call_level
@@ -326,8 +341,8 @@ async def _level_in_force_refusal(
     rank_now = _rank(now)
     if rank_now is None or rank_now <= approved:
         return None
-    # As for the row's level: a person who may approve ``dangerous`` covers it.
-    if now == "dangerous" and await _approver_may_approve_high_risk(run):
+    # The same rule as for the row's own level (:func:`_rise_covered`).
+    if await _rise_covered(run, now):
         return None
     return (
         f"the risk level of this call rose since it was approved, from "

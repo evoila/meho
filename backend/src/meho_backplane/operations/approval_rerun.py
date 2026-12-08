@@ -177,7 +177,8 @@ _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
         "the risk level of the operation went up, and the approval does not cover it"
     ),
     RerunRefusal.LEVEL_ROSE: (
-        "the risk level of this call rose since it was approved, so the approval does not cover it"
+        "the risk level of this call rose since it was approved, so the approval does not cover it "
+        "(rule level_rose_since_approval)"
     ),
 }
 

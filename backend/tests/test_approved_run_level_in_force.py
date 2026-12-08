@@ -48,7 +48,13 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor, Target
+from meho_backplane.db.models import (
+    ApprovalRequest,
+    AuditLog,
+    EndpointDescriptor,
+    OperationPolicyOverride,
+    Target,
+)
 from meho_backplane.main import app
 from meho_backplane.operations import dispatch, register_typed_operation, reset_dispatcher_caches
 from meho_backplane.operations.approval_queue import (
@@ -438,6 +444,71 @@ async def test_agent_wait_with_a_card_from_before_the_two_levels_is_refused_when
     assert _RUNS == []
 
 
+#: A rise after the approval, as main decides it for the row's own level:
+#: (level of the card, raised to, approver's role, the call runs).
+_RISES = [
+    pytest.param("safe", "caution", TenantRole.OPERATOR, True, id="safe-to-caution-operator"),
+    pytest.param("safe", "caution", TenantRole.TENANT_ADMIN, True, id="safe-to-caution-admin"),
+    pytest.param("caution", "dangerous", TenantRole.OPERATOR, False, id="to-dangerous-operator"),
+    pytest.param("caution", "dangerous", TenantRole.TENANT_ADMIN, True, id="to-dangerous-admin"),
+    pytest.param(
+        "caution", "destructive", TenantRole.OPERATOR, False, id="to-destructive-operator"
+    ),
+    pytest.param(
+        "caution", "destructive", TenantRole.TENANT_ADMIN, False, id="to-destructive-admin"
+    ),
+]
+
+
+async def _raise_by_an_install_raise(level: str) -> None:
+    """An admin's stored raise of the operation, install-wide, after the approval."""
+    async with get_sessionmaker()() as session:
+        session.add(
+            OperationPolicyOverride(
+                tenant_id=None,
+                product="levelpack",
+                version="1.x",
+                impl_id="levelpack",
+                op_id=_OP,
+                safety_level=level,
+                set_by_sub="admin-a",
+            )
+        )
+        await session.commit()
+    reset_dispatcher_caches()
+
+
+@pytest.mark.parametrize(("card", "raised", "role", "runs"), _RISES)
+@pytest.mark.usefixtures("op")
+async def test_a_rise_after_the_approval_resumes_as_main_decides_it(
+    card: str, raised: str, role: TenantRole, runs: bool
+) -> None:
+    """The rise rule is the one of the row-level check on main.
+
+    A rise to ``caution`` resumes; a rise to ``dangerous`` resumes only after
+    an Admin's approval; a rise to ``destructive`` never does.
+    """
+    if card == "safe":
+        await _raise_row("safe")
+    await _grant(_OP, "needs-approval")
+    request_id = await _park(_operator())
+    assert (await _request(request_id)).proposed_effect["safety_level"] == card
+    who = _person(_REVIEWER).model_copy(update={"tenant_role": role})
+    async with get_sessionmaker()() as session:
+        await approve_request(session, request_id, operator=who, params=_PARAMS)
+        await session.commit()
+    await _raise_by_an_install_raise(raised)
+
+    envelope = await _agent_wait(request_id)
+
+    if runs:
+        assert envelope["status"] == "ok", envelope
+        assert len(_RUNS) == 1
+        return
+    assert envelope["status"] == "denied", envelope
+    assert _RUNS == []
+
+
 # --- The first run on the REST approve route ------------------------------------------
 
 
@@ -504,6 +575,7 @@ async def test_rerun_does_not_run_a_call_whose_level_rose(
     assert response.status_code == 409, response.text
     assert response.json()["detail"].startswith("approval_rerun_needs_new_approval")
     assert "rose since it was approved" in response.json()["detail"]
+    assert "(rule level_rose_since_approval)" in response.json()["detail"]
     assert len(_RUNS) == 1
     async with get_sessionmaker()() as session:
         rows = await session.execute(select(AuditLog).where(AuditLog.path == RERUN_AUDIT_PATH))

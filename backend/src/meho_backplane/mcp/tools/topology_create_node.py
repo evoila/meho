@@ -17,9 +17,9 @@ The tool is a **thin admin meta-tool** in the ``meho.*`` namespace
 through :func:`~meho_backplane.operations.dispatch` (op_id
 ``topology.create_node`` on the synthetic ``topology-graph-1.x``
 connector registered by :mod:`meho_backplane.connectors.topology.ops`)
-so the policy gate runs per call: an AGENT principal's seed parks as a
-durable approval request while a human ``tenant_admin`` executes
-immediately. The typed-op handler forwards to
+so the policy gate runs per call: every caller's seed waits as a durable
+approval request until a person approves it, unless a standing grant or a
+run approval covers it. The typed-op handler forwards to
 :func:`~meho_backplane.topology.nodes.create_or_get_node`; the service
 primitive owns validation / upsert / audit / broadcast — this front
 performs no DB work of its own. The shape mirrors the
@@ -105,7 +105,7 @@ async def _create_node_handler(
     """Route a ``meho_topology_create_node`` call through the dispatcher (#2537).
 
     :func:`~meho_backplane.mcp.tools.topology.dispatch_topology_write`
-    owns the policy gate (agents park, humans execute), the typed-op
+    owns the policy gate (the call waits for approval), the typed-op
     handler's call into
     :func:`~meho_backplane.topology.nodes.create_or_get_node`, and the
     result / error mapping back to the MCP wire contract. Tenant scope

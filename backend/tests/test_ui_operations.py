@@ -1092,6 +1092,51 @@ def test_operations_ui_run_call_says_no_store_only_when_it_reveals(
     assert (response.headers.get("pragma") == "no-cache") is reveal
 
 
+@pytest.mark.parametrize("reveal", [True, False], ids=["reveal", "no-reveal"])
+def test_operations_ui_run_call_sends_the_page_mark_only_when_it_reveals(
+    monkeypatch: pytest.MonkeyPatch, reveal: bool
+) -> None:
+    """A call with ``reveal_secret`` says that it comes from a value page; no other call does."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register_recording_gh_connector()
+    _seed_ingested_op(tenant_id=None)
+    _seed_gh_target(tenant_id=_TENANT_A)
+    marks: list[bool] = []
+
+    async def _recording_call(
+        operator: Any, arguments: dict[str, Any], *, console_value_page: bool = False
+    ) -> dict[str, Any]:
+        marks.append(console_value_page)
+        return {"status": "ok", "op_id": "GET:/user", "result": {}, "extras": {}}
+
+    # A reveal call runs inline in the route; any other call runs in the
+    # background run, which calls the dispatcher itself.
+    monkeypatch.setattr(operations_routes, "call_operation", _recording_call)
+    monkeypatch.setattr("meho_backplane.operations.meta_tools.call_operation", _recording_call)
+    client, mock, csrf = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=0,
+    )
+    with mock:
+        response = client.post(
+            "/ui/operations/call",
+            headers=_csrf_headers(csrf),
+            data={
+                "connector_id": "gh-rest-3",
+                "op_id": "GET:/user",
+                "target": "gh-prod",
+                "params": '{"reveal_secret": true}' if reveal else "{}",
+            },
+        )
+    assert response.status_code == 200, response.text
+    if reveal:
+        assert marks == [True]
+    else:
+        assert True not in marks
+
+
 def _secret_value_rows() -> list[dict[str, Any]]:
     """The payloads of the ``secret_value.web_console`` audit rows."""
 

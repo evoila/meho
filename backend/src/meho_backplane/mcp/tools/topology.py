@@ -42,9 +42,9 @@ CLAUDE.md narrow-waist agent surface (postulate 5):
   :func:`~meho_backplane.operations.dispatch` (op_ids
   ``topology.annotate`` / ``topology.unannotate`` on the synthetic
   ``topology-graph-1.x`` connector) so the policy gate runs per call:
-  an AGENT principal's write parks as a durable approval request
-  (``status: awaiting_approval`` in the tool result) while a human
-  ``tenant_admin`` keeps the default-allow immediate path.
+  every caller's write waits as a durable approval request
+  (``status: awaiting_approval`` in the tool result) until a person
+  approves it, unless a standing grant or a run approval covers it.
 
 Why direct substrate calls, not REST wrappers
 =============================================
@@ -1899,9 +1899,9 @@ register_mcp_tool(
 # handlers call :func:`~meho_backplane.operations.dispatch` with the
 # targetless typed op ids registered by
 # :mod:`meho_backplane.connectors.topology.ops` — the single seam where
-# ``policy_gate`` runs, so an AGENT principal's write parks as a durable
-# approval request while a human ``tenant_admin`` executes immediately
-# (default-allow). The typed-op handler unwraps params and calls the
+# ``policy_gate`` runs, so every caller's write waits as a durable
+# approval request until a person approves it, unless a standing grant or
+# a run approval covers it. The typed-op handler unwraps params and calls the
 # service primitive (which owns resolve / validate / upsert / §6
 # conflict scan / audit / broadcast), so the MCP front stays a thin
 # parameter shim, not a re-derivation of the write path. CLAUDE.md
@@ -1919,7 +1919,7 @@ register_mcp_tool(
 _ANNOTATE_TOOL_NAME: Final[str] = "meho_topology_annotate"
 _UNANNOTATE_TOOL_NAME: Final[str] = "meho_topology_unannotate"
 
-#: Result shape of a parked (agent-principal) topology write. The
+#: Result shape of a topology write that waits for approval. The
 #: policy gate returned ``needs-approval``: a durable ApprovalRequest
 #: row exists and the write executes only when a human approves it
 #: (``/ui/approvals``, ``meho approvals list``, ``meho_approvals_*``).
@@ -1964,9 +1964,10 @@ def with_parked_shape(response_schema: dict[str, Any]) -> dict[str, Any]:
     """Widen an executed-result outputSchema with the parked alternative.
 
     Every gated topology write returns either the executed domain shape
-    (human principal, or approved re-dispatch) or the
-    :data:`PARKED_OUTPUT_SCHEMA` envelope (agent principal parked by the
-    policy gate) — a tagged union the schema expresses as ``oneOf``.
+    (a standing grant or a run approval covers the call, or approved
+    re-dispatch) or the :data:`PARKED_OUTPUT_SCHEMA` envelope (the call
+    waits at the policy gate) — a tagged union the schema expresses as
+    ``oneOf``.
     """
     return {"type": "object", "oneOf": [response_schema, PARKED_OUTPUT_SCHEMA]}
 
@@ -1990,9 +1991,9 @@ async def dispatch_topology_write(
 
     * ``ok`` — return the typed-op handler's domain payload verbatim
       (byte-identical to the pre-#2537 direct-call return shape).
-    * ``awaiting_approval`` — the AGENT-principal park. Returned as a
+    * ``awaiting_approval`` — the call waits for approval. Returned as a
       structured envelope (not an error): the proposal succeeded and
-      the approval id is what the agent needs to reference next.
+      the approval id is what the caller needs to reference next.
     * ``denied`` — policy refusal → ``-32602`` (mirrors the transport's
       ``forbidden`` RBAC rejections, which also ride invalid-params).
     * ``error`` with a known domain ``exception_class`` (or a schema
@@ -2107,7 +2108,7 @@ async def _annotate_handler(
     """Route a ``meho_topology_annotate`` call through the dispatcher (#2537).
 
     :func:`dispatch_topology_write` owns the whole translation: policy
-    gate (agents park, humans execute), the typed-op handler's call into
+    gate (the call waits for approval), the typed-op handler's call into
     :func:`~meho_backplane.topology.annotate.annotate_edge`, and the
     result / error mapping back to the MCP wire contract.
     """

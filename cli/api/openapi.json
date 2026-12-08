@@ -14228,6 +14228,9 @@
               }
             }
           },
+          "503": {
+            "description": "The fetch is refused, and MEHO could not save the audit record of the refusal. Nothing ran and nothing is used up. `detail` is the whole answer: `extras.error_code` is `audit_commit_failed`, `extras.execution_outcome` is `not_started` and `extras.retry` is `true`."
+          },
           "422": {
             "description": "Validation Error",
             "content": {

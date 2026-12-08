@@ -84,7 +84,22 @@ _ROUTE_TEXT = (
 )
 
 
-@router.post("/{request_id}/reveal", response_model=ApprovalRevealResult, description=_ROUTE_TEXT)
+@router.post(
+    "/{request_id}/reveal",
+    response_model=ApprovalRevealResult,
+    description=_ROUTE_TEXT,
+    responses={
+        http_status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "description": (
+                "The fetch is refused, and MEHO could not save the audit record of "
+                "the refusal. Nothing ran and nothing is used up. `detail` is the "
+                "whole answer: `extras.error_code` is `audit_commit_failed`, "
+                "`extras.execution_outcome` is `not_started` and `extras.retry` "
+                "is `true`."
+            )
+        }
+    },
+)
 async def reveal_approved_request(
     request_id: Annotated[uuid.UUID, Path()],
     response: Response,

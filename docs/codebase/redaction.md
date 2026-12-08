@@ -951,10 +951,12 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   `agent_reveal_refused` and its text. A person's token and a service
   login get the reason code `reveal_console_only` and one fixed sentence
   with the address of the console. That text names no operation, target
-  or tenant, has no link, and gets no team knowledge block. The
-  `reveal_console_only` refusal leaves only after its audit row is saved:
-  when the row cannot be saved, the caller gets `audit_commit_failed` with
-  `execution_outcome: "not_started"` and `retry: true`. A re-run of a
+  or tenant, has no link, and gets no team knowledge block. Every refusal
+  of a call with the flag leaves only after its audit row is saved, for
+  every kind of caller: an agent, a hosted agent run, a person's token
+  and a service login. When the row cannot be saved, the caller gets
+  `audit_commit_failed` with `execution_outcome: "not_started"` and
+  `retry: true`, and not the refusal. A re-run of a
   failed approved request (`POST /api/v1/approvals/{id}/rerun`) whose
   params send the flag is refused the same way, before the claim, and
   nothing runs. A call that is rate-limited, or has wrong params, gets that

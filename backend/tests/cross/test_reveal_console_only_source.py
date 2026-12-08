@@ -273,6 +273,37 @@ def _import_sources(relative: str, tree: ast.Module) -> dict[int, str]:
     }
 
 
+def _givers(carriers: list[ast.AST]) -> list[ast.AST]:
+    """The places among *carriers* that give the name a meaning: all but its uses."""
+    return [
+        node
+        for node in carriers
+        if not isinstance(node, ast.Attribute)
+        and not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load))
+    ]
+
+
+def _scopes_seen_from(node: ast.AST, parents: dict[int, ast.AST]) -> list[int]:
+    """The ids of the scopes whose names *node* sees, innermost first, the module last.
+
+    The scopes are each function around *node*, then the module. A function
+    counts only for code in its body: its defaults and decorators run in the
+    scope around it. A class body is no scope here: Python does not look in
+    it for the names of the functions in it.
+    """
+    seen: list[int] = []
+    child, parent = node, parents.get(id(node))
+    while parent is not None:
+        if (
+            isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and any(statement is child for statement in parent.body)
+        ) or (isinstance(parent, ast.Lambda) and parent.body is child):
+            seen.append(id(parent))
+        child, parent = parent, parents.get(id(parent))
+    seen.append(id(child))
+    return seen
+
+
 def _is_another_function(
     relative: str,
     tree: ast.Module,
@@ -291,12 +322,7 @@ def _is_another_function(
         return False
     own = _top_level_function(tree, name)
     sources = _import_sources(relative, tree)
-    givers = [
-        node
-        for node in carriers
-        if not isinstance(node, ast.Attribute)
-        and not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load))
-    ]
+    givers = _givers(carriers)
     return bool(givers) and all(
         node is own or (sources.get(id(node)), name) in others for node in givers
     )
@@ -327,7 +353,10 @@ def _open_uses(
     It is (page function, node, its call). The check goes by the name: a
     called name that ends in a page function name counts as that page
     function, reached through anything. Left out is only a bare name that
-    the file proves to be another function (:func:`_is_another_function`).
+    the file proves to be another function (:func:`_is_another_function`),
+    where a giver of that proof is seen: in the function of the name, in a
+    function around it, or at the module level. A name with no giver in
+    sight cannot be resolved, so the check judges it.
     The call is ``None`` when the name stands for something other than a
     call, a function definition or an import that keeps the name.
     """
@@ -335,10 +364,17 @@ def _open_uses(
     if not any(_carriers(tree).values()):
         return uses
     calls = {id(call.func): call for call in ast.walk(tree) if isinstance(call, ast.Call)}
+    parents = {id(child): node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     for name, carriers in _carriers(tree).items():
         another = _is_another_function(relative, tree, name, carriers, others)
+        # A proof counts only where the name is seen: in the scope of a giver.
+        proven = {_scopes_seen_from(giver, parents)[0] for giver in _givers(carriers)}
         for node in carriers:
-            if isinstance(node, ast.Name) and another:
+            if (
+                isinstance(node, ast.Name)
+                and another
+                and proven.intersection(_scopes_seen_from(node, parents))
+            ):
                 continue
             if isinstance(node, (ast.Name, ast.Attribute)) and id(node) in calls:
                 uses.append((name, node, calls[id(node)]))
@@ -618,6 +654,7 @@ def test_only_the_asker_of_each_console_value_page_asks_for_a_value() -> None:
         )
         if relative == _VAULT_PAGE:
             problems.extend(_vault_run_parameter_problems(tree))
+    _carriers.cache_clear()  # frees the parsed files of the whole source
 
     assert problems == []
     assert asked == set(_ASKERS)
@@ -976,6 +1013,26 @@ def test_the_ask_check_lets_a_name_pass_that_is_imported_from_the_module_that_de
     )
 
     assert problems == []
+
+
+def test_the_ask_check_takes_an_import_as_proof_only_where_the_call_sees_it() -> None:
+    """An import in one function is no proof for a call in another function."""
+    middle = ast.parse(
+        "async def _dispatch(filters, *, reveal_secret=False):\n    return filters\n"
+    )
+    source = (
+        "async def _load(filters):\n"
+        "    from .middle import _dispatch\n"
+        "    return await _dispatch(filters, reveal_secret=True)\n"
+        "async def _read(filters, **options):\n"
+        "    return await _dispatch(filters, **options)\n"
+    )
+
+    problems = _ask_problems(
+        "ui/routes/other.py", ast.parse(source), ("ui/routes/middle.py", middle)
+    )
+
+    assert problems == [_asks("ui/routes/other.py", 5)]
 
 
 @pytest.mark.parametrize(

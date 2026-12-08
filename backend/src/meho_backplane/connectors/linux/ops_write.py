@@ -445,13 +445,19 @@ def _file_write_lock_lines() -> list[str]:
     busybox has no ``-w``. Both refusals come before any change on the host.
     """
     return [
-        f'if ! command -v flock >/dev/null 2>&1; then echo "{_FILE_WRITE_NO_LOCK_TOOL}"; exit 4; fi',  # noqa: E501
-        'if ! [ -d "$dir" ] || ! exec 9<"$dir"; then echo "===MEHO_WRITE_ERR:lock===" >&2; exit 4; fi',  # noqa: E501
+        "if ! command -v flock >/dev/null 2>&1; then",
+        f'  echo "{_FILE_WRITE_NO_LOCK_TOOL}"; exit 4',
+        "fi",
+        'if ! [ -d "$dir" ] || ! exec 9<"$dir"; then',
+        '  echo "===MEHO_WRITE_ERR:lock===" >&2; exit 4',
+        "fi",
         "waited=0",
         "until flock -n 9; do",
         # Exit 1 means another process holds the lock. Any other exit is a broken lock call.
         '  if [ "$?" != 1 ]; then echo "===MEHO_WRITE_ERR:lock===" >&2; exit 4; fi',
-        f'  if [ "$waited" -ge {_FILE_WRITE_LOCK_WAIT_S} ]; then echo "{_FILE_WRITE_BUSY}"; exit 4; fi',  # noqa: E501
+        f'  if [ "$waited" -ge {_FILE_WRITE_LOCK_WAIT_S} ]; then',
+        f'    echo "{_FILE_WRITE_BUSY}"; exit 4',
+        "  fi",
         "  sleep 1",
         "  waited=$((waited + 1))",
         "done",

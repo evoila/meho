@@ -11,6 +11,7 @@ the format is in ``docs/codebase/connector-setup-file.md``.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import uuid
@@ -39,7 +40,11 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations.ingest.imported_groups import imported_counts
-from meho_backplane.operations.ingest.setup_file import setup_file_name
+from meho_backplane.operations.ingest.setup_file import (
+    InstallValueInTextError,
+    _check_no_install_values,
+    setup_file_name,
+)
 from meho_backplane.settings import get_settings
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
@@ -635,7 +640,7 @@ async def test_an_api_file_address_in_a_description_stops_the_export(
 
     sentence = _refusal(_get(client, tenant_id=tenant))
 
-    assert sentence == _said("operation GET /items", "custom_description", "an API file address")
+    assert sentence == _said("operation 1 of the file", "custom_description", "an API file address")
 
 
 @pytest.mark.asyncio
@@ -657,7 +662,7 @@ async def test_a_refusal_for_a_guidance_key_holds_neither_the_value_nor_the_key(
             {
                 "loc": [],
                 "msg": (
-                    "The text llm_instructions of operation GET /items holds an API file "
+                    "The text llm_instructions of operation 1 of the file holds an API file "
                     "address, which a setup file must not carry. Correct the text and export "
                     "again."
                 ),
@@ -702,7 +707,7 @@ async def test_a_target_or_the_tenant_in_the_agent_instructions_stops_the_export
 
     response = _get(client, tenant_id=tenant, role="tenant_admin")
 
-    assert _refusal(response) == _said("operation GET /items", "llm_instructions", kind)
+    assert _refusal(response) == _said("operation 1 of the file", "llm_instructions", kind)
     for value in ("example-target-01", str(target_id), str(tenant), "secret/example/creds"):
         assert value not in response.text.lower(), value
 
@@ -720,7 +725,7 @@ async def test_a_login_id_of_a_person_in_a_description_stops_the_export(
     response = _get(client, tenant_id=tenant)
 
     assert _refusal(response) == _said(
-        "operation GET /items", "custom_description", "the login id of a person"
+        "operation 1 of the file", "custom_description", "the login id of a person"
     )
     assert login not in response.text
 
@@ -748,7 +753,7 @@ async def test_a_login_id_from_the_audit_of_the_tenant_stops_the_export(
     sentence = _refusal(_get(client, tenant_id=tenant))
 
     assert sentence == _said(
-        "operation GET /items", "custom_description", "the login id of a person"
+        "operation 1 of the file", "custom_description", "the login id of a person"
     )
 
 
@@ -767,7 +772,7 @@ async def test_a_credential_in_nested_guidance_stops_the_export(client: TestClie
     response = _get(client, tenant_id=tenant, role="tenant_admin")
 
     assert _refusal(response) == _said(
-        "operation GET /items", "llm_instructions", "what looks like a credential"
+        "operation 1 of the file", "llm_instructions", "what looks like a credential"
     )
     assert credential.split()[1] not in response.text
 
@@ -794,7 +799,7 @@ async def test_a_target_name_in_a_label_stops_the_export(client: TestClient) -> 
 
     sentence = _refusal(_get(client, tenant_id=tenant))
 
-    assert sentence == _said("operation POST /items/create", "labels", "the name of a target")
+    assert sentence == _said("operation 2 of the file", "labels", "the name of a target")
 
 
 @pytest.mark.asyncio
@@ -813,7 +818,7 @@ async def test_a_secret_named_field_in_nested_guidance_stops_the_export(
     response = _get(client, tenant_id=tenant, role="tenant_admin")
 
     assert _refusal(response) == _said(
-        "operation GET /items", "llm_instructions", "what looks like a credential"
+        "operation 1 of the file", "llm_instructions", "what looks like a credential"
     )
     assert value not in response.text
 
@@ -890,9 +895,276 @@ async def test_a_login_id_on_a_builtin_import_stops_the_export_for_another_tenan
     response = _get(client, tenant_id=uuid.uuid4())
 
     assert _refusal(response) == _said(
-        "operation GET /items", "custom_description", "the login id of a person"
+        "operation 1 of the file", "custom_description", "the login id of a person"
     )
     assert login not in response.text
+
+
+def _holds_none(response: Any, *values: str) -> None:
+    """The whole answer holds none of *values*, in any case."""
+    text = response.text.casefold()
+    for value in values:
+        assert value.casefold() not in text, value
+
+
+@pytest.mark.asyncio
+async def test_a_key_named_as_a_stored_secret_field_stops_the_export(client: TestClient) -> None:
+    """The connector stores ``access_code`` as a secret field; guidance uses it as a key."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    field = "_".join(["access", "code"])
+    value = "".join(["plain", "-", "word", "-", "41"])
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(IngestedAuthProfile)
+            .where(IngestedAuthProfile.tenant_id == tenant)
+            .values(secret_fields=[_SECRET_FIELD, field])
+        )
+        await session.commit()
+    await _set_description(
+        tenant, "GET:/items", llm_instructions={"steps": [{"login": {field: value}}]}
+    )
+
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file",
+        "llm_instructions",
+        "a field named as a secret field of the connector",
+    )
+    _holds_none(response, field, value, "/items")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("written", ["Access-Code", "ACCESSCODE", "access code"])
+async def test_a_secret_field_named_by_an_earlier_login_setup_stops_the_export(
+    client: TestClient, written: str
+) -> None:
+    """An audit row of a login setup names the secret fields of the setup it replaced."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    field = "_".join(["access", "code"])
+    async with get_sessionmaker()() as session:
+        session.add(
+            AuditLog(
+                tenant_id=tenant,
+                operator_sub=_IMPORTER,
+                method="POST",
+                path="meho_connector_profile_stamp",
+                status_code=200,
+                payload={
+                    "connector_id": _CONNECTOR_ID,
+                    "tenant_scope": str(tenant),
+                    "product": _PRODUCT,
+                    "version": _VERSION,
+                    "impl_id": _IMPL_ID,
+                    "secret_fields": [_SECRET_FIELD],
+                    "previous_secret_fields": [field],
+                },
+            )
+        )
+        await session.commit()
+    await _set_description(tenant, "GET:/items", llm_instructions={"steps": {written: "x"}})
+
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file",
+        "llm_instructions",
+        "a field named as a secret field of the connector",
+    )
+    _holds_none(response, written, field, "/items")
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_for_a_target_name_names_the_operation_by_its_place(
+    client: TestClient,
+) -> None:
+    """A target named ``items``: the refusal does not print the path ``GET /items``."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    await _add_target(tenant, name="items", host="items.example.test")
+    await _set_description(tenant, "GET:/items", custom_description="Read items")
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "custom_description", "the name of a target"
+    )
+    _holds_none(response, "items", "/items", "Read items")
+
+
+#: The signs a unique value of the install is written next to, and none.
+_NEXT_TO = ["a", "Z", "7", "-", "_", "/", ".", ":", "=", "%", " ", ""]
+#: Of those, the signs that join a short value to a longer word.
+_JOINING = {"a", "Z", "7"}
+#: Each kind of unique value, and whether it is long (a UUID or 16 characters and more).
+_KINDS = [
+    ("the tenant id", "long"),
+    ("the id of a target", "long"),
+    ("the login id of a person", "long"),
+    ("the secret path of a target", "long"),
+    ("an API file address", "long"),
+    ("the login id of a person", "short"),
+    ("the secret path of a target", "short"),
+]
+_PLACES = ["text", "path", "group key"]
+#: A short login id: the reader of these tests (``op-<role>``).
+_SHORT_LOGIN = "op-operator"
+#: A short secret path of a target.
+_SHORT_SECRET_PATH = "/".join(["kv", "ab12"])
+
+
+def _cases() -> list[tuple[str, str, str, str, str]]:
+    """Each kind of unique value, before and after each sign, in a text, a path and a key."""
+    cases = []
+    for kind, size in _KINDS:
+        for sign in _NEXT_TO:
+            for side in ("before", "after") if sign else ("alone",):
+                for place in _PLACES:
+                    cases.append((kind, size, sign, side, place))
+    return cases
+
+
+def _case_id(case: tuple[str, str, str, str, str]) -> str:
+    kind, size, sign, side, place = case
+    sign_name = f"{ord(sign)}" if sign else "none"
+    return f"{kind.split()[-1]}-{size}-{side}-{sign_name}-{place.split()[-1]}"
+
+
+_CASES = _cases()
+
+
+async def _plant(tenant: uuid.UUID, place: str, written: str) -> str:
+    """Write *written* into *place*; return the place the refusal must name."""
+    if place == "text":
+        await _set_description(tenant, "GET:/items", custom_description=f"Notes {written} end.")
+        return "operation 1 of the file"
+    if place == "path":
+        await _set_description(tenant, "GET:/loose", path=f"/loose/{written}")
+        return "operation 4 of the file"
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(OperationGroup)
+            .where(OperationGroup.tenant_id == tenant, OperationGroup.group_key == "writes")
+            .values(group_key=written)
+        )
+        await session.commit()
+    return f"group {sorted(['reads', written]).index(written) + 1} of the file"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", _CASES, ids=[_case_id(c) for c in _CASES])
+async def test_a_unique_value_next_to_any_sign_is_found_by_its_rule(
+    client: TestClient, case: tuple[str, str, str, str, str]
+) -> None:
+    """Generated: a long value counts inside any string, a short one as a whole word.
+
+    A short value is found next to every sign but a letter or a digit; next to
+    a letter or a digit it is part of a longer word, and the export goes on.
+    """
+    kind, size, sign, side, place = case
+    tenant = uuid.uuid4()
+    target_id = uuid.uuid4()
+    long_secret_path = "/".join(["secret", "example", "creds"])
+    await _seed(tenant)
+    await _add_target(
+        tenant,
+        id=target_id,
+        name="example-target-01",
+        host="vc.example.test",
+        secret_ref=long_secret_path if size == "long" else _SHORT_SECRET_PATH,
+    )
+    value = {
+        ("the tenant id", "long"): str(tenant),
+        ("the id of a target", "long"): str(target_id),
+        ("the login id of a person", "long"): _IMPORTER,
+        ("the secret path of a target", "long"): long_secret_path,
+        ("an API file address", "long"): _SPEC_URI,
+        ("the login id of a person", "short"): _SHORT_LOGIN,
+        ("the secret path of a target", "short"): _SHORT_SECRET_PATH,
+    }[(kind, size)]
+    assert (len(value) >= 16) is (size == "long")
+    written = f"{sign}{value}" if side == "before" else f"{value}{sign}"
+    where = await _plant(tenant, place, written)
+
+    response = _get(client, tenant_id=tenant)
+
+    if size == "short" and sign in _JOINING:
+        assert response.status_code == 200, response.text
+        return
+    field = {"text": "custom_description", "path": "path", "group key": "key"}[place]
+    assert _refusal(response) == _said(where, field, kind)
+    _holds_none(response, value, written, "/loose", "writes", "Notes")
+
+
+@pytest.mark.asyncio
+async def test_a_short_login_id_inside_a_longer_word_does_not_stop_the_export(
+    client: TestClient,
+) -> None:
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    await _set_description(
+        tenant, "GET:/items", custom_description=f"Lists the sh{_SHORT_LOGIN}s of the shop."
+    )
+
+    response = _get(client, tenant_id=tenant)
+
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("place", _PLACES)
+async def test_a_unique_value_in_upper_case_stops_the_export(
+    client: TestClient, place: str
+) -> None:
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    written = f"tenant-{str(tenant).upper()}"
+    where = await _plant(tenant, place, written)
+
+    response = _get(client, tenant_id=tenant)
+
+    field = {"text": "custom_description", "path": "path", "group key": "key"}[place]
+    assert _refusal(response) == _said(where, field, "the tenant id")
+    _holds_none(response, str(tenant), written)
+
+
+def _leaves(value: Any, path: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+    """The place of every value of the file that is no map and no list."""
+    if isinstance(value, dict):
+        return [p for key, inner in value.items() for p in _leaves(inner, (*path, key))]
+    if isinstance(value, list):
+        return [p for index, inner in enumerate(value) for p in _leaves(inner, (*path, index))]
+    return [path]
+
+
+def _with(content: Any, path: tuple[Any, ...], planted: str) -> Any:
+    changed = copy.deepcopy(content)
+    node = changed
+    for step in path[:-1]:
+        node = node[step]
+    node[path[-1]] = planted
+    return changed
+
+
+@pytest.mark.asyncio
+async def test_a_credential_in_any_field_of_the_file_stops_the_export(client: TestClient) -> None:
+    """Every value of a whole file in turn: a planted credential is refused in each of them."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    content = _get(client, tenant_id=tenant, role="tenant_admin").json()
+    credential = "Bear" + "er " + "".join(["mK7pQ2", "xZ9vL4", "nR8sT1", "wY3bC6"])
+    planted = f"Authorization: {credential}"
+    places = _leaves(content)
+    assert len(places) > 40
+    _check_no_install_values(content, [], set())
+
+    for path in places:
+        with pytest.raises(InstallValueInTextError) as refused:
+            _check_no_install_values(_with(content, path, planted), [], set())
+        assert refused.value.kind == "what looks like a credential", path
+        assert credential.split()[1] not in str(refused.value), path
 
 
 async def _set_policy(tenant: uuid.UUID, classifications: list[dict[str, Any]]) -> None:

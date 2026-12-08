@@ -60,9 +60,9 @@ There is no MCP tool, no setting and no migration.
     (`register_error` and `http_for` in `api/v1/_errors.py`):
     `{"detail": [{"loc": [], "msg": "<sentence>", "type":
     "setup_file_text_refused"}]}`. A wrong `prefer` gets FastAPI's own
-    answer in the same shape, so the Go client reads both. The sentence never
-    holds the value, nor a key inside the field, because a key can hold the
-    value too.
+    answer in the same shape, so the Go client reads both. The sentence names
+    the place by its number in the file and the field, and never holds a
+    path, a key or a text of the file.
 - `ReviewService.get_setup_file` (`operations/ingest/service.py`) finds the
   connector the same way as the review read, with the same `409` (the id
   matches a tenant connector and a built-in one) and `404` answers.
@@ -162,44 +162,58 @@ A test reads the file and checks each one
   operations.
 
 People write free text, and a person can type such a value into it. So
-before the export answers, it checks each free text it writes: the group
-`key`, `name`, `when_to_use`, `category` and `labels`, and per operation
-`path`, `custom_description`, `llm_instructions` (at every depth, keys too),
-`category` and `labels`. It looks for the values of this install it knows:
+before the export answers, it checks the whole file with one rule per kind
+of value:
 
-- the address of each API file of the connector (`spec_provenance.uri`);
-- the tenant id (the connector's and the caller's);
-- the id, name, other names (`aliases`) and secret path (`secret_ref`) of
-  each target of the tenant;
-- the login id of each person of the tenant MEHO holds: the caller, and the
-  ids in the audit rows of the tenant, in the API file and sign-in records
-  of its imports, in the group confirmations (not a connector package), in
-  the overrides and in the policy document;
-- the login id on each install row (no tenant) of the same connector
-  (product, version and implementation): its API file and sign-in records,
-  group confirmations and overrides. So a built-in import does not carry the
-  login id of the person who imported it to another tenant.
+1. **The secret field names of the connector.** MEHO reads the names the
+   connector stores: the secret fields of its login setup
+   (`ingested_auth_profile.secret_fields`, the connector's row and the
+   install row of the same product, version and implementation), and the
+   `secret_fields` and `previous_secret_fields` of every audit row of a
+   login setup of the connector (`meho_connector_profile_stamp`). A key of
+   the file with one of these names, anywhere and at any depth, stops the
+   export. Names compare by their letters and digits in lower case, so
+   `access_code`, `Access-Code` and `ACCESSCODE` are the same name.
+2. **The unique values of this install**, in any string or key of the
+   file, in upper or lower case. A value that is a UUID or has at least 16
+   characters counts as plain text, whatever stands next to it. A shorter
+   value (for example a short login id) counts as a whole word: only a
+   letter or a digit next to it joins it to a longer word, so `-`, `/`,
+   `.`, `_`, `:`, a space and the start and end of the text are borders,
+   and `/tenant-<id>` holds it. The values:
+   - the address of each API file of the connector (`spec_provenance.uri`);
+   - the tenant id (the connector's and the caller's);
+   - the id and the secret path (`secret_ref`) of each target of the tenant;
+   - the login id of each person of the tenant MEHO holds: the caller, and
+     the ids in the audit rows of the tenant, in the API file and sign-in
+     records of its imports, in the group confirmations (not a connector
+     package), in the overrides and in the policy document;
+   - the login id on each install row (no tenant) of the same connector
+     (product, version and implementation): its API file and sign-in
+     records, group confirmations and overrides. So a built-in import does
+     not carry the login id of the person who imported it to another tenant.
+3. **The names of the targets of the tenant** (`name` and `aliases`), in the
+   free texts only, as whole words in any case: no letter, digit, `_` or `-`
+   next to them. The free texts are the group `name`, `when_to_use`,
+   `category` and `labels`, and per operation `custom_description`,
+   `llm_instructions` (at every depth, keys too), `category` and `labels`. A
+   path segment or a group key such as `vcenter` comes from the API file and
+   is often also the name of a target, so those are not checked for names.
+4. **What looks like a credential**, in every field of the file: every
+   text at any depth passes `find_secret` in `kb/secret_check.py`, the same
+   check an exported knowledge page passes, and every field as a whole
+   passes MEHO's rule for secret-named fields (`scrub_secret_fields` in
+   `redaction/secret_fields.py`): `{"password": "..."}` counts as a
+   credential, although neither the key nor the value looks like one alone.
 
-Each text also passes MEHO's check for a credential: `find_secret` in
-`kb/secret_check.py`, the same check an exported knowledge page passes. It
-uses the one list of secret shapes (bearer tokens, signed tokens, labelled
-passwords and keys, key blocks and more). Each field as a whole also passes
-MEHO's rule for secret-named fields (`scrub_secret_fields` in
-`redaction/secret_fields.py`): `{"password": "..."}` counts as a credential,
-although neither the key nor the value looks like one alone.
-
-A value counts as a whole word, not as part of a longer word, in any case.
-When one is found, the export is refused with `422`. The answer names the
-operation (or group) and the top-level field, for example
-`The text custom_description of operation GET /items holds an API file
-address`, so the person corrects the text and exports again. It names
-`llm_instructions`, not the key inside it. The group key and the operation
-path are checked first, for every value but the names of targets: a path
-segment or a key such as `vcenter` comes from the API file and is often also
-the name of a target. When the key or the path holds a value, the answer
-names the place in the file instead, for example `The text path of
-operation 4 of the file holds the tenant id`. MEHO never cuts or changes the
-text itself.
+A hit is refused with `422`. The answer always names the place by its number
+in the file and the field, for example `The text path of operation 4 of the
+file holds the tenant id` or `The text key of group 2 of the file holds the
+id of a target`; for the other parts of the file it says `the connector part
+of the file`. It never prints a path, a key or a text of the file, and never
+the key inside a field. The groups and the operations are numbered in the
+order of the file (sorted by key, and by path and method). MEHO never cuts or
+changes the text itself.
 
 ## Dependencies
 

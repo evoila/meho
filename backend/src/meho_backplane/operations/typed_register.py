@@ -1949,7 +1949,13 @@ async def register_typed_operation(
         marks=marks,
     ):
         return
-    record_declared_effect(f"{impl_id}-{version}", op_id, effect)
+    record_declared_effect(
+        f"{impl_id}-{version}",
+        op_id,
+        effect,
+        changes_rights=changes_rights,
+        credential=credential,
+    )
 
     if session is None:
         session = _CATALOG_SESSION.get()
@@ -2242,7 +2248,13 @@ async def register_composite_operation(
         marks=marks,
     ):
         return
-    record_declared_effect(f"{impl_id}-{version}", op_id, effect)
+    record_declared_effect(
+        f"{impl_id}-{version}",
+        op_id,
+        effect,
+        changes_rights=changes_rights,
+        credential=credential,
+    )
 
     if session is None:
         session = _CATALOG_SESSION.get()

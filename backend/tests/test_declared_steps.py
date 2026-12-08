@@ -8,7 +8,9 @@
   list's connector; a declared read declares only steps that are declared
   reads. The rule reads the registry; it keeps no list of operations.
 * A multi-step read whose steps are all declared reads asks for no change,
-  so a Reader runs it; a step that is not a declared read makes it a change.
+  so a Reader runs it; a step that is not a declared read makes it a change,
+  also one level down. A step that says ``read`` but changes rights is no
+  declared read, so a Reader is refused its parent at once.
 * A Reader and a Reader's agent run each migration inventory at once.
 * A declared read is accepted only when the row's stored facts agree: a
   row that says it changes rights asks for a change, so a Reader is refused.
@@ -183,7 +185,9 @@ def test_a_multi_step_read_asks_for_a_change_only_by_its_steps(
     op_id = f"stepbox.read.{step_effect}"
     step = f"stepbox.step.{step_effect}"
     if step_effect != "unregistered":
-        record_declared_effect("stepbox-1.x", step, step_effect)
+        record_declared_effect(
+            "stepbox-1.x", step, step_effect, changes_rights=False, credential="none"
+        )
     register_governed_subops(composite_op_id=op_id, connector_id="stepbox-1.x", sub_op_ids=(step,))
 
     assert asks_for_change(_composite_read(op_id), {}) is asks
@@ -193,10 +197,84 @@ def test_a_multi_step_read_asks_for_a_change_only_by_its_steps(
 def test_a_step_list_of_another_connector_makes_a_read_a_change() -> None:
     """A list registered under another connector than the operation's own counts as a change."""
     op_id, step = "stepbox.read.elsewhere", "stepbox.step.elsewhere"
-    record_declared_effect("otherbox-1.x", step, "read")
+    record_declared_effect("otherbox-1.x", step, "read", changes_rights=False, credential="none")
     register_governed_subops(composite_op_id=op_id, connector_id="otherbox-1.x", sub_op_ids=(step,))
 
     assert asks_for_change(_composite_read(op_id), {}) is True
+
+
+def _declare_read(op_id: str) -> None:
+    record_declared_effect("stepbox-1.x", op_id, "read", changes_rights=False, credential="none")
+
+
+def test_the_reader_check_walks_every_level_of_steps() -> None:
+    """A change step one level down makes a read a change; a list that leads back ends."""
+    outer, middle, back = "stepbox.read.outer", "stepbox.read.middle", "stepbox.read.back"
+    for op_id in (outer, middle, back):
+        _declare_read(op_id)
+    record_declared_effect(
+        "stepbox-1.x", "stepbox.step.write", "change", changes_rights=False, credential="none"
+    )
+    register_governed_subops(
+        composite_op_id=outer, connector_id="stepbox-1.x", sub_op_ids=(middle,)
+    )
+    register_governed_subops(
+        composite_op_id=middle, connector_id="stepbox-1.x", sub_op_ids=(outer, "stepbox.step.write")
+    )
+    register_governed_subops(composite_op_id=back, connector_id="stepbox-1.x", sub_op_ids=(outer,))
+
+    assert asks_for_change(_composite_read(outer), {}) is True
+    # Without the change step, the lists only lead back: every step is a read.
+    register_governed_subops(
+        composite_op_id=middle, connector_id="stepbox-1.x", sub_op_ids=(outer,)
+    )
+    assert asks_for_change(_composite_read(back), {}) is False
+
+
+@pytest.mark.asyncio
+async def test_a_reader_is_refused_a_read_whose_step_changes_rights() -> None:
+    """A step that says ``read`` and also changes rights is no read step: the parent is a change."""
+    step_id, parent_id = "stepbox.group.member_add", "stepbox.composite.audit_view"
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            EndpointDescriptor(
+                product="stepbox",
+                version="1.x",
+                impl_id="stepbox",
+                op_id=step_id,
+                source_kind="typed",
+                handler_ref="meho_backplane.connectors.stepbox_pkg.ops:member_add",
+                safety_level="dangerous",
+                requires_approval=False,
+                parameter_schema={},
+                effect="read",
+                changes_rights=True,
+                credential="none",
+            )
+        )
+    record_declared_effect("stepbox-1.x", step_id, "read", changes_rights=True, credential="none")
+    register_governed_subops(
+        composite_op_id=parent_id, connector_id="stepbox-1.x", sub_op_ids=(step_id,)
+    )
+    async with get_sessionmaker()() as session:
+        step = await session.scalar(
+            select(EndpointDescriptor).where(EndpointDescriptor.op_id == step_id)
+        )
+    assert step is not None
+    reader = _reader(PrincipalKind.USER)
+
+    for descriptor in (step, _composite_read(parent_id)):
+        answer, reason = await policy_gate(
+            operator=reader,
+            descriptor=descriptor,
+            target=None,
+            connector_id="stepbox-1.x",
+            params={},
+            decide_only=True,
+        )
+        kept = take_rule()
+        assert answer is PermissionVerdict.DENY, (descriptor.op_id, reason)
+        assert kept is not None and f"{kept.source}:{kept.rule_id}" == "gate:reader_change"
 
 
 async def stepbox_peek(target: object, params: dict[str, object]) -> dict[str, object]:

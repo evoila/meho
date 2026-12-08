@@ -301,9 +301,11 @@ async def test_step_check_skips_reads_and_reports_waiting_and_denied_steps(
         connector_id=_STEP_CONNECTOR,
         sub_op_ids=("GET:/things/{id}", "head:/things/{id}", "PATCH:/things/{id}"),
     )
-    # The two read steps declare the effect "read"; the write step declares none.
-    record_declared_effect(_STEP_CONNECTOR, "GET:/things/{id}", "read")
-    record_declared_effect(_STEP_CONNECTOR, "head:/things/{id}", "read")
+    # The two read steps declare the effect "read" and no change; the write step declares none.
+    for read_step in ("GET:/things/{id}", "head:/things/{id}"):
+        record_declared_effect(
+            _STEP_CONNECTOR, read_step, "read", changes_rights=False, credential="none"
+        )
     seen: list[str] = []
     answer = {"verdict": PermissionVerdict.NEEDS_APPROVAL}
 

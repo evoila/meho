@@ -223,8 +223,13 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
 
     The operation must itself declare the effect ``read``, its list must be
     registered under its own connector, and each step on the list must be a
-    declared read of that connector; a step that was never registered, or
-    declares no effect, counts as a change.
+    declared read of that connector
+    (:func:`~meho_backplane.operations.declared_effects.is_declared_read`:
+    the effect ``read`` and stored facts that say no change). A step with
+    its own list is checked the same way, at every level; each operation is
+    visited once, so a list that leads back to an operation already seen
+    ends. A step that was never registered, or declares no effect, counts
+    as a change.
     """
     from meho_backplane.operations.declared_effects import is_declared_read
     from meho_backplane.operations.governed_subops import governed_subops_for
@@ -234,11 +239,25 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
     surface = governed_subops_for(descriptor.op_id)
     if surface is None:
         return False
-    if surface.connector_id != f"{descriptor.impl_id}-{descriptor.version}":
-        return True
     if getattr(descriptor, "effect", None) != "read":
         return True
-    return not all(is_declared_read(surface.connector_id, step) for step in surface.sub_op_ids)
+    connector_id = f"{descriptor.impl_id}-{descriptor.version}"
+    seen = {descriptor.op_id}
+    pending = [surface]
+    while pending:
+        surface = pending.pop(0)
+        if surface.connector_id != connector_id:
+            return True
+        for step in surface.sub_op_ids:
+            if not is_declared_read(connector_id, step):
+                return True
+            if step in seen:
+                continue
+            seen.add(step)
+            inner = governed_subops_for(step)
+            if inner is not None:
+                pending.append(inner)
+    return False
 
 
 def reader_change_denial(

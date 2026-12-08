@@ -53,10 +53,12 @@ The order:
    and names the rule of its per-call wait.
    A call with no params (the import card, the pre-check of a step, the
    check of a second target) waits by this check when the policy lets it
-   run, and its reason says both cases in one line
-   (:data:`REALM_NOT_KNOWN`); when the policy makes it wait, it keeps the
-   rule of the policy. ``meho policy explain`` asks with empty params, so
-   the check reads the realm of the target, as for a call.
+   run, or when a standing grant or a run approval would cover it in an
+   ordinary realm. Its reason then says both cases in one line
+   (:data:`REALM_NOT_KNOWN`). When the policy makes it wait and nothing
+   would cover it, it keeps the rule of the policy. ``meho policy explain``
+   asks with empty params, so the check reads the realm of the target, as
+   for a call.
 
 An **open row** is a typed or multi-step operation that leaves out one of
 the nine facts (:func:`~meho_backplane.operations.attribute_rules.leaves_out_a_fact`).
@@ -451,6 +453,39 @@ async def _cover(facts: CallFacts) -> tuple[Cover, str] | None:
     return cleared
 
 
+async def _cover_in_an_ordinary_realm(facts: CallFacts) -> tuple[Cover, str] | None:
+    """With no params: the grant or run approval that would cover the call in an ordinary realm.
+
+    A call with no params does not name the realm it writes, so the input check
+    of the operation keeps every cover from it (:func:`_cover`). This looks up
+    the cover anyway, records nothing, and lets nothing run: the call still
+    waits, by the realm rule. ``None`` when the call has params, when no input
+    check stops the cover, or when nothing would cover it.
+    """
+    from meho_backplane.operations._validate import _grant_or_run_approval
+    from meho_backplane.operations.grant_cover_check import grant_cover_refusal
+
+    if facts.params is not None or facts.connector_id is None:
+        return None
+    if is_open_row(facts.descriptor) and fixed_rule_for(facts.descriptor, facts.operator):
+        return None
+    if not await grant_cover_refusal(
+        facts.operator, facts.descriptor, facts.target, facts.connector_id, None
+    ):
+        return None
+    target_id_str = str(getattr(facts.target, "id", None)) if facts.target is not None else None
+    return await _grant_or_run_approval(
+        operator=facts.operator,
+        descriptor=facts.descriptor,
+        target=facts.target,
+        connector_id=facts.connector_id,
+        target_id_str=target_id_str,
+        preview_hash=facts.preview_hash,
+        params=None,
+        decide_only=True,
+    )
+
+
 def _coverable(answer: ModelAnswer) -> bool:
     return answer.answer == "wait" and answer.rule not in (
         "model:destructive_waits",
@@ -476,6 +511,10 @@ async def _caller_answer(
             covered = _ask(inputs, column, found[0])
             if covered.answer == "run":
                 return covered, found[1]
+        realm_cover = await _cover_in_an_ordinary_realm(facts)
+        if realm_cover is not None and _ask(inputs, column, realm_cover[0]).answer == "run":
+            # A cover lets the call run in an ordinary realm only: it waits, and says both cases.
+            return ModelAnswer("wait", REALM_RULE), None
     return answer, None
 
 
@@ -509,7 +548,7 @@ async def _wait(facts: CallFacts, answer: ModelAnswer, inputs: _Inputs) -> CallD
     from meho_backplane.operations._validate import CREDENTIAL_WAIT_NOTE, _null_target_park_hint
 
     level = inputs.level
-    # With no params only a call that the policy lets run waits by the realm rule.
+    # With no params only a call that the policy or a cover lets run waits by the realm rule.
     text = REALM_NOT_KNOWN if answer.rule == REALM_RULE and facts.params is None else None
     reason = _reason(answer.rule, level, text)
     if "credential_call" in level.reasons:

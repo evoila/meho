@@ -587,8 +587,11 @@ What `decide_call` reads, in this order:
    every realm, and its row names the rule of its per-call wait. A call with no
    params (the import card, the pre-check of a step in a preview, the
    check of a second target) keeps the rule of the policy when the policy
-   makes it wait. `meho policy explain` asks with empty params, so the
-   check reads the realm of the target, as for a call. When the policy lets it run, MEHO
+   makes it wait and no standing grant or run approval would cover it.
+   `meho policy explain` asks with empty params, so the
+   check reads the realm of the target, as for a call. When the policy lets it run,
+   or when a service login has a standing grant or a run approval that would
+   cover it in an ordinary realm, MEHO
    cannot tell the realm: the answer is "wait" under
    `model:protected_realm_waits`, and its reason says both cases in one
    line (`REALM_NOT_KNOWN` in `operations/decide_call.py`): in an ordinary

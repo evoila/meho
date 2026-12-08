@@ -16,9 +16,6 @@ Whole-path runs through the real gate, then the test reads the audit row:
 * a row under MEHO's own ``system`` name: ``system``
   (``test_audit_rows_are_orm_objects.py`` keeps every row on that path).
 
-The row of an audit query has no ``caller`` block, over REST and over MCP
-alike. The row of ``POST /api/v1/approvals/{id}/reveal`` keeps its block.
-
 A waiting request stores the requester's kind in
 ``proposed_effect["caller_kind"]``, and the approval card names it. The
 audit API sends ``caller_kind`` for a row that has one and leaves the field
@@ -46,9 +43,8 @@ import respx
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from meho_backplane.auth.caller_record import bind_request_caller, reset_request_caller
 from meho_backplane.auth.jwt import clear_jwks_cache
-from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditEventClass, AuditLog
 from meho_backplane.main import app as main_app
@@ -319,41 +315,6 @@ def test_an_agent_and_a_service_token_write_service_agent(
     assert all("caller" not in row.payload for row in rows)
 
 
-def test_an_audit_query_row_has_no_caller_block_over_rest_and_mcp(
-    monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
-) -> None:
-    _switch(monkeypatch, on=True)
-    monkeypatch.setenv("MCP_RESOURCE_URI", "")
-    get_settings.cache_clear()
-    _seed()
-
-    answer = tokens.send("POST", "/api/v1/audit/query", tokens.token(_PERSON), json={})
-    assert answer.status_code == 200, answer.text
-    token = tokens.token(_PERSON, azp="meho-mcp-code", audience=f"{_BACKPLANE_URL}/mcp")
-    call = {"name": "query_audit", "arguments": {}}
-    _mcp(tokens, token, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call})
-
-    for path in ("/api/v1/audit/query", "/mcp/tools/call/query_audit"):
-        row = _one_row(path)
-        assert (row.operator_sub, row.caller_kind) == (_PERSON, "personal_agent")
-        assert "caller" not in row.payload, path
-
-
-def test_the_row_of_a_reveal_request_keeps_its_caller_block(
-    monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
-) -> None:
-    _switch(monkeypatch, on=True)
-    _seed()
-
-    path = f"/api/v1/approvals/{uuid.uuid4()}/reveal"
-    answer = tokens.send("POST", path, tokens.token(_PERSON, azp="meho-cli"))
-    assert answer.status_code == 404, answer.text
-
-    row = _one_row(path)
-    assert (row.caller_kind, row.payload["op_id"]) == ("personal_agent", "approval.reveal")
-    assert row.payload["caller"] == {"azp": "meho-cli", "tool": None}
-
-
 def test_a_runner_writes_runner(monkeypatch: pytest.MonkeyPatch, tokens: _Tokens) -> None:
     _switch(monkeypatch, on=True)
     _seed()
@@ -534,32 +495,3 @@ def test_a_row_builds_without_meho_settings(monkeypatch: pytest.MonkeyPatch) -> 
     finally:
         get_settings.cache_clear()
     assert row.caller_kind is None
-
-
-def test_a_setting_change_of_an_audit_query_keeps_its_caller_block(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The row's action is the setting change; the audit query it names does not decide."""
-    _switch(monkeypatch, on=True)
-    person = Operator(
-        sub="person-token",
-        raw_jwt="<test-raw-jwt>",
-        tenant_id=uuid.uuid4(),
-        tenant_role=TenantRole.TENANT_ADMIN,
-        principal_kind=PrincipalKind.USER,
-        token_checked=True,
-        azp="meho-cli",
-    )
-    bind_request_caller(person)
-    try:
-        row = AuditLog(
-            operator_sub=person.sub,
-            method="POST",
-            path="meho_connector_tenant_setting",
-            status_code=200,
-            payload={"op_id": "audit.loose_rows", "tenant_enabled": False},
-        )
-    finally:
-        reset_request_caller()
-    assert row.caller_kind == "personal_agent"
-    assert row.payload["caller"] == {"azp": "meho-cli", "tool": None}

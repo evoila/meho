@@ -23,8 +23,11 @@ in process) against a stand-in Keycloak.
   an ordinary realm, with the line that it waits in a protected realm.
 * The pre-check of a step and the check of a second target ask with no
   params, so they do not know the realm. When the policy lets the write
-  run, they say "waits" and both cases in one line; the step with its
-  params runs in an ordinary realm and waits in ``master``.
+  run, or a standing grant would cover it, they say "waits" and both cases
+  in one line; the step with its params runs in an ordinary realm and
+  waits in ``master``.
+* A write that names a realm other than the target's managed realm gets
+  "a person approves" from the input check, with no request to Keycloak.
 
 Fixture values are made up.
 """
@@ -32,6 +35,7 @@ Fixture values are made up.
 from __future__ import annotations
 
 import re
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
@@ -50,7 +54,12 @@ from meho_backplane.connectors.keycloak.session import (
     KeycloakClientCredentials,
 )
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditLog, PermissionVerdict, TenantPolicy
+from meho_backplane.db.models import (
+    AuditLog,
+    PermissionVerdict,
+    ServicePrincipalGrant,
+    TenantPolicy,
+)
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.main import app
 from meho_backplane.operations import governed_subops, reset_dispatcher_caches
@@ -60,6 +69,10 @@ from meho_backplane.operations._validate import policy_gate
 from meho_backplane.operations.composite import enforce_subop_policy
 from meho_backplane.operations.decide_call import REALM_NOT_KNOWN
 from meho_backplane.operations.dispatcher import set_default_reducer
+from meho_backplane.operations.grant_cover_check import (
+    GRANT_COVER_REFUSAL,
+    grant_cover_refusal,
+)
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.reducer import PassThroughReducer
 from meho_backplane.operations.secondary_target_policy import (
@@ -383,7 +396,7 @@ async def test_the_import_card_names_a_keycloak_write_that_starts_to_run_in_an_o
     key = make_rsa_keypair("kid-protected-realm-card")
     with respx.mock(assert_all_called=False) as mock:
         mock_discovery_and_jwks(mock, public_jwks(key))
-        mock.route(host=_HOST).mock(side_effect=_keycloak)
+        route = mock.route(host=_HOST).mock(side_effect=_keycloak)
         async with httpx.AsyncClient(
             transport=ASGITransport(app=app), base_url="https://testserver"
         ) as ac:
@@ -412,7 +425,14 @@ async def test_the_import_card_names_a_keycloak_write_that_starts_to_run_in_an_o
                     "params": dict(_WRITES[op_id]),
                 }
                 got[realm] = await _call(ac, key, "person_token", "rest", body)
+        creates = [
+            call.request.url.path
+            for call in route.calls
+            if call.request.method == "POST" and call.request.url.path.endswith("/groups")
+        ]
     assert got["normal_realm"] in ("ok", "error"), got
+    # The write ran: the stand-in got the group create in the ordinary realm, none in master.
+    assert creates == ["/admin/realms/team-realm/groups"], creates
     assert got["master"] == "awaiting_approval", got
     assert "model:protected_realm_waits" in await _rules(op_id)
 
@@ -634,3 +654,94 @@ async def test_an_asker_with_empty_params_gets_the_answer_for_the_realm_of_the_t
     assert verdict is PermissionVerdict.NEEDS_APPROVAL
     assert reason is not None and "rule model:protected_realm_waits" in reason
     assert REALM_NOT_KNOWN not in reason
+
+
+async def _seed_grant(op_id: str, target_id: uuid.UUID) -> None:
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            ServicePrincipalGrant(
+                id=uuid.uuid4(),
+                tenant_id=TENANT,
+                principal_sub=_service().sub,
+                op_id=op_id,
+                connector_id=_CONNECTOR,
+                target_id=target_id,
+                reason="fixture: a standing grant for the write",
+                created_by_sub="fixture-admin",
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_check_with_no_params_says_both_realm_cases_when_a_grant_would_cover_the_write(
+    keycloak: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default policy makes the write wait; a standing grant covers it in an ordinary realm.
+
+    The pre-check of a step and the check of a second target have no params.
+    They do not say "no grant": they say "waits" and both realm cases. The
+    call with its params in the ordinary realm runs under the grant.
+    """
+    del keycloak
+    monkeypatch.setitem(
+        governed_subops._REGISTRY,
+        _ONBOARD,
+        governed_subops.GovernedSubopSurface(connector_id=_CONNECTOR, sub_op_ids=(_STEP,)),
+    )
+    await _seed_target("kc-normal-realm", _REALMS["normal_realm"][0], lowered=True)
+    ordinary = await _target("kc-normal-realm")
+    await _seed_grant(_STEP, ordinary.id)
+    product, version, impl_id = parse_connector_id(_CONNECTOR)
+    descriptor = await lookup_descriptor(
+        tenant_id=TENANT, product=product, version=version, impl_id=impl_id, op_id=_STEP
+    )
+    assert descriptor is not None
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route(host=_HOST).mock(side_effect=_keycloak)
+        step = await preview_step_verdict(
+            operator=_service(), op_id=_ONBOARD, connector_id=_CONNECTOR, target=ordinary
+        )
+        write = SecondaryTargetWrite(
+            connector_id=_CONNECTOR, op_ids=(_STEP,), target_label="Keycloak target"
+        )
+        refusal = await secondary_target_refusal(_service(), write, ordinary)
+        verdict, reason = await policy_gate(
+            operator=_service(),
+            descriptor=descriptor,
+            target=ordinary,
+            connector_id=_CONNECTOR,
+            params=dict(_WRITES[_STEP]),
+            decide_only=True,
+        )
+    assert step == (PermissionVerdict.NEEDS_APPROVAL, f"for the steps {_STEP}, {REALM_NOT_KNOWN}")
+    assert refusal is not None and REALM_NOT_KNOWN in refusal
+    assert "no grant" not in refusal
+    assert verdict is PermissionVerdict.AUTO_EXECUTE, reason
+    assert reason is not None and "standing grant" in reason
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_names_another_realm_asks_keycloak_nothing_before_a_person_approves(
+    keycloak: None,
+) -> None:
+    """The input check compares the named realm with the target's managed realm first."""
+    del keycloak
+    await _seed_target("kc-normal-realm", _REALMS["normal_realm"][0], lowered=True)
+    op_id = "keycloak.realm.delete"
+    product, version, impl_id = parse_connector_id(_CONNECTOR)
+    descriptor = await lookup_descriptor(
+        tenant_id=TENANT, product=product, version=version, impl_id=impl_id, op_id=op_id
+    )
+    assert descriptor is not None
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.route(host=_HOST).mock(side_effect=_keycloak)
+        refusal = await grant_cover_refusal(
+            _service(),
+            descriptor,
+            await _target("kc-normal-realm"),
+            _CONNECTOR,
+            {"realm": "another-realm"},
+        )
+    assert refusal == GRANT_COVER_REFUSAL
+    assert refusal.endswith("a person approves it")
+    assert route.calls.call_count == 0

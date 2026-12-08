@@ -561,6 +561,7 @@ repository, needs no network, and the machine's own sources lists and
 package lists stay as they are:
 
 ```text
+-o Acquire::AllowInsecureRepositories=false (this setting of the machine cannot allow an unsigned repository)
 -o Dir::Etc::SourceList=<work>/os-packages.list
 -o Dir::Etc::SourceParts=<work>/sources.list.d      (an empty folder)
 -o Dir::State::Lists=<work>/lists

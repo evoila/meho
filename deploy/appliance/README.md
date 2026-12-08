@@ -11,7 +11,8 @@ first start `docs/codebase/appliance-firststart.md`.
 | `build.sh` | The five steps against the lab's vCenter: base image, form-2 install, appliance pieces, clean, export. |
 | `clean.sh` | Runs on the build VM: removes everything that must differ between appliances, checks itself, powers off. |
 | `os-packages.sh` | Makes the signed OS-package file of a release (a flat apt repository). |
-| `os-packages-key.asc` | evoila's public key for the OS-package file, which step 3 puts into the OVA. Only the public key; the release owner keeps the secret key (`docs/RELEASING.md`). |
+| `os-packages-keyring.sh` | Checks `os-packages-key.asc` and makes the package `meho-os-packages-keyring` from it, which the OVA and every OS-package file get. So an update brings a new key. |
+| `os-packages-key.asc` | evoila's public key for the OS-package file (during a key change also the next key), which step 3 puts into the OVA as the package `meho-os-packages-keyring`. Only the public key; the release owner keeps the secret key (`docs/RELEASING.md`). |
 | `upload-release.sh` | Uploads the release files to Google Cloud Storage, one folder per release. |
 | `rewrite-ovf.sh` | Puts our product section and the OVF transports into the exported `.ovf`. |
 | `product-section.xml` | The wizard fields of the import in vCenter. |
@@ -25,7 +26,7 @@ first start `docs/codebase/appliance-firststart.md`.
 
 On a Linux machine that reaches the lab's vCenter and the build VM's
 address, with `govc`, `ssh`, `scp`, `curl`, `tar`, `sha256sum`,
-`sha512sum` and `gpg`:
+`sha512sum`, `gpg` and `dpkg-deb`:
 
 ```bash
 export GOVC_URL=https://vcenter.example.lab GOVC_USERNAME=... GOVC_PASSWORD=... GOVC_INSECURE=1

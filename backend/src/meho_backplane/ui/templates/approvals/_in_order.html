@@ -66,9 +66,13 @@
     {% if not started %}
       <p class="mt-2 text-sm text-muted">
         MEHO approves the pending steps one by one, oldest first. Each approval
-        runs the operation at once. MEHO goes on only when the run was OK. It
-        stops at the first step that fails or is refused. At a dangerous or
-        destructive step it waits and asks you first.
+        runs the operation at once, with one exception: a step that shows
+        hidden values to the requester. Approving it runs nothing. It runs
+        once, when the person who asked {{ show_value_step }}. MEHO goes on
+        only when the run was OK, or after such a step that only reads. It
+        stops at the first step that fails or is refused, and at such a step
+        that changes something. At a dangerous or destructive step it waits
+        and asks you first.
       </p>
     {% endif %}
 
@@ -169,7 +173,8 @@
       <div role="alert" class="alert alert-error mt-4 items-start text-sm" data-approval-in-order-waiting="{{ waiting.step }}">
         <div class="min-w-0">
           <p class="font-semibold">
-            Step {{ waiting.step }} of {{ total }} is {{ waiting.safety_level }}. Approving it runs it at once.
+            Step {{ waiting.step }} of {{ total }} is {{ waiting.safety_level }}.
+            {% if waiting.request.reveal_secret %}Approving it runs nothing. It runs once, when the person who asked {{ show_value_step }}.{% else %}Approving it runs it at once.{% endif %}
           </p>
           {% if waiting_context.summary %}
             <p class="[overflow-wrap:anywhere]">{{ waiting_context.summary }}</p>

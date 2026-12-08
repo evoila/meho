@@ -23,6 +23,7 @@ way the in-process agent waiter does.
 from __future__ import annotations
 
 import asyncio
+import html
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -43,7 +44,7 @@ from meho_backplane.db.models import (
     ApprovalRequestStatus,
 )
 from meho_backplane.operations.approval_rights import WEB_APPROVAL_HINT
-from meho_backplane.operations.approved_reveal import WAITING_FOR_REQUESTER
+from meho_backplane.operations.approved_reveal import SHOW_VALUE_STEP, WAITING_FOR_REQUESTER
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRF_HEADER_NAME
 from meho_backplane.ui.routes.approvals import in_order
@@ -884,6 +885,11 @@ def _fake_reveal_resume() -> AsyncMock:
     return AsyncMock(side_effect=_run)
 
 
+def _value_page_step(request_id: uuid.UUID) -> str:
+    """The button and the value page of *request_id*, in the words of the approve answer."""
+    return f"the person who asked {SHOW_VALUE_STEP} (`/ui/secret-values/{request_id}`)"
+
+
 def test_a_read_reveal_waiting_for_the_requester_goes_on() -> None:
     """A read changes nothing, so the steps after it run."""
     session_id = _session()
@@ -894,6 +900,34 @@ def test_a_read_reveal_waiting_for_the_requester_goes_on() -> None:
 
     assert "data-approval-in-order-done" in response.text
     assert [_request_status(r) for r in (s1, s2)] == ["approved", "approved"]
+    # The row of the step says where the person who asked runs it.
+    row = html.unescape(_step_row(response.text, 1))
+    assert f"It runs once, when {_value_page_step(s1)}, within" in row
+    assert "can now get the value" not in row
+
+
+def test_the_question_at_a_dangerous_reveal_step_does_not_say_it_runs_at_once() -> None:
+    session_id = _session()
+    s1 = _seed(1, "dangerous", op_id="vault.kv.read", reveal_secret=True)
+    s2 = _seed(2, "dangerous")
+    resume = _fake_reveal_resume()
+
+    first = html.unescape(_post(session_id, resume).text)
+
+    assert 'data-approval-in-order-waiting="1"' in first
+    assert "Step 1 of 2 is dangerous." in first
+    assert (
+        f"Approving it runs nothing. It runs once, when the person who asked {SHOW_VALUE_STEP}."
+        in first
+    )
+    assert "Approving it runs it at once." not in first
+
+    # A dangerous step that shows no hidden values keeps its sentence.
+    second = html.unescape(_post(session_id, resume, confirm_id=str(s1)).text)
+
+    assert 'data-approval-in-order-waiting="2"' in second
+    assert "Approving it runs it at once." in second
+    assert [_request_status(r) for r in (s1, s2)] == ["approved", "pending"]
 
 
 def test_a_write_reveal_waiting_for_the_requester_stops_the_run() -> None:
@@ -908,6 +942,7 @@ def test_a_write_reveal_waiting_for_the_requester_stops_the_run() -> None:
 
     assert 'data-approval-in-order-stopped="1"' in response.text
     assert "The steps after it wait until then" in response.text
+    assert f"it runs when {_value_page_step(s1)}." in html.unescape(response.text)
     assert _request_status(s1) == "approved"
     assert _request_status(s2) == "pending"
     assert resume.await_count == 1
@@ -935,7 +970,7 @@ def test_an_earlier_approved_reveal_not_yet_fetched_stops_with_a_clear_message()
     the steps after it. The message says it waits for the person who asked,
     not that its run failed."""
     session_id = _session()
-    _seed(1, "caution", status_value="approved", op_id="vault.kv.put", reveal_secret=True)
+    s1 = _seed(1, "caution", status_value="approved", op_id="vault.kv.put", reveal_secret=True)
     s2 = _seed(2, "caution")
     resume = _fake_reveal_resume()
 
@@ -943,6 +978,7 @@ def test_an_earlier_approved_reveal_not_yet_fetched_stops_with_a_clear_message()
 
     assert 'data-approval-in-order-stopped="1"' in response.text
     assert "Approved earlier. It did not run yet" in response.text
+    assert f"it runs when {_value_page_step(s1)}." in html.unescape(response.text)
     assert "did not end OK" not in response.text
     assert _request_status(s2) == "pending"
     resume.assert_not_awaited()

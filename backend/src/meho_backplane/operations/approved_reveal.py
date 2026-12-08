@@ -100,6 +100,7 @@ __all__ = [
     "run_approved_call_for_requester",
     "run_once_for_requester",
     "runs_when_called_again",
+    "show_value_step_for",
     "waits_for_requester",
     "without_secret_values",
 ]
@@ -262,7 +263,7 @@ def result_waiting_for_requester(request: ApprovalRequest) -> OperationResult:
 def _reveal_next_step(request: ApprovalRequest, minutes: int) -> str:
     return (
         f"Approved. The operation did not run. It runs once, when the person "
-        f"who asked {_show_value_step(request)}, within {minutes} minutes."
+        f"who asked {show_value_step_for(request)}, within {minutes} minutes."
     )
 
 
@@ -688,11 +689,12 @@ def _claim_outcome(result: OperationResult) -> str:
 SHOW_VALUE_STEP: Final[str] = 'presses "Show value" on its value page in the web console'
 
 
-def _show_value_step(request: ApprovalRequest) -> str:
+def show_value_step_for(request: ApprovalRequest) -> str:
     """:data:`SHOW_VALUE_STEP` with the address of the value page of *request*.
 
     The page is the one place that gives the answer of a request stored with
     ``reveal_secret``. The answer of an approve names it, and no other way.
+    The texts of the web console about such a request use it too.
     """
     return f"{SHOW_VALUE_STEP} (`/ui/secret-values/{request.id}`)"
 

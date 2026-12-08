@@ -125,7 +125,9 @@ from meho_backplane.operations.approval_rights import (
 from meho_backplane.operations.approved_reveal import (
     WAITING_FOR_REQUESTER,
     is_write_reveal,
+    result_waiting_for_requester,
     runs_when_called_again,
+    show_value_step_for,
     waits_for_requester,
 )
 from meho_backplane.operations.uncertain_outcome import UNCERTAIN_ADVICE, UNCERTAIN_OUTCOME
@@ -447,7 +449,7 @@ def _requester_runs(row: ApprovalRequest) -> str:
     """When a request that waits for the person who asked runs."""
     if runs_when_called_again(row):
         return "the person who asked sends the call once more"
-    return "the person who asked gets the value"
+    return f"the person who asked {show_value_step_for(row)}"
 
 
 def _settle_approved_step(step: _Step) -> None:
@@ -527,9 +529,11 @@ async def _run_step(
             "The steps after it wait until then.",
         )
     elif status == WAITING_FOR_REQUESTER:
+        # The next step of the approve answer: it names where the person
+        # who asked runs the request.
         step.outcome, step.detail = (
             "approved",
-            "Approved. The person who asked can now get the value.",
+            result_waiting_for_requester(approved).extras["next_step"],
         )
     elif status == "already_resumed":
         await _wait_for_stored_result(step)

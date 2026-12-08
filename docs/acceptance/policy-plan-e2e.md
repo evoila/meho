@@ -198,7 +198,10 @@ kind, the check is "not covered", with that reason. A call line that is
 not counted for this reason keeps the answer and its audit ID. When MEHO
 shows another kind (for example `principal_kind: user`), this holds also
 when the answer or the audit row differs from the plan: that line is
-"not covered", not failed. A read or a call that fails stays a failure.
+"not covered", not failed. It holds with and without the audit row: when
+MEHO refuses the read of the audit row for the role (HTTP 403
+`insufficient_role`), the line has the same result and the same note. A
+read or a call that fails stays a failure.
 
 **A failed step comes first.** When a step of a call fails, for example
 the read of its request or of its audit row with HTTP 503, the call
@@ -215,6 +218,14 @@ cannot change that: also when the read of the audit row or of the
 request answers HTTP 403 `insufficient_role`, the line fails, and its
 note names the read too. Such a refused read makes a line "not covered"
 only when the call's answer matches the plan.
+
+One kind of line is decided by the kind of login first: a
+standing-grant line of a login that MEHO already showed as another kind
+than a service login (see above). The case needs a service login, so a
+difference on such a line proves nothing. The runner looks at the kind
+it already knows before it calls the difference a failure. For a login
+that MEHO shows as a service login, and for a login whose kind no
+request showed yet, the difference fails.
 
 When the proof fails, the case is "not covered", with the reason, for
 example "no active delete grant of callers.service_agent_with_grant
@@ -381,17 +392,32 @@ record. So:
   note starts with "not sent:", for example "not sent: the MCP session
   did not start (HTTP 503)". Such a call made no request. So the
   clean-up looks for none, and no `[left]` line names the call.
+- **A call that went out is not sent again for a "who approves" case.**
+  A "who approves" case needs a waiting request of a login at a level.
+  When a call line already sent that call, the case reads the record of
+  that call and sends no call of its own. This holds also when a read
+  after the call failed, for example the read of its audit row with
+  HTTP 503. Then the "who approves" line is "fail" and names that step,
+  as every line that reads a record with a failed step. A read that
+  MEHO refused for the role (HTTP 403 `insufficient_role`) is not a
+  failed step: the case then goes on with the request of that call. So
+  a failed or refused read never makes one more approval request. When
+  the same call went out on REST and on MCP and only one of the two
+  records has a failed step, the case reads the other one.
 - **Each step has its own retry after HTTP 401.** MEHO did not take a
   request that it answered with HTTP 401. A login with a refresh token
   gets a new token, and the step one more try. The start of the MCP
   session and the call each have a try of their own: a session start
-  that is tried again does not use up the second try of the call. Before
-  the call is sent a second time, the MCP session of the new token is
-  open and the runner's check runs again (for a standing-grant check:
-  the grants read). The record then holds the steps of that second
-  attempt. When its MCP session does not start, the note says "not sent:
-  the MCP session did not start, with the token renewed after HTTP 401
-  (HTTP 503)".
+  that is tried again does not use up the second try of the call. The
+  same holds for an MCP preview: when the preview is sent again with a
+  new token, the MCP session of that token starts first, and that start
+  has one more try of its own. A start that answers HTTP 401 twice in a
+  row stops the line. Before the call is sent a second time, the MCP
+  session of the new token is open and the runner's check runs again
+  (for a standing-grant check: the grants read). The record then holds
+  the steps of that second attempt. When its MCP session does not
+  start, the note says "not sent: the MCP session did not start, with
+  the token renewed after HTTP 401 (HTTP 503)".
 
 ## Proven by test
 
@@ -783,7 +809,11 @@ a timeout, an answer that is not JSON), and the call itself also with
 another step. Each time it checks that the line is "fail", that it names
 exactly the failed steps and their reasons, that the run ends with exit
 code 1, and that a call counts as sent exactly when it went out. It also
-checks the two tries after HTTP 401. The CI job `policy-plan-e2e`
+checks the two tries after HTTP 401, for a call and for a preview with
+its MCP session, that a call that went out is not sent again after a
+failed or refused read of its audit row, and that a standing-grant line
+of a login that MEHO shows as a person has the same result with and
+without its audit row. The CI job `policy-plan-e2e`
 in `.github/workflows/linux-server-test.yml` runs them:
 
 ```bash

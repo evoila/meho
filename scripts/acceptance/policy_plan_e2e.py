@@ -43,7 +43,9 @@ of the call (:class:`Call`), with one step each for the token, the MCP
 session, the preview, the call, the read of its request and the read of its
 audit row. A call counts as sent only when it went out: the clean-up looks
 for no request of a call that did not. A step that MEHO answers with HTTP
-401 gets one more try of its own, with a new token.
+401 gets one more try of its own, with a new token. A call that went out is
+kept for the "who approves" cases of its login and level: none of them
+sends it again, also when a read after it failed.
 
 A line passes only with a clean record. :meth:`Runner._save` saves every
 line, for every kind of case. First it reads the record of every call that
@@ -1363,7 +1365,8 @@ class Runner:
 
         def not_counted(checked: Line) -> str | None:
             # When MEHO shows another kind of login, the comparison with the
-            # plan is not counted, also one that failed.
+            # plan is not counted, also one that failed, with or without a
+            # read of the audit row.
             kind = self._kinds.get(login.name)
             other = isinstance(kind, str) and kind != _SERVICE_KIND
             return self._not_service(key, login) if checked.result == PASS or other else None
@@ -1409,7 +1412,14 @@ class Runner:
         known role limit, or a read that the role may not make) makes it
         "not covered" only when the answer matches the plan or is missing.
         *not_counted* gets the line once MEHO answered and its audit row was
-        read; its reason makes the line "not covered".
+        read; its reason makes the line "not covered". It also gets a line
+        whose answer differs while a read was refused, before that line fails.
+
+        The record of a call that went out is kept for the "who approves"
+        cases of the same login and level, also when a step after the call
+        failed: such a case reads it (:meth:`_made_request`) and the call is
+        not sent again. A record with no failed step and no clear "no" takes
+        the place of a kept one.
         """
         reply, row = record.reply, record.steps["audit"].gave
         # What MEHO already wrote stays on the line, also when a step failed:
@@ -1421,18 +1431,17 @@ class Runner:
             line.audit_id = shape(row.get("id"), pattern=_UUID)
         if _good(record.answer, _GOOD_CALL):
             line.got["answer"] = shape(answer_word(reply.get("status")), _ANSWERS)
+        made = (login.name, "token", level)
+        if record.sent:
+            # The call went out. Whatever a read after it gave, a "who approves"
+            # case reads this record and sends no call of its own.
+            self._made.setdefault(made, record)
         if self._faults():
             return line
         why = record.refused()
-        if why is not None and _good(record.answer, _GOOD_CALL):
-            # The call's own answer comes first: a later read cannot hide that it differs.
-            _check_answer(line, Reply(200, reply), "status")
-            if line.result == FAIL:
-                line.fail(why)
-                return line
         if why is not None:
-            return line.not_covered(why)
-        self._made[(login.name, "token", level)] = record
+            return _clear_no(line, record, why, not_counted)
+        self._made[made] = record
         _check_answer(line, Reply(200, reply), "status")
         if row is None:
             line.fail("no audit row found for the call")
@@ -1578,7 +1587,8 @@ class Runner:
 
         A failed step of the call comes first, also when a read shows the
         request that it saved: the line names each one (:meth:`_save`). A
-        fault is a :class:`_Failed`.
+        fault is a :class:`_Failed`. The call is one that a call line already
+        sent (:meth:`_check_call`), when there is one: then no call is sent here.
         """
         key = (login.name, how, level)
         if key not in self._made:
@@ -1590,7 +1600,8 @@ class Runner:
         if record.request is not None:
             return record, record.request
         why = record.refused()
-        if why is not None:
+        # A refused read of the audit row says nothing about the request: the answer does.
+        if why is not None and why != record.steps["audit"].why:
             return why
         answer = answer_word(record.reply.get("status"))
         why = f"the call of {login.name} at {level} was answered {answer}, so no request waits"
@@ -1626,6 +1637,25 @@ class Runner:
         """Not covered, for every case: see :data:`IMPORTED_LEVEL`. No call is made."""
         line = Line(case["id"], "rest_preview", dict(case["expect"]))
         return [line.not_covered(IMPORTED_LEVEL)]
+
+
+def _clear_no(line: Line, record: Call, why: str, not_counted: NotCounted | None) -> Line:
+    """The line of a call with a clear "no" of a step (*why*): "not covered", or failed.
+
+    The call's own answer comes first: a later read cannot hide that it
+    differs from the plan. Then the line fails and names *why* too. Only a
+    reason of *not_counted* (the kind of login that MEHO already showed)
+    makes such a line "not covered".
+    """
+    if _good(record.answer, _GOOD_CALL):
+        _check_answer(line, Reply(200, record.reply), "status")
+        if line.result == FAIL:
+            other = None if not_counted is None else not_counted(line)
+            if other is None:
+                line.fail(why)
+                return line
+            why = other
+    return line.not_covered(why)
 
 
 def _check_audit_row(line: Line, row: dict[str, Any]) -> None:

@@ -36,8 +36,8 @@ const approveWaitHelp = "approve answers at once. MEHO saves the decision " +
 	"to the approve is lost on the network, approve reads the request " +
 	"again and prints the state MEHO has. A request that shows secret " +
 	"values (reveal_secret) does not run on the approve: approve says " +
-	"so and names the command the person who asked uses to get the " +
-	"value, and --wait does not wait for it."
+	"so. It runs once, when the person who asked " + showValueStep +
+	" (" + valuePagePath + "), and --wait does not wait for it."
 
 // lostAnswerNote is printed when the answer to the decision was lost and
 // the command read the request again.

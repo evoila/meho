@@ -42,6 +42,10 @@ func viewWaitsForRequester(d *api.ApprovalRequestView) bool {
 		d.ResultState != nil && *d.ResultState == api.ApprovalResultStateNotStarted
 }
 
+// valuePagePath is the path of the value page of a request, as a help text
+// names it: no request is known there, so the id is a placeholder.
+const valuePagePath = "`/ui/secret-values/<id>`"
+
 // showValueStepFor is showValueStep with the value page of the approved
 // reveal id, as the approve answer of the backplane writes it. MEHO returns
 // a secret value only there, for every operation. The command line does not

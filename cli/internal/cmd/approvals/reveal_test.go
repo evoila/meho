@@ -60,6 +60,30 @@ func TestRevealTextsNameOnlyTheButtonOnTheValuePage(t *testing.T) {
 	}
 }
 
+// TestApproveHelpSaysWhenASecretValueRequestRuns: the help of approve does
+// not say that every approval runs the operation at once. For a request
+// that shows secret values it names the button and the path of the value
+// page, with the words of the approve answer.
+func TestApproveHelpSaysWhenASecretValueRequestRuns(t *testing.T) {
+	page := showValueStep + " (`/ui/secret-values/<id>`)"
+	for name, text := range map[string]string{"--in-order": inOrderHelp, "--wait": approveWaitHelp} {
+		if !strings.Contains(text, "the person who asked "+page) {
+			t.Errorf("the %s help must name the value page of the request; got %q", name, text)
+		}
+		for _, gone := range []string{"meho secret", "names the command", "gets the value"} {
+			if strings.Contains(text, gone) {
+				t.Errorf("the %s help must name only the value page, not %q; got %q", name, gone, text)
+			}
+		}
+	}
+	if strings.Contains(inOrderHelp, "it runs the operation at once and has") {
+		t.Errorf("the --in-order help must not say that every step runs at once; got %q", inOrderHelp)
+	}
+	if !strings.Contains(inOrderHelp, "with one exception: approving a request that shows secret values runs nothing") {
+		t.Errorf("the --in-order help must name the exception; got %q", inOrderHelp)
+	}
+}
+
 func TestNoRevealLineWithoutTheFlag(t *testing.T) {
 	for name, flag := range map[string]*bool{"absent": nil, "false": new(bool)} {
 		d := newApprovalView(t, "pending", "")

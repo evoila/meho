@@ -2905,6 +2905,15 @@ for the person who asked, not a run. The code is in
   `status: "waiting_for_requester"` and claims nothing. The answer to the
   approving person holds no value. An `async` approve starts no
   background run. The CLI `meho approvals approve` prints the same.
+  The console says the next step of that answer (`next_step`) to the
+  approver, so the approver can tell the person who asked where to go:
+  the card after an approve (`_run_state.html`, filled by
+  `run_watch._waiting_for_requester`) and the row of the step in the
+  in-order window (`in_order.py`) name the button "Show value" and the
+  value page `/ui/secret-values/<id>` of the request. The text above the
+  list of the in-order window, the question at a dangerous step there,
+  and the help of `meho approvals approve` (`--in-order`, `--wait`) say
+  that approving such a request runs nothing, and when it runs.
 - **The request view says so too.** `ApprovalRequestView.waits_for_requester`
   is `true` for such a request (`waits_for_requester`). When the answer to
   `meho approvals approve --wait` is lost on the network, the CLI reads
@@ -6213,7 +6222,11 @@ For example: write a secret, then run a build that reads it.
 
 - **Approve runs the operation at once.** This is true on every human
   surface: REST `/approve` and `/decide`, the CLI, and the console. There
-  is no "approve now, run later".
+  is no "approve now, run later". One kind of request is different: a
+  request that waits for the person who asked (it shows secret values, or
+  its answer has a field only the caller gets). Approving it runs
+  nothing; see "An approved secret reveal runs when the person who asked
+  fetches it" above.
 - **Each request stands alone.** The queue has no idea that one request
   depends on another. No order is stored on the row. Nothing stops a
   person from approving step 3 before step 1. Step 3 then runs first and

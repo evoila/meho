@@ -442,12 +442,25 @@ func TestInOrderSecretReadWaitingForRequesterGoesOn(t *testing.T) {
 		{status: "pending", level: "dangerous", dispatch: dispatchWaitingForRequester, reveal: true},
 		{status: "pending", level: "caution", dispatch: "ok"},
 	}
-	rec, stdout, _, err := runInOrderWithMock(t, rows, yesAll, true)
+	rec, stdout, stderr, err := runInOrderWithMock(t, rows, yesAll, true)
 	if err != nil {
 		t.Fatalf("in-order run: %v", err)
 	}
 	if len(rec.decided) != 2 {
 		t.Fatalf("decided: got %v want both steps", rec.decided)
+	}
+	// The question before each step says when the step runs.
+	for _, want := range []string{
+		"Step 1 of 2 is dangerous. Approving it runs nothing. It runs once, when the person who asked " +
+			showValueStep + " (`/ui/secret-values/" + inOrderID(1) + "`).",
+		"Step 2 of 2 is caution. Approving it runs it at once.",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr missing %q:\n%s", want, stderr)
+		}
+	}
+	if strings.Contains(stderr, "Step 1 of 2 is dangerous. Approving it runs it at once.") {
+		t.Errorf("the question of a step that shows secret values must not say it runs at once:\n%s", stderr)
 	}
 	var res inOrderResult
 	if jerr := json.Unmarshal([]byte(stdout), &res); jerr != nil {

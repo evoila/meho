@@ -22,9 +22,8 @@ agent's own wait) and every re-run check:
   level is higher than the card's ``safety_level`` and is ``destructive``,
   or is ``dangerous`` and the person who approved may not approve that
   level, nothing runs: the approval does not cover it (rule
-  ``level_rose_since_approval``). A card with no ``safety_level``, and a
-  card made before the two levels were stamped (no ``registered_level``),
-  skip this check.
+  ``level_rose_since_approval``). A card with no ``safety_level`` skips
+  this check.
 * **The grants of an agent that asked**, and of the acting agent of a
   hosted agent run: a ``deny`` grant, or no grant while
   ``AGENT_GRANT_REQUIRED`` is ``on``, refuses the run.
@@ -129,8 +128,7 @@ class ApprovedRun:
     op_id: str
     #: The risk level stamped on the request when it was made.
     approved_level: str | None
-    #: The level in force on the approval card (its ``safety_level``), or ``None``
-    #: for a card made before the two levels were stamped (no ``registered_level``).
+    #: The level in force on the approval card (its ``safety_level``), or ``None``.
     approved_in_force: str | None = None
     #: True when an agent, a service login or a hosted agent run asked.
     machine: bool = False
@@ -159,11 +157,7 @@ def _approved_run_of(request: ApprovalRequest) -> ApprovedRun:
     """The fields of *request* the rights check reads."""
     from meho_backplane.operations.approval_queue import registered_level
 
-    effect = request.proposed_effect or {}
-    # A card stamped with both levels holds the level in force in ``safety_level``.
-    # On a card made before that, ``safety_level`` was the row's own level, so it
-    # has no level in force to compare with.
-    in_force = effect.get("safety_level") if "registered_level" in effect else None
+    in_force = (request.proposed_effect or {}).get("safety_level")
     # The row's level at the request: the check compares it with the row's level now.
     return ApprovedRun(
         request_id=request.id,
@@ -322,8 +316,8 @@ async def _level_in_force_refusal(
     same rule as in :func:`_risk_refusal` (:func:`_rise_covered`): a rise
     to ``destructive`` is refused, a rise to ``dangerous`` is refused when
     the person who approved may not approve that level, and a rise to
-    ``caution`` resumes. A card with no level in force (see
-    :func:`_approved_run_of`) is not checked here.
+    ``caution`` resumes. A card with no ``safety_level`` is not checked
+    here.
     """
     from meho_backplane.operations.call_level import call_level
     from meho_backplane.operations.decide_call import _card_level

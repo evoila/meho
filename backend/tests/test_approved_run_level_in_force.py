@@ -6,10 +6,10 @@
 The whole path: the real ``dispatch`` makes the call wait, an Operator
 approves it, an admin then marks the target "high risk", and the call
 resumes. The made-up operation is a connector package operation that
-leaves out facts and carries the approval mark. The floor of such an
-operation lifts its level in force from ``caution`` to ``dangerous``, and
-its approval card keeps ``caution``: an Operator approves it. On a target
-marked high risk the same call is ``destructive``.
+declares all nine facts and carries the approval mark. Its level in force
+is ``caution``, and its approval card says ``caution``: an Operator
+approves it. On a target marked high risk the same call is
+``destructive``.
 
 At the resume MEHO stamps the card a call made now would get, with the same
 functions as the park, and compares it with the card.
@@ -392,56 +392,6 @@ async def test_agent_wait_with_a_card_with_no_level_keeps_todays_check() -> None
 
     assert envelope["status"] == "ok", envelope
     assert len(_RUNS) == 1
-
-
-async def _drop_registered_level(request_id: uuid.UUID) -> None:
-    """The card as one made before the two levels: only ``safety_level``, the row's level."""
-    async with get_sessionmaker()() as session:
-        request = await session.get(ApprovalRequest, request_id)
-        assert request is not None
-        effect = dict(request.proposed_effect or {})
-        effect.pop("registered_level", None)
-        request.proposed_effect = effect
-        await session.commit()
-
-
-@pytest.mark.usefixtures("op")
-async def test_agent_wait_with_a_card_from_before_the_two_levels_keeps_todays_check() -> None:
-    """An old card's ``safety_level`` is the row's level, not a level in force.
-
-    After the "high risk" mark the call's level in force is ``destructive``,
-    but the card holds no level in force to compare with. Only the row's own
-    level counts, and it did not change: the call runs.
-    """
-    await _grant(_OP, "needs-approval")
-    request_id = await _park(_operator())
-    await _approve(request_id)
-    await _drop_registered_level(request_id)
-    await _mark_high_risk()
-
-    envelope = await _agent_wait(request_id)
-
-    assert envelope["status"] == "ok", envelope
-    assert len(_RUNS) == 1
-
-
-@pytest.mark.usefixtures("op")
-async def test_agent_wait_with_a_card_from_before_the_two_levels_is_refused_when_its_row_rose() -> (
-    None
-):
-    """An old card is no way around the row-level check: a row that rose is refused."""
-    await _grant(_OP, "needs-approval")
-    request_id = await _park(_operator())
-    await _approve(request_id)
-    await _drop_registered_level(request_id)
-    await _raise_row("destructive")
-
-    envelope = await _agent_wait(request_id)
-
-    assert envelope["status"] == "denied", envelope
-    assert envelope["extras"]["reason_code"] != LEVEL_ROSE_SINCE_APPROVAL
-    assert "is now 'destructive', higher than the approved one" in envelope["extras"]["reason"]
-    assert _RUNS == []
 
 
 #: A rise after the approval, as main decides it for the row's own level:

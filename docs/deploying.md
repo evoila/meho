@@ -872,6 +872,16 @@ each lives inline in
 - **`API_DOCS_ENABLED`** (via `extraEnv`) — the API docs pages
   (`/openapi.json`, `/docs`, `/redoc`) are off unless this is `true`. They
   need no login, so turn them on only on an instance where that is fine.
+- **`TOPOLOGY_ESTATE_GRAPH`** (via `extraEnv`, default `false`) — off by
+  default. When set to `true`, turns on identity indexing and cross-target
+  auto-stitching during topology refresh, the Proxmox and Keycloak topology
+  populators, the `meho_topology_refresh` tool, the `query_topology`
+  `search` / `inspect` / `impact` reads, passive read-operation harvesting
+  (safe, non-credential, non-revealed reads only), MCP sensor topology-node
+  binding inputs and `graph_node_id` output, `topology_impact` notes on
+  `preview_operation`, and the affected-systems note in the approval review
+  window. While `false`, none of these run and existing tool lists and
+  answers stay unchanged. See `docs/codebase/topology.md`.
 - **`probes.startup`** — the first-boot startup probe (900s budget). Clear
   it to opt out on a fast cluster where op-catalog registration + fastembed
   preload finish inside the liveness `initialDelaySeconds`.

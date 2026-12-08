@@ -153,6 +153,7 @@ class RerunRefusal(StrEnum):
     OBJECT_CHANGED = "object_changed"
     MULTI_STEP_RUN = "multi_step_run"
     RISK_RAISED = "risk_raised"
+    LEVEL_ROSE = "level_rose_since_approval"
 
 
 _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
@@ -174,6 +175,9 @@ _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
     ),
     RerunRefusal.RISK_RAISED: (
         "the risk level of the operation went up, and the approval does not cover it"
+    ),
+    RerunRefusal.LEVEL_ROSE: (
+        "the risk level of this call rose since it was approved, so the approval does not cover it"
     ),
 }
 
@@ -549,11 +553,13 @@ async def _rights_refusal(
                 target=target,
             )
     if refusal is not None and refusal.new_approval:
+        # A refusal with its own rule id names it; the others are ``risk_raised``.
+        why = RerunRefusal(refusal.rule or RerunRefusal.RISK_RAISED.value)
         return await _refuse(
             operator,
             request,
-            RerunNeedsNewApprovalError(request.id, RerunRefusal.RISK_RAISED),
-            code=RerunRefusal.RISK_RAISED.value,
+            RerunNeedsNewApprovalError(request.id, why),
+            code=why.value,
             status=_CONFLICT_STATUS_CODE,
             reason=refusal.reason,
         )

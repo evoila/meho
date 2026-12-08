@@ -32,6 +32,7 @@ from sqlalchemy import select
 from meho_backplane.auth.delegation import actor_delegation
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.registry import clear_registry
+from meho_backplane.connectors.vault.ops_auth_approle_secret_id import check_secret_id_store
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor
 from meho_backplane.main import app
@@ -39,7 +40,13 @@ from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.mcp.tools import _operation_recall
 from meho_backplane.mcp.tools._operation_recall import with_recall
 from meho_backplane.middleware import verify_jwt_and_bind
-from meho_backplane.operations import DispatchChild, dispatch, reset_dispatcher_caches
+from meho_backplane.operations import (
+    DispatchChild,
+    _validate,
+    dispatch,
+    register_typed_operation,
+    reset_dispatcher_caches,
+)
 from meho_backplane.operations import _audit as audit_module
 from meho_backplane.operations.meta_tools import call_operation, call_operation_with_approval
 from meho_backplane.operations.reveal_console_only import (
@@ -53,9 +60,11 @@ from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION
 from meho_backplane.settings import get_settings
 from tests._reveal_fetch_helpers import (
     CONNECTOR_ID,
+    MINT_OP,
     PLAIN_OP,
     READ_OP,
     SECRET_VALUE,
+    _embedding_service,
     register_plain_read,
     register_vault_read,
 )
@@ -214,6 +223,65 @@ async def test_an_mcp_call_with_reveal_secret_is_refused(
     await _assert_refused_once(
         response.json()["result"]["structuredContent"], op_id, agent=kind is PrincipalKind.AGENT
     )
+
+
+#: The params of each run of :func:`_makes_a_credential`.
+_CREDENTIAL_RUNS: list[dict[str, Any]] = []
+
+#: Params that pass the params check of :data:`MINT_OP`: a role, and the
+#: Vault KV place for the new SecretID.
+_MINT_PARAMS: dict[str, Any] = {"role_name": "app", "store": {"vault_kv": {"path": "app/approle"}}}
+
+
+async def _makes_a_credential(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    """Stand-in for an operation that changes something: it makes a new credential."""
+    _CREDENTIAL_RUNS.append(params)
+    return {"data": {"secret_id": SECRET_VALUE}}
+
+
+@_KINDS
+@pytest.mark.usefixtures("reads")
+async def test_a_changing_call_with_reveal_secret_is_refused_and_does_not_run(
+    client: TestClient, kind: PrincipalKind
+) -> None:
+    """The refusal is true for an operation that changes something: it did not run."""
+    _CREDENTIAL_RUNS.clear()
+    await register_typed_operation(
+        product="vault",
+        version="1.x",
+        impl_id="vault",
+        op_id=MINT_OP,
+        handler=_makes_a_credential,
+        summary="Make a new AppRole secret ID.",
+        description="Make a new AppRole secret ID.",
+        parameter_schema={
+            "type": "object",
+            "properties": {"role_name": {"type": "string"}, "store": {"type": "object"}},
+            "required": ["role_name", "store"],
+            "additionalProperties": False,
+        },
+        when_to_use=None,
+        embedding_service=_embedding_service(),
+    )
+    # The operation keeps its own params check, and the params of the call pass it.
+    assert _validate._PARAMS_CHECKS[MINT_OP] is check_secret_id_store
+    assert _validate.params_check_errors(MINT_OP, _MINT_PARAMS) == []
+    _Caller.operator = _as(kind)
+
+    response = client.post(
+        "/api/v1/operations/call",
+        json={
+            "connector_id": CONNECTOR_ID,
+            "op_id": MINT_OP,
+            "params": {**_MINT_PARAMS, "reveal_secret": True},
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    await _assert_refused_once(response.json(), MINT_OP, agent=kind is PrincipalKind.AGENT)
+    assert _CREDENTIAL_RUNS == []
 
 
 @pytest.mark.usefixtures("reads")

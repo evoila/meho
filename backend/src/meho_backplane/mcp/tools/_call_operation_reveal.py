@@ -66,9 +66,9 @@ from meho_backplane.operations.approved_reveal import (
     RevealFetchRefusedError,
     fetch_approved_reveal,
     refuse_reveal_outside_limit,
-    reveal_fetch_window,
 )
 from meho_backplane.operations.deny_reasons import CONNECTOR_NOT_ALLOWED
+from meho_backplane.operations.reveal_console_only import REVEAL_RULE_TEXT
 from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice
 
@@ -90,41 +90,24 @@ _PROPERTY: Final[dict[str, Any]] = {
     "type": "string",
     "format": "uuid",
     "description": (
-        "Only to get the value of your own approved call with "
-        "`reveal_secret: true`: its `extras.approval_request_id`. Send only "
-        "`connector_id`, `op_id` and this. MEHO runs the approved call once "
-        "and returns the value. A second call is refused."
+        "The `extras.approval_request_id` of your own approved request with "
+        "`reveal_secret: true`. A call with it is refused and runs nothing. " + REVEAL_RULE_TEXT
     ),
 }
-
-
-def _fetch_text() -> str:
-    minutes = max(1, int(reveal_fetch_window().total_seconds()) // 60)
-    return (
-        "\n\nA call with `reveal_secret: true` on a secret read waits for a "
-        "second person's approval, and the approval runs nothing. After the "
-        "approval, call again with the same `connector_id` and `op_id` and "
-        "`approval_request_id`: the call runs once and returns the value. "
-        f"This works within {minutes} minutes of the approval, only for the "
-        "person who asked."
-    )
 
 
 def reveal_fetch_for_settings(definition: ToolDefinition) -> ToolDefinition:
     """Return ``call_operation`` with the fetch input and its text while the switch is on.
 
+    The text of the input says that a call with it is refused, and the rule
+    (:data:`~meho_backplane.operations.reveal_console_only.REVEAL_RULE_TEXT`).
     With ``MCP_REVEAL_FETCH`` off, *definition* comes back unchanged.
     """
     if not get_settings().mcp_reveal_fetch:
         return definition
     schema = definition.inputSchema
     properties = {**schema.get("properties", {}), APPROVAL_REQUEST_ID: _PROPERTY}
-    return definition.model_copy(
-        update={
-            "description": definition.description + _fetch_text(),
-            "inputSchema": {**schema, "properties": properties},
-        }
-    )
+    return definition.model_copy(update={"inputSchema": {**schema, "properties": properties}})
 
 
 def _refused(op_id: str, request_id: uuid.UUID, error_code: str, message: str) -> dict[str, Any]:

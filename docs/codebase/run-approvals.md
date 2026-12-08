@@ -284,8 +284,12 @@ Secret or cannot be read. The rule is the one of the standing grants
   writes or makes a credential. A run approval never covers it: each call
   waits for a person" (`operations/run_approval_notes.py`). For a
   `credential_use` operation it says "uses a credential" in place of
-  "reads, writes or makes a credential". For `vault.kv.read` the reason is "reads a credential. A run approval never
-  covers it: each call with reveal_secret waits for a person". A read
+  "reads, writes or makes a credential". For `vault.kv.read` the note is
+  about a call with `reveal_secret` only. It says that a run approval
+  never covers such a call, that over a token, the command line or MCP
+  the call is refused before any approval request exists (it does not
+  wait), the one sentence about secret values, and that a call from the
+  web console waits for a person. A read
   that returns no secret value gets no note. Request answers have an empty
   list. The list, revoke and end routes leave the field `null`, because
   they look up no operation.

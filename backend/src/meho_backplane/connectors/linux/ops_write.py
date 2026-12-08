@@ -1974,11 +1974,12 @@ _FILE_WRITE_OP = LinuxOp(
         "rollback. A backup that cannot be made before the write is an error "
         "and the file is not changed. When the saved copy cannot be put in its "
         "place after a passed check, the new content stays and the call is an "
-        "error that names the saved copy of the old content if it is still "
-        "there, and says so when it is gone. "
+        "error. It says that a file whose name starts with "
+        f"{_KEEP_PREFIX} holds the old content, in the folder where the write "
+        "started, or that this saved copy is gone. It gives only this start of "
+        "the name. "
         "When validate fails and the old content cannot be put back, the call "
-        "is an error of the same kind: it names the saved copy if it is still "
-        "there, and says so when it is gone. The content is never "
+        "is an error that says the same about the saved copy. The content is never "
         "echoed."
     ),
     parameter_schema={

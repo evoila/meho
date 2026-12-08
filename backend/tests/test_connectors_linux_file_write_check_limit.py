@@ -488,5 +488,12 @@ def test_the_description_says_the_time_limit_and_the_wait_for_the_lock() -> None
     assert "validate_command may run for 40 seconds" in description
     assert "one may still run on the host" in description
     assert "waits up to 5 seconds for the lock of the host" in description
-    assert "names the saved copy" in description
-    assert "says so when it is gone" in description
+
+
+def test_the_description_says_what_the_error_gives_about_the_saved_copy() -> None:
+    """The same words as in the error: the start of the name of the copy, not its full name."""
+    description = " ".join(ops_write._FILE_WRITE_OP.description.split())
+
+    assert f"It says that {_KEPT_WORDS}" in description
+    assert "or that this saved copy is gone" in description
+    assert "It gives only this start of the name" in description

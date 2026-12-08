@@ -180,6 +180,13 @@ Two artifacts ship in the backend image:
 
 ### Local dev workflow
 
+To open the console with a login, use `backend/dev/run.sh`, as described
+in [Run the web console](../../backend/README.md#run-the-web-console).
+It runs the two commands below for you, migrates the database first and
+adds a dev login. The app started below has no dev login: `/ui/` pages
+send you to the Keycloak login, which fails with
+`ui_oauth_not_configured` unless a Keycloak client is set up.
+
 The same standalone CLI runs locally in watch mode alongside
 `uvicorn --reload`:
 

@@ -138,7 +138,9 @@ change is almost always a stale process, not broken code.**
 
 A second, related failure: `dev.db` drifting behind `main`. The symptom
 is an `OperationalError` naming a column that exists in the models and
-not in the database. `alembic upgrade head` is always the fix.
+not in the database. `backend/dev/run.sh` migrates the database on every
+start, so restart it after you pull; see
+[Run the web console](../../backend/README.md#after-you-pull-or-switch-branches).
 
 ### Six DaisyUI classes compile to nothing
 

@@ -11,9 +11,12 @@ stands for each risk level and each rule, and which logins make the calls.
 
 For each case and each way in, it checks the answer (runs, waits,
 refused), who may approve, and the audit row (the rule and the kind of
-caller). A line passes only when every check it expects was made. It
-writes one result line per case and way, prints a short summary, and at
-the end rejects every request of this run that may still wait.
+caller). Who may approve is checked on the explain lines and by the "who
+approves" cases: a preview answer has no list of who may approve, so a
+preview line compares none. A line passes only when every check it expects
+was made. It writes one result line per case and way, prints a short
+summary, and at the end rejects every request of this run that may still
+wait.
 
 It rejects only a request whose ID came back from its own call in this run
 and that carries that call's work reference; a read afterwards must show
@@ -1801,17 +1804,19 @@ def _mark(line: Line, why: str) -> Line:
 
 
 def _expected_of(expect: dict[str, Any], way: str) -> dict[str, Any]:
-    """What one way in can show: a call its audit row, a preview and explain who approves.
+    """What one way in can show: a call its audit row, explain who approves.
 
-    For a case that names a level in force, a preview and explain also show
-    that level and the rule, but only in the reason text of an answer that
-    waits. A preview shows the registered level (``safety_level``).
+    A preview answer has no list of who may approve, so a preview line
+    expects none. For a case that names a level in force, a preview and
+    explain also show that level and the rule, but only in the reason text
+    of an answer that waits. A preview shows the registered level
+    (``safety_level``).
     """
     keep = ["answer"]
     if way in ("rest", "mcp_call", "console"):
         keep += ["rule", "caller_kind"]
     else:
-        keep += ["approvers"]
+        keep += ["approvers"] if way == "explain" else []
         keep += ["level", "rule"] if "level" in expect and expect["answer"] == "wait" else []
         keep += ["registered"] if way == "mcp_preview" else []
     return {k: expect[k] for k in keep if k in expect}
@@ -1869,7 +1874,10 @@ def _proven_or_differs(line: Line, case: dict[str, Any], request: str) -> Line:
 
 
 def _check_answer(line: Line, reply: Reply, key: str) -> Line:
-    """Compare the answer, and who approves when the reply shows it.
+    """Compare the answer, and who approves when the line expects it.
+
+    Only an explain line expects who approves. The field ``approvers`` of
+    any other reply is not read.
 
     Only shaped fields of the reply go into the line (:func:`shape`).
     """
@@ -1883,16 +1891,16 @@ def _check_answer(line: Line, reply: Reply, key: str) -> Line:
         # Only MEHO's own error code, from its fixed list: never the error text.
         code = _error_code(body)
         line.fail(f"expected {line.expected['answer']}, got {line.got['answer']} {code}".strip())
-    shown = body.get("approvers")
-    if isinstance(shown, dict):
-        # Explain names the roles of the approve rule; the cases name group kinds.
-        roles = shown.get("roles")
-        shown = (
-            [GROUP_OF_ROLE.get(r, r) if isinstance(r, str) else r for r in roles]
-            if isinstance(roles, list)
-            else None
-        )
     if "approvers" in line.expected and line.got["answer"] == "wait":
+        shown = body.get("approvers")
+        if isinstance(shown, dict):
+            # Explain names the roles of the approve rule; the cases name group kinds.
+            roles = shown.get("roles")
+            shown = (
+                [GROUP_OF_ROLE.get(r, r) if isinstance(r, str) else r for r in roles]
+                if isinstance(roles, list)
+                else None
+            )
         if not isinstance(shown, list):
             line.fail("the answer shows no list of who may approve")
             return line

@@ -343,7 +343,7 @@ class FakeInstall:
         self.preview_status: dict[str, str] = {}
         #: The tenants of each login (default: the one made-up tenant).
         self.tenants: dict[str, set[str]] = {}
-        #: A value the preview shows as the only approver group.
+        #: A value explain shows as the only approver group.
         self.approvers_echo = ""
         #: The status every MCP preview answers with HTTP 200.
         self.mcp_preview_status = ""
@@ -530,9 +530,6 @@ class FakeInstall:
                 return level
         return next((lvl for op, lvl in RULE_OPS.values() if op == op_id), None)
 
-    def approvers(self, level: str, column: str) -> list[str]:
-        return cases_module._approvers(PLAN, level, _relation_kind(column))
-
     def approver_roles(self, level: str, column: str) -> list[str]:
         """The roles explain names for a request at *level*: the plan's, the lowest first."""
         relation = _relation_kind(column)
@@ -671,12 +668,7 @@ class FakeInstall:
             "safety_level": level,
             "policy_verdict": verdict,
             "preview_hash": f"hash-{level}",
-            "approvers": self.approvers(level, self.column_of(login)) if answer == "wait" else [],
         }
-        if self.no_approvers:
-            del reply["approvers"]
-        elif self.approvers_echo and answer == "wait":
-            reply["approvers"] = [self.approvers_echo]
         return {**reply, **self.override.get("preview", {})}
 
     def call(
@@ -751,8 +743,11 @@ class FakeInstall:
             return {"status": "error"}
         answer = _answer(level, column)
         reply: dict[str, Any] = {"status": "ok", "answer": answer}
-        if answer == "wait":
-            reply["approvers"] = {"roles": self.approver_roles(level, column), "rule": None}
+        if answer == "wait" and not self.no_approvers:
+            roles = self.approver_roles(level, column)
+            if self.approvers_echo:
+                roles = [self.approvers_echo]
+            reply["approvers"] = {"roles": roles, "rule": None}
         return reply
 
     def approval(self, request: str, reader: str) -> tuple[int, Any]:

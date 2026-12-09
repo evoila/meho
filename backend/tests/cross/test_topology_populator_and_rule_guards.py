@@ -138,9 +138,9 @@ _ALLOWED_HANDLERS: dict[_AllowedHandler, str] = {
         "a read of MEHO's own settings; no call to a system in the try"
     ),
     _AllowedHandler("connectors/bind9/topology.py", "_read_zone", "UnicodeDecodeError"): (
-        "a file that is not text is skipped and reported as skipped (not_text). A refused "
-        "read whose error text is not UTF-8 ends here too and gets the same reason; the "
-        "zone is still reported as skipped."
+        "Known fault, Bug #8053: a zone that is skipped (text that is not UTF-8, or a read "
+        "that is not allowed) loses its known records in the refresh. This entry goes when "
+        "that Bug is fixed."
     ),
 }
 

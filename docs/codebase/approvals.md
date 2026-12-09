@@ -3030,7 +3030,8 @@ for the person who asked, not a run. The code is in
   or ended with an error, the stored run result
   (`GET /api/v1/approvals/{id}/result`), the request view, and the same
   call without `reveal_secret`. A person's `reveal_secret: true` on a
-  plain read runs at once, with no approval, and says no-store too.
+  plain read, sent from a value page of the web console, runs at once,
+  with no approval, and says no-store too.
   Tests: `tests/test_approval_reveal_no_store.py`, `tests/test_ui_vault.py`,
   `tests/test_ui_operations.py`, `tests/test_ui_secret_values.py`,
   `tests/test_mcp_approved_secret_request.py`.
@@ -3145,7 +3146,8 @@ for the person who asked, not a run. The code is in
   - Every stored copy of the answer holds the fixed mark in place of the
     caller-only field. Tests: `tests/test_secret_broker_handoff.py`.
 - **Tied to the request.** Only the person who sent the request, in the
-  same tenant, may fetch (403 / 404). The stored params must still match
+  same tenant, may fetch. The value page answers `404` to anyone else.
+  The stored params must still match
   the stored hash (`reveal_params_changed`), and the usual checks of an
   approved run hold (same release, same target, same preview).
 - **MEHO keeps no value.** The run result stored on the request
@@ -3170,8 +3172,9 @@ for the person who asked, not a run. The code is in
   claim) for the fetch that won it, written in the same transaction as the
   claim, `already_used` for a fetch that lost it,
   `run_failed` when the run raised before the claim.
-- A refused fetch answers 409 with `detail` `reveal_<code>: <message>`.
-  Codes: `not_a_reveal`, `not_approved`, `already_used`,
+- A refused fetch shows its message on the value page and no value.
+  The `secret_value.web_console` audit row of the try names the code as
+  its `reason`. Codes: `not_a_reveal`, `not_approved`, `already_used`,
   `window_passed`, `params_changed`.
 
 ### Reading a long script, page by page

@@ -2176,7 +2176,7 @@ switch off both columns stay empty and the line is not shown.
 
 ### Approver routing (`POLICY_APPROVER_ROUTING`)
 
-Off by default (the Helm chart has no key for it). With it on, a
+Off by default (Helm `config.policy.approverRouting`). With it on, a
 customer can send approvals to the right team: for example only
 MEHO-Operators and MEHO-Admins approve network changes. The rules are
 the `routing` section of the policy file ([policy.md](policy.md)). The
@@ -5499,8 +5499,8 @@ CLI) the token must prove it:
   token approves; only the console can.
 - **The approval window.** The token's `auth_time` claim
   (`Operator.auth_time`) must be no older than
-  `FRESH_SIGN_IN_MAX_AGE_SECONDS` (default 900 = 15 minutes; the chart
-  has no key for it). It uses the shared
+  `FRESH_SIGN_IN_MAX_AGE_SECONDS` (default 900 = 15 minutes, chart
+  `config.freshSignInMaxAgeSeconds`). It uses the shared
   `has_fresh_sign_in` in `auth/fresh_sign_in.py` (see
   [Operator overrides and the fresh sign-in check](#operator-overrides-and-the-fresh-sign-in-check-4711)).
   The window counts from the sign-in: a refreshed token keeps the time of

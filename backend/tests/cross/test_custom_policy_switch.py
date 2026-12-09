@@ -455,22 +455,45 @@ _OLD_HELPERS = {"classification_enabled", "shadow_enabled"}
 _SWITCH_FREE = ("api", "mcp", "ui", "connectors/policy", "features.py", "health.py")
 
 
-def _old_imports(source: str) -> list[str]:
-    """Each import of an old module or an old helper in *source*, as ``<line>: <name>``."""
+def _named_module(node: ast.ImportFrom, package: str) -> str:
+    """The full name of the module *node* imports from.
+
+    A relative import (``from ..policy import switches``) counts from
+    *package*, the package of the file that holds it: one dot is the
+    package itself, each further dot is one package up.
+    """
+    if not node.level:
+        return node.module or ""
+    parts = package.split(".") if package else []
+    parts = parts[: max(len(parts) - (node.level - 1), 0)]
+    return ".".join([*parts, *([node.module] if node.module else [])])
+
+
+def _old_imports(source: str, package: str = "") -> list[str]:
+    """Each import of an old module or an old helper in *source*, as ``<line>: <name>``.
+
+    *package* is the package of the file, for its relative imports.
+    """
     found: list[str] = []
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
             found += [f"{node.lineno}: {name}" for name in names if name in _OLD_MODULES]
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            if node.module in _OLD_MODULES:
-                found.append(f"{node.lineno}: {node.module}")
+        elif isinstance(node, ast.ImportFrom):
+            module = _named_module(node, package)
+            if module in _OLD_MODULES:
+                found.append(f"{node.lineno}: {module}")
                 continue
             for alias in node.names:
-                full = f"{node.module}.{alias.name}"
+                full = f"{module}.{alias.name}"
                 if full in _OLD_MODULES or alias.name in _OLD_HELPERS:
                     found.append(f"{node.lineno}: {full}")
     return found
+
+
+def _package_of(path: Path) -> str:
+    """The package of the source file *path*, as ``meho_backplane.api.v1``."""
+    return ".".join(path.parent.relative_to(_SRC.parent).parts)
 
 
 def _switch_free_files() -> list[Path]:
@@ -512,6 +535,46 @@ def test_the_import_search_skips_other_imports_and_texts(source: str) -> None:
     assert _old_imports(source) == []
 
 
+@pytest.mark.parametrize(
+    ("source", "package"),
+    [
+        ("from ...policy.switches import custom_policy_on", "meho_backplane.api.v1"),
+        ("from ...policy import switches", "meho_backplane.api.v1"),
+        ("from ... import sandbox_mode", "meho_backplane.api.v1"),
+        ("from ...sandbox_mode import sandbox_mode_active", "meho_backplane.mcp.tools"),
+        ("from .. import sandbox_mode", "meho_backplane.ui"),
+        ("from . import sandbox_mode", "meho_backplane"),
+        ("from .sandbox_mode import sandbox_mode_active", "meho_backplane"),
+        ("from ..policy.switches import classification_on", "meho_backplane.connectors"),
+        ("def f():\n    from ...policy import switches", "meho_backplane.connectors.policy"),
+        ("from ...policy.store import classification_enabled", "meho_backplane.api.v1"),
+        ("from ..shadow import shadow_enabled", "meho_backplane.policy.sub"),
+    ],
+)
+def test_the_import_search_finds_a_relative_import(source: str, package: str) -> None:
+    assert _old_imports(source, package)
+
+
+@pytest.mark.parametrize(
+    ("source", "package"),
+    [
+        # One package too high or too low: another module with the same last name.
+        ("from .. import sandbox_mode", "meho_backplane.api.v1"),
+        ("from .policy import switches", "meho_backplane.api"),
+        ("from ...policy import store", "meho_backplane.api.v1"),
+        ("from . import yolo_mode", "meho_backplane"),
+    ],
+)
+def test_the_import_search_skips_other_relative_imports(source: str, package: str) -> None:
+    assert _old_imports(source, package) == []
+
+
+def test_the_package_of_a_file_is_its_folder() -> None:
+    assert _package_of(_SRC / "features.py") == "meho_backplane"
+    assert _package_of(_SRC / "api" / "v1" / "policy.py") == "meho_backplane.api.v1"
+    assert _package_of(_SRC / "api" / "v1" / "__init__.py") == "meho_backplane.api.v1"
+
+
 def test_the_search_reads_every_folder_of_the_list() -> None:
     files = _switch_free_files()
     for name in _SWITCH_FREE:
@@ -524,6 +587,6 @@ def test_api_mcp_console_and_health_import_no_switch_and_no_sandbox_mode() -> No
     found = [
         f"{path.relative_to(_SRC)}:{line}"
         for path in _switch_free_files()
-        for line in _old_imports(path.read_text(encoding="utf-8"))
+        for line in _old_imports(path.read_text(encoding="utf-8"), _package_of(path))
     ]
     assert found == [], "these files decide nothing by a switch or by sandbox mode"

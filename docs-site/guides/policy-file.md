@@ -103,8 +103,8 @@ classifications:
 ## Who approves: routing
 
 The `routing` section says which login groups may approve a change that
-waits. It needs the setting `CUSTOM_POLICY` or `POLICY_APPROVER_ROUTING`,
-both off by default. The Helm chart has no key for them.
+waits. It needs the setting `CUSTOM_POLICY` or `POLICY_APPROVER_ROUTING`
+(Helm `config.policy.approverRouting`), both off by default.
 Either setting turns on both parts: the bindings at sign-in (next section) and the routing at the
 click.
 
@@ -326,7 +326,7 @@ bindings:
 !!! note "Off by default"
 
     Bindings count only while the setting `CUSTOM_POLICY` or
-    `POLICY_APPROVER_ROUTING` is on. You can
+    `POLICY_APPROVER_ROUTING` (Helm `config.policy.approverRouting`) is on. You can
     import a file with `bindings` while both are off: the bindings take
     effect when one of them goes on.
 
@@ -750,7 +750,7 @@ Not checked: idempotency_key, connector_resolution
 !!! note "The policy evaluator is off by default"
 
     The lines about the policy evaluator need the setting `CUSTOM_POLICY`
-    or `POLICY_ENGINE_SHADOW`. With either on, the evaluator works out its own answer next to today's checks, and
+    or `POLICY_ENGINE_SHADOW` (Helm `config.policy.engineShadow`). With either on, the evaluator works out its own answer next to today's checks, and
     explain lists every rule it matched, in order. Only the `always_wait`
     step carries a place in the policy file (for example
     `file:classifications[1]`). The other classification entries that

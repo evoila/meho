@@ -16,8 +16,8 @@ uses it for approver routing, for the rule on audit rows and for
 Before the evaluator decides anything, it must prove that it gives
 today's answers. That is **shadow mode**:
 
-- Switch: `POLICY_ENGINE_SHADOW`. **Off by default.** The Helm chart has
-  no key for it, and `/ready` does not show it.
+- Switch: `POLICY_ENGINE_SHADOW` (Helm `config.policy.engineShadow`).
+  **Off by default.** `/ready` does not show it.
 - With the switch **off**, the evaluator does not run.
 - With the switch **on**, the evaluator works out its own answer after
   today's checks. Each compare adds one to

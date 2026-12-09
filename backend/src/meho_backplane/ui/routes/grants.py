@@ -236,6 +236,7 @@ async def _index(
         principal_sub=principal or None,
         include_expired=include_expired,
         include_revoked=include_revoked,
+        include_delete_grants=False,
         limit=limit + 1,
         offset=service_offset,
     )

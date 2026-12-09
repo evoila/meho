@@ -98,17 +98,20 @@ func newEditOpCmd() *cobra.Command {
 			"A tenant admin's change applies to their own tenant; a platform\n" +
 			"admin's change to a built-in connector applies to the whole install.\n\n" +
 			"Turning approval off (--no-requires-approval on an operation whose\n" +
-			"code requires approval) needs platform_admin, a --reason, and a\n" +
-			"fresh sign-in: run `meho login` and retry within five minutes. It is\n" +
+			"code requires approval) needs platform_admin and a --reason. It is\n" +
 			"never allowed for a destructive operation. List these operations\n" +
 			"with `meho connector overrides --reduced-approval`.\n\n" +
 			"A reason never holds a secret. MEHO refuses a --reason that looks\n" +
 			"like a secret and writes nothing.\n\n" +
-			"A change of --safety or\n" +
-			"approval does not run at once. It waits until an admin approves it in\n" +
-			"the web console; a platform admin approves turning approval off. The\n" +
-			"command prints the approval request id. The other flags of the same\n" +
-			"command wait with it.\n\n" +
+			"A change of --safety or approval does not run at once. MEHO checks the\n" +
+			"request, and then it waits until an admin approves it in the web\n" +
+			"console. Only a platform admin approves turning approval off or a\n" +
+			"change for the whole install. The command prints the approval request\n" +
+			"id. The other flags of the same command wait with it. The request\n" +
+			"needs no new sign-in: the click in the web console is the proof. Only\n" +
+			"a person can ask: MEHO refuses an agent or service login. The change\n" +
+			"is for the tenant you are signed in to; MEHO refuses a request that\n" +
+			"names another tenant (403).\n\n" +
 			"--category and --label set the operation's category and labels.\n" +
 			"Use them without the other flags.\n" +
 			classifyNote + "\n" +

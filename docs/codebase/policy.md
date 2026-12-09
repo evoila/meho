@@ -26,7 +26,7 @@ Three parts of the policy each have their own switch, off by default:
 - `POLICY_APPROVER_ROUTING`: approvals go to the teams the file names
   ([policy-bindings.md](policy-bindings.md)).
 
-`CUSTOM_POLICY` (off by default; the Helm chart has no key for it) is the
+`CUSTOM_POLICY` (Helm `config.policy.customPolicy`, off by default) is the
 one switch of the custom policy model
 ([decision record](../decisions/2026-11-25-custom-policy-model.md),
 decision 12). With it on, all three parts count as on. Each old switch
@@ -62,8 +62,11 @@ mode. So on every install:
   `sandbox_mode` field. Test mode has its own field `yolo_mode`
   ([test-mode.md](test-mode.md)).
 
-The Helm chart has no key for the switches. The same test file fails when
-a file of these parts imports `policy/switches.py` or `sandbox_mode.py`.
+The Helm chart keeps the keys of the four switches (`config.policy.*`)
+and of sandbox mode (`sandboxMode.enabled`, `sandboxMode.confirmHost`)
+while the policy and operations code still reads them. The same test file
+fails when a file of these parts imports `policy/switches.py` or
+`sandbox_mode.py`, also with a relative import.
 
 ## The file
 

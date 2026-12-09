@@ -11,8 +11,9 @@ An operation takes the values of its group, and a group the values of its
 connector, unless they are set lower down.
 
 The policy and operations code still reads the switch
-`POLICY_CLASSIFICATION` (off by default; the Helm chart has no key for
-it). When it is off, that code reads no classification: every operation
+`POLICY_CLASSIFICATION` (off by default; Helm
+`config.policy.classification`). When it is off, that code reads no
+classification: every operation
 keeps the risk level and the approval it has today, and `category`,
 `labels` and `rule_ref` stay empty. The API, the MCP tools and the web
 console read no switch: the classify page, the routes and the fields

@@ -1606,7 +1606,7 @@ def test_call_delete_in_use_returns_invalid_params_listing_users(
 # ---------------------------------------------------------------------------
 # edit_op / edit_group ValueError → structured -32602 (#2488)
 #
-# A no-editable-field edit_op/edit_group call (or a bad safety_level enum)
+# A no-editable-field edit_op/edit_group call
 # raises a plain ValueError in the service layer. The MCP handlers map it
 # to a JSON-RPC -32602 carrying the service message — REST-400 parity —
 # instead of falling through the dispatcher's catch-all as a bare
@@ -1623,15 +1623,6 @@ _EDIT_VALUE_ERROR_HANDLER_CASES: list[tuple[str, dict[str, Any], str]] = [
         "requires_approval, is_enabled, llm_instructions",
     ),
     (
-        "_edit_op_handler",
-        {
-            "connector_id": "vmware-rest-9.0",
-            "op_id": "GET:/x",
-            "safety_level": "nuclear",
-        },
-        "safety_level 'nuclear' not in ['caution', 'dangerous', 'safe']",
-    ),
-    (
         "_edit_group_handler",
         {"connector_id": "vmware-rest-9.0", "group_key": "g"},
         "edit_group requires at least one of when_to_use or name",
@@ -1642,7 +1633,7 @@ _EDIT_VALUE_ERROR_HANDLER_CASES: list[tuple[str, dict[str, Any], str]] = [
 @pytest.mark.parametrize(
     ("handler_name", "arguments", "message"),
     _EDIT_VALUE_ERROR_HANDLER_CASES,
-    ids=["edit_op_no_field", "edit_op_bad_safety_level", "edit_group_no_field"],
+    ids=["edit_op_no_field", "edit_group_no_field"],
 )
 async def test_edit_handler_maps_value_error_to_invalid_params(
     handler_name: str,
@@ -1658,15 +1649,9 @@ async def test_edit_handler_maps_value_error_to_invalid_params(
     :func:`raise_invalid_params_for_edit_value_error` mapping.
     """
     import meho_backplane.mcp.tools.connector_admin as ca_mod
-    from meho_backplane.operations.ingest import service as review_service
-
-    async def _refuse(*_args: Any, **_kwargs: Any) -> Any:
-        raise ValueError(message)
 
     monkeypatch.setattr(_FakeReviewService, "raise_value_error", ValueError(message))
     monkeypatch.setattr(ca_mod, "ReviewService", _FakeReviewService)
-    # An edit that sets a risk level asks first: its checks run in the real service.
-    monkeypatch.setattr(review_service.ReviewService, "check_op_edit", _refuse)
     handler = getattr(ca_mod, handler_name)
     op = build_operator(TenantRole.TENANT_ADMIN)
 

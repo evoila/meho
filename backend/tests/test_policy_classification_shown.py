@@ -12,6 +12,8 @@
   in the same order.
 * The ``search_operations`` output schema names both fields with the switch
   on and off.
+* The MCP tool ``search_operations`` answers with both fields on every
+  install: on a ranked hit and on the contract of exact-op mode.
 """
 
 from __future__ import annotations
@@ -297,6 +299,80 @@ async def test_switch_off_scores_keep_their_order(
         admin, {"connector_id": _CONNECTOR, "query": "disable switch port", "include_scores": True}
     )
     assert list(answer["hits"][0]) == [*_HIT_KEYS, "fused_score", "bm25_score", "cosine_score"]
+
+
+# ---------------------------------------------------------------------------
+# The MCP tool: both fields are on every answer
+# ---------------------------------------------------------------------------
+
+
+async def _mcp_answers() -> tuple[dict[str, Any], dict[str, Any]]:
+    """The ranked hit and the exact-op contract, as the MCP tool answers."""
+    from meho_backplane.mcp.tools.operations import _search_operations_handler
+
+    ranked = await _search_operations_handler(
+        _operator(), {"connector_id": _CONNECTOR, "query": "disable switch port"}
+    )
+    hits = [hit for hit in ranked["hits"] if hit["op_id"] == _OP]
+    assert len(hits) == 1, ranked
+    exact = await _search_operations_handler(
+        _operator(), {"connector_id": _CONNECTOR, "op_id": _OP}
+    )
+    return hits[0], exact["operation"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch", ["false", None])
+async def test_mcp_search_answers_have_both_fields_on_a_default_install(
+    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, switch: str | None
+) -> None:
+    """Switch off and unset: the fields are there, and say that nothing is applied."""
+    if switch is None:
+        monkeypatch.delenv("POLICY_CLASSIFICATION", raising=False)
+    else:
+        monkeypatch.setenv("POLICY_CLASSIFICATION", switch)
+    monkeypatch.delenv("CUSTOM_POLICY", raising=False)
+    get_settings.cache_clear()
+    await _register(embedding)
+    await _store_policy(_NETWORK)
+
+    hit, contract = await _mcp_answers()
+    assert set(hit) == {*_HIT_KEYS, "category", "labels"}
+    assert set(contract) == {*_CONTRACT_KEYS, "category", "labels"}
+    for answer in (hit, contract):
+        assert (answer["category"], answer["labels"]) == (None, {})
+
+
+@pytest.mark.asyncio
+async def test_mcp_search_answers_keep_the_classification_in_force(
+    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the classification applied, the MCP tool answers with its values."""
+    _switch(monkeypatch, True)
+    await _register(embedding)
+    await _store_policy(_NETWORK)
+
+    hit, contract = await _mcp_answers()
+    for answer in (hit, contract):
+        assert (answer["category"], answer["labels"]) == (
+            "network",
+            {"team": "net", "env": "prod"},
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [True, False])
+async def test_mcp_search_answers_fit_the_output_schema(
+    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, on: bool
+) -> None:
+    """Each field of an answer is named in the output schema the tool lists."""
+    _switch(monkeypatch, on)
+    await _register(embedding)
+
+    hit, contract = await _mcp_answers()
+    hit_schema, contract_schema = _object_schemas(_search_tool())
+    assert {"category", "labels"} <= set(hit) <= set(hit_schema["properties"])
+    assert {"category", "labels"} <= set(contract) <= set(contract_schema["properties"])
 
 
 # ---------------------------------------------------------------------------

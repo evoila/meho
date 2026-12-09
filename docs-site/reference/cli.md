@@ -1538,7 +1538,7 @@ meho connector overrides [flags]
 
 ### `meho connector remove-override`
 
-Remove one operator change to an operation's risk level or approval
+Ask to remove one operator change to an operation's risk level or approval
 
 ```
 meho connector remove-override <connector_id> <op_id> [flags]
@@ -1547,7 +1547,7 @@ meho connector remove-override <connector_id> <op_id> [flags]
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit machine-readable JSON to stdout instead of the human summary
 - `--reason` — why you remove it; written to the audit row and required when the removal ends approval
-- `--tenant` — the tenant whose change to remove (a UUID); leave it out for the install-wide change
+- `--tenant` — the tenant whose change to remove (a UUID); it must be the tenant you are signed in to; leave it out for the install-wide change
 
 ### `meho connector review`
 

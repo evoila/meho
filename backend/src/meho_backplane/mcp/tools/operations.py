@@ -97,7 +97,10 @@ from meho_backplane.mcp.tools._search_call_hints_schema import (
     CALL_HINT_PROPERTIES,
     call_hints_schema_for_settings,
 )
-from meho_backplane.mcp.tools._search_classification import CLASSIFICATION_PROPERTIES
+from meho_backplane.mcp.tools._search_classification import (
+    CLASSIFICATION_PROPERTIES,
+    with_classification_fields,
+)
 from meho_backplane.mcp.tools._short_tool_texts import (
     CALL_OPERATION_SHORT,
     LIST_OPERATION_GROUPS_SHORT,
@@ -198,6 +201,8 @@ async def _search_operations_handler(
     ``-32602`` taxonomy (#1482). An unknown ``op_id`` in exact-op mode
     (#3668) maps the same way, with ``data.reason=unknown_op``. Each call
     writes one search record (:mod:`meho_backplane.operation_picks`).
+    Every ranked hit and the exact-op contract carry ``category`` and
+    ``labels`` (:func:`._search_classification.with_classification_fields`).
     """
     try:
         answer = await recorded_search(
@@ -206,7 +211,7 @@ async def _search_operations_handler(
             transport="mcp",
             run=lambda: search_operations(operator, arguments),
         )
-        return with_data_notice(answer)
+        return with_data_notice(with_classification_fields(answer))
     except (UnknownConnectorError, ConnectorNotIngestedError) as exc:
         raise _connector_error_to_invalid_params(exc) from exc
     except UnknownOperationError as exc:

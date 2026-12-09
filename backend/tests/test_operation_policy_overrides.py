@@ -59,6 +59,7 @@ from meho_backplane.db.models import (
     EndpointDescriptor,
     OperationPolicyOverride,
 )
+from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations._lookup import lookup_descriptor
@@ -1164,6 +1165,50 @@ async def test_mcp_edit_tool_refuses_to_loosen_and_a_raise_waits(embedding: Asyn
     assert result["approval_request_id"]
     assert await _effective(uuid.uuid4()) == ("caution", True)
     assert (await _everything_stored_overrides()) == []
+
+
+@pytest.mark.asyncio
+async def test_mcp_edit_tool_reports_an_unknown_risk_level_and_nothing_waits(
+    embedding: AsyncMock,
+) -> None:
+    """MCP refuses a risk level it does not know, for a registered operation.
+
+    No check is replaced: the call goes through ``tools/call`` with the
+    tool's own input check. The refusal is invalid params, it names the
+    field, and nothing waits. The same call with a known level waits.
+    """
+    from meho_backplane.mcp.handlers import handle_tools_call
+    from meho_backplane.mcp.tools import connector_admin  # noqa: F401  (registers the tool)
+
+    await _register_for_rest(embedding)
+    admin = _operator(uuid.uuid4(), platform_admin=True, auth_time=int(time.time())).model_copy(
+        update={"scopes": frozenset({MCP_ADMIN_SCOPE})}
+    )
+    arguments = {"connector_id": _TYPED_CONNECTOR, "op_id": "typedpets.pet.update"}
+
+    def _call(level: str) -> dict[str, Any]:
+        return {
+            "name": "meho_connector_edit_op",
+            "arguments": {**arguments, "safety_level": level},
+        }
+
+    with pytest.raises(McpInvalidParamsError) as caught:
+        await handle_tools_call(admin, _call("nuclear"))
+    message = str(caught.value)
+    assert message.startswith("tools/call 'meho_connector_edit_op': arguments failed inputSchema")
+    assert "safety_level" in message
+    for level in ("safe", "caution", "dangerous", "destructive"):
+        assert f'"{level}"' in message
+    assert "nuclear" not in message
+    assert "KeyError" not in message and "ValueError" not in message
+    assert await _waiting() == []
+    assert await _everything_stored_overrides() == []
+
+    answer = await handle_tools_call(admin, _call("dangerous"))
+    assert answer["isError"] is False
+    assert '"status":"awaiting_approval"' in answer["content"][0]["text"]
+    assert len(await _waiting()) == 1
+    assert await _everything_stored_overrides() == []
 
 
 # ---------------------------------------------------------------------------

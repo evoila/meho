@@ -745,7 +745,10 @@ What the code does:
   Ordinary grants keep today's rules in every mode. List, get, revoke and the
   orphan check cover both tables; a read entry
   carries `delete_grant=True` for a delete grant. The console grant page
-  does not mark a delete grant.
+  (`/ui/grants`) lists no delete grant: it asks for the list with
+  `include_delete_grants=False`, which leaves them out before the page is
+  cut, so a page and its "Next" link count only ordinary grants. The REST
+  list still holds them, and the revoke route takes the id of one.
 - **Renewing a set.** `ServicePrincipalGrantService.renew_delete_grants(...,
   from_console=True)` renews the live delete grants (not revoked, not
   expired) of one service principal together, with one new expiry. Each
@@ -798,7 +801,10 @@ What the code does:
 - **The audit mark.** `audit_log.sandbox_mode` (boolean, not null,
   database default `false`). One model default reads the process flag, so
   every writer stamps it.
-- **Chart.** The chart has no `sandboxMode` key. Helm refuses a values
+- **Chart.** `sandboxMode.enabled` and `sandboxMode.confirmHost`, as
+  before: the policy and operations code still reads the mode, and MEHO
+  checks it at each start against the mode stored in the database. The
+  key `sandboxMode.deleteGrantsFromApi` is gone, and Helm refuses a values
   file that still sets it.
 
 Tests: `test_sandbox_mode_boot.py`, `test_sandbox_mode_grants.py`,

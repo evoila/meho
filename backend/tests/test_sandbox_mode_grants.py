@@ -76,6 +76,7 @@ from tests._oidc_jwt_helpers import (
 from tests._sandbox_mode_helpers import (
     rows_in,
     seed_delete_grant,
+    seed_grant_row,
     soon,
     turn_sandbox_mode_off,
     turn_sandbox_mode_on,
@@ -754,6 +755,7 @@ def test_console_revokes_a_delete_grant_and_shows_no_count_of_expiring_ones(
         page = client.get("/ui/grants")
         assert "expires within 7 days" not in page.text
         assert "data-delete-grant" not in page.text
+        assert str(delete_id) not in page.text
         revoked = client.post(
             f"/ui/grants/service/{delete_id}/revoke", headers=_csrf_headers(token)
         )
@@ -775,11 +777,18 @@ def test_console_revokes_a_delete_grant_and_shows_no_count_of_expiring_ones(
 
 
 @pytest.mark.usefixtures("_console_env")
-def test_console_marks_an_orphaned_delete_grant(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_console_page_leaves_a_saved_delete_grant_out_before_paging(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two saved delete grants are newer than the one ordinary grant.
+
+    A page of one row shows the ordinary grant and has no next page: the
+    delete grants are left out before the page is cut, not after.
+    """
     turn_sandbox_mode_on(monkeypatch)
     _seed_tenant(_TENANT_A, "tenant-a")
 
-    async def _seed() -> uuid.UUID:
+    async def _seed() -> tuple[uuid.UUID, list[uuid.UUID]]:
         target_id = uuid.uuid4()
         async with get_sessionmaker()() as session, session.begin():
             session.add(
@@ -791,34 +800,45 @@ def test_console_marks_an_orphaned_delete_grant(monkeypatch: pytest.MonkeyPatch)
                     product="vmware",
                     host="gone.test",
                     port=443,
+                    deleted_at=datetime.now(UTC),
                 )
             )
-        return target_id
-
-    target_id = asyncio.run(_seed())
-    asyncio.run(
-        seed_delete_grant(
+        ordinary = await seed_grant_row(
+            model=ServicePrincipalGrant,
             tenant_id=_TENANT_A,
             principal_sub=_PRINCIPAL,
-            op_id="vault.sys.policy.delete",
+            op_id="vmware.composite.vm.power",
             connector_id=_CONNECTOR,
-            target_id=target_id,
         )
-    )
+        # The first delete grant names a deleted target, so it is orphaned.
+        deletes = [
+            await seed_delete_grant(
+                tenant_id=_TENANT_A,
+                principal_sub=_PRINCIPAL,
+                op_id=op_id,
+                connector_id=_CONNECTOR,
+                target_id=target,
+            )
+            for op_id, target in (
+                ("vault.sys.policy.delete", target_id),
+                ("DELETE:/vcenter/vm/{vm}", None),
+            )
+        ]
+        return ordinary, deletes
 
-    async def _delete_target() -> None:
-        from datetime import UTC, datetime
-
-        async with get_sessionmaker()() as session, session.begin():
-            row = await session.get(Target, target_id)
-            assert row is not None
-            row.deleted_at = datetime.now(UTC)
-
-    asyncio.run(_delete_target())
+    ordinary_id, delete_ids = asyncio.run(_seed())
     client, mock, _token = _admin_client()
     try:
-        page = client.get("/ui/grants")
+        page = client.get("/ui/grants", params={"limit": 1})
+        all_rows = client.get("/ui/grants", params={"include_expired": "true"})
     finally:
         mock.stop()
-    assert "orphaned" in page.text
-    assert "data-grant-remediation" in page.text
+    assert page.status_code == 200, page.text
+    assert f'data-grant-id="{ordinary_id}"' in page.text
+    assert "service_offset=1" not in page.text
+    for shown in (page, all_rows):
+        for delete_id in delete_ids:
+            assert str(delete_id) not in shown.text
+        assert "vault.sys.policy.delete" not in shown.text
+        assert "data-grant-remediation" not in shown.text
+        assert "data-delete-grant" not in shown.text

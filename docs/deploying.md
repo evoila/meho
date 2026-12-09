@@ -895,6 +895,15 @@ each lives inline in
   Applied to **both** the backplane container and the migration container
   (the migration Job, or the `migrate` init container with the built-in
   PostgreSQL).
+- **`sandboxMode.*`** — only for an instance that holds disposable test
+  systems ([decision](decisions/sandbox-mode.md)). Both are read at
+  boot only; no request can change them.
+  - `sandboxMode.enabled` → `MEHO_SANDBOX_MODE` (default `false`). Turns
+    sandbox mode on. Fixed for the life of the database: MEHO stores the
+    mode at the first start and refuses to start when the stored mode
+    differs.
+  - `sandboxMode.confirmHost` → `MEHO_SANDBOX_MODE_CONFIRM`. Must equal
+    `ingress.host`, and that host needs a part that is exactly `sandbox`.
 
 ## In-cluster webhook senders
 

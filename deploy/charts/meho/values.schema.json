@@ -503,6 +503,11 @@
           "pattern": "^[0-9]+$",
           "description": "How many new MCP sessions one tenant may start per minute. Rendered into `MCP_SESSION_START_LIMIT_PER_MINUTE`. Default `\"60\"`. `\"0\"` turns the cap off."
         },
+        "freshSignInMaxAgeSeconds": {
+          "type": "string",
+          "pattern": "^([3-9][0-9]|[1-9][0-9]{2}|[12][0-9]{3}|3[0-5][0-9]{2}|3600)$",
+          "description": "The approval window, in seconds (#5515): how old a sign-in may be to approve on the command line or REST (#3979). One sign-in may approve several waiting changes inside it. A destructive operation does not use it. From 30 to 3600. Rendered into `FRESH_SIGN_IN_MAX_AGE_SECONDS`. Default `\"900\"`. The web interface is not affected."
+        },
         "perActionSignInMaxAgeSeconds": {
           "type": "string",
           "pattern": "^([3-9][0-9]|[1-9][0-9]{2}|[12][0-9]{3}|3[0-5][0-9]{2}|3600)$",
@@ -511,6 +516,11 @@
         "approvalOneTimeCodeAcrValues": {
           "type": "string",
           "description": "Comma-separated `acr` values that mean a one-time code step (#3979). Rendered into `APPROVAL_ONE_TIME_CODE_ACR_VALUES`. Empty (default) = off."
+        },
+        "approvalSignInLevel": {
+          "type": "string",
+          "enum": ["off", "observe", "auto", "required"],
+          "description": "Does an approve on the command line or REST need the approval level `meho-approve` (#6281)? Rendered into `APPROVAL_SIGN_IN_LEVEL`. `auto` (default: required unless the approval sign-in check shows the realm does not give the level), `off`, `observe` or `required`."
         },
         "teamKnowledgeRecall": {
           "type": "string",
@@ -560,6 +570,32 @@
           "type": "string",
           "enum": ["true", "false"],
           "description": "Claude Code and Claude Desktop sign in with their own login client (`meho-mcp-code`, `meho-mcp-desktop`). MEHO lists a client only when it finds it in Keycloak, through the admin client. Rendered into `MCP_CLIENT_PER_TOOL_KIND`. Default `\"false\"`: both tools keep the shared `meho-mcp` client. See `docs-site/install/keycloak-realm.md`."
+        },
+        "policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "classification": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "Let each connector, operation group and operation carry a category, labels and an \"always wait\" mark. Rendered into `POLICY_CLASSIFICATION`. While `CUSTOM_POLICY` and `POLICY_CLASSIFICATION` are `\"false\"` (the default), MEHO reads none of it. See `docs/codebase/policy-classification.md`."
+            },
+            "engineShadow": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "Run the policy evaluator next to today's checks, log every difference, and write the rule it matched on audit rows and approval requests. It decides nothing. Rendered into `POLICY_ENGINE_SHADOW`. While `CUSTOM_POLICY` and `POLICY_ENGINE_SHADOW` are `\"false\"` (the default), the evaluator does not run. See `docs/codebase/policy-evaluator.md`."
+            },
+            "approverRouting": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "A waiting request stores the login group kinds that may approve it, from the policy file's routing section, and MEHO checks them at the click. The bindings of the tenant's policy file give login groups, matched by full path or group attribute, a group kind and categories. Rendered into `POLICY_APPROVER_ROUTING`. While `CUSTOM_POLICY` and `POLICY_APPROVER_ROUTING` are `\"false\"` (the default), MEHO reads no binding and today's rule decides who may approve. See `docs/codebase/approvals.md` and `docs/codebase/policy-bindings.md`."
+            },
+            "customPolicy": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "The one switch of the custom policy model. When `\"true\"`, the three switches `classification`, `engineShadow` and `approverRouting` count as on; each of them still works alone. Rendered into `CUSTOM_POLICY`. Default `\"false\"`: the three parts follow their own switches. See `docs/codebase/policy.md`."
+            }
+          }
         },
         "sessionStore": {
           "type": "object",
@@ -890,6 +926,15 @@
             }
           }
         }
+      }
+    },
+    "sandboxMode": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Sandbox mode (#4622, `docs/decisions/sandbox-mode.md`): only for an instance that holds disposable test systems. When `enabled`, a tenant admin may give a service principal a standing grant that also covers deletes (made in the web console, expiring within 30 days). Rendered into `MEHO_SANDBOX_MODE` and `MEHO_SANDBOX_MODE_CONFIRM` only when enabled; the default renders no sandbox setting. `confirmHost` must equal `ingress.host` (the render fails otherwise), and the backplane refuses to start unless that host has a dot-separated part that is exactly `sandbox`. The mode is fixed for the life of the database.",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "confirmHost": { "type": "string", "description": "The instance's public host name, equal to `ingress.host`. Required when enabled." }
       }
     },
     "uiConsole": {
@@ -2038,6 +2083,28 @@
           }
         },
         "required": ["gsm"]
+      }
+    },
+    {
+      "description": "Sandbox mode (#4622) needs its confirm host: `sandboxMode.enabled: true` requires a non-empty `sandboxMode.confirmHost`. The ConfigMap template then checks that it equals `ingress.host`.",
+      "if": {
+        "properties": {
+          "sandboxMode": {
+            "properties": { "enabled": { "const": true } },
+            "required": ["enabled"]
+          }
+        },
+        "required": ["sandboxMode"]
+      },
+      "then": {
+        "properties": {
+          "sandboxMode": {
+            "required": ["confirmHost"],
+            "properties": {
+              "confirmHost": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
       }
     },
     {

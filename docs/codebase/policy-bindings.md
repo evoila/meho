@@ -12,7 +12,7 @@ old kind as written: it matches only the members of that old login group
 roles.
 
 Everything here is behind the switch `POLICY_APPROVER_ROUTING` (off by
-default; the Helm chart has no key for it). With the switch off, MEHO
+default; Helm `config.policy.approverRouting`). With the switch off, MEHO
 reads no binding and the login works as before. The file still accepts and
 checks a `bindings` section with the switch off; the stored bindings take
 effect when the switch goes on.

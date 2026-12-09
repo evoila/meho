@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -52,7 +51,9 @@ def _routing_on(monkeypatch: pytest.MonkeyPatch, _bff_env: None) -> Iterator[Non
 def _routed(op_id: str, kinds: list[str] | None) -> uuid.UUID:
     """A pending caution request of another person, with stored group kinds."""
     rid = _seed_request(
-        tenant_id=_TENANT_A, op_id=op_id, proposed_effect={"safety_level": "caution"}
+        tenant_id=_TENANT_A,
+        op_id=op_id,
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
 
     async def _do() -> None:
@@ -78,20 +79,6 @@ def _get(url: str, operator: Operator, *, htmx: bool = False) -> tuple[int, str]
 
 def _admin() -> Operator:
     return _operator(tenant_id=_TENANT_A, role=TenantRole.TENANT_ADMIN)
-
-
-@pytest.mark.usefixtures("_routing_on")
-def test_the_window_says_who_may_approve_and_refuses_another_group() -> None:
-    _seed_tenant(_TENANT_A, "tenant-a")
-    rid = _routed("demo.network.change", ["Admins"])
-
-    code, body = _get(f"/ui/approvals/{rid}", _operator(tenant_id=_TENANT_A))
-
-    assert code == 200, body
-    assert "data-approval-who-can-approve" in body
-    assert _WHO in body
-    assert 'data-approve-reason="not_routed"' in body
-    assert "Only MEHO-Admins may approve this change" in body
 
 
 @pytest.mark.usefixtures("_routing_on")
@@ -128,20 +115,6 @@ def test_the_bell_list_says_who_may_approve() -> None:
 
 
 @pytest.mark.usefixtures("_routing_on")
-def test_the_for_you_tab_lists_only_what_the_person_may_approve() -> None:
-    _seed_tenant(_TENANT_A, "tenant-a")
-    _routed("demo.network.change", ["Admins"])
-    _routed("demo.compute.change", ["Operators", "Admins"])
-
-    code, body = _get("/ui/approvals/list?tab=for_you", _operator(tenant_id=_TENANT_A), htmx=True)
-
-    assert code == 200, body
-    assert "demo.compute.change" in body
-    assert "demo.network.change" not in body
-    assert "For you" in body
-
-
-@pytest.mark.usefixtures("_routing_on")
 def test_the_for_you_tab_never_shows_an_empty_list_when_the_person_is_unknown() -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
     _routed("demo.compute.change", ["Operators"])
@@ -168,59 +141,6 @@ def test_with_the_switch_off_there_is_no_for_you_tab() -> None:
     assert code == 422
     assert pending_code == 200
     assert "For you" not in pending
-
-
-@pytest.mark.usefixtures("_routing_on")
-def test_the_bell_counts_only_what_the_person_may_approve() -> None:
-    _seed_tenant(_TENANT_A, "tenant-a")
-    _routed("demo.network.change", ["Admins"])
-    _routed("demo.compute.change", ["Operators"])
-
-    code, body = _get("/ui/approvals/badge", _operator(tenant_id=_TENANT_A))
-
-    assert code == 200, body
-    assert 'data-pending-count="1"' in body
-    assert "for you" in body
-
-
-@pytest.mark.usefixtures("_routing_on")
-def test_the_bell_counts_a_request_for_the_person_behind_fifty_newer_ones() -> None:
-    _seed_tenant(_TENANT_A, "tenant-a")
-    now = datetime.now(UTC)
-    _seed_request(
-        tenant_id=_TENANT_A,
-        op_id="demo.compute.change",
-        proposed_effect={"safety_level": "caution"},
-        created_at=now - timedelta(hours=2),
-    )
-    for minute in range(50):
-        _seed_request(
-            tenant_id=_TENANT_A,
-            op_id="demo.network.change",
-            proposed_effect={"safety_level": "caution"},
-            created_at=now - timedelta(minutes=minute),
-        )
-
-    async def _route() -> None:
-        async with get_sessionmaker()() as session, session.begin():
-            for op_id, kinds in (
-                ("demo.compute.change", ["Operators"]),
-                ("demo.network.change", ["Admins"]),
-            ):
-                await session.execute(
-                    update(ApprovalRequest)
-                    .where(ApprovalRequest.op_id == op_id)
-                    .values(approver_roles=kinds, approver_rule="install:routing[0]")
-                )
-
-    asyncio.run(_route())
-
-    # Small batches, so the count also reads past the first batch.
-    with patch("meho_backplane.ui.routes.approvals.routes._WAITING_SCAN_BATCH", 20):
-        code, body = _get("/ui/approvals/badge", _operator(tenant_id=_TENANT_A))
-
-    assert code == 200, body
-    assert 'data-pending-count="1"' in body
 
 
 def test_with_the_switch_off_the_bell_counts_every_pending_request() -> None:

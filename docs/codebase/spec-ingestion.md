@@ -1538,11 +1538,15 @@ operation targets the install-wide override, so it cannot reach a row a
 tenant stored. `DELETE
 /api/v1/connectors/{id}/operation-overrides/{op_id}?tenant_id=<uuid>`
 (`meho connector remove-override <id> <op_id> --tenant <uuid> --reason
-<text>`) removes the named tenant's override; without `tenant_id` it
-removes the install-wide one. A platform admin can remove any tenant's;
-a tenant admin only their own (`404` for another tenant's, `403` for the
-install-wide one). When the removal ends approval in that scope, the
-approval-off checks apply (`403` / `400` / `401` as for an edit). `404`
+<text>`) asks to remove the named tenant's override; without `tenant_id`
+it asks for the install-wide one. The request answers `202` and waits
+until an admin approves it in the web console (see `policy.md`, "Risk
+level and approval edits"). The caller names only an override of the
+tenant they act in, or the install-wide one: a request that names
+another tenant's override gets `403`, also for a platform admin. When
+the removal ends approval in that scope, the request needs
+`platform_admin` (`403`) and a reason (`400`). It needs no fresh
+sign-in: the click in the web console is the proof. `404`
 when the scope has no override. The audit row is a
 `meho_connector_edit_op` row with `override_removed=true` and
 `override_tenant_id`.
@@ -1562,10 +1566,11 @@ safe|caution|dangerous|destructive --reason <text>`, and the MCP tool
 `meho_connector_edit_op`. The MCP tool passes `tighten_only=True`: it
 refuses `requires_approval=false` and any level below the current one
 (`edit_tool_cannot_loosen`), so an AI client can never loosen approval
-with an admin's token. REST maps refusals to `400`, a tenant admin
-turning approval off to `403`, and a missing fresh sign-in to `401` with
-`WWW-Authenticate: Bearer error="insufficient_user_authentication",
-max_age=<N>` (RFC 9470).
+with an admin's token. REST maps refusals to `400` and a tenant admin
+turning approval off to `403`. An edit of the risk level or approval
+answers `202` and waits until an admin approves it in the web console;
+it needs no fresh sign-in (see `policy.md`, "Risk level and approval
+edits").
 
 **Audit.** The `meho_connector_edit_op` row carries `changes`
 (`{field: {"old", "new"}}` for the risk level, approval and

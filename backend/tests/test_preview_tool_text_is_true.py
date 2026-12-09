@@ -124,6 +124,7 @@ _EXAMPLE_IS_NOT_A_VALID_INPUT = frozenset(
         "pfsense.openvpn.rule.sync",
         "pfsense.openvpn.user.create",
         "pfsense.openvpn.user.delete",
+        "policy.apply",
     }
 )
 

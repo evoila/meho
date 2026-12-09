@@ -129,7 +129,6 @@ from meho_backplane.operations.addon_pairing import AddonPairingService
 from meho_backplane.operations.addon_pairing_contract import is_contract_compatible
 from meho_backplane.operations.catalog_release import catalog_release_status
 from meho_backplane.operations.unpriced_model import is_model_priced
-from meho_backplane.sandbox_mode import sandbox_mode_label
 from meho_backplane.settings import get_settings
 from meho_backplane.version import build_git_sha
 from meho_backplane.yolo_mode import yolo_mode_active, yolo_mode_label
@@ -361,14 +360,12 @@ class ApprovalsStatus(BaseModel):
     """The approval settings in force.
 
     ``custody`` is the state of the approval key: ``configured``,
-    ``missing`` or ``malformed``. ``effective_posture`` says whether a
-    second person must approve (``four_eyes_enforced``) or one operator
-    may approve their own request (``single_operator_break_glass``).
+    ``missing`` or ``malformed``.
     ``delegated_decision_posture`` says whether a decision made on
     someone else's instruction is allowed: ``lab_class_delegation_allowed``
     only while test mode (``YOLO_MODE``) is on, else
-    ``production_own_hand_only``. The first two values come from
-    :func:`meho_backplane.features.build_features_block`; all three are
+    ``production_own_hand_only``. ``custody`` comes from
+    :func:`meho_backplane.features.build_features_block`; both are
     state words only, never a key value. ``sign_in`` is the state of the
     approval client's own login flow in Keycloak
     (:mod:`meho_backplane.auth.approval_sign_in_flow`). ``sign_in_level``
@@ -392,7 +389,6 @@ class ApprovalsStatus(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     custody: str
-    effective_posture: str
     delegated_decision_posture: str
     sign_in: ApprovalSignInStatus | None = None
     sign_in_level: str | None = None
@@ -598,11 +594,6 @@ class HealthResponse(BaseModel):
     (:class:`SurfaceSummary`). Both have empty defaults so older response
     decoders keep working; the handler always fills them.
 
-    ``sandbox_mode`` (#4622) is ``"on"`` or ``"off"``: whether this
-    instance lets a standing grant made in the web console cover a delete
-    by a service principal. ``meho status`` prints one line when it is on.
-    The default ``"off"`` keeps older response decoders working.
-
     ``yolo_mode`` is ``"on"`` or ``"off"``: whether test mode
     (``YOLO_MODE``, :mod:`meho_backplane.yolo_mode`) is on for this
     install. With it on, one robot login approves waiting requests in the
@@ -649,7 +640,6 @@ class HealthResponse(BaseModel):
     pairings: list[PairingHealth] = []
     granted_scopes: list[str] = []
     surface_summary: SurfaceSummary = SurfaceSummary()
-    sandbox_mode: str = "off"
     yolo_mode: str = "off"
     readiness: ReadinessStatus | None = None
     approvals: ApprovalsStatus | None = None
@@ -1045,7 +1035,6 @@ def _approvals_and_features() -> tuple[ApprovalsStatus, list[FeatureStatus]]:
     block = build_features_block(settings)
     approvals = ApprovalsStatus(
         custody=block["approval_custody"]["custody"],
-        effective_posture=block["approval_queue"]["effective_posture"],
         delegated_decision_posture=(
             "lab_class_delegation_allowed"
             if yolo_mode_active(settings)
@@ -1129,7 +1118,6 @@ async def build_health_response(operator: Operator) -> HealthResponse:
         pairings=await _pairing_health(operator.tenant_id),
         granted_scopes=sorted(operator.scopes),
         surface_summary=await _surface_summary(operator),
-        sandbox_mode=sandbox_mode_label(),
         yolo_mode=yolo_mode_label(),
         readiness=await _readiness_status(),
         approvals=approvals,

@@ -279,7 +279,9 @@ async def test_consistent_boot_sets_the_process_flag(monkeypatch: pytest.MonkeyP
 # ---------------------------------------------------------------------------
 
 
-def test_lifespan_stores_the_mode_and_serves_it(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_lifespan_stores_the_mode_and_ready_does_not_show_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     turn_sandbox_mode_on(monkeypatch)
     from meho_backplane.sandbox_mode import set_sandbox_mode_active
 
@@ -287,7 +289,7 @@ def test_lifespan_stores_the_mode_and_serves_it(monkeypatch: pytest.MonkeyPatch)
     try:
         with TestClient(app) as client:
             ready = client.get("/ready")
-            assert ready.json()["sandbox_mode"] == "on"
+            assert "sandbox_mode" not in ready.json()
             assert sandbox_mode_active() is True
     finally:
         get_settings.cache_clear()
@@ -335,7 +337,7 @@ def test_normal_boot_with_the_mode_off(monkeypatch: pytest.MonkeyPatch) -> None:
     turn_sandbox_mode_off(monkeypatch)
     try:
         with TestClient(app) as client:
-            assert client.get("/ready").json()["sandbox_mode"] == "off"
+            assert "sandbox_mode" not in client.get("/ready").json()
     finally:
         get_settings.cache_clear()
     import asyncio

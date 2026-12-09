@@ -111,9 +111,11 @@ from meho_backplane.operations.approval_outcome import AWAITING_APPROVAL, _uuid_
 from meho_backplane.operations.approval_queue import (
     MAX_REASON_LENGTH,
     ApprovalResultState,
+    ApprovePolicy,
     approval_result_state,
     get_request,
     list_pending,
+    load_approve_policy,
     resume_dispatch_after_approval,
 )
 from meho_backplane.operations.approval_rights import (
@@ -125,11 +127,12 @@ from meho_backplane.operations.approval_rights import (
 from meho_backplane.operations.approved_reveal import (
     WAITING_FOR_REQUESTER,
     is_write_reveal,
+    result_waiting_for_requester,
     runs_when_called_again,
+    show_value_step_for,
     waits_for_requester,
 )
 from meho_backplane.operations.uncertain_outcome import UNCERTAIN_ADVICE, UNCERTAIN_OUTCOME
-from meho_backplane.policy.routing_floor import InstallFloor, load_install_floor
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import mint_csrf_token
 from meho_backplane.ui.references import OperationRef
@@ -143,6 +146,7 @@ from meho_backplane.ui.routes.approvals.render import (
     set_csrf_cookie,
 )
 from meho_backplane.ui.routes.approvals.sign_in import sign_in_url, web_sign_in_level
+from meho_backplane.ui.routes.approvals.touch_attempts import failed_start_note
 from meho_backplane.ui.routes.work_ref_form import (
     filter_work_ref,
     mark_work_ref_refused,
@@ -353,7 +357,7 @@ async def _load_steps(operator: Operator, work_ref: str) -> list[_Step]:
     """
     rows: list[ApprovalRequest] = []
     async with get_sessionmaker()() as db_session:
-        floor = await load_install_floor(db_session)
+        policy = await load_approve_policy(operator.tenant_id, db_session)
         while True:
             page = await list_pending(
                 db_session,
@@ -368,17 +372,17 @@ async def _load_steps(operator: Operator, work_ref: str) -> list[_Step]:
             if len(page) < _PAGE:
                 break
     return [
-        _Step(step=n, row=row, right=_right_if_pending(operator, row, floor))
+        _Step(step=n, row=row, right=_right_if_pending(operator, row, policy))
         for n, row in enumerate(rows, start=1)
     ]
 
 
 def _right_if_pending(
-    operator: Operator, row: ApprovalRequest, floor: InstallFloor | None
+    operator: Operator, row: ApprovalRequest, policy: ApprovePolicy
 ) -> ApproveRight | None:
     if row.status != ApprovalRequestStatus.PENDING.value:
         return None
-    return approve_right(operator, row, floor=floor)
+    return approve_right(operator, row, policy=policy)
 
 
 def _next_refused(run: _Run) -> _Step | None:
@@ -444,10 +448,17 @@ async def _run_steps(
 
 
 def _requester_runs(row: ApprovalRequest) -> str:
-    """When a request that waits for the person who asked runs."""
+    """Who runs a request that waits for the person who asked, and how: full sentences.
+
+    The words are those of the approve answer
+    (:func:`~meho_backplane.operations.requester_run_text.approved_step`).
+    """
     if runs_when_called_again(row):
-        return "the person who asked sends the call once more"
-    return "the person who asked gets the value"
+        return (
+            "When a hosted agent run asked and still waits, it runs in that wait. "
+            "Else it runs once, when the person who asked sends the call once more."
+        )
+    return f"It runs once, when the person who asked {show_value_step_for(row)}."
 
 
 def _settle_approved_step(step: _Step) -> None:
@@ -464,7 +475,7 @@ def _settle_approved_step(step: _Step) -> None:
         # has not happened yet.
         step.outcome, step.detail = (
             "stopped",
-            f"Approved earlier. It did not run yet: it runs when {_requester_runs(step.row)}. "
+            f"Approved earlier. It did not run yet. {_requester_runs(step.row)} "
             "The steps after it wait until then.",
         )
     elif (step.row.resume_result or {}).get("status") == AWAITING_APPROVAL:
@@ -523,13 +534,15 @@ async def _run_step(
         # value, so the steps after it must not run before it.
         step.outcome, step.detail = (
             "stopped",
-            f"Approved. It did not run yet: it runs when {_requester_runs(approved)}. "
+            f"Approved. It did not run yet. {_requester_runs(approved)} "
             "The steps after it wait until then.",
         )
     elif status == WAITING_FOR_REQUESTER:
+        # The next step of the approve answer: it names where the person
+        # who asked runs the request.
         step.outcome, step.detail = (
             "approved",
-            "Approved. The person who asked can now get the value.",
+            result_waiting_for_requester(approved).extras["next_step"],
         )
     elif status == "already_resumed":
         await _wait_for_stored_result(step)
@@ -555,6 +568,9 @@ async def _approve_step(
             decision="approved",
             reason=reason,
             session_id=session_id,
+            # A passkey touch of this step that could not start in the
+            # approval window goes on the audit row of this approve too.
+            amend_auth=failed_start_note(session_id, step.row.id, tenant_id=operator.tenant_id),
         )
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
@@ -704,4 +720,6 @@ def _project_step(step: _Step, operations: dict[tuple[str, str], OperationRef]) 
         "right": step.right,
         "self_approval": step.self_approval,
         "step_request_id": str(step.step_request_id) if step.step_request_id else None,
+        # Set when approving the step runs nothing: who runs it, and how.
+        "requester_runs": _requester_runs(step.row) if waits_for_requester(step.row) else None,
     }

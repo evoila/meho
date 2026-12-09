@@ -429,11 +429,24 @@ def _imports(path: Path) -> set[str]:
 
 
 def test_only_the_decision_of_a_call_imports_the_new_model() -> None:
-    """The model decides through ``decide_call`` and ``call_level``, and nowhere else."""
+    """The model decides through ``decide_call`` and ``call_level``, and nowhere else.
+
+    The one approve rule (``approve_rule``) decides who may approve, in the
+    approve of a request, of a run approval and in the shadow and explain rule,
+    and in the check of the person who approved, when the run goes on after an
+    approval.
+    """
     users = sorted(
         str(path.relative_to(_SRC))
         for path in _SRC.rglob("*.py")
         if path.stem not in {"level", "model", "approve_rule"} or path.parent.name != "policy"
         if _imports(path) & _NEW_MODEL
     )
-    assert users == ["operations/call_level.py", "operations/decide_call.py"]
+    assert users == [
+        "operations/approval_queue.py",
+        "operations/approved_run_rights.py",
+        "operations/call_level.py",
+        "operations/decide_call.py",
+        "operations/run_approvals.py",
+        "policy/approve.py",
+    ]

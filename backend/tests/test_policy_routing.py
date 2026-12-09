@@ -21,7 +21,6 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 from sqlalchemy import select
 
@@ -31,12 +30,9 @@ from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus, Aud
 from meho_backplane.features import CATEGORY_WITHOUT_CLASSIFICATION, build_features_block
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import (
-    ApprovalGroupForbiddenError,
-    ApprovalRoutingError,
     approve_request,
     create_pending_request,
 )
-from meho_backplane.operations.approval_rights import ApproveRightReason, approve_right
 from meho_backplane.policy.classification import DEFAULT_TAXONOMY, OpCoordinates
 from meho_backplane.policy.document import (
     GROUP_KINDS,
@@ -64,7 +60,7 @@ from tests.test_api_v1_approvals_fresh_sign_in import (
     _fake_resume,  # noqa: F401 -- fixture: records the re-dispatch after approval
     _settings_env,  # noqa: F401 -- autouse fixture: pins the env these tests need
 )
-from tests.test_approval_group_rules import _OTHER, _PARAMS, _REQUESTER, _person, _post, _rest_token
+from tests.test_approval_group_rules import _OTHER, _PARAMS, _REQUESTER, _person
 
 _NETWORK_ONLY_ADMINS: dict[str, Any] = {
     "classifications": [],
@@ -98,7 +94,7 @@ async def _park(
     rights_change: bool = False,
     op_id: str = "demo.change",
 ) -> uuid.UUID:
-    effect: dict[str, Any] = {"op_id": op_id, "safety_level": level}
+    effect: dict[str, Any] = {"op_id": op_id, "safety_level": level, "registered_level": level}
     async with get_sessionmaker()() as session:
         request = await create_pending_request(
             session,
@@ -569,9 +565,7 @@ async def test_routing_on_and_classification_off_warns_on_a_category_entry() -> 
     assert await _import_warnings() == [
         f"`routing[0]` matches on `category`: {CATEGORY_WITHOUT_CLASSIFICATION}"
     ]
-    ready = build_features_block(get_settings())["policy"]
-    assert ready["approver_routing"] is True
-    assert ready["notes"] == [CATEGORY_WITHOUT_CLASSIFICATION]
+    assert "policy" not in build_features_block(get_settings())
 
 
 @pytest.mark.asyncio
@@ -588,9 +582,7 @@ async def test_no_category_warning_unless_routing_on_and_classification_off(
     get_settings.cache_clear()
 
     assert await _import_warnings() == []
-    ready = build_features_block(get_settings())["policy"]
-    assert ready["approver_routing"] is routing
-    assert ready["notes"] == []
+    assert "policy" not in build_features_block(get_settings())
 
 
 # ---------------------------------------------------------------------------
@@ -787,37 +779,6 @@ async def test_with_the_switch_off_the_audit_rows_name_no_routing_rule() -> None
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_routing_on")
-async def test_a_person_outside_the_stored_kinds_gets_one_sentence() -> None:
-    await _store_policy(_NETWORK_ONLY_ADMINS)
-    request_id = await _park("caution")
-    operator = _person(_OTHER)
-
-    with pytest.raises(ApprovalRoutingError) as caught:
-        await _approve(request_id, operator)
-
-    # The click checks the install's routing first (the floor).
-    assert caught.value.reason_text == (
-        "The install's routing (`install:routing[0]`) lets only "
-        "MEHO-Admins approve this change. You are in MEHO-Operators. A tenant's routing can "
-        "only narrow it."
-    )
-    assert isinstance(caught.value, ApprovalGroupForbiddenError)
-    row = await _load(request_id)
-    assert row.status == ApprovalRequestStatus.PENDING.value
-    expected = (
-        "Only MEHO-Admins may approve this change "
-        "(routing rule `install:routing[0]`). You are in MEHO-Operators."
-    )
-    right = approve_right(operator, row)
-    assert (right.may_approve, right.reason, right.message) == (
-        False,
-        ApproveRightReason.NOT_ROUTED,
-        expected,
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
 async def test_a_person_in_the_stored_kinds_approves() -> None:
     await _store_policy(_NETWORK_ONLY_ADMINS)
     request_id = await _park("caution")
@@ -825,46 +786,6 @@ async def test_a_person_in_the_stored_kinds_approves() -> None:
     approved = await _approve(request_id, _person(_OTHER, role=TenantRole.TENANT_ADMIN))
 
     assert approved.status == ApprovalRequestStatus.APPROVED.value
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_routing_also_narrows_an_own_click() -> None:
-    await _store_policy(
-        {
-            "classifications": [],
-            "routing": [{"match": {"category": "network"}, "approvers": ["Operators"]}],
-        }
-    )
-    request_id = await _park("caution")
-    # An Admin may approve their own change today; routing sends it to Operators.
-    requester_admin = _person(_REQUESTER, role=TenantRole.TENANT_ADMIN)
-
-    with pytest.raises(ApprovalRoutingError):
-        await _approve(request_id, requester_admin)
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_todays_checks_still_run_inside_the_stored_kinds() -> None:
-    await _store_policy(
-        {
-            "classifications": [],
-            "routing": [
-                {
-                    "match": {"category": "network"},
-                    "approvers": ["Operators", "Admins"],
-                }
-            ],
-        }
-    )
-    request_id = await _park("caution")
-
-    # The requester is an Operator, in the stored kinds, but may not approve their own change.
-    right = approve_right(_person(_REQUESTER), await _load(request_id))
-
-    assert right.reason == ApproveRightReason.OWN_CHANGE
-    assert right.may_approve is False
 
 
 @pytest.mark.asyncio
@@ -907,20 +828,6 @@ async def test_with_the_switch_off_stored_kinds_are_not_checked(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_routing_on")
-async def test_a_stored_value_that_is_not_a_list_lets_nobody_approve() -> None:
-    request_id = await _park("caution")
-    async with get_sessionmaker()() as session:
-        row = await session.get(ApprovalRequest, request_id)
-        assert row is not None
-        row.approver_roles = {"kinds": "Admins"}  # type: ignore[assignment]
-        await session.commit()
-
-    with pytest.raises(ApprovalRoutingError, match="No group may approve this change"):
-        await _approve(request_id, _person(_OTHER, role=TenantRole.TENANT_ADMIN))
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
 async def test_who_can_approve_names_the_groups() -> None:
     await _store_policy(_NETWORK_ONLY_ADMINS)
     row = await _load(await _park("caution"))
@@ -930,21 +837,3 @@ async def test_who_can_approve_names_the_groups() -> None:
     assert who_can_approve([]) == (
         "Nobody: no group may approve this change, so it waits until it expires."
     )
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_rest_approve_answers_403_with_the_sentence(
-    _client: tuple[httpx.AsyncClient, Any],  # noqa: F811
-    _fake_resume: list[uuid.UUID],  # noqa: F811
-) -> None:
-    ac, key = _client
-    await _store_policy(_NETWORK_ONLY_ADMINS)
-    request_id = await _park("caution")
-    token = _rest_token(key, _OTHER, groups=["MEHO-Operators"])
-
-    response = await _post(ac, "approve", request_id, token)
-
-    assert response.status_code == 403
-    assert "lets only MEHO-Admins approve this change" in response.text
-    assert _fake_resume == []

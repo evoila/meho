@@ -57,7 +57,7 @@ own page:
 | `/ui/automation`, `/ui/pairing` | [`addon-pairing.md`](addon-pairing.md) |
 | `/ui/connectors/overrides` | [`spec-ingestion.md`](spec-ingestion.md) |
 | `/ui/policy/classify` | [`policy-classification.md`](policy-classification.md) |
-| `/ui/policy` (menu entry "Policy", only with the switch `CUSTOM_POLICY` on; else the address does not exist) | read only: the two fixed rules (`FIXED_RULES` in `policy/fixed_rules.py`) and the risk-level edits (the rows of `/ui/connectors/overrides`), for a tenant admin; `ui/routes/policy/` |
+| `/ui/policy` (menu entry "Policy", on every install) | read only: the two fixed rules (`FIXED_RULES` in `policy/fixed_rules.py`) and the risk-level edits (the rows of `/ui/connectors/overrides`), for a tenant admin; `ui/routes/policy/` |
 | `/ui/keycloak` | [`ui-keycloak-console.md`](ui-keycloak-console.md) |
 | `/ui/agents/{name}/run` | [`ui-agent-run-console.md`](ui-agent-run-console.md) |
 | `/ui/sensors` | the `meho_backplane.ui.routes` row of "Key types" below, and [`sensor.md`](sensor.md) |
@@ -4762,12 +4762,14 @@ tenant isolation, and audit behavior. When the server refuses the "Issue
 grant" form, it answers 422 and draws the form again with the typed values.
 Each refused field shows its message next to the field. The schema names
 `op_id` and `op_pattern` show at the form's `op` field. An error that belongs
-to no single field (for example a target UUID together with a selector, or a
-grant-service rule such as the sandbox-mode 30-day limit) shows at the top of
+to no single field (for example a target UUID together with a selector)
+shows at the top of
 the form. An error key with no place on the form also goes to the top, so a
 refused form is never silent. The agent grant service puts the field name in
 its message (for example a wrong target scope), so that message shows next to
-its field, the same way as on the agent-grants page. Principal, expiry, and service-revoked
+its field, the same way as on the agent-grants page. The service table lists no saved delete grant
+of sandbox mode: they are left out before the page is cut, so a page and its "Next" link count
+only ordinary grants. Principal, expiry, and service-revoked
 history filters remain explicit; each table paginates independently so moving
 through service history never changes the agent cursor. The agent section
 opens the established human-only elevation modal, including its required

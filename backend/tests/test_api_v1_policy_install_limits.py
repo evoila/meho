@@ -56,7 +56,6 @@ from meho_backplane.connectors.policy.apply import (
     PLAN_HAS_MISTAKES,
     PLAN_NOT_THE_SAME,
     POLICY_APPLY_OP_ID,
-    SWITCH_OFF_IMPORT,
     plan_as_text,
     policy_apply,
 )
@@ -425,12 +424,6 @@ _CANNOT_RUN: dict[str, tuple[Any, Any, dict[str, str], str]] = {
     ),
     "file hash": ({"file_sha256": "a" * 64}, dict, {"file_sha256": "a" * 64}, FILE_HASH_DIFFERS),
     "policy changed": ({"based_on": "0" * 64}, dict, {"based_on": "0" * 64}, POLICY_CHANGED),
-    "switch changed": (
-        None,
-        lambda c: {**c, "planned_with_custom_policy": False},
-        {},
-        POLICY_CHANGED,
-    ),
     "install changed": (
         None,
         lambda c: {**c, PLANNED_WITH_INSTALL_KEY: "0" * 64},
@@ -449,7 +442,6 @@ _CANNOT_RUN: dict[str, tuple[Any, Any, dict[str, str], str]] = {
         {},
         INSTALL_POLICY_CHANGED,
     ),
-    "import off": (None, dict, {}, SWITCH_OFF_IMPORT),
     "new operation": (None, dict, {}, PLAN_NOT_THE_SAME),
 }
 
@@ -511,9 +503,6 @@ async def test_each_reason_an_import_cannot_run_gives_one_refusal(
         card = change_card(request.proposed_effect["preview"])
         request.proposed_effect = {**request.proposed_effect, "preview": card}
         request.params = values = {**request.params, **change_params}
-    if case == "import off":  # the real setting: no CUSTOM_POLICY, no POLICY_CLASSIFICATION
-        monkeypatch.delenv("CUSTOM_POLICY")
-        get_settings.cache_clear()
     if case == "new operation":  # no named check knows it; the plan of now lists it
         await _add_stop_op(embedding)
     for approver in (h.person("tenant-b", platform_admin=False), h.person("platform-b")):
@@ -827,7 +816,7 @@ async def test_with_no_limits_part_the_limit_is_safe_and_the_table_is_the_same(
         if (row["op_id"], row["connector_id"]) in hard_to_undo and switch_on is None:
             switch_on = "delete_shaped"
         assert row["never_covered_custom_policy"] == switch_on, row["op_id"]
-    # The risk level / approval edit operations exist only with the switch on.
-    only_with_switch = {POLICY_OP_EDIT_OP_ID, POLICY_OP_REMOVE_OVERRIDE_OP_ID}
-    assert {row["op_id"] for row in rows} >= only_with_switch
-    assert [row for row in rows if row["op_id"] not in only_with_switch] == expected
+    # The risk level / approval edit operations are registered on every install,
+    # so the table holds them too.
+    assert {row["op_id"] for row in rows} >= {POLICY_OP_EDIT_OP_ID, POLICY_OP_REMOVE_OVERRIDE_OP_ID}
+    assert rows == expected

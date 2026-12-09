@@ -22,8 +22,8 @@ from collections.abc import Sequence
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.models import ApprovalRequest
+from meho_backplane.operations.approval_queue import ApprovePolicy
 from meho_backplane.operations.approval_rights import approve_right
-from meho_backplane.policy.routing_floor import InstallFloor
 
 __all__ = ["WaitingFirstPager"]
 
@@ -48,10 +48,10 @@ class WaitingFirstPager:
         offset: int,
         size: int,
         only_waiting: bool = False,
-        floor: InstallFloor | None = None,
+        policy: ApprovePolicy,
     ) -> None:
         self._operator = operator
-        self._floor = floor
+        self._policy = policy
         self._only_waiting = only_waiting
         self._offset = offset
         self._size = size
@@ -62,7 +62,7 @@ class WaitingFirstPager:
     def add(self, rows: Sequence[ApprovalRequest]) -> None:
         """Split one batch of *rows* into the two groups."""
         for row in rows:
-            waiting = approve_right(self._operator, row, floor=self._floor).may_approve
+            waiting = approve_right(self._operator, row, policy=self._policy).may_approve
             if not waiting and self._only_waiting:
                 continue
             group = self._waiting if waiting else self._others

@@ -13,7 +13,8 @@ other check, so only the fixed rules decide.
   No override and no audit row of an edit is written.
 * With the switch off, the edit is refused exactly where it was refused
   before (a ``destructive`` operation, an address the caller gives, a
-  change of rights), and allowed everywhere else.
+  change of rights). Everywhere else it passes its checks and waits for an
+  admin's click, as with the switch on: the route asks no switch.
 * An install-wide edit also asks the fixed rules of each tenant's own
   copy of the operation that loses approval by it.
 """
@@ -77,7 +78,7 @@ _ADDRESS_SCHEMA = {
 }
 
 #: case -> (op id, how it is registered, the rule with the switch on,
-#: the error code with the switch off or ``None`` when the edit is allowed).
+#: the error code with the switch off or ``None`` when the edit passes its checks).
 _CASES: dict[str, tuple[str, dict[str, Any], str, str | None]] = {
     "credential": ("rulepets.key.rotate", {}, "credential_waits", None),
     "caller_address": (
@@ -290,6 +291,16 @@ async def _stored(op_id: str) -> tuple[list[OperationPolicyOverride], list[Audit
     return list(overrides), edits
 
 
+async def _assert_waits(response: Any, op_id: str) -> None:
+    """The edit waits for approval, and no override and no edit row is written."""
+    assert response.status_code == 202, response.text
+    assert response.json()["status"] == "awaiting_approval"
+    async with get_sessionmaker()() as session:
+        waiting = (await session.scalars(select(ApprovalRequest))).all()
+    assert [r.status for r in waiting] == ["pending"]
+    assert await _stored(op_id) == ([], [])
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", sorted(_CASES))
 async def test_with_the_switch_on_approval_off_is_refused_with_the_rule_id(
@@ -321,14 +332,13 @@ async def test_with_the_switch_off_approval_off_is_refused_only_where_it_was(
     if case in _LOWERED:
         _lower_to_dangerous(monkeypatch, op_id)
 
+    await register_policy_op_edit_operations(embedding_service=_embedding())
+
     response = _turn_off(op_id)
 
     if old_code is None:
-        assert response.status_code == 200, response.text
-        # The edit passes its checks; MEHO stores no "approval off".
-        overrides, edits = await _stored(op_id)
-        assert overrides == []
-        assert len(edits) == 1
+        # The edit passes its checks and waits; nothing is written before the click.
+        await _assert_waits(response, op_id)
         return
     assert response.status_code == 400, response.text
     detail = response.json()["detail"]
@@ -342,27 +352,12 @@ async def test_with_the_switch_off_approval_off_is_refused_only_where_it_was(
 async def test_an_operation_with_no_fixed_rule_may_still_lose_its_approval(
     monkeypatch: pytest.MonkeyPatch, on: bool
 ) -> None:
-    """With the switch on the edit waits for approval; with it off it is stored at once."""
+    """With the switch on and off, the edit waits for approval and nothing is written."""
     _switch(monkeypatch, on=on)
     await _register(_PLAIN_OP)
-    if on:
-        await register_policy_op_edit_operations(embedding_service=_embedding())
+    await register_policy_op_edit_operations(embedding_service=_embedding())
 
-    response = _turn_off(_PLAIN_OP)
-
-    if on:
-        assert response.status_code == 202, response.text
-        assert response.json()["status"] == "awaiting_approval"
-        async with get_sessionmaker()() as session:
-            waiting = (await session.scalars(select(ApprovalRequest))).all()
-        assert [r.status for r in waiting] == ["pending"]
-        assert await _stored(_PLAIN_OP) == ([], [])
-        return
-    assert response.status_code == 200, response.text
-    # The edit passes its checks; MEHO stores no "approval off".
-    overrides, edits = await _stored(_PLAIN_OP)
-    assert overrides == []
-    assert len(edits) == 1
+    await _assert_waits(_turn_off(_PLAIN_OP), _PLAIN_OP)
 
 
 def test_a_lowered_destructive_operation_keeps_its_rule(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -387,16 +382,11 @@ _COPIES = {
 async def test_an_install_wide_approval_off_ends_the_approval_of_no_tenant_copy(
     monkeypatch: pytest.MonkeyPatch, copy: str
 ) -> None:
-    """The edit stores no "approval off", so it ends the approval of no tenant copy."""
+    """The edit waits and stores no "approval off", so it ends the approval of no tenant copy."""
     facts, _ = _COPIES[copy]
     await _register(_PLAIN_OP)
     await _add_tenant_copy(_PLAIN_OP, **facts)
+    await register_policy_op_edit_operations(embedding_service=_embedding())
 
     _switch(monkeypatch, on=False)
-    response = _turn_off(_PLAIN_OP)
-
-    assert response.status_code == 200, response.text
-    # The edit passes its checks; MEHO stores no "approval off".
-    overrides, edits = await _stored(_PLAIN_OP)
-    assert overrides == []
-    assert len(edits) == 1
+    await _assert_waits(_turn_off(_PLAIN_OP), _PLAIN_OP)

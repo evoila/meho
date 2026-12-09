@@ -50,7 +50,6 @@ from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor, Operat
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations.approval_queue import (
     ApprovalRequestAlreadyDecidedError,
-    SelfApprovalForbiddenError,
     approve_request,
     resume_dispatch_after_approval,
 )
@@ -244,20 +243,6 @@ async def test_human_login_waits_and_robot_is_not_called(op_id: str) -> None:
         await _park(target, make_operator(), op_id)
     assert route.call_count == 0
     assert await _approval_count() == 1
-
-
-async def test_requester_cannot_approve_even_with_break_glass(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    target = await _setup(ADD_OP)
-    requester = make_operator("solo-operator")
-    request_id = await _park(target, requester)
-
-    monkeypatch.setenv("APPROVAL_ALLOW_SELF_APPROVAL", "true")
-    get_settings.cache_clear()
-    async with get_sessionmaker()() as session:
-        with pytest.raises(SelfApprovalForbiddenError):
-            await approve_request(session, request_id, operator=requester, params=None)
 
 
 async def test_agent_without_permission_waits_for_a_person() -> None:

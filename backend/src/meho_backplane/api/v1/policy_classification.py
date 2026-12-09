@@ -22,8 +22,7 @@ The operation and group PATCH routes in
 :mod:`meho_backplane.api.v1.connectors_ingest` take ``category`` and
 ``labels`` too and answer with :func:`classification_request_response`.
 All of them use :mod:`meho_backplane.policy.bulk`, like the CLI, the
-console and the admin MCP tool. Every route answers ``409`` while the
-``POLICY_CLASSIFICATION`` switch is off.
+console and the admin MCP tool.
 """
 
 from __future__ import annotations
@@ -45,12 +44,8 @@ from meho_backplane.policy.bulk import (
     preview_classification_edit,
     request_classification_edit,
 )
-from meho_backplane.policy.classification import DEFAULT_TAXONOMY, label_text_ok
-from meho_backplane.policy.store import (
-    ClassificationEdit,
-    classification_enabled,
-    load_classification,
-)
+from meho_backplane.policy.classification import label_text_ok
+from meho_backplane.policy.store import ClassificationEdit, load_classification
 
 __all__ = [
     "CLASSIFICATION_PATCH_RESPONSES",
@@ -226,13 +221,8 @@ class ClassificationTaxonomyOut(BaseModel):
 
 
 class ClassificationListResponse(BaseModel):
-    """The taxonomy and the stored entries of the caller's tenant and of the install.
+    """The taxonomy and the stored entries of the caller's tenant and of the install."""
 
-    ``enabled`` is ``false`` while the ``CUSTOM_POLICY`` and
-    ``POLICY_CLASSIFICATION`` switches are off; then nothing is read and ``entries`` is empty.
-    """
-
-    enabled: bool
     taxonomy: ClassificationTaxonomyOut
     entries: list[ClassificationEntryOut]
 
@@ -261,7 +251,7 @@ async def classification_request_response(
 
     ``202`` with the approval request id when it waits (the normal case),
     ``403`` when the call is refused (for example a missing role), ``400``
-    for a refused edit or a call error, ``409`` while the switch is off.
+    for a refused edit or a call error, ``409`` when classification is off.
     """
     try:
         result = await request_classification_edit(operator, edit)
@@ -357,18 +347,9 @@ def _refuse_a_pattern(match: dict[str, str]) -> None:
 @router.get("", response_model=ClassificationListResponse)
 async def list_classification(operator: Operator = _require_operator) -> ClassificationListResponse:
     """Return the taxonomy and the stored entries that apply to the caller's tenant."""
-    if not classification_enabled():
-        return ClassificationListResponse(
-            enabled=False,
-            taxonomy=ClassificationTaxonomyOut(
-                categories=list(DEFAULT_TAXONOMY.categories), default=DEFAULT_TAXONOMY.default
-            ),
-            entries=[],
-        )
     async with get_sessionmaker()() as session:
         taxonomy, entries = await load_classification(session, operator.tenant_id)
     return ClassificationListResponse(
-        enabled=True,
         taxonomy=ClassificationTaxonomyOut(
             categories=list(taxonomy.categories), default=taxonomy.default
         ),

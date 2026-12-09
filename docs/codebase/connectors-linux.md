@@ -931,9 +931,12 @@ the wrapper adds the same number of line breaks back as `$'\n'`. No
 pattern is matched, so the host's locale (also a multibyte one such as
 `zh_CN.GBK`) cannot change the bytes: the script gets each value byte for
 byte as the card shows it, also a value that ends in line breaks or is
-empty. A value cannot hold a NUL byte: the check before the wait
-(`_refuse_nul_byte`) refuses an `env` value or a `secret_env` reference with one, and the run refuses a
-value read from Vault with one, before the script starts.
+empty. A value cannot hold a NUL byte. A call with an `env` value or a
+`secret_env` reference that holds one gets the bad-input answer of every
+call (`invalid_params`, see `error-message-shape.md`) before it can wait.
+The op's own check before the wait (`_refuse_nul_byte`) refuses such a
+value too, and the run refuses a value read from Vault with one, before
+the script starts.
 
 **No secret in `env`.** The card shows every `env` value, so the op's check
 before the wait for approval (`_refuse_before_wait`, registered with

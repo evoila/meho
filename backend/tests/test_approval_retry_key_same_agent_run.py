@@ -259,18 +259,6 @@ async def test_the_retry_of_the_call_with_its_own_request_finds_that_request() -
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("vault_ops")
-async def test_the_person_behind_the_second_call_cannot_approve_it_but_another_person_can() -> None:
-    await _call()
-    second = await _call(_AGENT_A, _RUN_1)
-
-    with pytest.raises(approval_queue_module.SelfApprovalForbiddenError):
-        await _approve(second, _person())
-    await _approve(second, _person("person-q", TenantRole.TENANT_ADMIN))
-    assert [row.status for row in await _rows()] == ["pending", "approved"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("vault_ops")
 async def test_a_true_retry_writes_a_reuse_row_and_a_new_request_writes_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

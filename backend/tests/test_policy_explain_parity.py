@@ -51,7 +51,6 @@ from meho_backplane.operations import register_typed_operation, reset_dispatcher
 from meho_backplane.operations.composite import enforce_subop_policy
 from meho_backplane.operations.governed_subops import (
     register_governed_subops,
-    reset_governed_subop_registry,
 )
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.typed_register import register_composite_operation
@@ -65,6 +64,7 @@ from meho_backplane.policy.explain_checks import (
 )
 from meho_backplane.settings import get_settings
 from tests._sandbox_mode_helpers import seed_delete_grant, turn_sandbox_mode_on
+from tests._step_lists import own_step_lists
 
 _TENANT = UUID("00000000-0000-0000-0000-000000006540")
 _CLAIM_LOOKUP = "meho_backplane.broadcast.announce_gate.caller_has_active_announce_claim"
@@ -94,11 +94,10 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     reset_announce_gate_cache_for_testing()
     reset_dispatcher_caches()
     clear_registry()
-    reset_governed_subop_registry()
-    yield
+    with own_step_lists():
+        yield
     reset_dispatcher_caches()
     clear_registry()
-    reset_governed_subop_registry()
     reset_broadcast_client_for_testing()
     reset_announce_gate_cache_for_testing()
     get_settings.cache_clear()

@@ -44,7 +44,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, Final, Literal
+from typing import Any, Final
 from uuid import UUID
 
 import structlog
@@ -54,6 +54,7 @@ from meho_backplane.auth.delegation import ACTOR_SUB_KEY
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor, PermissionVerdict
+from meho_backplane.operations.approval_queue import ApprovePolicy, load_approve_policy
 from meho_backplane.operations.decide_call import PolicyDocuments
 from meho_backplane.policy.classification import (
     ClassificationEntry,
@@ -87,8 +88,7 @@ from meho_backplane.policy.routing import (
 from meho_backplane.policy.routing import today_kinds as _today_kinds
 from meho_backplane.policy.routing_floor import CATEGORY_NOT_STORED, install_floor
 from meho_backplane.policy.service import builtin_install_document
-from meho_backplane.policy.shadow import shadow_enabled
-from meho_backplane.policy.stamp import forget_rule, keep_preview_rule
+from meho_backplane.policy.stamp import forget_rule, keep_preview_rule, preview_rule_level
 from meho_backplane.policy.store import (
     _documents,
     _group_keys,
@@ -294,14 +294,9 @@ def _classification_view(
 # ---------------------------------------------------------------------------
 
 
-def _engine() -> Literal["off", "shadow"]:
-    return "shadow" if shadow_enabled() else "off"
-
-
 def _error(envelope: Mapping[str, Any], *, connector_id: str, op_id: str) -> PolicyExplainResponse:
     return PolicyExplainResponse(
         status="error",
-        engine=_engine(),
         connector_id=str(envelope.get("connector_id") or connector_id),
         op_id=op_id,
         error=str(envelope.get("error") or "The operation could not be resolved."),
@@ -378,13 +373,15 @@ async def _gate_answer(
     connector_id: str,
     target: Any,
     documents: PolicyDocuments | None,
-) -> tuple[dict[str, Any], PermissionVerdict]:
-    """The policy fields of the call and the gate's own answer.
+) -> tuple[dict[str, Any], PermissionVerdict, str | None]:
+    """The policy fields of the call, the gate's own answer and the level in force.
 
     They come from ``policy_gate`` with ``decide_only=True``, with
     *documents* in place of the stored policy files when a file was given.
-    A question with groups unbinds the hosted agent of the caller's run, so
-    its grants are never read: the made-up login asks alone.
+    The level in force is the one the call decision worked out, as the
+    dispatcher stamps it on the approval card; ``None`` when the decision
+    kept none. A question with groups unbinds the hosted agent of the
+    caller's run, so its grants are never read: the made-up login asks alone.
     """
     from meho_backplane.auth.permissions import agent_no_grant_log_scope
     from meho_backplane.operations._request_preview import governance_and_gate
@@ -392,7 +389,7 @@ async def _gate_answer(
     actor = {} if question.me else {ACTOR_SUB_KEY: None}
     try:
         with agent_no_grant_log_scope(), structlog.contextvars.bound_contextvars(**actor):
-            return await governance_and_gate(
+            fields, gate = await governance_and_gate(
                 operator=question.asker,
                 descriptor=descriptor,
                 target=target,
@@ -400,6 +397,7 @@ async def _gate_answer(
                 params={},
                 documents=documents,
             )
+            return fields, gate, preview_rule_level()
     finally:
         forget_rule()  # the gate kept a rule; explain writes no row
         keep_preview_rule(None)  # and its request row names no rule
@@ -439,7 +437,9 @@ async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
         file_document=question.file_document,
         file_scope=question.file_scope,
     )
-    governance, gate = await _gate_answer(question, descriptor, connector_id, target, documents)
+    governance, gate, level_in_force = await _gate_answer(
+        question, descriptor, connector_id, target, documents
+    )
     today_verdict = PermissionVerdict(governance["policy_verdict"])
     reason = governance.get("policy_reason")
     # Asked for the gate's own answer, before the step check, as the call does.
@@ -459,11 +459,13 @@ async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
             descriptor=descriptor,
             connector_id=connector_id,
             approvers=found,
-            routes=routes,
+            level_in_force=level_in_force,
+            policy=ApprovePolicy(*documents)
+            if documents is not None
+            else await load_approve_policy(question.asker.tenant_id),
         )
     return PolicyExplainResponse(
         status="ok",
-        engine=_engine(),
         connector_id=connector_id,
         op_id=descriptor.op_id,
         target=question.target,
@@ -581,7 +583,6 @@ async def explain_request(*, tenant_id: UUID, request_id: UUID) -> PolicyExplain
         )
     return PolicyExplainResponse(
         status="ok",
-        engine=_engine(),
         connector_id=stored.connector_id,
         op_id=stored.op_id,
         request=stored,

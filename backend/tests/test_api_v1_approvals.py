@@ -351,11 +351,15 @@ def test_self_approval_forbidden_detail_names_who_may_approve(
     Both the ``/approve`` and the operator-decision ``/decide`` route map
     :class:`SelfApprovalForbiddenError` to 403. The wire ``detail`` keeps
     the machine-readable ``self_approval_forbidden`` token prefix, names
-    the groups that may approve and the Approvals page, and names no
+    the roles that may approve and the Approvals page, and names no
     setting and no other way to approve the change.
     """
     from meho_backplane.api.v1 import approvals as approvals_module
-    from meho_backplane.operations.approval_queue import SelfApprovalForbiddenError
+    from meho_backplane.operations.approval_queue import (
+        SelfApprovalForbiddenError,
+        approve_rule_refusal,
+    )
+    from meho_backplane.policy.approvals_part import Stricter
 
     request_id = uuid.UUID("55555555-5555-5555-5555-555555555555")
 
@@ -363,7 +367,10 @@ def test_self_approval_forbidden_detail_names_who_may_approve(
         raise SelfApprovalForbiddenError(
             request_id,
             principal_sub="op-test",
-            approver_kinds=("Operators", "SA-Operators", "Admins", "Approvers"),
+            reason_text=approve_rule_refusal(
+                "destructive", "own", Stricter(), "approve:operator_up_to_dangerous"
+            ),
+            behind=False,
         )
 
     # Both routes call the module-level ``approve_request``; patch it to
@@ -383,10 +390,7 @@ def test_self_approval_forbidden_detail_names_who_may_approve(
     assert response.status_code == 403, response.text
     detail = response.json()["detail"]
     assert detail.startswith("self_approval_forbidden"), detail
-    assert (
-        "Ask another person in MEHO-Operators, MEHO-SA-Operators, MEHO-Admins or "
-        "MEHO-Approvers to approve it." in detail
-    ), detail
+    assert "Only an Admin or a Platform Admin may approve it." in detail, detail
     assert "Approvals page" in detail, detail
     for word in ("APPROVAL_ALLOW_SELF_APPROVAL", "agent-requester", "break-glass", "re-park"):
         assert word.lower() not in detail.lower(), detail
@@ -448,7 +452,7 @@ async def test_approve_async_returns_202_and_run_handle(
             target=None,
             params=params,
             params_hash=compute_params_hash(params),
-            proposed_effect={"safety_level": "caution"},
+            proposed_effect={"safety_level": "caution", "registered_level": "caution"},
         )
         await session.commit()
         request_id = request.id
@@ -506,7 +510,7 @@ async def _park_for_decide() -> uuid.UUID:
             target=None,
             params=params,
             params_hash=compute_params_hash(params),
-            proposed_effect={"safety_level": "caution"},
+            proposed_effect={"safety_level": "caution", "registered_level": "caution"},
         )
         await session.commit()
         return request.id
@@ -965,6 +969,7 @@ def _seed_pending_request() -> uuid.UUID:
                         "op_id": "vault.kv.put",
                         "connector_id": "vault-1.x",
                         "safety_level": "caution",
+                        "registered_level": "caution",
                     },
                     status=ApprovalRequestStatus.PENDING.value,
                 )

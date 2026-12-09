@@ -24,9 +24,9 @@ The steps:
   every console POST) sends the browser to Keycloak with the console
   client: ``acr_values=meho-touch`` and ``nonce`` = the binding hash of
   the challenge. It does not send ``max_age=0``: that asks for the
-  password again, not for the passkey. A start that fails is kept on the
-  server (:mod:`.touch_attempts`), so an approve without a passkey after
-  it says so on its audit row.
+  password again, not for the passkey. A start that fails is kept in the
+  database (:mod:`.touch_attempts`), so an approve without a passkey after
+  it says so on its audit row, also after a restart of MEHO.
 * Keycloak sends the browser back to ``/ui/auth/callback``, the one return
   address the console client has. That request checks the touch and saves
   nothing. ``GET /ui/approvals/{id}/touch/finish`` then saves the
@@ -67,10 +67,10 @@ from meho_backplane.operations.approval_queue import (
     ApprovalNotFoundError,
     ApprovalRequestAlreadyDecidedError,
     approval_risk_level,
+    load_approve_policy,
 )
 from meho_backplane.operations.approval_rights import approve_right
 from meho_backplane.operations.approved_reveal import runs_when_called_again, waits_for_requester
-from meho_backplane.policy.routing_floor import current_install_floor
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.flow import OAuthFlowConfigurationError, build_authorization_request
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
@@ -171,7 +171,7 @@ async def _render_card(
     ) = await _routes._get_request_with_context_or_404(session, request_id)
     if not touch_applies(approval):
         return await _routes._render_detail_modal(request, session, request_id)
-    right = approve_right(operator, approval, floor=await current_install_floor())
+    right = approve_right(operator, approval, policy=await load_approve_policy(operator.tenant_id))
     needs_sign_in, _sign_in_url = await approve_sign_in_state(
         operator, session.session_id, _routes._APPROVALS_PATH
     )
@@ -219,9 +219,9 @@ async def _start(
     read the card, or it is not this person's) gets a new card with a new
     match code. When MEHO cannot build the request to Keycloak, the card
     comes back with one sentence: the person can still approve without the
-    touch, as before. The failed start is kept on the server, so the audit
-    row of that approve says that a touch was tried and why it did not
-    start.
+    touch, as before. The failed start is kept in the database, so the
+    audit row of that approve says that a touch was tried and why it did
+    not start.
     """
     if get_settings().approval_presence_touch == "off":
         return await _routes._render_detail_modal(request, session, request_id)
@@ -265,13 +265,17 @@ async def _start(
             touch_result=not_started,
             challenge_id=str(challenge.id),
         )
-        note_failed_start(
-            session.session_id, request_id, challenge_id=challenge.id, reason=not_started
+        await note_failed_start(
+            session.session_id,
+            request_id,
+            tenant_id=session.tenant_id,
+            challenge_id=challenge.id,
+            reason=not_started,
         )
         return await _render_card(
             request, session, request_id, reason=reason, notice=_NOT_STARTED_NOTICE[not_started]
         )
-    forget_failed_start(session.session_id, request_id)
+    await forget_failed_start(session.session_id, request_id, tenant_id=session.tenant_id)
     log.info(
         "ui_approval_touch_redirect",
         state_ref=_state_ref(state),

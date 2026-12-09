@@ -76,15 +76,14 @@ def _requester() -> Operator:
 
 
 def _reviewer() -> Operator:
-    # A MEHO-SA-Operator may approve another person's destructive change (#3328).
+    # An Admin may approve another person's destructive change.
     return Operator(
         sub="op-sign-in-race",
         name="Sign-in Race Reviewer",
         email=None,
         raw_jwt="<test-raw-jwt>",
         tenant_id=_TENANT,
-        tenant_role=TenantRole.OPERATOR,
-        self_approver=True,
+        tenant_role=TenantRole.TENANT_ADMIN,
     )
 
 
@@ -99,7 +98,11 @@ async def _park() -> uuid.UUID:
             target=None,
             params=_PARAMS,
             params_hash=compute_params_hash(_PARAMS),
-            proposed_effect={"op_id": "rectest.sign-in-race", "safety_level": "destructive"},
+            proposed_effect={
+                "op_id": "rectest.sign-in-race",
+                "safety_level": "destructive",
+                "registered_level": "destructive",
+            },
             preview_hash="preview-hash",
         )
         await session.commit()

@@ -79,7 +79,10 @@ and only with a click in the web console. The command line and REST are
 refused with :data:`RIGHTS_CHANGE_CONSOLE_ONLY`. The admin may be the
 person who asked; such an approval is recorded as a self-approval. No
 other group approves it, at any risk level, also with the break-glass
-switch on.
+switch on. A reject asks the same checks: a person who may not approve a
+change of rights may not reject it, and the refusal says "reject"
+(:data:`RIGHTS_CHANGE_REJECT_REFUSAL`,
+:data:`RIGHTS_CHANGE_REJECT_CONSOLE_ONLY`).
 
 An admin's own call of a registered change of rights in the web console
 waits like every other call of its level; the admin may then approve it.
@@ -123,6 +126,10 @@ __all__ = [
     "PLATFORM_ADMIN_REASON_DEFAULT",
     "RIGHTS_CHANGE_CONSOLE_ONLY",
     "RIGHTS_CHANGE_REFUSAL",
+    "RIGHTS_CHANGE_REJECT_CONSOLE_ONLY",
+    "RIGHTS_CHANGE_REJECT_REFUSAL",
+    "RIGHTS_CHANGE_RULE",
+    "RIGHTS_OF_A_LOGIN_RULE",
     "GrantFacts",
     "approve_reads_call_facts",
     "asked_in_web_console",
@@ -147,12 +154,29 @@ __all__ = [
 
 _log = structlog.get_logger(__name__)
 
+#: The rule of a refusal by :func:`check_rights_change_approval`, as
+#: ``source:rule_id``. The audit row of the refused attempt names it.
+RIGHTS_CHANGE_RULE: Final[str] = "approve:rights_change"
+
+#: The rule of a refusal by :func:`check_grant_approval`, as ``source:rule_id``.
+RIGHTS_OF_A_LOGIN_RULE: Final[str] = "approve:rights_of_a_login"
+
 #: The refusal of a rights-change approval by a person who is not an admin.
 RIGHTS_CHANGE_REFUSAL: Final[str] = "This is a change of rights. Only an admin may approve it."
 
 #: The refusal of a rights-change approval on the command line or over REST.
 RIGHTS_CHANGE_CONSOLE_ONLY: Final[str] = (
     "This is a change of rights. Approve this change of rights in the web console."
+)
+
+#: The refusal of a rights-change reject by a person who is not an admin.
+RIGHTS_CHANGE_REJECT_REFUSAL: Final[str] = (
+    "This is a change of rights. Only an admin may approve or reject it."
+)
+
+#: The refusal of a rights-change reject on the command line or over REST.
+RIGHTS_CHANGE_REJECT_CONSOLE_ONLY: Final[str] = (
+    "This is a change of rights. Reject this change of rights in the web console."
 )
 
 #: Why a run was refused: the name now names another login or group.
@@ -457,7 +481,9 @@ def is_rights_change(request: ApprovalRequest) -> bool:
     return facts is not None and facts.login_realm
 
 
-def check_rights_change_approval(operator: Operator, request: ApprovalRequest) -> None:
+def check_rights_change_approval(
+    operator: Operator, request: ApprovalRequest, *, decision: str = "approve"
+) -> None:
     """Refuse *operator* when *request* is a change of rights they may not approve.
 
     Only an admin approves it, and only with a click in the web console
@@ -467,24 +493,32 @@ def check_rights_change_approval(operator: Operator, request: ApprovalRequest) -
     card needs one (:func:`register_platform_admin_approves`). In MEHO's own
     login realm the person who asked approves it only when they asked in the
     web console (:func:`check_grant_approval`).
+
+    A reject asks the same check (*decision* is ``reject``). The answer is
+    the same; only the words of the refusal say "reject".
     """
     if not is_rights_change(request):
         return
     from meho_backplane.operations.approval_queue import RightsChangeApprovalError
 
+    reject = decision == "reject"
     needs_platform_admin = (
         None if operator.platform_admin else _card_check(_PLATFORM_ADMIN_APPROVES, request)
     )
     if not operator.may_approve_rights_change():
-        reason = RIGHTS_CHANGE_REFUSAL
+        reason = RIGHTS_CHANGE_REJECT_REFUSAL if reject else RIGHTS_CHANGE_REFUSAL
     elif not operator.web_session:
-        reason = RIGHTS_CHANGE_CONSOLE_ONLY
+        reason = RIGHTS_CHANGE_REJECT_CONSOLE_ONLY if reject else RIGHTS_CHANGE_CONSOLE_ONLY
     elif needs_platform_admin is not None:
         reason = needs_platform_admin
     else:
         return
     raise RightsChangeApprovalError(
-        request.id, operator_sub=operator.sub, role=operator.tenant_role.value, reason=reason
+        request.id,
+        operator_sub=operator.sub,
+        role=operator.tenant_role.value,
+        reason=reason,
+        decision=decision,
     )
 
 
@@ -497,18 +531,24 @@ def _same_login(first: str | None, second: str) -> bool:
         return first == second
 
 
-def check_grant_approval(operator: Operator, request: ApprovalRequest) -> None:
-    """Raise :class:`ApprovalRoleFloorError` when *operator* may not approve *request*."""
+def check_grant_approval(
+    operator: Operator, request: ApprovalRequest, *, decision: str = "approve"
+) -> None:
+    """Raise :class:`ApprovalRoleFloorError` when *operator* may not approve *request*.
+
+    A reject asks the same check (*decision* is ``reject``): the answer is
+    the same, and the refusal starts with "You cannot reject this change".
+    """
     facts = grant_facts(request)
     if facts is None:
         return
-    _check_who_the_change_is_for(operator, request, facts)
+    _check_who_the_change_is_for(operator, request, facts, decision)
     if facts.login_realm:
-        _check_login_realm_approver(operator, request, facts)
+        _check_login_realm_approver(operator, request, facts, decision)
 
 
 def _check_who_the_change_is_for(
-    operator: Operator, request: ApprovalRequest, facts: GrantFacts
+    operator: Operator, request: ApprovalRequest, facts: GrantFacts, decision: str
 ) -> None:
     """The login and the group the change is for are known.
 
@@ -521,6 +561,7 @@ def _check_who_the_change_is_for(
             operator,
             "MEHO could not establish which login this change is for when the request "
             "was made. It cannot be approved. Send a new request",
+            decision,
         )
     if facts.for_group and facts.group_id is None:
         raise _refusal(
@@ -528,6 +569,7 @@ def _check_who_the_change_is_for(
             operator,
             "MEHO could not establish which group this change is for when the request "
             "was made. It cannot be approved. Send a new request",
+            decision,
         )
     if _stamp(request).get(FOR_LOGIN) is True and _same_login(facts.user_id, operator.sub):
         raise _refusal(
@@ -535,6 +577,7 @@ def _check_who_the_change_is_for(
             operator,
             "this change sets the password of your own login. A second person must "
             "approve it, and a second login of the same person does not count",
+            decision,
         )
 
 
@@ -564,7 +607,7 @@ def asked_in_web_console(request: ApprovalRequest) -> bool:
 
 
 def _check_login_realm_approver(
-    operator: Operator, request: ApprovalRequest, facts: GrantFacts
+    operator: Operator, request: ApprovalRequest, facts: GrantFacts, decision: str
 ) -> None:
     """In the login realm: a platform admin approves every change of rights.
 
@@ -583,7 +626,7 @@ def _check_login_realm_approver(
         why = platform_admin_reason(request)
         if why is not None:
             denial = f"{denial}. Why: {why.rstrip('.')}"
-        raise _refusal(request, operator, denial)
+        raise _refusal(request, operator, denial, decision)
     own = _same_login(request.principal_sub, operator.sub)
     if own and not (operator.web_session and asked_in_web_console(request)):
         raise _refusal(
@@ -592,6 +635,7 @@ def _check_login_realm_approver(
             "it changes who has rights in MEHO's own login realm, and you asked for it "
             "with a token, the command line, MCP or an agent. A second person who is a "
             "platform admin must approve it",
+            decision,
         )
     from meho_backplane.operations.people_behind import is_person_behind
 
@@ -602,6 +646,7 @@ def _check_login_realm_approver(
             operator,
             "it can change the sign-in that MEHO asks for before an approval. A second "
             "person who is a platform admin must approve it",
+            decision,
         )
 
 
@@ -635,7 +680,9 @@ def asker_never_approves(request: ApprovalRequest) -> bool:
     )
 
 
-def _refusal(request: ApprovalRequest, operator: Operator, denial: str) -> Exception:
+def _refusal(
+    request: ApprovalRequest, operator: Operator, denial: str, decision: str = "approve"
+) -> Exception:
     from meho_backplane.operations.approval_queue import ApprovalRoleFloorError
 
     return ApprovalRoleFloorError(
@@ -643,6 +690,8 @@ def _refusal(request: ApprovalRequest, operator: Operator, denial: str) -> Excep
         operator_sub=operator.sub,
         role=operator.tenant_role.value,
         denial=denial,
+        rule=RIGHTS_OF_A_LOGIN_RULE,
+        decision=decision,
     )
 
 

@@ -1331,8 +1331,9 @@ In MEHO's own login realm, MEHO refuses this change through the operation
 ## Approve-only principal
 
 Clearing the approval queue needs the **operator** role. MEHO keeps an
-**`approver`** capability in the code: a `read_only` login with it would
-approve and reject waiting requests but is refused `call_operation`
+**`approver`** capability in the code: a `read_only` login with it may
+list waiting requests. It does not approve and does not reject, and it
+is refused `call_operation`
 (see
 [Approvals and break-glass](../guides/approvals-and-break-glass.md#a-segregated-approver)).
 No role gives it today. Roles that customers define come later:
@@ -1342,9 +1343,9 @@ No role gives it today. Roles that customers define come later:
 - MEHO does not read the `approver` claim of the token, in any token
   form. A token that carries it gets no approval right from it.
 
-To let a person approve, put them in `MEHO-Operators` (other people's
-`safe` and `caution` changes) or `MEHO-Admins` (also `dangerous` and
-`destructive` changes, and their own changes).
+To let a person approve, put them in `MEHO-Operators` (`safe`,
+`caution` and `dangerous` changes, also their own) or `MEHO-Admins`
+(also `destructive` changes).
 
 ## Remember the browser, and passkeys
 

@@ -7,7 +7,7 @@ Each case asks over REST with a real token (``GET /api/v1/policy/export``,
 ``POST /api/v1/policy/validate`` and ``POST /api/v1/policy/import``) and
 then reads the stored rows.
 
-* With ``CUSTOM_POLICY`` on, the export of a tenant writes each risk-level
+* The export of a tenant writes each risk-level
   edit of that tenant: the rule id, the operation, the level or the
   approval flag, the reason, who set it and when. It holds no install-wide
   edit, no edit of another tenant and no row that sets only a category.
@@ -502,12 +502,12 @@ async def test_a_part_through_a_merge_key_is_refused_with_its_line(
 
 
 # ---------------------------------------------------------------------------
-# The switch off
+# The old switch off: the same answers
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_with_the_switch_off_the_export_has_no_part_and_the_key_is_refused(
+async def test_with_the_old_switch_off_the_export_has_the_part_and_imports_as_no_change(
     client: TestClient, embedding: AsyncMock
 ) -> None:
     await h.setup_ops(embedding)
@@ -516,14 +516,16 @@ async def test_with_the_switch_off_the_export_has_no_part_and_the_key_is_refused
         mock_discovery_and_jwks(r, public_jwks(_KEYPAIR))
         bearer = _tenant_admin()
         text = _export(client, bearer).text
-        assert "risk_levels" not in text
-        assert str(ids["level"]) not in text
-        checked = h.post(client, "validate", bearer, text + "risk_levels: []\n")
-    assert checked.json()["mistakes"] == [not_read_mistake("risk_levels")]
+        assert "risk_levels:" in text
+        assert f"override:{ids['level']}" in text
+        checked = h.post(client, "validate", bearer, text)
+        preview = h.post(client, "import", bearer, text, preview="true")
+    assert checked.json()["mistakes"] == [], checked.text
+    assert preview.json()["message"] == "No change.", preview.text
 
 
 @pytest.mark.asyncio
-async def test_with_the_switch_off_a_part_through_a_merge_key_is_refused(
+async def test_with_the_old_switch_off_a_part_through_a_merge_key_is_refused_at_its_line(
     client: TestClient, embedding: AsyncMock
 ) -> None:
     await h.setup_ops(embedding)
@@ -531,12 +533,15 @@ async def test_with_the_switch_off_a_part_through_a_merge_key_is_refused(
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(_KEYPAIR))
         bearer = _tenant_admin()
-        text = _export(client, bearer).text
-        content = text + "<<: {risk_levels: []}\n"
+        content = _merge_key_part(_export(client, bearer).text, same=True)
         checked = h.post(client, "validate", bearer, content)
         preview = h.post(client, "import", bearer, content, preview="true")
+    line = _line_of(content, "<<:")
     for answer in (checked, preview):
-        assert answer.json()["mistakes"] == [not_read_mistake("risk_levels")], answer.text
+        assert answer.json()["mistakes"] == [
+            f"Line {line}: `risk_levels` comes in through a merge key (`<<`). "
+            f"{RISK_LEVELS_NOT_IN_THIS_VERSION}"
+        ], answer.text
 
 
 # ---------------------------------------------------------------------------
@@ -658,7 +663,7 @@ async def test_the_export_never_writes_a_file_the_import_refuses_as_too_large(
     assert asked.status_code == 200, asked.text
     assert asked.json()["message"] == "No change."
     assert switched_off.status_code == 200, switched_off.text
-    assert "risk_levels" not in switched_off.text
+    assert switched_off.text == last_file
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,8 @@
 
 Each connector, operation group and operation can carry:
 
-- a **category**, for example `network` or `storage`;
+- a **category**: a name for the area of work of the operation, for
+  example `network` or `storage`;
 - **labels**: free `key=value` text;
 - a **risk level** that is higher than the one in the code;
 - an **"always wait"** mark: every call waits for approval.
@@ -10,11 +11,41 @@ Each connector, operation group and operation can carry:
 An operation takes the values of its group, and a group the values of its
 connector, unless they are set lower down.
 
-All of this is behind the switch `POLICY_CLASSIFICATION` (Helm
-`config.policy.classification`). It is **off by default**. When it is off,
-MEHO reads none of it: every operation keeps the risk level and the
-approval it has today, and `category`, `labels` and `rule_ref` stay empty.
-`/ready` shows the switch under `features.policy.classification`.
+A category is used for two things. A `routing` entry can match on it, so
+it helps to decide who may approve a change that waits. And an agent and
+a person see it: in a `search_operations` hit, in the call contract and
+on an approval request. A category never raises or lowers a risk level,
+and it never decides by itself whether a call runs or waits.
+
+Since release 0.50, the level in force decides whether a call runs or
+waits ("The floors come last" below). It starts from the level the
+operation was registered with and the stored raises. Two more things can
+raise it further:
+
+- the target, for example a target marked high risk;
+- the steps of a multi-step operation.
+
+The `risk` key of an entry is skipped for this level. So a `risk` or an
+"always wait" in an entry is no sure way to make a call wait. To make
+every direct call of an operation wait, name the operation under
+`approvals.operations` of the policy file. As a step of a multi-step
+operation that a person approved, the operation can go ahead under that
+approval ([policy.md](policy.md), "Stricter approvals").
+
+For one kind of operation, an entry can still make a call wait: an
+operation that leaves out one of its nine facts. There,
+`risk: destructive` or "always wait" gives the operation the approval
+flag, and each call counts at least as `dangerous`.
+
+The policy and operations code still reads the switch
+`POLICY_CLASSIFICATION` (off by default; Helm
+`config.policy.classification`). When it is off, that code reads no
+classification: every operation
+keeps the risk level and the approval it has today, and `category`,
+`labels` and `rule_ref` stay empty. The API, the MCP tools and the web
+console read no switch: the classify page, the routes and the fields
+`category` and `labels` are there on every install
+([policy.md](policy.md), "The switches").
 The switch changes what the agent sees (the category and labels in search
 results and in the call contract), so `GET /version` lists it too.
 
@@ -165,6 +196,26 @@ the call contract and the console all read `effective_policy_map`, so they
 show the same values. The returned `EffectivePolicy` carries `category`,
 `labels`, `rule_ref` and `always_wait`.
 
+This is the level MEHO shows, for example in a search hit and in the call
+contract. It is not the level that decides a call. Since release 0.50 the
+call decision (`decide_call` in `operations/decide_call.py`) reads the
+level in force (`call_level` in `operations/call_level.py`). It starts
+from the level the operation was registered with and adds the stored
+raises of the install and the tenant (`meho connector edit-op`). The
+declared steps of a multi-step operation and the high-risk mark of the
+target can raise it further. It never counts the `risk` of a
+classification entry as a level. See [policy.md](policy.md),
+"The level in force" and "The decision of a call".
+`_with_classification` only copies the category into the result: the
+category takes no part in the level or in the approval.
+
+One case still reads the entry: an operation that leaves out one of its
+nine facts (`is_open_row`). `_open_row_floor` in
+`operations/call_level.py` reads the approval flag of the looked-up row.
+`_with_classification` sets that flag for `risk: destructive` and for
+"always wait". Each call of such an operation then counts at least as
+`dangerous`.
+
 ## Where a person and an agent see it
 
 While the switch is on:
@@ -212,8 +263,10 @@ then entries by group do not match it.
 
 ## Changing a classification is a change of rights
 
-A category decides who may approve. So a change of a category, labels or
-the "always wait" mark is a change of rights.
+A category decides who may approve: a `routing` entry can match on it.
+So a change of a category, labels or the "always wait" mark is a change
+of rights. A category never raises or lowers a risk level, and it never
+decides by itself whether a call runs or waits.
 
 The change is the operation `policy.classify` on the connector
 `policy-registry-1.x` (`connectors/policy/`):
@@ -245,11 +298,8 @@ The change is the operation `policy.classify` on the connector
   category, bad labels, a conflict, and an edit that sets
   `always_wait: false` on an operation the install's policy makes always
   wait. Nothing is written then.
-- It exists only while the switch is on. With the switch off, the
-  registrar deletes the operation and its group if an earlier start wrote
-  them (`remove_built_in_connector_rows`). So after a restart with the
-  switch off, nobody finds or calls it, and no new request waits for it.
-  The handler also refuses a call when the switch is off.
+- It is registered on every install. Its registrar and its handler read
+  no switch.
 
 ## Edit one at a time or by pattern
 
@@ -311,16 +361,16 @@ Rules every surface keeps:
   takes the id as plain text. An id with `*`, `?` or `[` is refused
   (`400` / `-32602`, `classification_wildcard`): that door never makes a
   pattern. A pattern goes through the dry run and the request above.
-- While the switch is off, REST answers `409` (`classification_off`), the
-  list says `enabled: false`, the console page says so, and the two MCP
-  edit tools do not show the fields (`classification_for_settings`), so
-  `tools/list` is as before. The answer of `meho_connector_review` has no
-  `category` / `labels` on its ops (`drop_classification_fields`), so it
-  is as before too. The dry-run operation is not registered.
+- The routes, the console page and the MCP tools read no switch: the
+  list, the classify page, the fields of the two MCP edit tools and
+  `category` / `labels` in the answer of `meho_connector_review` are
+  there on every install. While the policy code below them still reads
+  the switch and it is off, an edit is refused there: REST answers `409`
+  (`classification_off`) and the MCP tools `-32602`.
 
 `policy.classify_preview` is `safe` and runs at once (no approval). Like
-`policy.classify` it needs the `tenant_admin` role and is registered only
-while the switch is on.
+`policy.classify` it needs the `tenant_admin` role and is registered on
+every install.
 
 ## The override report shows the value in force
 
@@ -376,8 +426,9 @@ and `cannot_be_undone=True`; `overwrites` means `cannot_be_undone=True`;
 
 All nine facts are optional for a connector package. A built-in operation
 must declare all nine; registration leaves it out otherwise (see
-"Registration checks the level" below). A missing fact counts as the
-strictest case. The op id never decides a fact: the lists of op ids in
+"Registration checks the level" below). What a missing fact gives depends
+on where the operation comes from (see "The rule table" below). The op id
+never decides a fact: the lists of op ids in
 `broadcast/events.py` and the classes of `op_classes.py` still give the op
 class, which decides what the feed, the preview and the audit row hide and
 whether a grant can cover a call, but the rule table does not read them.
@@ -581,16 +632,45 @@ so no level changes because of it.
 | `deletes` | deletes | `dangerous` |
 | `cannot_be_undone` | cannot be undone | `destructive` |
 
-| `<attribute>_not_declared` | the attribute is not declared | `destructive` |
+| `<attribute>_not_declared` | the attribute is not declared | the table itself gives `destructive`; what MEHO does with it depends on where the operation comes from, see below |
 
-A fact that is not declared counts as the strictest case. When at least one
-of `effect`, `credential`, `changes_rights`, `caller_address`, `deletes`,
-`cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard` or
-`interrupts_service` is not declared, the level is `destructive`, and the
-rule has the name of the attribute with `_not_declared` at the end (for
-example `deletes_not_declared`). These rules come after the rules above, in
-the order of this list. An operation that declares every fact is not
-touched by them. The credential kind `none` is a declared "no credential";
+When at least one of `effect`, `credential`, `changes_rights`,
+`caller_address`, `deletes`, `cannot_be_undone`, `runs_caller_code`,
+`turns_off_safeguard` or `interrupts_service` is not declared, the table
+(`lowest_level`) gives `destructive`, and the rule has the name of the
+attribute with `_not_declared` at the end (for example
+`deletes_not_declared`). These rules come after the rules above, in the
+order of this list. An operation that declares every fact is not touched by
+them.
+
+What MEHO does with a fact that is not declared, in release 0.50 (the
+project owner's decisions of 8 and 9 December 2026):
+
+- **An operation in MEHO's own code** is not registered ("Registration
+  checks the level" below).
+- **A connector package operation** keeps its registered level. The table's
+  `destructive` is not used for its level. When it carries the approval
+  mark, or takes an address from the caller, it counts as at least
+  `dangerous`: a call waits for a person. A standing grant or a run approval
+  can cover a call with the approval mark, as for any `dangerous` call. No
+  standing grant and no run approval covers a call that takes an address
+  from the caller: a person approves each such call. Without the mark and
+  the address, MEHO decides the call at the registered level: a read at
+  `safe` runs, and a change at `caution` runs at once for a person in the
+  web console and waits for an agent or a service login. A package
+  operation that declares all its facts gets its level checked against the
+  table.
+- **An imported operation** that is stored below `destructive` gets the
+  table's level: it is `destructive` when it has a preview. With no preview
+  it is `dangerous`, and every call waits for a person. An imported
+  operation stored as `destructive` keeps that level; with no preview MEHO
+  refuses its call (`preview_binding_required`).
+
+The plan's data file has one row for each of these cases
+(`missing_attribute` in `backend/tests/policy_plan/plan_tables.yaml`), and
+[policy.md](policy.md) shows them as a table ("An operation that leaves out
+a fact"). `backend/tests/test_policy_doors_missing_fact.py` runs each row
+through every way in. The credential kind `none` is a declared "no credential";
 an empty one is "not declared". A declared credential kind is never
 lowered by a name: an op id that starts with `audit.`, or one that a list
 marks as a read with no secret value, still gets `dangerous` when it
@@ -781,5 +861,5 @@ table" in [approvals.md](approvals.md).
   page, `policy.classify`) a connector id, group key or operation id that
   holds `*`, `?` or `[` is read as a pattern. The dry run shows what it
   matches.
-- The flight-recorder check (`test_flight_recorder_typed_spans.py`) runs
-  with the switch off, so it does not list `policy-registry`.
+- The flight-recorder check (`test_flight_recorder_typed_spans.py`)
+  lists `policy-registry`: the policy operations are always registered.

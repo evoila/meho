@@ -39,24 +39,20 @@ and no grant covers it.
 Which kind of caller you are, and its name, is on
 [Who is calling](who-is-calling.md).
 
-Who may approve depends on the person's login group (see
+Who may approve depends on the person's role and the level of the change (see
 [Who may approve](#who-may-approve)). The web interface is the normal
 place to approve. On the command line you can approve too, after a fresh
 sign-in (see [Approve on the command line](#approve-on-the-command-line)).
 AI tools and agents never approve. Approve and reject have no MCP tool.
 
-!!! note "Baseline: the emergency switch is off by default"
+!!! note "No break-glass switch since release 0.50"
 
-    `config.approvalAllowSelfApproval` defaults to **`"false"`**
-    (`APPROVAL_ALLOW_SELF_APPROVAL=false`), the secure baseline. With it
-    off, only the self-approval rules of the groups apply, and
-    `GET /ready` reports `approval_queue.effective_posture:
-    "four_eyes_enforced"`. Leave it off. Setting it `"true"` is an
-    audited emergency switch for the whole deploy (Option 2 below). It
-    covers only `safe` and `caution` changes and never reaches a
-    `dangerous` or `destructive` operation. The endorsed way for one
-    person to approve their own changes is the **MEHO-Admins** group, not
-    the switch.
+    One approve rule decides who may approve. The switch
+    `APPROVAL_ALLOW_SELF_APPROVAL`
+    no longer changes who may approve, and the Helm chart no longer has
+    the key `config.approvalAllowSelfApproval`. An Operator approves their own
+    `safe`, `caution` and `dangerous` change; an Admin also their own
+    `destructive` change.
 
 This guide also covers the case where **you are the only operator.** A
 solo deploy still has to be able to make changes that wait. This page
@@ -113,7 +109,9 @@ meho approvals result <id>          # the output of the approved run
 The operator console shows the same queue at **`/ui/approvals`**: a
 bell with the live pending count, a request-detail window with the
 proposed effect, and Approve / Deny buttons. The window also says
-whether you may approve the request, and why not.
+whether you may approve the request, and why not. When you may not
+approve a request, you may not deny it either: the window then shows no
+Deny button.
 
 A `linux.script.run` request shows the script and each `env` name with
 its value. Read the `env` values as carefully as the script: some names
@@ -206,57 +204,58 @@ same in one line.
 
 ## Who may approve
 
-Your login group decides. MEHO reads it only from your signed login
-token, never from a request field or a command-line flag. The groups
-come from the [Keycloak realm setup](../install/keycloak-realm.md#step-5-create-the-three-groups).
+One approve rule decides. It reads your role from your signed login
+token, never from a request field or a command-line flag, and the level
+of the change as it is in force for that call (a high-risk target can
+raise it). The roles come from the
+[Keycloak realm setup](../install/keycloak-realm.md#step-5-create-the-three-groups).
 
-| Your group | Your own change | Another person's `safe` or `caution` change (also one marked `requires_approval`) | Another person's `dangerous` or `destructive` change | Another person's [change of rights](#changes-of-rights) |
+| Your role | `safe` | `caution` | `dangerous` | `destructive` |
 |---|---|---|---|---|
-| `MEHO-Admins` | yes, at every risk level; a change of rights only with a click in the web interface | yes | yes | yes, with a click in the web interface |
-| `MEHO-Operators` (also the old group `MEHO-SA-Operators`) | only a `caution` change that waited because you sent it with a token, with a click in the web interface | yes, but not a change of rights | no | no |
-| `MEHO-Readers` (also the old group `MEHO-Approvers`) | (you cannot run changes) | no | no | no |
+| Reader (`MEHO-Readers`, also with the approver flag) | no | no | no | no |
+| Operator (`MEHO-Operators`) | yes | yes | yes | no |
+| Admin (`MEHO-Admins`) | yes | yes | yes | yes |
+| Platform Admin (`MEHO-Platform-Admins`) | yes | yes | yes | yes |
 
-A platform admin (`MEHO-Platform-Admins`) who has no role group in a
-tenant acts as its admin there, so they may approve another person's
-change of rights in that tenant. A platform admin with a lower role
-group in a tenant keeps that role there.
+- It is the same for your own change, your own agent's change, any
+  agent's change and another person's change.
+- When MEHO knows nobody behind the agent or service login that asked,
+  only an Admin or a Platform Admin approves it.
+- A [change of rights](#changes-of-rights) inside MEHO: only an Admin or
+  a Platform Admin, never an Operator.
+- A Platform Admin approves in every tenant, whatever group they have
+  there. MEHO counts a Platform Admin as the highest role in every
+  tenant, so a Platform Admin who is in a tenant's Operator or Reader
+  group approves every level there, also a change of rights.
+- A reject asks every check that an approve asks: this rule, the rule
+  for a [change of rights](#changes-of-rights) and the role that the
+  operation needs. So a person who may not approve a request may not
+  reject it. The same holds for turning down a pending run approval. To
+  take back your own request, use `meho approvals withdraw <id>`.
+- A tenant admin or a platform admin can make it stricter in the policy
+  file (`approvals.levels`, `approvals.operations`), never looser.
+- A few operations, for example registering a target, also need an admin
+  as the approver.
 
-MEHO reads the old group `MEHO-SA-Operators` as Operators and the old
-group `MEHO-Approvers` as Readers. MEHO-Admins may approve their own
-changes. A change of rights has its own rules (see
-[Changes of rights](#changes-of-rights)). A MEHO-Admin's change still waits
-like any other. The same person then approves it, on purpose: with a click in
-the web interface, or on the command line after a fresh sign-in. The
-wait keeps three things: the approver sees exactly what will run, sees
-what else is affected, and the audit log records who approved, how and
-when. There are no exceptions per system or per connector. A few
-operations, for example registering a target, also need an admin as the
-approver, whatever the group.
+Your own change still waits like any other. You then approve it, on
+purpose: with a click in the web interface, or on the command line after
+a fresh sign-in. The wait keeps three things: the approver sees exactly
+what will run, sees what else is affected, and the audit log records who
+approved, how and when.
 
-Approval keys on your **subject**: the stable `sub` claim on your
-token, not your display name or your role. When the rules above do not
-let you approve your own request, every surface refuses with the same
-text:
+When the rule does not let you approve, every surface refuses with a text
+that names the rule and the roles that may approve, for example:
 
 ```text
-self_approval_forbidden: operator '<your-sub>' may not approve approval_request
-<id>: You cannot approve your own change. Only members of the
-MEHO-Admins group may approve their own changes. Ask
-another person in MEHO-Operators or MEHO-Admins to approve it. They find it
-on the Approvals page of the web interface.
+approval_group_required: operator '<your-sub>' may not approve approval_request
+<id>: You cannot approve this destructive change (rule
+approve:operator_up_to_dangerous). Only an Admin or a Platform Admin may approve
+it. They find it on the Approvals page of the web interface.
 ```
 
+For your own change the REST answer starts with `self_approval_forbidden`.
 That is a REST `403` (the command line prints it), and a disabled
-**Approve** button in the console. The text says only who may approve
-the change and where to ask. The groups come from the rules in the table
-above: for a `dangerous` or `destructive` change the text names
-MEHO-Admins. With approver routing on, it names
-the groups the policy routes the change to. For your
-own `caution` change that waits only because you sent it with a token,
-the text says instead that you may approve it yourself with a click in
-the web interface. Another
-person's `dangerous` or `destructive` change, approved by someone who is
-neither, gets `403 approval_group_required`.
+**Approve** button in the console.
 
 ### A request of an agent counts as a request of the people behind it
 
@@ -274,14 +273,12 @@ the people behind it:
 Only people count. An agent, add-on or runner login that set up, changed
 or handed over something is never one of the people behind another login.
 
-Such a person may approve the request only where they may approve their
-own change (the table above). A change of rights always needs another
-admin, also when an admin is behind the agent. Everyone else approves it
-as another person's change.
+Such a person approves the request as their own agent's change: the table
+above. A change of rights always needs an admin.
 
 When MEHO knows nobody behind the login (for example a login made only in
-Keycloak, or one that only other machine logins set up), only an Admin may
-approve its requests.
+Keycloak, or one that only other machine logins set up), only an Admin or a
+Platform Admin may approve its requests.
 
 The request shows these people: the request card and window in the web
 interface ("Set up by ... Grant by ..."), `meho approvals show`
@@ -332,7 +329,6 @@ manages, not only in MEHO's own login realm:
 - A standing grant or a run approval of a service account covers it
   only while it is `dangerous`, never on a target marked high risk or
   inside MEHO, and never a write in MEHO's own login realm.
-- The break-glass switch never covers it.
 
 Some changes of rights always wait, also for an admin in the web console:
 a change that reads, writes or makes a credential (for example a new
@@ -476,15 +472,9 @@ says whether it is the approver.
 ## When you are the only operator
 
 On a team, a colleague approves your change. On a **one-operator**
-deploy you are both the requester and the only person who could
-approve. Use Option 1. Option 2 is for deployment admins in an
-emergency.
-
-### Option 1 — a MEHO-Admin approves their own change (recommended)
-
-Put yourself in the **`MEHO-Admins`** group (see
-[Keycloak realm setup](../install/keycloak-realm.md#who-may-approve-their-own-changes)).
-The change applies at your next login. Then:
+deploy you are both the requester and the only person who could approve.
+The approve rule lets you approve your own change: as an Operator up to
+`dangerous`, as an Admin at every level.
 
 1. Call the operation. The change waits, as every change does.
 2. Open the request in the web interface (`/ui/approvals`). Check the
@@ -492,13 +482,12 @@ The change applies at your next login. Then:
 3. Click **Approve**, then **Confirm**. The console then says that you
    approved your own change.
 
-This works at every risk level, also for `dangerous` and `destructive`
-changes. For a change of rights it works only with the click in the web
-interface (see [Changes of rights](#changes-of-rights)).
-On the command line, `meho approvals approve <id>` does the
-same after a fresh sign-in, and prints a line that says it was a
-self-approval. The decision record shows `self_approved: true` and the
-rule `sa_operator_self_approval`.
+On the command line, `meho approvals approve <id>` does the same after a
+fresh sign-in, and prints a line that says it was a self-approval. The
+decision record shows `self_approved: true` and the rule that allowed it,
+for example `approve:operator_up_to_dangerous`. A `destructive` change
+needs an Admin. A change of rights needs an Admin and the click in the
+web interface (see [Changes of rights](#changes-of-rights)).
 
 In MEHO's own login realm, MEHO refuses some writes that would break its
 own sign-in, before any wait (see [Changes of rights](#changes-of-rights)):
@@ -517,74 +506,33 @@ token, the command line, MCP or an agent. Your own approve is refused for
 both. An install with one platform admin adds a second one first, or
 makes the change by hand in the Keycloak admin console.
 
-A person is in exactly one role group per tenant. MEHO reads the old
-group `MEHO-SA-Operators` as Operators, so a person there does not
-approve their own change; make that person an Admin. The decision record
-shows the rule `sa_operator_self_approval` (the stored value keeps its
-name). If you want
-a second person to check every risky change of an admin, keep the admins
-out of risky work: give the people who run changes the `MEHO-Operators`
-group.
+To ask for a higher role at a level, make it stricter in the policy
+file with an `approvals.levels` entry. A stricter role does not ask for
+a second person: a person who has that role, for example an Admin, can
+still approve their own request.
 
-### Option 2 — the audited break-glass flag (deployment admins, emergencies)
+### No break-glass flag since release 0.50
 
-This part is for deployment admins. When Option 1 is not possible — an
-incident, a first bring-up, a write you must make in the next five
-minutes — a deployment admin can enable **self-approval** for the whole
-deploy:
-
-```yaml
-# Helm values overlay
-config:
-  approvalAllowSelfApproval: "true"   # renders APPROVAL_ALLOW_SELF_APPROVAL=true
-```
-
-With the flag on, anyone may approve their own `safe` or `caution`
-change. Understand exactly what you traded away:
-
-- **It covers the whole deploy, not one write.** The flag re-opens the
-  single-account *request-and-grant* hole for every **lower-risk**
-  operation in every tenant of this deploy, not just the one you are
-  trying to clear. There is no scoping to a single write.
-- **It never reaches a `dangerous` or `destructive` operation.**
-  Break-glass self-approval applies only to the `safe` and `caution`
-  risk levels. For `dangerous` and `destructive` changes only the group
-  rules count: a MEHO-Admin may approve their own, everyone else needs a
-  MEHO-Admin.
-- **It never covers a change of rights.** Only an admin approves a
-  change of rights, in the web console, also with the flag on (see
-  [Changes of rights](#changes-of-rights)).
-- **It is for emergencies, not the solo default.** Reach for Option 1
-  first. Leaving this on lets every person in every tenant approve their
-  own lower-risk changes.
-- **It is still audited.** Self-approval is not silent (see below). A
-  reject never needs the flag.
-
-!!! danger "Break-glass is a lever an admin holds, not a per-write toggle"
-
-    Prefer a MEHO-Admin for anything you do more
-    than once. Set
-    `APPROVAL_ALLOW_SELF_APPROVAL=true` for a real emergency, make the
-    write, and turn it back off.
+The flag `APPROVAL_ALLOW_SELF_APPROVAL` no longer changes who may approve,
+and the Helm chart no longer has the key
+`config.approvalAllowSelfApproval`. The
+approve rule above lets one person approve their own change.
 
 ## A segregated approver
 
 A different need is **separation of duties** — someone who may approve
 other people's changes but may never run an operation. MEHO expresses
 that in the code: a principal can carry an **`approver`** capability,
-independent of its tenant role. An approver may list, inspect, approve,
-and reject waiting requests, yet dispatch stays gated on the operator
-role — so a `read_only` login with the `approver` flag would approve
-another person's lower-risk change but is refused `call_operation`
-outright. No role gives the flag today, and MEHO does not read it from
-the `approver` claim of the token. Roles that customers define come
-later. Today, put a person in `MEHO-Operators` or `MEHO-Admins` to let
-them approve.
+independent of its tenant role. With the flag a `read_only` login may
+list and inspect waiting requests. It does not approve and does not
+reject: a Reader approves nothing, also with the flag, and it is refused
+`call_operation` outright. No role gives the flag today, and MEHO does
+not read it from the `approver` claim of the token. Roles that customers
+define come later. Today, put a person in `MEHO-Operators` or
+`MEHO-Admins` to let them approve.
 
-An approver cannot approve a request it filed itself, and it cannot
-approve a `dangerous` or `destructive` change. The capability grants
-only the queue — an approver does not gain the right to read the
-*result* of a dispatch it did not request. See
+The flag gives only the read of the queue. It does not give the right to
+read the *result* of a dispatch the login did not request. See
 [Keycloak realm setup](../install/keycloak-realm.md#approve-only-principal).
 
 ## Permanent deletes are gated hardest
@@ -618,12 +566,10 @@ written to the audit log. Concretely:
   a "what this destroys" card above the request detail. An operation
   that cannot produce that statement cannot be parked at all — it fails
   closed.
-- **Only a MEHO-Admin approves their own delete.**
-  The break-glass switch never applies to a `dangerous` or `destructive`
-  operation. A MEHO-Admin may approve their own
-  delete, on purpose, after
-  checking the preview; there are no per-system exceptions. Everyone
-  else's delete needs a MEHO-Admin to approve it.
+- **Only an Admin approves a `destructive` delete.** An Admin or a
+  Platform Admin approves it, also their own, on purpose, after checking
+  the preview; an Operator never does. There are no per-system
+  exceptions.
 - **The record shows who decided.** The decision names the approver, so
   the audit answers "who signed off on this delete?" without inference.
 - **An agent or an add-on can propose a delete.** An agent's delete
@@ -696,51 +642,20 @@ Nothing is stored, so you can turn it on again the same way. Test mode
 replaces the sandbox mode described above, which goes away in this
 release.
 
-## Proving which posture a deploy is running
+## Proving who approved
 
-Break-glass leaves a trail, so an auditor never has to trust a claim
-about the values file.
+On the audit ledger, every approval is an `approval.decision` row with:
 
-**Is self-approval even enabled?** Read it off the health surface — no
-cluster access to the chart needed:
-
-```bash
-curl -s https://<your-backplane>/ready | jq .features.approval_queue.effective_posture
-# "four_eyes_enforced"            → the default; the emergency switch is off
-# "single_operator_break_glass"   → APPROVAL_ALLOW_SELF_APPROVAL=true is set
-```
-
-The posture reports only the emergency switch. A MEHO-Admin may approve their own
-change under either posture; that shows on the
-decision row, not here.
-
-`/ready` returns the `features` block only when you send the metrics
-token. Add `-H "Authorization: Bearer <metrics-token>"` to the `curl`
-call. A chart install makes the token on the first install; read it with
-`kubectl get secret <release>-metrics-auth -o jsonpath='{.data.token}' | base64 -d`.
-
-**Did a specific write self-approve?** Two signals:
-
-- On the audit ledger, every approval is an `approval.decision` row with
-  the field **`self_approved`** (`true` when the requester is also the
-  approver) and the field **`approval_rule`**, which names the rule that
-  allowed it: `sa_operator_self_approval` (a MEHO-Admin
-  approved their own change), `break_glass_self_approval` (the emergency switch),
-  `token_call_self_approval` (a person's own token `caution` change,
-  approved with a web click), `sa_operator_or_admin` or `reviewer`. The
-  block `approval_auth` says how the person proved they were present:
+- **`self_approved`**: `true` when you asked, or you are one of the
+  people behind the agent or add-on that asked;
+- **`approval_rule`**: the rule that allowed it, for example
+  `approve:operator_up_to_dangerous`, `approve:admin_all` or
+  `approve:stricter_level`;
+- **`approver_role`** and **`approver_relation`** (`own`, `own_agent`,
+  `any_agent`, `other_person` or `unknown_requester`);
+- the block **`approval_auth`**: how the person proved they were present,
   `channel` (`web` or `rest`) and `method` (`fresh_sign_in` or
   `one_time_code`).
-- A structured **`approval_self_approval_break_glass`** log event
-  (WARNING) is emitted every time a break-glass self-approval goes
-  through, carrying the `approval_request_id`, `op_id`, `operator_sub`,
-  and `tenant_id`.
-
-So a break-glass self-approval is visible three ways — the live posture
-on `/ready`, a WARNING log at the moment it happens, and the
-`break_glass_self_approval` decision row on the permanent ledger. A
-self-approval by a MEHO-Admin is visible on its
-decision row.
 
 ## Deciding on someone else's written instruction
 
@@ -794,47 +709,42 @@ pending. Add the missing line and try again. A reason can be at most
 
 | Situation | Use |
 |---|---|
-| Solo deploy, any change that waits | **MEHO-Admin** (Option 1) — you approve your own change on purpose, in the web interface |
-| Solo deploy, a change of rights | **MEHO-Admin**: ask for it, then approve your own waiting request in the web console. See [Changes of rights](#changes-of-rights) |
-| Genuine emergency, `safe` or `caution` change, and nobody in MEHO-Admins | **Break-glass** (Option 2, a deployment admin turns it on), then turn it back off |
-| More than one operator | Another person approves; for a `dangerous` or `destructive` change, a MEHO-Admin; for a change of rights, an admin in the web console |
+| Solo deploy, a change up to `dangerous` | You approve your own change on purpose, as an Operator or an Admin |
+| Solo deploy, a `destructive` change | You approve it as an Admin |
+| Solo deploy, a change of rights | **Admin**: ask for it, then approve your own waiting request in the web console. See [Changes of rights](#changes-of-rights) |
+| More than one operator | Anyone the approve rule lets; for a `destructive` change, an Admin; for a change of rights, an admin in the web console |
 
 ## Troubleshooting
 
-**`approve` returns `self_approval_forbidden`.** It is your own change,
-and you are not in `MEHO-Admins`. Ask a person in
-one of the groups the text names to approve it on the Approvals page of
-the web interface. If you are the only operator, see
-[When you are the only operator](#when-you-are-the-only-operator).
-
-**`approve` refuses with "You set up, changed or started the agent,
-add-on or runner that asked for it".** You are one of the people behind
-the login that asked (see
-[A request of an agent counts as a request of the people behind it](#a-request-of-an-agent-counts-as-a-request-of-the-people-behind-it)),
-so the change counts as your own change. Ask another person the text
-names to approve it.
-
-**`approve` refuses with "MEHO does not know who set up the login".** An
-agent, add-on or runner asked, and MEHO knows nobody behind it. Ask an
-Admin to approve it.
-
-**`approve` returns `approval_group_required`.** The change is another
-person's `dangerous` or `destructive` change, and you are not a
-MEHO-Admin. Ask one to approve it.
+**`approve` returns `self_approval_forbidden` or
+`approval_group_required`.** The approve rule does not let your role
+approve this change at its level. The text names the rule and the roles
+that may approve. Ask one of them to approve it on the Approvals page of
+the web interface. When MEHO knows nobody behind the agent or add-on that
+asked, only an Admin or a Platform Admin may approve it.
 
 **`approve` returns `rights_change_required`.** The request is a change
 of rights. When the answer says "Approve this change of rights in the web
 console.", you approved on the command line or over REST: open the request
 on the Approvals page of the web console and approve it there. When the
 answer says "Only an admin may approve it.", you are not an admin in this
-tenant: ask an admin. No group, risk level or break-glass flag changes this
+tenant: ask an admin. No role, risk level or setting changes this
 (see [Changes of rights](#changes-of-rights)).
 
-**The Approve button is greyed out in the console.** The request window
-says why: for example, it is your own change and the group rules do not
-let you approve it. For your own change, the window also says who may
-approve it and where to ask. Deny stays enabled. To take back your own
-request, use `meho approvals withdraw <id>` instead.
+**The Approve button is greyed out in the console, and there is no Deny
+button.** The request window says why: you may not approve this request,
+and who may approve it. A reject asks the same checks as an approve, so
+you may not deny it either. To take back your own request, use
+`meho approvals withdraw <id>`.
+
+**`reject` returns a 403 with a reason.** The answer starts with the
+check that refused: `approval_group_required` or
+`self_approval_forbidden` (the approve rule; the text names the roles
+that may decide), `role_floor_required` (the operation needs a higher
+role) or `rights_change_required` (a change of rights: only an admin,
+in the web console). The request stays pending. Ask a person who may
+approve it, or take back your own request with
+`meho approvals withdraw <id>`.
 
 **`approve` fails with `fresh_sign_in_required` or
 `fresh_sign_in_already_used`.** The command line or REST call did not show
@@ -843,12 +753,6 @@ where a browser can open, and sign in when asked. If it still fails right
 after you signed in, the realm is not set up for it yet: see
 [Keycloak realm setup, Step 2](../install/keycloak-realm.md#step-2-create-the-public-meho-cli-client).
 Or approve in the console.
-
-**I set the flag but `/ready` still says `four_eyes_enforced`.** The
-backplane reads `APPROVAL_ALLOW_SELF_APPROVAL` at startup. Confirm the
-value reached the pod (`config.approvalAllowSelfApproval: "true"` in
-your overlay renders the `APPROVAL_ALLOW_SELF_APPROVAL` env var) and
-that the pod restarted onto the new ConfigMap.
 
 !!! tip "When a guide and your deploy disagree"
 

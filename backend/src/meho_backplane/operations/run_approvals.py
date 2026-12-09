@@ -64,6 +64,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import structlog
 from sqlalchemy import select
@@ -77,7 +78,6 @@ from meho_backplane.op_classes import is_root_shell, needs_per_call_approval
 from meho_backplane.operations.attribute_rules import leaves_out_a_fact
 from meho_backplane.operations.grant_approval import is_rights_change_op
 from meho_backplane.operations.people_behind import (
-    behind_subs,
     find_people_behind,
     is_person_behind,
     people_behind_unknown,
@@ -97,7 +97,7 @@ from meho_backplane.operations.service_grants import (
     credential_refusal,
     delete_grant_reason,
 )
-from meho_backplane.policy.routing import approver_set_for, routing_enabled, routing_refusal
+from meho_backplane.policy.approve_rule import Relation, may_approve
 
 __all__ = [
     "DEFAULT_RUN_APPROVAL_HOURS",
@@ -124,6 +124,13 @@ ROOT_SHELL_REFUSAL = "runs a command as root on the host; a person approves each
 RIGHTS_CHANGE_IN_LIST = (
     "This is a change of rights. A run approval list never covers it: "
     "a person approves each call in the web console."
+)
+
+#: Why a run approval list with a change of rights cannot be turned down.
+RIGHTS_CHANGE_TURN_DOWN = (
+    "This is a change of rights. A run approval list never covers it, so nobody "
+    "approves or turns down this list. It covers no call, and it ends when the "
+    "add-on ends its run or when it expires."
 )
 
 #: How long a run approval lasts when the request names no ``expires_at``.
@@ -157,7 +164,7 @@ class RunApprovalRoleFloorError(RunApprovalError):
 
 
 class RunApprovalGroupError(RunApprovalError):
-    """A ``dangerous`` entry needs an approver of the high-risk group (HTTP 403)."""
+    """The approve rule does not let the person approve an entry of the list (HTTP 403)."""
 
 
 def as_utc(value: datetime) -> datetime:
@@ -245,14 +252,27 @@ async def _entry_refusal(tenant_id: uuid.UUID, entry: RunApprovalEntry) -> str |
     descriptor = await lookup_descriptor(
         tenant_id=tenant_id, product=product, version=version, impl_id=impl_id, op_id=entry.op_id
     )
+    target = None
+    if entry.target_id is not None:
+        async with get_sessionmaker()() as session:
+            try:
+                target = await _entry_target(session, tenant_id, 0, entry)
+            except RunApprovalValidationError:
+                return f"target {entry.target_id} was not found in this tenant"
     if descriptor is not None and not leaves_out_a_fact(descriptor):
         # An operation that declares all nine facts: the check of grant create.
         refusal = await cover_refusal_by_level(
-            tenant_id, entry.op_id, descriptor, cover="run approval"
+            tenant_id, entry.op_id, descriptor, target, cover="run approval"
         )
         if refusal is None:
             return None
         return f"{refusal}. Leave it out of the list, and a person approves each call"
+    if descriptor is not None and await _destructive_on(tenant_id, descriptor, target):
+        on = " on this target" if target is not None else ""
+        return (
+            f"op {entry.op_id!r} is destructive{on}; a run approval never covers a "
+            "destructive call. Leave it out of the list, and a person approves each call"
+        )
     if needs_per_call_approval(
         entry.op_id, getattr(descriptor, "product", None), getattr(descriptor, "impl_id", None)
     ):
@@ -281,22 +301,26 @@ async def _entry_refusal(tenant_id: uuid.UUID, entry: RunApprovalEntry) -> str |
     )
 
 
-async def _check_people_behind(
-    session: AsyncSession, operator: Operator, row: RunApproval
-) -> frozenset[str]:
-    """Apply the rule of the people behind the service login that asked.
+async def _destructive_on(
+    tenant_id: uuid.UUID, descriptor: EndpointDescriptor, target: Any
+) -> bool:
+    """True when the level in force of a call of *descriptor* on *target* is ``destructive``."""
+    from meho_backplane.operations.call_level import call_level
 
-    MEHO looks them up now (:mod:`~meho_backplane.operations.people_behind`):
-    who paired or owns its add-on, and who gave one of its standing grants
-    in force. The pairing is found by the login id and by the client id
-    stored on the list when the add-on asked. A person behind it may
-    approve the list only when they may approve their own change
-    (:attr:`Operator.may_self_approve`). When MEHO knows nobody behind the
-    login, only an admin may approve the list.
-    Returns the subs of the people behind.
+    return (await call_level(tenant_id, descriptor, target)).level == "destructive"
+
+
+async def _relation(session: AsyncSession, operator: Operator, row: RunApproval) -> Relation:
+    """The relation of *operator* to the service login that asked for *row*.
+
+    MEHO looks up the people behind it now
+    (:mod:`~meho_backplane.operations.people_behind`): who paired or owns
+    its add-on, and who gave one of its standing grants in force. The
+    pairing is found by the login id and by the client id stored on the
+    list when the add-on asked. ``own_agent`` for one of them,
+    ``unknown_requester`` when MEHO knows nobody behind the login, else
+    ``any_agent``.
     """
-    from meho_backplane.operations.approval_queue import is_admin_approver
-
     people = await find_people_behind(
         session,
         tenant_id=operator.tenant_id,
@@ -305,127 +329,153 @@ async def _check_people_behind(
         kind=PrincipalKind.SERVICE.value,
     )
     if people_behind_unknown(PrincipalKind.SERVICE.value, people):
-        if is_admin_approver(operator):
-            return frozenset()
-        raise RunApprovalGroupError(
-            "requester_not_known: MEHO does not know who set up the login that asked for "
-            "this list, so only an Admin may approve it"
-        )
-    if is_person_behind(operator.sub, people) and not operator.may_self_approve:
-        raise RunApprovalGroupError(
-            "own_change: you set up the add-on or gave a grant to the login that asked for "
-            "this list, so it counts as your own change. Ask another person to approve it "
-            "on the Approvals page of the web interface"
-        )
-    return behind_subs(people)
+        return "unknown_requester"
+    if is_person_behind(operator.sub, people):
+        return "own_agent"
+    return "any_agent"
 
 
-async def _check_approver_group(
-    session: AsyncSession,
-    operator: Operator,
-    entries: Sequence[dict[str, object]],
-) -> None:
-    """Apply the approver-group rule of a single request to the whole list.
+async def _entry_level(
+    session: AsyncSession, tenant_id: uuid.UUID, index: int, entry: RunApprovalEntry
+) -> str:
+    """The level in force of the calls of *entry* in *tenant_id*.
 
-    An entry that is a change of rights is refused: a run approval list
-    never covers one (a person approves each call in the web console), so
-    such a list cannot be approved.
-
-    A ``dangerous`` (or ``destructive``) operation of another principal may
-    be approved only by the groups of
-    ``docs/decisions/approval-groups-and-self-approval.md``: a
-    tenant admin. The same check
-    (:func:`~meho_backplane.operations.approval_queue.may_approve_high_risk`)
-    decides here, on the risk level each entry's operation has now in this
-    tenant. An entry whose operation MEHO cannot find has no known risk
-    level, so the list cannot be approved.
-
-    With the ``POLICY_APPROVER_ROUTING`` switch on, each entry is routed
-    like a single request (:func:`_check_routed_entry`), and the routing of
-    each entry lands on the approve audit row (``approver_routing``).
+    An entry that names a target is checked with that target, resolved in
+    *tenant_id*, so its high-risk mark counts. An entry with no target, or
+    with a target kind, is checked with no target, as
+    :func:`~meho_backplane.operations.service_grants.cover_refusal_by_level`
+    does. An entry whose operation or target MEHO cannot find cannot be
+    approved.
     """
     from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
-    from meho_backplane.operations.approval_queue import (
-        _HIGH_RISK_APPROVERS_TEXT,
-        is_high_risk_level,
-        may_approve_high_risk,
-    )
+    from meho_backplane.operations.call_level import call_level
 
-    routed: list[dict[str, object]] = []
-    for index, raw in enumerate(entries):
+    product, version, impl_id = parse_connector_id(entry.connector_id)
+    descriptor = await lookup_descriptor(
+        tenant_id=tenant_id, product=product, version=version, impl_id=impl_id, op_id=entry.op_id
+    )
+    if descriptor is None:
+        raise RunApprovalValidationError(
+            f"entries[{index}]: operation {entry.op_id!r} of connector "
+            f"{entry.connector_id!r} is not found in this tenant, so its risk level is "
+            "not known; revoke this request and ask again without it"
+        )
+    target = await _entry_target(session, tenant_id, index, entry)
+    level = await call_level(tenant_id, descriptor, target, session=session)
+    return level.level
+
+
+async def _entry_target(
+    session: AsyncSession, tenant_id: uuid.UUID, index: int, entry: RunApprovalEntry
+) -> Any:
+    """The live target *entry* names in *tenant_id*, or ``None`` when it names none."""
+    if entry.target_id is None:
+        return None
+    from meho_backplane.targets.resolver import resolve_target_by_id
+
+    target = await resolve_target_by_id(session, tenant_id, entry.target_id)
+    if target is None:
+        raise RunApprovalValidationError(
+            f"entries[{index}]: target {entry.target_id} was not found in this tenant"
+        )
+    return target
+
+
+async def _check_may_decide(
+    session: AsyncSession, operator: Operator, row: RunApproval, *, decision: str
+) -> None:
+    """Refuse unless *operator* may decide every entry of the pending list *row*.
+
+    The one function for the approve of a pending list and for its
+    turn-down (*decision* is ``approve`` or ``turn down``): a person who
+    may not approve the list may not turn it down. For every entry it
+    asks, in this order:
+
+    1. The role floor of the operation (:func:`_check_role_floors`).
+    2. The rule for a change of rights (:func:`_check_rights_changes`).
+    3. The one approve rule (:func:`_check_approve_rule`): the person's
+       role, the entry's level in force (:func:`_entry_level`), the
+       person's relation to the login that asked (:func:`_relation`) and
+       the stricter entries of the stored policy files. So the person
+       needs the role for the highest level in force of the list.
+
+    Nobody can approve a list with a change of rights, so nobody can turn
+    it down. It stays pending and covers no call, until the add-on ends its
+    run or the list expires. Nobody can approve a list with an entry whose
+    operation or target MEHO cannot find either. That entry counts as
+    ``destructive`` in a turn-down, so only a person with the role for the
+    strictest level ends such a list.
+    """
+    _check_role_floors(operator, row)
+    _check_rights_changes(row, decision=decision)
+    await _check_approve_rule(session, operator, row, decision=decision)
+
+
+def _check_rights_changes(row: RunApproval, *, decision: str) -> None:
+    """Refuse the list when an entry is a change of rights.
+
+    A run approval list never covers a change of rights (a person approves
+    each call in the web console), so nobody approves such a list. The
+    turn-down gets the same answer, for every role: a person who may not
+    approve the list may not turn it down. *decision* sets only the words
+    of the refusal.
+    """
+    reason = RIGHTS_CHANGE_IN_LIST if decision == "approve" else RIGHTS_CHANGE_TURN_DOWN
+    for index, raw in enumerate(row.entries):
         entry = RunApprovalEntry.model_validate(raw)
         if is_rights_change_op(entry.op_id):
             raise RunApprovalGroupError(
-                f"rights_change_required: entries[{index}] ({entry.op_id!r}): "
-                f"{RIGHTS_CHANGE_IN_LIST}"
+                f"rights_change_required: entries[{index}] ({entry.op_id!r}): {reason}"
             )
-        product, version, impl_id = parse_connector_id(entry.connector_id)
-        descriptor = await lookup_descriptor(
-            tenant_id=operator.tenant_id,
-            product=product,
-            version=version,
-            impl_id=impl_id,
-            op_id=entry.op_id,
-        )
-        if descriptor is None:
-            raise RunApprovalValidationError(
-                f"entries[{index}]: operation {entry.op_id!r} of connector "
-                f"{entry.connector_id!r} is not found in this tenant, so its risk level is "
-                "not known; revoke this request and ask again without it"
-            )
-        if is_high_risk_level(descriptor.safety_level) and not may_approve_high_risk(operator):
-            raise RunApprovalGroupError(
-                f"approval_group_required: entries[{index}] ({entry.op_id!r}) is a "
-                f"{descriptor.safety_level} operation. Only {_HIGH_RISK_APPROVERS_TEXT} may "
-                "approve a list with a dangerous or destructive operation"
-            )
-        await _check_routed_entry(session, operator, index, entry, descriptor, routed)
 
 
-async def _check_routed_entry(
-    session: AsyncSession,
-    operator: Operator,
-    index: int,
-    entry: RunApprovalEntry,
-    descriptor: EndpointDescriptor,
-    routed: list[dict[str, object]],
+async def _check_approve_rule(
+    session: AsyncSession, operator: Operator, row: RunApproval, *, decision: str
 ) -> None:
-    """Refuse the list when approver routing sends *entry* to other login groups.
+    """Refuse unless the one approve rule lets *operator* decide every entry of *row*.
 
-    The same routing as a single request
-    (:func:`~meho_backplane.policy.routing.approver_set_for`), worked out
-    now from the entry's risk level and category in this tenant. A change
-    of rights is not routed. Does nothing while the switch is off.
-
-    The entry's routing rule and group kinds are added to *routed*, which
-    is bound as ``audit_approver_routing``: the audit row of the approve
-    names them, also when the list is refused.
+    The last part of :func:`_check_may_decide`. *decision* is ``approve``,
+    or ``turn down`` for the turning down of a
+    pending list: a person who may not approve the list may not end it
+    either. When a list is turned down, an entry whose operation or target
+    MEHO cannot find counts as ``destructive``, the strictest level, so a
+    person with the role for that level can still turn the list down.
     """
-    if not routing_enabled() or is_rights_change_op(entry.op_id):
-        return
-    found = await approver_set_for(
-        session,
-        tenant_id=operator.tenant_id,
-        connector_id=entry.connector_id,
-        op_id=entry.op_id,
-        level=descriptor.safety_level,
-        category=descriptor.policy_category,
-        install_category=descriptor.policy_install_category,
+    from meho_backplane.operations.approval_queue import (
+        approve_rule_refusal,
+        approver_role,
+        load_approve_policy,
     )
-    routed.append(
-        {
-            "entry": index,
-            "op_id": entry.op_id,
-            "approver_rule": found.rule,
-            "approver_roles": list(found.kinds),
-        }
-    )
-    structlog.contextvars.bind_contextvars(audit_approver_routing=routed)
-    refusal = routing_refusal(operator, list(found.kinds), found.rule)
-    if refusal is not None:
-        raise RunApprovalGroupError(
-            f"approval_group_required: entries[{index}] ({entry.op_id!r}): {refusal}"
-        )
+
+    relation = await _relation(session, operator, row)
+    policy = await load_approve_policy(operator.tenant_id, session)
+    role = approver_role(operator)
+    for index, raw in enumerate(row.entries):
+        entry = RunApprovalEntry.model_validate(raw)
+        try:
+            level = await _entry_level(session, operator.tenant_id, index, entry)
+        except RunApprovalValidationError:
+            if decision == "approve":
+                raise
+            level = "destructive"
+        stricter = policy.stricter(entry.op_id)
+        answer = may_approve(role, level, relation=relation, stricter=stricter)
+        if not answer.yes:
+            text = approve_rule_refusal(level, relation, stricter, answer.rule, decision=decision)
+            raise RunApprovalGroupError(
+                f"approval_group_required: entries[{index}] ({entry.op_id!r}): {text}"
+            )
+
+
+def _check_role_floors(operator: Operator, row: RunApproval) -> None:
+    """Refuse the list when *operator* is below the role floor of one of its entries.
+
+    The first part of :func:`_check_may_decide`.
+    """
+    for entry in row.entries:
+        denial = role_floor_denial(str(entry["op_id"]), operator.effective_tenant_role)
+        if denial is not None:
+            raise RunApprovalRoleFloorError(f"role_floor_required: {denial}")
 
 
 async def _load(
@@ -605,12 +655,7 @@ class RunApprovalService:
                 raise RunApprovalConflictError(
                     f"run approval {row.id} is {status}; only a pending one can be approved"
                 )
-            for entry in row.entries:
-                denial = role_floor_denial(str(entry["op_id"]), operator.tenant_role)
-                if denial is not None:
-                    raise RunApprovalRoleFloorError(f"role_floor_required: {denial}")
-            await _check_people_behind(session, operator, row)
-            await _check_approver_group(session, operator, row.entries)
+            await _check_may_decide(session, operator, row, decision="approve")
             row.approved_at = now
             row.approved_by_sub = operator.sub
             await session.commit()
@@ -627,7 +672,13 @@ class RunApprovalService:
     async def revoke(
         self, operator: Operator, run_approval_id: uuid.UUID, reason: str | None
     ) -> RunApprovalRead:
-        """A person revokes (or turns down) a ``pending`` or ``approved`` run approval."""
+        """A person revokes (or turns down) a ``pending`` or ``approved`` run approval.
+
+        Turning down a ``pending`` list asks the function that its approve
+        asks, for every entry, before the state changes
+        (:func:`_check_may_decide`): a person who may not approve the list
+        may not turn it down, and it stays pending.
+        """
         now = datetime.now(UTC)
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:
@@ -635,6 +686,8 @@ class RunApprovalService:
             status = _status(row, now)
             if status not in ("pending", "approved"):
                 raise RunApprovalConflictError(f"run approval {row.id} is already {status}")
+            if status == "pending":
+                await _check_may_decide(session, operator, row, decision="turn down")
             row.revoked_at = now
             row.revoked_by_sub = operator.sub
             row.revoked_reason = reason

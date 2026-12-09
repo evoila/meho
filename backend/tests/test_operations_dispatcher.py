@@ -4072,7 +4072,8 @@ async def test_park_without_builder_uses_identifier_default(
             "connector_id": "vault-1.x",
             "target_id": str(target.id),
             "op_class": "read",
-            "safety_level": "safe",
+            # The level in force: the floor of an open row raises the call (#7331).
+            "safety_level": "dangerous",
             # The level of the operation's own row, next to the level in force.
             "registered_level": "safe",
             "preview_populated": False,

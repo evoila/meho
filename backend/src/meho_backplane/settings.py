@@ -1439,13 +1439,6 @@ class Settings(BaseModel):
         and one dot-separated part of that host must be exactly
         ``sandbox``. Otherwise MEHO refuses to start. Ignored when the
         mode is off.
-    sandbox_delete_grants_from_api:
-        With sandbox mode on, lets a tenant admin who is a person create a
-        delete grant through REST and the CLI too, not only in the web
-        console (#5251). From ``MEHO_SANDBOX_DELETE_GRANTS_FROM_API``.
-        Default ``False``: a delete grant is made only in the console.
-        Outside sandbox mode it changes nothing. Read at boot only; no
-        request field can change it.
     openai_api_key:
         Bearer token the OpenAI-compatible backend builder
         (G11.5-T3 #1077) authenticates with. Empty (the default) is
@@ -1675,15 +1668,6 @@ class Settings(BaseModel):
         object (:mod:`meho_backplane.mcp_profile_config`). Empty by default.
         A bad value stops the start. Read only when
         ``mcp_profile_connector_lists`` is on. Env ``MCP_CONNECTOR_PROFILES``.
-    mcp_reveal_fetch:
-        Off by default. When on, ``call_operation`` on MCP takes an
-        ``approval_request_id``: the person who asked to see a secret value
-        (``reveal_secret: true``) gets it there, once, after a second person
-        approved (:mod:`meho_backplane.mcp.tools._call_operation_reveal`).
-        When off, the tool has no text about this and refuses the input; the
-        person gets the value on the command line, in the console or over
-        REST. It stays off until model tests show it helps. Env
-        ``MCP_REVEAL_FETCH``.
     mcp_own_request_status:
         Off by default. When on, ``call_operation`` on MCP takes an
         ``approval_request_id`` of the caller's own approval request and
@@ -2266,9 +2250,6 @@ class Settings(BaseModel):
     # on an instance for disposable test systems. Both read at boot only.
     sandbox_mode: bool = False
     sandbox_mode_confirm: str = ""
-    # #5251 -- with sandbox mode on, REST and the CLI may create delete
-    # grants too. Read at boot only.
-    sandbox_delete_grants_from_api: bool = False
     # #2322 (G0.31 #2364) -- approval-TTL lifecycle. Every parked approval
     # is stamped ``expires_at = created_at + APPROVAL_DEFAULT_TTL_SECONDS``
     # (default 14 days); an explicit caller override is honoured but capped
@@ -2794,7 +2775,6 @@ class Settings(BaseModel):
     mcp_call_flow_guide: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_profile_connector_lists: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_connector_profiles: dict[str, ConnectorProfile] = Field(default_factory=dict)
-    mcp_reveal_fetch: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_own_request_status: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_run_approved_request: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_approval_exit_code: bool = Field(default=False, json_schema_extra=AGENT_FACING)
@@ -3854,9 +3834,6 @@ def get_settings() -> Settings:
             os.environ.get("MEHO_SANDBOX_MODE", "false"),
         ),
         sandbox_mode_confirm=os.environ.get("MEHO_SANDBOX_MODE_CONFIRM", "").strip(),
-        sandbox_delete_grants_from_api=parse_bool_env(
-            os.environ.get("MEHO_SANDBOX_DELETE_GRANTS_FROM_API", "false"),
-        ),
         # #2322 — approval-TTL default + sweeper knobs.
         approval_default_ttl_seconds=int(
             os.environ.get("APPROVAL_DEFAULT_TTL_SECONDS", str(14 * 24 * 3600)),
@@ -4127,9 +4104,6 @@ def get_settings() -> Settings:
         ),
         mcp_connector_profiles=parse_connector_profiles(
             os.environ.get("MCP_CONNECTOR_PROFILES", ""),
-        ),
-        mcp_reveal_fetch=parse_bool_env(
-            os.environ.get("MCP_REVEAL_FETCH"),
         ),
         mcp_own_request_status=parse_bool_env(
             os.environ.get("MCP_OWN_REQUEST_STATUS"),

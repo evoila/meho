@@ -14,12 +14,20 @@ The steps come from the list the connector registers for the operation
 step the operation may run, reads too, and on some connectors more than
 one way to do the work. The preview cannot know which steps the call will
 run, because it never contacts the target. So it checks every listed step
-that is not a plain ``GET`` / ``HEAD`` read, and the call reads as
-covered only when each of them is. A ``GET`` / ``HEAD`` step that writes
-or makes a credential (its declared class) is checked too, because the
-step gate makes it wait. That can say "waits" for a call that then does
-not need the step; it never says "runs at once" for a call whose step
-will wait.
+that is not a declared read (its own registered row declares the effect
+``read``), and the call reads as covered only when each of them is. A
+declared read that writes or makes a credential (its declared class) is
+checked too, because the step gate makes it wait. That can say "waits"
+for a call that then does not need the step; it never says "runs at
+once" for a call whose step will wait.
+
+The preview does not know the params of a step either. A step whose
+operation checks its params (a Keycloak write: it waits in a protected
+realm) is asked with no params. When the policy lets the step run and
+only that check makes it wait, the step runs in an ordinary realm and
+waits in a protected one. The preview says "waits", and its reason says
+both cases in one line
+(:data:`~meho_backplane.operations.decide_call.REALM_NOT_KNOWN`).
 
 A listed step can itself be a multi-step operation with its own list.
 The check then goes into that list too, at every level.
@@ -55,6 +63,7 @@ from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.operations._audit import descriptor_op_class
 from meho_backplane.operations._lookup import parse_connector_id
 from meho_backplane.operations._validate import policy_gate
+from meho_backplane.operations.declared_effects import is_declared_read
 from meho_backplane.operations.deny_reasons import (
     AGENT_GRANT_DENIED,
     AGENT_NO_GRANT,
@@ -80,7 +89,6 @@ __all__ = [
 
 _log = structlog.get_logger(__name__)
 
-_READ_PREFIXES: Final[tuple[str, ...]] = ("GET:", "HEAD:")
 _STEP_SAFETY_LEVEL: Final = "dangerous"
 
 
@@ -90,9 +98,12 @@ def _write_steps(op_id: str) -> list[str]:
     A step can itself be a multi-step operation with its own list (for
     example a host evacuation runs a VM migration, which runs a relocate
     step). Its steps are listed too. Each operation is visited once, so a
-    list that loops back cannot run forever. Plain ``GET`` / ``HEAD``
-    reads are left out; such a step that writes or makes a credential
-    (:func:`~meho_backplane.operations.op_policy.writes_a_credential`)
+    list that loops back cannot run forever. A step whose own registered
+    row is a declared read
+    (:func:`~meho_backplane.operations.declared_effects.is_declared_read`)
+    is left out; its id does not decide. A step with no row or no declared
+    effect, and a declared read that writes or makes a credential
+    (:func:`~meho_backplane.operations.op_policy.writes_a_credential`),
     stays in.
     """
     steps: list[str] = []
@@ -108,7 +119,8 @@ def _write_steps(op_id: str) -> list[str]:
             seen.add(step_op_id)
             # A step with its own list: check its steps too.
             pending.append(step_op_id)
-            if not step_op_id.upper().startswith(_READ_PREFIXES) or writes_a_credential(step_op_id):
+            read = is_declared_read(surface.connector_id, step_op_id)
+            if not read or writes_a_credential(step_op_id):
                 steps.append(step_op_id)
     return steps
 
@@ -159,13 +171,18 @@ async def preview_step_verdict(
 
     ``None`` also when the operation lists no steps. A denied step gives
     ``DENY``; else a step that waits gives ``NEEDS_APPROVAL``. The reason
-    names the steps. The steps come from :func:`_write_steps`. The kept rule
+    names the steps, and says both cases for a step that waits only in a
+    protected realm. The steps come from :func:`_write_steps`. The kept rule
     (:func:`~meho_backplane.policy.stamp.take_rule`) is then the rule of the
     step that decided: the denied step, or the first step that waits.
     *documents* are policy files to decide with in place of the stored ones
     (``meho policy explain --file``): the steps read them too.
     """
+    # Imported late: the decision code imports the modules that import this one.
+    from meho_backplane.operations.decide_call import REALM_NOT_KNOWN, REALM_RULE
+
     waiting: list[str] = []
+    realm_not_known: list[str] = []
     waiting_rule = None
     for step_op_id in _write_steps(op_id):
         verdict, reason = await _step_verdict(
@@ -178,18 +195,28 @@ async def preview_step_verdict(
         if verdict is PermissionVerdict.DENY:
             return verdict, f"the step {step_op_id} is denied: {reason or 'denied'}"
         if verdict is PermissionVerdict.NEEDS_APPROVAL:
-            if not waiting:
-                waiting_rule = take_rule()
-            waiting.append(step_op_id)
+            rule = take_rule()
+            if not waiting and not realm_not_known:
+                waiting_rule = rule
+            # Asked with no params: the policy lets the step run, the realm is not known.
+            if rule is not None and rule.label() == REALM_RULE:
+                realm_not_known.append(step_op_id)
+            else:
+                waiting.append(step_op_id)
     forget_rule()
-    if not waiting:
+    if not waiting and not realm_not_known:
         return None
     if waiting_rule is not None:
         keep_rule(waiting_rule)
-    return PermissionVerdict.NEEDS_APPROVAL, (
-        f"these steps have no grant: {', '.join(waiting)}. When the call "
-        "runs one of them, that step waits for approval"
-    )
+    lines: list[str] = []
+    if waiting:
+        lines.append(
+            f"these steps have no grant: {', '.join(waiting)}. When the call "
+            "runs one of them, that step waits for approval"
+        )
+    if realm_not_known:
+        lines.append(f"for the steps {', '.join(realm_not_known)}, {REALM_NOT_KNOWN}")
+    return PermissionVerdict.NEEDS_APPROVAL, ". ".join(lines)
 
 
 def agent_acts(operator: Operator) -> bool:

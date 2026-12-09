@@ -167,12 +167,17 @@ async def console_approve(
     action: str = "approve",
     reason: str = "checked",
     signed_in_ago: int = 0,
+    tenant_role: TenantRole = TenantRole.TENANT_ADMIN,
 ) -> Any:
-    """Click Approve (or *action*) in the web console as *sub*, after a fresh console sign-in."""
+    """Click Approve (or *action*) in the web console as *sub*, after a fresh console sign-in.
+
+    *tenant_role* is the role group of *sub* in the tenant.
+    """
     signed_in = token(
         key,
         sub=sub,
         platform_admin=platform_admin,
+        tenant_role=tenant_role.value,
         extra_claims={
             "auth_time": int(time.time()) - signed_in_ago,
             "acr": "1",

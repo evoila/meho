@@ -87,26 +87,32 @@ The ``params`` / ``params_hash`` columns are internal (swap-defence +
 re-dispatch input) and are **never** projected onto any of these views or
 the badge -- the projection in :mod:`.render` omits them by construction.
 
-"May I approve this?" sign and the Approve button (#1401, #3328, #3329)
--------------------------------------------------------------------
+"May I approve this?" sign and the Approve and Deny buttons (#1401, #3328, #3329)
+------------------------------------------------------------------------------
 
 The modal shows, for a pending request, whether this person may approve
 it and why not. The answer comes from
-:func:`~meho_backplane.operations.approval_rights.approve_right`, which
-runs the same service checks as ``approve_request``: a MEHO-Admin
-may approve their own change; another person's ``dangerous`` or
-``destructive`` change needs an admin; the
-break-glass switch covers only an own ``safe`` / ``caution`` change. The
-**Approve** button is disabled when the answer is no. **Deny** stays
-enabled (an operator withdrawing their own request is not an escalation).
+:func:`~meho_backplane.operations.approval_rights.approve_right`. It asks
+the function that ``approve_request`` and ``reject_request`` ask: the
+role rules of a change of rights, then the one approve rule with the
+person's role, the level in force and the stricter entries of the stored
+policy files (read once per page), then the role the operation needs.
+
+The server asks the same checks for a reject as for an approve. So a
+person who may not approve a request may not deny it either. When the
+answer is no, the **Approve** button is disabled and the window shows no
+**Deny** button. The person who asked takes their own request back with
+``meho approvals withdraw``.
 
 This adds no new gate. The button state is UX only: the approve POST
-runs ``approve_request``, which checks again and answers 403
-(:class:`SelfApprovalForbiddenError`, :class:`ApprovalGroupForbiddenError`)
-with the plain refusal text in the re-rendered modal, followed by the
-hint that the web interface is the normal place to approve (the same
-sentence the command line prints). After a self-approval the outcome
-card says so, with the rule that allowed it.
+runs ``approve_request`` and the deny POST runs ``reject_request``. Each
+checks again and answers 403
+(:class:`SelfApprovalForbiddenError`, :class:`ApprovalGroupForbiddenError`,
+:class:`ApprovalRoleFloorError`)
+with the plain refusal text in the re-rendered modal. After a refused
+approve the hint follows that the web interface is the normal place to
+approve (the same sentence the command line prints). After a
+self-approval the outcome card says so, with the rule that allowed it.
 
 Tenant isolation
 ----------------
@@ -183,6 +189,7 @@ from meho_backplane.operations.approval_queue import (
     get_decision_delegation,
     get_request,
     list_pending,
+    load_approve_policy,
     parse_delegation,
     pending_chain_positions,
     record_approval_step_event,
@@ -201,7 +208,6 @@ from meho_backplane.operations.approval_script import (
     read_script_page,
 )
 from meho_backplane.policy.routing import routing_enabled
-from meho_backplane.policy.routing_floor import current_install_floor, load_install_floor
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.auth.refresh import (
@@ -522,7 +528,7 @@ async def _list_pending_waiting_first(
             offset=offset,
             size=_HISTORY_PAGE_SIZE,
             only_waiting=only_waiting,
-            floor=await load_install_floor(db_session),
+            policy=await load_approve_policy(operator.tenant_id, db_session),
         )
         last: ApprovalRequest | None = None
         while True:
@@ -553,7 +559,7 @@ async def _count_waiting_for(session: UISessionContext, operator: Operator) -> i
     count = 0
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as db_session:
-        floor = await load_install_floor(db_session)
+        policy = await load_approve_policy(operator.tenant_id, db_session)
         last: ApprovalRequest | None = None
         while True:
             batch = await list_pending(
@@ -564,7 +570,7 @@ async def _count_waiting_for(session: UISessionContext, operator: Operator) -> i
                 after=last,
             )
             count += sum(
-                1 for row in batch if approve_right(operator, row, floor=floor).may_approve
+                1 for row in batch if approve_right(operator, row, policy=policy).may_approve
             )
             if count >= _BADGE_COUNT_CAP or len(batch) < _WAITING_SCAN_BATCH:
                 return min(count, _BADGE_COUNT_CAP)
@@ -1142,8 +1148,9 @@ async def _render_detail_modal(
 ) -> HTMLResponse:
     """Render the request-detail modal with Approve / Deny.
 
-    Computes the self-approval disabled-state for the Approve button
-    (#1401) against the reconstructed operator, mints a fresh CSRF token,
+    Asks whether the reconstructed operator may decide the request
+    (``approve_right``): when not, the Approve button is disabled and the
+    Deny button is left out. Mints a fresh CSRF token,
     and re-sets the ``meho_csrf`` cookie on the response so the modal's own
     ``hx-headers`` echo lines up with the cookie after the swap (the modal
     render rotates the token -- the #1693 / #1754 cookie-desync class). The
@@ -1169,9 +1176,9 @@ async def _render_detail_modal(
         session, request_id
     )
 
-    # The same service checks as the approve (#3329): the sign and the
-    # button state match what the POST decides. The POST checks again.
-    right = approve_right(operator, approval, floor=await current_install_floor())
+    # The function the approve and the reject ask (#3329): the sign and
+    # both buttons match what the POST decides. The POST checks again.
+    right = approve_right(operator, approval, policy=await load_approve_policy(operator.tenant_id))
     self_approval_blocked = not right.may_approve and right.reason == ApproveRightReason.OWN_CHANGE
     approve_needs_sign_in, sign_in_url = await approve_sign_in_state(
         operator, session.session_id, _APPROVALS_PATH
@@ -1227,6 +1234,8 @@ async def _render_detail_modal(
         "reviewer_context": reviewer_context,
         "approve_right": right,
         "approve_blocked": not right.may_approve,
+        # The person asked for this request themselves: they can withdraw it.
+        "own_request": operator.sub == approval.principal_sub,
         "self_approval_blocked": self_approval_blocked,
         "self_approval_error": self_approval_error,
         "fresh_sign_in_error": fresh_sign_in_error,
@@ -1272,10 +1281,10 @@ async def _decide(
     #5110) and answers within a second: a quick run shows its result, a
     long one shows "running" and the card asks again until it ends.
 
-    A recoverable decision failure (self-approval 403, already-decided 409,
-    role 403, not-found 404, a sign-in too old to approve 401) re-renders
-    the detail modal with a typed banner rather than tearing the operator
-    out of the flow.
+    A recoverable decision failure (a refused own request 403,
+    already-decided 409, role 403, not-found 404, a sign-in too old to
+    approve 401) re-renders the detail modal with a typed banner rather
+    than tearing the operator out of the flow.
     """
     operator = await _resolve_operator(session)
     try:
@@ -1287,7 +1296,9 @@ async def _decide(
             session_id=session.session_id,
             # A passkey touch that could not start goes on the audit row of
             # the approve. ``None`` with the switch off, and for most clicks.
-            amend_auth=failed_start_note(session.session_id, request_id),
+            amend_auth=failed_start_note(
+                session.session_id, request_id, tenant_id=session.tenant_id
+            ),
         )
     except HTTPException as exc:
         # The page of a refused click can have HTTP 200, so the audit row of
@@ -1310,11 +1321,12 @@ async def _decide(
         if exc.status_code == status.HTTP_404_NOT_FOUND:
             raise
         detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
-        # A rejected self-approval (the service 403 the operator reached by
-        # forging the disabled Approve button) is the one error worth more
-        # than a bare banner: re-render with the own-change banner, which
-        # says who may approve and where to ask. Keyed on the
-        # service error, because the detail is the plain refusal text (#3328).
+        # A refused decision on the person's own request (the service 403
+        # the operator reached by forging a button the window does not
+        # offer) is the one error worth more than a bare banner: re-render
+        # with the own-change banner, which says who may decide and where to
+        # ask. Keyed on the service error, because the detail is the plain
+        # refusal text (#3328).
         self_approval_error = isinstance(exc.__cause__, SelfApprovalForbiddenError)
         # The session's sign-in is too old to approve, or it already
         # approved a destructive operation: the banner carries the link to

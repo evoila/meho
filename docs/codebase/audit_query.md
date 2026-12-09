@@ -71,7 +71,9 @@ checked for each step),
 (the agent may not use the connector), `agent_reveal_refused` (an agent
 asked for hidden values), `reveal_console_only` (a person's token or a
 service login asked for hidden values outside a value page of the web
-console) or `policy_denied` (any other refusal). In an
+console), `level_rose_since_approval` (an approved call resumed, and its
+level in force is now higher than the level on the approval card) or
+`policy_denied` (any other refusal). In an
 agent run that a person started, `agent_grant_denied` means the agent's
 own grant refused the call, and `role_insufficient` means the role did.
 The text names operations, grant patterns, roles and logins only, never a

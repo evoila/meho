@@ -576,7 +576,7 @@ async def test_an_approved_run_does_not_cover_a_step_that_makes_a_credential(
 
 
 @pytest.mark.asyncio
-async def test_an_approved_run_still_covers_a_plain_caution_step() -> None:
+async def test_a_run_flag_with_no_bound_approval_card_does_not_cover_a_caution_step() -> None:
     token = approved_run_var.set(True)
     try:
         result = await enforce_subop_policy(
@@ -590,7 +590,9 @@ async def test_an_approved_run_still_covers_a_plain_caution_step() -> None:
         )
     finally:
         approved_run_var.reset(token)
-    assert result is None
+    # A step is covered only by the card of a bound approval; here there is none.
+    assert result is not None
+    assert result.status == "awaiting_approval"
 
 
 class _VaultStub(Connector):
@@ -641,7 +643,9 @@ def vault_stub() -> Iterator[None]:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("vault_stub")
 @pytest.mark.parametrize(
-    ("op_id", "status"), [(_MINT, "awaiting_approval"), ("vault.sys.mount.tune", "ok")]
+    # With no bound approval card the plain child waits too.
+    ("op_id", "status"),
+    [(_MINT, "awaiting_approval"), ("vault.sys.mount.tune", "awaiting_approval")],
 )
 async def test_an_approved_run_does_not_cover_a_child_call_that_makes_a_credential(
     op_id: str, status: str, monkeypatch: pytest.MonkeyPatch

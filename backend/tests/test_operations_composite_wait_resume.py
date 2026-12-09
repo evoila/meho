@@ -38,12 +38,13 @@ from meho_backplane.broadcast import reset_broadcast_client_for_testing
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
-from meho_backplane.operations import reset_dispatcher_caches
+from meho_backplane.operations import governed_subops, reset_dispatcher_caches
 from meho_backplane.operations._audit import agent_session_id_var
 from meho_backplane.operations.approval_queue import (
     approve_request,
     resume_dispatch_after_approval,
 )
+from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.settings import get_settings
 from tests._people_behind_helpers import give_agent_a_known_person
 
@@ -330,17 +331,30 @@ def _approver(how: str) -> Operator:
 async def test_one_approval_runs_both_dangerous_steps_once(
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
     how: str,
     composite_level: str,
     requester_web: bool,
 ) -> None:
-    """Two internal ``dangerous`` steps run in one resume, each exactly once.
+    """One approval covers the steps on its card; a step off the card stops the run.
 
-    Either the whole run waits (a ``dangerous`` multi-step operation sent with
-    a token) or its first step waits. After one approval, given with a web
-    click or on the command line, the resume runs both steps: the approval of
-    the run covers the second step, so nothing waits again.
+    The whole run waits (a ``dangerous`` multi-step operation sent with a
+    token, which declares its two steps): after one approval, given with a
+    web click or on the command line, the resume runs both steps once, since
+    both are on the card. Or only the first step waits: its approval card
+    holds that step alone, so the second step is not on it. The run then
+    stops with ``composite_resume_step_outcome_unknown`` and asks no second
+    approval, because the first step has no stored end.
     """
+    whole_run = composite_level == "dangerous"
+    if whole_run:
+        steps = (h.STEP_A, h.STEP_B)
+        monkeypatch.setitem(
+            governed_subops._REGISTRY,
+            h.TWO_DANGEROUS_OP_ID,
+            GovernedSubopSurface(h.STEP_CONNECTOR_ID, steps),
+        )
+        await h.store_step_rows(h.STEP_CONNECTOR_ID, steps, level="dangerous")
     await h.register_child(stub_embedding_service)
     await h.register_composite(
         session,
@@ -365,8 +379,13 @@ async def test_one_approval_runs_both_dangerous_steps_once(
 
     second = await resume_dispatch_after_approval(operator=approver, request=request, params=None)
 
-    assert second.status == "ok", second.error
-    assert h.executed_steps == [h.STEP_A, h.STEP_B]
+    if whole_run:
+        assert second.status == "ok", second.error
+        assert h.executed_steps == [h.STEP_A, h.STEP_B]
+    else:
+        assert second.status == "error", second
+        assert second.extras["error_code"] == "composite_resume_step_outcome_unknown"
+        assert h.executed_steps == [h.STEP_A]
     async with get_sessionmaker()() as s:
         requests = (await s.execute(select(ApprovalRequest))).scalars().all()
     assert len(requests) == 1
@@ -374,7 +393,10 @@ async def test_one_approval_runs_both_dangerous_steps_once(
 
 @pytest.mark.parametrize("how", ["web", "cli"])
 async def test_one_approval_runs_a_dangerous_child_dispatch_once(
-    stub_embedding_service: AsyncMock, session: AsyncSession, how: str
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
 ) -> None:
     """A ``dangerous`` child run through ``dispatch_child`` goes ahead under the approval.
 
@@ -386,6 +408,12 @@ async def test_one_approval_runs_a_dangerous_child_dispatch_once(
     """
     await h.register_child(stub_embedding_service)
     await h.register_dangerous_child(stub_embedding_service)
+    # The run declares its child, so the child is on the card of the run's approval.
+    monkeypatch.setitem(
+        governed_subops._REGISTRY,
+        h.DANGEROUS_CHILD_COMPOSITE_OP_ID,
+        GovernedSubopSurface(h.CONNECTOR_ID, (h.DANGEROUS_CHILD_OP_ID,)),
+    )
     await h.register_composite(
         session,
         h.DANGEROUS_CHILD_COMPOSITE_OP_ID,

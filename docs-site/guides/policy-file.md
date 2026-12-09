@@ -16,15 +16,10 @@ You keep the policy as one file, `policy: v1`. You can:
 - **export** the stored policy as a file,
 - read the **history**: the last 20 imported files.
 
-!!! note "Off by default"
+!!! note "On every install"
 
-    The policy file needs the setting `CUSTOM_POLICY` (Helm
-    `config.policy.customPolicy`) or the setting `POLICY_CLASSIFICATION`
-    (Helm `config.policy.classification`). `CUSTOM_POLICY` turns on all
-    three policy parts: the policy file, routing and the policy evaluator.
-    Each older switch (`POLICY_CLASSIFICATION`, `POLICY_ENGINE_SHADOW`,
-    `POLICY_APPROVER_ROUTING`) still turns on its own part alone. While
-    both are off, MEHO refuses an import with one sentence.
+    The policy file needs no setting. Every install takes the commands
+    below, and the web console has the Policy page in its menu.
 
 The policy file is not part of the [settings file](settings-file.md). It
 has its own command, `meho policy`.
@@ -98,12 +93,62 @@ classifications:
 - An entry sets one or more of: `category`, `labels`, `risk`
   (`safe`, `caution`, `dangerous`, `destructive`) and `always_wait`.
 - Since release 0.50, `risk` and `always_wait` no longer decide whether a
-  call runs or waits. The decision reads only the parts `agents`,
-  `limits` and `approvals`. To raise the level of an operation, make a
-  raise for it (`meho connector edit-op`). To make it wait on every call,
-  name it under `approvals.operations`.
+  call runs or waits. One kind of operation is the exception: see
+  [What a category is](#what-a-category-is). The decision reads only the
+  parts `agents`, `limits` and `approvals`. To raise the level of an
+  operation, make a raise for it (`meho connector edit-op`). To make it
+  wait on every direct call, name it under `approvals.operations`.
 - `labels` follow the same rules as a single label change: at most 32
   labels, a key of 1 to 63 characters, a value of 1 to 255 characters.
+
+## What a category is
+
+A category is a name for the area of work of an operation, for example
+`network` or `storage`. An operation that no entry gives a category has
+the default category. The install's file can set it with
+`taxonomy.default`. The built-in value is `other`.
+
+MEHO uses a category for three things:
+
+- **Who may approve.** A `routing` entry can match on a category. So the
+  category helps to decide who may approve a change that waits (see
+  [Who approves: routing](#who-approves-routing)). The install's routing
+  is checked with the category that the install's file alone gives the
+  operation.
+- **What an agent sees.** An agent sees the category and the labels in a
+  `search_operations` hit and in the call contract of an operation.
+- **What a person sees.** A person sees the category on an approval
+  request.
+
+A category never does these two things:
+
+- It never raises or lowers a risk level.
+- It never decides by itself whether a call runs or waits.
+
+Since release 0.50, the risk level of a call starts from two things: the
+level of the operation in MEHO's code, and the stored raises
+(`meho connector edit-op`). Two more things can raise it further:
+
+- the target, for example a target marked high risk;
+- the steps of a multi-step operation.
+
+MEHO skips the `risk` key of a classification entry when it works out
+this level. So a `risk` in an entry is no sure way to make a call wait.
+To make every direct call of an operation wait, name the operation under
+`approvals.operations`. A direct call is a call of the operation itself,
+not a step of a multi-step operation.
+[Stricter approvals](#stricter-approvals) says what holds for a step.
+
+For one kind of operation, an entry can still make a call wait: an
+operation that leaves out a fact. Its code does not state one of the
+nine safety facts of an operation, for example whether it deletes
+something. An entry with `risk: destructive` or `always_wait: true`
+gives such an operation the approval mark. MEHO then counts each call of
+it at least as `dangerous`. So the call waits like a `dangerous` call.
+
+A `bindings` entry also has `categories` (see
+[Which login group is which team](#which-login-group-is-which-team)).
+MEHO stores them, but it does not read them yet.
 
 ## Who approves: routing
 
@@ -333,9 +378,7 @@ bindings:
     Bindings count only while the setting `CUSTOM_POLICY` or
     `POLICY_APPROVER_ROUTING` (Helm `config.policy.approverRouting`) is on. You can
     import a file with `bindings` while both are off: the bindings take
-    effect when one of them goes on. The policy commands, and so
-    the import of bindings, also need the setting `CUSTOM_POLICY` or
-    `POLICY_CLASSIFICATION` (Helm `config.policy.classification`).
+    effect when one of them goes on.
 
 ## The outer limit for agents
 
@@ -425,9 +468,12 @@ agents:
   rules let every role that can reach that level run it, on every
   connector. A rule with `connectors` can only make that stricter.
 - The part holds at most 200 rules. A file with more is refused.
-- With the setting `CUSTOM_POLICY` on, the import plan (the preview and
-  the approval card) shows, for each role, the operations that a personal
-  agent would start to run at once (`runs_at_once`).
+- The import plan of a tenant's file (the preview and the approval card)
+  shows, for each role, with the setting `CUSTOM_POLICY` on or off, the operations that a personal
+  agent would start to run at once (`runs_at_once`). MEHO builds the list
+  by asking the gate, the same check a call goes through, for each
+  operation and each role: once with the file and once with the stored
+  policy.
   The list holds each operation that waits under the tenant's stored
   policy and runs at once under the file. MEHO reads the stored rules with
   the stored classifications, and the file's rules with the file's
@@ -442,10 +488,13 @@ agents:
   operation, a delete, an operation that is hard to undo, a credential
   call, a call to an address the caller gives, a change of rights in
   MEHO, a change of the policy, an operation that must be approved call
-  by call, an operation that a classification sets to "always wait", a
-  root shell, and a multi-step operation. An operation that waits only
+  by call, an operation that a classification sets to "always wait", and
+  a root shell. An operation that waits only
   because its code asks for approval counts as `dangerous`: it is in the
   list only under a rule that allows `dangerous`.
+- A multi-step operation is in the list when the policy lets it run. Its
+  risk level is at least the level of its highest step. It still waits,
+  and is not in the list, when one of its steps always waits.
 - A person reads each role's whole list over REST, in the history and in
   the web console. Every MCP answer (`meho_approvals_get`,
   `meho_approvals_list` and `preview_operation` of `policy.apply`), also
@@ -466,6 +515,17 @@ agents:
   again with "No change.", with or without stored bindings.
 - `meho policy diff` prints each rule the file adds, changes or removes,
   by name, and for each role the operations that start to run at once.
+- A Keycloak write in the list has a note, in the plan (`note`) and as a
+  second line in `meho policy diff`: it can start to run in an ordinary
+  realm when the target's risk level allows it. In a protected realm
+  (MEHO's own login realm, `master`, the admin realm of the target) it
+  waits for a person.
+- MEHO works the list out with no target. A high-risk target raises the
+  level of a call, so a call from the list can wait for a person there. A
+  plan that lists an operation says so next to the list
+  (`runs_at_once_note`), and `meho policy diff` prints the sentence after
+  the list: "The list is worked out with no target, so on a high-risk
+  target a listed call can wait for a person."
 - The install's file never holds `agents`. When a platform admin lowers
   the outer limit, the install's import plan lists each tenant with a rule
   above the new limit (`agents_above_limit`). Only a platform admin who
@@ -478,12 +538,12 @@ agents:
   stored rule it cannot read as removed.
 - Since release 0.50, the decision of every call reads the rules. With
   no rule, an agent runs only `safe` operations at once. An operation
-  whose code leaves out one of its facts (every connector package
-  operation today) reads no rule: it runs as with no rule.
+  whose code leaves out one of its facts reads no rule: it runs as with
+  no rule.
 
-The `agents` part is accepted, shown in the plan and exported with the
-setting `CUSTOM_POLICY` on or off. The list of what runs at once needs the
-setting on. A click on a request asked with the setting in the other
+The `agents` part is accepted, shown in the plan with the list of what
+runs at once, and exported with the setting `CUSTOM_POLICY` on or off. A
+click on a request asked with the setting in the other
 state stores nothing: ask again.
 
 ## Stricter approvals
@@ -522,8 +582,20 @@ approvals:
   and `meho policy export` writes the part.
 - The part is accepted with the setting `CUSTOM_POLICY` on or off.
 - Since release 0.50, the decision of every call reads `operations`: a
-  named operation waits for every caller, and no rule, standing grant or
-  run approval lets it run.
+  direct call of a named operation waits for every caller, and no rule,
+  standing grant or run approval lets it run. A direct call is a call of
+  the operation itself.
+- A named operation can also run as a step of a multi-step operation.
+  Then MEHO decides in this way:
+    - No person has approved the multi-step operation: the step waits
+      for its own approval.
+    - A person approved the multi-step operation, or an earlier step of
+      the same run: the step goes ahead under that approval when the
+      entry under `operations` is its only reason to wait. MEHO asks for
+      no second approval.
+    - Some steps keep their own approval. That approval never covers a
+      step at the level `destructive`. A step that reads, writes or
+      makes a credential always waits for its own approval.
 
 ## Risk-level edits in the file
 
@@ -584,12 +656,9 @@ The import does not change the edits in this version of MEHO:
   import reads, the export writes no file and says so. Remove the edits
   you no longer need, or shorten their reasons, then export again.
 
-!!! note "Off by default"
+!!! note "On every install"
 
-    The part needs the setting `CUSTOM_POLICY` (Helm
-    `config.policy.customPolicy`). While it is off, the export has no
-    `risk_levels` part, and a file with the part is refused: "This version
-    of MEHO does not read `risk_levels` in a policy file; remove it."
+    The part needs no setting: every export has it.
 
 ## Rules that no file can loosen
 
@@ -624,11 +693,15 @@ refused, and the message names the entry and the operation.
   example `{match: {connector: X, group: <group>, op: <op-id>}, risk: <level>}`.
   Without the group, the new entry is less specific than the refused
   one, and the file is refused again.
-- Which install values make **every** call wait: `always_wait: true` and
-  `risk: destructive`. With `risk: dangerous`, a call waits too, but
-  two things can still let it run without a new approval: a standing
-  grant of a service account, and a run approval of a service account.
-  An agent grant cannot: a `dangerous` call of an agent always waits.
+- Since release 0.50, `always_wait: true` and `risk: destructive` in an
+  install entry are no sure way to make **every** call wait (see
+  [What a category is](#what-a-category-is)). To make every direct call
+  of an operation wait, name the operation under `approvals.operations`
+  in the install's file (see [Stricter approvals](#stricter-approvals)).
+  Then a direct call of the operation waits for every caller in every
+  tenant. No rule, standing grant or run approval lets it run. As a step
+  of a multi-step operation that a person approved, the operation can go
+  ahead under that approval. "Stricter approvals" says when.
 - An install entry matches connectors by their id, not by product. A
   connector that a tenant registers itself, under its own id, is matched
   only by an install entry with a wildcard connector, for example
@@ -727,73 +800,22 @@ operation that a file makes always wait:
 Answer: wait (today's checks decide)
 Who may approve: MEHO-Operators, MEHO-Admins (rule: default)
 Today: needs-approval: <today's reason>
-Policy evaluator (shadow): wait, same as today
-Decided by: floor token_runs_only_safe: wait (<rule text>)
-Floor: floor token_runs_only_safe: wait (<rule text>)
-Rules in order:
-  1. default person.token.caution: wait (risk level caution waits)
-  2. default always_wait: wait (the operation always waits) at file:classifications[1]
-  3. floor token_runs_only_safe: wait (<rule text>)
 Risk level: caution, always waits: yes, category: compute
   matched file:classifications[0]
   matched file:classifications[1]
 Not checked: idempotency_key, connector_resolution
 ```
 
-!!! note "The policy evaluator is off by default"
+!!! note "What explain prints"
 
-    The lines about the policy evaluator need the setting `CUSTOM_POLICY`
-    or `POLICY_ENGINE_SHADOW` (Helm `config.policy.engineShadow`). With either on, the evaluator works out its own answer next to today's checks, and
-    explain lists every rule it matched, in order. Only the `always_wait`
-    step carries a place in the policy file (for example
-    `file:classifications[1]`). The other classification entries that
-    match are listed under the classification (the `matched` lines).
-    Today's checks still decide. With the setting off, explain shows
-    today's answer only.
-
-## Before "always wait" becomes `destructive`: `meho policy carry-over --dry-run`
-
-"Always wait" makes an operation wait for approval on every call. It is
-saved in two places: an admin's override with approval on, or a policy
-file entry with `always_wait: true`.
-
-The dry run lists every saved "always wait" and what changes for each
-setting if MEHO reads it as `destructive`. It only reads: it changes no
-setting and no answer, and it reads no setting switch. It writes only its
-audit row.
-
-```bash
-meho policy carry-over --dry-run                   # your tenant's settings
-meho policy carry-over --dry-run --scope install   # the install's (platform admin)
-```
-
-For each setting it shows:
-
-- where it comes from: `override` or `policy_file`, the scope, and the
-  place (for example `tenant:classifications[2]`);
-- the operations it matches. A policy file entry is matched against the
-  operations a call of the tenant can use, and against every step of a
-  multi-step operation, with the group the step check finds for it, also
-  a step with no row a call can use. A policy file entry makes an
-  operation wait only with `POLICY_CLASSIFICATION` or `CUSTOM_POLICY` on;
-  the dry run lists its matches with every switch;
-- a warning when the setting makes a step of a multi-step operation
-  wait, with every multi-step operation that runs it, at every level. A
-  setting of the install counts when it makes the step wait for at least
-  one run, also the run of a tenant whose own row of the step is in
-  another group. A
-  policy file entry that makes only the direct call wait gives no such
-  warning. As
-  `destructive`, a step is refused, not held for approval, so such a run
-  stops at that step;
-- a warning when the install is in sandbox mode. Before release 0.50, a
-  delete grant of a service login could cover some `destructive`
-  operations there; MEHO makes no delete grant any more;
-- that, as `destructive`, a call needs a matching preview first. A call
-  without one is refused.
-
-Who may run it: the same callers who may export the policy, except an
-agent login, which gets 403. There is no MCP tool for it.
+    explain prints the answer of today's checks: the answer, who may
+    approve, today's reason, the risk level with the classification, and
+    the checks it did not ask. It prints no list of rules and no line
+    about the policy evaluator. Each classification entry that matches
+    the operation has one `matched` line with its place in the policy
+    (for example `file:classifications[1]`). With the setting
+    `CUSTOM_POLICY` on, a call that waits also gets the lines "May you
+    approve your own request".
 
 ## What an import does
 
@@ -831,7 +853,6 @@ agent login, which gets 403. There is no MCP tool for it.
 | `GET /api/v1/policy/export` | the stored policy as a file |
 | `GET /api/v1/policy/history` | the imported files |
 | `POST /api/v1/policy/explain` | why a call runs, waits or is denied; runs nothing |
-| `GET /api/v1/policy/carry-over/dry-run` | every saved "always wait" and what changes if MEHO reads it as `destructive`; writes only its audit row |
 
 Send the file as the request body with `Content-Type: application/yaml`.
 Every file route takes `?scope=tenant` (the default) or `?scope=install`.

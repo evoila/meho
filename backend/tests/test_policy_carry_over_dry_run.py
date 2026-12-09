@@ -48,6 +48,7 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.main import app
 from meho_backplane.operations._lookup import lookup_descriptor
+from meho_backplane.operations.governed_subops import reset_governed_subop_registry
 from meho_backplane.policy.carry_over import DRY_RUN_MESSAGE
 from meho_backplane.policy.store import classify_step
 from meho_backplane.sandbox_mode import set_sandbox_mode_active
@@ -444,6 +445,9 @@ async def test_an_entry_that_holds_only_the_direct_call_gives_no_step_warning(
 async def test_a_tenant_answer_holds_nothing_of_another_tenant(
     client: TestClient, embedding: AsyncMock
 ) -> None:
+    # No declared steps: a test that ran the built-in registrars before in
+    # this process leaves the steps of their multi-step operations declared.
+    reset_governed_subop_registry()
     await register(embedding, "cowapi.vm.list", "compute", "safe")
     await register(embedding, "cowapi.vm.update", "compute", "caution")
     await tenant_row("POST:/b-only", OTHER_TENANT)
@@ -467,6 +471,8 @@ async def test_a_tenant_answer_holds_nothing_of_another_tenant(
         ("policy_file", "POST:*"),
     ]
     assert b[1]["operations"] == [op("POST:/b-only")]
+    # No operation of tenant B's own copy of the connector is in tenant A's answer.
+    assert "POST:/b-only" not in {o["op_id"] for s in a for o in s["operations"]}
 
 
 # ---------------------------------------------------------------------------

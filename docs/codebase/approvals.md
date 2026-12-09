@@ -543,16 +543,17 @@ Two kinds of rows carry a keyed hash of a call's params:
     with `reveal_secret: true`. Every other such call is refused before
     the policy gate and makes no request
     (`operations/reveal_console_only.py`). The approved request runs only
-    from the console's value page: a fetch over
-    `POST /api/v1/approvals/{id}/reveal` or MCP is refused
-    (`reveal_console_only`) and uses up nothing. A call with
+    from the console's value page. MEHO has no REST route that fetches
+    its value. On MCP, `call_operation` with `approval_request_id` is
+    refused for it in every state (`reveal_console_only`, with the fixed
+    sentence and the console address) and uses up nothing. A call with
     `run_approved_request` that also sends `reveal_secret: true` is
     refused the same way, and so is a re-run of a failed request whose
-    params send it. Each refusal answers only after its audit row is
-    saved; when the row cannot be saved, the answer is
+    params send it. Each of these two refusals answers only after its
+    audit row is saved; when the row cannot be saved, the answer is
     `audit_commit_failed` with `execution_outcome: "not_started"` and
-    `retry: true`. The REST fetch and the REST re-run send that answer
-    with HTTP 503, as the whole `detail`.
+    `retry: true`. The REST re-run sends that answer with HTTP 503, as
+    the whole `detail`.
 - **Audit rows** (`payload.params_hash` on dispatch, MCP and hosted-agent
   tool rows, and `operation_run.params_hash`) store the hash, not the params.
   They use the same keyed hash, but each secret-named value (`password`,
@@ -1153,8 +1154,9 @@ runs nothing. The same check covers a new call and a re-run by the
 requester (`POST /api/v1/approvals/{id}/rerun`), checked with the role in
 the caller's token at the re-run: a requester whose role is now Reader is
 refused, and the operation does not run. A multi-step operation that
-registers a step list is a change, so a Reader's agent login or hosted run
-is refused before the call waits, and in a run after an approval a change
+registers a step list is a change, unless it is a declared read and every
+step on its list is a declared read; a change of that kind refuses a
+Reader's agent login or hosted run before the call waits, and in a run after an approval a change
 step of a Reader's agent is refused and not sent. A
 preview is not a change. The rule, the sentence and the places MEHO checks it:
 [agent-permission-model.md](agent-permission-model.md#a-reader-cannot-ask-for-a-change-operationsrole_floorspy).
@@ -2895,11 +2897,21 @@ for the person who asked, not a run. The code is in
   `status: "waiting_for_requester"` and claims nothing. The answer to the
   approving person holds no value. An `async` approve starts no
   background run. The CLI `meho approvals approve` prints the same.
+  The console says the next step of that answer (`next_step`) to the
+  approver, so the approver can tell the person who asked where to go:
+  the card after an approve (`_run_state.html`, filled by
+  `run_watch._waiting_for_requester`) and the row of the step in the
+  in-order window (`in_order.py`) name the button "Show value" and the
+  value page `/ui/secret-values/<id>` of the request. The text above the
+  list of the in-order window, the question at a dangerous step there,
+  and the help of `meho approvals approve` (`--in-order`, `--wait`) say
+  that approving such a request runs nothing, and when it runs.
 - **The request view says so too.** `ApprovalRequestView.waits_for_requester`
   is `true` for such a request (`waits_for_requester`). When the answer to
   `meho approvals approve --wait` is lost on the network, the CLI reads
   the request again. For such a request it does not wait for a run, and
-  prints how the person who asked gets the value.
+  prints the one way to the value: the person who asked presses "Show
+  value" on the value page of the request in the web console.
 - **An approve in order stops at a change that has not happened.**
   `ApprovalRequestView.reveal_changes_something` is `true` when such a
   request may change something when it runs (`is_write_reveal`). Only
@@ -2914,30 +2926,22 @@ for the person who asked, not a run. The code is in
   read they go on: a read changes nothing. On a later in-order run, a
   reveal approved earlier and not fetched yet still stops the run, with
   a message that it waits for the person who asked.
-- **The audit class of the fetch.** The HTTP record of `POST
-  /api/v1/approvals/{id}/reveal` has class `credential_read`, never a
-  plain `read`: its answer holds a secret value, and the run may change
-  something.
-- **The person who asked fetches the value.** `POST
-  /api/v1/approvals/{id}/reveal` (`api/v1/approval_reveal.py`), the
+- **The person who asked fetches the value on the value page.** The
   console's value page (`POST /ui/secret-values/{id}`, see the next
-  point) and, with `MCP_REVEAL_FETCH` on,
-  `call_operation` with `approval_request_id` on MCP
-  ([mcp.md](mcp.md#getting-an-approved-secret-value-on-mcp-mcp_reveal_fetch-off-by-default))
-  call `fetch_approved_reveal`. It runs the
+  point) calls `fetch_approved_reveal`. It runs the
   operation through `resume_dispatch_after_approval(..., requester_fetch=True)`
-  and gives the value only in that one answer. Only the fetch of the
-  console's value page gets the value: every other fetch is refused and
-  uses up nothing
-  ([redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-for-people-and-service-principals)).
+  and gives the value only in that one answer. No other place fetches
+  the value. There is no REST route for it. On
+  MCP, `call_operation` with `approval_request_id` is refused for every
+  request with `reveal_secret`, in every state of the request, and uses
+  up nothing
+  ([mcp.md](mcp.md#reading-the-state-of-your-own-approval-request-mcp_own_request_status-off-by-default),
+  [redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-for-people-and-service-principals)).
   So the answer to the approver (`next_step`) and the refusal of
   `run_approved_request` name only the value page,
   `/ui/secret-values/{id}`, and its "Show value" button: opening the
-  page runs nothing. The text of the REST route in the OpenAPI file says
-  that the route gives no value and that a fetch uses up nothing. It does
-  not say whether the approval was used or is too old, because the route
-  refuses before it checks that: the value page shows whether the value
-  can still be seen.
+  page runs nothing. The command line says the same words
+  (`showValueStep` in `cli/internal/cmd/approvals/reveal.go`).
 - **The value page of the web console.** `/ui/secret-values/{id}`
   (`ui/routes/secret_values/`) shows the value of an approved request
   with `reveal_secret`, for every operation. It is the console's one
@@ -2992,7 +2996,7 @@ for the person who asked, not a run. The code is in
   operation that makes a new credential too, although its answer has only
   the place where the credential is stored, not the value. Each route opens
   `no_store.answer_scope` around the run and sets the headers only when
-  the answer was marked: `POST /api/v1/approvals/{id}/reveal`, `POST
+  the answer was marked: `POST
   /api/v1/operations/call`, MCP, and the console's operation page, Vault
   read page and value page. So these keep their usual headers: a
   refused fetch, a run that was refused (for example the target changed)
@@ -3002,7 +3006,7 @@ for the person who asked, not a run. The code is in
   plain read runs at once, with no approval, and says no-store too.
   Tests: `tests/test_approval_reveal_no_store.py`, `tests/test_ui_vault.py`,
   `tests/test_ui_operations.py`, `tests/test_ui_secret_values.py`,
-  `tests/test_mcp_reveal_fetch.py`.
+  `tests/test_mcp_approved_secret_request.py`.
 - **A reveal call cannot run in the background.** `reveal_secret: true`
   together with `async: true` is refused before any run starts: HTTP 422
   `reveal_secret_with_async` on `POST /api/v1/operations/call`, and bad
@@ -3023,6 +3027,23 @@ for the person who asked, not a run. The code is in
   part of `waits_for_requester`): approving runs nothing, on every approve
   surface, inline or `async`. The stored request decides the way: a request
   stored with `reveal_secret` goes the reveal way above.
+  - **What the approver reads before the approve in order.** The console's
+    in-order window and `meho approvals approve --in-order` use the same
+    check (`waits_for_requester`), so they do not say that such a step
+    runs at once. The window's opening text names both kinds of step, and
+    its question at a dangerous step says that approving runs nothing and
+    who runs it, in the words of the approve answer: a hosted agent run
+    that asked and still waits runs it in that wait; else the person who
+    asked sends the call once more (`requester_runs` of the step, from
+    `in_order._requester_runs`). The command line says
+    the same in the question before a step, and names the call
+    (`meho operation call <connector> <operation> --approval <id>`,
+    `requesterRunsFor` in `cli/internal/cmd/approvals/reveal.go`). The
+    help of `--in-order` and `--wait` names both kinds
+    (`requesterRunsHelp`). On a later in-order run on the command line, a
+    step approved earlier that has not run stops the run with that call.
+    Tests: `tests/test_ui_approvals_in_order.py`,
+    `cli/internal/cmd/approvals/approve_in_order_test.go`, `reveal_test.go`.
   - **Who runs it.** A hosted agent run that still waits for the approval
     runs it in that wait and gets the answer there. Else the person who
     asked runs it once with its own input, `run_approved_request` (the
@@ -3030,8 +3051,8 @@ for the person who asked, not a run. The code is in
     with `meho operation call <connector> <op> --approval <id>`, or with
     MCP `call_operation` while `MCP_RUN_APPROVED_REQUEST` is on (off by
     default, `mcp/tools/_call_operation_run_approved.py`; see
-    [mcp.md](mcp.md)). `approval_request_id` keeps its own meanings (the
-    status read and the value fetch on MCP) and never runs a call.
+    [mcp.md](mcp.md)). `approval_request_id` keeps its own meaning (the
+    status read on MCP) and never runs a call.
   - **The checks.** All entries call `run_approved_call_for_requester`,
     which uses the same checks and the same one-resumer claim as the
     reveal (`run_once_for_requester`): same login, same tenant, same
@@ -4679,7 +4700,10 @@ are set, so an approve without a touch writes the same block as before.
 **Clean-up.** A loop that the app starts (`start_presence_challenge_cleanup`)
 first runs one minute after start (`FIRST_RUN_DELAY_SECONDS`), then once a
 day. So a deployment that restarts often still cleans the table. Each run
-deletes rows that were never used and are older than 14 days. Used rows
+deletes rows that were never used and are older than 14 days. While the
+setting is not `off`, the same run deletes the kept failed starts of
+requests that no longer wait (see "A touch that could not start" below).
+Used rows
 stay: the audit row names them by `challenge_id`. The table has no foreign
 key to the tenant, so rows of a deleted tenant stay until this clean-up
 removes them (used rows stay for good). The rows hold only hashes.
@@ -4699,7 +4723,7 @@ failed. `safe` and `caution` approvals do not change. With the setting
 the start. `/ready` shows the value as `approval_queue.presence_touch`.
 
 With the setting `off`, no touch starts and no touch that started before
-is accepted. The card address and the start give the normal approval
+is accepted. The card step and the start give the normal approval
 window, also for a card that was open before the setting went off. The
 way back answers `400`, like an unknown `state`, and approves nothing. A
 plain approve records no touch.
@@ -4734,7 +4758,7 @@ Templates: `approvals/_touch.html` (the card),
    where to add one (the account page of Keycloak), and uses "Approve
    without a passkey". That button is the normal approve.
 
-**Routes.** The three touch routes need the `operator` role
+**Routes.** The touch routes need the `operator` role
 (`require_ui_operator`), and so does the return from Keycloak. A
 `read_only` session gets `403` before MEHO reads the request, makes a
 challenge or saves a decision. No login group gives a `read_only` person
@@ -4742,9 +4766,9 @@ the right to approve, so nobody who can approve is refused.
 
 | Route | What it does |
 | --- | --- |
-| `GET /ui/approvals/{id}/touch` (htmx, from the approval window) | Makes the touch challenge (`start_touch`, channel `web`) and renders the card. A person who cannot approve the request now (may not approve, sign-in too old, request decided, not one of the two levels, setting off) gets the normal approval window and no challenge. |
-| `GET /ui/approvals/{id}/touch` (a page load) | The result page: the status of the request as stored, and one sentence about the touch from the audit row of the approve. It says "your" touch and "your" sign-in only to the person who approved (`reviewed_by`); another person of the tenant reads neutral words. It takes nothing from the address, so a changed query value changes nothing. A request with no recorded touch shows only its status. Makes no challenge. |
-| `POST /ui/approvals/{id}/touch/start` | Session, role and CSRF checked like every console POST that changes something (`ui/csrf.py`). Takes the `challenge_id` of the card. Sends the browser to Keycloak with the console client: `acr_values=meho-touch`, `nonce` = the binding hash, PKCE. It does not send `max_age=0` (that asks for the password again). A challenge that can no longer be used gets a new card with a new match code. A start that fails is kept on the server (see "A touch that could not start"). |
+| `POST /ui/approvals/{id}/touch` (from the approval window) | Session, role and CSRF checked like every console POST that changes something (`ui/csrf.py`). Takes the typed `reason` from the form body. Makes the touch challenge (`start_touch`, channel `web`) and renders the card. A person who cannot approve the request now (may not approve, sign-in too old, request decided, not one of the two levels, setting off) gets the normal approval window and no challenge. |
+| `GET /ui/approvals/{id}/touch` | The result page: the status of the request as stored, and one sentence about the touch from the audit row of the approve. It says "your" touch and "your" sign-in only to the person who approved (`reviewed_by`); another person of the tenant reads neutral words. It takes nothing from the address, so a changed query value changes nothing. A request with no recorded touch shows only its status. Makes no challenge. |
+| `POST /ui/approvals/{id}/touch/start` | Session, role and CSRF checked like every console POST that changes something (`ui/csrf.py`). Takes the `challenge_id` and the `reason` of the card from the form body. Sends the browser to Keycloak with the console client: `acr_values=meho-touch`, `nonce` = the binding hash, PKCE. It does not send `max_age=0` (that asks for the password again). A challenge that can no longer be used gets a new card with a new match code. A start that fails is kept on the server (see "A touch that could not start"). |
 | `GET /ui/auth/callback` | The return from Keycloak. It is the one return address the console client has in Keycloak, so the login and the touch share it. The server-side flow of the `state` says which one it is (`PendingFlow.touch`); a touch goes to `handle_touch_callback`. It checks the touch and saves no decision. |
 | `GET /ui/approvals/{id}/touch/finish?state=...` | The step that saves the decision (`finish_touch`), for the console session that started the touch. |
 
@@ -4831,18 +4855,66 @@ that a touch decided, and here the sign-in decided.
 Keycloak (Keycloak does not answer, its answer cannot be read, or the
 console has no login client), the card comes back with one sentence and
 the person can use "Approve without a passkey". MEHO keeps the failed
-start on the server, for the console session and the request
-(`touch_attempts.py`, in memory like the pending login flows, for one
-hour). The audit row of that approve then gets `presence_observe` with a
-`not_started_...` reason and the id of the challenge. So the audit tells
-an outage from a person who chose to approve without the touch. An
-approve with no `presence_observe` is one of two: "Approve without a
-passkey" with no failed start, or an in-order approve of a change
-ticket. A start that works drops the failed one.
+start in the database, for the console session and the request
+(`touch_attempts.py`, table `approval_presence_failed_start`, migration
+`0207`). So a restart of MEHO does not lose it, and every replica reads
+the same one. The audit row of that approve then gets `presence_observe`
+with a `not_started_...` reason and the id of the challenge. So the audit
+tells an outage from a person who chose to approve without the touch. An
+approve with no `presence_observe` is one of two, each with no failed
+start in the same console session: "Approve without a passkey", or an
+in-order approve of a change ticket. The in-order approve runs no touch
+of its own, but it names a failed start of its step from the approval
+window. A start that works drops the failed one.
+
+The row of a failed start:
+
+| Column | What it holds |
+|---|---|
+| `tenant_id`, `request_id` | The tenant and the approval request. |
+| `session_mark` | A keyed hash (HMAC-SHA256 with `UI_SESSION_ENCRYPTION_KEY`) of the console session id. The id itself is the value of the session cookie, so MEHO does not store it here. |
+| `challenge_id` | The touch challenge that could not start. Empty when there was none. |
+| `reason` | `not_started_keycloak_unavailable` or `not_started_not_configured`. A CHECK of the table refuses any other text. |
+| `created_at` | When the start failed. |
+
+The row holds no token, no code of the sign-in and no cookie. A new
+failed start of the same console session and request replaces the old
+row. The row goes in one of three ways:
+
+- A later start of the same session and request works.
+- An approve in the console commits: in the approval window, or in the
+  in-order run of a change ticket. The approve reads the row of its own
+  session and deletes every failed start of the request, in the same
+  transaction. A refused approve rolls back and keeps the rows.
+- The daily clean-up of the touch rows (`delete_unused_challenges`)
+  deletes the failed starts of every request that no longer waits:
+  approved over another way, rejected, withdrawn, ended, or gone. A
+  request waits while its status is `pending` and its deadline has not
+  passed. This is the rule of the approve path, which refuses a request
+  past its deadline also while the status still says `pending` (for
+  example with `APPROVAL_EXPIRY_ENABLED=false`).
+
+A failed start and an approve of one request take turns. Keeping a
+failed start, dropping it and the approve's read-and-delete each first
+take the row lock of the approval request (`SELECT ... FOR UPDATE`, the
+lock an approve takes). So with two tabs of one console session, or on
+two replicas, an approve never deletes a failed start that was kept
+after its own read: that failed start waits until the approve has
+committed.
+
+With the setting `off`, MEHO writes and reads no failed start, and the
+clean-up does not touch the table. A row from before stays until the
+setting is on again and the clean-up runs.
 
 Tests: `tests/test_ui_approvals_touch.py` (a fake Keycloak that signs
 ID tokens). `tests/test_ui_approvals_in_order.py` pins that the in-order
-approve runs no touch.
+approve runs no touch. `tests/test_ui_approvals_touch_failed_start.py`
+covers the kept failed start: after a restart, on the in-order approve,
+what the row holds, and when it goes.
+`tests/integration/test_approval_touch_failed_start_lock_pg.py` checks on
+PostgreSQL that a failed start and an approve take turns.
+`tests/integration/test_migration_0207_approval_presence_failed_start_pg.py`
+runs the migration forward and back on PostgreSQL with rows.
 
 ## Catalog `safety_level` on every envelope (#1855)
 
@@ -6207,7 +6279,11 @@ For example: write a secret, then run a build that reads it.
 
 - **Approve runs the operation at once.** This is true on every human
   surface: REST `/approve` and `/decide`, the CLI, and the console. There
-  is no "approve now, run later".
+  is no "approve now, run later". One kind of request is different: a
+  request that waits for the person who asked (it shows secret values, or
+  its answer has a field only the caller gets). Approving it runs
+  nothing; see "An approved secret reveal runs when the person who asked
+  fetches it" above.
 - **Each request stands alone.** The queue has no idea that one request
   depends on another. No order is stored on the row. Nothing stops a
   person from approving step 3 before step 1. Step 3 then runs first and

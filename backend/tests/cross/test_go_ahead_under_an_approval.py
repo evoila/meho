@@ -11,10 +11,12 @@ Two source checks of the package:
   as cleared by a person (``mark_child_cleared_by_person``), or is the check of
   the approved call itself. The one exception is named in ``may_go_ahead``:
   an approved call with no approval bound goes ahead; a step or a child call
-  with no approval bound does not.
+  with no approval bound does not. Each path that runs a call that waited
+  for a person calls its check: the approved call in the dispatcher and in
+  the re-run, a step in the step gate, and a child call in the dispatcher.
 * Every product call of ``dispatch(..., _approved=...)`` with an approved value
-  binds the approval first (``bind_approved_run``). The callers are listed by
-  name, so a new one must be added here on purpose.
+  runs inside the ``with`` that binds the approval (``bind_approved_run``). The
+  callers are listed by name, so a new one must be added here on purpose.
 """
 
 from __future__ import annotations
@@ -31,6 +33,13 @@ _SOURCE = Path(may_go_ahead.__code__.co_filename).resolve().parents[1]
 _GO_AHEAD_PLACES: dict[str, str] = {
     "operations/composite.py::_gate_subop": "approved_step_refusal_now",
     "operations/dispatcher.py::_dispatch_now": "run_step_wait_reason",
+}
+
+#: Each path that runs a call that waited for a person, and the checks it calls.
+_CHECKED_PATHS: dict[str, set[str]] = {
+    "operations/dispatcher.py::_dispatch_now": {"approved_run_refusal", "run_step_wait_reason"},
+    "operations/composite.py::_gate_subop": {"approved_step_refusal_now"},
+    "operations/approval_rerun.py::_rights_refusal": {"approved_run_refusal"},
 }
 
 #: The functions that ask ``may_go_ahead`` for one kind of call.
@@ -98,6 +107,9 @@ def test_every_go_ahead_under_an_approval_asks_the_one_check() -> None:
         assert _calls(functions[key], decider), f"{key} does not ask {decider}"
     for key in _ASKERS:
         assert _calls(functions[key], "may_go_ahead"), f"{key} does not ask may_go_ahead"
+    for key, checks in _CHECKED_PATHS.items():
+        for check in checks:
+            assert _calls(functions[key], check), f"{key} does not call {check}"
     deciders = {"approved_step_refusal_now", "run_step_wait_reason", "_not_covered"}
     assert _calls(functions["operations/run_step_rules.py::run_step_wait_reason"], "_not_covered")
     assert deciders >= set(_GO_AHEAD_PLACES.values())
@@ -131,5 +143,23 @@ def test_every_approved_dispatch_binds_the_approval_first() -> None:
     assert [
         key for key, node in functions.items() if _calls(node, "call_operation_with_approval")
     ] == ["agent/approval_wait.py::_redispatch_approved"]
-    for binder in _APPROVED_DISPATCHERS.values():
-        assert _calls(functions[binder], "bind_approved_run"), f"{binder} binds no approval"
+    for caller, binder in _APPROVED_DISPATCHERS.items():
+        entry = "dispatch" if binder == caller else "call_operation_with_approval"
+        sent = _calls(functions[binder], entry)
+        assert sent, f"{binder} does not call {entry}"
+        bound = _calls_inside_binding(functions[binder], entry)
+        assert len(bound) == len(sent), f"{binder} calls {entry} outside the bound approval"
+
+
+def _calls_inside_binding(function: ast.AST, name: str) -> list[ast.Call]:
+    """The calls of *name* inside a ``with`` that binds the approval (``bind_approved_run``)."""
+    found: list[ast.Call] = []
+    for node in ast.walk(function):
+        if isinstance(node, (ast.With, ast.AsyncWith)) and any(
+            isinstance(item.context_expr, ast.Call)
+            and _name(item.context_expr.func) == "bind_approved_run"
+            for item in node.items
+        ):
+            for statement in node.body:
+                found.extend(_calls(statement, name))
+    return found

@@ -154,6 +154,7 @@ class RerunRefusal(StrEnum):
     MULTI_STEP_RUN = "multi_step_run"
     RISK_RAISED = "risk_raised"
     LEVEL_ROSE = "level_rose_since_approval"
+    APPROVER_ROLE_NOT_RECORDED = "approver_role_not_recorded"
 
 
 _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
@@ -179,6 +180,10 @@ _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
     RerunRefusal.LEVEL_ROSE: (
         "the risk level of this call rose since it was approved, so the approval does not cover it "
         "(rule level_rose_since_approval)"
+    ),
+    RerunRefusal.APPROVER_ROLE_NOT_RECORDED: (
+        "the decision does not record the role of the person who approved it, so the approval "
+        "does not cover it"
     ),
 }
 

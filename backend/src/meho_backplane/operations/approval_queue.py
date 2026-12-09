@@ -4438,7 +4438,7 @@ async def _dispatch_resume_with_bound_context(
         with (
             structlog.contextvars.bound_contextvars(**_run_audit_context(request, rerun_attempt)),
             bind_approved_requester(request),
-            bind_approved_run(request),
+            bind_approved_run(request, parent=resume_parent),
             restored_connector_limit(request.allowed_connectors),
             # Each step of the run also checks the person who asked.
             checking_logins_for_steps(request.principal_sub, request.tenant_id),

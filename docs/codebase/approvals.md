@@ -1101,7 +1101,11 @@ when, in addition:
   lists the steps it showed, by connector and operation (`card_steps` of
   the request's `proposed_effect`, written when the request is made). The
   approved call itself counts once in a run, with the same connector,
-  target and params. A step that the operation does not declare, declared after the
+  target and params, compared with the stored params hash. Another operation goes ahead under the
+  approval only when it is the parent the request records (`resume_parent`:
+  its operation and params, as the resume re-enters it after its check value
+  matched), on the approved connector and target; its approved step is
+  checked when the run reaches it. A step that the operation does not declare, declared after the
   request, or names under another connector is not on the card. A card
   with no `card_steps` (a request made before this list) covers no step.
   When a person approved only one step of a run (that step's own
@@ -1118,7 +1122,7 @@ when, in addition:
   higher of its row's level and the gate's level) by the one approve rule
   now, with the role and the relation the decision row records and the
   stricter entries of the stored policy files. A decision row with no
-  recorded role counts as no.
+  recorded role counts as no (`approver_role_not_recorded`).
 
 The reason MEHO stores for such a wait (the `wait_reason` of the step's
 `approval.request` audit row) names the rule:
@@ -1127,7 +1131,8 @@ own approval (not_on_the_approval_card)`. A fixed rule is named as
 `floor:<rule id>`; the other reasons are `requires_approval`,
 `no_run_approval_covers_it`, `approver_may_not_approve_step_level`,
 `login_realm_needs_platform_admin`, `every_call_waits`, `destructive`,
-`level_above_the_approval`, `card_has_no_level` and `no_approval_of_the_run`.
+`level_above_the_approval`, `card_has_no_level`,
+`approver_role_not_recorded` and `no_approval_of_the_run`.
 
 The step gate reads the stored facts of the step's operation, when a row is
 stored and the switch is on (`step_rule_rows`): its parameter schema, HTTP
@@ -1171,8 +1176,11 @@ again by the policy now (`may_go_ahead` in
 `operations/approved_run_rights.py`): the one approve rule, with the role
 and the relation the decision audit row records and the stricter entries
 of the stored policy files, must let that person approve the card's
-level. Otherwise nothing runs, and a new approval is needed. A decision
-row with no recorded role counts as no: nothing runs.
+level and the level of the call now, each on its own: a policy entry holds
+for one level. Otherwise nothing runs, and a new approval is needed. A
+decision row with no recorded role counts as no: nothing runs, and the
+answer says that the decision does not record the role
+(`approver_role_not_recorded`).
 
 A direct call of a service login names the fixed rule too. With the switch
 on, when a fixed rule holds the call, MEHO adds `floor:<rule id>` to the
@@ -2863,6 +2871,7 @@ There is no MCP tool for it; the agent working surface is unchanged.
 | A new call of the caller, made now, would not be refused: no `deny` grant, a grant when the grant switch is `on` (also for the steps of a multi-step operation), a role that meets the operation's floor, an agent login MEHO has not revoked (`approved_run_rights.py`, the same checks as every approved run). | 403 `approval_rerun_refused` (`rights_refused`) |
 | The risk level did not go up to `destructive`, and not to `dangerous` past what the person who approved may approve. | 409 `approval_rerun_needs_new_approval` (`risk_raised`) |
 | The level in force of the call now (the same function as for a new call, with the target's "high risk" mark) did not rise above the `safety_level` on the approval card to `destructive`, and not to `dangerous` past what the person who approved may approve. | 409 `approval_rerun_needs_new_approval` (`level_rose_since_approval`) |
+| The decision of the approval records the role of the person who approved. | 409 `approval_rerun_needs_new_approval` (`approver_role_not_recorded`) |
 
 The operation, connector and target always come from the request, so the
 caller cannot change them. A refused re-run runs nothing.

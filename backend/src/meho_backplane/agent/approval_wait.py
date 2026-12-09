@@ -711,7 +711,7 @@ async def _redispatch_approved(
             # Each step of the run also checks the person who asked.
             checking_logins_for_steps(request.principal_sub, request.tenant_id),
             # The rights of who asked are checked again for the run.
-            bind_approved_run(request),
+            bind_approved_run(request, parent=resume_parent),
             composite_resume_binding(
                 subop_op_id=request.op_id,
                 subop_params_hash=request.params_hash,

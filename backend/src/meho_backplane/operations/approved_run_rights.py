@@ -151,6 +151,10 @@ class ApprovedRun:
     #: The level that decides who may approve the card
     #: (:func:`~meho_backplane.operations.approval_queue.approval_risk_level`).
     approver_level: str = "destructive"
+    #: The parent the resume re-enters (the request's ``resume_parent``, after
+    #: its check value matched): its operation and the hash of its params.
+    #: ``None`` when the run re-enters no parent.
+    parent: tuple[str, str] | None = None
     #: Holds ``True`` once the approved call itself went ahead in this run (:func:`_claim`).
     spent: list[bool] = field(default_factory=list, compare=False, repr=False)
 
@@ -174,11 +178,17 @@ class RightsRefusal:
 _approved_run_var: ContextVar[ApprovedRun | None] = ContextVar("approved_run", default=None)
 
 
-def _approved_run_of(request: ApprovalRequest) -> ApprovedRun:
-    """The fields of *request* the rights check reads."""
+def _approved_run_of(request: ApprovalRequest, parent: dict[str, Any] | None) -> ApprovedRun:
+    """The fields of *request* the rights check reads, with the *parent* the run re-enters."""
+    from meho_backplane.operations._validate import compute_params_hash
     from meho_backplane.operations.approval_queue import approval_risk_level, registered_level
 
     in_force = (request.proposed_effect or {}).get("safety_level")
+    reentered = None
+    if isinstance(parent, dict):
+        parent_op, parent_params = parent.get("op_id"), parent.get("params")
+        if isinstance(parent_op, str) and isinstance(parent_params, dict):
+            reentered = (parent_op, compute_params_hash(parent_params))
     listed = (request.proposed_effect or {}).get(CARD_STEPS_KEY)
     # The row's level at the request: the check compares it with the row's level now.
     return ApprovedRun(
@@ -199,13 +209,20 @@ def _approved_run_of(request: ApprovalRequest) -> ApprovedRun:
             if isinstance(listed, list)
             else None
         ),
+        parent=reentered,
     )
 
 
 @contextmanager
-def bind_approved_run(request: ApprovalRequest) -> Iterator[None]:
-    """Bind *request* while its approved call runs, for :func:`approved_run_refusal`."""
-    token = _approved_run_var.set(_approved_run_of(request))
+def bind_approved_run(
+    request: ApprovalRequest, *, parent: dict[str, Any] | None = None
+) -> Iterator[None]:
+    """Bind *request* while its approved call runs, for :func:`approved_run_refusal`.
+
+    *parent* is the parent the resume re-enters, after its check against the
+    value stored with the request; ``None`` when the run re-enters none.
+    """
+    token = _approved_run_var.set(_approved_run_of(request, parent))
     try:
         yield
     finally:
@@ -341,14 +358,15 @@ class CallUnderApproval:
     """A call that asks to go ahead under the bound approval (:func:`may_go_ahead`).
 
     *row_level* and *level* are its row's level and its level in force now.
-    *params* ``None``: the approved request's own params. *approved_call*:
-    the call a person approved (a run or a step), not a step of its run.
+    *params* are the params the call runs with. *approved_call*: the call a
+    person approved (a run or a step), or the parent the request records,
+    not a step of its run.
     """
 
     connector_id: str
     op_id: str
     target: Any
-    params: dict[str, Any] | None
+    params: dict[str, Any]
     row_level: str | None
     level: str | None
     approved_call: bool = False
@@ -366,43 +384,56 @@ class Stop:
 async def may_go_ahead(call: CallUnderApproval) -> Stop | None:
     """Why *call* does not go ahead under the bound approval; ``None``: it goes ahead.
 
-    All must hold; what cannot be told does not hold. The call is the
-    approved call (connector, target, operation, params), used once in the
-    run (:func:`_claim`, under the database claim of the run), or a step the
-    card lists; its level is not above the card, or :func:`_rise_covered`
-    covers it; the person who approved may approve it now. The one
-    exception: with no bound approval the approved call itself goes ahead.
+    All must hold; what cannot be told does not hold. The inputs:
+
+    * the operation, connector, target and params: the approved call has
+      the ones the person approved, compared with the stored params hash;
+      the parent the request records (operation and params), on the same
+      connector and target, goes ahead, and its approved step is checked
+      when the run reaches it;
+    * once: the approved call goes ahead once in a run (:func:`_claim`,
+      under the database claim of the run); a later call like it does not go
+      ahead, also as a step the card lists;
+    * the card: any other call is a step the card lists;
+    * the level: not above the card, or :func:`_rise_covered` covers it; a
+      card with no level covers no step;
+    * the person who approved: the recorded role must be there, and the one
+      approve rule must let that person approve the card's level and the
+      level of the call now.
+
+    The one exception: with no bound approval the approved call itself goes ahead.
     """
     run = _approved_run_var.get()
     if run is None:
         return None if call.approved_call else Stop("no_approval_of_the_run")
-    exact = _is_the_approved_call(run, call)
+    if call.approved_call and run.parent is not None and _is_the_call(run, call, *run.parent):
+        return None
+    exact = _is_the_call(run, call, run.op_id, run.params_hash)
     if call.approved_call and not exact:
         return Stop("not_the_approved_call", "the call is not the one the person approved")
+    listed = run.card_steps is not None and (call.connector_id, call.op_id) in run.card_steps
     if exact and not _claim(run):
-        if call.approved_call:
-            return Stop("approved_call_used", "the approval of this call was used in this run")
-        exact = False
-    if not exact and (
-        run.card_steps is None or (call.connector_id, call.op_id) not in run.card_steps
-    ):
+        if not (call.approved_call or listed):
+            return Stop("not_on_the_approval_card")
+        return Stop("approved_call_used", "the approval of this call was used in this run")
+    if not exact and not listed:
         return Stop("not_on_the_approval_card")
     rise = await (_approved_call_rise(run, call) if exact else _step_rise(run, call.level))
     return rise or await _approver_stop(run, call, exact=exact)
 
 
-def _is_the_approved_call(run: ApprovedRun, call: CallUnderApproval) -> bool:
-    """True when *call* has the connector, target, operation and params the person approved."""
+def _is_the_call(
+    run: ApprovedRun, call: CallUnderApproval, op_id: str, params_hash: str | None
+) -> bool:
+    """True when *call* is *op_id* with the params of *params_hash*, on the approved target."""
     from meho_backplane.operations._validate import params_hash_matches
 
     target_id = getattr(call.target, "id", None)  # as the request stores it: a UUID, else none
-    if (call.op_id, call.connector_id) != (run.op_id, run.connector_id):
+    if (call.op_id, call.connector_id) != (op_id, run.connector_id):
         return False
     if (str(target_id) if isinstance(target_id, uuid.UUID) else None) != run.target_id:
         return False
-    if call.params is None:
-        return call.approved_call
-    return run.params_hash is not None and params_hash_matches(call.params, run.params_hash)
+    return params_hash is not None and params_hash_matches(call.params, params_hash)
 
 
 def _claim(run: ApprovedRun) -> bool:
@@ -412,6 +443,10 @@ def _claim(run: ApprovedRun) -> bool:
     run.spent.append(True)
     return True
 
+
+#: The refusal when the decision records no role of the person who approved.
+_NO_ROLE: Final[str] = "approver_role_not_recorded"
+_NO_ROLE_TEXT: Final[str] = "the decision does not record the role of the person who approved it"
 
 #: The end of the answer when the row's own level rose past the card, by the new level.
 _ROW_ROSE: Final[dict[str | None, str]] = {
@@ -462,28 +497,31 @@ async def _step_rise(run: ApprovedRun, level: str | None) -> Stop | None:
 async def _approver_stop(run: ApprovedRun, call: CallUnderApproval, *, exact: bool) -> Stop | None:
     """Why the person who approved may not approve the call's level by the policy now.
 
-    The level is the step's level in force; for the approved call, at least
-    its card's level (``approver_level``). A decision row with no recorded
-    role counts as no.
+    The levels are the step's level in force; for the approved call, its
+    card's level (``approver_level``) and its level in force now, each on
+    its own: a policy entry holds for one level. A decision row with no
+    recorded role counts as no, for every call (``approver_role_not_recorded``).
     """
-    level = call.level or run.approver_level
-    if exact:
-        level = max(run.approver_level, level, key=lambda name: _rank(name) or 0)
-    answer = await _approve_rule_now(run, level, call.op_id)
-    if answer is not None and answer[0]:
-        return None
     if not exact:
-        return Stop("approver_may_not_approve_step_level")
-    if answer is None:
+        levels = [call.level or run.approver_level]
+    elif call.level is None or call.level == run.approver_level:
+        levels = [run.approver_level]
+    else:
+        levels = [run.approver_level, call.level]
+    for level in levels:
+        answer = await _approve_rule_now(run, level, call.op_id)
+        if answer is None:
+            return Stop(_NO_ROLE, _NO_ROLE_TEXT, _NO_ROLE)
+        if answer[0]:
+            continue
+        if not exact:
+            return Stop("approver_may_not_approve_step_level")
         return Stop(
-            "approver_role_not_recorded",
-            "the decision does not record the role of the person who approved it",
+            "approver_may_not_approve_now",
+            f"the person who approved it may not approve a {level!r} change by the policy "
+            f"now (rule {answer[1]})",
         )
-    return Stop(
-        "approver_may_not_approve_now",
-        f"the person who approved it may not approve a {level!r} change by the policy "
-        f"now (rule {answer[1]})",
-    )
+    return None
 
 
 async def _call_level_now(
@@ -613,14 +651,12 @@ async def approved_run_refusal(
             )
             why = reason or "policy denied"
             return _refusal(run, why, new_approval=False)
-    if run is not None and descriptor.op_id != run.op_id:  # the parent of an approved step
-        return None
     stop = await may_go_ahead(
         CallUnderApproval(
             connector_id=connector_id,
             op_id=descriptor.op_id,
             target=target,
-            params=None,
+            params=params,
             row_level=descriptor.safety_level,
             level=await _call_level_now(run, descriptor, target, params, descriptor.safety_level),
             approved_call=True,
@@ -648,8 +684,8 @@ async def approved_step_refusal_now(
     descriptor: EndpointDescriptor,
     connector_id: str,
     target: Any,
+    params: dict[str, Any],
     level_rows: Sequence[EndpointDescriptor] = (),
-    params: dict[str, Any] | None = None,
 ) -> str | None:
     """Why the approved step of a multi-step operation may not run now, or ``None``.
 
@@ -677,7 +713,7 @@ async def approved_step_refusal_now(
             connector_id=connector_id,
             op_id=descriptor.op_id,
             target=target,
-            params=params or {},
+            params=params,
             row_level=registered,
             level=await _call_level_now(run, descriptor, target, params, registered),
             approved_call=True,

@@ -2,8 +2,8 @@
 
 The policy file says which category each connector, operation group and
 operation is in, which labels it has, and which operations always wait
-for approval. It can also route approvals: for example, only
-MEHO-Admins approve network changes.
+for approval. It can also make approval stricter: for example, a
+`dangerous` change then needs an Admin.
 
 You keep the policy as one file, `policy: v1`. You can:
 
@@ -110,11 +110,12 @@ the default category. The install's file can set it with
 
 MEHO uses a category for three things:
 
-- **Who may approve.** A `routing` entry can match on a category. So the
-  category helps to decide who may approve a change that waits (see
+- **Routing entries.** A `routing` entry can match on a category (see
   [Who approves: routing](#who-approves-routing)). The install's routing
   is checked with the category that the install's file alone gives the
-  operation.
+  operation. A category does not decide who may approve a change: the
+  one approve rule and the `approvals` part do (see
+  [Stricter approvals](#stricter-approvals)).
 - **What an agent sees.** An agent sees the category and the labels in a
   `search_operations` hit and in the call contract of an operation.
 - **What a person sees.** A person sees the category on an approval
@@ -152,11 +153,34 @@ MEHO stores them, but it does not read them yet.
 
 ## Who approves: routing
 
-The `routing` section says which login groups may approve a change that
-waits. It needs the setting `CUSTOM_POLICY` or `POLICY_APPROVER_ROUTING`
-(Helm `config.policy.approverRouting`), both off by default.
-Either setting turns on both parts: the bindings at sign-in (next section) and the routing at the
-click.
+!!! warning "Routing does not limit who may approve"
+
+    One approve rule decides who may approve a change that waits (see
+    [Who may approve](approvals-and-break-glass.md#who-may-approve)). The
+    `routing` section plays no part in it. With the default rule an
+    Operator approves another person's `safe`, `caution` and `dangerous`
+    change, also when a `routing` entry for that change names only
+    `Admins`.
+
+    To make an approval need an Admin, write a stricter entry under
+    `approvals` (see [Stricter approvals](#stricter-approvals)):
+
+    ```yaml
+    approvals:
+      levels:
+        dangerous: Admin        # every dangerous change needs an Admin
+    ```
+
+    `meho policy explain` and the request window of the web console then
+    name `Admin` and `Platform Admin` for a `dangerous` change.
+
+The `routing` section names login group kinds for the changes that fit
+an entry. MEHO checks the section when you validate or import a file.
+With the setting `CUSTOM_POLICY` or `POLICY_APPROVER_ROUTING`
+(Helm `config.policy.approverRouting`) on, MEHO also stores the group
+kinds of the entries that fit on a change when it starts to wait. Both
+settings are off by default. Either setting also turns on the bindings
+at sign-in (next section).
 
 ```yaml
 routing:
@@ -166,41 +190,36 @@ routing:
     approvers: [Admins]
 ```
 
+These entries store group kinds on the changes that fit. They do not
+change who may approve them: an Operator still approves another person's
+`dangerous` network change. An `approvals` entry makes it need an Admin:
+`levels` for every change of a risk level, `operations` for one
+operation.
+
 - `match` names a `category`, a `connector` (`*` is any text) and a
   `risk` level, or some of them. All that it names must fit.
 - `approvers` lists login group kinds: `Readers`, `Operators`, `Admins`.
-  A file may still use the old kinds `SA-Operators` and `Approvers`. Such
-  a kind matches only the people whose login token names that old group,
-  never every Operator or Reader. `SA-Operators` may approve only what an
-  Operator may approve. `Approvers` lets nobody approve: MEHO reads its
-  members as Readers.
-- In each file, the first entry that fits wins. When no entry fits, the
-  same people as today may approve.
-- **The install's routing is a floor.** A tenant can make it narrower,
-  never wider (see below).
-- Routing only makes the list shorter. A group never approves more than it
-  may today: for example, Operators never approve another
-  person's `dangerous` or `destructive` change.
-- MEHO refuses an entry that asks a group that may approve none of its
-  changes, and an entry that leaves a risk level that nobody may approve.
-- Only Admins approve an operation that needs the admin role, for example
-  registering a target. MEHO refuses an entry that fits such an operation
-  and does not ask Admins.
-- A change of rights (for example a policy import) is not routed. Another
-  admin approves it, as today.
-
-When a change starts to wait, MEHO stores the groups of the routing
-entries that fit. They do not decide who may approve, and the web console
-does not show them. The request window shows "Who can approve" by the one
-approve rule (see
-[Who may approve](approvals-and-break-glass.md#who-may-approve)).
+  A file may still use the old kinds `SA-Operators` and `Approvers`.
+- In each file, the first entry that fits is the one MEHO stores.
+- The stored groups do not decide who may approve, and the web console
+  does not show them. The request window shows "Who can approve" by the
+  one approve rule.
+- **The install's routing is a floor for a tenant's file.** A tenant's
+  entry can be narrower, never wider (see below).
+- MEHO refuses an entry that names a group that may approve none of the
+  changes it fits, and an entry that leaves a risk level with no group
+  that may approve it.
+- MEHO refuses an entry that fits an operation that needs the admin
+  role, for example registering a target, and does not name `Admins`.
+- A change of rights (for example a policy import) is not routed.
 
 ### The install's routing is a floor
 
-When the install's file says "changes of category X are approved by group
-A", a tenant can only narrow that. The people who may approve in the
-tenant are always some of the people the install allows. For a category
-that the install does not route, the tenant is free.
+This is a check of the file, at validate and at import. When the
+install's file names group A for the changes of category X, a tenant's
+file can only narrow that. The groups a tenant's entry names are always
+some of the groups the install's entry names. For a category that the
+install does not route, the tenant is free.
 
 Example. The install's file says:
 
@@ -224,8 +243,9 @@ A tenant may give an operation another category for its own rules, also
 a category of its own. The install's routing for the operation still
 applies: MEHO uses the category that the install's file alone gives the
 operation for the install's entries, and the tenant's category for the
-tenant's entries. So the people who may approve are always some of the
-people the install allows, whatever category the tenant chooses.
+tenant's entries. So the groups stored on a change are always some of
+the groups the install's entry names, whatever category the tenant
+chooses.
 
 How MEHO decides: an entry is narrower when every group it names is also
 in the install's entry. A tenant entry is checked against every install
@@ -251,37 +271,24 @@ its binding gives it. So the tenant's `bindings` decide who is in a kind:
 when the tenant binds one more login group to `Admins`, its people count
 as Admins for the install's routing too.
 
-When a change waits, the install's entry counts first, then the tenant's.
-A person must be in both. At the approve click MEHO checks the install's
-file as it is then, with the install's category of the operation. So a tenant entry stored before this rule, or an
-install file that changed later, cannot widen anything. The approval
-card, the "may approve" sign and the push messages use the install's file
-as it is then too, so they show what the click decides. The audit row of
-the approval names the install entry that counted (`approver_floor`). A
-step of a multi-step operation waits for the same people as a direct call
-of the same operation. When the install's
+When a change starts to wait, the install's entry counts first, then the
+tenant's: MEHO stores the groups that both name. At the approve click
+MEHO does not read the `routing` section and does not read the stored
+groups. The click is decided by the one approve rule, with the person's
+role, the level of the change and the stricter `approvals` entries of
+the install's file and the tenant's file as they are at the click. The
+"may approve" sign and the row "Who can approve" in the request window
+use the same rule, so they show what the click decides. When the install's
 file changes, `meho policy diff --scope install` lists the tenants whose
-routing no longer fits. Their entries stay, but where they are wider they
-do not count. `meho policy export` of a tenant writes a
-`# Has no effect where wider:` comment above each such entry.
-
-When the install's own file gives an operation two categories, nobody may
-approve a change of it if an install entry that matches on a category
-could fit it. This holds also when no entry names either category. Give
-the operation one category in the install's file, reject the waiting
-request, and start the call again.
-
-MEHO also does not know the install's category of a waiting change that
-started to wait while `CUSTOM_POLICY` and `POLICY_CLASSIFICATION` were
-off, once you turn one of them on. The same rule holds: nobody may approve it if an install entry
-that matches on a category could fit it. Reject it and start the call
-again. While both stay off, an entry that matches on a category
-fits no change, so the other install entries decide.
+routing no longer fits. Their entries stay. `meho policy export` of a
+tenant writes a `# Has no effect where wider:` comment above each such
+entry.
 
 MEHO ships a starting file, "separated duties"
-(`deploy/policy-profiles/separated-duties.yaml`): identity and secret
-changes only Admins approve, network and storage changes only
-Admins.
+(`deploy/policy-profiles/separated-duties.yaml`). Its `routing` entries
+name `Admins` for identity, secret, network and storage changes. As
+said above, these entries alone do not make such a change need an
+Admin: add an `approvals` entry for that.
 
 ## Which login group is which team
 
@@ -324,8 +331,6 @@ bindings:
 - A shipped binding counts only when it agrees with the login. MEHO does
   not read an `approver` claim, and no shipped group gives that right.
   So a shipped binding on its own gives or takes no right to approve.
-  Approver routing by category can still make the list of people who may
-  approve a change shorter.
 - The self-approval group (the setting `JWT_SELF_APPROVER_GROUP`) can be
   a group that is not in `JWT_ROLE_GROUPS`. Then a person can be in it
   and in one role group. The old self-approval group counts as `Operators`.

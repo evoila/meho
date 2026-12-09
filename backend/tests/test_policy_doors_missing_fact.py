@@ -9,13 +9,19 @@ code. Its sentence is the project owner's (8 and 9 December 2026) and holds
 for release 0.50:
 
 * A connector package operation with a missing fact keeps its registered
-  level. With the approval mark it counts as at least ``dangerous``, and
-  every call waits for a person. Without the mark, MEHO decides the call at
+  level. With the approval mark it counts as at least ``dangerous``: a call
+  waits for a person, unless a standing grant or a run approval covers it,
+  as for any ``dangerous`` call. Without the mark, MEHO decides the call at
   the registered level: a change at ``caution`` runs at once for a person in
   the web console and waits for an agent or a service login, and a read at
   ``safe`` runs for every caller.
-* An imported operation with a missing fact is ``destructive`` when it has a
-  preview. With no preview it is ``dangerous``, and every call waits.
+* An imported operation with a missing fact that is stored below
+  ``destructive`` is ``destructive`` when it has a preview. With no preview
+  it is ``dangerous``, and every call waits.
+
+The rows of the plan give the answer with no standing grant and no run
+approval. One more cell shows the cover: a service login with a matching
+standing grant runs the package operation with the approval mark at once.
 
 Each row of the plan runs for four logins (a person in the web console, the
 person's own token, an agent login and a service login), each with the
@@ -63,21 +69,23 @@ from sqlalchemy import select
 from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor
+from meho_backplane.db.models import EndpointDescriptor, ServicePrincipalGrant
 from meho_backplane.operations import register_typed_operation
 from meho_backplane.operations._preview import PreviewContext, register_preview_builder
 from meho_backplane.operations.attribute_rules import leaves_out_a_fact
-from tests._hard_to_undo_helpers import add_connector, seed_target
+from tests._hard_to_undo_helpers import TENANT, add_connector, seed_target
 from tests._policy_doors_helpers import (
     CALLER_KIND,
     DOORS,
     Answer,
     Doors,
+    audit_rows,
     check_call_row,
     check_preview_row,
     doors_env,
     seed_tenant,
 )
+from tests._sandbox_mode_helpers import seed_grant_row
 from tests.test_policy_switch_cells import _CONNECTOR, _PRODUCT
 
 _PLAN = yaml.safe_load((Path(__file__).parent / "policy_plan" / "plan_tables.yaml").read_text())
@@ -345,6 +353,49 @@ def test_each_row_through_each_door(stand_ins: None, row_id: str, column: str, d
     else:
         assert (got.answer, got.reason, got.http_status) == (answer, "", 200), got
         check_call_row(got, op_id=op_id, sub=doors.sub, kind=kind, rule=rule)
+
+
+# -- a standing grant covers the package call with the approval mark -----------
+
+
+@pytest.mark.parametrize("door", ["rest_call", "mcp_call"])
+def test_a_standing_grant_runs_the_package_call_with_the_approval_mark(
+    stand_ins: None, door: str
+) -> None:
+    """It counts as ``dangerous``, so a matching standing grant covers it, as for any such call.
+
+    The service login of the grant runs the call at once. An agent login
+    with no grant still waits.
+    """
+    del stand_ins
+    op_id = _CALLS["package_caution_marked"]["op_id"]
+    service = Doors("service_login", "Operator")
+    grant = asyncio.run(
+        seed_grant_row(
+            model=ServicePrincipalGrant,
+            tenant_id=TENANT,
+            principal_sub=service.sub,
+            op_id=op_id,
+            connector_id=_CONNECTOR,
+            target_product=_PRODUCT["product"],
+        )
+    )
+    got = service.ask(door, _body("package_caution_marked"))
+    assert (got.answer, got.reason, got.http_status) == ("run", "", 200), got
+    # A covered call writes two audit rows: the grant's decision, then the run.
+    decision, run = audit_rows(op_id)
+    assert (decision.path, decision.payload["grant_id"]) == ("approval.decision", str(grant))
+    assert (str(run.id), run.method, run.path, run.status_code) == (
+        got.audit_id,
+        "DISPATCH",
+        op_id,
+        200,
+    )
+    found = (run.operator_sub, run.caller_kind, run.policy_rule)
+    assert found == (service.sub, CALLER_KIND["service_login"], "model:standing_grant_runs")
+
+    other = Doors("agent_login", "Operator").ask(door, _body("package_caution_marked"))
+    assert other.answer == "wait", other
 
 
 # -- who may approve the waiting call ------------------------------------------

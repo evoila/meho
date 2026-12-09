@@ -1294,6 +1294,16 @@ force is not the preview field `safety_level`: that field shows the level
 the package registered. `backend/tests/test_policy_doors_missing_fact.py`
 runs every row through every way in.
 
+Each row gives the answer with no standing grant and no run approval. One of
+them can cover a package call that counts as `dangerous`, as for any
+`dangerous` call: a service login with a matching standing grant runs the
+package operation of the first row at once
+(`test_a_standing_grant_runs_the_package_call_with_the_approval_mark` in the
+same file). The two import rows are about an operation stored below
+`destructive`. An imported operation stored as `destructive` with no preview
+keeps that level, and MEHO refuses its call (`preview_binding_required`, see
+the table above).
+
 <!-- policy-plan:missing-attribute -->
 
 | Operation that leaves out a fact | Level in force | A person in the web console | A personal agent | A service agent |
@@ -1304,7 +1314,7 @@ runs every row through every way in.
 | an imported operation stored below `destructive`, with a preview | `destructive` | `wait` (`model:destructive_waits`) | `wait` (`model:destructive_waits`) | `wait` (`model:destructive_waits`) |
 | an imported operation stored below `destructive`, with no preview | `dangerous` | `wait` (`model:always_waits`) | `wait` (`model:always_waits`) | `wait` (`model:always_waits`) |
 
-A connector package operation with a missing fact keeps its registered level. When it carries the approval mark, or takes an address from the caller, it counts as at least `dangerous`, and every call waits for a person. Without them, MEHO decides the call at the registered level. An imported operation with a missing fact is `destructive` when it has a preview; with no preview it is `dangerous`, and every call waits for a person.
+A connector package operation with a missing fact keeps its registered level. When it carries the approval mark, or takes an address from the caller, it counts as at least `dangerous`: a call waits for a person, unless a standing grant or a run approval covers it, as for any `dangerous` call. Without them, MEHO decides the call at the registered level. An imported operation with a missing fact that is stored below `destructive` is `destructive` when it has a preview; with no preview it is `dangerous`, and every call waits for a person.
 
 <!-- end policy-plan:missing-attribute -->
 

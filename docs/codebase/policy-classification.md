@@ -601,14 +601,17 @@ project owner's decisions of 8 and 9 December 2026):
 - **A connector package operation** keeps its registered level. The table's
   `destructive` is not used for its level. When it carries the approval
   mark, or takes an address from the caller, it counts as at least
-  `dangerous`, and every call waits for a person. Without them, MEHO decides
+  `dangerous`: a call waits for a person, unless a standing grant or a run
+  approval covers it, as for any `dangerous` call. Without them, MEHO decides
   the call at the registered level: a read at `safe` runs, and a change at
   `caution` runs at once for a person in the web console and waits for an
   agent or a service login. A package operation that declares all its facts
   gets its level checked against the table.
-- **An imported operation** gets the table's level: it is `destructive` when
-  it has a preview. With no preview it is `dangerous`, and every call waits
-  for a person.
+- **An imported operation** that is stored below `destructive` gets the
+  table's level: it is `destructive` when it has a preview. With no preview
+  it is `dangerous`, and every call waits for a person. An imported
+  operation stored as `destructive` keeps that level; with no preview MEHO
+  refuses its call (`preview_binding_required`).
 
 The plan's data file has one row for each of these cases
 (`missing_attribute` in `backend/tests/policy_plan/plan_tables.yaml`), and

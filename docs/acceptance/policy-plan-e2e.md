@@ -107,12 +107,24 @@ A connector package operation may leave out a fact. The plan says what
 MEHO does then, in the table `missing_attribute`:
 
 - With the approval mark, or with an address from the caller, the
-  operation counts as at least `dangerous`, and every call waits for a
-  person.
+  operation counts as at least `dangerous`: a call waits for a person,
+  unless a standing grant or a run approval covers it, as for any
+  `dangerous` call.
 - Without them, MEHO decides the call at the level the package
   registered.
-- An imported operation that leaves out a fact is `destructive` when it
-  has a preview. With no preview it is `dangerous`, and every call waits.
+- An imported operation that leaves out a fact and is stored below
+  `destructive` is `destructive` when it has a preview. With no preview
+  it is `dangerous`, and every call waits for a person.
+
+The plan's rows give the answer with no standing grant and no run
+approval. So use a service login that has no standing grant for the
+operation of a package row, and start no run that has a run approval for
+it. The two import rows are about an operation stored below
+`destructive`. An imported operation stored as `destructive` with no
+preview keeps that level: MEHO refuses its call with
+`preview_binding_required`, and no person can approve it
+(`backend/tests/test_destructive_preview_binding.py::test_an_imported_delete_stored_as_destructive_with_no_preview_is_refused`).
+Do not name such an operation for an import row.
 
 The stand-in file names one operation for each row, under
 `missing_attribute` (see "Write the stand-in file"). Only the person who

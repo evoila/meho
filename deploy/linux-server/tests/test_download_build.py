@@ -507,6 +507,63 @@ class SignatureTests(PackagingTestCase):
         self.assert_fails_once(result, OVERLAY_SIGNER)
 
 
+class ConnectorPackagesTests(PackagingTestCase):
+    """read_connector_packages: the list in the checked overlay image goes
+    into the download's VERSION file."""
+
+    SHOW = 'read_connector_packages; printf "%s\\n" "$CONNECTOR_PACKAGES"'
+
+    def read(self, env: dict[str, str]):
+        return self.shell.run_snippet(
+            self.SHOW,
+            env={
+                "IMAGE_REPOSITORY": OVERLAY,
+                "IMAGE_DIGEST": MEHO,
+                "WORK": str(self.shell.work),
+                **env,
+            },
+        )
+
+    def test_an_overlay_lists_its_packages(self) -> None:
+        self.shell.answer(
+            "connector_packages_json",
+            '{"packages": [{"name": "vmware-connectors", "version": "0.2.0", "folders": []},'
+            ' {"name": "nsx", "version": "1.0.0", "folders": []}]}',
+        )
+
+        result = self.read({"MEHO_OVERLAY_IMAGE": OVERLAY})
+
+        self.assert_succeeds(result)
+        self.assertIn("vmware-connectors 0.2.0, nsx 1.0.0\n", result.stdout)
+        self.assertIn(
+            f"regctl image get-file {OVERLAY}@{MEHO} /app/connector-packages.json",
+            self.shell.calls(),
+        )
+
+    def test_the_public_image_has_none_and_is_not_read(self) -> None:
+        result = self.read({})
+
+        self.assert_succeeds(result)
+        self.assertEqual("\n", result.stdout)
+        self.assertNotIn("get-file", self.shell.calls())
+
+    def test_an_overlay_without_a_readable_list_stops(self) -> None:
+        for case, content in {
+            "no file": None,
+            "no package": '{"packages": []}',
+            "a quote in a name": '{"packages": [{"name": "a\\"b", "version": "1"}]}',
+        }.items():
+            with self.subTest(case=case):
+                path = self.shell.fake / "connector_packages_json"
+                path.unlink(missing_ok=True)
+                if content is not None:
+                    path.write_text(content)
+
+                result = self.read({"MEHO_OVERLAY_IMAGE": OVERLAY})
+
+                self.assert_fails_once(result, "no readable list of connector packages")
+
+
 class RegistryLoginTests(PackagingTestCase):
     LOGIN = {
         "MEHO_REGISTRY": "registry.example.com",

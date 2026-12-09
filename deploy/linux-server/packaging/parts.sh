@@ -279,6 +279,25 @@ add_licences() {
     ok "LICENSES/: $(find "$STAGE/LICENSES" -type f | wc -l) files"
 }
 
+# read_connector_packages: with an overlay image, CONNECTOR_PACKAGES lists
+# its connector packages, "<name> <version>, <name> <version>", from
+# /app/connector-packages.json in the checked image (connector-packages.md).
+# The install writes the list into its record, and the appliance's banner
+# and meho-host check show it. Empty for the public image.
+read_connector_packages() {
+    local list
+    CONNECTOR_PACKAGES=""
+    [[ -n ${MEHO_OVERLAY_IMAGE:-} ]] || return 0
+    list=$(regctl image get-file "$IMAGE_REPOSITORY@$IMAGE_DIGEST" /app/connector-packages.json 2>"$WORK/regctl.log" |
+        jq -r '.packages[] | "\(.name) \(.version)"' 2>>"$WORK/regctl.log") || list=""
+    # The record holds the list without escaping, so only these signs pass.
+    [[ $list =~ ^[A-Za-z0-9._+!-]+\ [A-Za-z0-9._+!-]+($'\n'[A-Za-z0-9._+!-]+\ [A-Za-z0-9._+!-]+)*$ ]] ||
+        fail "The overlay image $IMAGE_REPOSITORY@$IMAGE_DIGEST has no readable list of connector packages in /app/connector-packages.json." \
+            "build the overlay image with deploy/connector-overlay/build.sh, which writes the list."
+    CONNECTOR_PACKAGES=${list//$'\n'/, }
+    ok "the overlay image holds the connector packages $CONNECTOR_PACKAGES"
+}
+
 write_version_file() {
     cat >"$STAGE/VERSION" <<EOF
 MEHO_VERSION=$VERSION
@@ -288,6 +307,7 @@ RKE2_VERSION=$RKE2_VERSION
 HELM_VERSION=$HELM_VERSION
 BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
+    [[ -z ${CONNECTOR_PACKAGES:-} ]] || printf 'CONNECTOR_PACKAGES=%s\n' "$CONNECTOR_PACKAGES" >>"$STAGE/VERSION"
     chmod 0644 "$STAGE/VERSION"
     ok "VERSION"
 }

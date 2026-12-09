@@ -73,6 +73,10 @@ STUBS = {
           "image digest")
             awk -v ref="$3" '$1 == ref { print $2; found = 1 } END { exit !found }' \\
                 "$MEHO_FAKE/regctl_digests" || { echo "regctl: $3 not found" >&2; exit 1; } ;;
+          "image get-file")
+            [ "$4" = /app/connector-packages.json ] && [ -f "$MEHO_FAKE/connector_packages_json" ] ||
+                { echo "regctl: $4 not found in $3" >&2; exit 1; }
+            cat "$MEHO_FAKE/connector_packages_json" ;;
           "registry login")
             cat > "$MEHO_FAKE/regctl_login_stdin"
             exit "$(cat "$MEHO_FAKE/regctl_login_rc")" ;;

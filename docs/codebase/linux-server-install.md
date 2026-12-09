@@ -313,7 +313,9 @@ with Kubernetes tools.
   the rest of that folder.
 
 `write_install_record` writes `/etc/meho/install.json`: the MEHO, chart
-and RKE2 versions from `VERSION`, the date, and the options used. It holds
+and RKE2 versions from `VERSION`, the connector packages of an overlay
+image (`CONNECTOR_PACKAGES` in `VERSION`, empty for the public image), the
+date, and the options used. It holds
 no secret. A later run reads it to find the install and its answers (see
 [The update](#the-update)). The update reads the file with `awk`, one key
 per line, so the file keeps this layout. `join_address` is in the record
@@ -327,6 +329,7 @@ it in front of `from_disk` in a record of an older `install.sh`.
   "meho_version": "0.36.0",
   "chart_version": "0.36.0",
   "rke2_version": "v1.37.1+rke2r1",
+  "connector_packages": "",
   "installed_at": "2026-10-23T12:00:00Z",
   "options": {
     "hostname": "meho.example.com",

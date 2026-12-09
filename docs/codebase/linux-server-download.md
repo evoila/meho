@@ -257,6 +257,13 @@ What changes with an overlay:
   and `check-download.sh` pass this file to Helm, so all of them use the
   overlay image. The archive holds the overlay image, not the public one.
   The check "the chart uses the signed image" looks for the overlay.
+- The build reads `/app/connector-packages.json` from the checked image
+  (`regctl image get-file`) and writes the packages into the download's
+  `VERSION` file: `CONNECTOR_PACKAGES=<name> <version>, ...`. A list it
+  cannot read, or names with other signs than letters, digits and
+  `._+!-`, stop the build. `install.sh` copies the line into
+  `/etc/meho/install.json`, and the appliance's banner and
+  `meho-host check` show it.
 - `LICENSES/README.txt` names the overlay image with `MEHO_OVERLAY_LICENCE`.
   `packaging/image-sources.txt` does not change.
 

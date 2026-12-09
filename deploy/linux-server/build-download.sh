@@ -122,6 +122,7 @@ main() {
     add_helm
     add_cli
     wait_until_published
+    read_connector_packages
     add_chart
     add_rke2
     add_images

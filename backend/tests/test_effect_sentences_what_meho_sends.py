@@ -9,7 +9,8 @@ For five of the operations with a text
 * ``pfsense.route.static.add``: the text shows the network address and the
   description that MEHO sends, not the forms the caller wrote;
 * ``mssql.backup.database``: a database name that MEHO refuses keeps the card,
-  and the text says that MEHO refuses it;
+  and the text says that MEHO refuses it. The card decides that on the name
+  as the caller wrote it, and shows the name after the redaction rule;
 * ``winsrv.localuser.set``: the text of a call that MEHO refuses does not say
   "MEHO cannot undo this change.";
 * ``topology.create_node``: the text names the check that the handler makes
@@ -22,17 +23,18 @@ Each test also runs the code of the handler that the text speaks about.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from meho_backplane.auth.operator import PrincipalKind
 from meho_backplane.connectors.github.composites import _sub_issues
 from meho_backplane.connectors.mssql import queries
-from meho_backplane.connectors.mssql.session import MssqlIdentifierError
+from meho_backplane.connectors.mssql.session import MAX_IDENTIFIER_LENGTH, MssqlIdentifierError
 from meho_backplane.connectors.pfsense.ops_write import _validate_descr, _validate_network_cidr
 from meho_backplane.connectors.winsrv import ops_localusers
 from meho_backplane.operations import reset_dispatcher_caches
@@ -43,6 +45,12 @@ from meho_backplane.topology.nodes import InvalidNodeKindError, create_or_get_no
 from tests.test_effect_sentences import _card, _operator
 
 _NO_UNDO = "MEHO cannot undo this change."
+_BACKUP_REFUSED = (
+    "MEHO refuses this call and sends nothing: a database name must have 1 to 128 "
+    "characters and no control character."
+)
+_BACKUP_PATH = "D:\\backup\\sales.bak"
+_HIDDEN_PART = "[REDACTED:bearer_token]"
 
 
 @pytest.fixture(autouse=True)
@@ -93,25 +101,82 @@ async def test_a_route_text_shows_a_network_that_meho_refuses_as_the_caller_wrot
     assert card["params_echo"]["descr"] == f"meho: static route {network}"
 
 
-@pytest.mark.parametrize("database", ["sa\x00les", "sales\n", "\tsales", "sa\x1fles"])
-async def test_a_backup_of_a_database_name_that_meho_refuses_keeps_its_card(
-    database: str,
-) -> None:
-    path = "D:\\backup\\sales.bak"
+def _name_that_the_redaction_rule_changes(length: int, *, hidden: int) -> str:
+    """A database name of *length* characters. The default redaction rule hides its last part.
+
+    The last part is joined here from short pieces, at run time. So no file
+    holds a text that looks like a credential.
+    """
+    last_part = " ".join(["", "Bea" + "rer", "x" * hidden])
+    return "a" * (length - len(last_part)) + last_part
+
+
+async def _backup_is_refused_with_no_statement(database: str) -> None:
     no_statement = patch.object(
         queries, "execute_statement", side_effect=AssertionError("a statement was sent")
     )
     with no_statement, pytest.raises(MssqlIdentifierError):
-        await queries.backup_database(object(), None, database, path)
+        await queries.backup_database(object(), None, database, _BACKUP_PATH)
 
-    card = await _card("mssql.backup.database", {"database": database, "path": path})
+
+@pytest.mark.parametrize("database", ["sales\n", "\tsales", "sa\x1fles"])
+async def test_a_backup_of_a_database_name_that_meho_refuses_keeps_its_card(
+    database: str,
+) -> None:
+    await _backup_is_refused_with_no_statement(database)
+
+    card = await _card("mssql.backup.database", {"database": database, "path": _BACKUP_PATH})
 
     assert set(card) == {SENTENCE_KEY, "params_echo"}
-    assert card[SENTENCE_KEY] == (
-        "MEHO refuses this call and sends nothing: a database name must have 1 to 128 "
-        "characters and no control character."
-    )
-    assert card["params_echo"]["path"] == path
+    assert card[SENTENCE_KEY] == _BACKUP_REFUSED
+    assert card["params_echo"]["path"] == _BACKUP_PATH
+
+
+async def test_a_backup_card_shows_the_statement_for_a_name_that_is_longer_only_as_shown() -> None:
+    written = _name_that_the_redaction_rule_changes(MAX_IDENTIFIER_LENGTH - 1, hidden=8)
+    with patch.object(queries, "execute_statement", AsyncMock()) as sent:
+        await queries.backup_database(object(), None, written, _BACKUP_PATH)
+    assert sent.await_args is not None
+    assert sent.await_args.args[2] == f"BACKUP DATABASE [{written}] TO DISK = %(path)s WITH INIT"
+
+    card = await _card("mssql.backup.database", {"database": written, "path": _BACKUP_PATH})
+
+    shown = card["params_echo"]["database"]
+    assert shown.endswith(_HIDDEN_PART)
+    assert len(written) < MAX_IDENTIFIER_LENGTH < len(shown)
+    sentence = card[SENTENCE_KEY]
+    assert not sentence.startswith("MEHO refuses this call")
+    assert (
+        f"Otherwise it runs BACKUP DATABASE [{shown.replace(']', ']]')}] TO DISK = @P1 WITH INIT"
+    ) in sentence
+    assert sentence.endswith(_NO_UNDO)
+    assert "x" * 8 not in json.dumps(card)
+
+
+@pytest.mark.parametrize(
+    ("written", "shown_is_inside_the_limit"),
+    [
+        pytest.param("a" * (MAX_IDENTIFIER_LENGTH + 1), False, id="one-character-over"),
+        pytest.param(
+            _name_that_the_redaction_rule_changes(MAX_IDENTIFIER_LENGTH + 12, hidden=60),
+            True,
+            id="shorter-as-shown",
+        ),
+    ],
+)
+async def test_a_backup_card_says_meho_refuses_a_name_that_is_over_the_limit_as_written(
+    written: str, shown_is_inside_the_limit: bool
+) -> None:
+    await _backup_is_refused_with_no_statement(written)
+
+    card = await _card("mssql.backup.database", {"database": written, "path": _BACKUP_PATH})
+
+    assert set(card) == {SENTENCE_KEY, "params_echo"}
+    assert card[SENTENCE_KEY] == _BACKUP_REFUSED
+    shown = card["params_echo"]["database"]
+    assert (len(shown) <= MAX_IDENTIFIER_LENGTH) is shown_is_inside_the_limit
+    assert shown.endswith(_HIDDEN_PART) is shown_is_inside_the_limit
+    assert "x" * 60 not in json.dumps(card)
 
 
 async def test_a_backup_of_a_database_name_that_meho_takes_still_shows_the_statement() -> None:

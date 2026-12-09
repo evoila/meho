@@ -105,7 +105,11 @@ sees, so it stays off until a before-and-after measurement shows it helps.
     has no undo sentence. It promises
     nothing about what the target does later. The params go through the
     secret rule and the tenant's redaction rule first; the defaults are
-    built from that result. Nothing is read from the target. The approval
+    built from that result. The card of `mssql.backup.database` shows the
+    database name after these rules. It decides whether MEHO refuses the
+    name on the name as the caller wrote it, as the handler does
+    (`_backup_card` in `connectors/mssql/ops_backup.py`). Nothing is read
+    from the target. The approval
     request always holds this card. The agent gets it only while the
     switch is on. Off, the agent's preview and its read of the approval
     request (REST and MCP, list and single read) are the generic params

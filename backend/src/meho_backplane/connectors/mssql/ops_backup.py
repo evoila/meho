@@ -25,9 +25,14 @@ from meho_backplane.connectors.mssql.ops import (
 from meho_backplane.connectors.mssql.session import (
     MAX_IDENTIFIER_LENGTH,
     MssqlIdentifierError,
-    quote_identifier,
+    assert_valid_identifier,
 )
-from meho_backplane.operations.effect_sentence import register_effect_sentence
+from meho_backplane.operations._preview import (
+    _PREVIEW_BUILDERS,
+    PreviewContext,
+    register_preview_builder,
+)
+from meho_backplane.operations.effect_sentence import SENTENCE_KEY, register_effect_sentence
 
 BACKUP_OPS: tuple[MssqlOp, ...] = (
     MssqlOp(
@@ -192,14 +197,12 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
 )
 
 
+_BACKUP_OP_ID = "mssql.backup.database"
+
+
 def _backup_sentence(params: Mapping[str, Any]) -> str:
-    try:
-        database = quote_identifier(params.get("database"))
-    except MssqlIdentifierError:
-        return (
-            "MEHO refuses this call and sends nothing: a database name must have 1 to "
-            f"{MAX_IDENTIFIER_LENGTH} characters and no control character."
-        )
+    """The text for a name that MEHO takes. *params* hold the name as the card shows it."""
+    database = "[" + str(params.get("database")).replace("]", "]]") + "]"
     return (
         "MEHO checks the database name. When a check fails, MEHO refuses the call and sends "
         f"nothing. Otherwise it runs BACKUP DATABASE {database} TO DISK = @P1 WITH INIT on "
@@ -208,4 +211,27 @@ def _backup_sentence(params: Mapping[str, Any]) -> str:
     )
 
 
-register_effect_sentence("mssql.backup.database", _backup_sentence)
+register_effect_sentence(_BACKUP_OP_ID, _backup_sentence)
+_card_with_shown_name = _PREVIEW_BUILDERS[_BACKUP_OP_ID]
+
+
+async def _backup_card(ctx: PreviewContext) -> dict[str, Any] | None:
+    """The card of the backup: it shows the name after the tenant's redaction rule.
+
+    The handler checks the name as the caller wrote it, and the redaction
+    rule can make a name longer or shorter. So this card runs the same
+    check on the same name, and only then says that MEHO refuses the call.
+    """
+    card = await _card_with_shown_name(ctx)
+    try:
+        assert_valid_identifier(ctx.params.get("database"))
+    except MssqlIdentifierError:
+        refusal = (
+            "MEHO refuses this call and sends nothing: a database name must have 1 to "
+            f"{MAX_IDENTIFIER_LENGTH} characters and no control character."
+        )
+        return None if card is None else {**card, SENTENCE_KEY: refusal}
+    return card
+
+
+register_preview_builder(_BACKUP_OP_ID, _backup_card)

@@ -2176,7 +2176,7 @@ switch off both columns stay empty and the line is not shown.
 
 ### Approver routing (`POLICY_APPROVER_ROUTING`)
 
-Off by default (Helm `config.policy.approverRouting`). With it on, a
+Off by default (the Helm chart has no key for it). With it on, a
 customer can send approvals to the right team: for example only
 MEHO-Operators and MEHO-Admins approve network changes. The rules are
 the `routing` section of the policy file ([policy.md](policy.md)). The
@@ -2339,8 +2339,7 @@ its own transaction.
 
 **Routing on, classification off.** Then no change has a category, so a
 `category` entry fits nothing. The import and the check of a policy file
-warn for each such entry, and `/ready` shows the same sentence under
-`features.policy.notes`.
+warn for each such entry.
 
 **Old requests and the switch.** A request without stored kinds (made while
 the switch was off, or before migration `0167`) keeps today's rule until it
@@ -2699,10 +2698,8 @@ knows nobody, each says "Set up by: not known".
   emergency switch and no other way to approve an own change.
   `test_ui_approvals.py`, `test_ui_approvals_rights.py`,
   `test_approval_rights.py` and `test_api_v1_approvals.py` check it.
-- **Chart value** — `config.approvalAllowSelfApproval` (rendered into
-  `APPROVAL_ALLOW_SELF_APPROVAL` by `configmap.yaml`) is a
-  schema-documented value (`values.schema.json`,
-  `enum: ["true","false"]`, default `"false"`).
+- **Chart value** — the chart has no `config.approvalAllowSelfApproval`
+  key. Helm refuses a values file that still sets it.
 
 ## G0.20-T3 — execute a parked direct op on approve via every surface (#1503)
 
@@ -5502,8 +5499,8 @@ CLI) the token must prove it:
   token approves; only the console can.
 - **The approval window.** The token's `auth_time` claim
   (`Operator.auth_time`) must be no older than
-  `FRESH_SIGN_IN_MAX_AGE_SECONDS` (default 900 = 15 minutes, chart
-  `config.freshSignInMaxAgeSeconds`). It uses the shared
+  `FRESH_SIGN_IN_MAX_AGE_SECONDS` (default 900 = 15 minutes; the chart
+  has no key for it). It uses the shared
   `has_fresh_sign_in` in `auth/fresh_sign_in.py` (see
   [Operator overrides and the fresh sign-in check](#operator-overrides-and-the-fresh-sign-in-check-4711)).
   The window counts from the sign-in: a refreshed token keeps the time of
@@ -7295,10 +7292,10 @@ covers a delete, satellites get no delete, and self-approval follows the
 group rules (only a MEHO-Admin approves their own delete).
 
 - The mode is one instance-wide switch, set at install time and fixed for
-  the life of the database (`meho_backplane/sandbox_mode.py`). Every other
-  instance shows `"sandbox_mode": "off"` on `/ready` and
-  `GET /api/v1/health`, and every audit row carries
-  `audit_log.sandbox_mode = false`.
+  the life of the database (`meho_backplane/sandbox_mode.py`). On every other
+  instance every audit row carries
+  `audit_log.sandbox_mode = false`. `/ready` and `GET /api/v1/health` do
+  not show the mode.
 - A `destructive` call under a delete grant still needs its preview hash
   and a valid blast radius. The gate runs the same checks the park path
   runs (`_destructive_binding_refusal`) before it records the grant use,

@@ -16,15 +16,10 @@ You keep the policy as one file, `policy: v1`. You can:
 - **export** the stored policy as a file,
 - read the **history**: the last 20 imported files.
 
-!!! note "Off by default"
+!!! note "On every install"
 
-    The policy file needs the setting `CUSTOM_POLICY` (Helm
-    `config.policy.customPolicy`) or the setting `POLICY_CLASSIFICATION`
-    (Helm `config.policy.classification`). `CUSTOM_POLICY` turns on all
-    three policy parts: the policy file, routing and the policy evaluator.
-    Each older switch (`POLICY_CLASSIFICATION`, `POLICY_ENGINE_SHADOW`,
-    `POLICY_APPROVER_ROUTING`) still turns on its own part alone. While
-    both are off, MEHO refuses an import with one sentence.
+    The policy file needs no setting. Every install takes the commands
+    below, and the web console has the Policy page in its menu.
 
 The policy file is not part of the [settings file](settings-file.md). It
 has its own command, `meho policy`.
@@ -108,8 +103,8 @@ classifications:
 ## Who approves: routing
 
 The `routing` section says which login groups may approve a change that
-waits. It needs the setting `CUSTOM_POLICY` or `POLICY_APPROVER_ROUTING`
-(Helm `config.policy.approverRouting`), both off by default.
+waits. It needs the setting `CUSTOM_POLICY` or `POLICY_APPROVER_ROUTING`,
+both off by default. The Helm chart has no key for them.
 Either setting turns on both parts: the bindings at sign-in (next section) and the routing at the
 click.
 
@@ -331,11 +326,9 @@ bindings:
 !!! note "Off by default"
 
     Bindings count only while the setting `CUSTOM_POLICY` or
-    `POLICY_APPROVER_ROUTING` (Helm `config.policy.approverRouting`) is on. You can
+    `POLICY_APPROVER_ROUTING` is on. You can
     import a file with `bindings` while both are off: the bindings take
-    effect when one of them goes on. The policy commands, and so
-    the import of bindings, also need the setting `CUSTOM_POLICY` or
-    `POLICY_CLASSIFICATION` (Helm `config.policy.classification`).
+    effect when one of them goes on.
 
 ## The outer limit for agents
 
@@ -601,12 +594,9 @@ The import does not change the edits in this version of MEHO:
   import reads, the export writes no file and says so. Remove the edits
   you no longer need, or shorten their reasons, then export again.
 
-!!! note "Off by default"
+!!! note "On every install"
 
-    The part needs the setting `CUSTOM_POLICY` (Helm
-    `config.policy.customPolicy`). While it is off, the export has no
-    `risk_levels` part, and a file with the part is refused: "This version
-    of MEHO does not read `risk_levels` in a policy file; remove it."
+    The part needs no setting: every export has it.
 
 ## Rules that no file can loosen
 
@@ -760,64 +750,13 @@ Not checked: idempotency_key, connector_resolution
 !!! note "The policy evaluator is off by default"
 
     The lines about the policy evaluator need the setting `CUSTOM_POLICY`
-    or `POLICY_ENGINE_SHADOW` (Helm `config.policy.engineShadow`). With either on, the evaluator works out its own answer next to today's checks, and
+    or `POLICY_ENGINE_SHADOW`. With either on, the evaluator works out its own answer next to today's checks, and
     explain lists every rule it matched, in order. Only the `always_wait`
     step carries a place in the policy file (for example
     `file:classifications[1]`). The other classification entries that
     match are listed under the classification (the `matched` lines).
     Today's checks still decide. With the setting off, explain shows
     today's answer only.
-
-## Before "always wait" becomes `destructive`: `meho policy carry-over --dry-run`
-
-"Always wait" makes an operation wait for approval on every call. It is
-saved in two places: an admin's override with approval on, or a policy
-file entry with `always_wait: true`.
-
-Since release 0.50, an edit of one operation (in the web console or with
-`meho connector edit-op`) stores only a risk level: "approval on" is
-stored as a raise to `destructive`, and "approval off" stores nothing. So
-such an edit adds no "always wait" for the dry run to list. The upgrade to
-release 0.50 stores the edits of earlier releases the same way (database
-step 0206).
-
-The dry run lists every saved "always wait" and what changes for each
-setting if MEHO reads it as `destructive`. It only reads: it changes no
-setting and no answer, and it reads no setting switch. It writes only its
-audit row.
-
-```bash
-meho policy carry-over --dry-run                   # your tenant's settings
-meho policy carry-over --dry-run --scope install   # the install's (platform admin)
-```
-
-For each setting it shows:
-
-- where it comes from: `override` or `policy_file`, the scope, and the
-  place (for example `tenant:classifications[2]`);
-- the operations it matches. A policy file entry is matched against the
-  operations a call of the tenant can use, and against every step of a
-  multi-step operation, with the group the step check finds for it, also
-  a step with no row a call can use. A policy file entry makes an
-  operation wait only with `POLICY_CLASSIFICATION` or `CUSTOM_POLICY` on;
-  the dry run lists its matches with every switch;
-- a warning when the setting makes a step of a multi-step operation
-  wait, with every multi-step operation that runs it, at every level. A
-  setting of the install counts when it makes the step wait for at least
-  one run, also the run of a tenant whose own row of the step is in
-  another group. A
-  policy file entry that makes only the direct call wait gives no such
-  warning. As
-  `destructive`, a step is refused, not held for approval, so such a run
-  stops at that step;
-- a warning when the install is in sandbox mode. Before release 0.50, a
-  delete grant of a service login could cover some `destructive`
-  operations there; MEHO makes no delete grant any more;
-- that, as `destructive`, a call needs a matching preview first. A call
-  without one is refused.
-
-Who may run it: the same callers who may export the policy, except an
-agent login, which gets 403. There is no MCP tool for it.
 
 ## What an import does
 
@@ -855,7 +794,6 @@ agent login, which gets 403. There is no MCP tool for it.
 | `GET /api/v1/policy/export` | the stored policy as a file |
 | `GET /api/v1/policy/history` | the imported files |
 | `POST /api/v1/policy/explain` | why a call runs, waits or is denied; runs nothing |
-| `GET /api/v1/policy/carry-over/dry-run` | every saved "always wait" and what changes if MEHO reads it as `destructive`; writes only its audit row |
 
 Send the file as the request body with `Content-Type: application/yaml`.
 Every file route takes `?scope=tenant` (the default) or `?scope=install`.

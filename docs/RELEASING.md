@@ -860,7 +860,7 @@ that token as a bearer (see the verify command below):
     "agent_runtime":  {"configured": false, "missing_env": ["KEYCLOAK_ADMIN_URL", "..."], "docs": "..."},
     "ui_surface":     {"configured": false, "missing_env": ["UI_KEYCLOAK_CLIENT_ID", "..."], "docs": "..."},
     "audit_replay":   {"configured": true,  "capture_mode": "enforced", "missing_env": []},
-    "approval_queue": {"configured": false, "depends_on": "agent_runtime", "effective_posture": "four_eyes_enforced"},
+    "approval_queue": {"configured": false, "depends_on": "agent_runtime", "yolo_mode": "off"},
     "approval_custody": {"configured": false, "custody": "missing", "missing_env": ["APPROVAL_HANDOFF_ENCRYPTION_KEY"], "docs": "docs/codebase/approvals.md"},
     "vault_tenant_scope": {"configured": true, "missing_env": [], "docs": "docs/codebase/connectors-vault-tenant-scope.md"}
   }
@@ -906,11 +906,8 @@ Walk the gates in the order an operator hits them:
   **agent runtime** above is configured. The `/ready` block exposes
   `approval_queue.depends_on: "agent_runtime"` so operators know
   there is no second admin client to provision. The block also
-  surfaces `effective_posture` (#2087): `"four_eyes_enforced"` on the
-  default fail-closed posture, `"single_operator_break_glass"` when
-  the deploy set the emergency `APPROVAL_ALLOW_SELF_APPROVAL=true`
-  escape (see `docs/codebase/approvals.md` — the endorsed
-  single-operator answer is the MEHO-Admins group, not the flag).
+  shows `yolo_mode`: `"on"` only on a test install
+  (see `docs/codebase/test-mode.md`).
 
 - [ ] **Approval custody** (required wherever a credential-write
   operation may wait for approval). Set

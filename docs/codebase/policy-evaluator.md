@@ -16,9 +16,8 @@ uses it for approver routing, for the rule on audit rows and for
 Before the evaluator decides anything, it must prove that it gives
 today's answers. That is **shadow mode**:
 
-- Switch: `POLICY_ENGINE_SHADOW` (Helm `config.policy.engineShadow`).
-  **Off by default.** `/ready` shows it under
-  `features.policy.engine_shadow`.
+- Switch: `POLICY_ENGINE_SHADOW`. **Off by default.** The Helm chart has
+  no key for it, and `/ready` does not show it.
 - With the switch **off**, the evaluator does not run.
 - With the switch **on**, the evaluator works out its own answer after
   today's checks. Each compare adds one to
@@ -923,8 +922,7 @@ count (and a difference row) in one small transaction.
   `backend/tests/test_policy_explain_access.py`: who sees the policy, the
   made-up login and its grants, the approver groups of a stored request in
   both routing states, and a stored routing that is not valid.
-  `backend/tests/test_operations_request_preview.py`: the preview's
-  `policy_rule` and `approvers`. `cli/internal/cmd/policy/explain_test.go`.
+  `cli/internal/cmd/policy/explain_test.go`.
   `backend/tests/test_policy_explain_own_approval*.py`: `own_approval` and
   the real approve agree. `backend/tests/test_policy_explain_switch_off.py`:
   with `CUSTOM_POLICY` off the answer is the one of main.

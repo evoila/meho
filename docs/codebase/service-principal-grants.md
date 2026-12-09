@@ -736,25 +736,16 @@ What the code does:
   (no request field, header or token claim can set it; otherwise
   `DeleteGrantConsoleOnlyError`, HTTP 403 `delete_grant_console_only` on
   REST), and an expiry within 30 days (`SANDBOX_DELETE_GRANT_MAX_DAYS`).
-  **The REST setting (#5251).** With `MEHO_SANDBOX_DELETE_GRANTS_FROM_API`
-  on (a `Settings` field, read at boot only, default `false`; chart value
-  `sandboxMode.deleteGrantsFromApi`), REST and the CLI may create a delete
-  grant too: `POST /api/v1/service-principals/grants` passes
-  the caller's role as `creator_role`, and an `operator` without `tenant_admin` gets
-  `DeleteGrantNeedsTenantAdminError`, HTTP 403
-  `grants_require_tenant_admin`. A machine token still gets 403 before the
-  route runs. The checks are the console's (`_review`). The mode check
-  runs first, so outside sandbox mode the setting changes nothing. The
-  CLI sends a delete op to the server and shows its answer, because only
-  the server knows the setting. The audit row of `service_grant.create`
-  carries `payload.created_via` (`console` or `api`). Renewal stays in
-  the console; a script renews by revoking and creating again. The console
+  The install variable `MEHO_SANDBOX_DELETE_GRANTS_FROM_API` is gone:
+  MEHO does not read it. The audit row of `service_grant.create`
+  carries `payload.created_via` (`console` or `api`). The console
   route itself runs only for a tenant admin who is a person
   (`is_human_principal`): a console session that holds an agent, service
   or runner token gets 403 `human_principal_required`, as on REST.
-  Ordinary grants keep today's rules in every mode. List, get, revoke, the
-  orphan check and the console page cover both tables; a read entry
-  carries `delete_grant=True` for a delete grant.
+  Ordinary grants keep today's rules in every mode. List, get, revoke and the
+  orphan check cover both tables; a read entry
+  carries `delete_grant=True` for a delete grant. The console grant page
+  does not mark a delete grant.
 - **Renewing a set.** `ServicePrincipalGrantService.renew_delete_grants(...,
   from_console=True)` renews the live delete grants (not revoked, not
   expired) of one service principal together, with one new expiry. Each
@@ -762,9 +753,8 @@ What the code does:
   on, the call comes from the console, the op still has a delete sign,
   and the expiry is within 30 days. One failed check renews nothing. Then,
   in one transaction, each old row is revoked with the reason `renewed`
-  and a new row takes its place. The console grant page shows the form
-  (`grants/_renew.html`, `POST /ui/grants/service/renew-delete-grants`)
-  only with the mode on; there is no REST or CLI path. MEHO never renews
+  and a new row takes its place. No console page, REST route or CLI
+  command calls it. MEHO never renews
   a grant by itself.
 - **Using one.** `consult_and_record_grant` gets the call's `preview_hash`
   and `params` from the gate (`policy_gate(..., preview_hash, params)`,
@@ -802,17 +792,14 @@ What the code does:
   `meho operation subops`) marks delete steps grantable with the mode on.
   This holds for `k8s.delete` too: it is a credential step, but it has
   the mark `declare_sandbox_delete_grant`.
-- **Display.** `/ready` has a top-level `sandbox_mode` (`"on"` / `"off"`)
-  for every caller and `features.approval_queue.sandbox_mode`;
-  `GET /api/v1/health` has `sandbox_mode`; `meho status` prints one line
-  when it is on; every console page shows a banner, with the number of
-  delete grants that expire within 7 days.
+- **Display.** Nothing shows the mode: `/ready` and `GET /api/v1/health`
+  have no `sandbox_mode` field, `meho status` prints no line for it, and
+  the console has no banner for it.
 - **The audit mark.** `audit_log.sandbox_mode` (boolean, not null,
   database default `false`). One model default reads the process flag, so
   every writer stamps it.
-- **Chart.** `sandboxMode.enabled`, `sandboxMode.confirmHost` and
-  `sandboxMode.deleteGrantsFromApi` (rendered only with `enabled`); the
-  render fails when the host is not `ingress.host`; the notes warn.
+- **Chart.** The chart has no `sandboxMode` key. Helm refuses a values
+  file that still sets it.
 
 Tests: `test_sandbox_mode_boot.py`, `test_sandbox_mode_grants.py`,
 `test_sandbox_mode_verdict_table.py` (with

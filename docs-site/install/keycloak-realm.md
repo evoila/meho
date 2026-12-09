@@ -170,7 +170,7 @@ Create a second public client with these settings:
 | Web origins | (none) | The CLI is not a web page. |
 | `offline_access` | Not assigned | The approval sign-in never gives a long login. |
 | Use refresh tokens (**Advanced → OpenID Connect Compatibility Modes**) | **Off** | The sign-in gives one access token and no refresh token. |
-| Access Token Lifespan (**Advanced → Advanced settings**) | 15 minutes | As long as the approval window. If you change `config.freshSignInMaxAgeSeconds`, set the same time here. |
+| Access Token Lifespan (**Advanced → Advanced settings**) | 15 minutes | As long as the approval window. If you change `FRESH_SIGN_IN_MAX_AGE_SECONDS`, set the same time here. |
 
 Give it the default scopes of Step 4 and the mappers of Step 3, except
 `meho-mcp-audience`: its token is only for the approve call. The `basic`
@@ -285,11 +285,11 @@ Two backplane settings control the check:
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `FRESH_SIGN_IN_MAX_AGE_SECONDS` (chart `config.freshSignInMaxAgeSeconds`) | `900` | The approval window: how old the sign-in may be, in seconds (30 to 3600). One sign-in may approve several requests inside it. |
+| `FRESH_SIGN_IN_MAX_AGE_SECONDS` | `900` | The approval window: how old the sign-in may be, in seconds (30 to 3600). One sign-in may approve several requests inside it. |
 | `PER_ACTION_SIGN_IN_MAX_AGE_SECONDS` (chart `config.perActionSignInMaxAgeSeconds`) | `300` | How old the sign-in may be for an action that needs a fresh sign-in each time: approving a `destructive` operation, and turning approval off or lowering a risk level for an operation. |
 | `KEYCLOAK_CLI_APPROVE_CLIENT_ID` (chart `config.keycloakCliApproveClientId`) | `meho-cli-approve` | The only client whose tokens can approve on the command line or REST. Empty: only the web interface can approve. |
 | `APPROVAL_ONE_TIME_CODE_ACR_VALUES` (chart `config.approvalOneTimeCodeAcrValues`) | empty (off) | Comma-separated `acr` values that mean "the person entered a one-time code". |
-| `APPROVAL_SIGN_IN_LEVEL` (chart `config.approvalSignInLevel`) | `auto` | Does an approve on the command line or REST need the approval level? `auto`, `off`, `observe` or `required`. See [The approval level](#the-approval-level). |
+| `APPROVAL_SIGN_IN_LEVEL` | `auto` | Does an approve on the command line or REST need the approval level? `auto`, `off`, `observe` or `required`. See [The approval level](#the-approval-level). |
 
 **Optional one-time code record.** `APPROVAL_ONE_TIME_CODE_ACR_VALUES`
 works as before: an approve whose `acr` is one of its values is recorded

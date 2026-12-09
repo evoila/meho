@@ -398,7 +398,7 @@ async def test_run_approval_does_not_clear_an_always_wait_step(
 async def test_approval_of_the_run_does_not_clear_an_always_wait_step(
     embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, stored_row: bool, switch_on: bool
 ) -> None:
-    """A person approved the multi-step operation; the marked step still waits."""
+    """The run flag is set with no bound approval card: the marked step waits in both states."""
     _switch(monkeypatch, switch_on)
     await _setup_step(embedding, stored_row=stored_row)
     token = approved_run_var.set(True)
@@ -406,7 +406,7 @@ async def test_approval_of_the_run_does_not_clear_an_always_wait_step(
         status = await _step_status()
     finally:
         approved_run_var.reset(token)
-    assert status == (None if not switch_on else "awaiting_approval")
+    assert status == "awaiting_approval"
 
 
 @_STEP_CASES

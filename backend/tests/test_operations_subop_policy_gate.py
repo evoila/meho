@@ -627,8 +627,10 @@ async def test_resume_refuses_an_earlier_write_before_the_approved_step(
     assert deploy.extras["approved_op_id"] == _RENAME_OP_ID
     assert deploy.extras["composite_op_id"] == _PARENT_OP_ID
     assert rename is None, "the approved step clears"
-    assert later is None, "after the approved step, a user's dangerous write auto-executes"
-    assert await _approval_count(session) == before
+    # The later write is not on the card of the approved step: it waits.
+    assert later is not None
+    assert later.status == "awaiting_approval"
+    assert await _approval_count(session) == before + 1
 
 
 @pytest.mark.asyncio
@@ -873,14 +875,13 @@ async def test_dangerous_subop_waits_outside_an_approved_run(
 
 @pytest.mark.parametrize("web_session", [False, True])
 @pytest.mark.asyncio
-async def test_approved_run_covers_a_dangerous_subop(
+async def test_a_run_flag_with_no_bound_approval_card_does_not_cover_a_dangerous_subop(
     session: AsyncSession, web_session: bool
 ) -> None:
-    """Inside an approved run a ``dangerous`` step goes ahead, no second request.
+    """The run flag alone, with no bound approval card, covers no step.
 
-    The run was approved by a person (``dispatch(..., _approved=True)``
-    binds ``approved_run_var``), so the step does not wait again, whether
-    the reviewer runs it from the web interface or the command line.
+    A real approved run binds its approval; a step is covered only when it
+    is on that approval's card. Here no approval is bound, so the step waits.
     """
     operator = _operator().model_copy(update={"web_session": web_session})
     token = approved_run_var.set(True)
@@ -896,8 +897,9 @@ async def test_approved_run_covers_a_dangerous_subop(
         )
     finally:
         approved_run_var.reset(token)
-    assert result is None
-    assert await _approval_count(session) == 0
+    assert result is not None
+    assert result.status == "awaiting_approval"
+    assert await _approval_count(session) == 1
 
 
 @pytest.mark.parametrize(
@@ -958,12 +960,14 @@ async def test_approved_run_keeps_an_agent_deny_row(session: AsyncSession) -> No
 
 
 @pytest.mark.asyncio
-async def test_resume_scope_covers_a_second_dangerous_subop(session: AsyncSession) -> None:
-    """During the re-entry of an approved step, a later ``dangerous`` step goes ahead.
+async def test_resume_scope_does_not_cover_a_second_step_off_the_card(
+    session: AsyncSession,
+) -> None:
+    """During the re-entry of an approved step, a later ``dangerous`` step waits.
 
-    The approved step already cleared. A token reviewer (no web session)
-    would make the later step wait; the approval of the run covers it, so
-    the resume does not wait a second time.
+    The approved step already cleared. The later step is not on the card of
+    the step's approval (and here no approval is bound), so it waits for its
+    own approval.
     """
     approved = ("POST:/vcenter/vm/{vm}/power?action=start", "approvedhash")
     dispatch_token = composite_dispatch_var.set(("vmware.composite.vm.create", {"name": "vm-x"}))
@@ -983,5 +987,6 @@ async def test_resume_scope_covers_a_second_dangerous_subop(session: AsyncSessio
         composite_resume_var.reset(resume_token)
         composite_resume_scope_var.reset(scope_token)
         composite_dispatch_var.reset(dispatch_token)
-    assert result is None
-    assert await _approval_count(session) == 0
+    assert result is not None
+    assert result.status == "awaiting_approval"
+    assert await _approval_count(session) == 1

@@ -14,10 +14,14 @@ signed in go through the approve routes:
 ``test_custom_policy_run_steps_routes.py`` and
 ``test_custom_policy_run_steps_console_rights.py``.
 
+A person approves only the first step, so the step under test is not on
+that approval's card: it waits for its own approval in both switch states.
+The stored reason names the rule that holds first.
+
 With the switch on:
 
-* a step whose operation has only the plain "always ask" mark goes ahead
-  under the run's approval;
+* a step whose operation has only the plain "always ask" mark waits
+  because it is not on the card;
 * a step that a fixed rule covers (a delete name, a change of rights, a
   credential call, a call to an address the caller gives, a stored
   ``destructive`` tag or ``DELETE`` verb) waits for its own approval, also
@@ -30,8 +34,7 @@ With the switch on:
 Each test that asserts a wait also reads the step's own ``approval.request``
 audit row (``own.request_audit_id``): it names the step and its request.
 
-With the switch off, each test asserts the answer of the code on main,
-and the step rule reads no stored row.
+With the switch off, the step rule reads no stored row.
 
 All names and values are made up.
 """
@@ -131,11 +134,6 @@ async def _start_and_resume(*, child: bool, approver_role: TenantRole) -> Any:
     )
 
 
-async def _went_ahead(result: Any, step: Step, *, child: bool) -> None:
-    assert result.status == "ok", result.error
-    await c.assert_went_ahead(step, child=child)
-
-
 async def _waits(result: Any, step: Step, *, child: bool) -> None:
     assert result.status == "awaiting_approval", result.error
     own = await c.assert_waits(step, child=child)
@@ -144,18 +142,18 @@ async def _waits(result: Any, step: Step, *, child: bool) -> None:
 
 
 @_BOTH_PATHS
-async def test_on_a_step_with_only_the_plain_mark_goes_ahead_under_the_run_approval(
+async def test_on_a_step_with_only_the_plain_mark_not_on_the_card_waits(
     monkeypatch: pytest.MonkeyPatch,
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
     child: bool,
 ) -> None:
     c.switch(monkeypatch, on=True)
-    # With the switch on, the step is dangerous: it goes ahead when an Admin approved the run.
+    # The Admin approved only the first step: the step is not on that card.
     result = await _run_step(
         session, stub_embedding_service, _PLAIN, child=child, approver_role=TenantRole.TENANT_ADMIN
     )
-    await _went_ahead(result, _PLAIN, child=child)
+    await _waits(result, _PLAIN, child=child)
 
 
 @_BOTH_PATHS
@@ -197,7 +195,7 @@ async def test_on_a_step_a_fixed_rule_or_the_root_shell_mark_covers_waits(
     ],
     ids=["step-delete", "step-rights", "step-root-shell", "child-delete", "child-root-shell"],
 )
-async def test_off_the_same_steps_go_ahead_under_the_run_approval(
+async def test_off_the_same_steps_wait_for_their_own_approval(
     monkeypatch: pytest.MonkeyPatch,
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
@@ -206,7 +204,7 @@ async def test_off_the_same_steps_go_ahead_under_the_run_approval(
 ) -> None:
     c.switch(monkeypatch, on=False)
     result = await _run_step(session, stub_embedding_service, step, child=child)
-    await _went_ahead(result, step, child=child)
+    await _waits(result, step, child=child)
 
 
 @_BOTH_STATES
@@ -273,7 +271,7 @@ class _Reads:
 
 
 @pytest.mark.parametrize(("step", "stored"), _STORED_CASES)
-async def test_off_the_step_rule_reads_no_stored_row_and_the_step_goes_ahead(
+async def test_off_the_step_rule_reads_no_stored_row_and_the_step_waits(
     monkeypatch: pytest.MonkeyPatch,
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
@@ -287,7 +285,7 @@ async def test_off_the_step_rule_reads_no_stored_row_and_the_step_goes_ahead(
     [(row, copies)] = reads.rows
     assert copies == [row]
     assert copies[0] is row
-    await _went_ahead(result, step, child=False)
+    await _waits(result, step, child=False)
 
 
 @pytest.mark.parametrize(("step", "stored"), _STORED_CASES)
@@ -375,7 +373,8 @@ async def test_on_a_plain_mark_step_with_a_tenant_override_flag(
 ) -> None:
     c.switch(monkeypatch, on=True)
     await _override(_PLAIN_CAUTION, tenant_id=tenant_id, requires_approval=True)
-    # With the switch on, the step is dangerous: it goes ahead when an Admin approved the run.
+    # The Admin approved only the first step: the step is not on that card.
+    # The override of the caller's tenant names its own rule.
     result = await _run_step(
         session,
         stub_embedding_service,
@@ -383,10 +382,10 @@ async def test_on_a_plain_mark_step_with_a_tenant_override_flag(
         child=child,
         approver_role=TenantRole.TENANT_ADMIN,
     )
-    if waits:
-        await _waits(result, _PLAIN_CAUTION, child=child)
-    else:
-        await _went_ahead(result, _PLAIN_CAUTION, child=child)
+    await _waits(result, _PLAIN_CAUTION, child=child)
+    own = await c.own_request_row((await c.requests())[-1])
+    rule = "requires_approval" if waits else "not_on_the_approval_card"
+    assert own.payload["wait_reason"] == c.STEP_RULE_WAIT.format(rule)
 
 
 @_BOTH_STATES
@@ -615,8 +614,9 @@ async def test_a_fresh_removal_with_a_reason_of_the_install_wide_approval_on_pas
     """With the switch on, a platform admin with a fresh sign-in and a reason may remove it.
 
     The built-in row is ``dangerous`` with approval on, so no fixed rule
-    holds it. The removal names the tenant whose copy loses approval, and the
-    child call then goes ahead under the run approval.
+    holds it. The removal names the tenant whose copy loses approval. The
+    child call then waits for its own approval: the Admin approved only the
+    first step, so the child call is not on that card.
     """
     c.switch(monkeypatch, on=True)
     removed: list[PolicyEditResult] = []
@@ -641,8 +641,8 @@ async def test_a_fresh_removal_with_a_reason_of_the_install_wide_approval_on_pas
     )
     [done] = removed
     assert done.approval_ended_for_tenants == (h.TENANT_ID,)
-    assert result.status == "ok", result.error
-    assert c.ran == [h.STEP_A, _PLAIN_CAUTION.op_id]
+    assert result.status == "awaiting_approval", result.error
+    assert c.ran == [h.STEP_A]
 
 
 # -- a built-in row and the tenant's own row of a step-gate step ------------------
@@ -677,7 +677,11 @@ async def test_the_facts_of_the_built_in_row_and_the_tenant_row_both_count(
     waits_on: bool,
     on: bool,
 ) -> None:
-    """An Admin approves the run: an Admin may approve the step's ``dangerous`` level."""
+    """An Admin approves the first step; the step is not on that card and waits.
+
+    With the switch on, a fact of either row names its fixed rule in the
+    stored reason. Otherwise the reason is that the step is not on the card.
+    """
     c.switch(monkeypatch, on=on)
     reads = _Reads(monkeypatch)
     result = await r.run_remote(
@@ -694,9 +698,7 @@ async def test_the_facts_of_the_built_in_row_and_the_tenant_row_both_count(
         assert len(copies) == 2
     else:
         assert reads.reads == []
-    if on and waits_on:
-        assert result.status == "awaiting_approval", result.error
-        await c.assert_waits(step, child=False, run_op_id=r.REMOTE_RUN)
-    else:
-        assert result.status == "ok", result.error
-        await c.assert_went_ahead(step, child=False, run_op_id=r.REMOTE_RUN)
+    assert result.status == "awaiting_approval", result.error
+    own = await c.assert_waits(step, child=False, run_op_id=r.REMOTE_RUN)
+    reason = (await c.own_request_row(own)).payload["wait_reason"]
+    assert ("(floor:" in reason) is (on and waits_on), reason

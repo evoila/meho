@@ -54,6 +54,43 @@ func showValueStepFor(id string) string {
 	return fmt.Sprintf("%s (`/ui/secret-values/%s`)", showValueStep, output.SafeText(id))
 }
 
+// callAgainStep says what the person who asked does to run an approved
+// request whose answer only the caller gets (for example the export of a
+// secret handoff). Approving such a request runs nothing.
+const callAgainStep = "sends the call once more"
+
+// callAgainCommand is the command of callAgainStep, as a help text names
+// it: no request is known there, so the id is a placeholder.
+const callAgainCommand = "`meho operation call <connector> <operation> --approval <id>`"
+
+// callAgainStepFor is callAgainStep with the command for the approval id.
+func callAgainStepFor(id string) string {
+	return fmt.Sprintf("%s (`meho operation call <connector> <operation> --approval %s`)",
+		callAgainStep, output.SafeText(id))
+}
+
+// requesterRunsHelp names, for a help text, the two kinds of request that
+// do not run on the approve, and what the person who asked does to run each.
+const requesterRunsHelp = "A request that shows secret values (reveal_secret) " +
+	"runs once, when the person who asked " + showValueStep + " (" + valuePagePath + "). " +
+	"A request whose answer only the caller gets (for example the export of a " +
+	"secret handoff) runs once, when the person who asked " + callAgainStep +
+	" (" + callAgainCommand + ")."
+
+// requesterStepFor says what the person who asked does to run the request
+// d with the given id. It is "" when the approve itself runs the request.
+// The server says which requests wait for the person who asked
+// (waits_for_requester); a request with reveal_secret is always one.
+func requesterStepFor(id string, d *api.ApprovalRequestView) string {
+	if d.RevealSecret != nil && *d.RevealSecret {
+		return showValueStepFor(id)
+	}
+	if d.WaitsForRequester != nil && *d.WaitsForRequester {
+		return callAgainStepFor(id)
+	}
+	return ""
+}
+
 // requesterFetchNote says what happens after the approve of such a request.
 // d is the request; a request without reveal_secret is a call whose answer
 // only the caller gets, and the person who asked sends it once more.

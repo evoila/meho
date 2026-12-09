@@ -27,13 +27,13 @@ const inOrderHelp = "With --filter-work-ref REF --in-order, approve takes every 
 	"request of change ticket REF, oldest first, and approves the " +
 	"pending ones one by one. Each step is an ordinary single " +
 	"approval, with its own audit row and its own checks. It runs the " +
-	"operation at once, with one exception: approving a request that " +
-	"shows secret values runs nothing. That request runs once, when the " +
-	"person who asked " + showValueStep + " (" + valuePagePath + "). " +
+	"operation at once, with two exceptions: approving such a request " +
+	"runs nothing. " + requesterRunsHelp + " " +
 	"After each step it reads how the run ended. It goes on only when " +
-	"the run was OK, or when the step is a read that shows secret " +
-	"values. It stops at such a request that changes something " +
-	"(for example it creates a token): that change happens only then. " +
+	"the run was OK, or when the step is such a request and only reads. " +
+	"It stops at such a request that changes something " +
+	"(for example it creates a token, or it exports a secret handoff): " +
+	"that change happens only then. " +
 	"When the waiting " +
 	"requester runs the step instead, it waits for that run's stored " +
 	"result (up to two minutes) and goes on only when it was OK. It " +
@@ -238,13 +238,13 @@ func (r *inOrderRunner) runStep(ctx context.Context, item *api.ApprovalRequestVi
 		if item.ResultState != nil && *item.ResultState == api.ApprovalResultStateUncertain {
 			return &stepStop{detail: "approved earlier, but " + uncertainStopAdvice}
 		}
-		if item.RevealSecret != nil && *item.RevealSecret &&
+		if requesterStep := requesterStepFor(step.ID, item); requesterStep != "" &&
 			item.ResultState != nil && *item.ResultState == api.ApprovalResultStateNotStarted {
 			return &stepStop{detail: fmt.Sprintf(
-				"approved earlier and not run yet. It asked to show secret values, so it runs "+
+				"approved earlier and not run yet. Approving it ran nothing: it runs "+
 					"only when the person who asked %s, "+
 					"and this run cannot go past it before that. To go on now, approve the later "+
-					"steps by id", showValueStepFor(step.ID))}
+					"steps by id", requesterStep)}
 		}
 		if waitsForStepApproval(item) {
 			return &stepStop{detail: "approved earlier. " + stepWaitsStop}
@@ -409,8 +409,8 @@ func (r *inOrderRunner) confirm(ctx context.Context, item *api.ApprovalRequestVi
 		level = "of unknown risk level"
 	}
 	runs := "Approving it runs it at once."
-	if detail.RevealSecret != nil && *detail.RevealSecret {
-		runs = "Approving it runs nothing. It runs once, when the person who asked " + showValueStepFor(step.ID) + "."
+	if requesterStep := requesterStepFor(step.ID, detail); requesterStep != "" {
+		runs = "Approving it runs nothing. It runs once, when the person who asked " + requesterStep + "."
 	}
 	showRequest(w, fmt.Sprintf("Step %d of %d is %s. %s", step.Step, r.total, output.SafeText(level), runs), detail)
 	if !askYes(r.in, w, fmt.Sprintf("Type yes to approve step %d and go on. Anything else stops here: ", step.Step)) {

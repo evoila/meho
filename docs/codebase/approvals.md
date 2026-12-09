@@ -3035,6 +3035,21 @@ for the person who asked, not a run. The code is in
   part of `waits_for_requester`): approving runs nothing, on every approve
   surface, inline or `async`. The stored request decides the way: a request
   stored with `reveal_secret` goes the reveal way above.
+  - **What the approver reads before the approve in order.** The console's
+    in-order window and `meho approvals approve --in-order` use the same
+    check (`waits_for_requester`), so they do not say that such a step
+    runs at once. The window's opening text names both kinds of step, and
+    its question at a dangerous step says that approving runs nothing and
+    that the person who asked sends the call once more (`requester_runs`
+    of the step, from `in_order._requester_runs`). The command line says
+    the same in the question before a step, and names the call
+    (`meho operation call <connector> <operation> --approval <id>`,
+    `requesterStepFor` in `cli/internal/cmd/approvals/reveal.go`). The
+    help of `--in-order` and `--wait` names both kinds
+    (`requesterRunsHelp`). On a later in-order run on the command line, a
+    step approved earlier that has not run stops the run with that call.
+    Tests: `tests/test_ui_approvals_in_order.py`,
+    `cli/internal/cmd/approvals/approve_in_order_test.go`, `reveal_test.go`.
   - **Who runs it.** A hosted agent run that still waits for the approval
     runs it in that wait and gets the answer there. Else the person who
     asked runs it once with its own input, `run_approved_request` (the

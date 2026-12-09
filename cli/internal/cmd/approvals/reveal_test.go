@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/evoila/meho/cli/internal/api"
 )
 
 func TestShowNamesAReveal(t *testing.T) {
@@ -79,8 +81,49 @@ func TestApproveHelpSaysWhenASecretValueRequestRuns(t *testing.T) {
 	if strings.Contains(inOrderHelp, "it runs the operation at once and has") {
 		t.Errorf("the --in-order help must not say that every step runs at once; got %q", inOrderHelp)
 	}
-	if !strings.Contains(inOrderHelp, "with one exception: approving a request that shows secret values runs nothing") {
-		t.Errorf("the --in-order help must name the exception; got %q", inOrderHelp)
+	if !strings.Contains(inOrderHelp, "with two exceptions: approving such a request runs nothing") {
+		t.Errorf("the --in-order help must name the exceptions; got %q", inOrderHelp)
+	}
+}
+
+// TestApproveHelpSaysWhenAHandoffExportRuns: the help of approve also names
+// the request whose answer only the caller gets (for example the export of
+// a secret handoff). Approving it runs nothing: the person who asked sends
+// the call once more.
+func TestApproveHelpSaysWhenAHandoffExportRuns(t *testing.T) {
+	want := "A request whose answer only the caller gets (for example the export of a secret handoff) " +
+		"runs once, when the person who asked sends the call once more " +
+		"(`meho operation call <connector> <operation> --approval <id>`)."
+	for name, text := range map[string]string{"--in-order": inOrderHelp, "--wait": approveWaitHelp} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the %s help must say when such a request runs; got %q", name, text)
+		}
+	}
+	if !strings.Contains(inOrderHelp, "or it exports a secret handoff") {
+		t.Errorf("the --in-order help must say that the run stops at such an export; got %q", inOrderHelp)
+	}
+}
+
+// TestRequesterStepForNamesTheWayOfTheRequest: the step of the person who
+// asked comes from the request. A request that shows secret values names
+// the value page, a request whose answer only the caller gets names the
+// call, and any other request has no such step.
+func TestRequesterStepForNamesTheWayOfTheRequest(t *testing.T) {
+	yes, no := true, false
+	reveal := requesterStepFor(stubID, &api.ApprovalRequestView{RevealSecret: &yes, WaitsForRequester: &yes})
+	if reveal != showValueStepFor(stubID) {
+		t.Errorf("a request that shows secret values: got %q", reveal)
+	}
+	export := requesterStepFor(stubID, &api.ApprovalRequestView{RevealSecret: &no, WaitsForRequester: &yes})
+	if export != callAgainStepFor(stubID) || strings.Contains(export, "/ui/secret-values/") {
+		t.Errorf("a request whose answer only the caller gets: got %q", export)
+	}
+	for name, d := range map[string]*api.ApprovalRequestView{
+		"no field": {}, "both false": {RevealSecret: &no, WaitsForRequester: &no},
+	} {
+		if got := requesterStepFor(stubID, d); got != "" {
+			t.Errorf("%s: the approve runs this request, so there is no step; got %q", name, got)
+		}
 	}
 }
 

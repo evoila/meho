@@ -1603,8 +1603,13 @@ async def reject_approval_request(
     * 200 — rejected successfully.
     * 403 — caller lacks approvals-plane access (neither ``operator`` role
       nor the ``approver`` capability, #3243).
-    * 403 — the one approve rule does not let the caller's role decide the
-      request at its level. The request stays pending.
+    * 403 — the caller may not approve the request, so they may not reject
+      it: the reject asks every check of the approve. The detail starts
+      with the code of the check that refused and gives its reason:
+      ``approval_group_required`` or ``self_approval_forbidden`` (the one
+      approve rule, with the roles that may decide), ``role_floor_required``
+      (the role the operation needs) or ``rights_change_required`` (a
+      change of rights). The request stays pending.
     * 404 — request not found (or belongs to another tenant).
     * 409 — request is already decided.
     * 422 — a reason over 2000 characters, or a delegated reason
@@ -1638,6 +1643,8 @@ async def reject_approval_request(
         ) from exc
     except ApprovalGroupForbiddenError as exc:
         raise _approval_group_http_error(exc) from exc
+    except ApprovalRoleFloorError as exc:
+        raise _approval_role_floor_http_error(exc) from exc
     except UnauthorizedApprovalError as exc:
         raise HTTPException(
             status_code=http_status.HTTP_403_FORBIDDEN,

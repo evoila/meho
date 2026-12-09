@@ -30,7 +30,11 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequestStatus
 from meho_backplane.operations import dispatch
 from meho_backplane.operations._handler_resolve import _CONNECTOR_INSTANCE_CACHE, _HANDLER_CACHE
-from meho_backplane.operations.approval_queue import ApprovalRoleFloorError, approve_request
+from meho_backplane.operations.approval_queue import (
+    ApprovalRoleFloorError,
+    ApprovePolicy,
+    approve_request,
+)
 from meho_backplane.operations.approval_rights import approve_right
 from meho_backplane.targets.resolver import resolve_target
 from tests.test_keycloak_login_realm_every_write import _FakeKeycloak
@@ -150,14 +154,14 @@ async def test_asked_with_a_token_a_second_platform_admin_approves_it(
     asker_in_console = _admin("platform-admin-a")
     tenant_admin = _admin("tenant-admin-b", platform_admin=False)
     for refused in (asker_in_console, tenant_admin):
-        assert approve_right(refused, request).may_approve is False
+        assert approve_right(refused, request, policy=ApprovePolicy()).may_approve is False
         with pytest.raises(ApprovalRoleFloorError):
             await _approve(request.id, refused)
     (request,) = await _requests()
     assert request.status == ApprovalRequestStatus.PENDING.value
 
     second = _admin("platform-admin-c")
-    assert approve_right(second, request).may_approve is True
+    assert approve_right(second, request, policy=ApprovePolicy()).may_approve is True
     await _approve(request.id, second)
     (request,) = await _requests()
     assert request.status == ApprovalRequestStatus.APPROVED.value

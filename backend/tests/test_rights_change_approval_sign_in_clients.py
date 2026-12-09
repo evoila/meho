@@ -36,6 +36,7 @@ from meho_backplane.operations._preview import PreviewContext, build_proposed_ef
 from meho_backplane.operations._validate import compute_params_hash, policy_gate
 from meho_backplane.operations.approval_queue import (
     ApprovalRoleFloorError,
+    ApprovePolicy,
     approve_request,
     create_pending_request,
 )
@@ -278,7 +279,9 @@ async def test_the_login_that_asked_never_approves_it_a_second_platform_admin_do
     with pytest.raises(ApprovalRoleFloorError) as exc:
         await _approve(request_id, "platform-admin-a")
     assert _SIGN_IN_TEXT in exc.value.reason_text
-    assert approve_right(_login(), await _row(request_id)).may_approve is False
+    assert (
+        approve_right(_login(), await _row(request_id), policy=ApprovePolicy()).may_approve is False
+    )
     assert (await _row(request_id)).status == ApprovalRequestStatus.PENDING.value
 
     await _approve(request_id, "platform-admin-b")

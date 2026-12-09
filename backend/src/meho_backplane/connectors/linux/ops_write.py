@@ -225,34 +225,30 @@ _FILE_WRITE_LOCK_FILE: str = "/root/.meho-file-write.lock"
 _FILE_WRITE_LOCK_WAIT_S: int = 5
 
 #: Seconds the ``validate_command`` of ``linux.file.write`` may run. The write
-#: script ends a check that runs longer. MEHO waits 60 seconds for the script
+#: script stops a check that runs longer. MEHO waits 60 seconds for the script
 #: (``run_remote_bash_with_sudo``). The longest script run is the wait for the
-#: lock, this limit and :data:`_FILE_WRITE_CHECK_STOP_WAIT_S`: 5 + 40 + 5
-#: seconds. The hard stop signal takes up to
-#: :data:`_FILE_WRITE_CHECK_HARD_STOP_ROUNDS` more seconds. That leaves 8
-#: seconds for the sign-in of sudo, the write, the looks at the processes of
-#: the host, the rollback and the status line.
+#: lock, this limit, :data:`_FILE_WRITE_CHECK_STOP_WAIT_S`,
+#: :data:`_FILE_WRITE_CHECK_HARD_STOP_WAIT_S` and
+#: :data:`_FILE_WRITE_CHECK_OUTPUT_WAIT_S`: 5 + 40 + 5 + 1 + 1 seconds. That
+#: leaves 8 seconds for the sign-in of sudo, the write, the rollback and the
+#: status line.
 _FILE_WRITE_CHECK_LIMIT_S: int = 40
 
-#: Seconds the processes of an ended check get to stop after the normal stop
+#: Seconds the processes of a stopped check get to end after the normal stop
 #: signal (``TERM``). The ones that still run then get the hard one (``KILL``).
 _FILE_WRITE_CHECK_STOP_WAIT_S: int = 5
 
-#: How many times the script looks again, one second apart, for a process of
-#: the check that is left after the hard stop signal.
-_FILE_WRITE_CHECK_HARD_STOP_ROUNDS: int = 2
+#: Seconds a check that is still there after the hard stop signal gets to end.
+#: Then the script goes on without it.
+_FILE_WRITE_CHECK_HARD_STOP_WAIT_S: int = 1
 
-#: Name of the environment variable that marks the processes of one check. Its
-#: value is new for each run of the write script.
-_FILE_WRITE_CHECK_MARK: str = "MEHO_FILE_WRITE_CHECK"
-
-#: Exit code of the timer when it ended the check and has no proof that no
-#: process of the check is left.
-_FILE_WRITE_TIMER_NOT_SURE: int = 3
-
-#: Bytes of the output of the check that the write script passes on to its
-#: stderr.
+#: Bytes of the output of the check that the write script keeps and passes on
+#: to its stderr. The script drops the rest while the check writes it.
 _FILE_WRITE_CHECK_OUTPUT_CAP: int = 65536
+
+#: Seconds the script waits for the kept output of a check to be whole, when a
+#: process that the check started still holds the output open.
+_FILE_WRITE_CHECK_OUTPUT_WAIT_S: int = 1
 
 #: Suffix of the sibling backup ``linux.file.write`` writes before replacing an
 #: existing file, so the park-time preview can echo a deterministic path and
@@ -405,7 +401,6 @@ _FILE_WRITE_KEPT_GONE = "===MEHO_WRITE_KEPT_GONE==="
 _FILE_WRITE_CONTROL_SIGN = "===MEHO_WRITE_CONTROL_SIGN==="
 _FILE_WRITE_ROOT_NOT_THERE = "===MEHO_WRITE_ROOT_NOT_THERE==="
 _FILE_WRITE_CHECK_TIMED_OUT = "===MEHO_WRITE_CHECK_TIMED_OUT==="
-_FILE_WRITE_CHECK_MAY_RUN = "===MEHO_WRITE_CHECK_TIMED_OUT_MAY_RUN==="
 _SYSCTL_OK = "===MEHO_SYSCTL_OK==="
 _FW_OK = "===MEHO_FW_OK==="
 _FW_VALIDATE_FAILED = "===MEHO_FW_VALIDATE_FAILED==="
@@ -618,175 +613,155 @@ def _file_write_keep_lines(*, with_check: bool) -> list[str]:
     ]
 
 
-def _file_write_check_look_lines() -> list[str]:
-    """Script lines of ``look``: what the timer of the check knows about the host.
+def _file_write_check_output_start_lines() -> list[str]:
+    """Script lines that start the keeper of the output of the check.
 
-    ``look`` reads ``/proc`` one time. It sets ``ours``, the pid of each
-    process that is surely of the check, and ``unsure``, which is empty only
-    when the host has no process that the check may have started. Bash does
-    the reading itself: the lines need no tool such as ``ps`` or ``grep``.
+    The check writes to a pipe (file descriptor 6). The keeper reads the pipe:
+    it copies the first :data:`_FILE_WRITE_CHECK_OUTPUT_CAP` bytes to a file of
+    its own (``mktemp``), byte by byte, and drops every byte after them. So
+    the file never holds more than that, however much the check or a process
+    that it started writes, and a byte that the keeper has read is in the
+    file at once.
 
-    The rule for ``unsure`` is the proof of the write script. A process that
-    the check started is never older than the check. Its parent is another
-    such process, or, when that one has ended, the write script, a process
-    above the write script, or the first process of the host. So ``look``
-    takes each process that is not older than the check and goes up from
-    parent to parent while the parent is also not older than the check. When
-    the last parent is the write script, a process above it or the first
-    process of the host, the process counts for ``unsure``. The timer itself
-    and its own ``sleep`` do not count. A process that has ended and only
-    waits for its parent to read its exit code does not count either. A
-    process whose parent is older than the check and is not above the write
-    script was started by that parent, so it does not count. Without
-    ``/proc``, ``unsure`` is never empty.
-
-    ``ours`` holds the check itself, what is below it, and each process that
-    counts for ``unsure`` and has the mark of the check in its environment
-    (:data:`_FILE_WRITE_CHECK_MARK`).
+    The keeper is a ``coproc`` in a process group of its own. It holds none of
+    the streams of the script, and not the lock (``9<&-``). Its own output
+    (file descriptor 7) is at its end when the copy is done. Without a file
+    for the keeper, the output of the check is dropped.
     """
-    not_old = '[ -n "${born_of[$up]:-}" ] && [ "${born_of[$up]}" -ge "$check_born" ]'
     return [
-        # Sets p_state, p_parent and p_born from the stat file of process $1.
-        "read_stat() {",
-        '  local text=""',
-        '  IFS= read -r -d \'\' text < "/proc/$1/stat" || [ -n "$text" ] || return 1',
-        # The name of a process can hold any sign. The fields come after its last ")".
-        '  text="${text##*) }"',
-        "  set -- $text",
-        '  p_state="${1:-}${18:-}"; p_parent="${2:-}"; p_born="${20:-}"',
-        '  [ -n "$p_parent" ] && [ -n "$p_born" ]',
-        "}",
-        # True when process $1 has the mark of the check in its environment.
-        "has_mark() {",
-        '  local part=""',
-        # read drops the zero bytes between the entries, so one read takes them all.
-        "  while IFS= read -r -d $'\\001' part || [ -n \"$part\" ]; do",
-        '    case "$part" in *"$mark"*) return 0 ;; esac',
-        '  done < "/proc/$1/environ"',
-        "  return 1",
-        "}",
-        "look() {",
-        '  local f pid top up steps pids=""',
-        '  ours=""; unsure=""; parent_of=(); born_of=(); above=()',
-        '  if [ -z "$check_born" ] || [ -z "$timer_self" ]; then unsure=all; return; fi',
-        "  for f in /proc/[0-9]*; do",
-        '    pid="${f#/proc/}"',
-        # Z1: the process has ended and has no thread left.
-        '    read_stat "$pid" && [ "$p_state" != Z1 ] || continue',
-        '    parent_of[$pid]="$p_parent"; born_of[$pid]="$p_born"; pids="$pids $pid"',
+        'keeper_pid=""',
+        'check_out="$(mktemp 2>/dev/null)" || check_out=""',
+        'if [ -n "$check_out" ]; then',
+        (
+            f'  coproc KEEPER {{ dd bs=1 count={_FILE_WRITE_CHECK_OUTPUT_CAP} > "$check_out"; '
+            "exec cat > /dev/null; } 2>/dev/null 9<&-"
+        ),
+        '  keeper_pid="${KEEPER_PID:-}"; to_keeper="${KEEPER[1]:-}"; from_keeper="${KEEPER[0]:-}"',
+        "fi",
+        # bash gives the two ends of a coproc to no subshell, so the script copies them to 6 and 7.
+        'if [ -n "$keeper_pid" ] && [ -n "$to_keeper" ] && [ -n "$from_keeper" ]; then',
+        '  eval "exec 6>&$to_keeper 7<&$from_keeper $to_keeper>&- $from_keeper<&-"',
+        "else",
+        '  keeper_pid=""; exec 6> /dev/null 7< /dev/null',
+        "fi",
+    ]
+
+
+def _file_write_check_output_end_lines() -> list[str]:
+    """Script lines that pass the kept output of the check on to stderr.
+
+    The script first waits until the keeper has copied all the output. That
+    is at once when the check and every process with its output have ended,
+    or when the kept bytes are full. With a process that still holds the
+    output open, the wait ends after :data:`_FILE_WRITE_CHECK_OUTPUT_WAIT_S`
+    seconds. Then the script ends the keeper, so a later write of such a
+    process goes nowhere.
+
+    Output that fills the kept bytes was cut there. A cut can leave the first
+    bytes of a UTF-8 character without its last ones, and the caller reads the
+    output as UTF-8. So the script looks at the last three kept bytes
+    (``od``) and drops such a start of a character. When it cannot look, it
+    passes on nothing of a cut output.
+    """
+    cap = _FILE_WRITE_CHECK_OUTPUT_CAP
+    return [
+        # Sets drop: the number of bytes at the end of the first $1 kept bytes that are the
+        # start of a character without its end. All $1 bytes when the script cannot look.
+        "cut_char() {",
+        '  local byte seen=0 need last=""',
+        '  for byte in $({ head -c "$1" "$check_out" | tail -c 3 | od -An -tx1; } 2>/dev/null); do',
+        '    last="$byte $last"',
         "  done",
-        # The write script and each process above it, up to the first process of the host.
-        "  up=$$; steps=0",
-        '  while [ "$up" -gt 1 ] && [ "$steps" -lt 100 ]; do',
-        '    above[$up]=1; up="${parent_of[$up]:-0}"; steps=$((steps + 1))',
-        "  done",
-        "  above[1]=1",
-        "  for pid in $pids; do",
-        '    [ -z "${above[$pid]:-}" ] && [ "${born_of[$pid]}" -ge "$check_born" ] || continue',
-        '    top="$pid"; steps=0',
-        '    while up="${parent_of[$top]}"; [ -z "${above[$up]:-}" ] && ' + not_old + "; do",
-        '      top="$up"; steps=$((steps + 1))',
-        '      [ "$steps" -lt 100 ] || break',
-        "    done",
-        '    [ "$top" != "$timer_self" ] || continue',
-        '    if [ "$steps" -lt 100 ] && [ -z "${above[$up]:-}" ]; then',
-        # The parent is older than the check, or outside this list of processes (0): it
-        # started this process. A parent that is gone since the read: the script cannot tell.
-        '      [ "$up" != 0 ] && [ -z "${born_of[$up]:-}" ] || continue',
-        "    fi",
-        '    unsure="$unsure $pid"',
-        # Below the check itself: the top process has the pid and the start time of the check.
-        '    if [ "$top" = "$check_pid" ] && [ "${born_of[$top]}" = "$check_born" ]; then',
-        '      ours="$ours $pid"',
-        '    elif has_mark "$pid"; then ours="$ours $pid"; fi',
+        '  drop="$1"',
+        '  [ -n "$last" ] || return',
+        "  drop=0",
+        "  for byte in $last; do",
+        "    seen=$((seen + 1))",
+        '    case "$byte" in',
+        # A following byte of a character: its first byte is further back.
+        "      [89ab]?) continue ;;",
+        "      [cd]?) need=2 ;;",
+        "      e?) need=3 ;;",
+        "      f?) need=4 ;;",
+        "      *) need=1 ;;",
+        "    esac",
+        '    [ "$seen" -ge "$need" ] || drop="$seen"',
+        "    return",
         "  done",
         "}",
+        f"read -r -t {_FILE_WRITE_CHECK_OUTPUT_WAIT_S} -u 7 part",
+        "exec 7<&-",
+        'if [ -n "$keeper_pid" ]; then',
+        '  kill -- "-$keeper_pid" 2>/dev/null || kill "$keeper_pid" 2>/dev/null',
+        # The size now: the lines below read no byte that comes after it.
+        '  kept="$(wc -c < "$check_out" 2>/dev/null)" || kept=0',
+        f'  [ "$kept" -le {cap} ] || kept={cap}',
+        "  drop=0",
+        f'  [ "$kept" -lt {cap} ] || cut_char "$kept"',
+        # The validator's output goes to stderr, so it never looks like a status line.
+        '  head -c "$((kept - drop))" "$check_out" >&2',
+        "fi",
+        '[ -z "$check_out" ] || rm -f "$check_out"',
     ]
 
 
 def _file_write_check_run_lines(limit_s: int) -> list[str]:
     """Script lines that run the check for at most *limit_s* seconds.
 
-    They set ``check_exit``: the exit code of the check, ``timeout`` when the
-    script ended the check and has the proof that no process of it is left,
-    or ``timeout_may_run`` when it ended the check without that proof. The
-    check and its timer are two background commands. With job control on
-    (``set -m``), bash gives each of them a process group of its own, so one
-    signal reaches the check and every process in its group.
+    They set ``check_exit``: the exit code of the check, or ``timeout`` when
+    the script stopped the check at its time limit. The check and its timer
+    are two background commands. With job control on (``set -m``), bash gives
+    each of them a process group of its own, so one signal reaches the check
+    and every process in its group.
 
-    The check reads no input (``/dev/null``) and writes to a file of its own
-    (``mktemp``). So a process that the check leaves running holds none of
-    the three streams of the script, and neither the lock (``9<&-``). When
-    the wait for the check is over, the script passes the first
-    :data:`_FILE_WRITE_CHECK_OUTPUT_CAP` bytes of that file on to its stderr
-    and removes the file.
+    The check reads no input (``/dev/null``) and writes to the pipe of the
+    keeper (:func:`_file_write_check_output_start_lines`). So a process that
+    the check leaves running holds none of the three streams of the script,
+    and neither the lock (``9<&-``).
 
-    A process that the check started can leave that group. So the check also
-    starts with a mark in its environment (:data:`_FILE_WRITE_CHECK_MARK`,
-    with a value that is new for each run), and the timer looks at the
-    processes of the host (:func:`_file_write_check_look_lines`).
+    The timer sleeps for *limit_s* seconds. Then it stops the check: the
+    normal stop signal (``TERM``) for the process group of the check, and
+    after :data:`_FILE_WRITE_CHECK_STOP_WAIT_S` seconds the hard one
+    (``KILL``) for what still runs in that group. A check that is still
+    there then gets :data:`_FILE_WRITE_CHECK_HARD_STOP_WAIT_S` more seconds.
+    Last, the timer sends ``USR1`` to the script. That ends the wait of the
+    script for the check, also when the check itself is still there, so the
+    script goes on to the rollback and ends.
 
-    The timer sleeps for *limit_s* seconds. Then it ends the check: first the
-    normal stop signal (``TERM``) for the group and for each process that is
-    surely of the check, and after :data:`_FILE_WRITE_CHECK_STOP_WAIT_S`
-    seconds the hard one (``KILL``) for what still runs. After the hard
-    signal it looks again, up to :data:`_FILE_WRITE_CHECK_HARD_STOP_ROUNDS`
-    times. When the check ends in time, the script stops the timer. A timer
-    that has started to end the check ignores that stop, so its exit code
-    says what happened: 0 when it has the proof that no process of the check
-    is left, and :data:`_FILE_WRITE_TIMER_NOT_SURE` in every other case.
-
-    The script waits for the check only as long as the timer works. A timer
-    that ends without the proof first sends ``USR1`` to the script. That ends
-    the wait, also when the check itself is still there, so the script goes
-    on to the rollback and ends.
+    When the check ends in time, the script stops the timer. A timer that has
+    started to stop the check ignores that, and the result is ``timeout``.
+    The script does not look for a process that left the process group of
+    the check. So the status line of a stopped check always stands for the
+    sentence that the check, or a process that it started, may still run
+    (:data:`_FILE_WRITE_CHECK_TIMED_OUT_SENTENCE`).
     """
     return [
-        # The dot at the end: no mark is the start of another one.
-        f'mark="{_FILE_WRITE_CHECK_MARK}=$$.$RANDOM.$RANDOM.$RANDOM."',
         # Signal $1 to the group of the check, or to the check alone when it has no group.
         (
             'signal_check() { kill "-$1" -- "-$check_pid" 2>/dev/null '
             '|| kill "-$1" "$check_pid" 2>/dev/null; }'
         ),
-        *_file_write_check_look_lines(),
-        # Look, then signal $1 to the group of the check and to each process that is surely of it.
-        (
-            'signal_all() { local pid; look; signal_check "$1"; '
-            'for pid in $ours; do kill "-$1" "$pid" 2>/dev/null; done; }'
-        ),
-        # Without a file of its own, the output of the check is dropped.
-        'check_out="$(mktemp 2>/dev/null)" || check_out=/dev/null',
-        "timer_gave_up=0",
-        "trap 'timer_gave_up=1' USR1",
+        "over_limit=0",
+        "trap 'over_limit=1' USR1",
         "set -m",
+        *_file_write_check_output_start_lines(),
         (
-            '(cd -- "$start" 2>/dev/null || cd /; export "$mark"; exec bash -c "$vcmd") '
-            '< /dev/null > "$check_out" 2>&1 9<&- &'
+            '(cd -- "$start" 2>/dev/null || cd /; exec bash -c "$vcmd") '
+            "< /dev/null >&6 2>&1 6>&- 7<&- 9<&- &"
         ),
         "check_pid=$!",
-        # The check is a child of the script, so its stat file is there also when it has ended.
-        'check_born=""',
-        'if read_stat "$check_pid" 2>/dev/null; then check_born="$p_born"; fi',
+        "exec 6>&-",
         "(",
         f"  sleep {limit_s}",
-        # From here on the timer ends the check, and a stop of the timer does nothing.
+        # From here on the timer stops the check, and a stop of the timer does nothing.
         "  trap '' TERM",
-        '  timer_self=""',
-        "  read -r timer_self part < /proc/self/stat",
-        "  signal_all TERM",
+        "  signal_check TERM",
         f"  stop_wait_ends=$((SECONDS + {_FILE_WRITE_CHECK_STOP_WAIT_S}))",
-        '  while [ "$SECONDS" -lt "$stop_wait_ends" ]; do',
-        '    signal_check 0 || { look; [ -n "$ours" ]; } || break',
-        "    sleep 1",
-        "  done",
-        f"  left={_FILE_WRITE_CHECK_HARD_STOP_ROUNDS}",
-        '  while signal_all KILL; [ -n "$unsure" ]; do',
-        f'    [ "$left" -gt 0 ] || {{ kill -USR1 "$$"; exit {_FILE_WRITE_TIMER_NOT_SURE}; }}',
-        "    sleep 1; left=$((left - 1))",
-        "  done",
-        "  exit 0",
-        ") < /dev/null > /dev/null 2>&1 9<&- &",
+        '  while [ "$SECONDS" -lt "$stop_wait_ends" ] && signal_check 0; do sleep 1; done',
+        "  signal_check KILL",
+        f"  if signal_check 0; then sleep {_FILE_WRITE_CHECK_HARD_STOP_WAIT_S}; fi",
+        '  kill -USR1 "$$"',
+        ") < /dev/null > /dev/null 2>&1 7<&- 9<&- &",
         "timer_pid=$!",
         "set +m",
         'wait "$check_pid" 2>/dev/null',
@@ -794,15 +769,8 @@ def _file_write_check_run_lines(limit_s: int) -> list[str]:
         'kill -TERM -- "-$timer_pid" 2>/dev/null || kill -TERM "$timer_pid" 2>/dev/null',
         'wait "$timer_pid" 2>/dev/null',
         "timer_exit=$?",
-        f'if [ "$timer_gave_up" = 1 ] || [ "$timer_exit" = {_FILE_WRITE_TIMER_NOT_SURE} ]; then',
-        "  check_exit=timeout_may_run",
-        'elif [ "$timer_exit" = 0 ]; then',
-        "  check_exit=timeout",
-        "fi",
-        # The validator's output goes to stderr, so it never looks like a status line.
-        'if [ "$check_out" != /dev/null ]; then',
-        f'  head -c {_FILE_WRITE_CHECK_OUTPUT_CAP} "$check_out" >&2; rm -f "$check_out"',
-        "fi",
+        'if [ "$over_limit" = 1 ] || [ "$timer_exit" = 0 ]; then check_exit=timeout; fi',
+        *_file_write_check_output_end_lines(),
     ]
 
 
@@ -811,11 +779,9 @@ def _file_write_check_lines(validate_command: str, limit_s: int) -> list[str]:
 
     The check runs in the folder where the script started, with the real path
     of the file as ``MEHO_FILE``, for at most *limit_s* seconds
-    (:func:`_file_write_check_run_lines`). A check that the script ended
+    (:func:`_file_write_check_run_lines`). A check that the script stopped
     counts as a failed check: the same lines put the old content back, and
-    the last status line says which of the two it was, and for an ended check
-    also when the script cannot tell that no process of it is left. The
-    rollback and the
+    the last status line says which of the two it was. The rollback and the
     last step work in the real folder. When one of them fails, ``say_kept``
     says when the saved copy is not there.
     """
@@ -841,11 +807,8 @@ def _file_write_check_lines(validate_command: str, limit_s: int) -> list[str]:
         f'    else echo "{_FILE_WRITE_REMOVE_FAILED}"; fi',
         "    exit 5",
         "  fi",
-        '  case "$check_exit" in',
-        f'    timeout) echo "{_FILE_WRITE_CHECK_TIMED_OUT}" ;;',
-        f'    timeout_may_run) echo "{_FILE_WRITE_CHECK_MAY_RUN}" ;;',
-        f'    *) echo "{_FILE_WRITE_VALIDATE_FAILED}" ;;',
-        "  esac",
+        f'  if [ "$check_exit" = timeout ]; then echo "{_FILE_WRITE_CHECK_TIMED_OUT}"',
+        f'  else echo "{_FILE_WRITE_VALIDATE_FAILED}"; fi',
         "  exit 3",
         "fi",
         'if [ -n "$keep" ]; then',
@@ -858,6 +821,33 @@ def _file_write_check_lines(validate_command: str, limit_s: int) -> list[str]:
         f'    say_kept; echo "{_FILE_WRITE_KEEP_NOT_REMOVED}"; exit 6',
         "  fi",
         "fi",
+    ]
+
+
+def _file_write_new_content_lines(q_b64: str) -> list[str]:
+    """Script lines that put the new content in place of the file.
+
+    *q_b64* is the content, base64 text that is quoted for the shell. The
+    lines write it to a new file in the real folder and rename that file to
+    the name of the file. A file that is already there keeps its mode and
+    owner.
+    """
+    return [
+        'tmp="$(mktemp "./.meho-write.XXXXXX")" || stop "===MEHO_WRITE_ERR:mktemp===" 2',
+        (
+            f'if ! printf %s {q_b64} | base64 -d > "$tmp"; '
+            'then stop "===MEHO_WRITE_ERR:decode===" 2; fi'
+        ),
+        'chmod 0600 "$tmp"',
+        # Keep the mode and owner of a file that is already there: the rename
+        # would otherwise leave it 0600 root:root and lock out a non-root daemon.
+        'if [ -f "$file" ]; then',
+        (
+            '  owner="$(stat -L -c %u:%g "$file")" && mode="$(stat -L -c %a "$file")" && '
+            'chown "$owner" "$tmp" && chmod "$mode" "$tmp" || stop "===MEHO_WRITE_ERR:mode===" 2'
+        ),
+        "fi",
+        'if ! mv -fT "$tmp" "$file"; then stop "===MEHO_WRITE_ERR:mv===" 2; fi',
     ]
 
 
@@ -926,9 +916,9 @@ def build_file_write_script(
     from the script itself.
 
     The validate command may run for *check_limit_s* seconds (default
-    :data:`_FILE_WRITE_CHECK_LIMIT_S`). The script ends a check that runs
-    longer, with every child process of it, and then does what it does after
-    a failed validation (:func:`_file_write_check_run_lines`). So the script
+    :data:`_FILE_WRITE_CHECK_LIMIT_S`). The script stops a check that runs
+    longer, with its process group, and then does what it does after a
+    failed validation (:func:`_file_write_check_run_lines`). So the script
     ends, and the lock is free, a few seconds after that time at the latest.
     """
     roots = LINUX_WRITE_ROOTS if write_roots is None else write_roots
@@ -956,20 +946,7 @@ def build_file_write_script(
         "fi",
     ]
     lines += _file_write_keep_lines(with_check=validate_command is not None)
-    lines += [
-        'tmp="$(mktemp "./.meho-write.XXXXXX")" || stop "===MEHO_WRITE_ERR:mktemp===" 2',
-        f'if ! printf %s {q_b64} | base64 -d > "$tmp"; then stop "===MEHO_WRITE_ERR:decode===" 2; fi',  # noqa: E501
-        'chmod 0600 "$tmp"',
-        # Keep the mode and owner of a file that is already there: the rename
-        # would otherwise leave it 0600 root:root and lock out a non-root daemon.
-        'if [ -f "$file" ]; then',
-        (
-            '  owner="$(stat -L -c %u:%g "$file")" && mode="$(stat -L -c %a "$file")" && '
-            'chown "$owner" "$tmp" && chmod "$mode" "$tmp" || stop "===MEHO_WRITE_ERR:mode===" 2'
-        ),
-        "fi",
-        'if ! mv -fT "$tmp" "$file"; then stop "===MEHO_WRITE_ERR:mv===" 2; fi',
-    ]
+    lines += _file_write_new_content_lines(q_b64)
     if validate_command is not None:
         lines += _file_write_check_lines(validate_command, check_limit_s)
     lines.append(f'echo "{_FILE_WRITE_OK}"')
@@ -1089,28 +1066,16 @@ def _file_write_sentence(template: str, lines: list[str]) -> str:
     return template.format(kept=kept)
 
 
-#: The ``error`` of the answer after a check that the script ended: a fixed
-#: sentence with no path and no text from the host.
+#: The ``error`` of the answer after a check that the script stopped at its
+#: time limit: a fixed sentence with no path and no text from the host. The
+#: script does not look for a process that left the process group of the
+#: check, so the sentence always says that one may still run.
 _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE: str = (
-    f"the check (validate_command) did not end within {_FILE_WRITE_CHECK_LIMIT_S} seconds, "
-    "so MEHO ended it and put the old content back (a new file is removed)"
-)
-
-#: The ``error`` of the answer after a check that the script ended, when the
-#: script cannot tell that no process of the check is left. A fixed sentence
-#: too.
-_FILE_WRITE_CHECK_MAY_RUN_SENTENCE: str = (
-    f"the check (validate_command) ran over its time limit of {_FILE_WRITE_CHECK_LIMIT_S} "
-    "seconds, so MEHO ended it and put the old content back (a new file is removed); MEHO "
-    "cannot tell if every process that the check started has ended, so one of them may "
+    f"the check (validate_command) did not end within its time limit of "
+    f"{_FILE_WRITE_CHECK_LIMIT_S} seconds, so MEHO sent it the stop signals and put the old "
+    "content back (a new file is removed); the check, or a process that it started, may "
     "still run on the host"
 )
-
-#: The ``error`` sentence of an ended check, by the status line of the script.
-_FILE_WRITE_ENDED_CHECK_SENTENCES: dict[str, str] = {
-    _FILE_WRITE_CHECK_TIMED_OUT: _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE,
-    _FILE_WRITE_CHECK_MAY_RUN: _FILE_WRITE_CHECK_MAY_RUN_SENTENCE,
-}
 
 #: The next step for the caller, by status line. Each one is a fixed sentence
 #: of MEHO, like the messages above.
@@ -1133,11 +1098,8 @@ def parse_file_write_output(
     ``===MEHO_WRITE_VALIDATE_FAILED===`` marker (exit 3) means the write was
     rolled back: the old content is back in place, or the new file is removed.
     ``===MEHO_WRITE_CHECK_TIMED_OUT===`` (exit 3) means the same after a check
-    that the script ended, and the answer also has the fixed ``error``
-    sentence :data:`_FILE_WRITE_CHECK_TIMED_OUT_SENTENCE`.
-    ``===MEHO_WRITE_CHECK_TIMED_OUT_MAY_RUN===`` (exit 3) means that too, and
-    that the script cannot tell that no process of the check is left: the
-    ``error`` is :data:`_FILE_WRITE_CHECK_MAY_RUN_SENTENCE`;
+    that the script stopped at its time limit, and the answer also has the
+    fixed ``error`` sentence :data:`_FILE_WRITE_CHECK_TIMED_OUT_SENTENCE`;
     ``===MEHO_WRITE_OK===`` means the write landed (and validated, when a
     validate command was supplied).
     Each status is a whole stdout line. ``backup_path`` names the backup only
@@ -1165,8 +1127,8 @@ def parse_file_write_output(
             )
     made_backup = backup and _FILE_WRITE_BACKUP_MADE in status
     backup_path = confined_path + _BACKUP_SUFFIX if made_backup else None
-    ended = [text for line, text in _FILE_WRITE_ENDED_CHECK_SENTENCES.items() if line in status]
-    if ended or _FILE_WRITE_VALIDATE_FAILED in status:
+    timed_out = _FILE_WRITE_CHECK_TIMED_OUT in status
+    if timed_out or _FILE_WRITE_VALIDATE_FAILED in status:
         rolled_back: dict[str, Any] = {
             "written": False,
             "path": confined_path,
@@ -1174,8 +1136,8 @@ def parse_file_write_output(
             "validated": False,
             "rolled_back": True,
         }
-        if ended:
-            rolled_back["error"] = ended[0]
+        if timed_out:
+            rolled_back["error"] = _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE
         return rolled_back
     if _FILE_WRITE_OK in status and exit_status in (0, None):
         return {
@@ -2054,11 +2016,11 @@ _FILE_WRITE_OP = LinuxOp(
         "rename) as root, then -- if validate_command is set -- run it and put "
         "the old content back when it fails, also with backup=false, so a bad "
         "config never stays live. "
-        f"validate_command may run for {_FILE_WRITE_CHECK_LIMIT_S} seconds: a check "
-        "that runs longer is ended with the processes it started, the old content is put "
-        "back as after a failed check, and the answer has an error sentence that says so; "
-        "when MEHO cannot tell if every process of the check has ended, that sentence says "
-        "that one may still run on the host. "
+        f"validate_command may run for {_FILE_WRITE_CHECK_LIMIT_S} seconds: MEHO sends "
+        "the stop signals to a check that runs longer and to its process group, puts the "
+        "old content back as after a failed check, and the answer has an error sentence "
+        "that says so, and that the check, or a process that it started, may still run on "
+        "the host. "
         "An existing file keeps its mode and owner (for example 0644 root:root "
         "stays 0644 root:root); a new file is created 0600, owned by root. "
         "Root runs need sudo_password (or password) in the target's Vault secret. "

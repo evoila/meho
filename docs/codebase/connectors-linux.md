@@ -713,37 +713,37 @@ without a `validate_command`.
   and the file is not changed.
 - The `validate_command` does not get the lock. A process that it leaves
   running does not hold it.
-- A `validate_command` may run for 40 seconds: the script ends a check that
-  runs longer, with the processes it started (first the normal stop signal,
-  and 5 seconds later the hard one for what still runs), puts the old content
-  back as after a failed check, and the answer has `rolled_back: true` and
-  an `error` sentence that says the check did not end in time.
-- The check reads no input, and it writes to a file of its own. When the
-  wait for the check is over, the script passes the first 65536 bytes of
-  that file on to its stderr and removes the file. So a process that the
-  check leaves running holds none of the streams of the script, and MEHO
-  gets the answer of the script while such a process still runs.
-- The script finds the processes of a check in three ways: the process
-  group of the check, the processes below the check (parent by parent), and
-  a mark in the environment of the check (`MEHO_FILE_WRITE_CHECK`, with a
-  new value for each write), which every process that the check starts
-  gets from it. The script reads `/proc` for this with bash alone. It
-  compares only, and it stores and prints nothing.
-- The `error` sentence of an ended check is the plain one only when the
-  script has the proof that no process of the check is left. The proof:
-  after the stop signals, the host has no process that started after the
-  check and whose line of parents ends at the write script, at a process
-  above the write script, or at the first process of the host. A process
-  that the check started always has such a line of parents, also one that
-  cut itself off from the check. In every other case the `error` sentence
-  says that a process of the check may still run on the host. This is also
-  the case when another new process of that kind runs on the host (for
-  example a new login), and on a host without `/proc`.
+- A `validate_command` may run for 40 seconds. The script stops a check that
+  runs longer: it sends the normal stop signal to the process group of the
+  check, and 5 seconds later the hard one to what still runs in that group.
+  Then it puts the old content back as after a failed check, and the answer
+  has `rolled_back: true` and an `error` sentence.
+- That `error` sentence always says three things: the check did not end
+  within its time limit, the old content is back, and the check, or a
+  process that it started, may still run on the host. The script does not
+  look for a process that left the process group of the check, so it never
+  says that every process has ended.
 - The script waits for the check only as long as its timer works. When the
-  timer has done all its stop attempts without the proof, also when the
-  check itself is still there, the script puts the old content back, gives
-  the sentence that a process may still run, and ends. So the lock of the
+  timer has sent both stop signals and the check is still there 1 second
+  later, the script puts the old content back and ends. So the lock of the
   host is free then.
+- The check reads no input, and it writes to a pipe of the script. A reader
+  of the script keeps the first 65536 bytes in a temporary file and drops
+  every byte after them while it is written. So that file never holds more
+  than 65536 bytes, however much the check or a process that it started
+  writes. The reader copies byte by byte (`dd`), so each byte it has read is
+  in the file at once.
+- When the check is over, the script passes the kept bytes on to its stderr
+  and removes the file. When a process that the check started still holds
+  the output open, the script waits 1 second for more output and then goes
+  on. It ends the reader, so a later write of such a process goes nowhere.
+  A process that the check leaves running holds none of the streams of the
+  script, and MEHO gets the answer of the script while such a process still
+  runs.
+- MEHO reads the output as UTF-8. Output that fills the 65536 bytes was cut
+  there, and a cut can leave the first bytes of a character without its last
+  ones. The script drops such a start of a character (it looks at the last
+  three kept bytes with `od`), so the cut leaves whole characters.
 - MEHO keeps its own `linux.file.write` calls apart.
 
 **The real folder of the file.** Right after the script has the lock, it

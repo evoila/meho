@@ -5,20 +5,11 @@
 
 These tests run the rendered write script with the local ``bash`` against a
 file under ``tmp_path``, as ``test_connectors_linux_file_write_mode.py`` does.
-The script is made for a Linux host: it uses GNU ``stat`` and ``flock``, and it
-reads ``/proc``. The tests themselves read no process list. They see that
-every process of a script has ended by a pipe that each of them holds open
-(:class:`_Watch`). Each test sets a small time limit through the script
-builder, so no test waits for the limit of the product.
-
-The script gives the plain sentence of an ended check only with the proof
-that no process of the check is left. Another new process on the test machine
-can stand in the way of that proof, when its parent is the first process of
-the machine or a process above the script. The script then gives the sentence
-that a process may still run, which is the right answer for it. A test that
-needs the proof runs its write again in that case (:func:`_run_until_proof`).
-The pipe of :class:`_Watch` is the same for every run of a test, so a process
-that any of the runs left behind still fails the test.
+The script is made for a Linux host: it uses GNU ``stat`` and ``flock``. The
+tests read no process list. They see that every process of a script has ended
+by a pipe that each of them holds open (:class:`_Watch`). Each test sets a
+small time limit through the script builder, so no test waits for the limit
+of the product.
 """
 
 from __future__ import annotations
@@ -33,7 +24,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -55,25 +46,30 @@ from tests._time_limits import wallclock_limit
 _LIMIT_S = 1
 _STOP_WAIT_S = 1
 #: The longest time the script works on a check that does not end: the time limit, the
-#: wait before the hard stop signal, and the looks after it.
-_ENDING_S = _LIMIT_S + _STOP_WAIT_S + ops_write._FILE_WRITE_CHECK_HARD_STOP_ROUNDS
+#: wait before the hard stop signal, the wait after it, and the wait for the kept output.
+_ENDING_S = (
+    _LIMIT_S
+    + _STOP_WAIT_S
+    + ops_write._FILE_WRITE_CHECK_HARD_STOP_WAIT_S
+    + ops_write._FILE_WRITE_CHECK_OUTPUT_WAIT_S
+)
 #: A script that runs longer than this did not end its check: the test fails and does not hang.
 _SCRIPT_MUST_END_S = _ENDING_S + 13
-#: How many times a test runs a write when the script has no proof (:func:`_run_until_proof`).
-_TRIES = 5
+#: The bytes of the output of a check that the script keeps.
+_CAP = ops_write._FILE_WRITE_CHECK_OUTPUT_CAP
 
 _TIMED_OUT_SENTENCE = (
-    "the check (validate_command) did not end within 40 seconds, so MEHO ended it and put "
-    "the old content back (a new file is removed)"
+    "the check (validate_command) did not end within its time limit of 40 seconds, so MEHO "
+    "sent it the stop signals and put the old content back (a new file is removed); the "
+    "check, or a process that it started, may still run on the host"
 )
-_MAY_RUN_SENTENCE = (
-    "the check (validate_command) ran over its time limit of 40 seconds, so MEHO ended it and "
-    "put the old content back (a new file is removed); MEHO cannot tell if every process that "
-    "the check started has ended, so one of them may still run on the host"
-)
-_ROLLED_BACK = {"written": False, "backup_path": None, "validated": False, "rolled_back": True}
-_TIMED_OUT_ANSWER = {**_ROLLED_BACK, "error": _TIMED_OUT_SENTENCE}
-_MAY_RUN_ANSWER = {**_ROLLED_BACK, "error": _MAY_RUN_SENTENCE}
+_TIMED_OUT_ANSWER = {
+    "written": False,
+    "backup_path": None,
+    "validated": False,
+    "rolled_back": True,
+    "error": _TIMED_OUT_SENTENCE,
+}
 #: What the error of a write says about the saved copy of the old content, when it is there.
 _KEPT_WORDS = "a file whose name starts with .meho-keep. holds the old content"
 
@@ -119,37 +115,21 @@ def _run(
     env: dict[str, str] | None = None,
     pass_fds: tuple[int, ...] = (),
 ) -> subprocess.CompletedProcess[str]:
-    """Run *script* to its end, and read its two streams to their end.
+    """Run *script* to its end, and read its two streams to their end as UTF-8.
 
     The streams are at their end only when no process holds them any more.
+    Bytes that are not UTF-8 are an error, as for the caller of the script.
     """
     return subprocess.run(
         ["bash", "-c", script],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=False,
         stdin=stdin,
         env=env,
         pass_fds=pass_fds,
         timeout=_SCRIPT_MUST_END_S,
     )
-
-
-def _run_until_proof(
-    run_write: Callable[[], subprocess.CompletedProcess[str]],
-) -> subprocess.CompletedProcess[str]:
-    """Run a write whose check does not end. Run it again when the script had no proof.
-
-    Another new process on the test machine can stand in the way of the proof
-    (module docstring). The rollback of a run leaves the folder as it was, so
-    the next run starts from the same state. A script that never gets its
-    proof fails the test after :data:`_TRIES` runs.
-    """
-    for _ in range(_TRIES):
-        proc = run_write()
-        if proc.stdout.splitlines() != ["===MEHO_WRITE_CHECK_TIMED_OUT_MAY_RUN==="]:
-            break
-    return proc
 
 
 class _Watch:
@@ -234,20 +214,14 @@ def test_a_check_that_does_not_end_is_ended_and_the_old_content_is_back(
     os.mkfifo(named_pipe)
     validate_command = "sleep 600" if check == "sleeps" else f"cat {shlex.quote(str(named_pipe))}"
     script = _script(target, "new\n", validate_command, backup=backup, limit_s=_LIMIT_S)
-    took: list[float] = []
 
-    def run_write() -> subprocess.CompletedProcess[str]:
-        started = time.monotonic()
-        try:
-            return _run(script)
-        finally:
-            took.append(time.monotonic() - started)
-
-    proc = _run_until_proof(run_write)
+    started = time.monotonic()
+    proc = _run(script)
+    took = time.monotonic() - started
 
     assert proc.returncode == 3
     assert proc.stdout.splitlines() == ["===MEHO_WRITE_CHECK_TIMED_OUT==="]
-    assert max(took) < wallclock_limit(_ENDING_S + 8)
+    assert took < wallclock_limit(_ENDING_S + 8)
     assert target.read_text() == "old\n"
     assert target.stat().st_mode & 0o777 == 0o640
     assert _names(folder) == ["app.conf"]
@@ -255,6 +229,7 @@ def test_a_check_that_does_not_end_is_ended_and_the_old_content_is_back(
         str(target), proc.stdout, proc.returncode, backup=backup, validated=True
     )
     assert result == {"path": str(target), **_TIMED_OUT_ANSWER}
+    assert "40 seconds" in result["error"]
     assert str(target) not in result["error"]
     assert folder.name not in result["error"]
 
@@ -262,8 +237,7 @@ def test_a_check_that_does_not_end_is_ended_and_the_old_content_is_back(
 def test_a_new_file_whose_check_does_not_end_is_removed(folder: Path) -> None:
     target = folder / "new.conf"
 
-    script = _script(target, "new\n", "sleep 600", backup=True, limit_s=_LIMIT_S)
-    proc = _run_until_proof(lambda: _run(script))
+    proc = _run(_script(target, "new\n", "sleep 600", backup=True, limit_s=_LIMIT_S))
     result = parse_file_write_output(
         str(target), proc.stdout, proc.returncode, backup=True, validated=True
     )
@@ -286,8 +260,7 @@ def test_a_write_to_the_host_takes_the_lock_and_runs_after_a_check_that_did_not_
     # This check passes only while another process holds the lock: the write that runs it.
     lock_is_held = f"! flock -n {shlex.quote(str(lock_file))} true"
 
-    first_script = _script(first_target, "first\n", "sleep 600", limit_s=_LIMIT_S)
-    first = _run_until_proof(lambda: _run(first_script))
+    first = _run(_script(first_target, "first\n", "sleep 600", limit_s=_LIMIT_S))
     free_after_first = _lock_is_free(lock_file)
     second = _run(_script(second_target, "second\n", lock_is_held, limit_s=_LIMIT_S))
     again = _run(_script(first_target, "again\n", lock_is_held, limit_s=_LIMIT_S))
@@ -303,7 +276,7 @@ def test_a_write_to_the_host_takes_the_lock_and_runs_after_a_check_that_did_not_
 
 
 @pytest.mark.parametrize("stop_signal", ["obeyed", "ignored"])
-def test_ending_a_check_ends_every_process_it_started(
+def test_stopping_a_check_ends_every_process_of_its_process_group(
     folder: Path, watch: _Watch, stop_signal: str
 ) -> None:
     """With the normal stop signal ignored, the hard one ends the check and its child."""
@@ -311,8 +284,7 @@ def test_ending_a_check_ends_every_process_it_started(
     target.write_text("old\n")
     ignore = "trap '' TERM; " if stop_signal == "ignored" else ""
 
-    script = _script(target, "new\n", f"{ignore}sleep 600 & wait", limit_s=_LIMIT_S)
-    proc = _run_until_proof(lambda: watch.run(script))
+    proc = watch.run(_script(target, "new\n", f"{ignore}sleep 600 & wait", limit_s=_LIMIT_S))
 
     assert proc.returncode == 3
     assert proc.stdout.splitlines() == ["===MEHO_WRITE_CHECK_TIMED_OUT==="]
@@ -321,64 +293,18 @@ def test_ending_a_check_ends_every_process_it_started(
     assert _names(folder) == ["app.conf"]
 
 
-#: A process that makes a child in a session of its own and ends, so the child has no parent
-#: among the processes of the check.
-_CHILD_IN_OWN_SESSION = f"{shlex.quote(sys.executable)} -c " + shlex.quote(
-    "import os, time; os.fork() and os._exit(0); os.setsid(); time.sleep(600)"
-)
+def _helper_in_a_session_of_its_own(pid_file: Path, then: str = "time.sleep(600)") -> str:
+    """A command that leaves a helper running outside the process group of the check.
 
-
-@pytest.mark.parametrize(
-    "validate_command",
-    [
-        pytest.param("set -m; sleep 600 & wait", id="own process group"),
-        pytest.param(
-            "trap '' TERM; set -m; sleep 600 & wait", id="own process group, stop signal ignored"
-        ),
-        pytest.param(f"{_CHILD_IN_OWN_SESSION}; sleep 600", id="own session, parent gone"),
-        pytest.param(
-            "exec env -i bash -c " + shlex.quote("set -m; sleep 600 & wait"),
-            id="own process group, no mark, below the check",
-        ),
-    ],
-)
-def test_ending_a_check_ends_a_child_that_left_its_process_group(
-    folder: Path, watch: _Watch, validate_command: str
-) -> None:
-    """The child is gone when the script has ended, and the answer names the time limit."""
-    target = folder / "app.conf"
-    target.write_text("old\n")
-
-    script = _script(target, "new\n", validate_command, limit_s=_LIMIT_S)
-    proc = _run_until_proof(lambda: watch.run(script))
-    result = parse_file_write_output(
-        str(target), proc.stdout, proc.returncode, backup=False, validated=True
-    )
-
-    assert proc.returncode == 3
-    assert proc.stdout.splitlines() == ["===MEHO_WRITE_CHECK_TIMED_OUT==="]
-    assert watch.all_ended()
-    assert result == {"path": str(target), **_TIMED_OUT_ANSWER}
-    assert "40 seconds" in result["error"]
-    assert target.read_text() == "old\n"
-    assert _names(folder) == ["app.conf"]
-
-
-def _helper_that_cuts_itself_off(pid_file: Path) -> str:
-    """A command that leaves a helper running which the write script cannot find.
-
-    The command starts with an empty environment, so the helper has no mark of
-    the check. It makes a child and ends. The child is the helper: it moves to
+    The command makes a child and ends. The child is the helper: it moves to
     a session and a process group of its own, writes its pid to *pid_file*
-    and sleeps. Its output is what it got from the check: no redirect.
+    and runs *then*. Its output is what it got from the check: no redirect.
     """
     code = (
         "import os, sys, time; os.fork() and os._exit(0); os.setsid(); "
-        "open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(600)"
+        f"open(sys.argv[1], 'w').write(str(os.getpid())); {then}"
     )
-    return (
-        f"env -i {shlex.quote(sys.executable)} -c {shlex.quote(code)} {shlex.quote(str(pid_file))}"
-    )
+    return f"{shlex.quote(sys.executable)} -c {shlex.quote(code)} {shlex.quote(str(pid_file))}"
 
 
 def _end_process(pid_file: Path) -> None:
@@ -391,7 +317,7 @@ def _end_process(pid_file: Path) -> None:
 def test_the_caller_gets_the_answer_while_a_helper_of_the_check_still_runs(
     tmp_path: Path, folder: Path, watch: _Watch, lock_file: Path
 ) -> None:
-    """The check and its helper write to a file of the script, not to the streams of the caller.
+    """The check and its helper write to a pipe of the script, not to the streams of the caller.
 
     The test reads both streams of the script to their end, as the caller of
     the script does. So it gets the answer only when no process holds them.
@@ -401,7 +327,7 @@ def test_the_caller_gets_the_answer_while_a_helper_of_the_check_still_runs(
     helper_pid_file = tmp_path / "helper.pid"
     validate_command = (
         "echo the check says this; echo the check warns of this >&2; "
-        f"{_helper_that_cuts_itself_off(helper_pid_file)}; sleep 600"
+        f"{_helper_in_a_session_of_its_own(helper_pid_file)}; sleep 600"
     )
 
     try:
@@ -413,13 +339,13 @@ def test_the_caller_gets_the_answer_while_a_helper_of_the_check_still_runs(
         )
 
         assert proc.returncode == 3
-        assert proc.stdout.splitlines() == ["===MEHO_WRITE_CHECK_TIMED_OUT_MAY_RUN==="]
-        assert result == {"path": str(target), **_MAY_RUN_ANSWER}
-        assert "40 seconds" in result["error"]
+        assert proc.stdout.splitlines() == ["===MEHO_WRITE_CHECK_TIMED_OUT==="]
+        assert result == {"path": str(target), **_TIMED_OUT_ANSWER}
+        assert "may still run on the host" in result["error"]
         assert str(target) not in result["error"]
         # Well inside the 60 seconds that MEHO waits for the script.
         assert took < wallclock_limit(_ENDING_S + 8)
-        # The script read the output of the check from the file and passed it on.
+        # The script kept the output of the check and passed it on.
         assert proc.stderr.splitlines() == ["the check says this", "the check warns of this"]
         assert target.read_text() == "old\n"
         assert _names(folder) == ["app.conf"]
@@ -434,35 +360,119 @@ def test_the_caller_gets_the_answer_while_a_helper_of_the_check_still_runs(
     assert watch.all_ended()
 
 
-def test_a_helper_without_the_mark_in_a_group_of_its_own_gives_the_sentence_that_it_may_run(
-    tmp_path: Path, folder: Path, watch: _Watch
+def test_a_check_that_passes_and_leaves_a_helper_running_is_a_written_file(
+    tmp_path: Path, folder: Path, watch: _Watch, lock_file: Path
 ) -> None:
-    """The check itself keeps its mark and its process group until the script ends it."""
+    """The helper holds the output of the check open: the script waits a moment and goes on."""
     target = folder / "app.conf"
     target.write_text("old\n")
     helper_pid_file = tmp_path / "helper.pid"
-    check_has_mark = tmp_path / "check-has-mark"
     validate_command = (
-        f'[ -z "${{MEHO_FILE_WRITE_CHECK:-}}" ] || : > {shlex.quote(str(check_has_mark))}; '
-        f"{_helper_that_cuts_itself_off(helper_pid_file)}; sleep 600"
+        f"echo the check says this; {_helper_in_a_session_of_its_own(helper_pid_file)}"
     )
 
     try:
-        proc = watch.run(_script(target, "new\n", validate_command, limit_s=_LIMIT_S))
+        started = time.monotonic()
+        proc = watch.run(_script(target, "new\n", validate_command, limit_s=600))
+        took = time.monotonic() - started
         result = parse_file_write_output(
             str(target), proc.stdout, proc.returncode, backup=False, validated=True
         )
 
-        assert check_has_mark.exists()
-        assert proc.returncode == 3
-        assert proc.stdout.splitlines() == ["===MEHO_WRITE_CHECK_TIMED_OUT_MAY_RUN==="]
-        assert result == {"path": str(target), **_MAY_RUN_ANSWER}
-        assert target.read_text() == "old\n"
-        assert _names(folder) == ["app.conf"]
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.splitlines() == ["===MEHO_WRITE_OK==="]
+        assert result["written"] is True
+        assert took < wallclock_limit(ops_write._FILE_WRITE_CHECK_OUTPUT_WAIT_S + 8)
+        assert proc.stderr.splitlines() == ["the check says this"]
+        assert target.read_text() == "new\n"
         assert helper_pid_file.read_text()
         assert not watch.all_ended(wait_s=0)
+        assert _lock_is_free(lock_file)
     finally:
         _end_process(helper_pid_file)
+    assert watch.all_ended()
+
+
+def test_the_kept_output_stays_at_its_limit_while_a_check_and_its_helper_write_far_more(
+    tmp_path: Path, folder: Path, watch: _Watch
+) -> None:
+    """The script drops what is over the limit while it is written.
+
+    The check writes far more than the limit and starts a helper that writes
+    without an end. Then the check stores the size of each file in the
+    temporary folder of the "host", and ends.
+    """
+    target = folder / "app.conf"
+    target.write_text("old\n")
+    host_tmp = tmp_path / "host-tmp"
+    host_tmp.mkdir()
+    sizes_file = tmp_path / "sizes"
+    helper_pid_file = tmp_path / "helper.pid"
+    writes_on = "[os.write(1, b'y' * 4096) for _ in iter(int, 1)]"
+    a_lot = f"head -c {20 * _CAP} /dev/zero | tr '\\0' x"
+    validate_command = (
+        f"{a_lot}; {_helper_in_a_session_of_its_own(helper_pid_file, then=writes_on)}; {a_lot}; "
+        f"stat -c %s {shlex.quote(str(host_tmp))}/* > {shlex.quote(str(sizes_file))}"
+    )
+    env = {**os.environ, "TMPDIR": str(host_tmp)}
+
+    try:
+        started = time.monotonic()
+        proc = watch.run(_script(target, "new\n", validate_command, limit_s=600), env=env)
+        took = time.monotonic() - started
+        result = parse_file_write_output(
+            str(target), proc.stdout, proc.returncode, backup=False, validated=True
+        )
+
+        assert proc.returncode == 0
+        assert proc.stdout.splitlines() == ["===MEHO_WRITE_OK==="]
+        assert result["written"] is True
+        assert took < wallclock_limit(10)
+        # One file in the temporary folder: the kept output. It is full, and not larger.
+        assert sizes_file.read_text().split() == [str(_CAP)]
+        assert proc.stderr == "x" * _CAP
+        assert _names(host_tmp) == []
+        assert target.read_text() == "new\n"
+        assert helper_pid_file.read_text()
+        # The helper ended by itself: its next write went nowhere.
+        assert watch.all_ended()
+    finally:
+        _end_process(helper_pid_file)
+
+
+@pytest.mark.parametrize(
+    ("one_byte_chars", "last_char", "kept"),
+    [
+        pytest.param(_CAP - 1, "\u00e9", False, id="2 bytes, 1 kept"),
+        pytest.param(_CAP - 2, "\u00e9", True, id="2 bytes, all kept"),
+        pytest.param(_CAP - 1, "\u20ac", False, id="3 bytes, 1 kept"),
+        pytest.param(_CAP - 2, "\u20ac", False, id="3 bytes, 2 kept"),
+        pytest.param(_CAP - 3, "\u20ac", True, id="3 bytes, all kept"),
+        pytest.param(_CAP - 3, "\U0001f600", False, id="4 bytes, 3 kept"),
+        pytest.param(_CAP - 4, "\U0001f600", True, id="4 bytes, all kept"),
+    ],
+)
+def test_output_that_is_cut_inside_a_character_reaches_the_caller_as_whole_characters(
+    folder: Path, watch: _Watch, one_byte_chars: int, last_char: str, kept: bool
+) -> None:
+    """The caller reads the output as UTF-8 and gets the result of the write."""
+    target = folder / "app.conf"
+    target.write_text("old\n")
+    last_char_bytes = "".join(f"\\{byte:03o}" for byte in last_char.encode())
+    validate_command = (
+        f"head -c {one_byte_chars} /dev/zero | tr '\\0' a; printf '{last_char_bytes}'; echo more"
+    )
+
+    proc = watch.run(_script(target, "new\n", validate_command, limit_s=600))
+    result = parse_file_write_output(
+        str(target), proc.stdout, proc.returncode, backup=False, validated=True
+    )
+
+    assert proc.returncode == 0
+    assert proc.stdout.splitlines() == ["===MEHO_WRITE_OK==="]
+    assert result["written"] is True
+    assert proc.stderr == "a" * one_byte_chars + (last_char if kept else "")
+    assert target.read_text() == "new\n"
     assert watch.all_ended()
 
 
@@ -476,7 +486,7 @@ _STOP_SIGNALS_DO_NOTHING = {
 def test_a_check_that_cannot_be_stopped_does_not_keep_the_lock_of_the_host(
     tmp_path: Path, folder: Path, watch: _Watch, lock_file: Path
 ) -> None:
-    """The script stops waiting for the check when its timer has done all its stop attempts."""
+    """The script ends its wait for the check when its timer has done all its stop attempts."""
     target = folder / "app.conf"
     target.write_text("old\n")
     other_target = folder / "other.conf"
@@ -495,8 +505,8 @@ def test_a_check_that_cannot_be_stopped_does_not_keep_the_lock_of_the_host(
         second = _run(_script(other_target, "second\n", "true", limit_s=_LIMIT_S))
 
         assert proc.returncode == 3
-        assert proc.stdout.splitlines() == ["===MEHO_WRITE_CHECK_TIMED_OUT_MAY_RUN==="]
-        assert result == {"path": str(target), **_MAY_RUN_ANSWER}
+        assert proc.stdout.splitlines() == ["===MEHO_WRITE_CHECK_TIMED_OUT==="]
+        assert result == {"path": str(target), **_TIMED_OUT_ANSWER}
         assert took < wallclock_limit(_ENDING_S + 8)
         assert target.read_text() == "old\n"
         # The check still runs, and the next write to the host is not refused for the lock.
@@ -613,34 +623,28 @@ def test_old_content_that_cannot_be_put_back_after_an_ended_check_is_the_restore
 
 
 def test_the_time_limit_leaves_time_for_the_rollback_inside_the_wait_for_the_script() -> None:
-    """Lock wait, time limit and both stop waits end 8 seconds before MEHO stops waiting."""
+    """The waits of the longest script run end 8 seconds before MEHO stops waiting."""
     call_wait_s = inspect.signature(run_remote_bash_with_sudo).parameters["timeout"].default
     longest_script_s = (
         ops_write._FILE_WRITE_LOCK_WAIT_S
         + ops_write._FILE_WRITE_CHECK_LIMIT_S
         + ops_write._FILE_WRITE_CHECK_STOP_WAIT_S
-        + ops_write._FILE_WRITE_CHECK_HARD_STOP_ROUNDS
+        + ops_write._FILE_WRITE_CHECK_HARD_STOP_WAIT_S
+        + ops_write._FILE_WRITE_CHECK_OUTPUT_WAIT_S
     )
 
     assert ops_write._FILE_WRITE_CHECK_LIMIT_S == 40
     assert longest_script_s <= call_wait_s - 8
 
 
-@pytest.mark.parametrize(
-    ("status_line", "answer"),
-    [
-        ("===MEHO_WRITE_CHECK_TIMED_OUT===", _TIMED_OUT_ANSWER),
-        ("===MEHO_WRITE_CHECK_TIMED_OUT_MAY_RUN===", _MAY_RUN_ANSWER),
-    ],
-)
 @pytest.mark.asyncio
-async def test_the_handler_uses_the_time_limit_of_the_product_and_answers_with_the_sentence(
-    status_line: str, answer: dict[str, object]
-) -> None:
+async def test_the_handler_uses_the_time_limit_of_the_product_and_answers_with_the_sentence() -> (
+    None
+):
     connector = LinuxSshConnector()
     target = MagicMock()
     target.name = "host-a"
-    proc = MagicMock(stdout=f"{status_line}\n", stderr="", exit_status=3)
+    proc = MagicMock(stdout="===MEHO_WRITE_CHECK_TIMED_OUT===\n", stderr="", exit_status=3)
     secret = {"username": "root", "sudo_password": "not-a-real-sudo-pass"}
     with (
         patch.object(connector, "_resolve_secret", AsyncMock(return_value=secret)),
@@ -657,7 +661,7 @@ async def test_the_handler_uses_the_time_limit_of_the_product_and_answers_with_t
 
     script = run_script.await_args.args[2]
     assert "\n  sleep 40\n" in script
-    assert result == {"path": "/etc/app/conf.yaml", **answer}
+    assert result == {"path": "/etc/app/conf.yaml", **_TIMED_OUT_ANSWER}
     jsonschema.validate(result, ops_write._FILE_WRITE_OP.response_schema)
 
 
@@ -665,7 +669,8 @@ def test_the_description_says_the_time_limit_and_the_wait_for_the_lock() -> None
     description = ops_write._FILE_WRITE_OP.description
 
     assert "validate_command may run for 40 seconds" in description
-    assert "one may still run on the host" in description
+    assert "sends the stop signals to a check that runs longer" in description
+    assert "the check, or a process that it started, may still run on the host" in description
     assert "waits up to 5 seconds for the lock of the host" in description
 
 

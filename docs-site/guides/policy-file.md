@@ -189,11 +189,11 @@ routing:
 - A change of rights (for example a policy import) is not routed. Another
   admin approves it, as today.
 
-When a change starts to wait, MEHO stores the groups that may approve it.
-The approvals page shows "Who can approve", and the **For you** tab lists
-the changes you may approve. A person outside the stored groups gets one
-sentence that names who may approve. A change that started to wait before
-the setting was on keeps today's rule.
+When a change starts to wait, MEHO stores the groups of the routing
+entries that fit. They do not decide who may approve, and the web console
+does not show them. The request window shows "Who can approve" by the one
+approve rule (see
+[Who may approve](approvals-and-break-glass.md#who-may-approve)).
 
 ### The install's routing is a floor
 
@@ -745,14 +745,8 @@ meho policy explain --request <request-id>
 - `--file` asks with a policy file that is not imported. The file takes
   the place of your stored policy. It needs `CUSTOM_POLICY` or `POLICY_CLASSIFICATION`.
 - `--request` shows the rule stored on an approval request, and the
-  groups that may approve it. The groups stored on the request count only
-  while `CUSTOM_POLICY` or `POLICY_APPROVER_ROUTING` is on. With routing
-  on, the install's routing as it is now narrows them, as at the approve
-  click. With both off, explain
-  shows today's groups, the same groups the approve check uses.
-- With routing on, "Who may approve" names the routing entries that fit,
-  the install's first. "Install's floor" names the install's entry: a
-  tenant's routing can only narrow it.
+  roles that may approve it. It is the list the request window of the web
+  console shows for that request.
 
 Good to know:
 
@@ -783,9 +777,16 @@ Good to know:
     login may do the write.
   - `idempotency_key`: another waiting call holds the same idempotency
     key.
-- Who may approve is a list of **MEHO group kinds** (`MEHO-Operators`,
-  `MEHO-Admins`, ...). These are not the names of the login groups of
-  your install. Each login group is bound to one of these kinds.
+- Who may approve is a list of **roles**, the lowest first: `Operator`,
+  `Admin`, `Platform Admin`. It comes from the one approve rule and the
+  stricter `approvals` entries of your stored policy files, at the level
+  the call counts as (a raise can lift it above the operation's own
+  level). The rule in brackets is the rule that sets the lowest role.
+  The `routing` section plays no part. An agent or service login with
+  nobody known behind it needs an Admin at every level.
+- For some operations the answer depends on the values of the call, for
+  example a change of a login's rights. explain asks without the values,
+  so it names no role there and says so.
 - explain works with `CUSTOM_POLICY` and `POLICY_ENGINE_SHADOW` off. It
   then shows today's
   answer only.
@@ -798,7 +799,7 @@ operation that a file makes always wait:
 
 ```text
 Answer: wait (today's checks decide)
-Who may approve: MEHO-Operators, MEHO-Admins (rule: default)
+Who may approve: Operator, Admin, Platform Admin (rule: approve:operator_up_to_dangerous)
 Today: needs-approval: <today's reason>
 Risk level: caution, always waits: yes, category: compute
   matched file:classifications[0]

@@ -18,6 +18,7 @@ from sqlalchemy import delete, update
 from meho_backplane.auth.operator import PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, Target, TenantPolicy
+from meho_backplane.operations.run_approval_notes import target_gone_note
 from meho_backplane.operations.run_approval_schemas import RunApprovalCreate, RunApprovalEntry
 from meho_backplane.operations.run_approvals import (
     RunApprovalGroupError,
@@ -232,6 +233,32 @@ async def test_a_pending_run_whose_target_is_gone_is_turned_down_with_the_destru
 
     admin = _operator(sub="admin-approver", kind=PrincipalKind.USER, role=TenantRole.TENANT_ADMIN)
     assert (await service.revoke(admin, read.id, None)).status == "revoked"
+
+
+@pytest.mark.asyncio
+async def test_the_card_says_that_a_named_target_is_gone_and_the_list_cannot_be_approved() -> None:
+    """The note is not worked out as if the entry named no target; the approve refuses the list."""
+    await _seed_rights_op()
+    target = await _target("rights-box-07")
+    service = RunApprovalService()
+    entry = RunApprovalEntry(connector_id=_CONNECTOR, op_id=_RIGHTS_OP, target_id=target.id)
+    read = await service.request(_operator(), _ask(entry))
+    assert read.entries_that_wait == []
+    async with get_sessionmaker()() as session:
+        await session.execute(delete(Target).where(Target.id == target.id))
+        await session.commit()
+
+    shown = await service.get(read.tenant_id, read.id)
+
+    (note,) = shown.entries_that_wait or []
+    assert (note.entry, note.op_id) == (0, _RIGHTS_OP)
+    assert note.reason == target_gone_note(target.id)
+    assert f"target {target.id} was not found in this tenant: it is gone" in note.reason
+    assert "This list cannot be approved" in note.reason
+    admin = _operator(sub="admin-approver", kind=PrincipalKind.USER, role=TenantRole.TENANT_ADMIN)
+    with pytest.raises(RunApprovalValidationError, match="was not found in this tenant"):
+        await service.approve(admin, read.id)
+    assert (await service.get(read.tenant_id, read.id)).status == "pending"
 
 
 @pytest.mark.asyncio

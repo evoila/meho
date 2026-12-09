@@ -39,7 +39,6 @@ const (
 	reasonNoApprovalAccess = "no_approval_access"
 	reasonNotAPerson       = "not_a_person"
 	reasonNotPending       = "not_pending"
-	reasonNotRouted        = "not_routed"
 )
 
 // roleMayNotApproveLevel is the reason of a refusal by the approve rule,
@@ -124,15 +123,13 @@ func approveRightText(may *bool, reason *string) string {
 	case reasonRoleTooLow:
 		return "no, the operation needs a higher role than yours"
 	case reasonRightsChange:
-		return "no, it is a change of rights: approve this change of rights in the web console"
+		return "no, it is a change of rights: your role may not approve it, or it needs a click in the web console"
 	case reasonNoApprovalAccess:
 		return "no, your role cannot decide approval requests"
 	case reasonNotAPerson:
 		return "no, only a person can approve"
 	case reasonNotPending:
 		return "no, the request is not pending"
-	case reasonNotRouted:
-		return "no, approvals of this change go to other login groups (the web interface names them)"
 	default:
 		return "no (" + *reason + ")"
 	}

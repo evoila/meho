@@ -66,6 +66,7 @@ __all__ = [
     "approve_right",
     "approve_right_any_status",
     "decide_refusal",
+    "refusal_when_change_cannot_run",
     "self_approval_confirmation",
 ]
 
@@ -195,6 +196,35 @@ def approve_right_any_status(
     goes to the same people as its first message.
     """
     return _right(operator, request, policy, check_pending=False)
+
+
+#: The refusals the approve gives before it reads anything of the request.
+_BEFORE_THE_REQUEST: frozenset[ApproveRightReason] = frozenset(
+    {
+        ApproveRightReason.NOT_A_PERSON,
+        ApproveRightReason.NO_APPROVAL_ACCESS,
+        ApproveRightReason.NOT_PENDING,
+    }
+)
+
+
+def refusal_when_change_cannot_run(right: ApproveRight, refusal: str) -> ApproveRight:
+    """The refusal *right* with the text *refusal*, for a change that cannot run any more.
+
+    *right* is the answer of :func:`approve_right` for a person it refuses.
+    *refusal* is the stored refusal of
+    :func:`~meho_backplane.operations.approval_deciders.who_may_decide`:
+    the approve refuses every person with that text. So the sign shows it
+    and names no approver, where the refusal of the role check would send
+    the person to a role that cannot approve either. An answer that allows
+    the person stays as it is (the caller shows the refusal next to it: the
+    person can still reject). So does a refusal the approve gives before it
+    reads the request: a machine login, no approval access, a request that
+    is not pending.
+    """
+    if right.may_approve or right.reason in _BEFORE_THE_REQUEST:
+        return right
+    return _refused(right.reason, refusal)
 
 
 def decide_refusal(operator: Operator) -> ApproveRight | None:

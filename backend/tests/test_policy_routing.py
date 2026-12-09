@@ -49,7 +49,6 @@ from meho_backplane.policy.routing import (
     routes_from_documents,
     routing_mistakes,
     today_kinds,
-    who_can_approve,
 )
 from meho_backplane.policy.service import _routing_diff, build_plan, export_policy
 from meho_backplane.policy.validate import KnownOp, check_document
@@ -824,16 +823,3 @@ async def test_with_the_switch_off_stored_kinds_are_not_checked(
     approved = await _approve(request_id, _person(_OTHER))
 
     assert approved.status == ApprovalRequestStatus.APPROVED.value
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_who_can_approve_names_the_groups() -> None:
-    await _store_policy(_NETWORK_ONLY_ADMINS)
-    row = await _load(await _park("caution"))
-
-    assert who_can_approve(row.approver_roles) == "Members of MEHO-Admins."
-    assert who_can_approve(None) is None
-    assert who_can_approve([]) == (
-        "Nobody: no group may approve this change, so it waits until it expires."
-    )

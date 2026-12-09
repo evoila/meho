@@ -1885,7 +1885,13 @@ def _check_answer(line: Line, reply: Reply, key: str) -> Line:
         line.fail(f"expected {line.expected['answer']}, got {line.got['answer']} {code}".strip())
     shown = body.get("approvers")
     if isinstance(shown, dict):
-        shown = shown.get("groups")
+        # Explain names the roles of the approve rule; the cases name group kinds.
+        roles = shown.get("roles")
+        shown = (
+            [GROUP_OF_ROLE.get(r, r) if isinstance(r, str) else r for r in roles]
+            if isinstance(roles, list)
+            else None
+        )
     if "approvers" in line.expected and line.got["answer"] == "wait":
         if not isinstance(shown, list):
             line.fail("the answer shows no list of who may approve")

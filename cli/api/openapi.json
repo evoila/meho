@@ -38477,32 +38477,33 @@
       },
       "ExplainApprovers": {
         "properties": {
-          "groups": {
+          "roles": {
             "items": {
               "type": "string"
             },
             "type": "array",
-            "title": "Groups"
+            "title": "Roles",
+            "description": "The roles that may approve, the lowest first: Operator, Admin, Platform Admin. Empty when no role may approve it, and when the answer depends on the values of the call; `reason` then says which."
           },
           "rule": {
             "type": "string",
             "nullable": true,
             "title": "Rule",
-            "description": "default, rights_change, or the routing entries that fit, the install's first, such as install:routing[0], tenant:routing[1]. category_not_stored when MEHO does not know the category the install's policy gives the change (it gives it two categories, or a waiting request started before MEHO stored it) and an install entry that matches on a category could fit it; then no group may approve it. Null for a caller who is not a tenant admin or a platform admin."
+            "description": "The rule that sets the lowest role, such as approve:operator_up_to_dangerous, approve:admin_all, approve:stricter_level, approve:stricter_operation, approve:rights_change, approve:rights_of_a_login or approve:operation_role. Null when `roles` is empty for another reason than a rule."
           },
-          "floor": {
+          "reason": {
             "type": "string",
             "nullable": true,
-            "title": "Floor",
-            "description": "The install's routing entry that fits, such as install:routing[0]. It is a floor: a tenant's routing can only narrow it. For a waiting request it is the install's routing as it is now, as at the approve click. Null when no install entry fits, and for a caller who is not a tenant admin or a platform admin."
+            "title": "Reason",
+            "description": "Why `roles` is empty: the refusal the approve gives every person, or that the answer depends on the values of the call. Null when a role may approve."
           }
         },
         "type": "object",
         "required": [
-          "groups"
+          "roles"
         ],
         "title": "ExplainApprovers",
-        "description": "The login groups that may approve another person's call, and the rule that says so."
+        "description": "The roles that may approve the request of the call, and the rule that says so.\n\nThe list of the one approve rule and the role rules next to it, for a\nsecond person who approves with a click in the web console\n(:func:`~meho_backplane.operations.approval_deciders.deciders_of`). The\nweb console shows the same list for the same request."
       },
       "ExplainAsker": {
         "properties": {
@@ -44789,7 +44790,7 @@
           "reason": {
             "type": "string",
             "title": "Reason",
-            "description": "Why each call of this entry waits for a person."
+            "description": "Why each call of this entry waits for a person, or that the target the entry names is gone and the list cannot be approved."
           }
         },
         "type": "object",
@@ -44800,7 +44801,7 @@
           "reason"
         ],
         "title": "RunApprovalWaitNote",
-        "description": "An entry the run approval never covers; each of its calls waits for a person.\n\nThe list keeps the entry (the request is not refused), and this note\nsays so to the add-on that asks and to the person who approves."
+        "description": "An entry the run approval never covers; each of its calls waits for a person.\n\nThe list keeps the entry (the request is not refused), and this note\nsays so to the add-on that asks and to the person who approves. An\nentry whose named target is gone gets a note too: it says that the\ntarget is gone and that the list cannot be approved."
       },
       "RunCompletedResponse": {
         "properties": {

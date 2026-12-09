@@ -533,6 +533,15 @@ class FakeInstall:
     def approvers(self, level: str, column: str) -> list[str]:
         return cases_module._approvers(PLAN, level, _relation_kind(column))
 
+    def approver_roles(self, level: str, column: str) -> list[str]:
+        """The roles explain names for a request at *level*: the plan's, the lowest first."""
+        relation = _relation_kind(column)
+        return [
+            row["role"]
+            for row in PLAN["approve"]
+            if row["level"] == level and row[relation] == "yes"
+        ]
+
     def decide(self, level: str, column: str, login: str, op_id: str) -> tuple[str, str]:
         """The answer and its rule: the plan's cell, with the fake's own rule names.
 
@@ -743,8 +752,7 @@ class FakeInstall:
         answer = _answer(level, column)
         reply: dict[str, Any] = {"status": "ok", "answer": answer}
         if answer == "wait":
-            groups = [f"MEHO-{g}" for g in self.approvers(level, column)]
-            reply["approvers"] = {"groups": groups, "rule": "default"}
+            reply["approvers"] = {"roles": self.approver_roles(level, column), "rule": None}
         return reply
 
     def approval(self, request: str, reader: str) -> tuple[int, Any]:

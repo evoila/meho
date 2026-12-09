@@ -103,7 +103,6 @@ __all__ = [
     "stamp_approver_set",
     "stored_kinds",
     "today_kinds",
-    "who_can_approve",
 ]
 
 #: ``approver_rule`` when no routing entry fits: today's rule.
@@ -406,22 +405,6 @@ def group_names(kinds: Sequence[str]) -> str:
     if len(names) <= 1:
         return "".join(names)
     return ", ".join(names[:-1]) + f" or {names[-1]}"
-
-
-def who_can_approve(approver_roles: Any) -> str | None:
-    """The "Who can approve" text of the web interface, or ``None``.
-
-    ``None`` while the switch is off, or when the request has no stored
-    group kinds (today's rule).
-    """
-    if not routing_enabled():
-        return None
-    kinds = stored_kinds(approver_roles)
-    if kinds is None:
-        return None
-    if not kinds:
-        return "Nobody: no group may approve this change, so it waits until it expires."
-    return f"Members of {group_names(kinds)}."
 
 
 def routing_refusal(

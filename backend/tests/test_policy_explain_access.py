@@ -9,10 +9,10 @@
 * The made-up login of a what-if question: no grant can name it, and the
   question never reads the grants of the real caller or of a hosted agent
   that acts for the caller.
-* ``request_id``: the groups stored on a request count only while
-  ``POLICY_APPROVER_ROUTING`` is on, as in the approve check.
-* A stored routing that is not valid: explain answers 409 with its
-  sentence; the preview still answers, with ``approvers: null``.
+* ``request_id``: the roles the approve check lets approve the request.
+  The group kinds that approver routing stored on it change nothing.
+* A stored routing that is not valid does not stop explain: who may
+  approve comes from the one approve rule, which reads no routing.
 
 Drives the production ``meho_backplane.main:app``. DB is the autouse
 per-test SQLite + ``alembic upgrade head``.
@@ -154,11 +154,15 @@ def _me(op_id: str) -> dict[str, Any]:
 
 def _paths(body: dict[str, Any]) -> list[str]:
     """Every place in the policy the answer names."""
-    found = [entry["path"] for entry in body["classification"]["entries"]]
-    if body["approvers"] and body["approvers"]["rule"]:
-        found.append(body["approvers"]["rule"])
-    return found
+    return [entry["path"] for entry in body["classification"]["entries"]]
 
+
+#: Who may approve another person's ``caution`` call by the default approve table.
+_BY_THE_APPROVE_RULE: dict[str, Any] = {
+    "roles": ["Operator", "Admin", "Platform Admin"],
+    "rule": "approve:operator_up_to_dangerous",
+    "reason": None,
+}
 
 # ---------------------------------------------------------------------------
 # Who sees the policy
@@ -203,7 +207,9 @@ async def test_only_an_admin_sees_the_policy_entries(
         }
         assert _paths(body) == []
     operator_body = operator.json()
-    assert operator_body["approvers"] == {"groups": ["MEHO-Admins"], "rule": None, "floor": None}
+    # Who may approve is no entry of the policy: everyone sees the roles and the rule.
+    assert operator_body["approvers"] == _BY_THE_APPROVE_RULE
+    assert admin["approvers"] == _BY_THE_APPROVE_RULE
     assert "evaluator" not in operator_body
 
 
@@ -302,9 +308,10 @@ async def _waiting_request(embedding: AsyncMock) -> str:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("routing", [False, True])
-async def test_a_request_shows_the_groups_the_approve_check_uses(
+async def test_a_request_shows_the_roles_the_approve_check_uses(
     client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, routing: bool
 ) -> None:
+    """The request holds stored group kinds (only Admins). They change nothing."""
     request_id = await _waiting_request(embedding)
     if routing:
         _switches(monkeypatch, "POLICY_APPROVER_ROUTING")
@@ -312,15 +319,7 @@ async def test_a_request_shows_the_groups_the_approve_check_uses(
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         body = _ask(client, _token(key), request_id=request_id).json()
-    approvers = body["request"]["approvers"]
-    if routing:
-        assert approvers == {"groups": ["MEHO-Admins"], "rule": "tenant:routing[0]", "floor": None}
-    else:
-        assert approvers == {
-            "groups": ["MEHO-Operators", "MEHO-Admins"],
-            "rule": "default",
-            "floor": None,
-        }
+    assert body["request"]["approvers"] == _BY_THE_APPROVE_RULE
 
 
 # ---------------------------------------------------------------------------
@@ -331,7 +330,7 @@ _BAD_ROUTING: dict[str, Any] = {"policy": "v1", "routing": "everyone"}
 
 
 @pytest.mark.asyncio
-async def test_a_stored_routing_that_is_not_valid_is_409(
+async def test_a_stored_routing_that_is_not_valid_does_not_stop_explain(
     client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _switches(monkeypatch, "POLICY_APPROVER_ROUTING")
@@ -340,18 +339,14 @@ async def test_a_stored_routing_that_is_not_valid_is_409(
     key = make_rsa_keypair("kid-explacc-badroute")
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
-        stored = _ask(client, _token(key), **_me(_CAUTION))
-        _switches(monkeypatch, "POLICY_CLASSIFICATION")
-        classified = _ask(client, _token(key), **_me(_CAUTION))
-    for resp in (stored, classified):
-        assert resp.status_code == 409, resp.text
-        detail = resp.json()["detail"]
-        assert detail.startswith("The stored routing is not valid"), detail
-        assert "`routing` must be a list" in detail
+        stored = _ask(client, _token(key, sub="op-a", tenant_role="operator"), **_me(_CAUTION))
+    assert stored.status_code == 200, stored.text
+    assert stored.json()["answer"] == "wait"
+    assert stored.json()["approvers"] == _BY_THE_APPROVE_RULE
 
 
 @pytest.mark.asyncio
-async def test_a_request_with_an_install_routing_that_is_not_valid_is_409(
+async def test_a_request_with_an_install_routing_that_is_not_valid_names_its_approvers(
     client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     request_id = await _waiting_request(embedding)
@@ -361,5 +356,5 @@ async def test_a_request_with_an_install_routing_that_is_not_valid_is_409(
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         resp = _ask(client, _token(key), request_id=request_id)
-    assert resp.status_code == 409, resp.text
-    assert "`routing` must be a list" in resp.json()["detail"]
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["request"]["approvers"] == _BY_THE_APPROVE_RULE

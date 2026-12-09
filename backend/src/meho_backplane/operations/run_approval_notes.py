@@ -18,6 +18,12 @@ read that returns no secret value runs at once and gets no note. A read that hid
 values unless the call has ``reveal_secret`` (``vault.kv.read``) gets a note
 about those calls only: over a token, the command line or MCP such a call is
 refused and makes no approval request, and from the web console it waits.
+
+An entry that names a target MEHO no longer finds gets a note of its own:
+the target is gone, and the list cannot be approved. The approve refuses
+such a list (``_entry_target`` in
+:mod:`~meho_backplane.operations.run_approvals`), so the note never
+describes the entry as if it had no target.
 """
 
 from __future__ import annotations
@@ -40,7 +46,15 @@ from meho_backplane.operations.service_grants import (
     only_uses_credential,
 )
 
-__all__ = ["wait_notes", "with_wait_notes"]
+__all__ = ["target_gone_note", "wait_notes", "with_wait_notes"]
+
+
+def target_gone_note(target_id: uuid.UUID) -> str:
+    """The note for an entry whose named target MEHO no longer finds."""
+    return (
+        f"target {target_id} was not found in this tenant: it is gone. This list cannot "
+        "be approved. Revoke this request and ask again with a target that exists"
+    )
 
 
 async def wait_notes(
@@ -68,10 +82,14 @@ async def wait_notes(
         )
         stored_class = getattr(descriptor, "op_class", None) if descriptor is not None else None
         reason = None
-        if descriptor is not None:
+        target = await _named_target(tenant_id, entry)
+        if entry.target_id is not None and target is None:
+            # The approve refuses a list with a target that is gone. Say so,
+            # and do not work the entry out as if it named no target.
+            reason = target_gone_note(entry.target_id)
+        elif descriptor is not None:
             # The level in force on the target the entry names, so its "high
             # risk" mark counts, also for an entry that leaves out a fact.
-            target = await _named_target(tenant_id, entry)
             reason = await cover_refusal_by_level(
                 tenant_id, entry.op_id, descriptor, target, cover="run approval"
             )

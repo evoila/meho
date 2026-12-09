@@ -156,7 +156,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.rbac import require_approvals_access
 from meho_backplane.connectors.linux.script_preview import ScriptPageOutOfRangeError
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest
+from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.operations.approval_chain_blocks import (
     ChainBlock,
     pending_chain_blocks,
@@ -166,6 +166,7 @@ from meho_backplane.operations.approval_context import (
     resolve_reviewer_context,
     resolve_target_names,
 )
+from meho_backplane.operations.approval_deciders import deciders_of, who_may_decide
 from meho_backplane.operations.approval_outcome_check import list_outcome_unknown
 from meho_backplane.operations.approval_presence import touch_applies
 from meho_backplane.operations.approval_queue import (
@@ -199,6 +200,7 @@ from meho_backplane.operations.approval_rights import (
     WEB_APPROVAL_HINT,
     ApproveRightReason,
     approve_right,
+    refusal_when_change_cannot_run,
     self_approval_confirmation,
 )
 from meho_backplane.operations.approval_script import (
@@ -207,7 +209,6 @@ from meho_backplane.operations.approval_script import (
     ApprovalScriptUnreadableError,
     read_script_page,
 )
-from meho_backplane.policy.routing import routing_enabled
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.auth.refresh import (
@@ -267,9 +268,6 @@ _HISTORY_PAGE_SIZE: Final[int] = 25
 #: reads every pending request of the view, one batch at a time.
 _WAITING_SCAN_BATCH: Final[int] = 500
 
-#: The bell counts the requests for a person up to here; it shows "99+" from 100.
-_BADGE_COUNT_CAP: Final[int] = 100
-
 #: The status-tab vocabulary the full-page console exposes. Each entry maps
 #: a tab key the template renders to the ``list_pending`` ``status``
 #: argument: the five closed ``ApprovalRequestStatus`` values plus an "all"
@@ -286,13 +284,7 @@ _HISTORY_TABS: Final[dict[str, str | None]] = {
     # Approved requests whose outcome MEHO does not know (#5026). Not a
     # status: the list has its own rule (``list_outcome_unknown``).
     "outcome_unknown": "approved",
-    # The pending requests the signed-in person may approve. Only while
-    # approver routing is on (``POLICY_APPROVER_ROUTING``).
-    "for_you": "pending",
 }
-
-#: The tab of the pending requests the signed-in person may approve.
-_FOR_YOU_TAB: Final[str] = "for_you"
 
 #: The tab of approved runs whose outcome MEHO does not know (#5026).
 _OUTCOME_UNKNOWN_TAB: Final[str] = "outcome_unknown"
@@ -506,12 +498,8 @@ async def _list_pending_waiting_first(
     work_ref: str | None,
     offset: int,
     order: ApprovalListOrder,
-    only_waiting: bool = False,
 ) -> tuple[list[ApprovalRequest], bool, set[uuid.UUID]]:
     """Page the Pending tab with the requests *operator* may approve first.
-
-    With *only_waiting* (the "For you" tab), only the requests *operator*
-    may approve.
 
     The split runs over every pending request of the view before the page
     is cut, so a request waiting for this person is on page one even when
@@ -527,7 +515,6 @@ async def _list_pending_waiting_first(
             operator,
             offset=offset,
             size=_HISTORY_PAGE_SIZE,
-            only_waiting=only_waiting,
             policy=await load_approve_policy(operator.tenant_id, db_session),
         )
         last: ApprovalRequest | None = None
@@ -546,35 +533,6 @@ async def _list_pending_waiting_first(
                 break
             last = batch[-1]
     return pager.page()
-
-
-async def _count_waiting_for(session: UISessionContext, operator: Operator) -> int:
-    """Count the pending requests *operator* may approve, up to :data:`_BADGE_COUNT_CAP`.
-
-    Reads the whole pending queue in batches, like
-    :func:`_list_pending_waiting_first`, so a request waiting for this
-    person counts also when many newer requests wait for other groups. The
-    scan stops at the cap: the badge shows "99+" from there on.
-    """
-    count = 0
-    sessionmaker = get_sessionmaker()
-    async with sessionmaker() as db_session:
-        policy = await load_approve_policy(operator.tenant_id, db_session)
-        last: ApprovalRequest | None = None
-        while True:
-            batch = await list_pending(
-                db_session,
-                tenant_id=session.tenant_id,
-                status="pending",
-                limit=_WAITING_SCAN_BATCH,
-                after=last,
-            )
-            count += sum(
-                1 for row in batch if approve_right(operator, row, policy=policy).may_approve
-            )
-            if count >= _BADGE_COUNT_CAP or len(batch) < _WAITING_SCAN_BATCH:
-                return min(count, _BADGE_COUNT_CAP)
-            last = batch[-1]
 
 
 async def _get_request_or_404(session: UISessionContext, request_id: uuid.UUID) -> ApprovalRequest:
@@ -770,35 +728,29 @@ async def _render_badge(request: Request, session: UISessionContext) -> HTMLResp
     a recent backlog, not the full pending set). Tenant-scoped via the
     session.
     """
-    count, for_you = await _badge_count(session)
-    context: dict[str, object] = {"pending_count": count, "for_you": for_you}
+    context: dict[str, object] = {"pending_count": await _badge_count(session)}
     return get_templates().TemplateResponse(request, "approvals/_badge.html", context)
 
 
-async def _badge_count(session: UISessionContext) -> tuple[int, bool]:
-    """The bell's count, and whether it counts only what this person may approve.
+async def _badge_count(session: UISessionContext) -> int:
+    """The bell's count: every pending request of the tenant.
 
-    The bell badge and the Pending / For you lists (#6932) both use it, so
-    the list's starting count is the number the bell shows.
+    The bell badge and the Pending list (#6932) both use it, so the list's
+    starting count is the number the bell shows.
     """
-    operator = await _operator_or_none(session) if routing_enabled() else None
-    if operator is not None:
-        # Approver routing: count only what this person may approve.
-        return await _count_waiting_for(session, operator), True
-    return len(await _list_pending_for_session(session)), False
+    return len(await _list_pending_for_session(session))
 
 
 async def _list_baseline(session: UISessionContext, tab: str) -> int | None:
-    """The bell's count for a Pending or For you list, taken before its rows are read.
+    """The bell's count for a Pending list, taken before its rows are read.
 
     A request that arrives between the count and the rows is then in the
     list but not in the count, so the new-requests line shows once too
     often, never too seldom. Other tabs get ``None`` and no count query.
     """
-    if tab not in ("pending", _FOR_YOU_TAB):
+    if tab != "pending":
         return None
-    count, _ = await _badge_count(session)
-    return count
+    return await _badge_count(session)
 
 
 async def _render_panel(request: Request, session: UISessionContext) -> HTMLResponse:
@@ -826,7 +778,7 @@ def _resolve_history_tab(tab: str) -> str:
     (a typo'd bookmark, a hand-edited URL) fails loud rather than silently
     coercing to a default that would render a misleading filtered view.
     """
-    if tab not in _HISTORY_TABS or (tab == _FOR_YOU_TAB and not routing_enabled()):
+    if tab not in _HISTORY_TABS:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Unknown approvals tab '{tab}'.",
@@ -889,7 +841,7 @@ async def _build_history_context(
         blocks = await pending_chain_blocks(
             db_session, tenant_id=session.tenant_id, work_ref=work_ref_filter
         )
-    pending_tab = tab in ("pending", _FOR_YOU_TAB)
+    pending_tab = tab == "pending"
     resolved_order: ApprovalListOrder
     if order_choice == "oldest" or (order_choice == "" and pending_tab and positions):
         resolved_order = "oldest"
@@ -904,15 +856,6 @@ async def _build_history_context(
             work_ref=work_ref_filter,
             offset=offset,
             order=resolved_order,
-            only_waiting=tab == _FOR_YOU_TAB,
-        )
-    elif tab == _FOR_YOU_TAB:
-        # Without the person, MEHO cannot say which requests are theirs. An
-        # empty list would read as "nothing waits for you".
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="MEHO could not check your sign-in, so it cannot list the requests "
-            "for you. Open the Pending tab, or sign in again.",
         )
     else:
         rows, has_more = await _list_history_for_session(
@@ -987,7 +930,7 @@ def _history_view(
         "status_pill_class": STATUS_PILL_CLASS,
         "result_state_pill": RESULT_STATE_PILL,
         "active_tab": tab,
-        "tabs": [t for t in _HISTORY_TABS if t != _FOR_YOU_TAB or routing_enabled()],
+        "tabs": list(_HISTORY_TABS),
         "work_ref": work_ref,
         "work_ref_error": work_ref_error,
         "offset": offset,
@@ -995,7 +938,7 @@ def _history_view(
         "next_offset": offset + _HISTORY_PAGE_SIZE,
         "has_more": has_more,
         "in_order_work_ref": in_order_work_ref,
-        "new_notice": work_ref_error is None and tab in ("pending", _FOR_YOU_TAB),
+        "new_notice": work_ref_error is None and tab == "pending",
         "list_baseline": None,
     }
 
@@ -1178,7 +1121,22 @@ async def _render_detail_modal(
 
     # The function the approve and the reject ask (#3329): the sign and
     # both buttons match what the POST decides. The POST checks again.
-    right = approve_right(operator, approval, policy=await load_approve_policy(operator.tenant_id))
+    policy = await load_approve_policy(operator.tenant_id)
+    right = approve_right(operator, approval, policy=policy)
+    # Who may decide: the list ``meho policy explain`` shows. For a waiting
+    # request it asks first whether the change can still run, as the click
+    # does. When it cannot, the click on Approve is refused for every person:
+    # the sign shows the stored refusal, and a person who may decide can
+    # still deny the request.
+    approve_cannot_run: str | None = None
+    if approval.status == ApprovalRequestStatus.PENDING.value:
+        deciders = await who_may_decide(approval, policy)
+        if deciders.cannot_run and deciders.refusal is not None:
+            if right.may_approve:
+                approve_cannot_run = deciders.refusal
+            right = refusal_when_change_cannot_run(right, deciders.refusal)
+    else:
+        deciders = deciders_of(approval, policy)
     self_approval_blocked = not right.may_approve and right.reason == ApproveRightReason.OWN_CHANGE
     approve_needs_sign_in, sign_in_url = await approve_sign_in_state(
         operator, session.session_id, _APPROVALS_PATH
@@ -1225,6 +1183,7 @@ async def _render_detail_modal(
             operation=operation_of(operations, approval),
             chain_blocks=blocked,
             reader=operator,
+            deciders=deciders,
         ),
         "topology_impact": topology_impact,
         # Redacted reviewer context (#3353), resolved from the shared
@@ -1234,6 +1193,9 @@ async def _render_detail_modal(
         "reviewer_context": reviewer_context,
         "approve_right": right,
         "approve_blocked": not right.may_approve,
+        # The stored refusal of a change that cannot run any more, for a
+        # person who may decide the request: no Approve, and Deny stays.
+        "approve_cannot_run": approve_cannot_run,
         # The person asked for this request themselves: they can withdraw it.
         "own_request": operator.sub == approval.principal_sub,
         "self_approval_blocked": self_approval_blocked,

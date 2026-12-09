@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Approver routing in the web interface (``POLICY_APPROVER_ROUTING``).
+"""The web interface shows who may approve by the one approve rule, not by stored routing.
 
-* The request window and the bell list say who may approve.
-* A person outside the stored group kinds sees why, and Approve is off.
-* The "For you" tab lists only the requests the person may approve. It
-  exists only while the switch is on.
-* The bell counts only the requests the person may approve.
+* The request window names the roles the approve rule lets approve. The
+  group kinds that approver routing stored on a request change nothing.
+* The bell list names no approver.
+* There is no "For you" tab, and the bell counts every pending request.
+
+Each case runs with the old ``POLICY_APPROVER_ROUTING`` variable set and
+not set: the answer is the same.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.settings import get_settings
+from tests._approve_rule_helpers import window_row
 from tests.test_ui_approvals import (
     _HX_HEADERS,
     _RESOLVE_OPERATOR,
@@ -37,12 +40,15 @@ from tests.test_ui_approvals import (
     _seed_tenant,
 )
 
-_WHO = "Members of MEHO-Admins."
+#: The roles the approve rule lets approve another person's ``caution`` change.
+_WHO = "An Operator, an Admin or a Platform Admin."
 
 
-@pytest.fixture
-def _routing_on(monkeypatch: pytest.MonkeyPatch, _bff_env: None) -> Iterator[None]:  # noqa: F811
-    monkeypatch.setenv("POLICY_APPROVER_ROUTING", "true")
+@pytest.fixture(params=["true", "false"], ids=["variable-set", "not-set"])
+def _old_variable(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    monkeypatch.setenv("POLICY_APPROVER_ROUTING", request.param)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -81,56 +87,35 @@ def _admin() -> Operator:
     return _operator(tenant_id=_TENANT_A, role=TenantRole.TENANT_ADMIN)
 
 
-@pytest.mark.usefixtures("_routing_on")
-def test_a_person_in_the_stored_kinds_may_approve_in_the_window() -> None:
-    _seed_tenant(_TENANT_A, "tenant-a")
-    rid = _routed("demo.network.change", ["Admins"])
-
-    code, body = _get(f"/ui/approvals/{rid}", _admin())
-
-    assert code == 200, body
-    assert 'data-approve-right="yes"' in body
-
-
-def test_with_the_switch_off_the_window_shows_no_routing() -> None:
+@pytest.mark.usefixtures("_old_variable")
+def test_the_window_names_the_roles_of_the_approve_rule_not_the_stored_kinds() -> None:
+    """The stored kinds name only Admins. An Operator approves ``caution``; the window says so."""
     _seed_tenant(_TENANT_A, "tenant-a")
     rid = _routed("demo.network.change", ["Admins"])
 
     code, body = _get(f"/ui/approvals/{rid}", _operator(tenant_id=_TENANT_A))
 
     assert code == 200, body
-    assert "data-approval-who-can-approve" not in body
+    assert window_row(body, "data-approval-who-can-approve") == _WHO
+    assert "Members of MEHO-" not in body
     assert 'data-approve-right="yes"' in body
 
 
-@pytest.mark.usefixtures("_routing_on")
-def test_the_bell_list_says_who_may_approve() -> None:
+@pytest.mark.usefixtures("_old_variable")
+def test_the_bell_list_names_no_approver() -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
     _routed("demo.network.change", ["Admins"])
 
     code, body = _get("/ui/approvals", _operator(tenant_id=_TENANT_A), htmx=True)
 
     assert code == 200, body
-    assert f"Who can approve: {_WHO}" in " ".join(body.split())
+    assert "demo.network.change" in body
+    assert "Who can approve" not in body
+    assert "data-approval-who-can-approve" not in body
 
 
-@pytest.mark.usefixtures("_routing_on")
-def test_the_for_you_tab_never_shows_an_empty_list_when_the_person_is_unknown() -> None:
-    _seed_tenant(_TENANT_A, "tenant-a")
-    _routed("demo.compute.change", ["Operators"])
-    session_id = _seed_session_sync(tenant_id=_TENANT_A)
-    failure = AsyncMock(side_effect=RuntimeError("sign-in service down"))
-
-    with respx.mock(assert_all_called=False):
-        client = _authenticated_client(session_id)
-        with patch(_RESOLVE_OPERATOR, new=failure):
-            response = client.get("/ui/approvals/list?tab=for_you", headers=_HX_HEADERS)
-
-    assert response.status_code == 503
-    assert "cannot list the requests for you" in response.text
-
-
-def test_with_the_switch_off_there_is_no_for_you_tab() -> None:
+@pytest.mark.usefixtures("_old_variable")
+def test_there_is_no_for_you_tab() -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
 
     code, _body = _get("/ui/approvals/list?tab=for_you", _operator(tenant_id=_TENANT_A), htmx=True)
@@ -143,14 +128,17 @@ def test_with_the_switch_off_there_is_no_for_you_tab() -> None:
     assert "For you" not in pending
 
 
-def test_with_the_switch_off_the_bell_counts_every_pending_request() -> None:
+@pytest.mark.usefixtures("_old_variable")
+def test_the_bell_counts_every_pending_request() -> None:
+    """Also the requests this person may not approve: a Reader approves nothing."""
     _seed_tenant(_TENANT_A, "tenant-a")
     _routed("demo.network.change", ["Admins"])
     _routed("demo.compute.change", ["Operators"])
 
     code, body = _get(
-        "/ui/approvals/badge", _operator(tenant_id=_TENANT_A, role=TenantRole.OPERATOR)
+        "/ui/approvals/badge", _operator(tenant_id=_TENANT_A, role=TenantRole.READ_ONLY)
     )
 
     assert code == 200, body
     assert 'data-pending-count="2"' in body
+    assert "for you" not in body

@@ -146,7 +146,6 @@ func TestPrintListTableShowsTheApproveColumn(t *testing.T) {
 		{ptr(true), ptr("own_change"), "yes:own_change"},
 		{ptr(false), ptr("own_change"), "no:own_change"},
 		{ptr(false), ptr("wrong_group"), "no:wrong_group"},
-		{ptr(false), ptr("not_routed"), "no:not_routed"},
 		{ptr(false), ptr("not_pending"), "-"},
 		{nil, nil, "-"},
 	}
@@ -177,8 +176,8 @@ func TestPrintDetailShowsMayApprove(t *testing.T) {
 		{ptr(true), ptr("own_change"), "May approve:  yes, your own change (a self-approval"},
 		{ptr(false), ptr("own_change"), "May approve:  no, it is your own change, and your role may not approve a change at this risk level"},
 		{ptr(false), ptr("wrong_group"), "May approve:  no, your role may not approve a change at this risk level (the policy of this install or tenant sets the role that may)"},
-		{ptr(false), ptr("rights_change"), "May approve:  no, it is a change of rights: approve this change of rights in the web console"},
-		{ptr(false), ptr("not_routed"), "May approve:  no, approvals of this change go to other login groups"},
+		{ptr(false), ptr("rights_change"), "May approve:  no, it is a change of rights: your role may not approve it, or it needs a click in the web console"},
+		{ptr(false), ptr("role_too_low"), "May approve:  no, the operation needs a higher role than yours"},
 		{ptr(false), ptr("something_new"), "May approve:  no (something_new)"},
 	}
 	for _, c := range cases {

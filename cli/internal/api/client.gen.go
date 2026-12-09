@@ -7036,13 +7036,20 @@ type EventSourceUpdate struct {
 	Status *EventSourceStatus `json:"status,omitempty"`
 }
 
-// ExplainApprovers The login groups that may approve another person's call, and the rule that says so.
+// ExplainApprovers The roles that may approve the request of the call, and the rule that says so.
+//
+// The list of the one approve rule and the role rules next to it, for a
+// second person who approves with a click in the web console
+// (:func:`~meho_backplane.operations.approval_deciders.deciders_of`). The
+// web console shows the same list for the same request.
 type ExplainApprovers struct {
-	// Floor The install's routing entry that fits, such as install:routing[0]. It is a floor: a tenant's routing can only narrow it. For a waiting request it is the install's routing as it is now, as at the approve click. Null when no install entry fits, and for a caller who is not a tenant admin or a platform admin.
-	Floor  *string  `json:"floor"`
-	Groups []string `json:"groups"`
+	// Reason Why `roles` is empty: the refusal the approve gives every person, or that the answer depends on the values of the call. Null when a role may approve.
+	Reason *string `json:"reason"`
 
-	// Rule default, rights_change, or the routing entries that fit, the install's first, such as install:routing[0], tenant:routing[1]. category_not_stored when MEHO does not know the category the install's policy gives the change (it gives it two categories, or a waiting request started before MEHO stored it) and an install entry that matches on a category could fit it; then no group may approve it. Null for a caller who is not a tenant admin or a platform admin.
+	// Roles The roles that may approve, the lowest first: Operator, Admin, Platform Admin. Empty when no role may approve it, and when the answer depends on the values of the call; `reason` then says which.
+	Roles []string `json:"roles"`
+
+	// Rule The rule that sets the lowest role, such as approve:operator_up_to_dangerous, approve:admin_all, approve:stricter_level, approve:stricter_operation, approve:rights_change, approve:rights_of_a_login or approve:operation_role. Null when `roles` is empty for another reason than a rule.
 	Rule *string `json:"rule"`
 }
 
@@ -7107,7 +7114,12 @@ type ExplainOwnApproval struct {
 
 // ExplainStoredRequest The rule stored on an approval request.
 type ExplainStoredRequest struct {
-	// Approvers The login groups that may approve another person's call, and the rule that says so.
+	// Approvers The roles that may approve the request of the call, and the rule that says so.
+	//
+	// The list of the one approve rule and the role rules next to it, for a
+	// second person who approves with a click in the web console
+	// (:func:`~meho_backplane.operations.approval_deciders.deciders_of`). The
+	// web console shows the same list for the same request.
 	Approvers   ExplainApprovers `json:"approvers"`
 	ConnectorId string           `json:"connector_id"`
 	OpId        string           `json:"op_id"`
@@ -9447,7 +9459,12 @@ type PolicyExplainResponse struct {
 	// Answer What MEHO does with the call now: run, wait or deny.
 	Answer *PolicyExplainResponseAnswer `json:"answer"`
 
-	// Approvers The login groups that may approve another person's call, and the rule that says so.
+	// Approvers The roles that may approve the request of the call, and the rule that says so.
+	//
+	// The list of the one approve rule and the role rules next to it, for a
+	// second person who approves with a click in the web console
+	// (:func:`~meho_backplane.operations.approval_deciders.deciders_of`). The
+	// web console shows the same list for the same request.
 	Approvers *ExplainApprovers `json:"approvers,omitempty"`
 
 	// Asker Who the question is for.
@@ -10506,7 +10523,9 @@ type RunApprovalRevoke struct {
 // RunApprovalWaitNote An entry the run approval never covers; each of its calls waits for a person.
 //
 // The list keeps the entry (the request is not refused), and this note
-// says so to the add-on that asks and to the person who approves.
+// says so to the add-on that asks and to the person who approves. An
+// entry whose named target is gone gets a note too: it says that the
+// target is gone and that the list cannot be approved.
 type RunApprovalWaitNote struct {
 	ConnectorId string `json:"connector_id"`
 
@@ -10514,7 +10533,7 @@ type RunApprovalWaitNote struct {
 	Entry int    `json:"entry"`
 	OpId  string `json:"op_id"`
 
-	// Reason Why each call of this entry waits for a person.
+	// Reason Why each call of this entry waits for a person, or that the target the entry names is gone and the list cannot be approved.
 	Reason string `json:"reason"`
 }
 

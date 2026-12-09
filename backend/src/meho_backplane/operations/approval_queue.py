@@ -227,13 +227,17 @@ from meho_backplane.operations.role_floors import role_floor_denial
 from meho_backplane.operations.shutdown_drain import is_draining, shutting_down_result
 from meho_backplane.operations.uncertain_outcome import envelope_is_uncertain
 from meho_backplane.policy.approvals_part import (
-    APPROVER_ROLES,
     Role,
     Stricter,
     operation_rule_for,
     stricter_approvals,
 )
-from meho_backplane.policy.approve_rule import Relation, may_approve
+from meho_backplane.policy.approve_rule import (
+    Relation,
+    may_approve,
+    roles_in_words,
+    roles_that_may_approve,
+)
 from meho_backplane.policy.fixed_rules import AGENT_NEVER_APPROVES
 from meho_backplane.policy.routing import (
     ROUTING_INVALID_RULE,
@@ -314,7 +318,9 @@ __all__ = [
     "result_state_of_envelope",
     "resume_dispatch_after_approval",
     "rights_change_note",
+    "second_person_relation",
     "take_approval_lock",
+    "tenant_role_of",
     "withdraw_request",
 ]
 
@@ -5008,6 +5014,36 @@ def approver_role(operator: Operator) -> Role:
     return "Reader"
 
 
+#: The role in the tenant that each role of the approve rule has
+#: (:func:`approver_role` read the other way).
+_TENANT_ROLE_OF: Final[dict[Role, TenantRole]] = {
+    "Reader": TenantRole.READ_ONLY,
+    "Operator": TenantRole.OPERATOR,
+    "Admin": TenantRole.TENANT_ADMIN,
+    "Platform Admin": TenantRole.TENANT_ADMIN,
+}
+
+
+def tenant_role_of(role: Role) -> TenantRole:
+    """The role in the tenant that a person with *role* has, for the role floor."""
+    return _TENANT_ROLE_OF[role]
+
+
+def second_person_relation(request: ApprovalRequest) -> Relation:
+    """The relation to *request* of a person who did not ask and is not behind it.
+
+    * ``unknown_requester``: an agent, service or runner login asked and
+      MEHO knows nobody behind it.
+    * ``any_agent``: an agent, service or runner login asked.
+    * ``other_person``: a person asked.
+    """
+    if people_behind_unknown(request.principal_kind, request.people_behind):
+        return "unknown_requester"
+    if request.principal_kind in _MACHINE_KINDS:
+        return "any_agent"
+    return "other_person"
+
+
 def approval_relation(sub: str, request: ApprovalRequest) -> Relation:
     """The relation of the person *sub* to *request*, for the approve rule.
 
@@ -5018,16 +5054,16 @@ def approval_relation(sub: str, request: ApprovalRequest) -> Relation:
       (:mod:`~meho_backplane.operations.people_behind`).
     * ``any_agent``: another agent, service or runner login asked.
     * ``other_person``: another person asked.
+
+    For a person who did not ask and is not behind the request, the answer
+    is :func:`second_person_relation`.
     """
     if sub == request.principal_sub:
         return "own"
-    if people_behind_unknown(request.principal_kind, request.people_behind):
-        return "unknown_requester"
-    if is_person_behind(sub, request.people_behind):
+    relation = second_person_relation(request)
+    if relation != "unknown_requester" and is_person_behind(sub, request.people_behind):
         return "own_agent"
-    if request.principal_kind in _MACHINE_KINDS:
-        return "any_agent"
-    return "other_person"
+    return relation
 
 
 _MACHINE_KINDS: Final[frozenset[str]] = frozenset(
@@ -5037,15 +5073,7 @@ _MACHINE_KINDS: Final[frozenset[str]] = frozenset(
 
 def _who_may_approve(level: str, relation: Relation, stricter: Stricter) -> str:
     """The roles the approve rule lets approve, in words: the lowest one and every higher one."""
-    roles = [
-        role
-        for role in APPROVER_ROLES
-        if may_approve(role, level, relation=relation, stricter=stricter).yes
-    ]
-    if not roles:
-        return "nobody"
-    names = [f"an {role}" if role[0] in "AO" else f"a {role}" for role in roles]
-    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
+    return roles_in_words(roles_that_may_approve(level, relation=relation, stricter=stricter))
 
 
 #: What the people the approve rule allows may do, for each decision of a refusal text.
@@ -5126,7 +5154,7 @@ def check_may_decide(
     caller loads *policy* once (:func:`load_approve_policy`).
     """
     _check_reviewer_role(operator)
-    check_rights_change_approval(operator, request, decision=decision)
+    check_rights_change_approval(operator, request, policy, decision=decision)
     check_grant_approval(operator, request, decision=decision)
     answer = _check_approve_rule(operator, request, policy, decision=decision)
     _check_approver_role_floor(operator, request, decision=decision)

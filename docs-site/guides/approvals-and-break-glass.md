@@ -236,6 +236,14 @@ raise it). The roles come from the
   file (`approvals.levels`, `approvals.operations`), never looser.
 - A few operations, for example registering a target, also need an admin
   as the approver.
+- The request window of the web interface says who may approve a waiting
+  request: the row **Who can approve** names the roles, for example "An
+  Operator, an Admin or a Platform Admin.". `meho policy explain` shows
+  the same list. For a change of rights the window also names the lowest
+  role that may approve it. When nobody can approve a request (for
+  example MEHO could not find the group a change is for, or a policy
+  import has mistakes), the window says why and names no approver. Then
+  send a new request.
 
 Your own change still waits like any other. You then approve it, on
 purpose: with a click in the web interface, or on the command line after

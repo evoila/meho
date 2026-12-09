@@ -14,8 +14,9 @@
   who may approve it, and the answer of the real policy check
   (``policy_gate``: run, wait or refuse, and the reason) for seven kinds of
   caller, with grants and a run approval, also with ``AGENT_GRANT_REQUIRED=on``.
-  A file with one more entry or routing line fails this check. A binding in the file fails the
-  ``validate`` check: an install's file may not hold bindings.
+  A file with one more entry or a stricter approve entry fails this check. A
+  binding in the file fails the ``validate`` check: an install's file may not
+  hold bindings.
 """
 
 from __future__ import annotations
@@ -45,8 +46,10 @@ from meho_backplane.db.models import (
 from meho_backplane.operations._audit import work_ref_var
 from meho_backplane.operations._lookup import lookup_descriptor
 from meho_backplane.operations._validate import policy_gate
+from meho_backplane.operations.approval_queue import load_approve_policy
 from meho_backplane.operations.typed_register import run_typed_op_registrars
 from meho_backplane.policy import service
+from meho_backplane.policy.approve_rule import roles_that_may_approve
 from meho_backplane.policy.classification import DEFAULT_TAXONOMY, taxonomy_from_documents
 from meho_backplane.policy.document import document_of, parse_policy_file
 from meho_backplane.policy.evaluate import Asker, AskerKind, Lookups, Via, evaluate
@@ -61,7 +64,6 @@ from meho_backplane.policy.service import (
 )
 from meho_backplane.policy.shadow import asked_of
 from meho_backplane.policy.store import connector_id_of
-from meho_backplane.policy.who_approves import approvers_for
 from meho_backplane.settings import get_settings
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -255,6 +257,7 @@ async def _gate(caller: _Caller, descriptor: EndpointDescriptor) -> tuple[str, s
 async def _answers(rows: list[EndpointDescriptor]) -> dict[tuple[str, str], dict[str, Any]]:
     """Per operation, everything the policy decides, as a real call loads it."""
     answers: dict[tuple[str, str], dict[str, Any]] = {}
+    approve_policy = await load_approve_policy(_TENANT)
     for row in rows:
         descriptor = await lookup_descriptor(
             tenant_id=_TENANT,
@@ -265,8 +268,12 @@ async def _answers(rows: list[EndpointDescriptor]) -> dict[tuple[str, str], dict
         )
         assert descriptor is not None, row.op_id
         connector_id = connector_id_of(descriptor)
-        approvers = await approvers_for(
-            tenant_id=_TENANT, connector_id=connector_id, descriptor=descriptor
+        # Who may approve another person's call of it: the one approve rule, with
+        # the stricter entries of the stored policy files.
+        approvers = roles_that_may_approve(
+            descriptor.safety_level,
+            relation="other_person",
+            stricter=approve_policy.stricter(row.op_id),
         )
         asked = asked_of(descriptor, connector_id=connector_id, target=None)
         answers[(connector_id, row.op_id)] = {
@@ -417,8 +424,9 @@ async def test_a_fresh_tenant_still_exports_an_empty_file(monkeypatch: pytest.Mo
 async def test_importing_the_file_changes_no_operation(monkeypatch: pytest.MonkeyPatch) -> None:
     """The real policy check gives every caller the same answer, with and without the file.
 
-    The last part shows that the comparison sees a change: one routing line
-    and one "always wait" entry added to the file change the answers.
+    The last part shows that the comparison sees a change: one stricter
+    approve entry and one "always wait" entry added to the file change the
+    answers.
     """
     await _register_all()
     rows = await _all_rows()
@@ -445,9 +453,9 @@ async def test_importing_the_file_changes_no_operation(monkeypatch: pytest.Monke
         b"classifications:\n"
         b"  - match: {op: '*.list'}\n"
         b"    always_wait: true\n"
-        b"routing:\n"
-        b"  - match: {category: other}\n"
-        b"    approvers: [Admins]\n",
+        b"approvals:\n"
+        b"  levels:\n"
+        b"    dangerous: Admin\n",
     )
     await _store_install_policy(changed_file)
     changed = await _answers(rows)

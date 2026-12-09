@@ -34,10 +34,8 @@ from meho_backplane.operations.composite import enforce_subop_policy
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.policy.document import file_sha256
-from meho_backplane.policy.explain import _request_approvers
 from meho_backplane.policy.service import apply_policy, build_plan
 from meho_backplane.policy.store import ClassificationEdit, set_classification
-from meho_backplane.policy.who_approves import approvers_for
 from meho_backplane.settings import get_settings
 from tests._people_behind_helpers import give_known_person
 
@@ -303,16 +301,6 @@ async def _approve(request_id: uuid.UUID, person: Operator) -> ApprovalRequest:
         request = await approve_request(session, request_id, operator=person, params={})
         await session.commit()
         return request
-
-
-async def _explained(row: ApprovalRequest) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The groups ``meho policy explain`` names for a call and for the waiting request."""
-    descriptor = await lookup_descriptor(tenant_id=_TENANT, op_id=_OP, **_FIX)
-    assert descriptor is not None
-    call = await approvers_for(tenant_id=_TENANT, connector_id=_CONNECTOR, descriptor=descriptor)
-    async with get_sessionmaker()() as session:
-        request = await _request_approvers(session, row, "caution")
-    return call.groups, request.groups
 
 
 # ---------------------------------------------------------------------------

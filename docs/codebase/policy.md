@@ -251,8 +251,15 @@ of `docs-site/guides/policy-file.md`.
   `destructive` (by code, edit or policy), "always wait" or a
   classification conflict, `never_covered_reason` (credential, per-call
   approval, caller address, delete sign), a MEHO change of rights or of
-  the policy, a root shell, `hard_to_undo`, a multi-step operation, or
-  approval in force that is not the plain mark. An operation is not
+  the policy, a root shell, `hard_to_undo`, or
+  approval in force that is not the plain mark. A multi-step operation is
+  listed when the gate lets it run
+  (`test_the_import_card_lists_what_the_gate_lets_a_personal_agent_run`
+  in `backend/tests/test_policy_switch_doors.py`). Its level in force is
+  at least the level of its highest declared step
+  (`highest_step:<op_id>`). It still waits, and is not listed, when one
+  of its steps always waits (`step_always_waits:<op_id>`, rule
+  `model:always_waits`) or is `destructive`. An operation is not
   listed for a role below its role floor (`role_floor_for`), because a
   person of that role cannot call it at all. An operation with the plain
   mark (`has_plain_mark`) in force counts as `dangerous`. The plan asks

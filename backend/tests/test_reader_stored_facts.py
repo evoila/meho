@@ -36,6 +36,7 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.operations import dispatch
 from meho_backplane.operations._validate import policy_gate
+from meho_backplane.operations.attribute_rules import facts_of
 from meho_backplane.operations.role_floors import READER_CHANGE_CODE, asks_for_change
 from meho_backplane.policy.stamp import take_rule
 from meho_backplane.settings import get_settings
@@ -140,14 +141,29 @@ async def test_a_reader_is_refused_an_operation_that_makes_or_stores_a_credentia
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("credential", ["mint", "write"])
 @pytest.mark.parametrize("level", _LEVELS)
-async def test_an_imported_credential_class_counts_when_the_column_is_empty(level: str) -> None:
+async def test_an_imported_credential_class_counts_when_the_column_is_empty(
+    level: str, credential: str
+) -> None:
     """The op class of an imported row gives its credential kind, with or without the column."""
-    descriptor = _row("ingested", level=level, credential="mint")
+    descriptor = _row("ingested", level=level, credential=credential)
     descriptor.credential = None
 
     assert asks_for_change(descriptor, {}) is True
     assert await _gate(descriptor) == (PermissionVerdict.DENY, "gate:reader_change")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("column", ["mint", "write"])
+async def test_the_credential_column_of_an_imported_row_does_not_count(column: str) -> None:
+    """An imported read with no credential class runs for a Reader, whatever its column says."""
+    descriptor = _row("ingested")
+    descriptor.credential = column
+
+    assert facts_of(descriptor).credential == "none"
+    assert asks_for_change(descriptor, {}) is False
+    assert await _gate(descriptor) == (PermissionVerdict.AUTO_EXECUTE, "model:safe_runs")
 
 
 @pytest.mark.asyncio

@@ -403,7 +403,8 @@ login, an agent login, and a hosted agent run that a Reader started.
   way the level code does (`facts_of` in `operations/attribute_rules.py`):
   a typed or multi-step operation has the credential kind in its
   `credential` column, and an imported operation has it in its op class
-  (`class_credential`);
+  (`class_credential`). The `credential` column of an imported operation
+  does not count;
 - a multi-step operation that registers a step list
   (`register_governed_subops`, read with `governed_subops_for`), unless
   the operation's own stored facts say no change and every step on its

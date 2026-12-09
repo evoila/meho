@@ -215,20 +215,16 @@ _CREDENTIAL_CHANGES: Final[frozenset[str]] = frozenset({"write", "mint"})
 def _stored_facts_change(descriptor: EndpointDescriptor) -> bool:
     """True when the row's stored facts say the call changes rights or stores or makes a credential.
 
-    A declared read is accepted only when these facts agree with it. For an
-    imported operation the credential kind is the one of its op class, as the
-    level code reads it
-    (:func:`~meho_backplane.operations.attribute_rules.class_credential`).
+    A declared read is accepted only when these facts agree with it. The facts
+    are the ones the level code reads
+    (:func:`~meho_backplane.operations.attribute_rules.facts_of`). So an
+    imported operation has its credential kind in its op class, and its
+    ``credential`` column does not count.
     """
-    from meho_backplane.operations.attribute_rules import class_credential
+    from meho_backplane.operations.attribute_rules import facts_of
 
-    if getattr(descriptor, "changes_rights", None) is True:
-        return True
-    if getattr(descriptor, "credential", None) in _CREDENTIAL_CHANGES:
-        return True
-    return descriptor.source_kind == "ingested" and class_credential(descriptor) in (
-        _CREDENTIAL_CHANGES
-    )
+    facts = facts_of(descriptor)
+    return facts.changes_rights is True or facts.credential in _CREDENTIAL_CHANGES
 
 
 def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:

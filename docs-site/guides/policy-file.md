@@ -477,6 +477,12 @@ agents:
   realm when the target's risk level allows it. In a protected realm
   (MEHO's own login realm, `master`, the admin realm of the target) it
   waits for a person.
+- MEHO works the list out with no target. A high-risk target raises the
+  level of a call, so a call from the list can wait for a person there. A
+  plan that lists an operation says so next to the list
+  (`runs_at_once_note`), and `meho policy diff` prints the sentence after
+  the list: "The list is worked out with no target, so on a high-risk
+  target a listed call can wait for a person."
 - The install's file never holds `agents`. When a platform admin lowers
   the outer limit, the install's import plan lists each tenant with a rule
   above the new limit (`agents_above_limit`). Only a platform admin who

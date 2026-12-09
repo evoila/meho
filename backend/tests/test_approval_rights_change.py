@@ -26,6 +26,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import (
+    ApprovePolicy,
     RightsChangeApprovalError,
     UnauthorizedApprovalError,
     approve_request,
@@ -350,7 +351,7 @@ def test_the_sign_says_who_must_approve(
         rights_change=True,
     )
 
-    right = approve_right(operator, row)
+    right = approve_right(operator, row, policy=ApprovePolicy())
 
     assert right.may_approve is False
     assert right.reason == reason
@@ -379,7 +380,7 @@ def test_the_sign_allows_an_admin_in_the_console(
         rights_change=True,
     )
 
-    right = approve_right(operator, row)
+    right = approve_right(operator, row, policy=ApprovePolicy())
 
     assert right.may_approve is True
     assert right.reason == reason

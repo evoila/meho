@@ -52,6 +52,25 @@ REQUESTER_KEYS = ("any_agent", "unknown_requester")
 #: The only hosts the install address may name with plain http.
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 
+#: The six entries of ``rules`` that a stand-in file may no longer have: a
+#: rule of a fact that is not declared has no case of its own. A file that
+#: still has one stops the run (:func:`_no_retired_rules`).
+RETIRED_RULES = (
+    "effect_not_declared",
+    "runs_caller_code_not_declared",
+    "turns_off_safeguard_not_declared",
+    "interrupts_service_not_declared",
+    "deletes_not_declared",
+    "cannot_be_undone_not_declared",
+)
+#: What the run says then. The names come from :data:`RETIRED_RULES`, not from the file.
+RETIRED = (
+    "{found}: retired. A rule of a fact that is not declared has no case of its own any "
+    "more. Remove each of these entries. In their place, the part missing_attribute names "
+    "one operation for each row of an operation that leaves out a fact{rows} (see "
+    'docs/acceptance/policy-plan-e2e.md, "Write the stand-in file")'
+)
+
 
 class StandInError(ValueError):
     """The stand-in file is wrong, or a variable it names is not set.
@@ -296,6 +315,16 @@ def _operations(data: Any, part: str, known: list[str]) -> dict[str, Operation]:
     return {k: _operation(f"{part}.{k}", v) for k, v in block.items()}
 
 
+def _no_retired_rules(data: Any, rows: list[str]) -> None:
+    """Stop when ``rules`` still has an entry of :data:`RETIRED_RULES`, and name each one found."""
+    if not isinstance(data, dict):
+        return
+    found = [f"rules.{rule}" for rule in RETIRED_RULES if rule in data]
+    if found:
+        named = f": {', '.join(rows)}" if rows else ""
+        raise StandInError(RETIRED.format(found=", ".join(found), rows=named))
+
+
 def load_stand_in(
     path: Path,
     env: Mapping[str, str],
@@ -343,6 +372,7 @@ def _load(
     }
     callers = _pick(logins, data.get("callers"), "callers", CALLER_KEYS)
     _check_callers(callers)
+    _no_retired_rules(data.get("rules"), missing)
     cli, tenant = data.get("cli"), data.get("tenant")
     return StandIn(
         install=_address(data.get("install"), "install").rstrip("/"),

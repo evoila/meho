@@ -798,7 +798,7 @@ holds its token. An example with made-up names:
 | `roles` | The login of each role, for the "who approves" cases. |
 | `requesters` | Optional. An agent or service login for `any_agent` (MEHO knows the people behind it) and one for `unknown_requester` (nobody known behind it). Without it, those "who approves" cells are not covered. |
 | `levels` | One operation of each risk level: `connector`, `op_id`, `target`, `params`, `may_run`. Only an operation with `may_run: true` gets a real call. Only an operation without `params` gets checked `explain` lines. |
-| `rules` | One operation for each rule of the rule table that has a level. The runner only asks its level. |
+| `rules` | One operation for each rule of the rule table that has a level. The runner only asks its level. A stand-in file from before the table `missing_attribute` must be updated: when `rules` still has one of the six entries of a fact that is not declared (for example `rules.deletes_not_declared`), the runner stops before any case, names each such entry, and says that `missing_attribute` replaces them. |
 | `missing_attribute` | Optional. One operation for each row of the plan's table `missing_attribute`: `package_caution_marked`, `package_caution`, `package_safe`, `import_with_preview`, `import_no_preview`. The same fields as under `levels`. Without an operation, the lines of that row are not covered. |
 
 The runner checks the level of each operation of `levels` first. An

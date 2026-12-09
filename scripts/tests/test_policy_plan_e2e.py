@@ -61,7 +61,7 @@ from policy_plan_install import (
     _fault,
     _open,
 )
-from policy_plan_standin import CALLER_KEYS, StandInError, load_stand_in
+from policy_plan_standin import CALLER_KEYS, RETIRED_RULES, StandInError, load_stand_in
 
 EXAMPLE = cases_module.ROOT / "scripts/acceptance/policy-plan-e2e.example.yaml"
 
@@ -2134,6 +2134,78 @@ class MissingAttributeTest(_RunsTheRunner, unittest.TestCase):
         self.assertEqual(lines, {})
         self.assertIn("missing_attribute (entry 6): not a known key; known: ", err)
         self.assertNotIn("package_destructive", err)
+
+
+class RetiredRulesTest(_RunsTheRunner, unittest.TestCase):
+    """A stand-in file from before the rows of an operation that leaves out a fact."""
+
+    def setUp(self) -> None:
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.install = self.enterContext(FakeInstall())
+        self.cases = self.folder / "cases.json"
+        self.cases.write_text(json.dumps(cases_module.generate(PLAN)), encoding="utf-8")
+        self.cli = write_cli(self.folder)
+
+    def test_the_retired_entries_are_the_plan_s_rules_with_no_level(self) -> None:
+        no_level = [row["rule"] for row in PLAN["rule_table"] if "level" not in row]
+        self.assertEqual(list(RETIRED_RULES), no_level)
+        self.assertEqual(len(RETIRED_RULES), 6)
+        cases = cases_module.generate(PLAN)["cases"]
+        self.assertFalse(
+            {c["rule"] for c in cases if c["table"] == "rule_table"} & {*RETIRED_RULES}
+        )
+
+    def test_a_file_with_retired_entries_stops_the_run_before_any_case(self) -> None:
+        def old_file(data: dict[str, Any]) -> None:
+            # As before: one operation for each of two of the six rules, and no new part.
+            del data["missing_attribute"]
+            for rule in ("deletes_not_declared", "effect_not_declared"):
+                data["rules"][rule] = {"connector": "demo-1.0", "op_id": f"demo.rule.{rule}"}
+
+        code, text, err, lines = self.run_runner(edit=old_file)
+        self.assertEqual(code, 2)
+        self.assertEqual((text, lines), ("", []))
+        # Nothing was sent: the run stopped at the stand-in file.
+        self.assertEqual(self.install.log, [])
+        self.assertIn("the stand-in file cannot be used (StandInError): ", err)
+        # Each retired entry that the file has is named, in the order of the plan, and no other.
+        self.assertIn("rules.effect_not_declared, rules.deletes_not_declared: retired.", err)
+        self.assertNotIn("cannot_be_undone_not_declared", err)
+        # What replaces them: the part missing_attribute, one operation for each row.
+        self.assertIn(
+            "the part missing_attribute names one operation for each row of an operation "
+            "that leaves out a fact: package_caution_marked, package_caution, package_safe, "
+            "import_with_preview, import_no_preview",
+            err,
+        )
+        self.assertIn("Remove each of these entries.", err)
+
+    def test_each_retired_entry_alone_stops_the_run(self) -> None:
+        for rule in RETIRED_RULES:
+            with self.subTest(rule=rule):
+
+                def old_file(data: dict[str, Any], rule: str = rule) -> None:
+                    data["rules"][rule] = {"connector": "demo-1.0", "op_id": "demo.other"}
+
+                code, _, err, lines = self.run_runner(edit=old_file)
+                self.assertEqual((code, lines), (2, []))
+                self.assertIn(f"rules.{rule}: retired.", err)
+
+    def test_an_unknown_rule_name_keeps_its_error(self) -> None:
+        def other_rule(data: dict[str, Any]) -> None:
+            data["rules"]["erases_not_declared"] = {"connector": "demo-1.0", "op_id": "demo.other"}
+
+        code, _, err, lines = self.run_runner(edit=other_rule)
+        self.assertEqual((code, lines), (2, []))
+        self.assertIn("rules (entry 11): not a known key; known: read, change, ", err)
+        self.assertNotIn("retired", err)
+        self.assertNotIn("erases_not_declared", err)
+
+    def test_a_file_with_no_retired_entry_runs(self) -> None:
+        code, text, err, lines = self.run_runner()
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("retired", err)
+        self.assertTrue(lines)
 
 
 class RenewalTest(unittest.TestCase):

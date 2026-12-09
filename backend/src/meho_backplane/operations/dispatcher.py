@@ -534,7 +534,6 @@ from meho_backplane.operations.deny_reasons import (
 from meho_backplane.operations.dispatch_limits import (
     acquire_dispatch_slot,
     check_dispatch_rate_limit,
-    dispatch_rate_retry_after,
     dispatch_slots_retry_after,
     release_dispatch_slot,
     resolve_dispatch_concurrency_cap,
@@ -4613,8 +4612,8 @@ async def stop_before_gate(
     The limits count top-level client requests only, not a step of a
     multi-step operation and not a run after an approval (*approved*), which
     was counted when it started to wait. A limit of 0 is off. A *preview*
-    uses up nothing: it only reads the two counters, so it is not counted
-    as a request and takes no slot.
+    is counted as one request by the per-minute limit, as the call is. It
+    takes no slot: it only reads the count of calls at the same time.
     """
     params_error = _params_error(descriptor, op_id, params, started, stored=approved)
     if params_error is not None:
@@ -4632,8 +4631,7 @@ async def stop_before_gate(
     if composite_depth_var.get() == COMPOSITE_DEPTH_TOP_LEVEL and not approved:
         tenant_id, sub, settings = operator.tenant_id, operator.sub, get_settings()
         limit = resolve_dispatch_rate_limit(settings, tenant_id)
-        per_minute = dispatch_rate_retry_after if preview else check_dispatch_rate_limit
-        retry = await per_minute(tenant_id, sub, limit)
+        retry = await check_dispatch_rate_limit(tenant_id, sub, limit)
         kind: Literal["rate", "concurrency"] = "rate"
         if retry is None:
             kind, limit = "concurrency", resolve_dispatch_concurrency_cap(settings, tenant_id)

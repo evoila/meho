@@ -73,7 +73,6 @@ __all__ = [
     "DISPATCH_RATE_LIMIT_WINDOW_SECONDS",
     "acquire_dispatch_slot",
     "check_dispatch_rate_limit",
-    "dispatch_rate_retry_after",
     "dispatch_slots_retry_after",
     "rate_limited_read_envelope",
     "release_dispatch_slot",
@@ -255,22 +254,6 @@ async def check_dispatch_rate_limit(
         DISPATCH_RATE_LIMITED_TOTAL.inc()
         return window - (now % window)
     return None
-
-
-async def dispatch_rate_retry_after(tenant_id: UUID, principal_sub: str, limit: int) -> int | None:
-    """The retry-after a new call would get from the per-minute limit now, else ``None``.
-
-    Reads the counter of this minute and counts nothing: the preview of a
-    call asks this. A *limit* of ``0`` (or negative) is off, with no Valkey
-    round-trip.
-    """
-    if limit <= 0:
-        return None
-    window = DISPATCH_RATE_LIMIT_WINDOW_SECONDS
-    now = int(time.time())
-    key = _rate_window_key(tenant_id, principal_sub, now // window)
-    count = await get_broadcast_client().get(key)
-    return window - (now % window) if int(count or 0) >= limit else None
 
 
 async def acquire_dispatch_slot(

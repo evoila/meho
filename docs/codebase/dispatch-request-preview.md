@@ -385,11 +385,12 @@ The first check that stops the call is the answer of the preview, with the
   per-minute limit has them. The output schema that `tools/list` sends for
   `preview_operation` lists the status `rate_limited`.
 - The preview writes no audit row and makes no approval request.
-- The preview uses up nothing. A call is counted as one request by the
-  per-minute limit (`check_dispatch_rate_limit`) and takes one slot of the
-  limit on calls at the same time (`acquire_dispatch_slot`). The preview
-  only reads the two counters (`dispatch_rate_retry_after`,
-  `dispatch_slots_retry_after`) and answers what a call would get now.
+- The per-minute limit counts the preview as one request, as it counts the
+  call (`check_dispatch_rate_limit`), at the same place: after the params
+  check and the audit row check. A call also takes one slot of the limit on
+  calls at the same time (`acquire_dispatch_slot`). The preview takes no
+  slot: it only reads that count (`dispatch_slots_retry_after`) and answers
+  what a call would get.
 
 When the reveal would be refused, the policy gate does not run, as it does
 not run for the call. So `policy_verdict` is `deny` and `policy_reason` is

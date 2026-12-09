@@ -651,9 +651,9 @@ async def _stop_of_the_call(
     The preview asks the call's own function
     (:func:`~meho_backplane.operations.dispatcher.stop_before_gate`), so the
     first check that stops the call is the answer, with the ``error`` text
-    and the ``extras`` of the call. A preview uses up nothing: it is not
-    counted by the per-minute limit, takes no slot of the limit on calls at
-    the same time, and writes nothing.
+    and the ``extras`` of the call. The per-minute limit counts the preview
+    as one request, at the same place as the call. The preview takes no slot
+    of the limit on calls at the same time, and writes nothing.
 
     A limit answers ``rate_limited``, with the fields of a preview over the
     per-minute limit. Every other stop answers ``error``: when the reveal

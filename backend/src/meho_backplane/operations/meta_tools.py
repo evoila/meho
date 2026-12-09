@@ -2164,9 +2164,9 @@ async def preview_operation(
     ``rate_limited`` envelope before any target resolution.
 
     A preview with ``reveal_secret: true`` in ``params`` gets the answer of
-    the call, in the call's order of checks: the per-minute limit is read
-    where the call counts, after the params check, and the preview itself is
-    not counted. Outside a value page of the web console it ends with the
+    the call, in the call's order of checks: the per-minute limit counts the
+    preview as one request where the call counts, after the params check.
+    Outside a value page of the web console it ends with the
     refusal of :mod:`~meho_backplane.operations.reveal_console_only`.
     *console_value_page* is ``True`` only from the Operations page of the
     web console. It is an argument of this one preview, never a field of

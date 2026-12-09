@@ -40,7 +40,6 @@ semantics are ever needed, that is a follow-up refinement.
 | Symbol | Where | Role |
 |---|---|---|
 | `check_dispatch_rate_limit(tenant_id, sub, limit)` | `operations/dispatch_limits.py` | Increments the window counter; returns `retry_after` seconds when over `limit`, else `None`. `limit<=0` → no Valkey round-trip. |
-| `dispatch_rate_retry_after(tenant_id, sub, limit)` | `operations/dispatch_limits.py` | Reads the window counter and counts nothing; returns `retry_after` when a new call would be over `limit` now, else `None`. For the preview of a call. |
 | `acquire_dispatch_slot(tenant_id, sub, cap, ttl)` | `operations/dispatch_limits.py` | Takes one in-flight slot; returns `(retry_after, None)` when over `cap` (increment rolled back), else `(None, key)`. |
 | `dispatch_slots_retry_after(tenant_id, sub, cap)` | `operations/dispatch_limits.py` | Reads the in-flight counter and takes no slot; returns `retry_after` when a new call would be over `cap` now, else `None`. For the preview of a call. |
 | `release_dispatch_slot(key)` | `operations/dispatch_limits.py` | Releases a slot (`DECR`, deleting the key at zero); `None` is a no-op. |
@@ -79,10 +78,10 @@ is released in the dispatcher's `finally` (best-effort: a release failure is
 logged, not raised, and the slot's safety `ttl` is the backstop).
 
 The preview of a call with `reveal_secret: true` runs `stop_before_gate`
-too, so it answers `rate_limited` where the call would. It uses up
-nothing: it only reads the two counters (`dispatch_rate_retry_after`,
-`dispatch_slots_retry_after`), so it is not counted as a request and takes
-no slot. It writes no audit row. See
+too, so it answers `rate_limited` where the call would. The per-minute
+limit counts it as one request (`check_dispatch_rate_limit`), at the same
+place as the call. It takes no slot: it only reads the count of calls at the
+same time (`dispatch_slots_retry_after`). It writes no audit row. See
 [dispatch-request-preview.md](dispatch-request-preview.md), "A preview with
 `reveal_secret`".
 

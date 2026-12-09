@@ -7,7 +7,9 @@ A call runs a row of checks before its policy gate: a blocked login, a pod
 that stops, the op and the target, the params, the audit row, the per-minute
 limit, the limit on calls at the same time, and the refusal of a reveal that
 does not come from a console value page. The preview of such a call runs the
-same checks in the same order, and uses up nothing: it only reads the two limits.
+same checks in the same order. The per-minute limit counts it as one request,
+as it counts the call. It takes no slot: it only reads the count of calls at
+the same time.
 
 One generated test proves it. Each case puts MEHO into a state, or sends an
 input, where the call stops at one of these checks. The test sends the
@@ -25,6 +27,7 @@ of the call.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Iterator
 from typing import Any, Final
@@ -223,6 +226,18 @@ def _limit_counters(store: _Valkey) -> dict[str, Any]:
     return {key: value for key, value in store.store.items() if ":dispatch:" in key}
 
 
+def _per_minute_count(store: _Valkey) -> int:
+    """The sum of the per-minute counters: the requests the limit counted."""
+    counters = _limit_counters(store).items()
+    return sum(int(value) for key, value in counters if key.startswith("meho:ratelimit:"))
+
+
+def _slot_counters(store: _Valkey) -> dict[str, Any]:
+    """The counters of the limit on calls at the same time: the slots taken."""
+    counters = _limit_counters(store).items()
+    return {key: value for key, value in counters if key.startswith("meho:concurrency:")}
+
+
 def _listed_preview_schema(client: TestClient) -> dict[str, Any]:
     """The output schema of the preview tool, as ``tools/list`` sends it to the caller."""
     response = post_mcp(client, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
@@ -250,7 +265,8 @@ async def test_the_preview_and_the_call_give_one_answer(
     listed_schema = _listed_preview_schema(client) if door == "mcp" else None
     _Caller.operator = await _prepare(case, _as(kind), valkey, monkeypatch)
     sent = {**params, "reveal_secret": True}
-    counters = _limit_counters(valkey)
+    counted = _per_minute_count(valkey)
+    slots = _slot_counters(valkey)
 
     preview = _send(client, door, "preview", op_id, sent)
 
@@ -261,11 +277,14 @@ async def test_the_preview_and_the_call_give_one_answer(
             cls=jsonschema.Draft202012Validator,
             format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER,
         )
-    # A preview writes nothing and uses up nothing: it is not counted by the
-    # per-minute limit and takes no slot. It shows no request and no value.
+    # A preview writes nothing and takes no slot. When it reaches the
+    # per-minute limit, the limit counts it as one request, as it counts the
+    # call. Only this case turns the limit on and gets past the params check.
+    # It shows no request and no value.
     assert await _audit_rows(op_id) == 0
     assert await _approval_requests() == 0
-    assert _limit_counters(valkey) == counters
+    assert _per_minute_count(valkey) == counted + (case == "over-the-per-minute-limit")
+    assert _slot_counters(valkey) == slots
     assert _REQUEST_KEYS.isdisjoint(preview)
     assert SECRET_VALUE not in str(preview)
 
@@ -284,9 +303,9 @@ async def test_the_preview_and_the_call_give_one_answer(
     if case == "all-slots-taken":
         assert preview["extras"]["kind"] == call["extras"]["kind"] == "concurrency"
     if case == "over-the-per-minute-limit":
-        # Only the call is counted as a request.
+        # The preview and the call are each counted as one request.
         assert preview["extras"]["kind"] == call["extras"]["kind"] == "rate"
-        assert max(_limit_counters(valkey).values()) == _PER_MINUTE + 1
+        assert _per_minute_count(valkey) == counted + 2
     if case == "reveal-refused":
         agent = kind is PrincipalKind.AGENT
         assert _answer(call)[2] == ("agent_reveal_refused" if agent else "reveal_console_only")
@@ -369,3 +388,50 @@ async def test_a_stopped_preview_from_the_operations_page_says_that_the_call_wai
     for field in ("safety_level", "requires_approval", "policy_verdict", "policy_reason"):
         assert preview[field] == good[field], field
     assert SECRET_VALUE not in str(preview)
+
+
+#: Where a preview with ``reveal_secret`` comes from: REST, MCP, or the
+#: Operations page of the web console.
+_WHERE: Final[list[str]] = ["rest", "mcp", "console-page"]
+
+
+@pytest.mark.parametrize("where", _WHERE)
+@pytest.mark.usefixtures("reads")
+async def test_the_per_minute_limit_counts_a_preview_with_reveal_secret_as_one_request(
+    client: TestClient, valkey: _Valkey, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Each preview with the flag is one request for the limit, and takes no slot.
+
+    With a limit of five, five previews are counted one by one. The sixth is
+    over the limit and answers ``rate_limited``, as the call would.
+    """
+    _set_limits(
+        monkeypatch, DISPATCH_RATE_LIMIT_PER_MINUTE=_PER_MINUTE, DISPATCH_MAX_CONCURRENT_OPS=1
+    )
+    in_console = _PERSON.model_copy(update={"web_session": True})
+    _Caller.operator = _PERSON
+    sent = {"reveal_secret": True}
+
+    async def _preview() -> dict[str, Any]:
+        if where == "console-page":
+            arguments = {"connector_id": CONNECTOR_ID, "op_id": PLAIN_OP, "params": sent}
+            return await preview_operation(in_console, arguments, console_value_page=True)
+        answer: dict[str, Any] = _send(client, where, "preview", PLAIN_OP, sent)
+        return answer
+
+    # The six previews fall into one minute of the counter.
+    window = dispatch_limits.DISPATCH_RATE_LIMIT_WINDOW_SECONDS
+    while int(time.time()) % window > window - 5:
+        await asyncio.sleep(0.5)
+    counts = []
+    for _ in range(_PER_MINUTE):
+        preview = await _preview()
+        assert preview["status"] != "rate_limited", preview
+        counts.append(_per_minute_count(valkey))
+    over = await _preview()
+
+    assert counts == list(range(1, _PER_MINUTE + 1))
+    assert (over["status"], over["extras"]["error_code"]) == ("rate_limited", "rate_limited")
+    assert over["extras"]["kind"] == "rate"
+    assert _per_minute_count(valkey) == _PER_MINUTE + 1
+    assert _slot_counters(valkey) == {}

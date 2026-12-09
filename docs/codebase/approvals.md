@@ -72,6 +72,13 @@ Two layers, one source of truth:
     person-only keys (for example `credential_wait`), the internal keys
     and each key whose switch is off (`without_person_only_effect_keys`).
 
+  These rules run first. After them, an operation can hide more details
+  for the reader (`card_for_reader` in `operations/platform_admin_card.py`).
+  The code has one such operation: the card of a `policy.apply` import for
+  the whole install hides the details of other tenants. Only a platform
+  admin who is a person, in a call of their own, reads them. Every other
+  reader gets the same keys without these details.
+
 The durable state is one `approval_request` row (table created by
 `backend/alembic/versions/0023_create_approval_request.py`, T4 #817).
 

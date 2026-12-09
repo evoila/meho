@@ -15,6 +15,8 @@
 * A call on a plain target that is raised because it cannot be undone says
   that, and not that the target is high risk.
 * A change of a target is raised because it works inside MEHO.
+* A higher level that a tenant stored for an operation is in both levels of
+  the card. The card shows the line of that raise, from the same record.
 """
 
 from __future__ import annotations
@@ -49,6 +51,7 @@ from meho_backplane.operations.approval_queue import (
     resume_dispatch_after_approval,
 )
 from meho_backplane.operations.decide_call import recorded_level_reasons
+from meho_backplane.operations.ingest import ReviewService
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
 from meho_backplane.ui.routes.approvals.raised_level import (
     RAISED_LINES,
@@ -69,6 +72,8 @@ _NO_UNDO_OP = "riskbox.disk.wipe"
 _HIGH_RISK_LINE = "Raised: the target is high risk"
 _INSIDE_MEHO_LINE = "Raised: inside MEHO"
 _NO_UNDO_LINE = "Raised: the call cannot be undone"
+_TENANT_LINE = "Raised: this tenant set a higher level for the operation"
+_NOTE_OP = "riskbox.note.set"
 
 
 def _embedding() -> AsyncMock:
@@ -389,3 +394,63 @@ async def test_a_change_of_a_target_is_raised_because_it_works_inside_meho() -> 
     request = await _request(call["extras"]["approval_request_id"])
     assert (await _card(request))["level_raised"] == _INSIDE_MEHO_LINE
     assert "inside_meho" in await _wait_reason(request)
+
+
+# ---------------------------------------------------------------------------
+# A higher level that a tenant stored for the operation
+# ---------------------------------------------------------------------------
+
+
+async def _register_note_change() -> None:
+    """A ``caution`` change of a made-up product that changes no rights."""
+    await register_typed_operation(
+        product="riskbox",
+        version="1.x",
+        impl_id="riskbox",
+        op_id=_NOTE_OP,
+        handler=_handler,
+        summary="Set a note.",
+        description="Sets the note of one box of a made-up product.",
+        parameter_schema={"type": "object"},
+        when_to_use=None,
+        safety_level="caution",
+        requires_approval=False,
+        effect="change",
+        changes_rights=False,
+        credential="none",
+        caller_address=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+        deletes=False,
+        cannot_be_undone=False,
+        embedding_service=_embedding(),
+    )
+
+
+async def test_a_level_that_the_tenant_raised_shows_the_line_of_that_raise() -> None:
+    await _register_note_change()
+    await seed_target("plain-box-03", product="riskbox", version="1.x")
+    args = {"connector_id": _CONNECTOR, "op_id": _NOTE_OP, "target": "plain-box-03", "params": {}}
+    # The tenant's admin stores a higher level for the operation, as the console does.
+    await ReviewService(_person("p-admin")).edit_op(
+        _CONNECTOR, _NOTE_OP, tenant_id=TENANT, safety_level="dangerous"
+    )
+
+    call = await call_operation(_person("p-asker"), args)
+
+    assert call["status"] == "awaiting_approval", call
+    request = await _request(call["extras"]["approval_request_id"])
+    assert request.proposed_effect is not None
+    # The stored raise is in both levels of the card.
+    assert request.proposed_effect["safety_level"] == "dangerous"
+    assert request.proposed_effect["registered_level"] == "dangerous"
+    assert "raised_by_tenant" in await _wait_reason(request)
+    assert (await _card(request))["level_raised"] == _TENANT_LINE
+
+
+def test_a_raise_by_the_installation_has_its_own_line() -> None:
+    assert RAISED_LINES["raised_by_tenant"] == _TENANT_LINE
+    assert RAISED_LINES["raised_by_install"] == (
+        "Raised: this installation set a higher level for the operation"
+    )

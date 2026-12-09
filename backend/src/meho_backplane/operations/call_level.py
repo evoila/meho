@@ -23,8 +23,15 @@ hosted run its credential call and the root shell mark make it at least
 ``dangerous``.
 A multi-step operation counts at least as ``dangerous`` when the floor of
 an open row for every caller makes a call of one of its declared steps
-``dangerous`` (:func:`_raised_when_called`). So its approval card shows the level of its
-steps as they are called.
+``dangerous`` (:func:`_raised_when_called`), and when it has a declared
+write step (:func:`~meho_backplane.operations.write_steps.write_steps`,
+``declared_write_step``): the step gate checks a write step at
+:data:`~meho_backplane.operations.write_steps.WRITE_STEP_LEVEL`, whatever
+the stored row of the step says. A declared read step raises nothing. So
+the approval card of the operation shows the level its steps are checked
+at, and one approval of that card covers them. A write step that waits for
+its own approval on every call does not count
+(:func:`_has_write_step_a_card_covers`).
 
 A call whose input makes it a delete counts at least as ``dangerous``. A
 call with a rule for the call itself waits for a person on every call, and
@@ -56,6 +63,7 @@ from meho_backplane.operations._preview import has_blast_radius_preview
 from meho_backplane.operations.attribute_rules import LEVELS, leaves_out_a_fact
 from meho_backplane.operations.caller_address import has_caller_address
 from meho_backplane.operations.governed_subops import governed_subops_for
+from meho_backplane.operations.write_steps import WRITE_STEP_LEVEL, write_steps
 from meho_backplane.policy.level import LevelInForce, Step, level_in_force
 from meho_backplane.targets.high_risk import is_high_risk
 
@@ -92,9 +100,12 @@ class _AsRegistered:
 
 
 #: What a step row built in memory takes from the stored row of its operation.
+#: ``handler_ref`` says whose code the operation is: the level code reads it
+#: for a declared step with no stored row.
 _STORED_FACTS = frozenset(
     {
         "source_kind",
+        "handler_ref",
         "op_class",
         "effect",
         "credential",
@@ -345,6 +356,9 @@ async def call_level(
     # A declared step counts at the level a call of it has.
     if raised:
         answer = _at_least(answer, "dangerous", "step_raised_when_called")
+    # A write step is checked at one level, so the operation counts at least at that level.
+    if _has_write_step_a_card_covers(descriptor.op_id):
+        answer = _at_least(answer, WRITE_STEP_LEVEL, "declared_write_step")
     if getattr(descriptor, "delete_call_reason", None) is not None:
         answer = _at_least(answer, "dangerous", "delete_call")
     if _credential_call(descriptor, params):
@@ -355,6 +369,27 @@ async def call_level(
     if needs_per_call_approval(descriptor.op_id, descriptor.product, descriptor.impl_id):
         answer = LevelInForce(answer.level, (*answer.reasons, "per_call_approval"), True)
     return answer
+
+
+def _has_write_step_a_card_covers(op_id: str) -> bool:
+    """True when *op_id* declares a write step that one approval of its card can cover.
+
+    A write step that waits for its own approval on every call does not
+    count: a credential call
+    (:func:`~meho_backplane.operations.service_grants.credential_call_waits`)
+    and a step a connector marked "a person approves each call". No card
+    covers such a step at any level, so counting it would make the run wait
+    twice: for the card, and for the step.
+    """
+    from meho_backplane.operations.service_grants import (
+        credential_call_waits,
+        per_call_approval_grant_reason,
+    )
+
+    return any(
+        not credential_call_waits(step) and per_call_approval_grant_reason(step) is None
+        for step in write_steps(op_id)
+    )
 
 
 def _raised_when_called(row: EndpointDescriptor) -> bool:

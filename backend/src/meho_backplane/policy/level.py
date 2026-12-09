@@ -44,7 +44,11 @@ The order:
    call has the mark of its own target. When every call of a step waits for
    a person, every call of the operation waits too (``step_always_waits``).
 4. The highest level wins. A level that is not one of the four counts as
-   ``destructive``, and so does a declared step with no stored row.
+   ``destructive``. A declared step with no stored row counts as
+   ``destructive`` too (``unknown_is_destructive``), with one exception: for
+   a multi-step operation of a connector package (:func:`_of_a_package`)
+   such a step counts as ``dangerous``, and an operation that is
+   ``dangerous`` with such a step names ``step_row_missing_in_package``.
 5. The high-risk raise. On a high-risk target (*high_risk*), and for every
    operation of MEHO itself (its connector is in
    :data:`~meho_backplane.policy.meho_itself.MEHO_OWN_CONNECTORS`), an
@@ -75,6 +79,7 @@ from meho_backplane.operations.attribute_rules import (
     lowest_level,
 )
 from meho_backplane.operations.ingest.schemas import SafetyLevel
+from meho_backplane.operations.level_fit import is_built_in
 from meho_backplane.policy.meho_itself import MEHO_OWN_CONNECTORS
 
 if TYPE_CHECKING:
@@ -214,15 +219,34 @@ def level_in_force(
     return _answer(row, high_risk, overrides, steps, has_preview)
 
 
+#: The reason of a declared step with no stored row, in an operation of a connector package.
+_MISSING_IN_PACKAGE = "step_row_missing_in_package"
+
+
+def _of_a_package(row: EndpointDescriptor) -> bool:
+    """True for a typed or multi-step operation whose handler is outside MEHO's own code.
+
+    An imported operation, an operation of MEHO's own code and a row that
+    names no handler are no package operation. Which handlers are MEHO's
+    own code is fixed when MEHO starts: it is no setting and no input of
+    the call.
+    """
+    handler = getattr(row, "handler_ref", None)
+    return row.source_kind != "ingested" and isinstance(handler, str) and not is_built_in(handler)
+
+
 def _step_answers(
-    steps: Sequence[tuple[str, Step | None]],
+    steps: Sequence[tuple[str, Step | None]], no_row: LevelInForce
 ) -> list[tuple[str, Step | None, LevelInForce]]:
-    """The answer of each step, by op id and highest first: the order of *steps* never counts."""
+    """The answer of each step, by op id and highest first: the order of *steps* never counts.
+
+    *no_row* is the answer of a declared step with no stored row.
+    """
     answers = [
         (
             op_id,
             step,
-            LevelInForce("destructive", ("unknown_is_destructive",))
+            no_row
             if step is None
             else _answer(step.row, step.high_risk, step.overrides, step.steps, step.has_preview),
         )
@@ -258,15 +282,27 @@ def _answer(
             "imported_no_preview" if row.source_kind == "ingested" else "no_blast_radius_preview"
         )
     level = _raised_by_overrides(level, reasons, overrides)
-    for op_id, step, step_answer in _step_answers(steps or ()):
+    package = _of_a_package(row)
+    no_row = (
+        LevelInForce("dangerous", (_MISSING_IN_PACKAGE,))
+        if package
+        else LevelInForce("destructive", ("unknown_is_destructive",))
+    )
+    step_row_missing = False
+    for op_id, step, step_answer in _step_answers(steps or (), no_row):
+        # A step of a step with no stored row counts as such a step too.
+        if step is None or _MISSING_IN_PACKAGE in step_answer.reasons:
+            step_row_missing = True
         if LEVELS.index(step_answer.level) > LEVELS.index(level):
             level = step_answer.level
             reasons.append(f"highest_step:{op_id}")
-            if step is None:
+            if step is None and not package:
                 reasons.append("unknown_is_destructive")
         if step_answer.always_waits and not always_waits:
             always_waits = True
             reasons.append(f"step_always_waits:{op_id}")
+    if package and step_row_missing and level == "dangerous":
+        reasons.append(_MISSING_IN_PACKAGE)
     raised_by = _high_risk_reason(row, high_risk=high_risk)
     if raised_by is not None and level != "destructive":
         level = "destructive"

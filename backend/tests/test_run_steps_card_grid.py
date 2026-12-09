@@ -4,11 +4,13 @@
 """One approval of a multi-step operation covers the steps on its card, end to end.
 
 A service login starts a made-up multi-step operation through the real
-dispatch. The whole run waits once, at the level of its highest declared
-step. A person approves it, and the run goes on: each step through the step
-gate, and one child call through ``dispatch_child``. The approve table of
-the policy plan (``tests/policy_plan/plan_tables.yaml``) gives the answer of
-each role at each card level:
+dispatch. The whole run waits once. Its card says ``dangerous``, also when
+its highest declared step is stored at ``caution``: a run with a write step
+counts at least as ``dangerous``. A person approves it, and the run goes
+on: each step through the step gate, and one child call through
+``dispatch_child``. The approve table of the policy plan
+(``tests/policy_plan/plan_tables.yaml``) gives the answer of each role for a
+``dangerous`` card:
 
 * a person who may approve the card: every step on the card and the child
   call run once, and no second request is stored;
@@ -72,7 +74,9 @@ _ROLES = {
     "Admin": TenantRole.TENANT_ADMIN,
 }
 _NOT_ON_THE_CARD = f"{WAIT_REASON_PREFIX} (not_on_the_approval_card)"
-#: The rule on the child call's row in the run after the approval, by card level: a
+#: The level on the card of a run with a write step.
+_CARD = "dangerous"
+#: The rule on the child call's row in the run after the approval, by the child's level: a
 #: ``caution`` child runs at once for the person in the web console; a ``dangerous``
 #: child goes ahead under the approval.
 _CHILD_RULE = {"caution": "model:person_runs_caution", "dangerous": "gate:run"}
@@ -168,7 +172,10 @@ async def _register(
 
 
 async def _register_safe_run(session: AsyncSession, stub: AsyncMock) -> None:
-    """The run and its one declared step, the ``safe`` child: the run itself runs at once."""
+    """The run and its one declared step, the ``safe`` child: the run itself runs at once.
+
+    The child is a declared read, so the run has no write step on its list.
+    """
     await h.register_child(stub)
     await register_typed_operation(
         product="vault",
@@ -181,6 +188,9 @@ async def _register_safe_run(session: AsyncSession, stub: AsyncMock) -> None:
         parameter_schema={"type": "object"},
         when_to_use=None,
         safety_level="safe",
+        effect="read",
+        changes_rights=False,
+        credential="none",
         embedding_service=stub,
     )
     await h.register_composite(session, _RUN, "card_grid", module=__name__)
@@ -239,19 +249,24 @@ async def _request_row(request: ApprovalRequest) -> AuditLog:
 
 
 def _cells() -> list[Any]:
-    """The approve table cells for a card at ``caution`` or ``dangerous``, any agent's request."""
+    """Each role and each highest step level, with the approve table cell of the card.
+
+    The card of a run with a write step says ``dangerous``, so the cell is
+    the one of a ``dangerous`` request of any agent.
+    """
     cells = []
     for row in load_plan()["approve"]:
-        if row["role"] in _ROLES and row["level"] in _STEP:
+        if row["role"] in _ROLES and row["level"] == _CARD:
             yes = row["any_agent"] == "yes"
-            cells.append(
+            cells += [
                 pytest.param(
                     row["role"],
-                    row["level"],
+                    highest,
                     yes,
-                    id=f"{row['role']}-{row['level']}-{'runs' if yes else 'refused'}",
+                    id=f"{row['role']}-{highest}-step-{'runs' if yes else 'refused'}",
                 )
-            )
+                for highest in _STEP
+            ]
     return cells
 
 
@@ -274,7 +289,7 @@ async def test_one_approval_runs_every_step_on_the_card_once(
     if card == "dangerous":
         steps.append(_step(_STEP["dangerous"], "dangerous"))
     request = await _start(steps)
-    assert request.proposed_effect["safety_level"] == card
+    assert request.proposed_effect["safety_level"] == _CARD
     row = await _request_row(request)
     assert row.policy_rule == "model:waits_for_person"
     assert row.caller_kind == "service_agent"

@@ -51,7 +51,7 @@ half-way.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -63,7 +63,6 @@ from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.operations._audit import descriptor_op_class
 from meho_backplane.operations._lookup import parse_connector_id
 from meho_backplane.operations._validate import policy_gate
-from meho_backplane.operations.declared_effects import is_declared_read
 from meho_backplane.operations.deny_reasons import (
     AGENT_GRANT_DENIED,
     AGENT_NO_GRANT,
@@ -71,8 +70,9 @@ from meho_backplane.operations.deny_reasons import (
     deny_reason_code,
     is_agent_no_grant,
 )
-from meho_backplane.operations.governed_subops import governed_subops_for, steps_declared
-from meho_backplane.operations.op_policy import apply_step_policy, writes_a_credential
+from meho_backplane.operations.governed_subops import steps_declared
+from meho_backplane.operations.op_policy import apply_step_policy
+from meho_backplane.operations.write_steps import WRITE_STEP_LEVEL, write_steps
 from meho_backplane.policy.stamp import forget_rule, keep_rule, take_rule
 from meho_backplane.settings import get_settings
 
@@ -88,41 +88,6 @@ __all__ = [
 ]
 
 _log = structlog.get_logger(__name__)
-
-_STEP_SAFETY_LEVEL: Final = "dangerous"
-
-
-def _write_steps(op_id: str) -> list[str]:
-    """Every listed write step of *op_id*, at every level, each once.
-
-    A step can itself be a multi-step operation with its own list (for
-    example a host evacuation runs a VM migration, which runs a relocate
-    step). Its steps are listed too. Each operation is visited once, so a
-    list that loops back cannot run forever. A step whose own registered
-    row is a declared read
-    (:func:`~meho_backplane.operations.declared_effects.is_declared_read`)
-    is left out; its id does not decide. A step with no row or no declared
-    effect, and a declared read that writes or makes a credential
-    (:func:`~meho_backplane.operations.op_policy.writes_a_credential`),
-    stays in.
-    """
-    steps: list[str] = []
-    seen: set[str] = {op_id}
-    pending: list[str] = [op_id]
-    while pending:
-        surface = governed_subops_for(pending.pop(0))
-        if surface is None:
-            continue
-        for step_op_id in surface.sub_op_ids:
-            if step_op_id in seen:
-                continue
-            seen.add(step_op_id)
-            # A step with its own list: check its steps too.
-            pending.append(step_op_id)
-            read = is_declared_read(surface.connector_id, step_op_id)
-            if not read or writes_a_credential(step_op_id):
-                steps.append(step_op_id)
-    return steps
 
 
 async def _step_verdict(
@@ -144,7 +109,7 @@ async def _step_verdict(
         impl_id=impl_id,
         op_id=step_op_id,
         source_kind="composite",
-        safety_level=_STEP_SAFETY_LEVEL,
+        safety_level=WRITE_STEP_LEVEL,
         requires_approval=False,
         parameter_schema={},
     )
@@ -172,7 +137,8 @@ async def preview_step_verdict(
     ``None`` also when the operation lists no steps. A denied step gives
     ``DENY``; else a step that waits gives ``NEEDS_APPROVAL``. The reason
     names the steps, and says both cases for a step that waits only in a
-    protected realm. The steps come from :func:`_write_steps`. The kept rule
+    protected realm. The steps come from
+    :func:`~meho_backplane.operations.write_steps.write_steps`. The kept rule
     (:func:`~meho_backplane.policy.stamp.take_rule`) is then the rule of the
     step that decided: the denied step, or the first step that waits.
     *documents* are policy files to decide with in place of the stored ones
@@ -184,7 +150,7 @@ async def preview_step_verdict(
     waiting: list[str] = []
     realm_not_known: list[str] = []
     waiting_rule = None
-    for step_op_id in _write_steps(op_id):
+    for step_op_id in write_steps(op_id):
         verdict, reason = await _step_verdict(
             operator=operator,
             step_op_id=step_op_id,
@@ -250,7 +216,7 @@ def has_steps_to_check(descriptor: EndpointDescriptor) -> bool:
 
     That is a listed write step, or a multi-step write that lists no steps.
     """
-    return bool(_write_steps(descriptor.op_id)) or _undeclared_write_composite(descriptor)
+    return bool(write_steps(descriptor.op_id)) or _undeclared_write_composite(descriptor)
 
 
 def _steps_not_declared_refusal(operator: Operator, descriptor: EndpointDescriptor) -> str | None:
@@ -310,7 +276,7 @@ async def agent_step_refusal(
     if agent_acts(operator) and _undeclared_write_composite(descriptor):
         return _steps_not_declared_refusal(operator, descriptor)
     refuse_denied_steps = get_settings().agent_grant_required == "on"
-    for step_op_id in _write_steps(op_id):
+    for step_op_id in write_steps(op_id):
         verdict, reason = await _step_verdict(
             operator=operator, step_op_id=step_op_id, connector_id=connector_id, target=target
         )
@@ -342,7 +308,7 @@ async def mark_step_lines_logged(
     of the resumed call does not write them again (#6314).
     """
     with agent_no_grant_already_logged():
-        for step_op_id in _write_steps(descriptor.op_id):
+        for step_op_id in write_steps(descriptor.op_id):
             await _step_verdict(
                 operator=operator, step_op_id=step_op_id, connector_id=connector_id, target=target
             )

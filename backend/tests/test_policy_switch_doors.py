@@ -652,22 +652,22 @@ async def test_a_step_gets_the_answer_of_the_same_call_made_directly(
 
 
 @pytest.mark.asyncio
-async def test_the_audit_row_of_a_preview_names_the_rule_of_the_step_that_waits(
+async def test_the_preview_of_an_operation_with_a_write_step_waits_at_the_level_of_the_step(
     stored_policy: uuid.UUID,  # noqa: F811
 ) -> None:
-    """The operation's own gate lets an Operator's tool run it; its write step waits.
+    """The operation is registered ``safe``; its write step is checked at ``dangerous``.
 
-    The step check of a preview asks each write step at ``dangerous``, above
-    what the Operator's agent may run. The preview answers "needs approval",
-    and the audit row of the preview request names the rule of that answer,
-    not the rule of the operation's own gate.
+    So the operation counts as ``dangerous``, above what the Operator's
+    agent may run. The preview answers "needs approval" with that level, and
+    the audit row of the preview request names the rule of that answer.
     """
     await _register_pack(_PACK, "safe", _op_id("caution"))
     async with service_client() as client:
         token = _token(client[1], "personal_agent", "Operator")
         preview = await _post(client, "/api/v1/operations/preview", token, _body(_PACK))
     assert preview["policy_verdict"] == "needs-approval", preview
-    assert "these steps have no grant" in preview["policy_reason"]
+    assert "(level in force: dangerous; " in preview["policy_reason"]
+    assert "declared_write_step" in preview["policy_reason"]
     assert await _preview_rows() == [("model:above_limit_waits", "personal_agent")]
 
 

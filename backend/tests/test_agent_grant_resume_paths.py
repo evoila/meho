@@ -35,7 +35,7 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AgentPermission, ApprovalRequest, EndpointDescriptor
-from meho_backplane.operations import dispatch, register_typed_operation
+from meho_backplane.operations import declared_effects, dispatch, register_typed_operation
 from meho_backplane.operations._preview import AGENT_REQUESTER_RECORD_KEY
 from meho_backplane.operations.approval_queue import (
     ApprovalResultState,
@@ -457,6 +457,9 @@ async def test_approved_step_is_checked_for_the_agent_before_it_clears(
     )
     # The step has a stored row: a step with none counts as destructive.
     await store_step_rows("vault-1.x", (_WAITING_STEP,))
+    # The step counts as a declared read on the parent's list. So the parent has no
+    # write step, keeps its level ``safe`` and runs at once; only the step waits.
+    monkeypatch.setitem(declared_effects._READS, ("vault-1.x", _WAITING_STEP), True)
     await _grant(_STEP_PARENT, "auto-execute")
     await _grant(_WAITING_STEP, "needs-approval")
     target = await _seed_vault_target()

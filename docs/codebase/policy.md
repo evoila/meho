@@ -388,7 +388,10 @@ mark of the call's target (`is_high_risk`).
    for each declared call. The register of steps names no target for a
    call, and a call may go to another target, so the table counts each
    call on a high-risk target. A
-   declared step with no row in the tenant counts as `destructive`. When
+   declared step with no row in the tenant counts as `destructive`. In a
+   multi-step operation of a connector package it counts as `dangerous`
+   (`step_row_missing_in_package`; see "A declared step with no stored
+   row" in the plan below). When
    every call of a step waits for a person, every call of the operation
    waits too (`step_always_waits:<op_id>`).
 4. The highest level wins. A level that is not one of the four counts as
@@ -631,6 +634,26 @@ a credential op class, an address parameter or the root shell mark make
 the level at least `dangerous`. No agent rule counts for it: it reads the
 default cells. A standing grant and a run approval cover it, and grant
 create checks it, exactly as before release 0.50.
+
+**A write step.** A multi-step operation that declares a write step counts
+at least as `dangerous` (`declared_write_step`, in `call_level`). A write
+step is a declared step that is not a declared read, or that writes or
+makes a credential (`write_steps` in `operations/write_steps.py`). The step
+gate checks every write step at `dangerous` (`WRITE_STEP_LEVEL`), whatever
+the stored row of the step says. So the approval card, the preview and the
+check of each step show the same level, and one approval of the card covers
+its steps: no step waits for a second approval because its level is above
+the card. Read steps raise nothing: an operation whose steps are all
+declared reads keeps its level. A write step that waits for its own
+approval on every call does not count either: a credential step
+(`credential_call_waits`) and a step marked "a person approves each call".
+No card covers such a step, so counting it would make the run wait twice,
+for the card and for the step. `call_level` also counts a step whose open
+row a call raises (`step_raised_when_called`). The level never goes down by
+this rule. `backend/tests/test_write_step_card_level.py` runs a call and
+its approval, and `test_no_built_in_operation_rises_by_a_declared_write_step`
+in `backend/tests/cross/test_approval_table_snapshot.py` pins that no
+built-in operation rises by it.
 
 **The two covers.** A live standing grant and a live run approval cover a
 waiting call of a service login by level only: up to `dangerous`, never
@@ -1200,7 +1223,8 @@ gives the test cases that run on a test install
 `backend/tests/test_policy_level.py` runs each cell of the table of the
 level of an imported operation through `level_in_force`, and each row of the
 table of an imported operation with no preview through `level_in_force` and
-`decide`.
+`decide`. `backend/tests/test_policy_level_step_no_row.py` runs each row of
+the table of a declared step with no stored row through `level_in_force`.
 
 **The default policy.** The answer by risk level and kind of caller. A cell
 marked "an admin may change it" is one that an admin may set to `run`.
@@ -1301,6 +1325,37 @@ call of it waits for a person. A row stored as `destructive` stays
 Without a preview, every call of an operation stored below `destructive` and raised to `destructive` by its facts waits for a person, also when an admin lets agents run `dangerous` calls, and no standing grant or run approval lets it run. An Operator, an Admin or a Platform Admin approves it, as for any `dangerous` call. When the operation gets a preview, it is `destructive`. An operation stored as `destructive` stays `destructive`, and MEHO refuses its call without a preview.
 
 <!-- end policy-plan:imported-no-preview -->
+
+**A declared step with no stored row.** A multi-step operation names the
+steps it may run. A tenant can have no stored row for one of them: a
+connector package ships rows for its operations, not for each step. The
+operation gets the highest of its own level and its steps. In a multi-step
+operation of a connector package (its handler is outside MEHO's own code),
+such a step counts as `dangerous`, and the level names the reason
+`step_row_missing_in_package`. In an imported operation it counts as
+`destructive` (`unknown_is_destructive`). So does such a step in an operation
+of MEHO's own code. `backend/tests/test_policy_level_step_no_row.py` runs
+every row through `level_in_force`, and
+`backend/tests/test_step_with_no_stored_row.py` runs a call and its approval.
+
+<!-- policy-plan:step-no-stored-row -->
+
+| Operation with a declared step that has no stored row | Level in force | Reason |
+| --- | --- | --- |
+| a multi-step operation of a connector package, registered at `safe` | `dangerous` | `step_row_missing_in_package` |
+| a multi-step operation of a connector package, registered at `caution` | `dangerous` | `step_row_missing_in_package` |
+| a multi-step operation of a connector package, registered at `dangerous` | `dangerous` | `step_row_missing_in_package` |
+| a multi-step operation of a connector package, registered at `destructive` | `destructive` | none |
+| an imported operation, stored at `safe` | `destructive` | `unknown_is_destructive` |
+| an imported operation, stored at `caution` | `destructive` | `unknown_is_destructive` |
+| an imported operation, stored at `dangerous` | `destructive` | `unknown_is_destructive` |
+| an imported operation, stored at `destructive` | `destructive` | none |
+
+In a multi-step operation of a connector package, a declared step that has no stored row counts as `dangerous`. The operation gets the highest of its own level and its steps, so an operation registered at `destructive` stays `destructive`. In an imported operation, a declared step that has no stored row counts as `destructive`. A Reader cannot run such an operation.
+
+Source: The project owner's decision of 9 December 2026.
+
+<!-- end policy-plan:step-no-stored-row -->
 
 **An operation that leaves out a fact.** A connector package operation may
 leave out a fact; almost every one leaves out the six newer facts today. An

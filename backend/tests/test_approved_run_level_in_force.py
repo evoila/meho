@@ -59,7 +59,12 @@ from meho_backplane.db.models import (
     Target,
 )
 from meho_backplane.main import app
-from meho_backplane.operations import dispatch, register_typed_operation, reset_dispatcher_caches
+from meho_backplane.operations import (
+    declared_effects,
+    dispatch,
+    register_typed_operation,
+    reset_dispatcher_caches,
+)
 from meho_backplane.operations.approval_queue import (
     ApprovalResultState,
     approval_result_state,
@@ -489,12 +494,14 @@ async def test_a_step_raised_after_the_approval_raises_only_the_calls_level(
 ) -> None:
     """The operation declares one step. Its row keeps ``caution``; the step's row rises.
 
-    The step's stored level goes from ``caution`` to ``dangerous`` after the
-    approval. Only the level in force of the call rises, so the check of the
-    level in force decides: after an Operator's approval the call does not
-    run, after an Admin's approval it runs.
+    The step is a declared read, so the operation has no write step and its
+    card says ``caution``. The step's stored level goes from ``caution`` to
+    ``dangerous`` after the approval. Only the level in force of the call
+    rises, so the check of the level in force decides: after an Operator's
+    approval the call does not run, after an Admin's approval it runs.
     """
     monkeypatch.setitem(_REGISTRY, _OP, GovernedSubopSurface(_CONNECTOR, (_STEP,)))
+    monkeypatch.setitem(declared_effects._READS, (_CONNECTOR, _STEP), True)
     async with get_sessionmaker()() as session:
         session.add(_step_row())
         await session.commit()

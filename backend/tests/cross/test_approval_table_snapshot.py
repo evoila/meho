@@ -23,10 +23,16 @@ from pathlib import Path
 
 import pytest
 
+from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
+from meho_backplane.operations.call_level import call_level
+from meho_backplane.operations.governed_subops import governed_subops_for
 from meho_backplane.operations.typed_register import clear_typed_op_snapshot
+from meho_backplane.operations.write_steps import write_steps
+from meho_backplane.policy.store import connector_id_of
 from meho_backplane.settings import get_settings
 from tests.approval_table import (
+    _TABLE_TENANT,
     WRITE_COMMAND,
     WRITE_ENV,
     build_rows,
@@ -119,6 +125,33 @@ async def test_a_local_grant_rule_does_not_change_the_table(
     assert await build_rows(descriptors) != json.loads(_TABLE.read_text(encoding="utf-8"))
     _use_built_in_settings(monkeypatch)
     assert await build_rows(descriptors) == json.loads(_TABLE.read_text(encoding="utf-8"))
+
+
+@pytest.mark.asyncio
+async def test_no_built_in_operation_rises_by_a_declared_write_step() -> None:
+    """The built-in operations that a declared write step raises to ``dangerous``: none.
+
+    A run of the level code of a call (``call_level``) over every built-in
+    operation. The list is pinned: a built-in multi-step operation that gets
+    a write step below ``dangerous`` shows up here, and its level in force
+    then differs from the level its row says. No built-in operation has a
+    declared step with no stored row either.
+    """
+    built_in = [row for row in await register_all_descriptors() if row.tenant_id is None]
+    with_steps = [row.op_id for row in built_in if governed_subops_for(row.op_id) is not None]
+    assert with_steps, "no built-in operation declares steps: the run below checks nothing"
+    raised, no_row = [], []
+    async with get_sessionmaker()() as session:
+        for row in built_in:
+            level = await call_level(_TABLE_TENANT, row, None, session=session)
+            name = f"{row.op_id} ({connector_id_of(row)})"
+            if "declared_write_step" in level.reasons:
+                raised.append(name)
+            if "step_row_missing_in_package" in level.reasons:
+                no_row.append(name)
+    assert sorted(raised) == []
+    assert sorted(no_row) == []
+    assert [op_id for op_id in with_steps if write_steps(op_id)] == []
 
 
 def test_the_checked_in_table_is_sorted_and_whole() -> None:

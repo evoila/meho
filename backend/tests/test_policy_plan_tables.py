@@ -23,6 +23,7 @@ from scripts.write_policy_plan_tables import (
     IMPORTED_LEVEL,
     IMPORTED_NO_PREVIEW,
     MISSING_ATTRIBUTE,
+    STEP_NO_STORED_ROW,
     WHO_APPROVES,
     PlanTablesError,
     load_plan,
@@ -106,6 +107,7 @@ _KEY_COLUMNS = {
     IMPORTED_LEVEL: 1,
     IMPORTED_NO_PREVIEW: 2,
     MISSING_ATTRIBUTE: 1,
+    STEP_NO_STORED_ROW: 1,
 }
 
 
@@ -373,7 +375,38 @@ def _check_shape(plan: dict[str, Any]) -> None:
 
     _check_imported_no_preview(plan["imported_no_preview"]["rows"])
 
+    _check_step_no_stored_row(plan["step_no_stored_row"])
+
     _check_missing_attribute(plan)
+
+
+def _check_step_no_stored_row(part: dict[str, Any]) -> None:
+    """One row for each kind of operation and each registered level; the owner's decision.
+
+    A package row is at least ``dangerous``, an imported row is
+    ``destructive``, and no row is below its registered level. A row names
+    the reason of the step exactly when the step sets the level.
+    """
+    assert set(part) == {"source", "rows", "text"}, sorted(part)
+    assert part["source"] == "The project owner's decision of 9 December 2026."
+    assert part["text"].strip()
+    rows = part["rows"]
+    keys = [f"{row['kind']}, {row['registered']}" for row in rows]
+    expected = [f"{kind}, {level}" for kind in ("package", "import") for level in _LEVELS]
+    _assert_once(keys, expected, "step with no stored row rows")
+    floor = {"package": "dangerous", "import": "destructive"}
+    for row in rows:
+        name = f"step with no stored row, {row['kind']}, {row['registered']}"
+        assert set(row) == {"kind", "registered", "level", "reason"}, name
+        highest = max(row["registered"], floor[row["kind"]], key=_LEVELS.index)
+        assert row["level"] == highest, f"{name}: not the highest of the row and the step"
+        if row["kind"] == "package":
+            named = row["level"] == "dangerous"
+            wanted = "step_row_missing_in_package" if named else "none"
+        else:
+            named = row["registered"] != "destructive"
+            wanted = "unknown_is_destructive" if named else "none"
+        assert row["reason"] == wanted, f"{name}: the reason is not {wanted}"
 
 
 def _check_missing_attribute(plan: dict[str, Any]) -> None:
@@ -591,6 +624,58 @@ def test_another_sentence_below_the_missing_attribute_docs_table_is_named() -> N
 
     (found,) = _docs_differences(changed)
     assert found.startswith("table 'missing-attribute': the text below the table is ")
+
+
+@pytest.mark.parametrize(
+    ("index", "key", "value"),
+    [
+        (1, "level", "caution"),
+        (1, "level", "destructive"),
+        (1, "reason", "none"),
+        (3, "reason", "step_row_missing_in_package"),
+        (6, "level", "dangerous"),
+        (6, "reason", "step_row_missing_in_package"),
+        (7, "reason", "unknown_is_destructive"),
+    ],
+)
+def test_the_shape_check_fails_on_a_wrong_cell_of_a_step_with_no_stored_row(
+    index: int, key: str, value: str
+) -> None:
+    plan = load_plan()
+    plan["step_no_stored_row"]["rows"][index][key] = value
+    with pytest.raises(AssertionError):
+        _check_shape(plan)
+
+
+@pytest.mark.parametrize("change", ["removed_row", "doubled_row", "other_source", "new_key"])
+def test_the_shape_check_fails_on_a_changed_step_with_no_stored_row_part(change: str) -> None:
+    plan = load_plan()
+    part = plan["step_no_stored_row"]
+    if change == "removed_row":
+        del part["rows"][0]
+    elif change == "doubled_row":
+        part["rows"].append(dict(part["rows"][0]))
+    elif change == "other_source":
+        part["source"] = "A guess."
+    else:
+        part["package_or_import"] = "dangerous"
+    with pytest.raises(AssertionError):
+        _check_shape(plan)
+
+
+def test_a_changed_docs_cell_of_a_step_with_no_stored_row_is_named() -> None:
+    docs = DOCS_FILE.read_text(encoding="utf-8")
+    cell = "registered at `caution` | `dangerous` | `step_row_missing_in_package` |"
+    assert docs.count(cell) == 1
+    changed = docs.replace(cell, "registered at `caution` | `destructive` | none |")
+
+    key = "a multi-step operation of a connector package, registered at `caution`"
+    assert _docs_differences(changed) == [
+        f"table 'step-no-stored-row', row {key!r}, cell 'Level in force': "
+        "the docs say '`destructive`', the plan file says '`dangerous`'",
+        f"table 'step-no-stored-row', row {key!r}, cell 'Reason': "
+        "the docs say 'none', the plan file says '`step_row_missing_in_package`'",
+    ]
 
 
 def test_destructive_waits_for_every_caller_and_unknown_requester_counts_as_destructive() -> None:

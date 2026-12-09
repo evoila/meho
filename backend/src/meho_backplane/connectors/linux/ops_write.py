@@ -230,8 +230,8 @@ _FILE_WRITE_LOCK_WAIT_S: int = 5
 #: lock, this limit and :data:`_FILE_WRITE_CHECK_STOP_WAIT_S`: 5 + 40 + 5
 #: seconds. The hard stop signal takes up to
 #: :data:`_FILE_WRITE_CHECK_HARD_STOP_ROUNDS` more seconds. That leaves 8
-#: seconds for the sign-in of sudo, the write, the rollback and the status
-#: line.
+#: seconds for the sign-in of sudo, the write, the looks at the processes of
+#: the host, the rollback and the status line.
 _FILE_WRITE_CHECK_LIMIT_S: int = 40
 
 #: Seconds the processes of an ended check get to stop after the normal stop
@@ -246,9 +246,13 @@ _FILE_WRITE_CHECK_HARD_STOP_ROUNDS: int = 2
 #: value is new for each run of the write script.
 _FILE_WRITE_CHECK_MARK: str = "MEHO_FILE_WRITE_CHECK"
 
-#: Exit code of the timer when it ended the check and cannot tell that no
+#: Exit code of the timer when it ended the check and has no proof that no
 #: process of the check is left.
 _FILE_WRITE_TIMER_NOT_SURE: int = 3
+
+#: Bytes of the output of the check that the write script passes on to its
+#: stderr.
+_FILE_WRITE_CHECK_OUTPUT_CAP: int = 65536
 
 #: Suffix of the sibling backup ``linux.file.write`` writes before replacing an
 #: existing file, so the park-time preview can echo a deterministic path and
@@ -614,37 +618,128 @@ def _file_write_keep_lines(*, with_check: bool) -> list[str]:
     ]
 
 
+def _file_write_check_look_lines() -> list[str]:
+    """Script lines of ``look``: what the timer of the check knows about the host.
+
+    ``look`` reads ``/proc`` one time. It sets ``ours``, the pid of each
+    process that is surely of the check, and ``unsure``, which is empty only
+    when the host has no process that the check may have started. Bash does
+    the reading itself: the lines need no tool such as ``ps`` or ``grep``.
+
+    The rule for ``unsure`` is the proof of the write script. A process that
+    the check started is never older than the check. Its parent is another
+    such process, or, when that one has ended, the write script, a process
+    above the write script, or the first process of the host. So ``look``
+    takes each process that is not older than the check and goes up from
+    parent to parent while the parent is also not older than the check. When
+    the last parent is the write script, a process above it or the first
+    process of the host, the process counts for ``unsure``. The timer itself
+    and its own ``sleep`` do not count. A process that has ended and only
+    waits for its parent to read its exit code does not count either. A
+    process whose parent is older than the check and is not above the write
+    script was started by that parent, so it does not count. Without
+    ``/proc``, ``unsure`` is never empty.
+
+    ``ours`` holds the check itself, what is below it, and each process that
+    counts for ``unsure`` and has the mark of the check in its environment
+    (:data:`_FILE_WRITE_CHECK_MARK`).
+    """
+    not_old = '[ -n "${born_of[$up]:-}" ] && [ "${born_of[$up]}" -ge "$check_born" ]'
+    return [
+        # Sets p_state, p_parent and p_born from the stat file of process $1.
+        "read_stat() {",
+        '  local text=""',
+        '  IFS= read -r -d \'\' text < "/proc/$1/stat" || [ -n "$text" ] || return 1',
+        # The name of a process can hold any sign. The fields come after its last ")".
+        '  text="${text##*) }"',
+        "  set -- $text",
+        '  p_state="${1:-}${18:-}"; p_parent="${2:-}"; p_born="${20:-}"',
+        '  [ -n "$p_parent" ] && [ -n "$p_born" ]',
+        "}",
+        # True when process $1 has the mark of the check in its environment.
+        "has_mark() {",
+        '  local part=""',
+        # read drops the zero bytes between the entries, so one read takes them all.
+        "  while IFS= read -r -d $'\\001' part || [ -n \"$part\" ]; do",
+        '    case "$part" in *"$mark"*) return 0 ;; esac',
+        '  done < "/proc/$1/environ"',
+        "  return 1",
+        "}",
+        "look() {",
+        '  local f pid top up steps pids=""',
+        '  ours=""; unsure=""; parent_of=(); born_of=(); above=()',
+        '  if [ -z "$check_born" ] || [ -z "$timer_self" ]; then unsure=all; return; fi',
+        "  for f in /proc/[0-9]*; do",
+        '    pid="${f#/proc/}"',
+        # Z1: the process has ended and has no thread left.
+        '    read_stat "$pid" && [ "$p_state" != Z1 ] || continue',
+        '    parent_of[$pid]="$p_parent"; born_of[$pid]="$p_born"; pids="$pids $pid"',
+        "  done",
+        # The write script and each process above it, up to the first process of the host.
+        "  up=$$; steps=0",
+        '  while [ "$up" -gt 1 ] && [ "$steps" -lt 100 ]; do',
+        '    above[$up]=1; up="${parent_of[$up]:-0}"; steps=$((steps + 1))',
+        "  done",
+        "  above[1]=1",
+        "  for pid in $pids; do",
+        '    [ -z "${above[$pid]:-}" ] && [ "${born_of[$pid]}" -ge "$check_born" ] || continue',
+        '    top="$pid"; steps=0',
+        '    while up="${parent_of[$top]}"; [ -z "${above[$up]:-}" ] && ' + not_old + "; do",
+        '      top="$up"; steps=$((steps + 1))',
+        '      [ "$steps" -lt 100 ] || break',
+        "    done",
+        '    [ "$top" != "$timer_self" ] || continue',
+        '    if [ "$steps" -lt 100 ] && [ -z "${above[$up]:-}" ]; then',
+        # The parent is older than the check, or outside this list of processes (0): it
+        # started this process. A parent that is gone since the read: the script cannot tell.
+        '      [ "$up" != 0 ] && [ -z "${born_of[$up]:-}" ] || continue',
+        "    fi",
+        '    unsure="$unsure $pid"',
+        # Below the check itself: the top process has the pid and the start time of the check.
+        '    if [ "$top" = "$check_pid" ] && [ "${born_of[$top]}" = "$check_born" ]; then',
+        '      ours="$ours $pid"',
+        '    elif has_mark "$pid"; then ours="$ours $pid"; fi',
+        "  done",
+        "}",
+    ]
+
+
 def _file_write_check_run_lines(limit_s: int) -> list[str]:
     """Script lines that run the check for at most *limit_s* seconds.
 
     They set ``check_exit``: the exit code of the check, ``timeout`` when the
-    script ended the check and found no process of it left, or
-    ``timeout_may_run`` when it ended the check and cannot tell that. The
+    script ended the check and has the proof that no process of it is left,
+    or ``timeout_may_run`` when it ended the check without that proof. The
     check and its timer are two background commands. With job control on
     (``set -m``), bash gives each of them a process group of its own, so one
     signal reaches the check and every process in its group.
 
+    The check reads no input (``/dev/null``) and writes to a file of its own
+    (``mktemp``). So a process that the check leaves running holds none of
+    the three streams of the script, and neither the lock (``9<&-``). When
+    the wait for the check is over, the script passes the first
+    :data:`_FILE_WRITE_CHECK_OUTPUT_CAP` bytes of that file on to its stderr
+    and removes the file.
+
     A process that the check started can leave that group. So the check also
     starts with a mark in its environment (:data:`_FILE_WRITE_CHECK_MARK`,
-    with a value that is new for each run), and every process it starts gets
-    the mark from it. ``find_marked`` reads the environment of each process
-    under ``/proc`` and keeps the pid of each one with the mark. It compares
-    only, and prints nothing. Bash does all of this itself: the lines need no
-    tool such as ``timeout``, ``setsid`` or ``grep``.
+    with a value that is new for each run), and the timer looks at the
+    processes of the host (:func:`_file_write_check_look_lines`).
 
     The timer sleeps for *limit_s* seconds. Then it ends the check: first the
-    normal stop signal (``TERM``) for the group and for each marked process,
-    and after :data:`_FILE_WRITE_CHECK_STOP_WAIT_S` seconds the hard one
-    (``KILL``) for what still runs. After the hard signal it looks again, up
-    to :data:`_FILE_WRITE_CHECK_HARD_STOP_ROUNDS` times. When the check ends
-    in time, the script stops the timer. A timer that has started to end the
-    check ignores that stop, so its exit code says what happened: 0 when it
-    ended the check and no marked process is left, and
-    :data:`_FILE_WRITE_TIMER_NOT_SURE` when it cannot tell. It cannot tell
-    when it did not find the mark on the check itself (the host shows no
-    environment under ``/proc``, or the check runs without its mark), or when
-    a marked process is still there after the last hard signal. Neither the
-    check nor the timer gets the lock (``9<&-``).
+    normal stop signal (``TERM``) for the group and for each process that is
+    surely of the check, and after :data:`_FILE_WRITE_CHECK_STOP_WAIT_S`
+    seconds the hard one (``KILL``) for what still runs. After the hard
+    signal it looks again, up to :data:`_FILE_WRITE_CHECK_HARD_STOP_ROUNDS`
+    times. When the check ends in time, the script stops the timer. A timer
+    that has started to end the check ignores that stop, so its exit code
+    says what happened: 0 when it has the proof that no process of the check
+    is left, and :data:`_FILE_WRITE_TIMER_NOT_SURE` in every other case.
+
+    The script waits for the check only as long as the timer works. A timer
+    that ends without the proof first sends ``USR1`` to the script. That ends
+    the wait, also when the check itself is still there, so the script goes
+    on to the rollback and ends.
     """
     return [
         # The dot at the end: no mark is the start of another one.
@@ -654,60 +749,60 @@ def _file_write_check_run_lines(limit_s: int) -> list[str]:
             'signal_check() { kill "-$1" -- "-$check_pid" 2>/dev/null '
             '|| kill "-$1" "$check_pid" 2>/dev/null; }'
         ),
-        # Sets found to the pid of each process that has the mark in its environment.
-        "find_marked() {",
-        "  local f part",
-        '  found=""',
-        "  for f in /proc/[0-9]*/environ; do",
-        # read drops the zero bytes between the entries, so one read takes them all.
-        "    while IFS= read -r -d $'\\001' part || [ -n \"$part\" ]; do",
-        '      case "$part" in *"$mark"*)',
-        '        f="${f%/environ}"; found="$found ${f#/proc/}"; break ;;',
-        "      esac",
-        '    done < "$f"',
-        "  done 2>/dev/null",
-        "}",
-        # Find the marked processes, then signal $1 to the group of the check and to each of them.
+        *_file_write_check_look_lines(),
+        # Look, then signal $1 to the group of the check and to each process that is surely of it.
         (
-            'signal_all() { local pid; find_marked; signal_check "$1"; '
-            'for pid in $found; do kill "-$1" "$pid" 2>/dev/null; done; }'
+            'signal_all() { local pid; look; signal_check "$1"; '
+            'for pid in $ours; do kill "-$1" "$pid" 2>/dev/null; done; }'
         ),
+        # Without a file of its own, the output of the check is dropped.
+        'check_out="$(mktemp 2>/dev/null)" || check_out=/dev/null',
+        "timer_gave_up=0",
+        "trap 'timer_gave_up=1' USR1",
         "set -m",
-        # The validator writes to stderr, so its output never looks like a status line.
-        # It does not get the lock (9<&-): a process it leaves running never holds it.
-        '(cd -- "$start" 2>/dev/null || cd /; export "$mark"; exec bash -c "$vcmd") >&2 9<&- &',
+        (
+            '(cd -- "$start" 2>/dev/null || cd /; export "$mark"; exec bash -c "$vcmd") '
+            '< /dev/null > "$check_out" 2>&1 9<&- &'
+        ),
         "check_pid=$!",
+        # The check is a child of the script, so its stat file is there also when it has ended.
+        'check_born=""',
+        'if read_stat "$check_pid" 2>/dev/null; then check_born="$p_born"; fi',
         "(",
         f"  sleep {limit_s}",
         # From here on the timer ends the check, and a stop of the timer does nothing.
         "  trap '' TERM",
+        '  timer_self=""',
+        "  read -r timer_self part < /proc/self/stat",
         "  signal_all TERM",
-        # The check itself has the mark. Without it here, the timer cannot tell what is left.
-        "  sure=0",
-        '  case " $found " in *" $check_pid "*) sure=1 ;; esac',
-        f"  left={_FILE_WRITE_CHECK_STOP_WAIT_S}",
-        '  while [ "$left" -gt 0 ]; do',
-        '    signal_check 0 || { find_marked; [ -n "$found" ]; } || break',
-        "    sleep 1; left=$((left - 1))",
+        f"  stop_wait_ends=$((SECONDS + {_FILE_WRITE_CHECK_STOP_WAIT_S}))",
+        '  while [ "$SECONDS" -lt "$stop_wait_ends" ]; do',
+        '    signal_check 0 || { look; [ -n "$ours" ]; } || break',
+        "    sleep 1",
         "  done",
         f"  left={_FILE_WRITE_CHECK_HARD_STOP_ROUNDS}",
-        '  while signal_all KILL; [ -n "$found" ]; do',
-        f'    [ "$left" -gt 0 ] || exit {_FILE_WRITE_TIMER_NOT_SURE}',
+        '  while signal_all KILL; [ -n "$unsure" ]; do',
+        f'    [ "$left" -gt 0 ] || {{ kill -USR1 "$$"; exit {_FILE_WRITE_TIMER_NOT_SURE}; }}',
         "    sleep 1; left=$((left - 1))",
         "  done",
-        f'  [ "$sure" = 1 ] || exit {_FILE_WRITE_TIMER_NOT_SURE}',
         "  exit 0",
-        ") >/dev/null 2>&1 9<&- &",
+        ") < /dev/null > /dev/null 2>&1 9<&- &",
         "timer_pid=$!",
         "set +m",
         'wait "$check_pid" 2>/dev/null',
         "check_exit=$?",
         'kill -TERM -- "-$timer_pid" 2>/dev/null || kill -TERM "$timer_pid" 2>/dev/null',
         'wait "$timer_pid" 2>/dev/null',
-        'case "$?" in',
-        "  0) check_exit=timeout ;;",
-        f"  {_FILE_WRITE_TIMER_NOT_SURE}) check_exit=timeout_may_run ;;",
-        "esac",
+        "timer_exit=$?",
+        f'if [ "$timer_gave_up" = 1 ] || [ "$timer_exit" = {_FILE_WRITE_TIMER_NOT_SURE} ]; then',
+        "  check_exit=timeout_may_run",
+        'elif [ "$timer_exit" = 0 ]; then',
+        "  check_exit=timeout",
+        "fi",
+        # The validator's output goes to stderr, so it never looks like a status line.
+        'if [ "$check_out" != /dev/null ]; then',
+        f'  head -c {_FILE_WRITE_CHECK_OUTPUT_CAP} "$check_out" >&2; rm -f "$check_out"',
+        "fi",
     ]
 
 

@@ -58,8 +58,19 @@ Two layers, one source of truth:
   request. An agent, service or runner login gets it through
   `proposed_effect_for_agent`, the same as the MCP read tools: with the `env`
   names, without the `env` values (`_PERSON_ONLY_REST_CARD_OPS` in
-  `api/v1/approvals.py`). The REST answer for every other op is the stored
-  `proposed_effect`, for every caller.
+  `api/v1/approvals.py`).
+- **What the REST answer shows for the other ops**
+  (`_proposed_effect_for` in `api/v1/approvals.py`). A person's login reads
+  the stored `proposed_effect`, without the internal keys. An agent, service
+  or runner login reads:
+  - for `k8s.apply` and for each op that registered a text of what the call
+    does (`has_effect_sentence` in `operations/effect_sentence.py`): what the
+    MCP read tools return (`proposed_effect_for_agent`). For an op with a
+    text this is the generic params echo while `PREVIEW_TYPED_WRITES` is
+    off, and the card with the text (`what_it_does`) while it is on;
+  - for every other op: the stored `proposed_effect` without the
+    person-only keys (for example `credential_wait`), the internal keys
+    and each key whose switch is off (`without_person_only_effect_keys`).
 
 The durable state is one `approval_request` row (table created by
 `backend/alembic/versions/0023_create_approval_request.py`, T4 #817).
@@ -4043,7 +4054,8 @@ The per-op preview is opt-in via a builder registry in
   REST approvals API for a person. For an agent, service or runner login
   the REST API leaves out the top-level person-only keys (for example
   `credential_wait`, the line that says why a credential call waits), and
-  for `linux.script.run` and `k8s.apply` it gives the same view as the MCP
+  for `linux.script.run`, `k8s.apply` and each op with a text of what the
+  call does (`has_effect_sentence`) it gives the same view as the MCP
   tools (`api/v1/approvals.py::_proposed_effect_for`).
 - `register_platform_admin_card_filter(op_id, filter)`
   (`operations/platform_admin_card.py`, core only) names the parts of a

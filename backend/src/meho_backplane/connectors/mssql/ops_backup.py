@@ -22,7 +22,11 @@ from meho_backplane.connectors.mssql.ops import (
     MssqlOp,
     _write_response_schema,
 )
-from meho_backplane.connectors.mssql.session import quote_identifier
+from meho_backplane.connectors.mssql.session import (
+    MAX_IDENTIFIER_LENGTH,
+    MssqlIdentifierError,
+    quote_identifier,
+)
 from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 BACKUP_OPS: tuple[MssqlOp, ...] = (
@@ -189,7 +193,13 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
 
 
 def _backup_sentence(params: Mapping[str, Any]) -> str:
-    database = quote_identifier(params.get("database"))
+    try:
+        database = quote_identifier(params.get("database"))
+    except MssqlIdentifierError:
+        return (
+            "MEHO refuses this call and sends nothing: a database name must have 1 to "
+            f"{MAX_IDENTIFIER_LENGTH} characters and no control character."
+        )
     return (
         "MEHO checks the database name. When a check fails, MEHO refuses the call and sends "
         f"nothing. Otherwise it runs BACKUP DATABASE {database} TO DISK = @P1 WITH INIT on "

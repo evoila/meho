@@ -1084,13 +1084,13 @@ it.
   also empties `agents_above_limit` and drops its `Tenant <id>:`
   warnings). The stored row never changes. No view reads the switch
   `CUSTOM_POLICY`. Every view shows the parts of the stored card that the
-  filter above leaves, also `agents_above_limit` with its warnings and
-  `planned_with_custom_policy` when the card holds them, with one
-  exception: no reader gets
+  filter above leaves, also `agents_above_limit` with its warnings when
+  the card holds them, with one exception: no reader gets
   `planned_with_install_limits` in any view (the REST approvals answers,
   `meho_approvals_get`, `meho_approvals_list`, `preview_operation`, the
   console detail page and the bell panel); it stays in the stored card,
-  where the run reads it. A person over
+  where the run reads it. Only a card that an earlier release stored can
+  hold `planned_with_custom_policy`, because no code writes it. A person over
   REST and in the console reads each role's whole `runs_at_once` list; every MCP
   answer (the approval tools and `preview_operation`, also for a person)
   and an agent or service login over REST get, for each role, `count`,

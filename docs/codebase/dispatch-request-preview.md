@@ -206,6 +206,8 @@ preview_dispatch(operator, connector_id, op_id, target, params)
         │       OR requires_approval AND not credential-class) ?
         │       → status=unavailable (not_ingested)     ◄── governed tiers pass (#3198/#3312)
         ├─ validate_params → errors ? → status=error error_code=invalid_params
+        │       (first the rule of every call: a text param with a NUL character is
+        │       bad input, operations/param_text_rule.py; validator=nul_character)
         │       (InvalidOpSchemaError ? → status=error error_code=invalid_op_schema, #3095)
         ├─ params_check_errors → a problem ? → status=error error_code=invalid_params
         │       (the op's own check from register_params_check; validator=params_check)

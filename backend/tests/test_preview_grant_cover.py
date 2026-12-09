@@ -41,6 +41,7 @@ from meho_backplane.db.models import (
 from meho_backplane.operations import _preview_steps, reset_dispatcher_caches
 from meho_backplane.operations._preview import PreviewContext, register_preview_builder
 from meho_backplane.operations._preview_steps import preview_step_verdict
+from meho_backplane.operations.declared_effects import record_declared_effect
 from meho_backplane.operations.governed_subops import (
     register_governed_subops,
     reset_governed_subop_registry,
@@ -300,6 +301,11 @@ async def test_step_check_skips_reads_and_reports_waiting_and_denied_steps(
         connector_id=_STEP_CONNECTOR,
         sub_op_ids=("GET:/things/{id}", "head:/things/{id}", "PATCH:/things/{id}"),
     )
+    # The two read steps declare the effect "read" and no change; the write step declares none.
+    for read_step in ("GET:/things/{id}", "head:/things/{id}"):
+        record_declared_effect(
+            _STEP_CONNECTOR, read_step, "read", changes_rights=False, credential="none"
+        )
     seen: list[str] = []
     answer = {"verdict": PermissionVerdict.NEEDS_APPROVAL}
 

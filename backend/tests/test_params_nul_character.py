@@ -263,6 +263,20 @@ async def test_the_preview_gives_the_same_answer_as_the_call(op_id: str) -> None
     assert not holds_nul(preview)
 
 
+async def test_a_preview_with_fifteen_bad_texts_names_ten_and_says_five_left_out() -> None:
+    params = {"labels": ["a\x00"] * 15}
+    arguments = {"connector_id": CONNECTOR_ID, "op_id": CHANGE_OP, "params": params}
+
+    preview = await preview_operation(person(_TENANT), arguments)
+    called = await call(person(_TENANT), CHANGE_OP, params)
+
+    assert preview["status"] == "error"
+    assert refused_paths(preview["extras"]) == [f"$.labels[{index}]" for index in range(10)]
+    assert preview["extras"]["validation_errors_suppressed"] == 5
+    assert preview["extras"] == called.extras
+    assert not holds_nul(preview)
+
+
 @pytest.mark.parametrize("op_id", [CHANGE_OP, READ_OP])
 async def test_the_tool_call_row_of_the_refusal_is_stored_without_the_character(
     op_id: str,

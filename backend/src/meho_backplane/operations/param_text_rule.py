@@ -12,7 +12,8 @@ and each key name in the params that holds the character.
 first, for every operation of every connector, before anything of the call
 is stored. The caller gets ``invalid_params`` with one entry per bad spot.
 The answer holds the first ten entries and says how many it left out
-(``validation_errors_suppressed``). An entry names the param by its path.
+(``validation_errors_suppressed``). The preview of the call gives the same
+entries and the same count. An entry names the param by its path.
 It never holds the text itself, and a key name that holds the character is
 named by its place (``<key 2>``), so the answer can always be sent and
 stored.
@@ -23,14 +24,19 @@ stores them.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from typing import Any, Final
 
 from meho_backplane.input_refusal import key_place
 from meho_backplane.operations._errors import _MAX_VALIDATION_ERRORS, _sanitize_free_text
 from meho_backplane.operations._param_errors import _key_step
 
-__all__ = ["MAX_ENTRIES", "NUL_CHARACTER_VALIDATOR", "nul_character_errors"]
+__all__ = [
+    "MAX_ENTRIES",
+    "NUL_CHARACTER_VALIDATOR",
+    "are_nul_character_errors",
+    "nul_character_errors",
+]
 
 #: The ``validator`` of an entry of this rule.
 NUL_CHARACTER_VALIDATOR: Final[str] = "nul_character"
@@ -52,7 +58,7 @@ _KEY_TEXT: Final[tuple[str, str]] = (
 )
 
 #: The entry of one bad spot after the first :data:`MAX_ENTRIES`. It makes the
-#: count right, and the answer of a call counts it as left out.
+#: count right. The answer of a call and the preview count it as left out.
 _COUNTED_ENTRY: Final[Mapping[str, str]] = {
     "path": "$",
     "validator": NUL_CHARACTER_VALIDATOR,
@@ -132,7 +138,8 @@ def nul_character_errors(
     its path. Each later one is the same short entry without a path of its
     own. :func:`~meho_backplane.operations._errors.result_invalid_params`
     keeps the first entries in the answer and counts the others in
-    ``validation_errors_suppressed``.
+    ``validation_errors_suppressed``. The preview builds its answer with the
+    same function (:func:`are_nul_character_errors` tells it when).
 
     Pass *stored* and *fields* (the top-level names the schema declares)
     as :func:`~meho_backplane.operations._validate.validate_params` gets
@@ -156,3 +163,15 @@ def nul_character_errors(
     if counted:
         entries.extend([dict(_COUNTED_ENTRY)] * counted)
     return entries
+
+
+def are_nul_character_errors(validation_errors: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether *validation_errors* is the list of this rule.
+
+    The entries of this rule are always the whole list of a call
+    (:func:`~meho_backplane.operations._validate.validate_params` checks
+    nothing else then), so the first entry tells.
+    """
+    return bool(validation_errors) and (
+        validation_errors[0].get("validator") == NUL_CHARACTER_VALIDATOR
+    )

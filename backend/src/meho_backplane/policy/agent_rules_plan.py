@@ -29,6 +29,10 @@ write can start to run in an ordinary realm, when the target's risk level
 allows it (the card asks with no target). The card lists it, with the
 line :data:`PROTECTED_REALM_NOTE`.
 
+The card asks with no target, so it cannot know a high-risk target, which
+can make a listed call wait for a person. A plan that lists an operation
+says so next to the list: ``runs_at_once_note`` (:data:`NO_TARGET_NOTE`).
+
 It reads the database and writes nothing. The rules themselves are in
 :mod:`meho_backplane.policy.agent_rules`.
 """
@@ -67,7 +71,13 @@ from meho_backplane.policy.explain_asker import WHAT_IF_SUB
 from meho_backplane.policy.limits import personal_agent_limit
 from meho_backplane.policy.store import connector_id_of
 
-__all__ = ["PROTECTED_REALM_NOTE", "agents_plan"]
+__all__ = ["NO_TARGET_NOTE", "PROTECTED_REALM_NOTE", "agents_plan"]
+
+#: The sentence next to the per-role list (``runs_at_once_note``), when it lists an operation.
+NO_TARGET_NOTE = (
+    "The list is worked out with no target, so on a high-risk target a listed call "
+    "can wait for a person."
+)
 
 #: The line on a card item that runs in an ordinary realm only.
 PROTECTED_REALM_NOTE = (
@@ -222,7 +232,9 @@ async def agents_plan(
     stored file. A tenant's plan shows the rules added, changed and removed
     (``agents``) and what starts to run at once (``runs_at_once``) with any
     state of the ``CUSTOM_POLICY`` switch, because the gate reads the stored
-    rules with any state of it. An install's plan lists the tenants above a
+    rules with any state of it. When a role's list names an operation, the
+    plan also holds ``runs_at_once_note`` (:data:`NO_TARGET_NOTE`). An
+    install's plan lists the tenants above a
     lowered limit (``agents_above_limit``) only with the switch on.
     """
     if scope == "install" and not custom_policy:
@@ -252,6 +264,8 @@ async def agents_plan(
     )
     if diff or any(runs_at_once.values()):
         diff["runs_at_once"] = runs_at_once
+    if any(runs_at_once.values()):
+        diff["runs_at_once_note"] = NO_TARGET_NOTE
     return diff, []
 
 

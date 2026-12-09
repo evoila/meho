@@ -125,7 +125,9 @@ from meho_backplane.operations.approval_rights import (
 from meho_backplane.operations.approved_reveal import (
     WAITING_FOR_REQUESTER,
     is_write_reveal,
+    result_waiting_for_requester,
     runs_when_called_again,
+    show_value_step_for,
     waits_for_requester,
 )
 from meho_backplane.operations.uncertain_outcome import UNCERTAIN_ADVICE, UNCERTAIN_OUTCOME
@@ -445,10 +447,17 @@ async def _run_steps(
 
 
 def _requester_runs(row: ApprovalRequest) -> str:
-    """When a request that waits for the person who asked runs."""
+    """Who runs a request that waits for the person who asked, and how: full sentences.
+
+    The words are those of the approve answer
+    (:func:`~meho_backplane.operations.requester_run_text.approved_step`).
+    """
     if runs_when_called_again(row):
-        return "the person who asked sends the call once more"
-    return "the person who asked gets the value"
+        return (
+            "When a hosted agent run asked and still waits, it runs in that wait. "
+            "Else it runs once, when the person who asked sends the call once more."
+        )
+    return f"It runs once, when the person who asked {show_value_step_for(row)}."
 
 
 def _settle_approved_step(step: _Step) -> None:
@@ -465,7 +474,7 @@ def _settle_approved_step(step: _Step) -> None:
         # has not happened yet.
         step.outcome, step.detail = (
             "stopped",
-            f"Approved earlier. It did not run yet: it runs when {_requester_runs(step.row)}. "
+            f"Approved earlier. It did not run yet. {_requester_runs(step.row)} "
             "The steps after it wait until then.",
         )
     elif (step.row.resume_result or {}).get("status") == AWAITING_APPROVAL:
@@ -524,13 +533,15 @@ async def _run_step(
         # value, so the steps after it must not run before it.
         step.outcome, step.detail = (
             "stopped",
-            f"Approved. It did not run yet: it runs when {_requester_runs(approved)}. "
+            f"Approved. It did not run yet. {_requester_runs(approved)} "
             "The steps after it wait until then.",
         )
     elif status == WAITING_FOR_REQUESTER:
+        # The next step of the approve answer: it names where the person
+        # who asked runs the request.
         step.outcome, step.detail = (
             "approved",
-            "Approved. The person who asked can now get the value.",
+            result_waiting_for_requester(approved).extras["next_step"],
         )
     elif status == "already_resumed":
         await _wait_for_stored_result(step)
@@ -708,4 +719,6 @@ def _project_step(step: _Step, operations: dict[tuple[str, str], OperationRef]) 
         "right": step.right,
         "self_approval": step.self_approval,
         "step_request_id": str(step.step_request_id) if step.step_request_id else None,
+        # Set when approving the step runs nothing: who runs it, and how.
+        "requester_runs": _requester_runs(step.row) if waits_for_requester(step.row) else None,
     }

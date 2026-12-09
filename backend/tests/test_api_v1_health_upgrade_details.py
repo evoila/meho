@@ -197,7 +197,6 @@ async def test_approvals_default_posture_and_missing_key() -> None:
     assert response.approvals is not None
     assert response.approvals.model_dump() == {
         "custody": "missing",
-        "effective_posture": "four_eyes_enforced",
         "delegated_decision_posture": "production_own_hand_only",
         "sign_in": {
             "state": "not_checked",
@@ -235,7 +234,6 @@ async def test_approvals_default_posture_and_missing_key() -> None:
         "approval_custody",
         "mcp",
         "vault_tenant_scope",
-        "policy",
     }
     assert by_name["approval_custody"].configured is False
     assert by_name["approval_custody"].missing_env == ["APPROVAL_HANDOFF_ENCRYPTION_KEY"]
@@ -257,7 +255,6 @@ async def test_approvals_follow_the_settings_and_never_carry_the_key(
     assert response.approvals is not None
     assert response.approvals.model_dump() == {
         "custody": "configured",
-        "effective_posture": "single_operator_break_glass",
         "delegated_decision_posture": "lab_class_delegation_allowed",
         "sign_in": {
             "state": "not_checked",

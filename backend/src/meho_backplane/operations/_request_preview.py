@@ -811,11 +811,6 @@ async def governance_and_gate(
     or when an agent calls a multi-step operation that changes something
     and declares no steps (:func:`agent_step_refusal`), as the dispatcher
     refuses it.
-    With ``POLICY_ENGINE_SHADOW`` on, two more fields come from
-    :func:`~meho_backplane.policy.who_approves.preview_policy_fields`:
-    ``policy_rule`` (the rule the policy evaluator matched for this gate,
-    marked ``decided: false``) and ``approvers`` (the login groups that may
-    approve when the call waits). With the switch off they are absent.
     All are advisory: none is in :data:`_PREVIEW_HASH_KEYS`, so
     the hash does not change.
 
@@ -865,25 +860,13 @@ async def governance_and_gate(
         if steps is not None:
             verdict, step_reason = steps
             reason = f"{reason}; but {step_reason}" if reason else step_reason
-    # One rule for the final answer: the audit row and the preview's own fields name it.
-    rule = final_rule(stamp, verdict, step_stamp)
-    keep_preview_rule(rule)
-    # Imported lazily: the policy modules import the dispatcher, which imports this one.
-    from meho_backplane.policy.who_approves import preview_policy_fields
-
-    shadow_fields = await preview_policy_fields(
-        tenant_id=operator.tenant_id,
-        connector_id=connector_id,
-        descriptor=descriptor,
-        verdict=verdict,
-        stamp=rule,
-    )
+    # One rule for the final answer: the audit row names it.
+    keep_preview_rule(final_rule(stamp, verdict, step_stamp))
     fields = {
         "safety_level": descriptor.safety_level,
         "requires_approval": descriptor.requires_approval,
         "policy_verdict": verdict.value,
         "policy_reason": reason,
-        **shadow_fields,
     }
     return fields, gate_verdict
 

@@ -34,11 +34,7 @@ The change runs after that approval. It is checked again when it runs
 category, or two entries of the same level that would give one operation
 different categories, refuse it and nothing is written.
 
-The operation exists only while the ``POLICY_CLASSIFICATION`` switch is
-on. With the switch off, the registrar deletes the operation and its
-group if an earlier start wrote them, so nobody finds or calls it and no
-request waits for an approval that cannot run. The handler also refuses
-a call when the switch is off.
+The operation is registered on every install.
 """
 
 from __future__ import annotations
@@ -52,10 +48,7 @@ from meho_backplane.operations.secondary_target_policy import (
     approved_requester_sub,
     approved_requester_subject,
 )
-from meho_backplane.operations.typed_register import (
-    register_typed_operation,
-    remove_built_in_connector_rows,
-)
+from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.policy.bulk import (
     ClassificationPreview,
     edit_from_params,
@@ -63,13 +56,7 @@ from meho_backplane.policy.bulk import (
     preview_classification_edit,
 )
 from meho_backplane.policy.classification import has_wildcard
-from meho_backplane.policy.store import (
-    SWITCH_OFF_REFUSAL,
-    ClassificationEdit,
-    classification_enabled,
-    set_classification,
-)
-from meho_backplane.policy.switches import classification_on_in_environment
+from meho_backplane.policy.store import ClassificationEdit, set_classification
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -85,7 +72,6 @@ __all__ = [
     "PARAMETER_SCHEMA",
     "POLICY_CLASSIFY_OP_ID",
     "POLICY_REGISTRY_CONNECTOR_ID",
-    "SWITCH_OFF_REFUSAL",
     "build_policy_classify_preview",
     "classify_card",
     "policy_classify",
@@ -259,8 +245,6 @@ async def policy_classify(
     writes nothing. After an approval, the card's record of who asked is
     checked again: it must be a person.
     """
-    if not classification_enabled():
-        raise ValueError(SWITCH_OFF_REFUSAL)
     requester = approved_requester_sub()
     if requester is None or requester == operator.sub:
         if not (operator.web_session and operator.may_approve_rights_change()):
@@ -355,17 +339,7 @@ async def register_policy_classify_operation(
     *,
     embedding_service: EmbeddingService | None = None,
 ) -> None:
-    """Upsert the ``policy.classify`` typed op; delete it while the switch is off.
-
-    Reads the switch from the environment, with the same parsing as
-    :class:`~meho_backplane.settings.Settings`: a registrar runs also where
-    the other settings are not set (registry checks in tests).
-    """
-    if not classification_on_in_environment():
-        await remove_built_in_connector_rows(
-            product="policy", version="1.x", impl_id="policy-registry"
-        )
-        return
+    """Upsert the ``policy.classify`` typed op."""
     await register_typed_operation(
         product="policy",
         version="1.x",

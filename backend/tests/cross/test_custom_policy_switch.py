@@ -6,9 +6,8 @@
 * With every switch off, the three parts of the policy are off.
 * With only ``CUSTOM_POLICY`` on, all three are on.
 * With only one old switch on, only that part is on.
-* ``GET /ready`` shows ``features.policy.custom_policy``.
-* ``policy.apply``, ``policy.classify`` and ``policy.classify_preview``
-  register with only ``CUSTOM_POLICY`` on, and not with every switch off.
+* The five policy operations register with every switch off, and with
+  only ``CUSTOM_POLICY`` on.
 * ``custom_policy_on`` and ``custom_policy_on_in_environment`` say off with
   every switch off and on with only ``CUSTOM_POLICY`` on, and read each value
   of ``CUSTOM_POLICY`` the same way.
@@ -18,10 +17,15 @@
   and the search reads the whole settings file.
 * Each file that reads a settings field by a name it gets while the code
   runs is on a fixed list.
+* No file of the API, the MCP tools, the web console, the policy
+  operations, the feature list or the health answer imports
+  :mod:`meho_backplane.policy.switches` or :mod:`meho_backplane.sandbox_mode`,
+  or asks a helper of the policy code whether a switch is on.
 """
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -38,18 +42,17 @@ from meho_backplane.connectors.policy.classify import (
     POLICY_CLASSIFY_OP_ID,
     register_policy_classify_operation,
 )
+from meho_backplane.connectors.policy.op_edit import (
+    POLICY_OP_EDIT_OP_ID,
+    POLICY_OP_REMOVE_OVERRIDE_OP_ID,
+    register_policy_op_edit_operations,
+)
 from meho_backplane.connectors.policy.preview import (
     POLICY_CLASSIFY_PREVIEW_OP_ID,
     register_policy_classify_preview_operation,
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
-from meho_backplane.features import CATEGORY_WITHOUT_CLASSIFICATION, build_features_block
-from meho_backplane.mcp.registry import ToolDefinition
-from meho_backplane.mcp.tools._preview_policy_fields import (
-    PREVIEW_POLICY_OUTPUT_SCHEMA,
-    policy_schema_for_settings,
-)
 from meho_backplane.policy import bindings, routing, shadow, store
 from meho_backplane.policy.routing import category_routing_warnings
 from meho_backplane.policy.switches import custom_policy_on, custom_policy_on_in_environment
@@ -179,61 +182,15 @@ def test_one_old_switch_turns_on_only_its_part(
     assert _parts() == {name: name == old_switch for name in _SWITCHES[1:]}
 
 
-def test_ready_shows_custom_policy_off_by_default() -> None:
-    block = build_features_block(get_settings())["policy"]
-    assert block["custom_policy"] is False
-    assert (block["classification"], block["engine_shadow"], block["approver_routing"]) == (
-        False,
-        False,
-        False,
-    )
-    assert block["notes"] == []
-
-
-def test_ready_shows_the_parts_on_with_custom_policy(monkeypatch: pytest.MonkeyPatch) -> None:
-    _turn_on(monkeypatch, "CUSTOM_POLICY")
-    block = build_features_block(get_settings())["policy"]
-    assert block["custom_policy"] is True
-    assert (block["classification"], block["engine_shadow"], block["approver_routing"]) == (
-        True,
-        True,
-        True,
-    )
-    assert block["notes"] == []
-
-
-def test_category_note_stays_for_routing_alone(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With only ``POLICY_APPROVER_ROUTING`` on, ``/ready`` shows the category note
-    and the import gives one warning.
-    """
+def test_category_warning_stays_for_routing_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With only ``POLICY_APPROVER_ROUTING`` on, the import gives one warning."""
     _turn_on(monkeypatch, "POLICY_APPROVER_ROUTING")
-    assert build_features_block(get_settings())["policy"]["notes"] == [
-        CATEGORY_WITHOUT_CLASSIFICATION
-    ]
     assert len(category_routing_warnings(_CATEGORY_ROUTE)) == 1
 
 
 def test_custom_policy_has_no_category_warning(monkeypatch: pytest.MonkeyPatch) -> None:
     _turn_on(monkeypatch, "CUSTOM_POLICY")
     assert category_routing_warnings(_CATEGORY_ROUTE) == []
-
-
-def _preview_tool() -> ToolDefinition:
-    return ToolDefinition.model_construct(
-        name="preview_operation",
-        outputSchema={"type": "object", "properties": {"x": {}, **PREVIEW_POLICY_OUTPUT_SCHEMA}},
-    )
-
-
-def test_preview_fields_follow_custom_policy(monkeypatch: pytest.MonkeyPatch) -> None:
-    def keys() -> set[str]:
-        schema = policy_schema_for_settings(_preview_tool()).outputSchema
-        assert schema is not None
-        return set(schema["properties"])
-
-    assert keys() == {"x"}
-    _turn_on(monkeypatch, "CUSTOM_POLICY")
-    assert keys() == {"x", *PREVIEW_POLICY_OUTPUT_SCHEMA}
 
 
 @pytest.fixture
@@ -245,17 +202,23 @@ def embedding() -> AsyncMock:
     return service
 
 
+_POLICY_OPS = {
+    POLICY_APPLY_OP_ID,
+    POLICY_CLASSIFY_OP_ID,
+    POLICY_CLASSIFY_PREVIEW_OP_ID,
+    POLICY_OP_EDIT_OP_ID,
+    POLICY_OP_REMOVE_OVERRIDE_OP_ID,
+}
+
+
 async def _register_policy_ops(embedding: AsyncMock) -> set[str]:
     await register_policy_apply_operation(embedding_service=embedding)
     await register_policy_classify_operation(embedding_service=embedding)
     await register_policy_classify_preview_operation(embedding_service=embedding)
+    await register_policy_op_edit_operations(embedding_service=embedding)
     async with get_sessionmaker()() as session:
         rows = await session.execute(
-            select(EndpointDescriptor.op_id).where(
-                EndpointDescriptor.op_id.in_(
-                    [POLICY_APPLY_OP_ID, POLICY_CLASSIFY_OP_ID, POLICY_CLASSIFY_PREVIEW_OP_ID]
-                )
-            )
+            select(EndpointDescriptor.op_id).where(EndpointDescriptor.op_id.in_(_POLICY_OPS))
         )
     return set(rows.scalars())
 
@@ -265,16 +228,13 @@ async def test_policy_ops_register_with_only_custom_policy(
     embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _turn_on(monkeypatch, "CUSTOM_POLICY")
-    assert await _register_policy_ops(embedding) == {
-        POLICY_APPLY_OP_ID,
-        POLICY_CLASSIFY_OP_ID,
-        POLICY_CLASSIFY_PREVIEW_OP_ID,
-    }
+    assert await _register_policy_ops(embedding) == _POLICY_OPS
 
 
 @pytest.mark.asyncio
-async def test_policy_ops_not_registered_with_every_switch_off(embedding: AsyncMock) -> None:
-    assert await _register_policy_ops(embedding) == set()
+async def test_the_five_policy_ops_register_on_a_default_install(embedding: AsyncMock) -> None:
+    """With every switch off (the autouse fixture), all five operations are stored."""
+    assert await _register_policy_ops(embedding) == _POLICY_OPS
 
 
 _SRC = Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
@@ -322,16 +282,11 @@ def test_direct_read_pattern_skips_calls_and_texts(line: str) -> None:
 #: inside a longer text is no match.
 _CUSTOM_POLICY_READ = re.compile(r"([\"'])CUSTOM_POLICY\1|\.custom_policy\b|([\"'])custom_policy\2")
 
-#: The only such reads outside :mod:`meho_backplane.policy.switches`, each
-#: allowed once: the definition of the setting, and the field of ``/ready``
-#: with the example in the docstring of that function.
+#: The only such read outside :mod:`meho_backplane.policy.switches`, allowed
+#: once: the definition of the setting.
 _CUSTOM_POLICY_ALLOWED: dict[str, tuple[re.Pattern[str], ...]] = {
     "settings.py": (
         re.compile(r'custom_policy=parse_bool_env\(\s*os\.environ\.get\("CUSTOM_POLICY"\),\s*\)'),
-    ),
-    "features.py": (
-        re.compile(r'"custom_policy": custom_policy_on\(settings\),'),
-        re.compile(r'"custom_policy": <bool>,'),
     ),
 }
 
@@ -483,3 +438,155 @@ def test_only_listed_files_read_settings_by_name() -> None:
         if _SETTINGS_BY_NAME.search(path.read_text(encoding="utf-8"))
     }
     assert found == _READS_SETTINGS_BY_NAME, "a reviewer checks each new file and adds it here"
+
+
+# ---------------------------------------------------------------------------
+# The API, MCP, the console, the policy operations, the feature list and the
+# health answer ask no switch and no sandbox mode
+# ---------------------------------------------------------------------------
+
+#: The modules that hold the old switches and the old sandbox mode.
+_OLD_MODULES = ("meho_backplane.policy.switches", "meho_backplane.sandbox_mode")
+
+#: The helpers of the policy code that answer "is this switch on?".
+_OLD_HELPERS = {"classification_enabled", "shadow_enabled"}
+
+#: The folders and files that ask none of them.
+_SWITCH_FREE = ("api", "mcp", "ui", "connectors/policy", "features.py", "health.py")
+
+
+def _named_module(node: ast.ImportFrom, package: str) -> str:
+    """The full name of the module *node* imports from.
+
+    A relative import (``from ..policy import switches``) counts from
+    *package*, the package of the file that holds it: one dot is the
+    package itself, each further dot is one package up.
+    """
+    if not node.level:
+        return node.module or ""
+    parts = package.split(".") if package else []
+    parts = parts[: max(len(parts) - (node.level - 1), 0)]
+    return ".".join([*parts, *([node.module] if node.module else [])])
+
+
+def _old_imports(source: str, package: str = "") -> list[str]:
+    """Each import of an old module or an old helper in *source*, as ``<line>: <name>``.
+
+    *package* is the package of the file, for its relative imports.
+    """
+    found: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+            found += [f"{node.lineno}: {name}" for name in names if name in _OLD_MODULES]
+        elif isinstance(node, ast.ImportFrom):
+            module = _named_module(node, package)
+            if module in _OLD_MODULES:
+                found.append(f"{node.lineno}: {module}")
+                continue
+            for alias in node.names:
+                full = f"{module}.{alias.name}"
+                if full in _OLD_MODULES or alias.name in _OLD_HELPERS:
+                    found.append(f"{node.lineno}: {full}")
+    return found
+
+
+def _package_of(path: Path) -> str:
+    """The package of the source file *path*, as ``meho_backplane.api.v1``."""
+    return ".".join(path.parent.relative_to(_SRC.parent).parts)
+
+
+def _switch_free_files() -> list[Path]:
+    files: list[Path] = []
+    for name in _SWITCH_FREE:
+        path = _SRC / name
+        files += sorted(path.rglob("*.py")) if path.is_dir() else [path]
+    return files
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from meho_backplane.policy.switches import custom_policy_on",
+        "from meho_backplane.policy import switches",
+        "import meho_backplane.policy.switches",
+        "from meho_backplane.sandbox_mode import sandbox_mode_active",
+        "from meho_backplane import sandbox_mode",
+        "import meho_backplane.sandbox_mode as mode",
+        "def f():\n    from meho_backplane.sandbox_mode import sandbox_mode_label",
+        "from meho_backplane.policy.store import classification_enabled",
+        "from meho_backplane.policy.shadow import (\n    shadow_enabled,\n)",
+    ],
+)
+def test_the_import_search_finds_each_form(source: str) -> None:
+    assert _old_imports(source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from meho_backplane.policy.store import load_classification",
+        "from meho_backplane.yolo_mode import yolo_mode_label",
+        "text = 'from meho_backplane.sandbox_mode import sandbox_mode_active'",
+        "# from meho_backplane.policy.switches import custom_policy_on",
+    ],
+)
+def test_the_import_search_skips_other_imports_and_texts(source: str) -> None:
+    assert _old_imports(source) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "package"),
+    [
+        ("from ...policy.switches import custom_policy_on", "meho_backplane.api.v1"),
+        ("from ...policy import switches", "meho_backplane.api.v1"),
+        ("from ... import sandbox_mode", "meho_backplane.api.v1"),
+        ("from ...sandbox_mode import sandbox_mode_active", "meho_backplane.mcp.tools"),
+        ("from .. import sandbox_mode", "meho_backplane.ui"),
+        ("from . import sandbox_mode", "meho_backplane"),
+        ("from .sandbox_mode import sandbox_mode_active", "meho_backplane"),
+        ("from ..policy.switches import classification_on", "meho_backplane.connectors"),
+        ("def f():\n    from ...policy import switches", "meho_backplane.connectors.policy"),
+        ("from ...policy.store import classification_enabled", "meho_backplane.api.v1"),
+        ("from ..shadow import shadow_enabled", "meho_backplane.policy.sub"),
+    ],
+)
+def test_the_import_search_finds_a_relative_import(source: str, package: str) -> None:
+    assert _old_imports(source, package)
+
+
+@pytest.mark.parametrize(
+    ("source", "package"),
+    [
+        # One package too high or too low: another module with the same last name.
+        ("from .. import sandbox_mode", "meho_backplane.api.v1"),
+        ("from .policy import switches", "meho_backplane.api"),
+        ("from ...policy import store", "meho_backplane.api.v1"),
+        ("from . import yolo_mode", "meho_backplane"),
+    ],
+)
+def test_the_import_search_skips_other_relative_imports(source: str, package: str) -> None:
+    assert _old_imports(source, package) == []
+
+
+def test_the_package_of_a_file_is_its_folder() -> None:
+    assert _package_of(_SRC / "features.py") == "meho_backplane"
+    assert _package_of(_SRC / "api" / "v1" / "policy.py") == "meho_backplane.api.v1"
+    assert _package_of(_SRC / "api" / "v1" / "__init__.py") == "meho_backplane.api.v1"
+
+
+def test_the_search_reads_every_folder_of_the_list() -> None:
+    files = _switch_free_files()
+    for name in _SWITCH_FREE:
+        path = _SRC / name
+        assert path.exists(), name
+        assert any(path == file or path in file.parents for file in files), name
+
+
+def test_api_mcp_console_and_health_import_no_switch_and_no_sandbox_mode() -> None:
+    found = [
+        f"{path.relative_to(_SRC)}:{line}"
+        for path in _switch_free_files()
+        for line in _old_imports(path.read_text(encoding="utf-8"), _package_of(path))
+    ]
+    assert found == [], "these files decide nothing by a switch or by sandbox mode"

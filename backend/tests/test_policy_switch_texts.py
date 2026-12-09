@@ -3,21 +3,16 @@
 
 """The texts that tell a person or an agent which switch turns a policy part on.
 
-* The four messages that show while classification is off, and the console
-  text of the classify page that repeats one of them, have an exact text.
-  Each names ``POLICY_CLASSIFICATION`` first, which turns on classification
-  only, and then ``CUSTOM_POLICY``, which turns on all three policy parts.
-  None names ``POLICY_ENGINE_SHADOW`` or ``POLICY_APPROVER_ROUTING``.
-* Each other text names ``CUSTOM_POLICY`` before an old switch
-  (``POLICY_CLASSIFICATION``, ``POLICY_ENGINE_SHADOW``,
-  ``POLICY_APPROVER_ROUTING``). No such text names only an old switch.
-* The CLI help texts and the profile comment also say once that each older
-  switch still turns on its own part alone.
-
-The other texts: the CLI help of ``meho policy explain``,
-``meho connector classify`` and ``meho connector overrides``, the CLI line
-for an evaluator that is off, the comment of the shipped policy profile,
-and the switch table of ``docs/codebase/mcp.md``.
+* The three messages of the policy code that show while classification is
+  off have an exact text. Each names ``POLICY_CLASSIFICATION`` first, which
+  turns on classification only, and then ``CUSTOM_POLICY``, which turns on
+  all three policy parts. None names ``POLICY_ENGINE_SHADOW`` or
+  ``POLICY_APPROVER_ROUTING``.
+* The comment of the shipped policy profile names ``CUSTOM_POLICY`` before
+  an old switch, and says once that each older switch still turns on its
+  own part alone.
+* The command line help, the web console and ``docs/codebase/mcp.md`` name
+  none of the four switches: they do not depend on one.
 """
 
 from __future__ import annotations
@@ -27,7 +22,6 @@ from pathlib import Path
 
 import pytest
 
-from meho_backplane.connectors.policy.apply import SWITCH_OFF_IMPORT
 from meho_backplane.features import CATEGORY_WITHOUT_CLASSIFICATION
 from meho_backplane.policy.explain import FILE_NEEDS_CLASSIFICATION
 from meho_backplane.policy.store import SWITCH_OFF_REFUSAL
@@ -36,8 +30,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 OLD_SWITCHES = ("POLICY_CLASSIFICATION", "POLICY_ENGINE_SHADOW", "POLICY_APPROVER_ROUTING")
 
-#: The sentence each CLI help text and the profile comment says once, without
-#: backticks. The messages that show while classification is off do not say it.
+#: The sentence the profile comment says once, without backticks. The
+#: messages that show while classification is off do not say it.
 OLD_SWITCHES_ALONE = (
     "Each older switch (POLICY_CLASSIFICATION, POLICY_ENGINE_SHADOW, "
     "POLICY_APPROVER_ROUTING) still turns on its own part alone."
@@ -56,14 +50,6 @@ OFF_MESSAGE_TEXTS: dict[str, str] = {
     "answer: SWITCH_OFF_REFUSAL": (
         "Classification is off on this MEHO. An admin can turn it on in one of two ways. "
         + OFF_MESSAGE_SWITCHES
-    ),
-    "console: classify page": (
-        "Classification is off on this MEHO. An admin can turn it on in one of two ways. "
-        + OFF_MESSAGE_SWITCHES
-    ),
-    "answer: SWITCH_OFF_IMPORT": (
-        "The policy file import is off on this MEHO, because classification is off. An "
-        "admin can turn it on in one of two ways. " + OFF_MESSAGE_SWITCHES
     ),
     "answer: FILE_NEEDS_CLASSIFICATION": (
         "A policy file counts only while classification is on. Classification is off, so "
@@ -106,42 +92,26 @@ def _flat(text: str) -> str:
     return " ".join(text.replace("`", "").split())
 
 
-def _console_text() -> str:
-    html = _read("backend/src/meho_backplane/ui/templates/policy/classify.html")
-    match = re.search(r"<p[^>]*data-classify-off[^>]*>(.*?)</p>", html, re.DOTALL)
-    assert match is not None
-    return _flat(match.group(1))
-
-
 def _profile_comment() -> str:
     lines = _read("deploy/policy-profiles/separated-duties.yaml").splitlines()
     comment = [line.lstrip("#").strip() for line in lines if line.startswith("#")]
     return _flat(" ".join(comment))
 
 
-def _mcp_switch_table() -> list[str]:
-    lines = _read("docs/codebase/mcp.md").splitlines()
-    start = lines.index("Three switches take text away while they are off:")
-    rows: list[str] = []
-    for line in lines[start + 1 :]:
-        if line.startswith("|"):
-            rows.append(line)
-        elif rows:
-            break
-    return rows
-
-
 #: The messages that show while classification is off, as MEHO has them.
 OFF_MESSAGES: dict[str, str] = {
     "answer: SWITCH_OFF_REFUSAL": SWITCH_OFF_REFUSAL,
-    "console: classify page": _console_text(),
-    "answer: SWITCH_OFF_IMPORT": SWITCH_OFF_IMPORT,
     "answer: FILE_NEEDS_CLASSIFICATION": FILE_NEEDS_CLASSIFICATION,
     "answer: CATEGORY_WITHOUT_CLASSIFICATION": CATEGORY_WITHOUT_CLASSIFICATION,
 }
 
 #: Texts that must also carry :data:`OLD_SWITCHES_ALONE`.
 TEXTS_WITH_SENTENCE: dict[str, str] = {
+    "profile: separated-duties.yaml": _profile_comment(),
+}
+
+#: Texts that name none of the four switches.
+TEXTS_WITHOUT_A_SWITCH: dict[str, str] = {
     "cli help: meho policy explain": _flat(
         _go_string("cli/internal/cmd/policy/explain.go", 'Long: "explain calls')
     ),
@@ -151,13 +121,10 @@ TEXTS_WITH_SENTENCE: dict[str, str] = {
     "cli help: meho connector overrides": _flat(
         _go_string("cli/internal/cmd/connector/overrides.go", 'Long: "overrides calls')
     ),
-    "profile: separated-duties.yaml": _profile_comment(),
-}
-
-#: Texts that only must name CUSTOM_POLICY first.
-TEXTS_WITHOUT_SENTENCE: dict[str, str] = {
-    f"docs/codebase/mcp.md switch table row {i}": _flat(row)
-    for i, row in enumerate(_mcp_switch_table())
+    "console: classify page": _flat(
+        _read("backend/src/meho_backplane/ui/templates/policy/classify.html")
+    ),
+    "docs/codebase/mcp.md": _flat(_read("docs/codebase/mcp.md")),
 }
 
 
@@ -177,10 +144,16 @@ def _parts_naming_old_switch_alone(text: str) -> list[str]:
     return bad
 
 
-@pytest.mark.parametrize("name", sorted({**TEXTS_WITH_SENTENCE, **TEXTS_WITHOUT_SENTENCE}))
+@pytest.mark.parametrize("name", sorted(TEXTS_WITH_SENTENCE))
 def test_custom_policy_comes_first(name: str) -> None:
-    text = {**TEXTS_WITH_SENTENCE, **TEXTS_WITHOUT_SENTENCE}[name]
-    assert _parts_naming_old_switch_alone(text) == [], name
+    assert _parts_naming_old_switch_alone(TEXTS_WITH_SENTENCE[name]) == [], name
+
+
+@pytest.mark.parametrize("name", sorted(TEXTS_WITHOUT_A_SWITCH))
+def test_names_no_policy_switch(name: str) -> None:
+    text = TEXTS_WITHOUT_A_SWITCH[name]
+    named = [switch for switch in ("CUSTOM_POLICY", *OLD_SWITCHES) if switch in text]
+    assert named == [], name
 
 
 @pytest.mark.parametrize("name", sorted(TEXTS_WITH_SENTENCE))
@@ -206,6 +179,5 @@ def test_off_messages_have_the_exact_text(name: str) -> None:
 
 def test_the_texts_were_found() -> None:
     """Each collected text is there, so a moved text cannot pass by being empty."""
-    for name, text in {**OFF_MESSAGES, **TEXTS_WITH_SENTENCE, **TEXTS_WITHOUT_SENTENCE}.items():
+    for name, text in {**OFF_MESSAGES, **TEXTS_WITH_SENTENCE, **TEXTS_WITHOUT_A_SWITCH}.items():
         assert text.strip(), name
-    assert len(_mcp_switch_table()) == 5

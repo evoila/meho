@@ -381,7 +381,7 @@ async def test_preview_operation_runs_at_once_and_writes_nothing() -> None:
 
 
 @pytest.mark.asyncio
-async def test_preview_operation_is_not_registered_with_the_switch_off(
+async def test_preview_operation_is_registered_with_the_old_switch_off(
     embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _switch_off(monkeypatch)
@@ -394,7 +394,7 @@ async def test_preview_operation_is_not_registered_with_the_switch_off(
                 )
             )
         ).first()
-    assert found is None
+    assert found is not None
 
 
 # ---------------------------------------------------------------------------
@@ -479,7 +479,8 @@ async def test_rest_refusals() -> None:
     assert operator.status_code == 403
 
 
-def test_rest_switch_off(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_rest_with_the_old_switch_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The routes ask no switch. The policy code below them still refuses an edit (409)."""
     _switch_off(monkeypatch)
     body = {"match": {"op": "clsedit.*"}, "category": "compute"}
     assert _call("POST", "/api/v1/policy/classification/preview", body).status_code == 409
@@ -492,7 +493,8 @@ def test_rest_switch_off(monkeypatch: pytest.MonkeyPatch) -> None:
     assert patch.status_code == 409
     listing = _call("GET", "/api/v1/policy/classification")
     assert listing.status_code == 200
-    assert listing.json()["enabled"] is False
+    assert "enabled" not in listing.json()
+    assert listing.json()["taxonomy"]["categories"]
     assert listing.json()["entries"] == []
 
 
@@ -511,7 +513,7 @@ async def test_rest_list_shows_the_taxonomy_and_entries() -> None:
     listing = _call("GET", "/api/v1/policy/classification", role=TenantRole.OPERATOR)
     assert listing.status_code == 200, listing.text
     body = listing.json()
-    assert body["enabled"] is True
+    assert "enabled" not in body
     assert "compute" in body["taxonomy"]["categories"]
     assert body["entries"] == [
         {
@@ -660,18 +662,16 @@ async def test_mcp_edit_group_refuses_a_mixed_call() -> None:
 
 
 @pytest.mark.parametrize("name", ["meho_connector_edit_op", "meho_connector_edit_group"])
-def test_mcp_fields_exist_only_with_the_switch_on(
+def test_mcp_fields_exist_with_the_old_switch_on_and_off(
     name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     definition, _ = _mcp_handler(name)
     shown_on = tool_for_settings(definition, _admin())
-    assert {"category", "labels"} <= set(shown_on.inputSchema["properties"])
-    assert "policy.classify_preview" in shown_on.description
     _switch_off(monkeypatch)
     shown_off = tool_for_settings(definition, _admin())
-    assert not {"category", "labels"} & set(shown_off.inputSchema["properties"])
-    assert "category" not in shown_off.description
-    assert "policy.classify" not in shown_off.description
+    assert shown_off == shown_on
+    assert {"category", "labels"} <= set(shown_off.inputSchema["properties"])
+    assert "policy.classify_preview" in shown_off.description
 
 
 # ---------------------------------------------------------------------------

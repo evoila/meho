@@ -483,6 +483,7 @@ _EXPECTED_TYPED_IMPLS: frozenset[str] = frozenset(
         "net-probe",
         "pfsense-ssh",
         "phpipam-rest",
+        "policy-registry",
         "postgres-wire",
         "prometheus-api",
         "proxmox-api",

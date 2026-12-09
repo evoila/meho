@@ -39,7 +39,6 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     AgentPermission,
     ApprovalRequest,
-    EndpointDescriptor,
     PermissionVerdict,
     TenantPolicy,
 )
@@ -51,7 +50,6 @@ from meho_backplane.operations.service_grants import ServicePrincipalGrantServic
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.policy.explain import CallQuestion, explain_call
 from meho_backplane.policy.explain_asker import WHAT_IF_SUB, WHAT_IF_SUB_REFUSAL, what_if_operator
-from meho_backplane.policy.who_approves import preview_policy_fields
 from meho_backplane.settings import get_settings
 
 from ._oidc_jwt_helpers import (
@@ -365,26 +363,3 @@ async def test_a_request_with_an_install_routing_that_is_not_valid_is_409(
         resp = _ask(client, _token(key), request_id=request_id)
     assert resp.status_code == 409, resp.text
     assert "`routing` must be a list" in resp.json()["detail"]
-
-
-@pytest.mark.asyncio
-async def test_the_preview_still_answers_with_a_routing_that_is_not_valid(
-    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _switches(monkeypatch, "POLICY_ENGINE_SHADOW", "POLICY_APPROVER_ROUTING")
-    await _setup(embedding)
-    await _store_policy(_BAD_ROUTING, _TENANT)
-    async with get_sessionmaker()() as session:
-        descriptor = (
-            await session.execute(
-                select(EndpointDescriptor).where(EndpointDescriptor.op_id == _CAUTION)
-            )
-        ).scalar_one()
-    fields = await preview_policy_fields(
-        tenant_id=_TENANT,
-        connector_id=_CONNECTOR,
-        descriptor=descriptor,
-        verdict=PermissionVerdict.NEEDS_APPROVAL,
-        stamp=None,
-    )
-    assert fields == {"policy_rule": None, "approvers": None}

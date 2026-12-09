@@ -11,7 +11,7 @@ import (
 )
 
 const explainWait = `{
-  "status": "ok", "engine": "shadow", "connector_id": "<connector-id>", "op_id": "<op-id>",
+  "status": "ok", "connector_id": "<connector-id>", "op_id": "<op-id>",
   "answer": "wait", "decided_by": "today",
   "approvers": {"groups": ["MEHO-SA-Operators", "MEHO-Admins"], "rule": "install:routing[0], tenant:routing[0]",
     "floor": "install:routing[0]"},
@@ -69,7 +69,7 @@ func TestExplainSendsTheQuestionAndPrintsTheAnswer(t *testing.T) {
 
 func TestExplainForMePrintsTheAnswerOfTheGate(t *testing.T) {
 	var got seen
-	srv := server(t, 200, `{"status":"ok","engine":"off","answer":"run","decided_by":"today",
+	srv := server(t, 200, `{"status":"ok","answer":"run","decided_by":"today",
 		"today":{"verdict":"run","policy_verdict":"auto-execute","reason":null}}`, &got)
 	stdout, stderr, err := run(t, "explain", "<connector-id>", "<op-id>", "--me", "--backplane", srv.URL)
 	if err != nil {
@@ -85,7 +85,7 @@ func TestExplainForMePrintsTheAnswerOfTheGate(t *testing.T) {
 
 func TestExplainWithoutTheApproverRulePrintsOnlyTheGroups(t *testing.T) {
 	var got seen
-	srv := server(t, 200, `{"status":"ok","engine":"off","answer":"wait","decided_by":"today",
+	srv := server(t, 200, `{"status":"ok","answer":"wait","decided_by":"today",
 		"approvers":{"groups":["MEHO-Admins"],"rule":null},
 		"today":{"verdict":"wait","policy_verdict":"needs-approval","reason":null}}`, &got)
 	stdout, stderr, err := run(t, "explain", "<connector-id>", "<op-id>", "--me", "--backplane", srv.URL)
@@ -100,7 +100,7 @@ func TestExplainWithoutTheApproverRulePrintsOnlyTheGroups(t *testing.T) {
 
 func TestExplainPrintsWhetherYouMayApproveYourOwnRequest(t *testing.T) {
 	var got seen
-	srv := server(t, 200, `{"status":"ok","engine":"shadow","answer":"wait","decided_by":"today",
+	srv := server(t, 200, `{"status":"ok","answer":"wait","decided_by":"today",
 		"approvers":{"groups":["MEHO-Operators","MEHO-Admins"],"rule":null},
 		"own_approval":{"web":true,"web_reason":"You may approve it here.",
 			"token":false,"token_reason":"You cannot approve your own change."},
@@ -122,7 +122,7 @@ func TestExplainPrintsWhetherYouMayApproveYourOwnRequest(t *testing.T) {
 
 func TestExplainSaysWhenYourOwnApprovalDependsOnTheValues(t *testing.T) {
 	var got seen
-	srv := server(t, 200, `{"status":"ok","engine":"shadow","answer":"wait","decided_by":"today",
+	srv := server(t, 200, `{"status":"ok","answer":"wait","decided_by":"today",
 		"approvers":{"groups":["MEHO-Admins"],"rule":null},
 		"own_approval":{"web":null,"web_reason":"This depends on the values of the call. Explain asks without them.",
 			"token":null,"token_reason":"This depends on the values of the call. Explain asks without them."},
@@ -155,7 +155,7 @@ func TestExplainWithoutOwnApprovalPrintsNoLine(t *testing.T) {
 
 func TestExplainRequestShowsTheStoredRule(t *testing.T) {
 	var got seen
-	srv := server(t, 200, `{"status":"ok","engine":"shadow","request":{
+	srv := server(t, 200, `{"status":"ok","request":{
 		"request_id":"5b0e8e8e-1111-4c1c-9e9e-000000000001","op_id":"<op-id>","connector_id":"<connector-id>",
 		"status":"pending","risk_level":"caution",
 		"policy_rule":{"source":"floor","rule_id":"token_runs_only_safe","text":"t","decided":false},
@@ -177,7 +177,7 @@ func TestExplainRequestShowsTheStoredRule(t *testing.T) {
 
 func TestExplainErrorAnswerFails(t *testing.T) {
 	var got seen
-	srv := server(t, 200, `{"status":"error","engine":"off","error":"no_target: <target-name> not found",
+	srv := server(t, 200, `{"status":"error","error":"no_target: <target-name> not found",
 		"extras":{"error_code":"no_target"}}`, &got)
 	_, stderr, err := run(t, "explain", "<connector-id>", "<op-id>", "--me", "--target", "<target-name>",
 		"--backplane", srv.URL)

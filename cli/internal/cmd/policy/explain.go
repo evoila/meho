@@ -58,9 +58,7 @@ func newExplainCmd() *cobra.Command {
 			"does not ask and that can still refuse the call.\n\n" +
 			"The answer comes from the policy gate, the code that decides the " +
 			"call itself. With --file the gate decides with that file in the " +
-			"place of the stored policy. Each older " +
-			"switch (POLICY_CLASSIFICATION, POLICY_ENGINE_SHADOW, " +
-			"POLICY_APPROVER_ROUTING) still turns on its own part alone.\n\n" +
+			"place of the stored policy.\n\n" +
 			"Who may approve is a list of MEHO group kinds (MEHO-<kind>), not " +
 			"the names of the login groups of your install.\n\n" +
 			"Only a tenant admin or a platform admin sees the entries of the " +

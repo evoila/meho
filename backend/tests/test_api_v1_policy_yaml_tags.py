@@ -6,8 +6,8 @@
 ``!!bool maybe``, ``!!timestamp abc`` and ``!!int abc`` make the YAML library
 raise while it builds the value. Validate, preview and import answer such a
 file like any other mistake: one sentence with the line, the same status
-codes as a date that is no real date, with ``CUSTOM_POLICY`` on and off
-(``POLICY_CLASSIFICATION`` on, so the import reads the file when it is off).
+codes as a date that is no real date. The answers are the same with the old
+switch ``CUSTOM_POLICY`` on and off.
 The answer never repeats the value, and nothing is stored or waits.
 
 Drives the production ``meho_backplane.main:app``. DB is the autouse
@@ -26,7 +26,6 @@ from sqlalchemy import select
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, PolicyRevision, TenantPolicy
-from meho_backplane.policy.limits import not_read_mistake
 from meho_backplane.policy.risk_levels import RISK_LEVELS_NOT_IN_THIS_VERSION
 from meho_backplane.settings import get_settings
 
@@ -58,7 +57,6 @@ _FILES = {
 @pytest.fixture(name="switch", params=["on", "off"])
 def switch_fixture(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setenv("CUSTOM_POLICY", "true" if request.param == "on" else "false")
-    # The import needs this older switch while CUSTOM_POLICY is off.
     monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
     get_settings.cache_clear()
     return str(request.param)
@@ -155,13 +153,10 @@ async def test_a_tagged_merge_value_that_brings_in_risk_levels_is_a_mistake(
     await h.setup_ops(embedding)
     content = f"policy: v1\n{merge}\n"
     assert content.splitlines()[line - 1].startswith("<<:")
-    if switch == "on":
-        expected = [
-            f"Line {line}: `risk_levels` comes in through a merge key (`<<`). "
-            f"{RISK_LEVELS_NOT_IN_THIS_VERSION}"
-        ]
-    else:
-        expected = [not_read_mistake("risk_levels")]
+    expected = [
+        f"Line {line}: `risk_levels` comes in through a merge key (`<<`). "
+        f"{RISK_LEVELS_NOT_IN_THIS_VERSION}"
+    ]
     await _assert_refused(_ask(client, content), expected, None)
 
 
@@ -280,19 +275,16 @@ async def test_only_a_text_key_brings_in_risk_levels_through_a_merge(
 ) -> None:
     await h.setup_ops(embedding)
     content = f"policy: v1\n{merges}\n"
-    if switch == "on":
-        expected = (
-            f"Line {line}: `risk_levels` comes in through a merge key (`<<`). "
-            f"{RISK_LEVELS_NOT_IN_THIS_VERSION}"
-        )
-    else:
-        expected = not_read_mistake("risk_levels")
+    expected = (
+        f"Line {line}: `risk_levels` comes in through a merge key (`<<`). "
+        f"{RISK_LEVELS_NOT_IN_THIS_VERSION}"
+    )
     answers = _ask(client, content)
     assert [a.status_code for a in answers] == [200, 200, 422], answers[-1].text
     for answer in answers:
         mistakes = answer.json()["mistakes"]
         assert expected in mistakes, answer.text
-        assert [m for m in mistakes if "merge key" in m] == ([expected] if switch == "on" else [])
+        assert [m for m in mistakes if "merge key" in m] == [expected]
     assert await _stored() == []
 
 

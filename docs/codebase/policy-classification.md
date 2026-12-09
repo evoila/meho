@@ -37,11 +37,15 @@ operation that leaves out one of its nine facts. There,
 `risk: destructive` or "always wait" gives the operation the approval
 flag, and each call counts at least as `dangerous`.
 
-All of this is behind the switch `POLICY_CLASSIFICATION` (Helm
-`config.policy.classification`). It is **off by default**. When it is off,
-MEHO reads none of it: every operation keeps the risk level and the
-approval it has today, and `category`, `labels` and `rule_ref` stay empty.
-`/ready` shows the switch under `features.policy.classification`.
+The policy and operations code still reads the switch
+`POLICY_CLASSIFICATION` (off by default; Helm
+`config.policy.classification`). When it is off, that code reads no
+classification: every operation
+keeps the risk level and the approval it has today, and `category`,
+`labels` and `rule_ref` stay empty. The API, the MCP tools and the web
+console read no switch: the classify page, the routes and the fields
+`category` and `labels` are there on every install
+([policy.md](policy.md), "The switches").
 The switch changes what the agent sees (the category and labels in search
 results and in the call contract), so `GET /version` lists it too.
 
@@ -294,11 +298,8 @@ The change is the operation `policy.classify` on the connector
   category, bad labels, a conflict, and an edit that sets
   `always_wait: false` on an operation the install's policy makes always
   wait. Nothing is written then.
-- It exists only while the switch is on. With the switch off, the
-  registrar deletes the operation and its group if an earlier start wrote
-  them (`remove_built_in_connector_rows`). So after a restart with the
-  switch off, nobody finds or calls it, and no new request waits for it.
-  The handler also refuses a call when the switch is off.
+- It is registered on every install. Its registrar and its handler read
+  no switch.
 
 ## Edit one at a time or by pattern
 
@@ -360,16 +361,16 @@ Rules every surface keeps:
   takes the id as plain text. An id with `*`, `?` or `[` is refused
   (`400` / `-32602`, `classification_wildcard`): that door never makes a
   pattern. A pattern goes through the dry run and the request above.
-- While the switch is off, REST answers `409` (`classification_off`), the
-  list says `enabled: false`, the console page says so, and the two MCP
-  edit tools do not show the fields (`classification_for_settings`), so
-  `tools/list` is as before. The answer of `meho_connector_review` has no
-  `category` / `labels` on its ops (`drop_classification_fields`), so it
-  is as before too. The dry-run operation is not registered.
+- The routes, the console page and the MCP tools read no switch: the
+  list, the classify page, the fields of the two MCP edit tools and
+  `category` / `labels` in the answer of `meho_connector_review` are
+  there on every install. While the policy code below them still reads
+  the switch and it is off, an edit is refused there: REST answers `409`
+  (`classification_off`) and the MCP tools `-32602`.
 
 `policy.classify_preview` is `safe` and runs at once (no approval). Like
-`policy.classify` it needs the `tenant_admin` role and is registered only
-while the switch is on.
+`policy.classify` it needs the `tenant_admin` role and is registered on
+every install.
 
 ## The override report shows the value in force
 
@@ -860,5 +861,5 @@ table" in [approvals.md](approvals.md).
   page, `policy.classify`) a connector id, group key or operation id that
   holds `*`, `?` or `[` is read as a pattern. The dry run shows what it
   matches.
-- The flight-recorder check (`test_flight_recorder_typed_spans.py`) runs
-  with the switch off, so it does not list `policy-registry`.
+- The flight-recorder check (`test_flight_recorder_typed_spans.py`)
+  lists `policy-registry`: the policy operations are always registered.

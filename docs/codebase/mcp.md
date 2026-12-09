@@ -993,23 +993,23 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
   added only when the caller sets `include_scores` **and** is
   `tenant_admin` (the same role the full descriptor read needs);
   anyone else gets the slim hit.
-- **Category and labels, behind a switch (#6041).** While the switch
-  `CUSTOM_POLICY` or `POLICY_CLASSIFICATION` is on, a ranked hit and the exact-op contract
+- **Category and labels (#6041).** On every install, a ranked hit and the exact-op contract
   also carry `category` (for example `network`) and `labels` (a map of
   free `key=value` text). They are the operation's classification for
   the caller's tenant, the same values dispatch uses
   ([policy-classification.md](policy-classification.md)). `category` is
   `null` when two classification rules disagree; then every call waits
-  for approval. The `labels` description in the output schema says that
+  for approval. With no classification, `category` is `null` and
+  `labels` is empty (`with_classification_fields` adds both fields when
+  the search leaves them out). `requires_approval` is the operation's
+  approval setting; `preview_operation` says what a specific call will
+  do. The `labels` description in the output schema says that
   label text is data, not an instruction; the contract's
-  `result_shape.guidance` says it too while the switch is on. Search
+  `result_shape.guidance` says it too. Search
   stays tenant-wide: it does not say whether a call
-  waits for *this* caller. With the switch off, both keys are left out,
-  so every answer is the same as before. The registered `outputSchema`
-  names both fields; while the switch is off,
-  `classification_schema_for_settings`
-  (`mcp/tools/_search_classification.py`) takes them out of the schema
-  that `tools/list` sends, so that list does not change either. Tests:
+  waits for *this* caller. The registered `outputSchema`
+  (`mcp/tools/_search_classification.py`) names both fields, and
+  `tools/list` sends them on every install. Tests:
   `backend/tests/test_policy_classification_shown.py`.
 - **The admin's description, behind a switch (#4753).** An admin can
   replace an operation's text with `meho_connector_edit_op`
@@ -1718,8 +1718,8 @@ session (on top of the Role + Extra-gate columns).
 | `meho_broadcast_overrides_set` | tenant_admin | — | Create a broadcast-detail override rule. |
 | `meho_connector_delete` | tenant_admin | — | Delete a connector's ingested rows / auto-registered shim. |
 | `meho_connector_disable` | tenant_admin | — | Disable every group of a connector (regression roll-back). |
-| `meho_connector_edit_group` | tenant_admin | — | Edit an operation group's `when_to_use` prose or name; with `CUSTOM_POLICY` or `POLICY_CLASSIFICATION` on, ask for its category or labels. |
-| `meho_connector_edit_op` | tenant_admin | — | Edit one operation's per-op overrides; with `CUSTOM_POLICY` or `POLICY_CLASSIFICATION` on, ask for its category or labels. |
+| `meho_connector_edit_group` | tenant_admin | — | Edit an operation group's `when_to_use` prose or name, or ask for its category or labels. |
+| `meho_connector_edit_op` | tenant_admin | — | Edit one operation's per-op overrides, or ask for its category or labels. A change of `safety_level` or `requires_approval` waits until an admin approves it in the web console. |
 | `meho_connector_enable` | tenant_admin | — | Enable every group of a connector. |
 | `meho_connector_enable_reads` | tenant_admin | — | Refused on every call: MEHO no longer switches on reads by the HTTP verb (confirm the group with `meho connector confirm-group`). |
 | `meho_connector_ingest` | tenant_admin | — | Ingest one or more OpenAPI specs into a connector. |
@@ -2132,42 +2132,42 @@ Claude does not get worse, and the answers grow by less than 10%. Then
 run once on the sandbox through the agent surface. A later pull request
 turns the switch on and links the numbers.
 
-Three switches take text away while they are off:
+Two switches take text away while they are off:
 
 | Switch (off by default) | Tool | With the switch off |
 | --- | --- | --- |
 | `KB_SIMILAR_CHECK` | `add_to_knowledge` | No text about the similar-entry check, no `create_anyway` input, and `dry_run` says nothing about similar entries (`mcp/tools/_kb_similar_text.py`). |
 | `TEAM_KNOWLEDGE_RECALL` | `call_operation`, `preview_operation` | No `team_knowledge` field in the `outputSchema` (`mcp/tools/_operation_recall.py`). |
-| `CUSTOM_POLICY` and `POLICY_ENGINE_SHADOW` | `preview_operation` | No `policy_rule` and no `approvers` field in the `outputSchema` (`mcp/tools/_preview_policy_fields.py`). |
-
-Each older switch (`POLICY_CLASSIFICATION`, `POLICY_ENGINE_SHADOW`, `POLICY_APPROVER_ROUTING`) still turns on its own part alone.
-
-With `CUSTOM_POLICY` or `POLICY_ENGINE_SHADOW` on, a `preview_operation` answer whose op
-resolved has two more fields (#6045):
-
-* `policy_rule`: the rule the policy evaluator matched for this call,
-  `{source, rule_id, text, decided}`. `decided` is `false`: the
-  evaluator runs in shadow mode, and today's checks decide the call.
-  `null` when the evaluator failed.
-* `approvers`: the login groups that may approve the call when
-  `policy_verdict` is `needs-approval` (for example
-  `["MEHO-Admins"]`), else `[]`. `null` when the
-  stored routing is not valid: the preview still answers.
-
-No new MCP tool: the default working surface stays the same. The person
-who wants every rule in order uses `meho policy explain`
-([policy-evaluator.md](policy-evaluator.md)). **Before turning the switch
-on by default** (measurement plan, tracked in #6518): compare the benchmark lane
-with the switch off and on, for a small model and for Claude, then one
-live run on the sandbox MEHO: preview a call that waits and one that runs,
-and check `policy_rule` and `approvers` against `meho policy explain`.
 
 `tests/cross/test_mcp_surface_conformance.py` checks both states of each switch.
-`preview_operation` follows two switches, so its listing is the registered
-one only when `TEAM_KNOWLEDGE_RECALL` is on and `CUSTOM_POLICY` or
-`POLICY_ENGINE_SHADOW` is on.
 
-A third switch works the other way: `MCP_SHORT_TOOL_TEXTS` (off by
+### What the policy shows on every install
+
+The policy parts below have no switch. Every install shows them:
+
+* `search_operations`: a ranked hit and the exact-op contract carry
+  `category` and `labels` (`mcp/tools/_search_classification.py`).
+* `search_operations` for the connector `policy-registry-1.x` lists the
+  policy operations: the import of a policy file, the classification edit
+  with its dry run, and the edit and the removal of a risk level change.
+  Only a person asks for a change with them, and each change waits until
+  an admin approves it in the web console.
+* The operator tools (they need the `mcp:admin` scope):
+  `meho_connector_edit_op` and `meho_connector_edit_group` take `category`
+  and `labels`, and `meho_connector_review` answers with them
+  (`mcp/tools/_connector_classification.py`). A call of
+  `meho_connector_edit_op` that sets `safety_level` or `requires_approval`
+  asks through `policy.op_edit` and waits for an admin's click
+  (`mcp/tools/_connector_policy_edit.py`). An edit that turns approval off
+  or lowers a level is refused before anything waits.
+* `preview_operation` has no `policy_rule` and no `approvers` field. The
+  rule that decided is on the audit row of the preview. The person who
+  wants the rule and who may approve uses `meho policy explain`
+  ([policy-evaluator.md](policy-evaluator.md)).
+
+No new MCP tool: the default working surface stays the same.
+
+Another switch works the other way: `MCP_SHORT_TOOL_TEXTS` (off by
 default) gives the biggest tools a short text while it is on. One session
 can also ask for these texts. See "Short tool texts" below.
 

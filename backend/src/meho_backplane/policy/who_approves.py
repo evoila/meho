@@ -3,9 +3,7 @@
 
 """Who may approve a call that waits: the login groups, and the rule that says so.
 
-Used by ``meho policy explain`` (:mod:`meho_backplane.policy.explain`) and
-by the preview (:func:`preview_policy_fields`, the fields ``policy_rule``
-and ``approvers`` of ``preview_operation``).
+Used by ``meho policy explain`` (:mod:`meho_backplane.policy.explain`).
 
 The groups are the ones that may approve another person's call:
 
@@ -25,13 +23,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Final
 from uuid import UUID
 
 import structlog
 
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
+from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.policy.routing import (
     DEFAULT_RULE,
     RouteEntry,
@@ -40,8 +38,6 @@ from meho_backplane.policy.routing import (
     routing_enabled,
     today_kinds,
 )
-from meho_backplane.policy.shadow import shadow_enabled
-from meho_backplane.policy.stamp import RuleStamp
 from meho_backplane.policy.store import InvalidStoredPolicyError
 
 __all__ = [
@@ -50,7 +46,6 @@ __all__ = [
     "approvers_for",
     "approvers_from_routes",
     "invalid_routing",
-    "preview_policy_fields",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -153,37 +148,3 @@ async def approvers_for(
         except ValueError as exc:
             raise invalid_routing(exc) from exc
     return Approvers(_names(found.kinds), found.rule, found.floor)
-
-
-async def preview_policy_fields(
-    *,
-    tenant_id: UUID,
-    connector_id: str,
-    descriptor: EndpointDescriptor,
-    verdict: PermissionVerdict,
-    stamp: RuleStamp | None,
-) -> dict[str, Any]:
-    """``policy_rule`` and ``approvers`` of a preview; ``{}`` while ``POLICY_ENGINE_SHADOW`` is off.
-
-    ``policy_rule`` is the rule of the preview's final answer (*stamp*), the
-    same rule its audit row names, or ``None`` when no rule was kept.
-    ``approvers`` lists the login groups that may approve when the call
-    waits, else it is empty. It is ``None`` when the stored routing is not
-    valid: the preview still answers, but cannot say who may approve.
-    """
-    if not shadow_enabled():
-        return {}
-    approvers: list[str] | None = []
-    if verdict is PermissionVerdict.NEEDS_APPROVAL:
-        try:
-            found = await approvers_for(
-                tenant_id=tenant_id, connector_id=connector_id, descriptor=descriptor
-            )
-            approvers = list(found.groups)
-        except InvalidStoredPolicyError as exc:
-            _log.warning("preview_approvers_unknown", error=str(exc))
-            approvers = None
-    return {
-        "policy_rule": stamp.as_json() if stamp is not None else None,
-        "approvers": approvers,
-    }

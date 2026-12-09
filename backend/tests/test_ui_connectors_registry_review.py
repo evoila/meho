@@ -1310,7 +1310,8 @@ def test_group_body_has_no_category_with_the_switch_off() -> None:
     assert "classify" not in response.text
 
 
-def test_classify_page_says_when_the_switch_is_off() -> None:
+def test_classify_page_shows_the_form_on_a_default_install() -> None:
+    """No policy switch is set: the page has the form and no "off" text."""
     _seed_tenant(_TENANT_A, "tenant-a")
     client, mock, _csrf = _client_with_role(
         tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
@@ -1320,8 +1321,9 @@ def test_classify_page_says_when_the_switch_is_off() -> None:
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
-    assert "data-classify-off" in response.text
-    assert "data-classify-form" not in response.text
+    assert "data-classify-form" in response.text
+    assert "data-classify-off" not in response.text
+    assert "Classification is off" not in response.text
 
 
 def test_classify_page_needs_tenant_admin(monkeypatch: pytest.MonkeyPatch) -> None:

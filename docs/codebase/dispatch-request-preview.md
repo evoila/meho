@@ -97,10 +97,19 @@ sees, so it stays off until a before-and-after measurement shows it helps.
     `what_it_does` and `params_echo` (the params, with each default the
     call will use; `{}` for a call with no params). The text says what the
     call sends, what MEHO checks before it sends, and "MEHO cannot undo
-    this change." when the op declares `cannot_be_undone`. It promises
+    this change." when the op declares `cannot_be_undone`. The text of
+    `pfsense.route.static.add` shows the network address and the
+    description as MEHO sends them. A text that says only that MEHO refuses
+    the call (a `winsrv.localuser.set` with only a name, a
+    `mssql.backup.database` with a database name that MEHO does not take)
+    has no undo sentence. It promises
     nothing about what the target does later. The params go through the
     secret rule and the tenant's redaction rule first; the defaults are
-    built from that result. Nothing is read from the target. The approval
+    built from that result. The card of `mssql.backup.database` shows the
+    database name after these rules. It decides whether MEHO refuses the
+    name on the name as the caller wrote it, as the handler does
+    (`_backup_card` in `connectors/mssql/ops_backup.py`). Nothing is read
+    from the target. The approval
     request always holds this card. The agent gets it only while the
     switch is on. Off, the agent's preview and its read of the approval
     request (REST and MCP, list and single read) are the generic params
@@ -271,25 +280,24 @@ plan with the `plan_note`. The policy gate (dispatch Step 4) runs in **decide-on
 mode (#4923): it returns the verdict and writes nothing — no audit row, no
 approval request, and no standing-grant use. A service principal whose
 standing grant would clear the call sees `auto-execute`, but the grant is
-not used until the real call. In sandbox mode a delete grant is consulted
-without building its evidence (that may read the target). A live delete
-grant on a `destructive` delete previews as `auto-execute` too (#5492);
-the reason names the grant and says that the call must send the
-`preview_hash` of this preview, because the real call checks the hash and
-the blast radius before it uses the grant. Without a live grant, the
-reason says that no delete grant covers the call and that it waits for
-approval.
+not used until the real call. Since release 0.50 MEHO makes no sandbox
+delete grant, so no grant covers a `destructive` call, and its preview
+says that it waits for approval.
 
 **Steps (#5492).** A multi-step operation checks MEHO policy again before
 each write step, so a grant on the operation alone does not let it run.
 When the gate says `auto-execute`, the preview also checks the steps the
 connector lists for the operation (`governed_subops_for`, the list behind
 `GET /api/v1/operations/governed-subops`), in `_preview_steps.py`. It
-skips plain `GET` / `HEAD` reads and runs the same decide-only gate on
-each other step, with the step gate's facts (`dangerous`, no
-`requires_approval`). A `GET` / `HEAD` step whose declared class writes
-or makes a credential is checked too (`writes_a_credential`), because
-the step gate makes it wait (`apply_step_policy`). A denied step makes the verdict `deny`; a step that
+skips each step whose own registered row declares the effect `read`, no
+change of rights and no credential write or mint
+(`is_declared_read` in `operations/declared_effects.py`); the step's id
+does not decide, and a step with no row or no declared effect is checked.
+It runs the same decide-only gate on each checked step, with the step
+gate's facts (`dangerous`, no `requires_approval`). A declared read step
+whose class writes or makes a credential is checked too
+(`writes_a_credential`), because the step gate makes it wait
+(`apply_step_policy`). A denied step makes the verdict `deny`; a step that
 would wait makes it `needs-approval`, and the reason names those steps.
 A step that is itself a multi-step operation with its own list is
 checked the same way, at every level, and each operation only once, so
@@ -299,7 +307,14 @@ The list has every step the operation may run, also reads sent as `POST`
 and the steps of every way the connector can do the work. The preview
 cannot tell which ones the call will run, because it never contacts the
 target. So it can say "waits" for a call that then does not need a step,
-but it never says "runs at once" for a call whose step would wait. Both
+but it never says "runs at once" for a call whose step would wait.
+The preview does not know the params of a step either. A step that is a
+Keycloak write waits only in a protected realm (MEHO's own login realm,
+`master`, the admin realm of the target). When the policy lets such a
+step run, the preview says "waits", and the reason names the step and
+says both cases in one line: in an ordinary realm the realm check lets
+it pass and the other checks of the call still apply, in a protected
+realm a person approves it. Both
 surfaces stay `OPERATOR`-gated at the route / tool layer.
 
 ## Envelope shape

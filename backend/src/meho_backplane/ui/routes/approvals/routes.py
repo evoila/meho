@@ -1287,7 +1287,9 @@ async def _decide(
             session_id=session.session_id,
             # A passkey touch that could not start goes on the audit row of
             # the approve. ``None`` with the switch off, and for most clicks.
-            amend_auth=failed_start_note(session.session_id, request_id),
+            amend_auth=failed_start_note(
+                session.session_id, request_id, tenant_id=session.tenant_id
+            ),
         )
     except HTTPException as exc:
         # The page of a refused click can have HTTP 200, so the audit row of

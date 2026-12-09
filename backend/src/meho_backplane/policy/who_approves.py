@@ -165,8 +165,8 @@ async def preview_policy_fields(
 ) -> dict[str, Any]:
     """``policy_rule`` and ``approvers`` of a preview; ``{}`` while ``POLICY_ENGINE_SHADOW`` is off.
 
-    ``policy_rule`` is the rule the evaluator matched for the call's own
-    policy gate (*stamp*), or ``None`` when the evaluator failed.
+    ``policy_rule`` is the rule of the preview's final answer (*stamp*), the
+    same rule its audit row names, or ``None`` when no rule was kept.
     ``approvers`` lists the login groups that may approve when the call
     waits, else it is empty. It is ``None`` when the stored routing is not
     valid: the preview still answers, but cannot say who may approve.

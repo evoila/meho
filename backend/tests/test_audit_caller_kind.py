@@ -11,6 +11,8 @@ Whole-path runs through the real gate, then the test reads the audit row:
 * a person's token over MCP: ``personal_agent``, and the block names the
   tool name the MCP client sent in ``initialize``, also with
   ``AUDIT_CLIENT_IDENTITY`` off;
+* a person's token on ``GET /api/v1/retrieve/usage``, the row of an audit
+  query: ``personal_agent`` and no block ``caller``;
 * an agent token and a service token: ``service_agent``;
 * a runner token: ``runner``;
 * a row under MEHO's own ``system`` name: ``system``
@@ -315,6 +317,34 @@ def test_an_agent_and_a_service_token_write_service_agent(
     assert all("caller" not in row.payload for row in rows)
 
 
+def test_the_row_of_a_retrieval_usage_query_has_no_caller_block(
+    monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
+) -> None:
+    """``GET /api/v1/retrieve/usage`` writes the row of an audit query.
+
+    Such a row keeps only its fixed keys. Called with a person's token it
+    gets the kind ``personal_agent`` and no ``caller`` block. Another REST
+    read with the same token gets the block, so the check can see one.
+    """
+    _switch(monkeypatch, on=True)
+    _seed_tenant(_TENANT_A, "tenant-a")
+    token = tokens.token(_PERSON, azp="meho-cli")
+
+    usage = tokens.send("GET", "/api/v1/retrieve/usage", token)
+    assert usage.status_code == 200, usage.text
+    listed = tokens.send("GET", "/api/v1/targets", token)
+    assert listed.status_code == 200, listed.text
+
+    row = _one_row("/api/v1/retrieve/usage")
+    assert row.payload["op_class"] == "audit_query"
+    assert (row.operator_sub, row.caller_kind) == (_PERSON, "personal_agent")
+    assert "caller" not in row.payload
+
+    other = _one_row("/api/v1/targets")
+    assert (other.operator_sub, other.caller_kind) == (_PERSON, "personal_agent")
+    assert other.payload["caller"] == {"azp": "meho-cli", "tool": None}
+
+
 def test_a_runner_writes_runner(monkeypatch: pytest.MonkeyPatch, tokens: _Tokens) -> None:
     _switch(monkeypatch, on=True)
     _seed()
@@ -455,39 +485,6 @@ def test_opening_a_card_without_a_client_block_starts_no_write(
 # ----------------------------------------------------------- the switch off
 
 
-def test_with_the_switch_off_nothing_changes(
-    monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
-) -> None:
-    _switch(monkeypatch, on=False)
-    _seed()
-
-    token = tokens.token(_PERSON)
-    assert tokens.call(_READ_OP, token)["status"] == "ok"
-    assert tokens.call(_CAUTION_OP, token)["status"] == "awaiting_approval"
-    assert _console_run(_READ_OP) == "ok"
-
-    rows = _rows()
-    assert rows
-    assert {row.caller_kind for row in rows} == {None}
-    assert all("caller" not in row.payload for row in rows)
-    (request,) = _requests()
-    assert "caller_kind" not in request.proposed_effect
-
-    # An older row: the audit API leaves the field out, it does not send null.
-    answer = tokens.send("GET", f"/api/v1/audit/show/{_rows(_READ_OP)[0].id}", token)
-    assert answer.status_code == 200, answer.text
-    assert "caller_kind" not in answer.json()
-
-    clear_jwks_cache()
-    client, mock, _ = _client_with_role_and_csrf(
-        tenant_id=_TENANT_A, operator_sub=_CONSOLE_PERSON, role=TenantRole.TENANT_ADMIN
-    )
-    with mock:
-        modal = client.get(f"/ui/approvals/{request.id}")
-    assert modal.status_code == 200, modal.text
-    assert "data-approval-caller-kind" not in modal.text
-
-
 # ------------------------------------------------------- MEHO's own rows
 
 
@@ -517,9 +514,6 @@ async def test_a_row_under_a_system_name_writes_system(
     assert (await _system_row(sub)).caller_kind == "system"
     # A name that only looks like it gets nothing.
     assert (await _system_row("systemic-person")).caller_kind is None
-
-    _switch(monkeypatch, on=False)
-    assert (await _system_row(sub)).caller_kind is None
 
 
 def test_a_row_builds_without_meho_settings(monkeypatch: pytest.MonkeyPatch) -> None:

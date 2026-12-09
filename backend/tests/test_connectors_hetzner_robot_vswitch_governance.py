@@ -291,7 +291,7 @@ async def test_standing_grant_for_a_membership_op_is_refused(op_id: str) -> None
         reason="unattended vSwitch changes",
         expires_at=None,
     )
-    with pytest.raises(GrantValidationError, match="never grantable"):
+    with pytest.raises(GrantValidationError, match="no standing grant covers it"):
         await ServicePrincipalGrantService().create(TENANT, "robot-admin", payload)
 
 

@@ -275,16 +275,17 @@ async def _call(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_dispatch_caches")
-async def test_switch_off_a_service_login_with_a_standing_grant_runs_the_delete(
+async def test_switch_off_a_service_login_with_a_standing_grant_waits_for_the_delete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The delete cannot be undone and has no "what else is affected" preview: it waits."""
     answer, still_there, waiting = await _call(
         monkeypatch, switch_on=False, kind=PrincipalKind.SERVICE
     )
 
-    assert answer["status"] == "ok", answer
-    assert still_there is False
-    assert waiting == []
+    assert answer["status"] == "awaiting_approval", answer
+    assert still_there is True
+    assert waiting == ["topology.delete_node"]
 
 
 @pytest.mark.asyncio

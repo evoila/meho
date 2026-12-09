@@ -540,7 +540,10 @@ a folder, a link, a name with `..`, or a missing `InRelease`, `Packages` or
 
 **The key** is `/etc/apt/keyrings/meho-os-packages.gpg`, the place for keys
 of the system operator (`sources.list(5)`). The appliance build puts it
-there (#4814). The file may hold the current key and the next one; apt
+there (#4814), as the package `meho-os-packages-keyring`, and every
+OS-package file brings that package. So the upgrade below also replaces
+the key when a release brings a new one (`docs/RELEASING.md`, "Change
+the key"). The file may hold the current key and the next one; apt
 accepts a signature of any key in it. Without the file, `--os-packages`
 stops in step 1: the machine is not the appliance.
 
@@ -561,6 +564,7 @@ repository, needs no network, and the machine's own sources lists and
 package lists stay as they are:
 
 ```text
+-o Acquire::AllowInsecureRepositories=false (this setting of the machine cannot allow an unsigned repository)
 -o Dir::Etc::SourceList=<work>/os-packages.list
 -o Dir::Etc::SourceParts=<work>/sources.list.d      (an empty folder)
 -o Dir::State::Lists=<work>/lists

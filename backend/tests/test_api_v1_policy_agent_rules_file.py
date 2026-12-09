@@ -239,7 +239,7 @@ async def _console_run(client: TestClient, params: dict[str, Any], *, sub: str) 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch_on")
-async def test_an_admin_import_in_the_web_console_run_window_runs_at_once(
+async def test_an_admin_import_in_the_web_console_run_window_waits_for_approval(
     client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The Run window answers when the background run ends, however slow the
@@ -265,7 +265,7 @@ async def test_an_admin_import_in_the_web_console_run_window_runs_at_once(
         mock_discovery_and_jwks(r, public_jwks(_KEYPAIR))
         page = await _console_run(client, params, sub="tenant-admin-a")
     assert page.status_code == 200, page.text
-    stored = await a.stored_tenant()
-    assert stored is not None, page.text
-    assert [rule["name"] for rule in stored["agents"]] == ["helper"]
-    assert await h.requests() == []
+    assert 'data-run-status="awaiting_approval"' in page.text
+    assert await a.stored_tenant() is None
+    (request,) = await h.requests()
+    assert (request.status, request.principal_sub) == ("pending", "tenant-admin-a")

@@ -250,6 +250,8 @@ async def test_user_path_redacts_response_and_audits_raw(
         safety_level="safe",
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     operator = _make_operator(principal_kind=PrincipalKind.USER)
@@ -320,6 +322,8 @@ async def test_agent_path_redacts_response_and_audits_raw(
         safety_level="safe",
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     operator = _make_operator(principal_kind=PrincipalKind.AGENT)
@@ -390,6 +394,8 @@ async def test_per_connector_id_policy_override_takes_effect(
         safety_level="safe",
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     operator = _make_operator(principal_kind=PrincipalKind.USER)
@@ -444,6 +450,8 @@ async def test_default_safe_is_not_pass_through(
         safety_level="safe",
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     operator = _make_operator(principal_kind=PrincipalKind.USER)
@@ -489,6 +497,8 @@ async def test_refresh_token_label_redacted_in_caller_view_fingerprint_in_audit(
         safety_level="safe",
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
     operator = _make_operator(principal_kind=PrincipalKind.USER)

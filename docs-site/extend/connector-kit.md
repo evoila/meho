@@ -484,8 +484,8 @@ When your preview gives the "what else is affected" block (the
 when you register it: `kit.register_preview_builder(op_id, builder,
 blast_radius=True)` (kit 1.17 or higher). The default is `False`. Set it
 only when the preview gives the block for every call. MEHO reads this mark,
-never the answer of one call. In this version no call decision reads the
-mark. MEHO's level code reads it:
+never the answer of one call. Since release 0.50, the decision of every call reads it
+through MEHO's level code:
 
 - An operation registered below `destructive` that cannot be undone
   (`cannot_be_undone=True`) has the level `destructive` with a marked

@@ -396,6 +396,8 @@ async def test_the_caller_answer_and_the_audit_row_are_the_same_inside_and_outsi
         safety_level="safe",
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
     inside = _DispatchTarget(name="inside-t", secret_ref=tenant_secret_ref(_TENANT, "inside-t"))
     inside_result, inside_row, inside_warnings = await _dispatch_and_audit(monkeypatch, inside)

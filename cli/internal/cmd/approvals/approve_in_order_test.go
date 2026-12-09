@@ -56,6 +56,10 @@ type groupRow struct {
 	// one per read; the last one repeats. Plays the waiting requester
 	// whose run ends later (dispatch "already_resumed").
 	later []api.ApprovalResultState
+	// callAgain makes the request the export of a secret handoff asked
+	// without reveal_secret: only the caller gets its answer, so it waits
+	// for the person who asked to send the call once more.
+	callAgain bool
 }
 
 func inOrderID(n int) string {
@@ -96,6 +100,13 @@ func groupViews(t *testing.T, rows []groupRow) []api.ApprovalRequestView {
 		if r.reveal {
 			reveal := true
 			v.RevealSecret = &reveal
+		}
+		if r.reveal || r.callAgain {
+			waits := true
+			v.WaitsForRequester = &waits
+		}
+		if r.callAgain {
+			v.OpId = "secret.handoff.export"
 		}
 		if r.change {
 			change := true
@@ -442,12 +453,25 @@ func TestInOrderSecretReadWaitingForRequesterGoesOn(t *testing.T) {
 		{status: "pending", level: "dangerous", dispatch: dispatchWaitingForRequester, reveal: true},
 		{status: "pending", level: "caution", dispatch: "ok"},
 	}
-	rec, stdout, _, err := runInOrderWithMock(t, rows, yesAll, true)
+	rec, stdout, stderr, err := runInOrderWithMock(t, rows, yesAll, true)
 	if err != nil {
 		t.Fatalf("in-order run: %v", err)
 	}
 	if len(rec.decided) != 2 {
 		t.Fatalf("decided: got %v want both steps", rec.decided)
+	}
+	// The question before each step says when the step runs.
+	for _, want := range []string{
+		"Step 1 of 2 is dangerous. Approving it runs nothing. It runs once, when the person who asked " +
+			showValueStep + " (`/ui/secret-values/" + inOrderID(1) + "`).",
+		"Step 2 of 2 is caution. Approving it runs it at once.",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr missing %q:\n%s", want, stderr)
+		}
+	}
+	if strings.Contains(stderr, "Step 1 of 2 is dangerous. Approving it runs it at once.") {
+		t.Errorf("the question of a step that shows secret values must not say it runs at once:\n%s", stderr)
 	}
 	var res inOrderResult
 	if jerr := json.Unmarshal([]byte(stdout), &res); jerr != nil {
@@ -456,9 +480,81 @@ func TestInOrderSecretReadWaitingForRequesterGoesOn(t *testing.T) {
 	if !res.Completed || res.Steps[0].Outcome != stepApproved || res.Steps[1].Outcome != stepApproved {
 		t.Errorf("result: got %+v", res)
 	}
-	if !strings.Contains(res.Steps[0].Detail, "meho secret read --approval "+inOrderID(1)) ||
-		strings.Contains(res.Steps[0].Detail, "send it again") {
-		t.Errorf("step 1 must name the fetch command of the person who asked: %q", res.Steps[0].Detail)
+	if !strings.Contains(res.Steps[0].Detail, "/ui/secret-values/"+inOrderID(1)) ||
+		strings.Contains(res.Steps[0].Detail, "send it again") ||
+		strings.Contains(res.Steps[0].Detail, "/api/v1/") ||
+		strings.Contains(res.Steps[0].Detail, "meho secret") {
+		t.Errorf("step 1 must name how the person who asked gets the value: %q", res.Steps[0].Detail)
+	}
+}
+
+// TestInOrderHandoffExportQuestionSaysWhoRunsIt: approving the export of a
+// secret handoff runs nothing. The question before the step says so and
+// names the call of the person who asked, next to the question of a read
+// that shows secret values. The export changes something when it runs, so
+// the run stops there.
+func TestInOrderHandoffExportQuestionSaysWhoRunsIt(t *testing.T) {
+	rows := []groupRow{
+		{status: "pending", level: "dangerous", dispatch: dispatchWaitingForRequester, reveal: true},
+		{status: "pending", level: "dangerous", dispatch: dispatchWaitingForRequester, callAgain: true, change: true},
+		{status: "pending", level: "caution", dispatch: "ok"},
+	}
+	rec, stdout, stderr, err := runInOrderWithMock(t, rows, yesAll, false)
+	assertExitCode(t, err, 4)
+	if len(rec.decided) != 2 || rec.decided[1] != inOrderID(2) {
+		t.Fatalf("decided: got %v want steps 1 and 2", rec.decided)
+	}
+	callAgain := "`meho operation call <connector> <operation> --approval " + inOrderID(2) + "`"
+	for _, want := range []string{
+		"Step 1 of 3 is dangerous. Approving it runs nothing. It runs once, when the person who asked " +
+			showValueStep + " (`/ui/secret-values/" + inOrderID(1) + "`).",
+		"Step 2 of 3 is dangerous. Approving it runs nothing. When a hosted agent run asked and " +
+			"still waits, it runs in that wait. Else it runs once, when the person who asked " +
+			"sends the call once more (" + callAgain + ").",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr missing %q:\n%s", want, stderr)
+		}
+	}
+	if strings.Contains(stderr, "Approving it runs it at once.") {
+		t.Errorf("no question of this run may say that the step runs at once:\n%s", stderr)
+	}
+	if strings.Contains(stderr, "/ui/secret-values/"+inOrderID(2)) {
+		t.Errorf("the export shows no secret value, so its question names no value page:\n%s", stderr)
+	}
+	for _, want := range []string{callAgain, "The steps after it wait"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+}
+
+// TestInOrderRerunStopsAtAHandoffExportNotRunYet: on a rerun, an export of
+// a secret handoff that is approved and has not run stops the run. The
+// stop names the call of the person who asked; it does not say that a run
+// failed.
+func TestInOrderRerunStopsAtAHandoffExportNotRunYet(t *testing.T) {
+	rows := []groupRow{
+		{status: "approved", level: "dangerous", result: api.ApprovalResultStateNotStarted, callAgain: true, change: true},
+		{status: "pending", level: "caution", dispatch: "ok"},
+	}
+	rec, stdout, _, err := runInOrderWithMock(t, rows, yesAll, false)
+	assertExitCode(t, err, 4)
+	if len(rec.decided) != 0 {
+		t.Fatalf("decided: got %v want none", rec.decided)
+	}
+	for _, want := range []string{
+		"approved earlier and not run yet",
+		"When a hosted agent run asked and still waits, it runs in that wait.",
+		"sends the call once more (`meho operation call <connector> <operation> --approval " + inOrderID(1) + "`)",
+		"approve the later steps by id",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+	if strings.Contains(stdout, "did not end OK") || strings.Contains(stdout, "/ui/secret-values/") {
+		t.Errorf("stdout must not say that a run failed, and must name no value page:\n%s", stdout)
 	}
 }
 
@@ -475,10 +571,13 @@ func TestInOrderStopsAtAWaitingRevealThatChangesSomething(t *testing.T) {
 	if len(rec.decided) != 1 || rec.decided[0] != inOrderID(1) {
 		t.Fatalf("decided: got %v want only step 1", rec.decided)
 	}
-	for _, want := range []string{"meho secret read --approval " + inOrderID(1), "The steps after it wait"} {
+	for _, want := range []string{"/ui/secret-values/" + inOrderID(1), "The steps after it wait"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout missing %q:\n%s", want, stdout)
 		}
+	}
+	if strings.Contains(stdout, "meho secret") {
+		t.Errorf("stdout must name no removed command:\n%s", stdout)
 	}
 }
 
@@ -494,13 +593,16 @@ func TestInOrderRerunStopsAtAnUnfetchedSecretRead(t *testing.T) {
 	if len(rec.decided) != 0 {
 		t.Fatalf("decided: got %v want none", rec.decided)
 	}
-	for _, want := range []string{"meho secret read --approval " + inOrderID(1), "approve the later steps by id"} {
+	for _, want := range []string{
+		showValueStep + " (`/ui/secret-values/" + inOrderID(1) + "`)",
+		"approve the later steps by id",
+	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout missing %q:\n%s", want, stdout)
 		}
 	}
-	if strings.Contains(stdout, "send it again") {
-		t.Errorf("stdout must not ask to send it again:\n%s", stdout)
+	if strings.Contains(stdout, "send it again") || strings.Contains(stdout, "meho secret") {
+		t.Errorf("stdout must not ask to send it again, and must name no removed command:\n%s", stdout)
 	}
 }
 

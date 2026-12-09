@@ -74,6 +74,7 @@ from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, RunApproval, Tenant
 from meho_backplane.op_classes import is_root_shell, needs_per_call_approval
+from meho_backplane.operations.attribute_rules import leaves_out_a_fact
 from meho_backplane.operations.grant_approval import is_rights_change_op
 from meho_backplane.operations.people_behind import (
     behind_subs,
@@ -92,6 +93,7 @@ from meho_backplane.operations.run_approval_schemas import (
 from meho_backplane.operations.service_grants import (
     always_wait_grant_reason,
     caller_address_grant_reason,
+    cover_refusal_by_level,
     credential_refusal,
     delete_grant_reason,
 )
@@ -215,7 +217,15 @@ async def target_kinds_enabled(session: AsyncSession, tenant_id: uuid.UUID) -> b
 
 
 async def _entry_refusal(tenant_id: uuid.UUID, entry: RunApprovalEntry) -> str | None:
-    """Why *entry* can never be covered by a run approval, or ``None``."""
+    """Why *entry* can never be covered by a run approval, or ``None``.
+
+    An operation that declares all nine facts is checked by the function
+    that checks the making of a standing grant
+    (:func:`~meho_backplane.operations.service_grants.cover_refusal_by_level`):
+    by its level in force. So a ``dangerous`` operation that reads or uses a
+    credential can be asked for. An operation that leaves out a fact keeps
+    the class and mark checks below.
+    """
     from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
     from meho_backplane.settings import get_settings
 
@@ -235,6 +245,14 @@ async def _entry_refusal(tenant_id: uuid.UUID, entry: RunApprovalEntry) -> str |
     descriptor = await lookup_descriptor(
         tenant_id=tenant_id, product=product, version=version, impl_id=impl_id, op_id=entry.op_id
     )
+    if descriptor is not None and not leaves_out_a_fact(descriptor):
+        # An operation that declares all nine facts: the check of grant create.
+        refusal = await cover_refusal_by_level(
+            tenant_id, entry.op_id, descriptor, cover="run approval"
+        )
+        if refusal is None:
+            return None
+        return f"{refusal}. Leave it out of the list, and a person approves each call"
     if needs_per_call_approval(
         entry.op_id, getattr(descriptor, "product", None), getattr(descriptor, "impl_id", None)
     ):

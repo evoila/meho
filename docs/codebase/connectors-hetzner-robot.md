@@ -162,12 +162,10 @@ lowered it with `meho connector edit-op`. What each login gets:
 - **Agent:** refused by default. With an explicit agent permission, a
   membership change waits for approval. The cancel op is always refused for
   agents.
-- **Service login:** waits for approval. A standing grant cannot skip the
-  wait: the default grant patterns refuse `DELETE:*` and, since #3973,
-  `POST:/vswitch/*`. One exception: on an instance in sandbox mode, a
-  tenant admin can give a service login a delete grant in the web console,
-  and a delete grant can cover these writes (see
-  [Sandbox mode](service-principal-grants.md#sandbox-mode-4622)).
+- **Service login:** waits for approval. Since release 0.50 a standing
+  grant or a run approval covers such a call by its risk level only: up
+  to `dangerous`, never `destructive`. MEHO makes no sandbox delete grant
+  any more.
 - **Flight recorder:** it never stores the body of these writes. The flight
   recorder (MEHO's stored record of each vendor request) skips the body of
   every op on the same grant pattern list

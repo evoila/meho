@@ -454,28 +454,28 @@ async def _admin_turns_approval_on(
 
 @_BOTH_STATES
 @_BOTH_PATHS
-async def test_an_admin_s_approval_on_for_a_plain_mark_step_makes_the_step_wait(
+async def test_an_admin_s_approval_on_for_a_plain_mark_step_keeps_the_step_from_running(
     monkeypatch: pytest.MonkeyPatch,
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
     on: bool,
     child: bool,
 ) -> None:
-    """With the switch on the edit is stored, and the step waits under an Admin's run approval.
+    """The edit is stored as a raise to ``destructive``, with either state of the switch.
 
-    With the switch off the code's mark already makes the step wait, so the
-    edit stores nothing and the step waits as before.
+    A ``destructive`` step runs only with its preview, as a step whose level
+    an admin raised by hand does. This run sends none, so the step is
+    refused under an Admin's run approval, and nothing of it runs.
     """
     c.switch(monkeypatch, on=on)
     await c.register(session, stub_embedding_service, _PLAIN_CAUTION, child=child, stored=True)
     stored = await _admin_turns_approval_on(_PLAIN_CAUTION)
-    if on:
-        assert stored is not None
-        assert stored.requires_approval is True
-    else:
-        assert stored is None
+    assert stored is not None
+    assert (stored.safety_level, stored.requires_approval) == ("destructive", None)
     result = await _start_and_resume(child=child, approver_role=TenantRole.TENANT_ADMIN)
-    await _waits(result, _PLAIN_CAUTION, child=child)
+    assert result.status == "denied", result
+    assert result.extras["error_code"] == "preview_binding_required"
+    assert _PLAIN_CAUTION.op_id not in c.ran
 
 
 @_BOTH_STATES
@@ -489,9 +489,9 @@ async def test_an_install_wide_approval_on_reaches_a_tenant_copy_with_the_plain_
 ) -> None:
     """The built-in row is ``destructive``; the tenant's own copy has the plain mark.
 
-    With the switch on the platform admin's edit is stored, so the tenant's
-    child call waits under an Admin's run approval. With the switch off the
-    copy's mark already makes it wait, so the edit stores nothing.
+    The platform admin's edit is stored as a raise to ``destructive``, with
+    either state of the switch. So the tenant's step and child call need
+    their preview, and are refused under an Admin's run approval.
     """
     c.switch(monkeypatch, on=on)
     stored: list[OperationPolicyOverride | None] = []
@@ -510,23 +510,17 @@ async def test_an_install_wide_approval_on_reaches_a_tenant_copy_with_the_plain_
         before_start=_edit,
     )
     [override] = stored
-    if on:
-        assert override is not None
-        assert (override.tenant_id, override.requires_approval) == (None, True)
-    else:
-        assert override is None
-    if on and not child:
-        # The step gate also reads the built-in row's stored destructive level,
-        # which refuses the step without a preview: the step does not run either.
-        assert result.status == "denied", result
-        assert result.extras["error_code"] == "preview_binding_required"
-        assert c.ran == [h.STEP_A]
-        return
-    assert result.status == "awaiting_approval", result.error
-    own = await c.assert_waits(
-        _PLAIN_CAUTION, child=child, run_op_id=r.REMOTE_CHILD_RUN if child else r.REMOTE_RUN
+    assert override is not None
+    assert (override.tenant_id, override.safety_level, override.requires_approval) == (
+        None,
+        "destructive",
+        None,
     )
-    assert str(own.id) == result.extras["approval_request_id"]
+    # The raise makes the step ``destructive``, which is refused without a
+    # preview: the step does not run.
+    assert result.status == "denied", result
+    assert result.extras["error_code"] == "preview_binding_required"
+    assert _PLAIN_CAUTION.op_id not in c.ran
 
 
 async def _platform_admin_removes(
@@ -569,9 +563,10 @@ async def test_a_stale_removal_of_the_install_wide_approval_on_is_refused(
 ) -> None:
     """With the switch on, removing the override for a plain-mark tenant copy needs the checks.
 
-    A removal with a stale sign-in and no reason is refused, the override
-    stays, and the child call waits. With the switch off the edit stores
-    nothing, and the child call waits.
+    A removal with a stale sign-in and no reason is refused, and the
+    override stays. The edit is stored as a raise to ``destructive`` with
+    either state of the switch, so the child call needs its preview and is
+    refused.
     """
     c.switch(monkeypatch, on=on)
     stored: list[OperationPolicyOverride | None] = []
@@ -601,15 +596,15 @@ async def test_a_stale_removal_of_the_install_wide_approval_on_is_refused(
                 )
             )
         ).scalar_one_or_none()
-    if on:
-        assert override is not None
-        assert left is not None
-        assert (left.tenant_id, left.requires_approval) == (None, True)
-    else:
-        assert override is None
-        assert left is None
-    assert result.status == "awaiting_approval", result.error
-    await c.assert_waits(_PLAIN_CAUTION, child=True, run_op_id=r.REMOTE_CHILD_RUN)
+    assert override is not None
+    assert left is not None
+    assert (left.tenant_id, left.safety_level, left.requires_approval) == (
+        None,
+        "destructive",
+        None,
+    )
+    assert result.status == "denied", result
+    assert result.extras["error_code"] == "preview_binding_required"
 
 
 async def test_a_fresh_removal_with_a_reason_of_the_install_wide_approval_on_passes(

@@ -4985,19 +4985,6 @@ meho secret move [flags]
 - `--reason` — justification recorded for the approver and the audit trail (required)
 - `--to` — sink '<kind>:<ref>' reference the credential is written to (required)
 
-### `meho secret read`
-
-Pipe a single raw secret field to stdout (pipe-only, audited)
-
-```
-meho secret read <mount> <path> | read --approval <id> [flags]
-```
-
-- `--approval` — id of an approved read request: run it once and write its --field value instead of sending a new read
-- `--backplane` — backplane URL (defaults to the URL from the most recent `meho login`)
-- `--field` — key within the secret's data map whose raw value is written to stdout (required)
-- `--target` — Vault target slug to dispatch against (resolved server-side)
-
 ## `meho sensor`
 
 Manage deterministic-check sensors (list / create / edit / pause / resume / run / delete / results / ack)

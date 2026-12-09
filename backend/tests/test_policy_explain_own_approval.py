@@ -35,7 +35,6 @@ from meho_backplane.operations._preview import (
     register_preview_builder,
 )
 from meho_backplane.operations._request_preview import preview_dispatch
-from meho_backplane.operations._validate import REQUIRES_APPROVAL_REASON
 from meho_backplane.operations.approval_queue import NonHumanApprovalError
 from meho_backplane.operations.approval_rights import approve_right
 from meho_backplane.operations.grant_approval import register_rights_change_op
@@ -280,7 +279,7 @@ async def test_the_preview_of_a_waiting_call_names_no_approver(
     )
     assert preview["policy_verdict"] == "needs-approval", preview
     reason = preview["policy_reason"]
-    assert reason == REQUIRES_APPROVAL_REASON == "the operation is set to always wait for approval"
+    assert "rule model:" in reason
     assert "second person" not in reason
     assert re.search(r"#\d|G\d+(\.\d+)*-T\d|requires_approval", reason) is None
     request_id = await park(person, op(SAFE_MARKED))

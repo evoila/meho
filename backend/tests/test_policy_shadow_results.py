@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import asyncio
 import re
-import time
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -41,7 +40,6 @@ from meho_backplane.api.v1.audit_policy_shadow import router as policy_shadow_ro
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import PermissionVerdict
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations.approval_rights import approve_right
 from meho_backplane.policy import shadow, shadow_results
@@ -58,8 +56,7 @@ from ._oidc_jwt_helpers import (
     mock_discovery_and_jwks,
     public_jwks,
 )
-from ._time_limits import wallclock_limit
-from .test_policy_shadow import _TENANT, _descriptor, _gate, _operator, _request
+from .test_policy_shadow import _TENANT, _operator, _request
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("real_compare_write")]
 
@@ -117,137 +114,6 @@ async def _counts() -> list[PolicyShadowCount]:
 
 async def _pending_writes() -> None:
     await asyncio.gather(*shadow_results._PENDING)
-
-
-async def test_a_difference_is_stored_with_its_fields_and_counted(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(shadow, "evaluate", _forced(Verdict.DENY))
-    before = _metrics()
-    started = datetime.now(UTC)
-
-    verdict = await _gate("agent", _operator("agent"), _descriptor("safe"))
-
-    assert verdict is PermissionVerdict.AUTO_EXECUTE
-    assert _grew(before, _metrics()) == {
-        "compared": 1,
-        "differed": 1,
-        "failed": 0,
-        "store_failed": 0,
-    }
-    (row,) = await _differences()
-    assert row.tenant_id == _TENANT
-    assert row.kind == "call"
-    assert row.caller_kind == "agent"
-    assert row.caller_sub == "agent:none"
-    assert row.op_id == _descriptor("safe").op_id
-    assert row.connector_id == "vmware-rest-9.0"
-    assert row.today_answer == "run"
-    assert row.shadow_answer == "deny"
-    assert row.shadow_rule == "default:forced"
-    assert row.occurred_at.replace(tzinfo=UTC) >= started - timedelta(seconds=1)
-    (count,) = await _counts()
-    assert (count.kind, count.compared, count.differed, count.failed) == ("call", 1, 1, 0)
-
-
-async def test_an_agreement_stores_no_row_and_counts_the_compare(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(shadow, "evaluate", _forced(Verdict.RUN))
-    before = _metrics()
-
-    verdict = await _gate("person", _operator("person"), _descriptor("safe"))
-
-    assert verdict is PermissionVerdict.AUTO_EXECUTE
-    assert _grew(before, _metrics())["compared"] == 1
-    assert _grew(before, _metrics())["differed"] == 0
-    assert await _differences() == []
-    (count,) = await _counts()
-    assert (count.compared, count.differed, count.failed) == (1, 0, 0)
-
-
-async def test_a_failed_compare_is_counted_and_keeps_the_answer(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def broken(*_args: Any, **_kwargs: Any) -> Decision:
-        raise RuntimeError("evaluator broke")
-
-    monkeypatch.setattr(shadow, "evaluate", broken)
-    before = _metrics()
-
-    verdict = await _gate("person", _operator("person"), _descriptor("dangerous"))
-
-    assert verdict is PermissionVerdict.NEEDS_APPROVAL
-    assert _grew(before, _metrics()) == {
-        "compared": 0,
-        "differed": 0,
-        "failed": 1,
-        "store_failed": 0,
-    }
-    assert await _differences() == []
-    (count,) = await _counts()
-    assert (count.compared, count.differed, count.failed) == (0, 0, 1)
-
-
-async def test_a_failed_write_is_counted_and_keeps_the_answer(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def no_database() -> Any:
-        raise RuntimeError("database is gone")
-
-    monkeypatch.setattr(shadow, "evaluate", _forced(Verdict.DENY))
-    monkeypatch.setattr(shadow_results, "get_sessionmaker", no_database)
-    before = _metrics()
-
-    verdict = await _gate("person", _operator("person"), _descriptor("safe"))
-
-    assert verdict is PermissionVerdict.AUTO_EXECUTE
-    assert _grew(before, _metrics()) == {
-        "compared": 1,
-        "differed": 1,
-        "failed": 0,
-        "store_failed": 1,
-    }
-
-
-async def test_switch_off_stores_and_counts_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("POLICY_ENGINE_SHADOW", "false")
-    get_settings.cache_clear()
-    monkeypatch.setattr(shadow, "evaluate", _forced(Verdict.DENY))
-    before = _metrics()
-    before_approval = _metrics("approval")
-
-    verdict = await _gate("person", _operator("person"), _descriptor("safe"))
-    right = approve_right(_operator("person"), _request(requester="other", level="caution"))
-    await _pending_writes()
-
-    assert verdict is PermissionVerdict.AUTO_EXECUTE
-    assert right.may_approve is True
-    assert _grew(before, _metrics()) == dict.fromkeys(before, 0)
-    assert _grew(before_approval, _metrics("approval")) == dict.fromkeys(before_approval, 0)
-    assert await _differences() == []
-    assert await _counts() == []
-
-
-async def test_a_stored_difference_holds_no_parameter_value(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from meho_backplane.operations._validate import policy_gate
-
-    monkeypatch.setattr(shadow, "evaluate", _forced(Verdict.DENY))
-
-    await policy_gate(
-        operator=_operator("person"),
-        descriptor=_descriptor("safe"),
-        target=None,
-        connector_id="vmware-rest-9.0",
-        params={"password": _MADE_UP_VALUE, "name": _MADE_UP_VALUE},
-    )
-
-    rows = await _differences()
-    assert len(rows) == 1
-    for column in PolicyShadowDifference.__table__.columns:
-        assert _MADE_UP_VALUE not in str(getattr(rows[0], column.key)), column.key
 
 
 async def test_an_approval_difference_is_stored(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -402,26 +268,6 @@ async def test_the_limit_caps_the_list_but_not_the_counts(client: TestClient, st
 
     assert len(body["differences"]) == 1
     assert body["calls"]["differed"] == 2
-
-
-async def test_a_slow_write_is_cut_off_and_keeps_the_answer(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def slow_write(*_args: Any, **_kwargs: Any) -> None:
-        await asyncio.sleep(5)
-
-    monkeypatch.setattr(shadow, "evaluate", _forced(Verdict.DENY))
-    monkeypatch.setattr(shadow_results, "_add_count", slow_write)
-    before = _metrics()
-
-    started = time.monotonic()
-    verdict = await _gate("person", _operator("person"), _descriptor("safe"))
-    took = time.monotonic() - started
-
-    assert verdict is PermissionVerdict.AUTO_EXECUTE
-    assert took < wallclock_limit(shadow_results.WRITE_LIMIT_SECONDS + 0.5)
-    assert _grew(before, _metrics())["store_failed"] == 1
-    assert await _differences() == []
 
 
 async def test_an_approval_write_waits_until_the_session_is_closed(

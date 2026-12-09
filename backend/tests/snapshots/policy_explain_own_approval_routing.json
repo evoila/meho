@@ -46,40 +46,6 @@
     "decided_by": "today",
     "engine": "shadow",
     "error": null,
-    "evaluator": {
-      "floor": {
-        "path": null,
-        "rule_id": "token_runs_only_safe",
-        "source": "floor",
-        "text": "risk level caution: a call made with a token runs only safe operations at once",
-        "verdict": "wait"
-      },
-      "rule": {
-        "path": null,
-        "rule_id": "token_runs_only_safe",
-        "source": "floor",
-        "text": "risk level caution: a call made with a token runs only safe operations at once",
-        "verdict": "wait"
-      },
-      "rules": [
-        {
-          "path": null,
-          "rule_id": "person.token.caution",
-          "source": "default",
-          "text": "risk level caution waits",
-          "verdict": "wait"
-        },
-        {
-          "path": null,
-          "rule_id": "token_runs_only_safe",
-          "source": "floor",
-          "text": "risk level caution: a call made with a token runs only safe operations at once",
-          "verdict": "wait"
-        }
-      ],
-      "same_as_today": true,
-      "verdict": "wait"
-    },
     "extras": null,
     "file": false,
     "not_checked": [
@@ -98,7 +64,7 @@
     "target": null,
     "today": {
       "policy_verdict": "needs-approval",
-      "reason": "safety_level=caution; a call made with a token runs only safe operations at once, so this waits for an approval click (#3980)",
+      "reason": "a person approves this call (level in force: caution; code_level; rule model:waits_for_person)",
       "verdict": "wait"
     }
   },
@@ -131,40 +97,6 @@
     "decided_by": "today",
     "engine": "shadow",
     "error": null,
-    "evaluator": {
-      "floor": {
-        "path": null,
-        "rule_id": "token_runs_only_safe",
-        "source": "floor",
-        "text": "risk level caution: a call made with a token runs only safe operations at once",
-        "verdict": "wait"
-      },
-      "rule": {
-        "path": null,
-        "rule_id": "token_runs_only_safe",
-        "source": "floor",
-        "text": "risk level caution: a call made with a token runs only safe operations at once",
-        "verdict": "wait"
-      },
-      "rules": [
-        {
-          "path": null,
-          "rule_id": "person.token.caution",
-          "source": "default",
-          "text": "risk level caution waits",
-          "verdict": "wait"
-        },
-        {
-          "path": null,
-          "rule_id": "token_runs_only_safe",
-          "source": "floor",
-          "text": "risk level caution: a call made with a token runs only safe operations at once",
-          "verdict": "wait"
-        }
-      ],
-      "same_as_today": true,
-      "verdict": "wait"
-    },
     "extras": null,
     "file": false,
     "not_checked": [
@@ -183,7 +115,7 @@
     "target": null,
     "today": {
       "policy_verdict": "needs-approval",
-      "reason": "safety_level=caution; a call made with a token runs only safe operations at once, so this waits for an approval click (#3980)",
+      "reason": "a person approves this call (level in force: caution; code_level; rule model:waits_for_person)",
       "verdict": "wait"
     }
   },
@@ -214,40 +146,6 @@
     "decided_by": "today",
     "engine": "shadow",
     "error": null,
-    "evaluator": {
-      "floor": {
-        "path": null,
-        "rule_id": "token_runs_only_safe",
-        "source": "floor",
-        "text": "risk level caution: a call made with a token runs only safe operations at once",
-        "verdict": "wait"
-      },
-      "rule": {
-        "path": null,
-        "rule_id": "token_runs_only_safe",
-        "source": "floor",
-        "text": "risk level caution: a call made with a token runs only safe operations at once",
-        "verdict": "wait"
-      },
-      "rules": [
-        {
-          "path": null,
-          "rule_id": "person.token.caution",
-          "source": "default",
-          "text": "risk level caution waits",
-          "verdict": "wait"
-        },
-        {
-          "path": null,
-          "rule_id": "token_runs_only_safe",
-          "source": "floor",
-          "text": "risk level caution: a call made with a token runs only safe operations at once",
-          "verdict": "wait"
-        }
-      ],
-      "same_as_today": true,
-      "verdict": "wait"
-    },
     "extras": null,
     "file": false,
     "not_checked": [
@@ -266,7 +164,7 @@
     "target": null,
     "today": {
       "policy_verdict": "needs-approval",
-      "reason": "safety_level=caution; a call made with a token runs only safe operations at once, so this waits for an approval click (#3980)",
+      "reason": "a person approves this call (level in force: caution; code_level; rule model:waits_for_person)",
       "verdict": "wait"
     }
   }

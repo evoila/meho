@@ -452,20 +452,19 @@ def test_a_standing_grant_for_the_op_is_refused() -> None:
             },
         )
     assert response.status_code == 422, response.text
-    assert "delete-shaped" in response.json()["detail"]
+    assert "is destructive" in response.json()["detail"]
 
 
 @pytest.mark.parametrize("role", [TenantRole.OPERATOR, TenantRole.TENANT_ADMIN])
 @pytest.mark.parametrize("with_grant", [True, False])
-async def test_sandbox_mode_runs_a_service_call_only_under_a_delete_grant(
+async def test_sandbox_mode_makes_a_service_call_wait_with_and_without_a_delete_grant_row(
     monkeypatch: pytest.MonkeyPatch, with_grant: bool, role: TenantRole
 ) -> None:
-    # A service login has the ``operator`` role; the delete grant is enough (#5480).
+    # The removal of a target is ``destructive``: no grant covers it, in sandbox mode too.
     turn_sandbox_mode_on(monkeypatch)
     row = await _seed("sandbox-target")
-    grant_id = None
     if with_grant:
-        grant_id = await seed_delete_grant(
+        await seed_delete_grant(
             tenant_id=_TENANT_ID,
             principal_sub=_SERVICE_SUB,
             op_id=TARGETS_REMOVE_OP_ID,
@@ -475,20 +474,9 @@ async def test_sandbox_mode_runs_a_service_call_only_under_a_delete_grant(
     call = await call_operation(
         _operator(_SERVICE_SUB, kind=PrincipalKind.SERVICE, role=role), _args(row.id)
     )
-    if with_grant:
-        assert call["status"] == "ok", call
-        assert call["result"]["status"] == "removed"
-        assert await _is_removed(row.id) is True
-        (use,) = await grant_use_rows(grant_id)
-        assert use.payload["delete_grant"] is True
-        assert use.payload["op_id"] == TARGETS_REMOVE_OP_ID
-        (audit,) = [r for r in await _audit_rows() if r.method == "DISPATCH"]
-        assert audit.policy_decision == "auto-execute"
-        assert audit.sandbox_mode is True
-    else:
-        assert call["status"] == "awaiting_approval", call
-        assert await _is_removed(row.id) is False
-        assert await grant_use_rows() == []
+    assert call["status"] == "awaiting_approval", call
+    assert await _is_removed(row.id) is False
+    assert await grant_use_rows() == []
     assert await _audit_rows()
 
 
@@ -496,33 +484,6 @@ def _custom_policy_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CUSTOM_POLICY", "true")
     get_settings.cache_clear()
     reset_dispatcher_caches()
-
-
-async def test_with_custom_policy_on_a_delete_grant_still_runs_a_service_call_in_sandbox_mode(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The op changes rights inside MEHO; the delete grant still covers it, and
-    # the service login's operator role passes by the handler's exception (#5480).
-    turn_sandbox_mode_on(monkeypatch)
-    _custom_policy_on(monkeypatch)
-    row = await _seed("sandbox-custom-policy")
-    grant_id = await seed_delete_grant(
-        tenant_id=_TENANT_ID,
-        principal_sub=_SERVICE_SUB,
-        op_id=TARGETS_REMOVE_OP_ID,
-        connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
-    )
-
-    call = await call_operation(
-        _operator(_SERVICE_SUB, kind=PrincipalKind.SERVICE, role=TenantRole.OPERATOR),
-        _args(row.id),
-    )
-
-    assert call["status"] == "ok", call
-    assert call["result"]["status"] == "removed"
-    assert await _is_removed(row.id) is True
-    (use,) = await grant_use_rows(grant_id)
-    assert use.payload["delete_grant"] is True
 
 
 @pytest.mark.parametrize(

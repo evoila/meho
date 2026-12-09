@@ -20,7 +20,9 @@ What these tests prove:
 * A REST call with an old sign-in, a service principal or an agent token
   cannot turn approval off (``401`` with the RFC 9470 challenge).
 * Every edit's audit row holds the old and new values, the scope and the
-  reason; the report lists the operations with approval turned off.
+  reason.
+* "Approval on" is stored as a raise to ``destructive``. "Approval off"
+  stores no flag; it ends the scope's raise to ``destructive``.
 """
 
 from __future__ import annotations
@@ -234,7 +236,7 @@ async def test_typed_tightening_survives_restart_and_stays_in_tenant(
     )
     await _register_typed(embedding)  # the next start writes the code values again
 
-    assert await _effective(tenant_a) == ("dangerous", True)
+    assert await _effective(tenant_a) == ("destructive", True)
     assert await _effective(tenant_b) == ("caution", False)
     stored = await _stored_row()
     assert (stored.safety_level, stored.requires_approval) == ("caution", False)
@@ -291,7 +293,7 @@ async def test_ingested_tightening_survives_reingest(embedding: AsyncMock) -> No
         op_id="POST:/pets",
     )
     assert row is not None
-    assert (row.safety_level, row.requires_approval) == ("dangerous", True)
+    assert (row.safety_level, row.requires_approval) == ("destructive", True)
 
 
 @pytest.mark.asyncio
@@ -448,7 +450,7 @@ async def test_tenant_approval_choice_stays_when_install_override_goes_away(
         person_present=True,
     )
     assert await _effective(uuid.uuid4()) == ("caution", False)
-    assert await _effective(tenant_id) == ("caution", True)
+    assert await _effective(tenant_id) == ("destructive", True)
 
 
 # ---------------------------------------------------------------------------
@@ -468,7 +470,11 @@ async def _turn_off(operator: Operator, **kwargs: Any) -> None:
 
 @pytest.mark.asyncio
 async def test_turning_approval_off_rules(embedding: AsyncMock) -> None:
-    """Approval off needs platform_admin, a reason and a person; then it is audited and listed."""
+    """Approval off needs platform_admin, a reason and a person; then it is audited.
+
+    The edit stores no "approval off": the policy gate reads only the risk
+    level of an edit, so the operation keeps the approval of its code.
+    """
     tenant_id = uuid.uuid4()
     await _register_typed(embedding, requires_approval=True)
     admin = _operator(tenant_id, platform_admin=True)
@@ -486,20 +492,22 @@ async def test_turning_approval_off_rules(embedding: AsyncMock) -> None:
     assert await _effective(tenant_id) == ("caution", True)
 
     await _turn_off(admin, reason="read-only in practice", person_present=True)
-    assert await _effective(tenant_id) == ("caution", False)
-    assert await _effective(uuid.uuid4()) == ("caution", False)
+    assert await _effective(tenant_id) == ("caution", True)
+    assert await _effective(uuid.uuid4()) == ("caution", True)
+    async with get_sessionmaker()() as session:
+        assert (await session.execute(select(OperationPolicyOverride))).scalars().all() == []
 
     payload = await _last_edit_audit()
-    assert payload["changes"]["requires_approval"] == {"old": True, "new": False}
+    assert payload["changes"]["requires_approval"] == {"old": True, "new": True}
     assert payload["scope"] == "install"
     assert payload["reason"] == "read-only in practice"
 
-    # A tenant admin may still require approval again for their own tenant.
+    # A tenant admin may require approval for their own tenant: a raise to destructive.
     await ReviewService(_operator(tenant_id)).edit_op(
         _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, requires_approval=True
     )
-    assert await _effective(tenant_id) == ("caution", True)
-    assert await _effective(uuid.uuid4()) == ("caution", False)
+    assert await _effective(tenant_id) == ("destructive", True)
+    assert await _effective(uuid.uuid4()) == ("caution", True)
 
 
 @pytest.mark.asyncio
@@ -567,7 +575,7 @@ async def test_removing_an_approval_override_needs_the_approval_off_rules(
     await ReviewService(_operator(tenant_id)).edit_op(
         _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, requires_approval=True
     )
-    assert await _effective(tenant_id) == ("caution", True)
+    assert await _effective(tenant_id) == ("destructive", True)
 
     with pytest.raises(OpPolicyEditError) as caught:
         await ReviewService(_operator(tenant_id)).edit_op(
@@ -579,7 +587,7 @@ async def test_removing_an_approval_override_needs_the_approval_off_rules(
             person_present=True,
         )
     assert caught.value.code == "approval_off_needs_platform_admin"
-    assert await _effective(tenant_id) == ("caution", True)
+    assert await _effective(tenant_id) == ("destructive", True)
 
     admin = _operator(uuid.uuid4(), platform_admin=True)
     await ReviewService(admin).edit_op(
@@ -593,7 +601,7 @@ async def test_removing_an_approval_override_needs_the_approval_off_rules(
         with pytest.raises(OpPolicyEditError) as caught:
             await _turn_off(admin, **kwargs)
         assert caught.value.code == code
-    assert await _effective(uuid.uuid4()) == ("caution", True)
+    assert await _effective(uuid.uuid4()) == ("destructive", True)
 
     await _turn_off(admin, reason="no longer needed", person_present=True)
     assert await _effective(uuid.uuid4()) == ("caution", False)
@@ -652,14 +660,17 @@ async def test_platform_admin_removes_a_tenant_approval_override(embedding: Asyn
         with pytest.raises(OpPolicyEditError) as caught:
             await _remove(admin, tenant_id, **kwargs)
         assert caught.value.code == code
-    assert await _effective(tenant_id) == ("caution", True)
+    assert await _effective(tenant_id) == ("destructive", True)
 
     await _remove(admin, tenant_id, reason="not needed", person_present=True)
     assert await _effective(tenant_id) == ("caution", False)
     async with get_sessionmaker()() as session:
         assert (await session.execute(select(OperationPolicyOverride))).scalars().all() == []
     payload = await _last_edit_audit()
-    assert payload["changes"] == {"requires_approval": {"old": True, "new": False}}
+    assert payload["changes"] == {
+        "safety_level": {"old": "destructive", "new": "caution"},
+        "requires_approval": {"old": True, "new": False},
+    }
     assert payload["scope"] == "tenant"
     assert payload["override_removed"] is True
     assert payload["override_tenant_id"] == str(tenant_id)
@@ -789,44 +800,17 @@ async def test_lowering_an_install_override_checks_every_tenant_it_reaches(
     assert payload["approval_ended_for_tenants"] == [str(tenant_id)]
     assert payload["scope"] == "install"
 
-    # Keeping approval while lowering needs no checks. The install-wide
-    # "require approval" is stored, because the tenant's copy needs it.
+    # "Approval on" with a lower level keeps the raise to destructive, so no
+    # tenant loses approval and no check is needed.
     await service.edit_op(
         _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=None, safety_level="destructive"
     )
     await lower(requires_approval=True)
-    assert await _effective(tenant_id) == ("caution", True)
-    assert await _effective(uuid.uuid4()) == ("caution", True)
+    assert await _effective(tenant_id) == ("destructive", True)
+    assert await _effective(uuid.uuid4()) == ("destructive", True)
     assert (await _last_edit_audit())["approval_ended_for_tenants"] == []
-    assert (await _install_override()).requires_approval is True
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_clean_registry")
-async def test_install_approval_is_stored_when_a_tenant_override_turned_it_off(
-    embedding: AsyncMock,
-) -> None:
-    """Both classifications require approval, but a tenant exception turned it off."""
-    tenant_id = uuid.uuid4()
-    await _register_typed(embedding, requires_approval=True)
-    await _ingest_tenant_copy(embedding, tenant_id, requires_approval=True)
-    admin = ReviewService(_operator(tenant_id, platform_admin=True))
-    await admin.edit_op(
-        _TYPED_CONNECTOR,
-        "typedpets.pet.update",
-        tenant_id=tenant_id,
-        requires_approval=False,
-        reason="read-only in practice",
-        person_present=True,
-    )
-    assert await _effective(tenant_id) == ("caution", False)
-
-    await admin.edit_op(
-        _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=None, requires_approval=True
-    )
-    assert (await _install_override()).requires_approval is True
-    assert await _effective(tenant_id) == ("caution", True)
-    assert await _effective(uuid.uuid4()) == ("caution", True)
+    stored = await _install_override()
+    assert (stored.safety_level, stored.requires_approval) == ("destructive", None)
 
 
 @pytest.mark.asyncio
@@ -855,7 +839,7 @@ async def test_lowering_from_destructive_that_ends_approval_needs_the_rules(
         safety_level="caution",
         requires_approval=True,
     )
-    assert await _effective(tenant_id) == ("caution", True)
+    assert await _effective(tenant_id) == ("destructive", True)
 
 
 @pytest.mark.asyncio
@@ -880,29 +864,6 @@ async def _install_override() -> OperationPolicyOverride:
                 select(OperationPolicyOverride).where(OperationPolicyOverride.tenant_id.is_(None))
             )
         ).scalar_one()
-
-
-@pytest.mark.asyncio
-async def test_risk_edit_keeps_who_turned_approval_off_and_why(embedding: AsyncMock) -> None:
-    """A later risk-only edit keeps the reason, author and time of the approval exception."""
-    await _register_typed(embedding, requires_approval=True)
-    first = _operator(uuid.uuid4(), platform_admin=True)
-    await _turn_off(first, reason="read-only in practice", person_present=True)
-    before = await _install_override()
-
-    second = _operator(uuid.uuid4(), platform_admin=True)
-    await ReviewService(second).edit_op(
-        _TYPED_CONNECTOR,
-        "typedpets.pet.update",
-        tenant_id=None,
-        safety_level="dangerous",
-        reason="   ",
-    )
-    after = await _install_override()
-    assert (after.safety_level, after.requires_approval) == ("dangerous", False)
-    assert after.reason == "read-only in practice"
-    assert after.set_by_sub == first.sub
-    assert after.set_at == before.set_at
 
 
 # ---------------------------------------------------------------------------
@@ -1035,21 +996,17 @@ async def test_rest_agent_token_cannot_turn_approval_off(embedding: AsyncMock) -
 
 
 @pytest.mark.asyncio
-async def test_rest_fresh_sign_in_turns_approval_off_and_report_lists_it(
+async def test_rest_fresh_sign_in_passes_approval_off_and_the_report_lists_nothing(
     embedding: AsyncMock,
 ) -> None:
+    """The edit passes with a fresh sign-in; no "approval off" is stored, so none is listed."""
     await _register_typed(embedding, requires_approval=True)
     response, report = _patch(
         {"platform_admin": True, "extra_claims": {"auth_time": int(time.time()) - 5}}, _OFF
     )
     assert response.status_code == 200, response.text
-    (row,) = report.json()["overrides"]
-    assert row["connector_id"] == _TYPED_CONNECTOR
-    assert row["op_id"] == "typedpets.pet.update"
-    assert row["requires_approval"] is False
-    assert row["scope"] == "install"
-    assert row["reason"] == "read-only in practice"
-    assert row["set_by_sub"] == "admin-sub"
+    assert report.json() == {"overrides": []}
+    assert await _effective(uuid.uuid4()) == ("caution", True)
 
 
 @pytest.mark.asyncio
@@ -1086,7 +1043,7 @@ async def test_rest_cannot_remove_an_install_approval_override_without_fresh_sig
     response, _ = _patch(token_kwargs, _OFF)
     assert response.status_code == 401, response.text
     assert "approval_off_needs_fresh_sign_in" in response.json()["detail"]
-    assert await _effective(uuid.uuid4()) == ("caution", True)
+    assert await _effective(uuid.uuid4()) == ("destructive", True)
 
     fresh, _ = _patch(
         {"platform_admin": True, "extra_claims": {"auth_time": int(time.time()) - 5}}, _OFF
@@ -1108,7 +1065,7 @@ async def test_rest_tenant_admin_cannot_remove_own_approval_override(
     off, _ = _patch(fresh, _OFF, tenant_id=tenant_id)
     assert off.status_code == 403, off.text
     assert "approval_off_needs_platform_admin" in off.json()["detail"]
-    assert await _effective(tenant_id) == ("caution", True)
+    assert await _effective(tenant_id) == ("destructive", True)
 
 
 def _delete_override(
@@ -1159,34 +1116,13 @@ async def test_rest_platform_admin_removes_a_tenant_override(embedding: AsyncMoc
     assert tenant_admin.status_code == 404, tenant_admin.text
     no_reason = _delete_override(fresh, override_tenant_id=tenant_id, reason=None)
     assert no_reason.status_code == 400, no_reason.text
-    assert await _effective(tenant_id) == ("caution", True)
+    assert await _effective(tenant_id) == ("destructive", True)
 
     removed = _delete_override(fresh, override_tenant_id=tenant_id, reason="not needed")
     assert removed.status_code == 204, removed.text
     assert await _effective(tenant_id) == ("caution", False)
     gone = _delete_override(fresh, override_tenant_id=tenant_id, reason="not needed")
     assert gone.status_code == 404, gone.text
-
-
-@pytest.mark.asyncio
-async def test_report_shows_effective_values(embedding: AsyncMock) -> None:
-    """The report shows the risk level that applies, and drops exceptions that no longer reduce."""
-    await _register_typed(embedding, requires_approval=True)
-    await _turn_off(
-        _operator(uuid.uuid4(), platform_admin=True),
-        reason="read-only in practice",
-        person_present=True,
-    )
-    fresh = {"platform_admin": True, "extra_claims": {"auth_time": int(time.time())}}
-
-    _, report = _patch(fresh, {"custom_description": "Change a pet."})
-    (row,) = report.json()["overrides"]
-    assert (row["safety_level"], row["requires_approval"]) == ("caution", False)
-
-    raised, report = _patch(fresh, {"safety_level": "destructive"})
-    assert raised.status_code == 200, raised.text
-    assert report.json() == {"overrides": []}
-    assert await _effective(uuid.uuid4()) == ("destructive", True)
 
 
 @pytest.mark.asyncio
@@ -1235,7 +1171,7 @@ async def test_the_service_refuses_an_edit_whose_reason_looks_like_a_secret(
 
     # A plain reason is stored in the audit row.
     await _turn_off(admin, reason="ticket CHG-1234", person_present=True)
-    assert await _effective(tenant_id) == ("caution", False)
+    assert await _effective(tenant_id) == ("caution", True)
     assert (await _last_edit_audit())["reason"] == "ticket CHG-1234"
 
 
@@ -1255,7 +1191,7 @@ async def test_rest_edit_refuses_a_reason_that_looks_like_a_secret(
 
     plain, report = _patch(fresh, {"requires_approval": False, "reason": "ticket CHG-1234"})
     assert plain.status_code == 200, plain.text
-    assert report.json()["overrides"][0]["reason"] == "ticket CHG-1234"
+    assert report.json() == {"overrides": []}
     assert (await _last_edit_audit())["reason"] == "ticket CHG-1234"
 
 
@@ -1287,7 +1223,7 @@ async def test_rest_remove_override_refuses_a_reason_that_looks_like_a_secret(
         refused = _delete_override(fresh, override_tenant_id=tenant_id, reason=key)
     assert refused.status_code == 400, refused.text
     assert REASON_HOLDS_SECRET in refused.json()["detail"]
-    assert await _effective(tenant_id) == ("caution", True)
+    assert await _effective(tenant_id) == ("destructive", True)
     assert_no_trace(key, refused.text, await _everything_stored(), meho_logs.text())
 
     removed = _delete_override(fresh, override_tenant_id=tenant_id, reason="ticket CHG-1234")

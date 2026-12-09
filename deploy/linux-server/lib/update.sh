@@ -318,9 +318,12 @@ unpack_os_packages() {
 # folder. So apt reads no other repository and needs no network, and the
 # machine's own sources lists and package lists stay as they are
 # (apt.conf(5): Dir::Etc::SourceList, Dir::Etc::SourceParts,
-# Dir::State::Lists, Dir::Cache::pkgcache).
+# Dir::State::Lists, Dir::Cache::pkgcache). apt refuses a repository that
+# is not signed with the key, also when a setting of the machine allows
+# unsigned repositories (Acquire::AllowInsecureRepositories).
 os_packages_apt_options() {
     printf '%s\n' \
+        -o "Acquire::AllowInsecureRepositories=false" \
         -o "Dir::Etc::SourceList=$1/os-packages.list" \
         -o "Dir::Etc::SourceParts=$1/sources.list.d" \
         -o "Dir::State::Lists=$1/lists" \

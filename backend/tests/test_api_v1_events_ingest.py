@@ -655,11 +655,11 @@ async def test_accepted_event_publishes_outbox_and_audit(client: TestClient) -> 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("switch", "kind"), [("true", "system"), ("false", None)])
+@pytest.mark.parametrize(("switch", "kind"), [("true", "system"), ("false", "system")])
 async def test_the_intake_row_has_the_kind_of_its_login(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, switch: str, kind: str | None
 ) -> None:
-    """With ``CUSTOM_POLICY`` on, the intake row is MEHO's own: ``system``."""
+    """The intake row is MEHO's own: ``system``, with either state of ``CUSTOM_POLICY``."""
     monkeypatch.setenv("CUSTOM_POLICY", switch)
     get_settings.cache_clear()
     await _seed_source()

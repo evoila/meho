@@ -19,7 +19,8 @@ through ``POST /mcp`` (``meho_approvals_get`` and ``meho_approvals_list``).
 * The policy history (``GET /api/v1/policy/history``) gives its entries in
   the same way: a person gets the whole list, a service login the short
   form. With ``CUSTOM_POLICY`` off, an entry's ``diff`` has no part that
-  only the switch adds, and the stored revision stays as it is.
+  only the switch adds (``agents_above_limit``; ``runs_at_once`` shows with
+  any state of the switch), and the stored revision stays as it is.
 * With ``CUSTOM_POLICY`` off, every view shows the card without the parts
   that only the switch adds. The stored row stays as it is, and a click
   stores nothing. A card asked with the switch off reads the same in every
@@ -33,6 +34,7 @@ from __future__ import annotations
 
 import copy
 import json
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -43,7 +45,7 @@ from sqlalchemy import select
 
 from meho_backplane.connectors.policy.apply import POLICY_APPLY_OP_ID
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, PolicyRevision
+from meho_backplane.db.models import EndpointDescriptor, PolicyRevision, TenantOperationSetting
 from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE
 from meho_backplane.policy.service import POLICY_CHANGED
 from meho_backplane.settings import get_settings
@@ -64,13 +66,16 @@ from ._targets_helpers import (
 _KEYPAIR = make_rsa_keypair("kid-agents-card-view")
 _MCP_URI = "https://meho.test/mcp"
 
+#: A rule for every connector: the policy gate counts a rule that names connectors
+#: only where it is stricter, so such a rule alone lets nothing run.
 _FILE_BIG = (
     "policy: v1\nagents:\n  - name: helper\n    caller: personal_agent\n"
-    "    roles: [Admin, Operator]\n    up_to: dangerous\n    connectors: [fxbig-1.x]\n"
+    "    roles: [Admin, Operator]\n    up_to: dangerous\n"
 )
 
-#: The parts of the card that only the switch adds.
-_SWITCHED = ("runs_at_once", "agents_above_limit")
+#: The parts of the card that only the switch adds. ``runs_at_once`` shows with
+#: any state of the switch: the gate reads the stored rules with any state of it.
+_SWITCHED = ("agents_above_limit",)
 
 
 def _switch(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
@@ -101,6 +106,19 @@ async def _big_connector(count: int) -> None:
             op_id = f"fxbig.thing.op{n:03d}"
             names = {"product": "fxbig", "impl_id": "fxbig", "op_id": op_id}
             session.add(EndpointDescriptor(**{**values, **names}))
+        # The tenant turns the fixture row itself off, so the lists hold the copies only.
+        session.add(
+            TenantOperationSetting(
+                tenant_id=h.TENANT,
+                product=row.product,
+                version=row.version,
+                impl_id=row.impl_id,
+                op_id=row.op_id,
+                enabled=False,
+                set_by_sub="fixture",
+                set_at=datetime.now(UTC),
+            )
+        )
 
 
 def _token(kind: str | None, *, mcp: bool = False) -> str:
@@ -256,11 +274,16 @@ async def test_with_the_switch_off_a_card_shows_no_switch_on_part_and_a_click_st
             client, _KEYPAIR, request_id, sub="tenant-admin-b", platform_admin=False
         )
 
+    whole = stored["diff"]["runs_at_once"]
+    shown = _without_switched(stored)
     for card in views:
-        assert card == _without_switched(stored)
+        # A person gets the whole list, every other reader the short form.
+        assert card["diff"]["runs_at_once"] in (whole, _short_form(whole, None))
+        assert {**card, "diff": {**card["diff"], "runs_at_once": whole}} == shown
     assert page.status_code == 200, page.text
-    for part in ("runs_at_once", "planned_with_custom_policy", "tenant_rule:helper"):
-        assert part not in page.text
+    assert "planned_with_custom_policy" not in page.text
+    for part in ("runs_at_once", "tenant_rule:helper"):
+        assert part in page.text
     assert clicked.status_code == 200, clicked.text
     assert [
         row

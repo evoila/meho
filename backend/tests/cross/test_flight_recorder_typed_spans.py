@@ -703,6 +703,10 @@ async def _insert_composite_descriptor(
             llm_instructions=None,
             safety_level="safe",
             requires_approval=False,
+            # It changes no rights and handles no credential: every Vault target
+            # is high risk, where an undeclared change of rights counts as yes.
+            changes_rights=False,
+            credential="none",
             is_enabled=True,
             embedding=embedding,
             custom_description=None,
@@ -761,6 +765,8 @@ async def test_composite_children_span_but_composite_does_not_double_record(
         description="List.",
         parameter_schema={"type": "object"},
         when_to_use=None,
+        changes_rights=False,
+        credential="none",
         embedding_service=stub_embedding_service,
     )
     await _insert_composite_descriptor(

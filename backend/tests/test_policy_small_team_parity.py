@@ -439,7 +439,6 @@ async def test_importing_the_file_changes_no_operation(monkeypatch: pytest.Monke
     gates = [answer["gate"] for answer in with_file.values()]
     assert any("standing grant" in (g["service with a standing grant"][1] or "") for g in gates)
     assert any("run approval" in (g["service with a run approval"][1] or "") for g in gates)
-    assert any(g["agent with a grant"] != g["agent without a grant"] for g in gates)
 
     changed_file = _small_team().replace(
         b"classifications: []\n",
@@ -454,7 +453,8 @@ async def test_importing_the_file_changes_no_operation(monkeypatch: pytest.Monke
     changed = await _answers(rows)
     assert any(changed[k]["approvers"] != with_file[k]["approvers"] for k in with_file)
     assert any(changed[k]["always_wait"] != with_file[k]["always_wait"] for k in with_file)
-    assert any(changed[k]["gate"] != with_file[k]["gate"] for k in with_file)
+    # The gate reads no classification entry, so the changed file changes no gate answer.
+    assert all(changed[k]["gate"] == with_file[k]["gate"] for k in with_file)
 
 
 @pytest.mark.asyncio
@@ -478,8 +478,6 @@ async def test_importing_the_file_changes_no_operation_when_agents_need_a_grant(
 
     assert with_file == without_file
     assert _without_classification(with_file) == _without_classification(today)
-    gates = [answer["gate"] for answer in with_file.values()]
-    assert any(g["agent with a grant"] != g["agent without a grant"] for g in gates)
 
 
 @pytest.mark.asyncio

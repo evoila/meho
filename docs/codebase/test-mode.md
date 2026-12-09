@@ -22,8 +22,8 @@ Never turn test mode on for an install that reaches real systems.
 - The robot login keeps its role. A robot login with the Reader role is
   refused like any Reader. The approve rules (who may approve which risk
   level, the self-approval rule) hold as for a person.
-- A direct console run of a dangerous setting (turning approval off, an
-  admin's own change of rights, a change of the policy) still asks the
+- A direct console run of a dangerous setting (for example turning
+  approval off) still asks the
   robot login for a fresh sign-in (`console_run_auth`). The robot can sign
   in again by itself for those. A REST or CLI approve of a change of
   rights keeps its answer.

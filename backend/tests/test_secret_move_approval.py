@@ -606,7 +606,9 @@ async def _park_run_bound_move(*, requester_sub: str) -> uuid.UUID:
             params=_MOVE_PARAMS,
             params_hash=compute_params_hash(_MOVE_PARAMS),
             run_id=uuid.uuid4(),
-            proposed_effect={"safety_level": "dangerous"},
+            # As the dispatcher stamps the card: the row's own level and the level
+            # in force (MEHO's own credential write is ``destructive``).
+            proposed_effect={"registered_level": "dangerous", "safety_level": "destructive"},
         )
         await session.commit()
     return request.id

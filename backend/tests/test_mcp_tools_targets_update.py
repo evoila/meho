@@ -179,7 +179,6 @@ async def test_an_operator_call_is_refused_and_changes_nothing(
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)
-@pytest.mark.usefixtures("person_token_writes_run_at_once")
 async def test_a_tenant_admin_call_waits_for_approval(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     _seeded_target: TargetORM,

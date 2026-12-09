@@ -37,7 +37,7 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.composite import enforce_subop_policy
 from meho_backplane.operations.governed_subops import register_governed_subops
-from tests._composite_wait_audit_helpers import register_composite
+from tests._composite_wait_audit_helpers import register_composite, store_step_rows
 from tests._people_behind_helpers import give_known_person
 from tests.test_agent_grant_required import _grant, _operator, _seed_vault_target
 from tests.test_approved_run_rights import (
@@ -100,6 +100,8 @@ async def parent(stub_embedding_service: Any) -> None:
     async with get_sessionmaker()() as session:
         await register_composite(session, _PARENT, "_parent_handler", module=__name__)
     register_governed_subops(composite_op_id=_PARENT, connector_id=_CONNECTOR, sub_op_ids=(_STEP,))
+    # The step has a stored row, as on an install: a step with none counts as destructive.
+    await store_step_rows(_CONNECTOR, (_STEP,))
     await _grant(_PARENT, "auto-execute")
     await _grant(_STEP, "needs-approval")
 

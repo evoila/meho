@@ -31,13 +31,27 @@ from meho_backplane.op_classes import (
     params_make_credential_call,
     waits_when_set,
 )
+from meho_backplane.operations.credential_read import raise_descriptor_for_reveal
 from meho_backplane.policy.switches import custom_policy_on
 from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     from meho_backplane.db.models import EndpointDescriptor
 
-__all__ = ["raise_descriptor_for_params"]
+__all__ = ["raise_descriptor_for_call", "raise_descriptor_for_params"]
+
+
+def raise_descriptor_for_call(
+    descriptor: EndpointDescriptor, params: dict[str, Any], *, reveal_secret: bool
+) -> None:
+    """Apply the rules of one call to the looked-up *descriptor*, in place.
+
+    The floor of a ``reveal_secret`` call, then the rules of the params. The
+    dispatcher and the re-run check both call it before they check the
+    level, so both read the level of the same call.
+    """
+    raise_descriptor_for_reveal(descriptor, reveal_secret=reveal_secret)
+    raise_descriptor_for_params(descriptor, params)
 
 
 def raise_descriptor_for_params(descriptor: EndpointDescriptor, params: dict[str, Any]) -> None:

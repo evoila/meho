@@ -125,11 +125,11 @@ from meho_backplane.policy.classification import Classification
 from meho_backplane.policy.fixed_rules import (
     CALLER_ADDRESS_WAITS,
     DESTRUCTIVE_WAITS,
-    FIXED_RULES,
     POLICY_CHANGE_WAITS,
     RIGHTS_CHANGE_WAITS,
     changes_rights_in_force,
     fixed_rule_of_operation,
+    rule_sentence,
 )
 from meho_backplane.policy.store import (
     InvalidStoredPolicyError,
@@ -941,37 +941,19 @@ class _Requester:
     max_age_seconds: int
 
 
-def _new_approval_field(
+def _check_approval_off(
     *,
     row: EndpointDescriptor,
     others: list[OperationPolicyOverride],
-    tenants: Sequence[_TenantScope],
-    requested: bool,
     new_safety: str,
     who: _Requester,
-) -> bool | None:
-    """Check a requested approval flag; return the value to store (``None`` = no override).
+) -> None:
+    """Check a request to turn approval off; raise when a rule refuses it.
 
-    ``True`` is stored unless the classification requires approval, no
-    other scope's override turns it off, and every tenant in *tenants*
-    requires it on its own: by its copy's classification or by its own
-    override. Like the risk level, the choice is kept apart from the
-    other scopes' overrides.
+    No approval flag is stored for it: the policy gate reads only the risk
+    level of an edit. The caller ends this scope's raise to ``destructive``.
     """
     base = _approval(row.requires_approval, others)
-    if requested:
-        turned_off = any(o.requires_approval is False for o in others)
-        needed_by_a_tenant = any(
-            not effective_policy(
-                t.code_safety,
-                t.code_approval,
-                t.own,
-                plain_mark=t.copy_row is not None and plain_mark_counts_as_level(t.copy_row),
-            ).requires_approval
-            for t in tenants
-        )
-        code_flag = row.requires_approval and not plain_mark_counts_as_level(row)
-        return None if code_flag and not turned_off and not needed_by_a_tenant else True
     if who.tighten_only:
         raise _edit_tool_cannot_loosen()
     _refuse_for_fixed_rule(row)
@@ -990,7 +972,7 @@ def _new_approval_field(
             "in the web console.",
         )
     if not base:
-        return None
+        return
     if not row.requires_approval:
         raise OpPolicyEditError(
             "approval_required_for_install",
@@ -998,7 +980,6 @@ def _new_approval_field(
             "install. Only a platform admin can remove that setting.",
         )
     _check_may_turn_approval_off(row.op_id, new_safety, who)
-    return False
 
 
 #: The error code of an approval-off refusal for each fixed rule that had
@@ -1026,7 +1007,7 @@ def _refuse_for_fixed_rule(row: EndpointDescriptor) -> None:
     raise OpPolicyEditError(
         _FIXED_RULE_CODES.get(rule, "approval_off_fixed_rule"),
         f"approval cannot be turned off for {row.op_id!r}: the fixed rule {rule} holds. "
-        f"{FIXED_RULES[rule]} No policy and no admin can lower a fixed rule.",
+        f"{rule_sentence(rule)} No policy and no admin can lower a fixed rule.",
     )
 
 
@@ -1074,6 +1055,14 @@ async def apply_policy_edit(
 ) -> PolicyEditResult:
     """Check one risk level / approval edit and store it as an override.
 
+    An edit stores only a risk level, because the policy gate reads only
+    that. "Approval on" (*requires_approval* true) is stored as a raise to
+    ``destructive``, the way migration 0206 converts the edits of earlier
+    releases: every call of the operation then needs a person. "Approval
+    off" passes the checks of who may ask for it and stores no approval
+    flag. It ends this scope's raise to ``destructive`` (what "approval on"
+    stores), when the edit names no other level.
+
     *row* holds the classification; it is never changed. *scope_tenant_id*
     is where the override is stored: a tenant UUID (that tenant only) or
     ``None`` (the whole install). Raises :class:`OpPolicyEditError` when a
@@ -1100,19 +1089,19 @@ async def apply_policy_edit(
         safety_field = _new_safety_field(
             row=row, old=old, requested=safety_level, tighten_only=tighten_only
         )
+    if requires_approval is True:
+        # "Approval on" is a raise to ``destructive``: the level every call waits at.
+        safety_field = "destructive"
+    elif requires_approval is False and safety_level is None and safety_field == "destructive":
+        # "Approval off" ends this scope's raise to ``destructive``.
+        safety_field = None
     new_safety = effective_policy(
         row.safety_level, row.requires_approval, [*others, _probe(safety_field)]
     ).safety_level
-    approval_field = mine.requires_approval if mine is not None else None
-    if requires_approval is not None:
-        approval_field = _new_approval_field(
-            row=row,
-            others=others,
-            tenants=tenants,
-            requested=requires_approval,
-            new_safety=new_safety,
-            who=who,
-        )
+    if requires_approval is False:
+        # Only the checks: an edit stores no "approval off".
+        _check_approval_off(row=row, others=others, new_safety=new_safety, who=who)
+    approval_field = None
     candidate = OperationPolicyOverride(safety_level=safety_field, requires_approval=approval_field)
     new = effective_policy(row.safety_level, row.requires_approval, [*others, candidate])
     # Every edit that ends approval passes the same checks, also one that

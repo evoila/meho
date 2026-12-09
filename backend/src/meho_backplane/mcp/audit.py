@@ -76,6 +76,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog
 from meho_backplane.operations._audit import work_ref_var
+from meho_backplane.policy.stamp import preview_rule_columns
 from meho_backplane.request_usage.collector import current_request_id, note_request_status
 from meho_backplane.settings import get_settings
 
@@ -322,6 +323,7 @@ async def write_mcp_audit_row(
             payload=payload,
             **soft_fk_kwargs,
             **caller_columns(operator),
+            **preview_rule_columns(),
         )
         session.add(row)
         try:

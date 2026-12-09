@@ -454,11 +454,15 @@ async def test_a_second_admin_runs_the_change_and_the_card_records_the_requester
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("ops")
-async def test_an_admin_change_in_the_console_runs_at_once() -> None:
+async def test_an_admin_change_in_the_console_waits_and_the_admin_approves_it() -> None:
     result = await _dispatch(_admin("admin-a", web=True))
 
-    assert result.status == "ok", result
-    assert await _requests() == []
+    assert result.status == "awaiting_approval", result
+    assert await _stored() is None
+    (request,) = await _requests()
+    ran = await _approve(request.id, _admin("admin-a", web=True))
+
+    assert ran.status == "ok", ran
     assert (await _stored() or {})["classifications"] == [
         {"match": {"op": "clschk.vm.*"}, "category": "compute"}
     ]

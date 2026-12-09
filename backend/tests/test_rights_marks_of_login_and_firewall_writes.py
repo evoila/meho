@@ -158,7 +158,7 @@ async def test_the_approval_answers_stay_the_same_with_the_switch_off_or_on(
     ]
     actual = [
         row
-        for row in build_rows(await register_all_descriptors())
+        for row in await build_rows(await register_all_descriptors())
         if row["op_id"] in _RIGHTS_WRITES
     ]
     assert len(expected) == len(_RIGHTS_WRITES)
@@ -362,11 +362,8 @@ async def test_a_grant_or_a_run_approval_covers_a_call_that_changes_rights(
 
     answer = await call_operation(_caller(PrincipalKind.SERVICE), arguments)
 
-    if switch_on:
-        assert answer["status"] == "awaiting_approval", answer
-        assert handler_calls == []
-        assert await _waiting_ops() == [_ENABLE]
-        return
+    # The call is ``dangerous`` on a target that is not high risk: a cover runs
+    # it by level, with either state of the switch.
     assert answer["status"] == "ok", answer
     assert handler_calls == [_ENABLE]
     assert await _waiting_ops() == []

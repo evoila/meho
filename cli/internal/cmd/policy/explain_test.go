@@ -16,16 +16,6 @@ const explainWait = `{
   "approvers": {"groups": ["MEHO-SA-Operators", "MEHO-Admins"], "rule": "install:routing[0], tenant:routing[0]",
     "floor": "install:routing[0]"},
   "today": {"verdict": "wait", "policy_verdict": "needs-approval", "reason": "a token call runs only safe operations"},
-  "evaluator": {
-    "verdict": "wait",
-    "rule": {"source": "floor", "rule_id": "token_runs_only_safe", "text": "a token call runs only safe operations", "verdict": "wait"},
-    "floor": {"source": "floor", "rule_id": "token_runs_only_safe", "text": "a token call runs only safe operations", "verdict": "wait"},
-    "rules": [
-      {"source": "default", "rule_id": "person.token.caution", "text": "risk level caution waits", "verdict": "wait"},
-      {"source": "default", "rule_id": "always_wait", "text": "the operation always waits", "verdict": "wait", "path": "file:classifications[1]"}
-    ],
-    "same_as_today": true
-  },
   "classification": {"risk_level": "caution", "requires_approval": true, "category": "network",
     "labels": {}, "entries": [{"path": "file:classifications[1]", "labels": {}}]},
   "not_checked": ["idempotency_key", "connector_resolution"]
@@ -40,7 +30,7 @@ func decodeSent(t *testing.T, got seen) map[string]any {
 	return body
 }
 
-func TestExplainSendsTheQuestionAndPrintsTheRules(t *testing.T) {
+func TestExplainSendsTheQuestionAndPrintsTheAnswer(t *testing.T) {
 	var got seen
 	srv := server(t, 200, explainWait, &got)
 	stdout, stderr, err := run(t, "explain", "<connector-id>", "<op-id>",
@@ -67,8 +57,6 @@ func TestExplainSendsTheQuestionAndPrintsTheRules(t *testing.T) {
 		"Who may approve: MEHO-SA-Operators, MEHO-Admins (rule: install:routing[0], tenant:routing[0])",
 		"Install's floor: install:routing[0] (a tenant's routing can only narrow it)",
 		"Today: needs-approval: a token call runs only safe operations",
-		"Floor: floor token_runs_only_safe: wait",
-		"  2. default always_wait: wait (the operation always waits) at file:classifications[1]",
 		"category: network",
 		"matched file:classifications[1]",
 		"Not checked: idempotency_key, connector_resolution",
@@ -79,10 +67,10 @@ func TestExplainSendsTheQuestionAndPrintsTheRules(t *testing.T) {
 	}
 }
 
-func TestExplainWithTheEvaluatorOffSaysSo(t *testing.T) {
+func TestExplainForMePrintsTheAnswerOfTheGate(t *testing.T) {
 	var got seen
 	srv := server(t, 200, `{"status":"ok","engine":"off","answer":"run","decided_by":"today",
-		"today":{"verdict":"run","policy_verdict":"auto-execute","reason":null},"evaluator":null}`, &got)
+		"today":{"verdict":"run","policy_verdict":"auto-execute","reason":null}}`, &got)
 	stdout, stderr, err := run(t, "explain", "<connector-id>", "<op-id>", "--me", "--backplane", srv.URL)
 	if err != nil {
 		t.Fatalf("explain: %v; stderr=%s", err, stderr)
@@ -90,7 +78,7 @@ func TestExplainWithTheEvaluatorOffSaysSo(t *testing.T) {
 	if body := decodeSent(t, got); body["me"] != true {
 		t.Errorf("--me not sent: %v", body)
 	}
-	if !strings.Contains(stdout, "Answer: run") || !strings.Contains(stdout, "Policy evaluator: off") {
+	if !strings.Contains(stdout, "Answer: run") || strings.Contains(stdout, "Policy evaluator") {
 		t.Errorf("stdout: %s", stdout)
 	}
 }
@@ -99,7 +87,7 @@ func TestExplainWithoutTheApproverRulePrintsOnlyTheGroups(t *testing.T) {
 	var got seen
 	srv := server(t, 200, `{"status":"ok","engine":"off","answer":"wait","decided_by":"today",
 		"approvers":{"groups":["MEHO-Admins"],"rule":null},
-		"today":{"verdict":"wait","policy_verdict":"needs-approval","reason":null},"evaluator":null}`, &got)
+		"today":{"verdict":"wait","policy_verdict":"needs-approval","reason":null}}`, &got)
 	stdout, stderr, err := run(t, "explain", "<connector-id>", "<op-id>", "--me", "--backplane", srv.URL)
 	if err != nil {
 		t.Fatalf("explain: %v; stderr=%s", err, stderr)
@@ -116,7 +104,7 @@ func TestExplainPrintsWhetherYouMayApproveYourOwnRequest(t *testing.T) {
 		"approvers":{"groups":["MEHO-Operators","MEHO-Admins"],"rule":null},
 		"own_approval":{"web":true,"web_reason":"You may approve it here.",
 			"token":false,"token_reason":"You cannot approve your own change."},
-		"today":{"verdict":"wait","policy_verdict":"needs-approval","reason":null},"evaluator":null}`, &got)
+		"today":{"verdict":"wait","policy_verdict":"needs-approval","reason":null}}`, &got)
 	stdout, stderr, err := run(t, "explain", "<connector-id>", "<op-id>", "--me", "--backplane", srv.URL)
 	if err != nil {
 		t.Fatalf("explain: %v; stderr=%s", err, stderr)
@@ -138,7 +126,7 @@ func TestExplainSaysWhenYourOwnApprovalDependsOnTheValues(t *testing.T) {
 		"approvers":{"groups":["MEHO-Admins"],"rule":null},
 		"own_approval":{"web":null,"web_reason":"This depends on the values of the call. Explain asks without them.",
 			"token":null,"token_reason":"This depends on the values of the call. Explain asks without them."},
-		"today":{"verdict":"wait","policy_verdict":"needs-approval","reason":null},"evaluator":null}`, &got)
+		"today":{"verdict":"wait","policy_verdict":"needs-approval","reason":null}}`, &got)
 	stdout, stderr, err := run(t, "explain", "<connector-id>", "<op-id>", "--me", "--backplane", srv.URL)
 	if err != nil {
 		t.Fatalf("explain: %v; stderr=%s", err, stderr)

@@ -1514,8 +1514,8 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "parameter_schema": VAULT_KV_READ_PARAMETER_SCHEMA,
         "response_schema": _VAULT_KV_READ_RESPONSE_SCHEMA,
         "tags": ["read-only", "secret-read"],
-        "safety_level": "safe",
-        "requires_approval": False,
+        "safety_level": "dangerous",
+        "requires_approval": True,
         "llm_instructions": _VAULT_KV_READ_LLM_INSTRUCTIONS,
     },
     {

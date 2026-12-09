@@ -82,8 +82,7 @@ other group approves it, at any risk level, also with the break-glass
 switch on.
 
 An admin's own call of a registered change of rights in the web console
-runs at once, after the same checks of who may make it
-(:mod:`~meho_backplane.operations.rights_change_console`).
+waits like every other call of its level; the admin may then approve it.
 
 A person approves each call
 ---------------------------

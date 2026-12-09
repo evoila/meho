@@ -62,7 +62,7 @@ Backend-agnostic federation proof (#2231)
 The four-step chain above describes the Vault deployment — the default
 and, until #2230, the only credential backend. The proof is now
 dispatched on ``config.credentialBackend`` / ``CREDENTIAL_BACKEND``: a
-Vault install takes the unchanged ``vault.kv.read`` path
+Vault install takes the ``vault.kv.read_hidden`` path
 (:func:`_probe_vault_federation`, zero migration); any other backend
 (``gsm`` on a GCP-native install) reads its designated probe secret
 through the credential-backend seam (:func:`_probe_backend_federation`).
@@ -150,6 +150,12 @@ _VAULT_BACKEND_KIND: str = "vault"
 #: which secret to read is explicitly out of scope for v0.1; product
 #: routes added post-Goal-2 will read different paths.
 _FEDERATION_PROOF_PATH: str = "meho/test/federation"
+
+#: The operation of the proof read. It logs in to Vault as the caller and
+#: reads the proof secret, and it answers with the key names and the version,
+#: never a value. So it is ``safe`` and runs at once; ``vault.kv.read`` can
+#: return values and waits for a person.
+_FEDERATION_PROOF_OP_ID: str = "vault.kv.read_hidden"
 
 #: GCP Secret Manager secret name the GSM-backend federation proof reads
 #: under ``Settings.gsm_project`` (``config.gsmProject`` / ``GSM_PROJECT``).
@@ -739,11 +745,12 @@ async def _probe_vault_federation(
 ) -> VaultStatus:
     """Run the federation-proof Vault chain via the G0.6 dispatcher.
 
-    Dispatches the ``vault.kv.read`` typed op through
+    Dispatches the ``vault.kv.read_hidden`` typed op through
     :func:`~meho_backplane.operations.dispatch` so the route inherits the
     substrate's parameter validation, policy gate, audit-log write,
     broadcast publish, and JSONFlux wrapping in one place. The
-    connector's :func:`~meho_backplane.connectors.vault.ops.vault_kv_read`
+    connector's
+    :func:`~meho_backplane.connectors.vault.ops_kv_read_hidden.vault_kv_read_hidden`
     handler is module-level and is invoked by the dispatcher's typed
     branch directly — :class:`VaultConnector`'s ``execute`` shim is **not**
     in this call chain.
@@ -752,7 +759,7 @@ async def _probe_vault_federation(
     are conveyed through:
 
     * ``result.status == "ok"`` -> full success; ``result.result``
-      carries ``{"data": <secret>, "version": <int|None>}``.
+      carries the key names and the ``version`` of the secret, never a value.
     * ``result.status == "error"`` + ``error_code == "connector_error"``
       with ``exception_class`` in :data:`_VAULT_LOGIN_PHASE_EXCEPTION_CLASSES`
       -> login-phase failure (Vault unreachable, role denied, or any
@@ -764,20 +771,20 @@ async def _probe_vault_federation(
     controllable URL substrings never leak into a 200 response body
     or into a structlog payload.
     """
-    # The vault.kv.read handler reads the operator JWT from the
+    # The vault.kv.read_hidden handler reads the operator JWT from the
     # request-scoped Operator (G0.8-T3 #629), not a target row; the
     # connector is resolved by connector_id, so target is None.
     with log_without_store_text():
         result = await dispatch(
             operator=operator,
             connector_id="vault-1.x",
-            op_id="vault.kv.read",
+            op_id=_FEDERATION_PROOF_OP_ID,
             target=None,
             params={"path": _FEDERATION_PROOF_PATH},
         )
 
     if result.status == "ok":
-        # The handler returns ``{"data": <secret>, "version": <int|None>}``;
+        # The handler returns the key names and ``version`` (never a value);
         # the dispatcher's default reducer passes this small scalar dict
         # through as ``result.result`` unchanged.
         payload = result.result if isinstance(result.result, dict) else {}
@@ -908,7 +915,7 @@ async def _probe_federation(operator: Operator, log: Any) -> VaultStatus:
 
     On Vault (the default, ``config.credentialBackend == "vault"``) this is
     the unchanged :func:`_probe_vault_federation` dispatch path — same
-    ``vault.kv.read`` op, same audit / policy-gate / broadcast, zero
+    ``vault.kv.read_hidden`` op, same audit / policy-gate / broadcast, zero
     migration. Any other backend routes through
     :func:`_probe_backend_federation` over the credential-backend seam.
 

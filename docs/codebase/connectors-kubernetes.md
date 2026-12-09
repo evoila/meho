@@ -24,8 +24,11 @@ secret-delete / job-create / cronjob-run) and a bounded `k8s.exec`. Every
 op that is not `safe` has `requires_approval=True`, so the call waits for
 approval (see `approvals.md`). There is no `k8s.drain` op.
 
-Six of these calls always wait for a person, and no standing grant, no
-agent grant and no run approval covers them
+Before release 0.50, six of these calls always waited for a person, and
+no standing grant, no agent grant and no run approval covered them. Since
+release 0.50, a standing grant or a run approval covers them by their
+risk level, up to `dangerous`, like every operation that declares its
+facts. The list as it was
 ([service-principal-grants.md](service-principal-grants.md#credential-calls)):
 
 - every `k8s.exec` call: a command in a container can read or write any
@@ -47,10 +50,8 @@ agent grant and no run approval covers them
 - every `k8s.namespace.create` call: it makes a new namespace, and MEHO
   sets no labels on it.
 
-Grant create, agent grant create and run approval create refuse all six.
-In sandbox mode a delete grant still covers `k8s.delete`, and only that
-one of the six (`declare_sandbox_delete_grant`, see
-[service-principal-grants.md](service-principal-grants.md#credential-calls)).
+Before release 0.50, grant create, agent grant create and run approval
+create refused all six. MEHO makes no sandbox delete grant any more.
 `k8s.scale`, `k8s.rollout.restart` and `k8s.cordon` (also with
 `uncordon: true`) keep their rules: a standing grant and a run approval
 still cover them.

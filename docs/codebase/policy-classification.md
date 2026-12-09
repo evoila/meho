@@ -503,11 +503,11 @@ count.
   upgraded database. It reads the values from the definitions in code, so
   it fails when a connector's register call does not pass the two fields on.
 - With the switch `CUSTOM_POLICY` on, an operation with `hard_to_undo` has
-  a delete sign, the same as a `DELETE` call. So a standing grant of a
-  service login and a run approval do not cover a direct call of it: the
-  call waits for a person. In sandbox mode a delete grant covers it, as for
-  an operation with another delete sign, except for an operation that
-  waits on every call because it can read, write or make a credential. The one
+  a delete sign, the same as a `DELETE` call. Since release 0.50 this
+  counts only for an open row (an operation that leaves out one of its
+  facts): a standing grant of a service login and a run approval do not
+  cover a direct call of it. For every other operation the level in force
+  decides (`decide_call`), and MEHO makes no delete grant. The one
   read site is `_delete_shaped_reason_by_descriptor` in
   `operations/service_grants.py`. With the switch off, `hard_to_undo`
   changes no answer.
@@ -635,6 +635,8 @@ operation and the reason, when:
   `changes_rights`;
 - its level is below the table. The line names the table's level and its
   rule;
+- its level is above the table and it gives no `level_reason`. The line
+  names the table's level and its rule;
 - it has a pin in `AS_ON_MAIN` (below) and declares another level or
   approval mark, below, at or above the table. The line names the pin.
 
@@ -696,41 +698,27 @@ opens like the preview of every other operation that needs approval, also
 while the switch `PREVIEW_TYPED_WRITES` is off (the default). The preview
 sends nothing to the target and shows the params through the secret rule.
 
-The preview answer itself names the row in force.
-`tests/test_level_fit_exceptions.py` compares the whole agent preview answer
-of every built-in operation, with the switch off, with the answers of main
-before the move (`tests/data/agent_preview_answers_on_main.json`). An
-operation that did not move gives main's answer. A moved operation differs
-in exactly four fields: `safety_level` and `requires_approval` are those of
-the row in force, `policy_verdict` is the verdict that row gives, and
-`policy_reason` is main's text with the new level and verdict. The 16
-operations that got the approval mark differ in the fields of the preview
-too (`status`, `error`, `extras`, `method`, `resolved_path`,
-`redacted_body`, `plan_shown`, `plan_note`): main answered `unavailable`,
-and they preview. Only one
-verdict changes: `gh.composite.sub_issue_move` was `safe` and ran at once
-for an agent, and it is `dangerous` and waits. The test runs once more
-with `POLICY_ENGINE_SHADOW` on. That switch adds two fields, and for a
-moved operation both name the row in force too: `approvers` lists who may
-approve at the level in force, and `policy_rule` is main's rule with the
-new level word. For `gh.composite.sub_issue_move` the rule is the one for a
-call made with a token at `dangerous`. The keyed fields
-`preview_hash` and `params_digest` are not compared: their key is new in
-every process. The same test file compares whether the preview opens for
-every operation: for no stored override, for an approval override set to
-true or false for the tenant or for the install, and for all four pairs of
-`CUSTOM_POLICY` and `PREVIEW_TYPED_WRITES`. Each difference opens a preview
-where main gave none. With the switch on, one operation differs:
-`gh.composite.sub_issue_move`. With the switch off, only the 16 operations
-that got the approval mark differ; the test names each operation and each
-case. They preview like every waiting operation; the preview sends nothing
-to the target.
+The preview answer itself names the row in force. Before release 0.50 a
+test compared every agent preview answer with the answers of main before the
+level move. The policy model of release 0.50 changes the answers on purpose
+(the level in force decides), so that comparison was taken out with it; the
+cell tests of the model (`tests/test_policy_switch_cells.py`) and the
+approval table (`answer` and `rule` columns) pin the answers now.
 
 A level **above** the table registers as it is, with one
-`operation_level_above_table` warning. The optional keyword `level_reason`
-of `register_typed_operation` (one line of text, in the connector kit from
-kit 1.15) says why; the warning carries it. It is not stored and not
-required.
+`operation_level_above_table` warning. The keyword `level_reason` of
+`register_typed_operation` and `register_composite_operation` (one line of
+text, in the connector kit from kit 1.15) says why; the warning carries it.
+It is not stored.
+
+- A built-in operation above the table must give a `level_reason`. Without
+  one it is left out, like an operation below the table. A pin in
+  `AS_ON_MAIN` does not stand in for the reason.
+- For any other operation the reason is optional: it registers above the
+  table with the warning.
+- `tests/test_attribute_rules.py::test_every_built_in_operation_above_the_table_gives_its_reason`
+  registers every built-in operation and fails when one is left out, or
+  when one above the table has no reason.
 
 ## The blast-radius mark of a preview
 
@@ -780,8 +768,8 @@ On the built-in operations this gives exactly the members of
 `NO_BLAST_RADIUS_PREVIEW_YET`: each is `dangerous` (or `destructive` inside
 MEHO) and every call waits. No other built-in row gets "every call waits".
 
-No decision of MEHO reads the mark or the level in force in this version, so
-no answer changes. The approval table snapshot shows both: see "The approval
+Since release 0.50 the decision of every call reads the level in force
+(`decide_call`). The approval table snapshot shows both: see "The approval
 table" in [approvals.md](approvals.md).
 
 ## Known limits

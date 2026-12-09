@@ -50,17 +50,17 @@ from meho_backplane.operations.approval_queue import (
     approve_request,
     resume_dispatch_after_approval,
 )
+from meho_backplane.operations.declared_effects import record_declared_effect
 from meho_backplane.operations.deny_reasons import (
     AGENT_GRANT_DENIED,
     AGENT_NO_GRANT,
     deny_reason_code,
 )
-from meho_backplane.operations.governed_subops import (
-    register_governed_subops,
-    reset_governed_subop_registry,
-)
+from meho_backplane.operations.governed_subops import register_governed_subops
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
 from meho_backplane.settings import get_settings
+from tests._composite_wait_audit_helpers import store_step_rows
+from tests._step_lists import own_step_lists
 from tests.test_agent_invocation import _make_operator as _make_person_for_run
 from tests.test_agent_invocation import _seed_definition, _seed_echo_op
 from tests.test_agent_refusal_audit_reason import _refusal, _run_call
@@ -107,11 +107,10 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def _reset_state() -> Iterator[None]:
     clear_registry()
     reset_dispatcher_caches()
-    reset_governed_subop_registry()
-    yield
+    with own_step_lists():
+        yield
     clear_registry()
     reset_dispatcher_caches()
-    reset_governed_subop_registry()
 
 
 @pytest.fixture
@@ -339,6 +338,8 @@ async def _register_op(
         requires_approval=requires_approval,
         when_to_use=None,
         embedding_service=stub,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
 
@@ -450,11 +451,20 @@ async def _register_multi_step_op(stub: AsyncMock) -> None:
         requires_approval=False,
         when_to_use=None,
         embedding_service=stub,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
     register_governed_subops(
         composite_op_id=_MULTI_OP,
         connector_id="vault-1.x",
         sub_op_ids=("GET:/v1/secret/data/{path}", _WRITE_STEP),
+    )
+    # Each step has a stored row, as on an install: a step with none counts as destructive.
+    await store_step_rows("vault-1.x", ("GET:/v1/secret/data/{path}", _WRITE_STEP))
+    # The read step declares the effect "read" and no change, as its connector registers
+    # it; the write step declares none, so it is a write step.
+    record_declared_effect(
+        "vault-1.x", "GET:/v1/secret/data/{path}", "read", changes_rights=False, credential="read"
     )
 
 

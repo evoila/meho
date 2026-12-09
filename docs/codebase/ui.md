@@ -57,7 +57,7 @@ own page:
 | `/ui/automation`, `/ui/pairing` | [`addon-pairing.md`](addon-pairing.md) |
 | `/ui/connectors/overrides` | [`spec-ingestion.md`](spec-ingestion.md) |
 | `/ui/policy/classify` | [`policy-classification.md`](policy-classification.md) |
-| `/ui/policy` (menu entry "Policy", only with the switch `CUSTOM_POLICY` on; else the address does not exist) | read only: the fixed rules (`policy/fixed_rules.py`) and the risk-level edits (the rows of `/ui/connectors/overrides`), for a tenant admin; `ui/routes/policy/` |
+| `/ui/policy` (menu entry "Policy", only with the switch `CUSTOM_POLICY` on; else the address does not exist) | read only: the two fixed rules (`FIXED_RULES` in `policy/fixed_rules.py`) and the risk-level edits (the rows of `/ui/connectors/overrides`), for a tenant admin; `ui/routes/policy/` |
 | `/ui/keycloak` | [`ui-keycloak-console.md`](ui-keycloak-console.md) |
 | `/ui/agents/{name}/run` | [`ui-agent-run-console.md`](ui-agent-run-console.md) |
 | `/ui/sensors` | the `meho_backplane.ui.routes` row of "Key types" below, and [`sensor.md`](sensor.md) |
@@ -180,12 +180,23 @@ Two artifacts ship in the backend image:
 
 ### Local dev workflow
 
+To open the console with a login, use `backend/dev/run.sh`, as described
+in [Run the web console](../../backend/README.md#run-the-web-console).
+It runs the two commands below for you, migrates the database first and
+adds a dev login. The app started below has no dev login: `/ui/` pages
+send you to the Keycloak login, which fails with
+`ui_oauth_not_configured` unless a Keycloak client is set up.
+
 The same standalone CLI runs locally in watch mode alongside
-`uvicorn --reload`:
+`uvicorn --reload`. The commands use the binary that
+[Run the web console](../../backend/README.md#what-you-need) downloads
+into `backend/dev/bin/`; a `tailwindcss` from Homebrew does not work here.
+Started this way, nothing migrates the database: after a pull with new
+migrations, run `uv run alembic upgrade head` in `backend/` first.
 
 ```bash
 # Terminal 1 -- watch + recompile on template edits
-tailwindcss \
+backend/dev/bin/tailwindcss \
   -i backend/src/meho_backplane/ui/static/src/styles.css \
   -o backend/src/meho_backplane/ui/static/dist/tailwind.css \
   --watch
@@ -1481,18 +1492,29 @@ builds the touch on that path.
 The full description is in [`approvals.md`](approvals.md), "Passkey
 touch in the console".
 
-All three routes need the `operator` role (`require_ui_operator`). A
+All touch routes need the `operator` role (`require_ui_operator`). A
 `read_only` session gets `403`, as on every console page that is not a
 read page for that role. The return from Keycloak checks the role too.
 With the setting `off`, no touch starts and none is accepted.
 
-- `GET /ui/approvals/{id}/touch`: as an htmx request from the approval
-  window it makes a touch challenge and renders the touch card
-  (`approvals/_touch.html`) into the window. As a page load it renders
-  the result page (`approvals/touch.html`) and makes no challenge. The
-  result page shows the stored status of the request and the touch that
-  the audit row of the approve recorded. It takes nothing from the
-  address.
+The reason a person typed travels in the form body of a POST, never in
+the address of a request. The same holds for every text a person types
+in the approval window (`tests/test_ui_approvals_reason_in_body.py`).
+Each form that sends such a text sets `hx-post` for the page script and
+`method="post"` for the browser. So the text is in the request body also
+when the browser sends the form itself. The same test reads every
+console template and fails on an approval form with a reason or a note
+and no `method="post"`.
+
+- `POST /ui/approvals/{id}/touch`: the step from the approval window to
+  the touch card. It checks the session, the role and the CSRF token,
+  takes the typed reason from the form body, makes a touch challenge and
+  renders the touch card (`approvals/_touch.html`) into the window. The
+  card keeps the reason in a hidden form field for the next POST.
+- `GET /ui/approvals/{id}/touch`: the result page
+  (`approvals/touch.html`). It makes no challenge. The result page shows
+  the stored status of the request and the touch that the audit row of
+  the approve recorded. It takes nothing from the address.
 - `POST /ui/approvals/{id}/touch/start`: checks the session, the role and
   the CSRF token like every other console POST that changes something, then sends the browser to
   Keycloak. For an htmx request the answer is `204` with `HX-Redirect`,

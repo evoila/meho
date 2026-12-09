@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""In MEHO's own login realm a platform admin makes a change of rights alone.
+"""In MEHO's own login realm a platform admin approves a change of rights alone.
 
 For each kind of Keycloak write that is a change of rights there (a
 protocol mapper, a client update, a realm update, a user enable, the
 ``authflow.ensure_*`` writes, and a ``user.update`` of harmless keys), with
 the approval card MEHO builds for it:
 
-* a platform admin in the web console with a fresh sign-in runs it at
-  once; with an old sign-in it waits;
+* a platform admin's own call in the web console waits, with a fresh and
+  with an old sign-in;
 * a tenant admin who is not a platform admin waits, and cannot approve it;
 * a call with a token waits;
 * a platform admin who asked in the web console approves their own
@@ -170,19 +170,20 @@ async def _approve(request_id: uuid.UUID, approver: Operator) -> None:
         await session.commit()
 
 
-# -- a direct run in the web console --------------------------------------------
+# -- a call in the web console waits ---------------------------------------------
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("write", _RUN_ALONE, ids=_ids(_RUN_ALONE))
-async def test_a_platform_admin_with_a_fresh_sign_in_runs_it_alone(
+async def test_a_platform_admin_s_own_call_with_a_fresh_sign_in_waits_too(
     keycloak: KeycloakConnector,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     write: _Write,
 ) -> None:
+    """The call waits like every other call; the platform admin may then approve it alone."""
     verdict, _params = await _gate(monkeypatch, write, _login())
 
-    assert verdict == "auto-execute"
+    assert verdict == "needs-approval"
 
 
 @pytest.mark.asyncio

@@ -143,11 +143,29 @@ async def test_a_token_import_waits_then_export_and_import_again_is_no_change(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch_on")
-async def test_a_platform_admin_in_the_web_console_runs_it_at_once(embedding: AsyncMock) -> None:
+async def test_a_platform_admin_in_the_web_console_approves_the_own_request(
+    embedding: AsyncMock,
+) -> None:
+    """The import waits also in the web console; the platform admin approves it there."""
     await h.setup_ops(embedding)
-    result = await h.dispatch_apply(h.person("admin-a", web=True), h.FILE_L)
+    admin = h.person("admin-a", web=True)
+    asked = await dispatch(
+        operator=admin,
+        connector_id=h.CONNECTOR,
+        op_id=POLICY_APPLY_OP_ID,
+        target=None,
+        params=await h.apply_params(h.FILE_L),
+    )
+    assert asked.status == "awaiting_approval", asked
+    assert await h.stored_install() is None
+    result = await h.approve_own_request(asked, admin)
     assert result.status == "ok", result
-    assert await h.requests() == []
+    (request,) = await h.requests()
+    assert (request.status, request.principal_sub, request.reviewed_by) == (
+        "approved",
+        "admin-a",
+        "admin-a",
+    )
     assert (await h.stored_install() or {})["limits"] == {"personal_agent_up_to": "dangerous"}
     assert await h.limit() == "dangerous"
 
@@ -789,7 +807,7 @@ async def test_with_no_limits_part_the_limit_is_safe_and_the_table_is_the_same(
         await h.store_install({"description": "No limits"})
         assert await h.limit() == "safe"
         descriptors = await register_all_descriptors()
-        rows = build_rows(descriptors)
+        rows = await build_rows(descriptors)
     finally:
         clear_typed_op_snapshot()
         get_settings.cache_clear()

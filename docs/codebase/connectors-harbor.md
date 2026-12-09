@@ -220,8 +220,8 @@ value replaced. It registers `safety_level="dangerous"`, tagged
 `write`/`credential-mint`, with `requires_approval=True`: minting a robot
 credential gives out new access, so a human `tenant_admin` dispatch waits at
 `awaiting_approval` until a second person approves it. `op_classes.py` also
-marks it with `declare_per_call_approval`: a person approves each call, and
-no standing grant or run approval covers it.
+marks it with `declare_per_call_approval`; since release 0.50 that mark no
+longer decides. Since release 0.50, a standing grant or a run approval covers it by its risk level in force, up to `dangerous` ([policy.md](policy.md), "The decision of a call").
 
 **`vault_target` (required).** Harbor shows the robot secret only once,
 and the answer of an operation that makes a credential never holds the

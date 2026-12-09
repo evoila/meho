@@ -2005,22 +2005,28 @@ func TestRequesterNoteForACallSentAgain(t *testing.T) {
 	}
 }
 
-// TestApprovedStepNamesOnlyWaysThatGiveTheValue — after the approve of a
-// reveal, the CLI prints the server's step when the answer has one. Its
-// own text names the REST route for every operation, and `meho secret read`
-// and the console button as ways only for vault.kv.read.
-func TestApprovedStepNamesOnlyWaysThatGiveTheValue(t *testing.T) {
+// TestApprovedStepNamesOnlyTheValuePage — after the approve of a reveal,
+// the CLI prints the server's step when the answer has one. Its own text
+// names the value page of the web console, for every operation. It names
+// no REST route and no command of the command line.
+func TestApprovedStepNamesOnlyTheValuePage(t *testing.T) {
 	yes := true
 	export := &api.ApprovalRequestView{RevealSecret: &yes, OpId: "secret.handoff.export"}
-	note := approvedStep(nil, stubID, export)
-	if !strings.Contains(note, ": POST /api/v1/approvals/"+stubID+"/reveal (only for a vault.kv.read request also") {
-		t.Errorf("an export must name the REST route, and the command line only for vault.kv.read; got %q", note)
-	}
 	read := &api.ApprovalRequestView{RevealSecret: &yes, OpId: "vault.kv.read"}
-	if note := approvedStep(nil, stubID, read); !strings.Contains(note, "meho secret read --approval "+stubID) {
-		t.Errorf("vault.kv.read must name `meho secret read`; got %q", note)
+	page := `the person who asked presses "Show value" on its value page in the web console ` +
+		"(`/ui/secret-values/" + stubID + "`), within the time limit"
+	for _, d := range []*api.ApprovalRequestView{export, read, nil} {
+		text := approvedStep(nil, stubID, d)
+		if !strings.Contains(text, page) {
+			t.Errorf("the step must name the value page of the request; got %q", text)
+		}
+		for _, gone := range []string{"/api/v1/", "POST", "meho secret", "--approval", "button"} {
+			if strings.Contains(text, gone) {
+				t.Errorf("the step must name only the value page, not %q; got %q", gone, text)
+			}
+		}
 	}
-	server := "Approved. The operation did not run. It runs once: `POST /api/v1/approvals/x/reveal`."
+	server := "Approved. The operation did not run. It runs once, on the value page of the web console: /ui/secret-values/x"
 	if note := approvedStep(&server, stubID, export); note != server {
 		t.Errorf("the server's step must win; got %q", note)
 	}

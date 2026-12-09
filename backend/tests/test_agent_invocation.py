@@ -253,6 +253,8 @@ async def _seed_echo_op(stub_embedding_service: AsyncMock) -> None:
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
 
 
@@ -1655,6 +1657,8 @@ async def _seed_identity_recording_op(stub_embedding_service: AsyncMock) -> list
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        # A high-risk target: the made-up operation declares no change of rights.
+        changes_rights=False,
     )
     return _CALLED_AS
 

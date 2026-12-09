@@ -12,7 +12,9 @@
 #      the hardening and its scan run on the newest kernel; then the form-2
 #      install from the form-2 download, with the placeholder host name and
 #      no settings
-#   3. the appliance pieces under /opt/meho/appliance, and cloud-init off;
+#   3. the appliance pieces under /opt/meho/appliance, cloud-init off, and
+#      evoila's public key for the OS-package file (os-packages-key.asc), as
+#      the package meho-os-packages-keyring (os-packages-keyring.sh);
 #      then the OS hardening to the CIS Ubuntu 24.04 Benchmark, Level 1 -
 #      Server, and its scan (cis/harden.sh); the scan's result list goes
 #      next to the OVA
@@ -54,6 +56,9 @@ readonly DISK_SIZE=120G
 readonly HARDWARE_VERSION=20
 readonly BUILD_USER=meho-build
 readonly CLEAN_UNIT=meho-clean
+# Where install.sh --os-packages looks for evoila's public key
+# (MEHO_OS_PACKAGES_KEYRING in deploy/linux-server/lib/update.sh).
+readonly OS_PACKAGES_KEYRING=/etc/apt/keyrings/meho-os-packages.gpg
 # How long to wait for SSH after the deploy, and for the power-off after
 # the clean script starts.
 readonly SSH_WAIT_SECONDS=600
@@ -66,6 +71,8 @@ VM=""
 WORK=""
 SSH_KEY=""
 SSH_OPTIONS=()
+OS_PACKAGES_KEY=""
+OS_PACKAGES_KEYRING_DEB=""
 
 usage() {
     cat <<'HELP'
@@ -113,12 +120,25 @@ Settings, from the environment:
   MEHO_BASE_IMAGE_CACHE    A folder that keeps the downloaded base image and
                            the CIS content between builds. Default:
                            <out-dir>/.cache.
+  MEHO_OS_PACKAGES_PUBLIC_KEY_FILE
+                           evoila's public key for the OS-package file,
+                           armored. Default: os-packages-key.asc next to
+                           this script. One key, or two during a key change.
+                           Without the file the OVA gets no key and cannot
+                           take OS updates. A test build may name a test key
+                           here.
+  MEHO_OS_PACKAGES_KEY_FINGERPRINT
+                           When set, one of the keys must have this
+                           fingerprint (40 hex digits).
+  MEHO_RELEASE             1 for a release build. It stops without the key,
+                           without the fingerprint, on a test key (a user
+                           id with "TEST KEY") and on a key that expires.
 
 The build VM must reach the Ubuntu archive in steps 2 and 3: the package
 updates and the hardening install packages.
 
 Tools on PATH: govc, ssh, scp, ssh-keygen, curl, tar, sha256sum,
-sha512sum, base64.
+sha512sum, base64, and gpg and dpkg-deb when there is a public key.
 HELP
 }
 
@@ -213,6 +233,30 @@ check_settings() {
         -o BatchMode=yes
         -o ConnectTimeout=10
     )
+}
+
+# prepare_os_packages_key: evoila's public key for the OS-package file, which
+# install.sh --os-packages needs on the appliance. os-packages-keyring.sh
+# checks the armored file (one key, or two during a key change; no secret
+# part; the key of MEHO_OS_PACKAGES_KEY_FINGERPRINT when that is set; in a
+# release no test key and no expiry date) and makes the package
+# meho-os-packages-keyring, before the build VM exists. The OVA gets the
+# key as that package, so a newer keyring package in an OS-package file
+# replaces it on an installed appliance.
+prepare_os_packages_key() {
+    local file=${MEHO_OS_PACKAGES_PUBLIC_KEY_FILE:-$APPLIANCE_DIR/os-packages-key.asc}
+    if [[ ! -e $file ]]; then
+        [[ ${MEHO_RELEASE:-} != 1 ]] ||
+            fail "There is no public key for the OS-package file at $file, and a release OVA must have it." \
+                "the release owner adds evoila's public key there with a pull request; see docs/RELEASING.md."
+        note "there is no public key for the OS-package file at $file. This OVA gets no $OS_PACKAGES_KEYRING, so install.sh --os-packages will not run on it."
+        return 0
+    fi
+    need_tools gpg dpkg-deb
+    # The script prints its own [FAIL] line.
+    "$APPLIANCE_DIR/os-packages-keyring.sh" "$VERSION" "$file" "$WORK/os-packages-keyring" || exit 1
+    OS_PACKAGES_KEY=$WORK/os-packages-keyring/meho-os-packages.gpg
+    OS_PACKAGES_KEYRING_DEB=$(echo "$WORK"/os-packages-keyring/meho-os-packages-keyring_*_all.deb)
 }
 
 # ssh_build <command>: run a command on the build VM as the build user. The
@@ -422,6 +466,24 @@ add_appliance_pieces() {
     ok "the appliance pieces are under /opt/meho/appliance, cloud-init is off, and first start runs at the first boot"
 }
 
+# install_os_packages_key: dpkg installs the package meho-os-packages-keyring,
+# which puts the keyring into /etc/apt/keyrings, owned by root and readable
+# for all, because apt reads it as the user _apt. Then the build reads it
+# back: the package is installed, and owner, mode and content of the
+# keyring are what it sent.
+install_os_packages_key() {
+    local want got
+    [[ -n $OS_PACKAGES_KEY ]] || return 0
+    scp_build "$OS_PACKAGES_KEYRING_DEB" "$BUILD_USER@${MEHO_BUILD_ADDRESS%/*}:meho-os-packages-keyring.deb"
+    ssh_build "sudo dpkg -i meho-os-packages-keyring.deb >/dev/null && rm meho-os-packages-keyring.deb"
+    want=$(printf 'install ok installed\nroot:root 644\n%s  %s' "$(sha256sum "$OS_PACKAGES_KEY" | cut -d ' ' -f 1)" "$OS_PACKAGES_KEYRING")
+    got=$(ssh_build "dpkg-query -W -f='\${Status}\n' meho-os-packages-keyring && stat -c '%U:%G %a' $OS_PACKAGES_KEYRING && sha256sum $OS_PACKAGES_KEYRING") || got=""
+    [[ $got == "$want" ]] ||
+        fail "The public key on the build VM is not as sent: the package meho-os-packages-keyring must be installed, and $OS_PACKAGES_KEYRING must be owned by root:root, have the mode 0644 and the same content." \
+            "look at the package and the file on the build VM, then go on with --from-step 3."
+    ok "evoila's public key for the OS-package file is in $OS_PACKAGES_KEYRING (root:root, 0644), from the package meho-os-packages-keyring"
+}
+
 download_cis_content() {
     local cache=${MEHO_BASE_IMAGE_CACHE:-$OUT_DIR/.cache} archive
     archive=$cache/${CIS_CONTENT_URL##*/}
@@ -525,6 +587,7 @@ main() {
     trap 'rm -rf "$WORK"' EXIT
     check_settings
     trap 'on_error "$?" "$LINENO"' ERR
+    prepare_os_packages_key
 
     if ((FROM_STEP <= 1)); then
         step "Step 1: the base image"
@@ -541,6 +604,7 @@ main() {
     if ((FROM_STEP <= 3)); then
         step "Step 3: the appliance pieces and the OS hardening"
         add_appliance_pieces
+        install_os_packages_key
         harden_os
     fi
     if ((FROM_STEP <= 4)); then

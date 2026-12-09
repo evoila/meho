@@ -34,7 +34,7 @@ from meho_backplane.db.models import ServicePrincipalGrant, Target
 from meho_backplane.op_classes import _ROOT_SHELL, declare_root_shell
 from meho_backplane.operations import dispatch
 from meho_backplane.operations import op_policy as op_policy_module
-from meho_backplane.policy.fixed_rules import FIXED_RULES, root_shell_rule
+from meho_backplane.policy.fixed_rules import root_shell_rule, rule_sentence
 from tests._fixed_rules_helpers import (
     CONNECTOR,
     PRODUCT,
@@ -59,10 +59,8 @@ from tests._hard_to_undo_helpers import (
 )
 from tests._sandbox_mode_helpers import (
     grant_use_rows,
-    seed_delete_grant,
     seed_grant_row,
     turn_sandbox_mode_off,
-    turn_sandbox_mode_on,
 )
 
 _LOWERED = "rulebox.box.wipe"
@@ -156,29 +154,6 @@ async def test_a_lowered_destructive_call_waits_and_no_grant_covers_it(
 
 
 @pytest.mark.asyncio
-async def test_in_sandbox_mode_a_delete_grant_still_covers_a_lowered_destructive_call(
-    monkeypatch: pytest.MonkeyPatch, client: tuple[httpx.AsyncClient, Any]
-) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    await _seed_lowered(monkeypatch)
-    ordinary_id = await _grant(_LOWERED)
-    delete_grant_id = await seed_delete_grant(
-        tenant_id=TENANT,
-        principal_sub=SERVICE,
-        op_id=_LOWERED,
-        connector_id=CONNECTOR,
-        target_product="rulebox",
-    )
-
-    result = await _service(client, _LOWERED)
-
-    assert result["status"] == "ok", result
-    assert RUNS == ["ran"]
-    assert len(await grant_use_rows(delete_grant_id)) == 1
-    assert await grant_use_rows(ordinary_id) == []
-
-
-@pytest.mark.asyncio
 async def test_a_root_command_waits_also_with_a_run_approval(
     client: tuple[httpx.AsyncClient, Any],
 ) -> None:
@@ -195,7 +170,7 @@ async def test_a_root_command_waits_also_with_a_run_approval(
     assert await request_op_ids() == [_ROOT]
     assert await run_approval_uses(approval_id) == 0
     assert root_shell_rule(_ROOT) == "root_shell_waits"
-    assert "root" in FIXED_RULES["root_shell_waits"]
+    assert "root" in rule_sentence("root_shell_waits")
 
 
 def _person_in_the_console() -> Operator:
@@ -226,25 +201,6 @@ async def _console_call(target: Target) -> Any:
         target=target,
         params={},
     )
-
-
-@pytest.mark.asyncio
-async def test_with_the_switch_on_a_change_of_rights_in_a_target_waits(
-    monkeypatch: pytest.MonkeyPatch, client: tuple[httpx.AsyncClient, Any]
-) -> None:
-    custom_policy(monkeypatch, on=True)
-    grant_id, target = await _seed_rights_change()
-
-    service = await _service(client, _RIGHTS)
-    person = await _console_call(target)
-
-    assert service["status"] == "awaiting_approval", service
-    assert person.status == "awaiting_approval", person
-    assert RUNS == []
-    assert await request_op_ids() == [_RIGHTS, _RIGHTS]
-    assert await grant_use_rows(grant_id) == []
-    assert "target_rights_waits" in FIXED_RULES
-    assert [row.status_code for row in await call_rows(_RIGHTS)] == []
 
 
 @pytest.mark.asyncio

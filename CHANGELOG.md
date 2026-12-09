@@ -94,6 +94,13 @@ connector-related release-notes line.
 
 ## [Unreleased]
 
+### Security
+
+- The console's Keycloak client secret (`UI_KEYCLOAK_CLIENT_SECRET`) and
+  session encryption key (`UI_SESSION_ENCRYPTION_KEY`) no longer appear in
+  logs or error output. Where the settings are printed, both show as
+  `**********`.
+
 ## [0.49.0] - 2026-11-29
 
 **An interim release.** MEHO 0.49.0 holds the changes since 0.48.0 (18

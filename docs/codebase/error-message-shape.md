@@ -323,6 +323,19 @@ One module builds every refusal of an input: `input_refusal.py`.
   (`$.extras.<key 2>`, `undeclared property: <key 2>`). Only a top-level
   name that the schema declares keeps its text. The answer to a new call
   keeps the cut key.
+- One rule comes before the schema check, for every operation of every
+  connector: a text param with a NUL character (the character with code 0)
+  is bad input (`operations/param_text_rule.py`; `validate_params` runs it
+  first). PostgreSQL cannot store that character, and a call that waits for
+  approval is stored with its params. The call gets `invalid_params` before
+  anything of it is stored: nothing waits for approval and nothing runs.
+  Each entry has the `validator` `nul_character` and names the param by its
+  `path` (`$.name`, `$.labels[1]`). A key name that holds the character is
+  refused too, and is named by its place (`$.spec.<key 2>`). No entry holds
+  the text. The entries of this rule are then the whole list, at most 10:
+  the schema and the op's own check do not run. An operation without a
+  schema gets the rule too. A newline, a tab and every other control
+  character pass as before.
 - The target operations name the field and the kind for a `target_id`
   that is not a UUID (`target_id: the value is not a UUID (uuid_parsing)`)
   and for a machine login's credential path that is not the new target's

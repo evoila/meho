@@ -2293,6 +2293,10 @@ async def create_pending_request(
             proposed_effect = {**proposed_effect, CLIENT_PAYLOAD_KEY: client}
     proposed_effect = _with_caller_kind(proposed_effect, operator, requester)
     proposed_effect = _with_requester_record(proposed_effect, operator, requester)
+    # The steps the card shows: one approval covers these steps and no other.
+    from meho_backplane.operations.approved_run_rights import with_card_steps
+
+    proposed_effect = with_card_steps(proposed_effect, op_id)
 
     # RFC 8693 ``act`` (#1481): the agent principal acting on the human
     # subject's behalf on a delegated run, read from the same

@@ -1,28 +1,27 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""A step of an approved run that changes MEHO's own login realm waits for a platform admin.
+"""A step of an approved run that changes MEHO's own login realm waits for its own approval.
 
 A service login runs a multi-step operation that a person approved. A step
 of the run is a Keycloak write
 (:func:`~meho_backplane.operations.composite.enforce_subop_policy`). The
-run's approval is a real approval request, approved by a real person, so
-the decision audit row says who approved it.
+steps are on the run's approval card. The run's approval is a real
+approval request, approved by a real person, so the decision audit row
+says who approved it.
 
 With ``CUSTOM_POLICY`` on:
 
-* a step in the login realm waits for its own approval when the person who
-  approved the run is a tenant admin. The card asks for a platform admin,
-  and a tenant admin's approval of the step is refused;
-* the same step runs under the run's approval when a platform admin
-  approved the run;
+* a step in the login realm waits for its own approval, whoever approved
+  the run: no run approval covers it, also not a platform admin's. The
+  card asks for a platform admin, and a tenant admin's approval of the
+  step is refused;
 * a step in another realm runs under the run's approval;
 * a step in the login realm whose policy answer lets it run at once waits
   too, on the step gate and for a child call
-  (:func:`~meho_backplane.operations.run_step_rules.step_wait_reason_after_approval`);
+  (:func:`~meho_backplane.operations.run_step_rules.run_step_wait_reason`);
 * a ``secret.move`` with a Keycloak side waits for its own approval;
-* the child call of a run asks the same rule
-  (:func:`~meho_backplane.operations.run_step_rules.step_keeps_own_approval`).
+* the child call of a run asks the same rule.
 
 With the switch off, every such step waits for its own approval.
 
@@ -40,18 +39,17 @@ from sqlalchemy import select
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.keycloak import KeycloakConnector
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor
+from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor, PermissionVerdict
+from meho_backplane.operations import governed_subops
 from meho_backplane.operations.approval_queue import ApprovalRoleFloorError
-from meho_backplane.operations.approved_run_rights import (
-    bind_approved_run,
-    run_approver_is_platform_admin,
+from meho_backplane.operations.approved_run_rights import bind_approved_run
+from meho_backplane.operations.composite import (
+    approved_run_var,
+    composite_resume_var,
+    enforce_subop_policy,
 )
-from meho_backplane.operations.composite import approved_run_var, enforce_subop_policy
-from meho_backplane.operations.run_step_rules import (
-    LOGIN_REALM_REASON,
-    step_keeps_own_approval,
-    step_wait_reason_after_approval,
-)
+from meho_backplane.operations.governed_subops import GovernedSubopSurface
+from meho_backplane.operations.run_step_rules import LOGIN_REALM_REASON, run_step_wait_reason
 from meho_backplane.settings import get_settings
 from tests.test_api_v1_approvals_fresh_sign_in import (
     _settings_env,  # noqa: F401 -- autouse fixture: pins the env these tests need
@@ -59,7 +57,6 @@ from tests.test_api_v1_approvals_fresh_sign_in import (
 from tests.test_approval_grant_to_self import (
     _TENANT_A,
     _approve,
-    _decision_payload,
     _FakeTarget,
     _park,
     _person,
@@ -87,6 +84,16 @@ _STEPS: dict[str, tuple[str, dict[str, Any]]] = {
     _USER_LOGOUT: ("keycloak-1.x", {"id": "22222222-2222-2222-2222-222222222222"}),
 }
 _KEYCLOAK_STEPS = list(_STEPS)
+
+
+@pytest.fixture(autouse=True)
+def _steps_on_the_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run declares its steps, so they are on its approval card."""
+    monkeypatch.setitem(
+        governed_subops._REGISTRY,
+        _RUN_OP,
+        GovernedSubopSurface("keycloak-1.x", (*_KEYCLOAK_STEPS, _SECRET_MOVE)),
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -185,29 +192,6 @@ async def _assert_waits_for_platform_admin(result: Any, op_id: str, params: dict
 
 
 # ---------------------------------------------------------------------------
-# Who approved the run
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("approver", ["tenant-admin", "platform-admin"])
-async def test_the_decision_says_whether_the_approver_is_a_platform_admin(approver: str) -> None:
-    run = await _approved_run(approver)
-
-    payload = await _decision_payload(run.id)
-    with bind_approved_run(run):
-        answer = await run_approver_is_platform_admin()
-
-    assert payload["approver_platform_admin"] is (approver == "platform-admin")
-    assert answer is (approver == "platform-admin")
-
-
-@pytest.mark.asyncio
-async def test_no_bound_run_has_no_platform_admin_approver() -> None:
-    assert await run_approver_is_platform_admin() is False
-
-
-# ---------------------------------------------------------------------------
 # Switch on
 # ---------------------------------------------------------------------------
 
@@ -255,15 +239,15 @@ async def test_a_step_waits_when_meho_cannot_read_the_realm(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("op_id", _KEYCLOAK_STEPS)
-async def test_a_login_realm_step_runs_when_a_platform_admin_approved_the_run(
+async def test_a_login_realm_step_waits_also_when_a_platform_admin_approved_the_run(
     monkeypatch: pytest.MonkeyPatch, fake: _FakeKeycloak, op_id: str
 ) -> None:
     _switch(monkeypatch, on=True)
     run = await _approved_run("platform-admin")
 
-    result, _params = await _step(run, op_id, _REALM, fake)
+    result, params = await _step(run, op_id, _REALM, fake)
 
-    assert result is None
+    await _assert_waits_for_platform_admin(result, op_id, params)
 
 
 @pytest.mark.asyncio
@@ -313,7 +297,7 @@ async def test_a_login_realm_step_that_may_run_at_once_waits_for_a_platform_admi
     ("realm", "approver", "waits"),
     [
         (_REALM, "tenant-admin", True),
-        (_REALM, "platform-admin", False),
+        (_REALM, "platform-admin", True),
         (_OTHER_REALM, "tenant-admin", False),
     ],
 )
@@ -330,7 +314,9 @@ async def test_a_child_call_that_may_run_at_once_asks_the_login_realm_check(
     token = approved_run_var.set(True)
     try:
         with bind_approved_run(run):
-            reason = await step_wait_reason_after_approval(
+            reason = await run_step_wait_reason(
+                PermissionVerdict.AUTO_EXECUTE,
+                None,
                 [row],
                 _service(),
                 target=_FakeTarget(extras={"managed_realm": realm}),
@@ -345,6 +331,67 @@ async def test_a_child_call_that_may_run_at_once_asks_the_login_realm_check(
         assert LOGIN_REALM_REASON in reason
     else:
         assert reason is None
+
+
+async def _gate(op_id: str, caller: Operator, fake: _FakeKeycloak) -> tuple[Any, dict[str, Any]]:
+    """Run *op_id* in the login realm through the step gate as *caller*; no binding."""
+    connector_id, params = _STEPS[op_id]
+    fake.realm = _REALM
+    result = await enforce_subop_policy(
+        operator=caller,
+        connector_id=connector_id,
+        op_id=op_id,
+        safety_level="dangerous",
+        requires_approval=True,
+        target=_FakeTarget(extras={"managed_realm": _REALM}),
+        params=dict(params),
+    )
+    return result, dict(params)
+
+
+@pytest.mark.asyncio
+async def test_a_login_realm_step_waits_in_a_run_no_person_approved(
+    monkeypatch: pytest.MonkeyPatch, fake: _FakeKeycloak
+) -> None:
+    """A person starts the run in the web console, with no approval: the step waits."""
+    _switch(monkeypatch, on=True)
+
+    result, params = await _gate(_GROUP_CREATE, _person("web-runner-pa", platform_admin=True), fake)
+
+    await _assert_waits_for_platform_admin(result, _GROUP_CREATE, params)
+
+
+@pytest.mark.asyncio
+async def test_the_direct_call_check_decides_the_step_s_own_request(
+    monkeypatch: pytest.MonkeyPatch, fake: _FakeKeycloak
+) -> None:
+    """A tenant admin's approval of the step's own request is refused; a platform admin's runs it.
+
+    After that approval, a later login realm step of the same run is not on
+    its card: it waits for its own approval.
+    """
+    _switch(monkeypatch, on=True)
+    run = await _approved_run("platform-admin")
+    result, params = await _step(run, _GROUP_CREATE, _REALM, fake)
+    await _assert_waits_for_platform_admin(result, _GROUP_CREATE, params)
+    own = await _own_request(_GROUP_CREATE)
+
+    await _approve(own.id, _person("step-approver-pa", platform_admin=True), params)
+    assert await _status(own.id) == "approved"
+    own = await _row(own.id)
+
+    approved = approved_run_var.set(True)
+    cleared = composite_resume_var.set((_GROUP_CREATE, own.params_hash))
+    try:
+        with bind_approved_run(own):
+            ran, _ = await _gate(_GROUP_CREATE, _service(), fake)
+            later, later_params = await _gate(_USER_LOGOUT, _service(), fake)
+    finally:
+        composite_resume_var.reset(cleared)
+        approved_run_var.reset(approved)
+
+    assert ran is None
+    await _assert_waits_for_platform_admin(later, _USER_LOGOUT, later_params)
 
 
 # ---------------------------------------------------------------------------
@@ -423,7 +470,7 @@ def _typed_row(op_id: str) -> EndpointDescriptor:
     ("realm", "approver", "keeps"),
     [
         (_REALM, "tenant-admin", True),
-        (_REALM, "platform-admin", False),
+        (_REALM, "platform-admin", True),
         (_OTHER_REALM, "tenant-admin", False),
     ],
 )
@@ -435,12 +482,14 @@ async def test_a_child_call_asks_the_same_rule(
     fake.realm = realm
 
     with bind_approved_run(run):
-        answer = await step_keeps_own_approval(
-            _typed_row(_GROUP_CREATE),
+        answer = await run_step_wait_reason(
+            PermissionVerdict.NEEDS_APPROVAL,
+            None,
+            [_typed_row(_GROUP_CREATE)],
             _service(),
             target=_FakeTarget(extras={"managed_realm": realm}),
             connector_id="keycloak-1.x",
             params={"name": "ops"},
         )
 
-    assert answer is keeps
+    assert (answer is not None) is keeps

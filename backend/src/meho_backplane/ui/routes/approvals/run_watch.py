@@ -54,6 +54,7 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.approved_reveal import (
     WAITING_FOR_REQUESTER,
+    result_waiting_for_requester,
     runs_when_called_again,
     waits_for_requester,
 )
@@ -109,10 +110,17 @@ def _state(result_state: str, run: OperationRun | None, *, polling: bool) -> dic
 
 
 def _waiting_for_requester(row: ApprovalRequest) -> dict[str, Any]:
-    """The approve ran nothing; ``calls_again``: the one who asked sends the call once more."""
+    """The approve ran nothing; ``calls_again``: the one who asked sends the call once more.
+
+    ``next_step`` is the next step of the approve answer
+    (:func:`~meho_backplane.operations.approved_reveal.result_waiting_for_requester`).
+    For a request that shows secret values it names the button and the
+    value page of the request, and the card prints it.
+    """
     return {
         **_state(WAITING_FOR_REQUESTER, None, polling=False),
         "calls_again": (runs_when_called_again(row)),
+        "next_step": result_waiting_for_requester(row).extras["next_step"],
     }
 
 

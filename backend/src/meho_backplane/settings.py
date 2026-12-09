@@ -1675,15 +1675,6 @@ class Settings(BaseModel):
         object (:mod:`meho_backplane.mcp_profile_config`). Empty by default.
         A bad value stops the start. Read only when
         ``mcp_profile_connector_lists`` is on. Env ``MCP_CONNECTOR_PROFILES``.
-    mcp_reveal_fetch:
-        Off by default. When on, ``call_operation`` on MCP takes an
-        ``approval_request_id``: the person who asked to see a secret value
-        (``reveal_secret: true``) gets it there, once, after a second person
-        approved (:mod:`meho_backplane.mcp.tools._call_operation_reveal`).
-        When off, the tool has no text about this and refuses the input; the
-        person gets the value on the command line, in the console or over
-        REST. It stays off until model tests show it helps. Env
-        ``MCP_REVEAL_FETCH``.
     mcp_own_request_status:
         Off by default. When on, ``call_operation`` on MCP takes an
         ``approval_request_id`` of the caller's own approval request and
@@ -2794,7 +2785,6 @@ class Settings(BaseModel):
     mcp_call_flow_guide: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_profile_connector_lists: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_connector_profiles: dict[str, ConnectorProfile] = Field(default_factory=dict)
-    mcp_reveal_fetch: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_own_request_status: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_run_approved_request: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_approval_exit_code: bool = Field(default=False, json_schema_extra=AGENT_FACING)
@@ -4127,9 +4117,6 @@ def get_settings() -> Settings:
         ),
         mcp_connector_profiles=parse_connector_profiles(
             os.environ.get("MCP_CONNECTOR_PROFILES", ""),
-        ),
-        mcp_reveal_fetch=parse_bool_env(
-            os.environ.get("MCP_REVEAL_FETCH"),
         ),
         mcp_own_request_status=parse_bool_env(
             os.environ.get("MCP_OWN_REQUEST_STATUS"),

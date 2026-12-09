@@ -66,7 +66,6 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "mcp_call_flow_guide",
         "mcp_own_request_status",
         "mcp_profile_connector_lists",
-        "mcp_reveal_fetch",
         "mcp_run_approved_request",
         "mcp_short_tool_texts",
         "mcp_topology_off_default_list",

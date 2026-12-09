@@ -52,8 +52,6 @@ from tests.test_approved_run_level_in_force import _settings_env, op
 #: The fixtures of the shared module, used here by name.
 __all__ = ["_reset_state", "_settings_env", "op", "stub_embedding_service"]
 
-pytestmark = pytest.mark.asyncio
-
 _ROLES = pytest.mark.parametrize(
     "role", [TenantRole.OPERATOR, TenantRole.TENANT_ADMIN], ids=["operator", "admin"]
 )

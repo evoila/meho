@@ -58,8 +58,6 @@ from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.operations.run_step_rules import WAIT_REASON_PREFIX, run_step_wait_reason
 from meho_backplane.settings import get_settings
 
-pytestmark = pytest.mark.asyncio
-
 _TENANT = uuid.UUID("00000000-0000-0000-0000-0000000079a1")
 _CONNECTOR = "vault-1.x"
 _RUN = "vault.composite.card_run"

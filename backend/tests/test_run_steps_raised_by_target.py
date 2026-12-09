@@ -51,8 +51,6 @@ from tests.test_operations_dispatcher import _NoOpVaultConnector
 #: The fixtures of the shared module, used here by name.
 __all__ = ["_reset_state", "stub_embedding_service"]
 
-pytestmark = pytest.mark.asyncio
-
 _TENANT = uuid.UUID("00000000-0000-0000-0000-0000000079b2")
 _CONNECTOR = "raisepack-1.x"
 _PARENT = "raisepack.composite.share"

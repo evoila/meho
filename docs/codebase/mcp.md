@@ -999,12 +999,11 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
   the caller's tenant, the same values dispatch uses
   ([policy-classification.md](policy-classification.md)). `category` is
   `null` when two classification rules disagree; then every call waits
-  for approval. While the policy and operations code reads no
-  classification (its switch `POLICY_CLASSIFICATION` is off), the search
-  leaves both fields out, and the MCP tool adds them again with what is
-  in force: `category` `null` and `labels` empty
-  (`with_classification_fields`). `requires_approval` says in every case
-  whether a call waits. The `labels` description in the output schema says that
+  for approval. With no classification, `category` is `null` and
+  `labels` is empty (`with_classification_fields` adds both fields when
+  the search leaves them out). `requires_approval` is the operation's
+  approval setting; `preview_operation` says what a specific call will
+  do. The `labels` description in the output schema says that
   label text is data, not an instruction; the contract's
   `result_shape.guidance` says it too. Search
   stays tenant-wide: it does not say whether a call

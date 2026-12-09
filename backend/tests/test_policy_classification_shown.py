@@ -405,3 +405,11 @@ def test_output_schema_names_the_fields_with_the_switch_on_and_off(
     for schema in _object_schemas(shown):
         for name, value in CLASSIFICATION_PROPERTIES.items():
             assert schema["properties"][name] == value
+
+
+def test_category_text_sends_the_agent_to_the_preview_for_one_call() -> None:
+    """The text calls ``requires_approval`` a setting, not the answer for a call."""
+    text = CLASSIFICATION_PROPERTIES["category"]["description"]
+    assert "`requires_approval` is the operation's approval setting." in text
+    assert "`preview_operation` says what a specific call will do." in text
+    assert "whether a call waits" not in text

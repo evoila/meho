@@ -734,29 +734,22 @@ operation that a file makes always wait:
 Answer: wait (today's checks decide)
 Who may approve: MEHO-Operators, MEHO-Admins (rule: default)
 Today: needs-approval: <today's reason>
-Policy evaluator (shadow): wait, same as today
-Decided by: floor token_runs_only_safe: wait (<rule text>)
-Floor: floor token_runs_only_safe: wait (<rule text>)
-Rules in order:
-  1. default person.token.caution: wait (risk level caution waits)
-  2. default always_wait: wait (the operation always waits) at file:classifications[1]
-  3. floor token_runs_only_safe: wait (<rule text>)
 Risk level: caution, always waits: yes, category: compute
   matched file:classifications[0]
   matched file:classifications[1]
 Not checked: idempotency_key, connector_resolution
 ```
 
-!!! note "The policy evaluator is off by default"
+!!! note "What explain prints"
 
-    The lines about the policy evaluator need the setting `CUSTOM_POLICY`
-    or `POLICY_ENGINE_SHADOW` (Helm `config.policy.engineShadow`). With either on, the evaluator works out its own answer next to today's checks, and
-    explain lists every rule it matched, in order. Only the `always_wait`
-    step carries a place in the policy file (for example
-    `file:classifications[1]`). The other classification entries that
-    match are listed under the classification (the `matched` lines).
-    Today's checks still decide. With the setting off, explain shows
-    today's answer only.
+    explain prints the answer of today's checks: the answer, who may
+    approve, today's reason, the risk level with the classification, and
+    the checks it did not ask. It prints no list of rules and no line
+    about the policy evaluator. Each classification entry that matches
+    the operation has one `matched` line with its place in the policy
+    (for example `file:classifications[1]`). With the setting
+    `CUSTOM_POLICY` on, a call that waits also gets the lines "May you
+    approve your own request".
 
 ## What an import does
 

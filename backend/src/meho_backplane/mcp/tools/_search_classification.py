@@ -23,7 +23,8 @@ CLASSIFICATION_PROPERTIES: Final[dict[str, Any]] = {
         "description": (
             "The operation's category, for example `network`. Null when MEHO "
             "applies no classification to the operation, or when two classification "
-            "rules disagree. `requires_approval` says whether a call waits for approval."
+            "rules disagree. `requires_approval` is the operation's approval setting. "
+            "`preview_operation` says what a specific call will do."
         ),
     },
     "labels": {

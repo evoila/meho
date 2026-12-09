@@ -25,10 +25,12 @@ a robot login or with the retired ``config.approvalAllowDelegatedDecision``.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
+from itertools import takewhile
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +39,10 @@ import yaml
 
 _CHART_DIR = Path(__file__).resolve().parents[2] / "deploy" / "charts" / "meho"
 _HOST = "meho.sandbox.test"
+
+#: What the install message and the values texts say about delete grants.
+_NO_NEW_DELETE_GRANT = "MEHO makes no new delete grant"
+_OLD_DELETE_GRANT_CLAIM = "may give a service principal"
 
 _BASE_OVERRIDES = [
     # Bring-your-own unless a test turns a built-in part on (#4047).
@@ -131,6 +137,21 @@ def test_enabled_renders_both_settings_and_warns(tmp_path: Path) -> None:
     notes = _render_notes(tmp_path, *_ON)
     assert "WARNING: sandbox mode is ON" in notes
     assert "disposable" in notes
+    assert _NO_NEW_DELETE_GRANT in " ".join(notes.split())
+    assert _OLD_DELETE_GRANT_CLAIM not in " ".join(notes.split())
+
+
+def test_the_values_texts_say_that_no_new_delete_grant_is_made() -> None:
+    """``values.yaml`` and the values schema say what the console does with a delete grant."""
+    schema = json.loads((_CHART_DIR / "values.schema.json").read_text(encoding="utf-8"))
+    lines = (_CHART_DIR / "values.yaml").read_text(encoding="utf-8").splitlines()
+    first = lines.index("sandboxMode:") + 1
+    paragraph = takewhile(lambda line: line.strip() != "#", lines[first:])
+    comment = " ".join(line.strip().lstrip("#").strip() for line in paragraph)
+    for text in (schema["properties"]["sandboxMode"]["description"], comment):
+        assert _NO_NEW_DELETE_GRANT in text
+        assert "does not list it" in text
+        assert _OLD_DELETE_GRANT_CLAIM not in text
 
 
 def test_confirm_host_must_equal_ingress_host() -> None:

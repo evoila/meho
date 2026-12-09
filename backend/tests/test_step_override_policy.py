@@ -45,14 +45,12 @@ from meho_backplane.operations.composite import (
     composite_resume_scope_var,
     enforce_subop_policy,
 )
-from meho_backplane.operations.governed_subops import (
-    register_governed_subops,
-    reset_governed_subop_registry,
-)
+from meho_backplane.operations.governed_subops import register_governed_subops
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.op_policy import apply_step_policy
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import get_settings
+from tests._step_lists import own_step_lists
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000005712")
 _FIX = {"product": "stepovr", "version": "1.x", "impl_id": "stepovr"}
@@ -85,9 +83,8 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.fixture
 def _step_lists() -> Iterator[None]:
-    reset_governed_subop_registry()
-    yield
-    reset_governed_subop_registry()
+    with own_step_lists():
+        yield
 
 
 def _switches(monkeypatch: pytest.MonkeyPatch, *, classification: bool, routing: bool) -> None:

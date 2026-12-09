@@ -58,8 +58,26 @@ Two layers, one source of truth:
   request. An agent, service or runner login gets it through
   `proposed_effect_for_agent`, the same as the MCP read tools: with the `env`
   names, without the `env` values (`_PERSON_ONLY_REST_CARD_OPS` in
-  `api/v1/approvals.py`). The REST answer for every other op is the stored
-  `proposed_effect`, for every caller.
+  `api/v1/approvals.py`).
+- **What the REST answer shows for the other ops**
+  (`_proposed_effect_for` in `api/v1/approvals.py`). A person's login reads
+  the stored `proposed_effect`, without the internal keys. An agent, service
+  or runner login reads:
+  - for `k8s.apply` and for each op that registered a text of what the call
+    does (`has_effect_sentence` in `operations/effect_sentence.py`): what the
+    MCP read tools return (`proposed_effect_for_agent`). For an op with a
+    text this is the generic params echo while `PREVIEW_TYPED_WRITES` is
+    off, and the card with the text (`what_it_does`) while it is on;
+  - for every other op: the stored `proposed_effect` without the
+    person-only keys (for example `credential_wait`), the internal keys
+    and each key whose switch is off (`without_person_only_effect_keys`).
+
+  These rules run first. After them, an operation can hide more details
+  for the reader (`card_for_reader` in `operations/platform_admin_card.py`).
+  The code has one such operation: the card of a `policy.apply` import for
+  the whole install hides the details of other tenants. Only a platform
+  admin who is a person, in a call of their own, reads them. Every other
+  reader gets the same keys without these details.
 
 The durable state is one `approval_request` row (table created by
 `backend/alembic/versions/0023_create_approval_request.py`, T4 #817).
@@ -3030,7 +3048,8 @@ for the person who asked, not a run. The code is in
   or ended with an error, the stored run result
   (`GET /api/v1/approvals/{id}/result`), the request view, and the same
   call without `reveal_secret`. A person's `reveal_secret: true` on a
-  plain read runs at once, with no approval, and says no-store too.
+  plain read, sent from a value page of the web console, runs at once,
+  with no approval, and says no-store too.
   Tests: `tests/test_approval_reveal_no_store.py`, `tests/test_ui_vault.py`,
   `tests/test_ui_operations.py`, `tests/test_ui_secret_values.py`,
   `tests/test_mcp_approved_secret_request.py`.
@@ -3145,7 +3164,8 @@ for the person who asked, not a run. The code is in
   - Every stored copy of the answer holds the fixed mark in place of the
     caller-only field. Tests: `tests/test_secret_broker_handoff.py`.
 - **Tied to the request.** Only the person who sent the request, in the
-  same tenant, may fetch (403 / 404). The stored params must still match
+  same tenant, may fetch. The value page answers `404` to anyone else.
+  The stored params must still match
   the stored hash (`reveal_params_changed`), and the usual checks of an
   approved run hold (same release, same target, same preview).
 - **MEHO keeps no value.** The run result stored on the request
@@ -3170,8 +3190,9 @@ for the person who asked, not a run. The code is in
   claim) for the fetch that won it, written in the same transaction as the
   claim, `already_used` for a fetch that lost it,
   `run_failed` when the run raised before the claim.
-- A refused fetch answers 409 with `detail` `reveal_<code>: <message>`.
-  Codes: `not_a_reveal`, `not_approved`, `already_used`,
+- A refused fetch shows its message on the value page and no value.
+  The `secret_value.web_console` audit row of the try names the code as
+  its `reason`. Codes: `not_a_reveal`, `not_approved`, `already_used`,
   `window_passed`, `params_changed`.
 
 ### Reading a long script, page by page
@@ -4063,7 +4084,8 @@ The per-op preview is opt-in via a builder registry in
   REST approvals API for a person. For an agent, service or runner login
   the REST API leaves out the top-level person-only keys (for example
   `credential_wait`, the line that says why a credential call waits), and
-  for `linux.script.run` and `k8s.apply` it gives the same view as the MCP
+  for `linux.script.run`, `k8s.apply` and each op with a text of what the
+  call does (`has_effect_sentence`) it gives the same view as the MCP
   tools (`api/v1/approvals.py::_proposed_effect_for`).
 - `register_platform_admin_card_filter(op_id, filter)`
   (`operations/platform_admin_card.py`, core only) names the parts of a

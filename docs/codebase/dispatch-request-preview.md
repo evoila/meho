@@ -97,10 +97,19 @@ sees, so it stays off until a before-and-after measurement shows it helps.
     `what_it_does` and `params_echo` (the params, with each default the
     call will use; `{}` for a call with no params). The text says what the
     call sends, what MEHO checks before it sends, and "MEHO cannot undo
-    this change." when the op declares `cannot_be_undone`. It promises
+    this change." when the op declares `cannot_be_undone`. The text of
+    `pfsense.route.static.add` shows the network address and the
+    description as MEHO sends them. A text that says only that MEHO refuses
+    the call (a `winsrv.localuser.set` with only a name, a
+    `mssql.backup.database` with a database name that MEHO does not take)
+    has no undo sentence. It promises
     nothing about what the target does later. The params go through the
     secret rule and the tenant's redaction rule first; the defaults are
-    built from that result. Nothing is read from the target. The approval
+    built from that result. The card of `mssql.backup.database` shows the
+    database name after these rules. It decides whether MEHO refuses the
+    name on the name as the caller wrote it, as the handler does
+    (`_backup_card` in `connectors/mssql/ops_backup.py`). Nothing is read
+    from the target. The approval
     request always holds this card. The agent gets it only while the
     switch is on. Off, the agent's preview and its read of the approval
     request (REST and MCP, list and single read) are the generic params

@@ -30,11 +30,11 @@ from meho_backplane.operations.governed_subops import (
     build_governed_subops_response,
     classify_subop_grantability,
     register_governed_subops,
-    reset_governed_subop_registry,
 )
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.templating import get_jinja_env, reset_templating_for_testing
 from tests._sandbox_mode_helpers import turn_sandbox_mode_off, turn_sandbox_mode_on
+from tests._step_lists import own_step_lists
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000004622")
 
@@ -181,9 +181,8 @@ def test_banner_counts_expiring_delete_grants(monkeypatch: pytest.MonkeyPatch) -
 
 @pytest.fixture(autouse=True)
 def _reset_subop_registry() -> Iterator[None]:
-    reset_governed_subop_registry()
-    yield
-    reset_governed_subop_registry()
+    with own_step_lists():
+        yield
 
 
 def test_classify_flags_delete_shaped_with_the_mode_on(monkeypatch: pytest.MonkeyPatch) -> None:

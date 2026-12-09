@@ -18,7 +18,7 @@ These tests fail when:
 * a tool text that names ``reveal_secret`` does not say the rule, under any
   mix of the switches that change a tool text;
 * the call flow guide, the answer to a call with ``async``, the texts of an
-  approved request or the texts of the two REST routes do not say the
+  approved request or the text of the REST call route do not say the
   rule, or name a way to a value outside the web console;
 * a text of ``vault.kv.read`` says that the values are always hidden, or
   that every call with the flag is refused;
@@ -47,7 +47,6 @@ from typing import Any, Final
 
 import pytest
 
-from meho_backplane.api.v1.approval_reveal import router as approval_reveal_router
 from meho_backplane.api.v1.operations import router as operations_router
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.vault import ops as vault_ops
@@ -78,10 +77,8 @@ _SOURCE: Final[Path] = Path(__file__).resolve().parents[2] / "src" / "meho_backp
 #: The published API description, made from the routes by ``make snapshot-openapi``.
 _PUBLISHED_API: Final[Path] = Path(__file__).resolve().parents[3] / "cli" / "api" / "openapi.json"
 
-#: The two REST routes whose text talks about ``reveal_secret``: the call
-#: route, and the route that once fetched an approved value.
+#: The REST route whose text talks about ``reveal_secret``: the call route.
 _CALL_ROUTE: Final[str] = "/api/v1/operations/call"
-_FETCH_ROUTE: Final[str] = "/api/v1/approvals/{request_id}/reveal"
 
 #: The home of the sentence.
 _HOME: Final[str] = "operations/reveal_console_only.py"
@@ -191,7 +188,6 @@ _NOT_A_PROMISE_PUBLISHED: Final[dict[str, str]] = {
 #: The switches that change a tool text about the flag.
 _TEXT_SWITCHES: Final[tuple[str, ...]] = (
     "MCP_SHORT_TOOL_TEXTS",
-    "MCP_REVEAL_FETCH",
     "MCP_OWN_REQUEST_STATUS",
     "MCP_RUN_APPROVED_REQUEST",
 )
@@ -505,9 +501,9 @@ def test_the_sentence_is_written_once_in_the_source() -> None:
 def test_the_published_api_description_holds_the_sentence_only_as_built() -> None:
     """Each published text with the words of the sentence has it word for word.
 
-    The texts are those of the two routes, and each is the text the route
-    has now. No docstring holds the sentence (the test above), so each of
-    them is built from the constant.
+    The one such text is that of the call route, and it is the text the
+    route has now. No docstring holds the sentence (the test above), so it
+    is built from the constant.
     """
     published = _published_api()
     with_the_words = {
@@ -516,14 +512,11 @@ def test_the_published_api_description_holds_the_sentence_only_as_built() -> Non
         if _RULE_WORDS in _one_line(text)
     }
 
-    assert sorted(with_the_words) == sorted(
-        f"paths/{route}/post/description" for route in (_CALL_ROUTE, _FETCH_ROUTE)
-    )
+    assert sorted(with_the_words) == [f"paths/{_CALL_ROUTE}/post/description"]
     for path, text in with_the_words.items():
         assert REVEAL_RULE_TEXT in text, path
         assert text.count(_RULE_WORDS) == 1, path
     assert _published_route_text(_CALL_ROUTE) == _route_text(operations_router, _CALL_ROUTE)
-    assert _published_route_text(_FETCH_ROUTE) == _route_text(approval_reveal_router, _FETCH_ROUTE)
 
 
 def test_every_form_is_built_from_the_sentence() -> None:
@@ -691,7 +684,6 @@ def _texts_as_sent() -> dict[str, str]:
     return {
         "the answer to an approve": approved_reveal._reveal_next_step(request, 15),
         "the refusal of run_approved_request": approved_reveal._is_a_reveal_text(request),
-        "the fetch route": _one_line(_route_text(approval_reveal_router, _FETCH_ROUTE)),
         "the call route": _one_line(_route_text(operations_router, _CALL_ROUTE)),
         **{f"vault.kv.read {name}": text for name, text in _vault_read_texts().items()},
     }
@@ -759,31 +751,9 @@ def test_the_call_route_text_names_denied_only_for_an_operation_that_takes_the_f
     assert "The answer is ``status" not in text
 
 
-def test_the_fetch_route_text_says_that_the_route_gives_no_value() -> None:
-    """The route refuses every fetch today, so its text promises no value."""
-    text = _one_line(_route_text(approval_reveal_router, _FETCH_ROUTE))
-
-    assert REVEAL_RULE_TEXT in text
-    assert "gives no secret value" in text
-    assert "409" in text
-    assert SHOW_VALUE_STEP in text
-    assert promises_a_value(text) == []
-
-
-def test_the_fetch_route_text_says_only_what_is_always_true() -> None:
-    """The refusal comes before the check of the approval.
-
-    So the route cannot know whether the approval was used or is too old.
-    Its text says that the fetch uses up nothing, and names the page that
-    shows whether the value can still be seen.
-    """
-    text = _one_line(_route_text(approval_reveal_router, _FETCH_ROUTE))
-
-    assert _STILL_USABLE.search(text) is None
-    assert "the fetch uses up nothing" in text
-    assert "shows whether the value can still be seen" in text
-    assert "(`/ui/secret-values/{request_id}`)" in text
-    assert _STILL_USABLE.search(_one_line(_published_route_text(_FETCH_ROUTE))) is None
+def test_the_published_api_description_has_no_route_that_fetches_a_value() -> None:
+    """No path of the published API description ends in ``/reveal``."""
+    assert [path for path in _published_api()["paths"] if path.endswith("/reveal")] == []
 
 
 def test_no_refusal_text_says_that_the_approval_is_still_usable() -> None:

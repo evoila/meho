@@ -4688,7 +4688,10 @@ are set, so an approve without a touch writes the same block as before.
 **Clean-up.** A loop that the app starts (`start_presence_challenge_cleanup`)
 first runs one minute after start (`FIRST_RUN_DELAY_SECONDS`), then once a
 day. So a deployment that restarts often still cleans the table. Each run
-deletes rows that were never used and are older than 14 days. Used rows
+deletes rows that were never used and are older than 14 days. While the
+setting is not `off`, the same run deletes the kept failed starts of
+requests that no longer wait (see "A touch that could not start" below).
+Used rows
 stay: the audit row names them by `challenge_id`. The table has no foreign
 key to the tenant, so rows of a deleted tenant stay until this clean-up
 removes them (used rows stay for good). The rows hold only hashes.
@@ -4708,7 +4711,7 @@ failed. `safe` and `caution` approvals do not change. With the setting
 the start. `/ready` shows the value as `approval_queue.presence_touch`.
 
 With the setting `off`, no touch starts and no touch that started before
-is accepted. The card address and the start give the normal approval
+is accepted. The card step and the start give the normal approval
 window, also for a card that was open before the setting went off. The
 way back answers `400`, like an unknown `state`, and approves nothing. A
 plain approve records no touch.
@@ -4743,7 +4746,7 @@ Templates: `approvals/_touch.html` (the card),
    where to add one (the account page of Keycloak), and uses "Approve
    without a passkey". That button is the normal approve.
 
-**Routes.** The three touch routes need the `operator` role
+**Routes.** The touch routes need the `operator` role
 (`require_ui_operator`), and so does the return from Keycloak. A
 `read_only` session gets `403` before MEHO reads the request, makes a
 challenge or saves a decision. No login group gives a `read_only` person
@@ -4751,9 +4754,9 @@ the right to approve, so nobody who can approve is refused.
 
 | Route | What it does |
 | --- | --- |
-| `GET /ui/approvals/{id}/touch` (htmx, from the approval window) | Makes the touch challenge (`start_touch`, channel `web`) and renders the card. A person who cannot approve the request now (may not approve, sign-in too old, request decided, not one of the two levels, setting off) gets the normal approval window and no challenge. |
-| `GET /ui/approvals/{id}/touch` (a page load) | The result page: the status of the request as stored, and one sentence about the touch from the audit row of the approve. It says "your" touch and "your" sign-in only to the person who approved (`reviewed_by`); another person of the tenant reads neutral words. It takes nothing from the address, so a changed query value changes nothing. A request with no recorded touch shows only its status. Makes no challenge. |
-| `POST /ui/approvals/{id}/touch/start` | Session, role and CSRF checked like every console POST that changes something (`ui/csrf.py`). Takes the `challenge_id` of the card. Sends the browser to Keycloak with the console client: `acr_values=meho-touch`, `nonce` = the binding hash, PKCE. It does not send `max_age=0` (that asks for the password again). A challenge that can no longer be used gets a new card with a new match code. A start that fails is kept on the server (see "A touch that could not start"). |
+| `POST /ui/approvals/{id}/touch` (from the approval window) | Session, role and CSRF checked like every console POST that changes something (`ui/csrf.py`). Takes the typed `reason` from the form body. Makes the touch challenge (`start_touch`, channel `web`) and renders the card. A person who cannot approve the request now (may not approve, sign-in too old, request decided, not one of the two levels, setting off) gets the normal approval window and no challenge. |
+| `GET /ui/approvals/{id}/touch` | The result page: the status of the request as stored, and one sentence about the touch from the audit row of the approve. It says "your" touch and "your" sign-in only to the person who approved (`reviewed_by`); another person of the tenant reads neutral words. It takes nothing from the address, so a changed query value changes nothing. A request with no recorded touch shows only its status. Makes no challenge. |
+| `POST /ui/approvals/{id}/touch/start` | Session, role and CSRF checked like every console POST that changes something (`ui/csrf.py`). Takes the `challenge_id` and the `reason` of the card from the form body. Sends the browser to Keycloak with the console client: `acr_values=meho-touch`, `nonce` = the binding hash, PKCE. It does not send `max_age=0` (that asks for the password again). A challenge that can no longer be used gets a new card with a new match code. A start that fails is kept on the server (see "A touch that could not start"). |
 | `GET /ui/auth/callback` | The return from Keycloak. It is the one return address the console client has in Keycloak, so the login and the touch share it. The server-side flow of the `state` says which one it is (`PendingFlow.touch`); a touch goes to `handle_touch_callback`. It checks the touch and saves no decision. |
 | `GET /ui/approvals/{id}/touch/finish?state=...` | The step that saves the decision (`finish_touch`), for the console session that started the touch. |
 
@@ -4840,18 +4843,66 @@ that a touch decided, and here the sign-in decided.
 Keycloak (Keycloak does not answer, its answer cannot be read, or the
 console has no login client), the card comes back with one sentence and
 the person can use "Approve without a passkey". MEHO keeps the failed
-start on the server, for the console session and the request
-(`touch_attempts.py`, in memory like the pending login flows, for one
-hour). The audit row of that approve then gets `presence_observe` with a
-`not_started_...` reason and the id of the challenge. So the audit tells
-an outage from a person who chose to approve without the touch. An
-approve with no `presence_observe` is one of two: "Approve without a
-passkey" with no failed start, or an in-order approve of a change
-ticket. A start that works drops the failed one.
+start in the database, for the console session and the request
+(`touch_attempts.py`, table `approval_presence_failed_start`, migration
+`0207`). So a restart of MEHO does not lose it, and every replica reads
+the same one. The audit row of that approve then gets `presence_observe`
+with a `not_started_...` reason and the id of the challenge. So the audit
+tells an outage from a person who chose to approve without the touch. An
+approve with no `presence_observe` is one of two, each with no failed
+start in the same console session: "Approve without a passkey", or an
+in-order approve of a change ticket. The in-order approve runs no touch
+of its own, but it names a failed start of its step from the approval
+window. A start that works drops the failed one.
+
+The row of a failed start:
+
+| Column | What it holds |
+|---|---|
+| `tenant_id`, `request_id` | The tenant and the approval request. |
+| `session_mark` | A keyed hash (HMAC-SHA256 with `UI_SESSION_ENCRYPTION_KEY`) of the console session id. The id itself is the value of the session cookie, so MEHO does not store it here. |
+| `challenge_id` | The touch challenge that could not start. Empty when there was none. |
+| `reason` | `not_started_keycloak_unavailable` or `not_started_not_configured`. A CHECK of the table refuses any other text. |
+| `created_at` | When the start failed. |
+
+The row holds no token, no code of the sign-in and no cookie. A new
+failed start of the same console session and request replaces the old
+row. The row goes in one of three ways:
+
+- A later start of the same session and request works.
+- An approve in the console commits: in the approval window, or in the
+  in-order run of a change ticket. The approve reads the row of its own
+  session and deletes every failed start of the request, in the same
+  transaction. A refused approve rolls back and keeps the rows.
+- The daily clean-up of the touch rows (`delete_unused_challenges`)
+  deletes the failed starts of every request that no longer waits:
+  approved over another way, rejected, withdrawn, ended, or gone. A
+  request waits while its status is `pending` and its deadline has not
+  passed. This is the rule of the approve path, which refuses a request
+  past its deadline also while the status still says `pending` (for
+  example with `APPROVAL_EXPIRY_ENABLED=false`).
+
+A failed start and an approve of one request take turns. Keeping a
+failed start, dropping it and the approve's read-and-delete each first
+take the row lock of the approval request (`SELECT ... FOR UPDATE`, the
+lock an approve takes). So with two tabs of one console session, or on
+two replicas, an approve never deletes a failed start that was kept
+after its own read: that failed start waits until the approve has
+committed.
+
+With the setting `off`, MEHO writes and reads no failed start, and the
+clean-up does not touch the table. A row from before stays until the
+setting is on again and the clean-up runs.
 
 Tests: `tests/test_ui_approvals_touch.py` (a fake Keycloak that signs
 ID tokens). `tests/test_ui_approvals_in_order.py` pins that the in-order
-approve runs no touch.
+approve runs no touch. `tests/test_ui_approvals_touch_failed_start.py`
+covers the kept failed start: after a restart, on the in-order approve,
+what the row holds, and when it goes.
+`tests/integration/test_approval_touch_failed_start_lock_pg.py` checks on
+PostgreSQL that a failed start and an approve take turns.
+`tests/integration/test_migration_0207_approval_presence_failed_start_pg.py`
+runs the migration forward and back on PostgreSQL with rows.
 
 ## Catalog `safety_level` on every envelope (#1855)
 

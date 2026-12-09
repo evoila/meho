@@ -124,7 +124,7 @@ async def test_the_run_stores_nothing_when_the_switch_is_not_the_same_as_on_the_
     at_ask: bool,
     at_run: bool,
 ) -> None:
-    """Planned without the list of what runs at once, the run must not store, and back."""
+    """Planned with the switch in another state than at the run, the run must not store."""
     _switch(monkeypatch, True)
     await h.setup_ops(embedding)
     await a.set_limit("dangerous")
@@ -141,7 +141,8 @@ async def test_the_run_stores_nothing_when_the_switch_is_not_the_same_as_on_the_
         card = request.proposed_effect["preview"]
         assert card.get("planned_with_custom_policy") is (True if at_ask else None)
         assert [item["entry"]["name"] for item in card["diff"]["agents"]["removed"]] == ["helper"]
-        assert ("runs_at_once" in card["diff"]) is at_ask
+        # The list shows with any state of the switch: the gate reads the rules either way.
+        assert "runs_at_once" in card["diff"]
         _switch(monkeypatch, at_run)
         clicked = await h.console_approve(
             client, key, request.id, sub="tenant-admin-b", platform_admin=False

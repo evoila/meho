@@ -329,6 +329,35 @@ func TestDiffPrintsTheRuleChangesAndWhatRunsAtOnceForEachRole(t *testing.T) {
 	}
 }
 
+func TestDiffPrintsTheNoteOfAnOperationThatRunsAtOnce(t *testing.T) {
+	const note = "It can start to run in an ordinary realm when the target's risk level allows it. " +
+		"In a protected realm (MEHO's own login realm, master, the admin realm of the target) " +
+		"it waits for a person."
+	var got seen
+	srv := server(t, 200, `{"preview":true,"ok":true,"scope":"tenant","mistakes":[],"warnings":[],`+
+		`"no_change":false,"file_sha256":"a","based_on":"b","diff":{`+
+		`"agents":{"added":[{"entry":{"name":"tools","caller":"personal_agent"}}],`+
+		`"changed":[],"removed":[]},`+
+		`"runs_at_once":{"Reader":[],"Operator":[],"Admin":[`+
+		`{"connector_id":"keycloak-admin-26.x","op_id":"keycloak.group.create",`+
+		`"risk":"dangerous","rule":"tenant_rule:tools","note":"`+note+`"},`+
+		`{"connector_id":"keycloak-admin-26.x","op_id":"keycloak.group.list",`+
+		`"risk":"caution","rule":"tenant_rule:tools"}]},"operations_changed":0}}`, &got)
+	stdout, stderr, err := run(t, "diff", writeFile(t), "--backplane", srv.URL)
+	if err != nil {
+		t.Fatalf("diff: %v; stderr=%s", err, stderr)
+	}
+	want := "runs at once for Admin: keycloak-admin-26.x keycloak.group.create " +
+		"(dangerous, tenant_rule:tools)\n  note: " + note + "\n" +
+		"runs at once for Admin: keycloak-admin-26.x keycloak.group.list (caution, tenant_rule:tools)\n"
+	if !strings.Contains(stdout, want) {
+		t.Errorf("stdout lacks %q:\n%s", want, stdout)
+	}
+	if strings.Count(stdout, "  note: ") != 1 {
+		t.Errorf("want one note line:\n%s", stdout)
+	}
+}
+
 func TestDiffOfAFileThatChangesNoRulePrintsNoRuleLine(t *testing.T) {
 	var got seen
 	srv := server(t, 200, `{"preview":true,"ok":true,"scope":"tenant","mistakes":[],"warnings":[],`+

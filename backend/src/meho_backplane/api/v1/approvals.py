@@ -169,6 +169,7 @@ from meho_backplane.operations.approval_queue import (
     is_self_approval,
     load_approve_policy,
     read_approval_result,
+    reader_refusal_rule,
     record_approval_step_event,
     reject_request,
     resume_dispatch_after_approval,
@@ -244,6 +245,23 @@ def _require_human_approver(operator: Operator = Depends(verify_jwt_and_bind)) -
 #: (list / show / result) keep ``require_approvals_access`` alone so a
 #: service principal's approval bridge can still list the queue.
 _require_human = Depends(_require_human_approver)
+
+
+async def _note_reader_rule(operator: Operator = Depends(verify_jwt_and_bind)) -> None:
+    """Name the approve rule on the audit row when a Reader tries to decide.
+
+    The route check refuses a Reader before the approve rule runs
+    (:func:`~meho_backplane.auth.rbac.require_approvals_access`). The audit
+    row of the attempt still names the rule that refuses a Reader, as
+    ``approval_rule``. An ``async def``, so the key reaches the audit row.
+    """
+    rule = reader_refusal_rule(operator)
+    if rule is not None:
+        structlog.contextvars.bind_contextvars(audit_approval_rule=rule)
+
+
+#: The dependencies of the three decision routes (approve, reject, decide).
+_DECISION_ROUTE_CHECKS = [_require_human, Depends(_note_reader_rule)]
 
 #: Approve-only proof that a person is present (#3979, #5515): the token must
 #: come from a fresh approval sign-in, else ``401`` with the RFC 9470
@@ -1457,7 +1475,7 @@ async def _record_approval_decision(
 @router.post(
     "/{request_id}/approve",
     response_model=ApproveResponseBody,
-    dependencies=[_require_human],
+    dependencies=_DECISION_ROUTE_CHECKS,
 )
 async def approve_approval_request(
     request_id: Annotated[uuid.UUID, Path()],
@@ -1565,7 +1583,7 @@ async def approve_approval_request(
 @router.post(
     "/{request_id}/reject",
     response_model=RejectResponseBody,
-    dependencies=[_require_human],
+    dependencies=_DECISION_ROUTE_CHECKS,
 )
 async def reject_approval_request(
     request_id: Annotated[uuid.UUID, Path()],
@@ -1579,6 +1597,8 @@ async def reject_approval_request(
     * 200 — rejected successfully.
     * 403 — caller lacks approvals-plane access (neither ``operator`` role
       nor the ``approver`` capability, #3243).
+    * 403 — the one approve rule does not let the caller's role decide the
+      request at its level. The request stays pending.
     * 404 — request not found (or belongs to another tenant).
     * 409 — request is already decided.
     * 422 — a reason over 2000 characters, or a delegated reason
@@ -1610,10 +1630,17 @@ async def reject_approval_request(
             status_code=http_status.HTTP_404_NOT_FOUND,
             detail="approval_request_not_found",
         ) from exc
+    except ApprovalGroupForbiddenError as exc:
+        raise _approval_group_http_error(exc) from exc
     except UnauthorizedApprovalError as exc:
         raise HTTPException(
             status_code=http_status.HTTP_403_FORBIDDEN,
             detail="insufficient_role",
+        ) from exc
+    except SelfApprovalForbiddenError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN,
+            detail=f"self_approval_forbidden: {exc}",
         ) from exc
     except ApprovalRequestAlreadyDecidedError as exc:
         raise HTTPException(
@@ -2032,7 +2059,7 @@ class DecideResponseBody(BaseModel):
 @router.post(
     "/{request_id}/decide",
     response_model=DecideResponseBody,
-    dependencies=[_require_human],
+    dependencies=_DECISION_ROUTE_CHECKS,
     responses={
         http_status.HTTP_202_ACCEPTED: {
             "model": DecideAcceptedBody,

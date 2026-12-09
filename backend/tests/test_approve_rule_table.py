@@ -10,7 +10,9 @@ own agent's, any agent's, another person's, nobody known behind it). Each
 cell is approved in the web console and over REST, as the command line
 does, and the ``may_approve`` field of the approvals list gives the same
 answer. The decision audit row of an approve names the rule, the approver's
-role and relation, and the kind of caller.
+role and relation, and the kind of caller. A refused attempt leaves the
+request pending and writes no decision row; the audit row of the attempt
+names the rule that refused and the kind of caller.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ from tests._approve_rule_helpers import (
     TENANT,
     Approver,
     approve_env,
+    attempt_row,
     decision_row,
     park,
     status_of,
@@ -49,8 +52,24 @@ _RULE: Final[dict[str, str]] = {
     "Platform Admin": "approve:admin_all",
 }
 
+#: The rule of the approve rule that refuses each role in the default table.
+_REFUSED_RULE: Final[dict[str, str]] = {
+    "Reader": "approve:reader_never",
+    "Operator": "approve:operator_up_to_dangerous",
+}
+
 #: The kind of caller the decision row names for each door.
 _CALLER_KIND: Final[dict[str, str]] = {"console": "person", "rest": "personal_agent"}
+
+
+def _assert_refused_attempt(request_id: uuid.UUID, door: str, rule: str) -> None:
+    """The request waits, no decision row exists, and the attempt's row names *rule*."""
+    assert status_of(request_id) == "pending"
+    assert decision_row(request_id) is None
+    attempt = attempt_row(request_id, door)
+    assert attempt is not None
+    assert attempt.caller_kind == _CALLER_KIND[door]
+    assert attempt.payload["approval_rule"] == rule
 
 
 @pytest.fixture
@@ -117,7 +136,7 @@ def test_each_cell_of_the_approve_table_through_each_door(
     assert status_of(request_id) == ("approved" if yes else "pending"), response.text
     row = decision_row(request_id)
     if not yes:
-        assert row is None
+        _assert_refused_attempt(request_id, door, _REFUSED_RULE[role])
         return
     assert row is not None
     assert row.caller_kind == _CALLER_KIND[door]
@@ -149,11 +168,14 @@ def test_a_stricter_level_entry_asks_for_an_admin_at_dangerous(
     approver = Approver(role)
     assert approver.listed_may_approve(request_id) is yes
     approver.approve(door, request_id)
-    assert status_of(request_id) == ("approved" if yes else "pending")
+    if not yes:
+        _assert_refused_attempt(request_id, door, "approve:stricter_level")
+        return
+    assert status_of(request_id) == "approved"
     row = decision_row(request_id)
-    assert (row is not None) is yes
-    if row is not None:
-        assert row.payload["approval_rule"] == "approve:stricter_level"
+    assert row is not None
+    assert row.caller_kind == _CALLER_KIND[door]
+    assert row.payload["approval_rule"] == "approve:stricter_level"
 
 
 @pytest.mark.usefixtures("env")
@@ -167,7 +189,14 @@ def test_an_operation_entry_asks_for_its_role(door: str, role: str, yes: bool) -
     approver = Approver(role)
     assert approver.listed_may_approve(request_id) is yes
     approver.approve(door, request_id)
-    assert status_of(request_id) == ("approved" if yes else "pending")
+    if not yes:
+        _assert_refused_attempt(request_id, door, "approve:stricter_operation")
+        return
+    assert status_of(request_id) == "approved"
+    row = decision_row(request_id)
+    assert row is not None
+    assert row.caller_kind == _CALLER_KIND[door]
+    assert row.payload["approval_rule"] == "approve:stricter_operation"
 
 
 # -- named cases -----------------------------------------------------------------

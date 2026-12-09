@@ -9,7 +9,8 @@ the person who approves both see it.
 
 An operation that declares all nine facts is covered by its level in
 force, the check a request passes
-(:func:`~meho_backplane.operations.service_grants.cover_refusal_by_level`).
+(:func:`~meho_backplane.operations.service_grants.cover_refusal_by_level`),
+with the target the entry names, resolved in the tenant of the request.
 It gets a note when that check refuses it now, for example after a raise
 of its level. An operation that leaves out a fact keeps the class rule: a
 run approval never covers one that reads, writes or makes a credential. A
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
+from typing import Any
 
 from meho_backplane.operations.attribute_rules import leaves_out_a_fact
 from meho_backplane.operations.credential_read import has_credential_read_floor
@@ -66,8 +68,10 @@ async def wait_notes(
         )
         stored_class = getattr(descriptor, "op_class", None) if descriptor is not None else None
         if descriptor is not None and not leaves_out_a_fact(descriptor):
+            # With the target the entry names, so its "high risk" mark counts.
+            target = await _named_target(tenant_id, entry)
             reason = await cover_refusal_by_level(
-                tenant_id, entry.op_id, descriptor, cover="run approval"
+                tenant_id, entry.op_id, descriptor, target, cover="run approval"
             ) or _reveal_note(entry.op_id, stored_class)
         else:
             reason = _wait_reason(entry.op_id, stored_class)
@@ -82,6 +86,17 @@ async def wait_notes(
             )
         )
     return notes
+
+
+async def _named_target(tenant_id: uuid.UUID, entry: RunApprovalEntry) -> Any:
+    """The target *entry* names, resolved in *tenant_id*; ``None`` when it names or finds none."""
+    if entry.target_id is None:
+        return None
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.targets.resolver import resolve_target_by_id
+
+    async with get_sessionmaker()() as session:
+        return await resolve_target_by_id(session, tenant_id, entry.target_id)
 
 
 def _wait_reason(op_id: str, stored_class: str | None) -> str | None:

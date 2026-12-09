@@ -14,8 +14,9 @@
    also follows the rules on who the change is for (``grant_refusal``).
 5. The one approve rule
    (:func:`~meho_backplane.policy.approve_rule.may_approve`), with the
-   person's role in the tenant, the level and the relation to the request.
-   This module only asks it.
+   person's role in the tenant, the level, the relation to the request and
+   the stricter entries of the stored policy files that the decision
+   loaded (:attr:`ApprovalAsk.stricter`). This module only asks it.
 6. The role floor of the operation.
 
 It does not check what the approve checks at the moment of the click: the
@@ -32,7 +33,7 @@ from dataclasses import dataclass
 
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.operations.role_floors import role_floor_denial
-from meho_backplane.policy.approvals_part import Role
+from meho_backplane.policy.approvals_part import Role, Stricter
 from meho_backplane.policy.approve_rule import Relation
 from meho_backplane.policy.approve_rule import may_approve as approve_rule
 from meho_backplane.policy.evaluate import Asker, RuleRef, RuleSource
@@ -64,6 +65,9 @@ class ApprovalAsk:
     people_behind: frozenset[str] = frozenset()
     #: A machine login asked and MEHO knows nobody behind it.
     requester_unknown: bool = False
+    #: The stricter entries of the stored policy files for this request, as
+    #: the decision loaded them. ``None`` asks the default table only.
+    stricter: Stricter | None = None
 
 
 def _no(rule_id: str, text: str, *, source: RuleSource = "default") -> tuple[bool, RuleRef]:
@@ -122,7 +126,7 @@ def _group_rule(asker: Asker, ask: ApprovalAsk) -> tuple[bool, RuleRef]:
     if ask.grant_refusal is not None:
         return _no("grant_change", ask.grant_refusal, source="floor")
     risk, relation = ask.risk or "destructive", _relation(asker, ask)
-    answer = approve_rule(_role(asker), risk, relation=relation)
+    answer = approve_rule(_role(asker), risk, relation=relation, stricter=ask.stricter)
     return answer.yes, RuleRef(source="default", rule_id=answer.rule, text=answer.rule)
 
 

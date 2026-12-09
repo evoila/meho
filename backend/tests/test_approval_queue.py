@@ -64,6 +64,7 @@ from meho_backplane.operations.approval_handoff import (
     consume as consume_handoff,
 )
 from meho_backplane.operations.approval_queue import (
+    ApprovalGroupForbiddenError,
     ApprovalNotFoundError,
     ApprovalRequestAlreadyDecidedError,
     ApprovalRequestExpiredError,
@@ -343,6 +344,7 @@ async def test_credential_write_terminal_state_discards_handoff(
         params=params,
         params_hash=compute_params_hash(params),
         expires_at=datetime.now(UTC) - timedelta(seconds=1) if terminal == "expired" else None,
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     await session.commit()
 
@@ -1218,6 +1220,7 @@ async def test_reject_request_flips_status(session: AsyncSession) -> None:
         target=None,
         params=params,
         params_hash=params_hash,
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     await session.commit()
 
@@ -1245,6 +1248,7 @@ async def test_reject_request_writes_decision_audit_row(session: AsyncSession) -
         target=None,
         params=params,
         params_hash=params_hash,
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     await session.commit()
 
@@ -1280,6 +1284,7 @@ async def test_reject_request_raises_on_already_decided(session: AsyncSession) -
         target=None,
         params=params,
         params_hash=params_hash,
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     await session.commit()
 
@@ -1386,8 +1391,8 @@ def test_check_reviewer_role_admits_human_operator() -> None:
 
 
 @pytest.mark.asyncio
-async def test_read_only_with_approver_can_reject(session: AsyncSession) -> None:
-    """A ``read_only`` reviewer carrying ``approver`` may reject (#3243)."""
+async def test_read_only_with_approver_cannot_reject(session: AsyncSession) -> None:
+    """A Reader rejects nothing, also with the ``approver`` flag: the approve rule decides."""
     owner_op = _make_operator(sub="agent-requester")
     params = {"name": "test"}
     params_hash = compute_params_hash(params)
@@ -1400,6 +1405,7 @@ async def test_read_only_with_approver_can_reject(session: AsyncSession) -> None
         target=None,
         params=params,
         params_hash=params_hash,
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     await session.commit()
 
@@ -1407,10 +1413,12 @@ async def test_read_only_with_approver_can_reject(session: AsyncSession) -> None
         sub="approve-only-principal", role=TenantRole.READ_ONLY, approver=True
     )
     async with get_sessionmaker()() as s2:
-        decided = await reject_request(s2, pending.id, operator=approver_op)
-        await s2.commit()
-    assert decided.status == ApprovalRequestStatus.REJECTED.value
-    assert decided.reviewed_by == "approve-only-principal"
+        with pytest.raises(ApprovalGroupForbiddenError, match="approve:reader_never"):
+            await reject_request(s2, pending.id, operator=approver_op)
+    async with get_sessionmaker()() as fresh:
+        row = await fresh.get(ApprovalRequest, pending.id)
+    assert row is not None
+    assert row.status == ApprovalRequestStatus.PENDING.value
 
 
 @pytest.mark.asyncio
@@ -1539,13 +1547,10 @@ async def test_self_approval_allowed_under_break_glass(
 
 
 @pytest.mark.asyncio
-async def test_self_reject_is_always_allowed(session: AsyncSession) -> None:
-    """An operator may reject (withdraw) their own request regardless of config.
-
-    Reject is unguarded — withdrawing one's own pending request is never
-    a privilege escalation, so the self-approval guard does not apply to
-    :func:`reject_request`.
-    """
+async def test_a_person_rejects_their_own_request_that_they_may_approve(
+    session: AsyncSession,
+) -> None:
+    """An Operator rejects their own ``caution`` request: the approve rule lets them decide it."""
     requester = _make_operator(sub="solo-operator", role=TenantRole.OPERATOR)
     params = {"name": "test"}
     params_hash = compute_params_hash(params)
@@ -1558,6 +1563,7 @@ async def test_self_reject_is_always_allowed(session: AsyncSession) -> None:
         target=None,
         params=params,
         params_hash=params_hash,
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
     )
     await session.commit()
 

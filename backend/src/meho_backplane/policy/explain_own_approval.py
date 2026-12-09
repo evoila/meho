@@ -82,20 +82,27 @@ def request_of_call(
     descriptor: EndpointDescriptor,
     connector_id: str,
     approvers: Approvers,
+    level_in_force: str | None = None,
 ) -> ApprovalRequest:
     """The request that *asker*'s call of *descriptor* would store, built in memory.
 
     The fields the approve checks read, set as the park sets them
     (:func:`~meho_backplane.operations.approval_queue.create_pending_request`).
+    The card holds the two levels as the dispatcher stamps them
+    (:func:`~meho_backplane.operations.dispatcher.stamp_card_levels`):
+    *level_in_force*, the level the call decision worked out, in
+    ``safety_level``, and the level of the operation's own row in
+    ``registered_level``. So the approve rule is asked at the level in
+    force, as at the real approve.
     The call has no parameters, as every explain question. *approvers* are
     the groups the routing gives the call; the park stores them only while
     routing is on, and never for a change of rights. Call it with the
     call's actor bound, as the call has it.
     """
-    effect: dict[str, object] = {
-        "safety_level": descriptor.safety_level,
-        "registered_level": descriptor.safety_level,
-    }
+    from meho_backplane.operations.dispatcher import stamp_card_levels
+
+    effect: dict[str, object] = {}
+    stamp_card_levels(effect, descriptor.safety_level, level_in_force)
     if waits_only_for_token_call(asker, descriptor):
         effect["waits_because"] = TOKEN_CALL_WAIT
     request = ApprovalRequest(
@@ -129,11 +136,14 @@ def own_approval_view(
     connector_id: str,
     approvers: Approvers,
     policy: ApprovePolicy,
+    level_in_force: str | None = None,
 ) -> ExplainOwnApproval | None:
     """Whether *asker* may approve the request of their own call; ``None`` with the switch off.
 
     Call it only for a call that waits. *policy* is the pair of policy
     files explain decides with (the stored ones, or a file's).
+    *level_in_force* is the level the call decision worked out; the
+    approve rule is asked at it.
     A question with groups unbinds the hosted agent of the caller's run,
     as for the rest of the answer (*me* is ``False``).
     """
@@ -148,7 +158,7 @@ def own_approval_view(
         return ExplainOwnApproval.of(web=None, web_reason=reason, token=None, token_reason=reason)
     actor = {} if me else {ACTOR_SUB_KEY: None}
     with structlog.contextvars.bound_contextvars(**actor):
-        request = request_of_call(asker, descriptor, connector_id, approvers)
+        request = request_of_call(asker, descriptor, connector_id, approvers, level_in_force)
     answers: dict[str, tuple[bool, tuple[str, str]]] = {}
     for way, web in (("web", True), ("token", False)):
         login = asker.model_copy(update={"web_session": web})

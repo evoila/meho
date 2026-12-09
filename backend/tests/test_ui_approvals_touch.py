@@ -635,6 +635,27 @@ def test_an_operator_and_an_admin_pass_the_role_check_of_the_touch_routes(
         assert touch.client.get(f"/ui/approvals/{touch.rid}/touch").status_code == 200
 
 
+def test_a_platform_admin_in_the_reader_group_passes_the_role_check_of_the_touch_routes() -> None:
+    """A platform admin counts as the highest role in every tenant, whatever their group there.
+
+    The role check of the console lets them in, and the approve rule lets
+    them approve the ``destructive`` request, so the touch card is shown.
+    """
+    touch = _Touch(level="destructive")
+    reader_group = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB, role=TenantRole.READ_ONLY)
+    touch.operator = reader_group.model_copy(update={"platform_admin": True})
+
+    card = touch.card()
+
+    assert card.status_code == 200, card.text
+    assert 'data-testid="approval-touch-card"' in card.text
+    (challenge,) = _challenges()
+    assert _match_code(card.text) == challenge.match_code
+    with respx.mock(assert_all_called=False), touch.signed_in():
+        assert touch.client.get(f"/ui/approvals/{touch.rid}/touch").status_code == 200
+    assert touch.start(challenge.id).status_code != 403
+
+
 # ---------------------------------------------------------------------------
 # The start: the request to Keycloak
 # ---------------------------------------------------------------------------

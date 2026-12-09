@@ -541,13 +541,17 @@ class Operator(BaseModel):
         return in_a_self_approval_group and self.tenant_chosen and is_human_principal(self)
 
     @property
-    def approval_tenant_role(self) -> TenantRole:
-        """The role this person approves with in the current tenant.
+    def effective_tenant_role(self) -> TenantRole:
+        """The role every tenant role check reads for this caller.
 
-        A platform admin approves as the highest role, ``tenant_admin``, in
+        A platform admin counts as the highest role, ``tenant_admin``, in
         every tenant, whatever their role group there is. Every other
-        caller approves with :attr:`tenant_role`. Their own request still
-        follows the approve rule for one's own request.
+        caller has :attr:`tenant_role`. The one place of this rule: the
+        shared role check of the REST routes
+        (:func:`~meho_backplane.auth.rbac.require_role`), the role check of
+        the web console, the approve and the reject of a waiting request,
+        and the run after an approval all read it. A person's own request
+        still follows the approve rule for one's own request.
         """
         if self.platform_admin and self.tenant_chosen and is_human_principal(self):
             return TenantRole.TENANT_ADMIN

@@ -176,8 +176,11 @@ def approve_right(
     answer next to it and logs a difference
     (:func:`~meho_backplane.policy.shadow.shadow_approval`).
     """
-    right = _right(operator, request, policy or ApprovePolicy(), check_pending=True)
-    shadow_approval(operator, request, today=right.may_approve)
+    policy = policy or ApprovePolicy()
+    right = _right(operator, request, policy, check_pending=True)
+    shadow_approval(
+        operator, request, today=right.may_approve, stricter=policy.stricter(request.op_id)
+    )
     return right
 
 

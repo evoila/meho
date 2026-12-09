@@ -28,6 +28,8 @@ from fastapi.testclient import TestClient
 
 from meho_backplane.auth.delegation import ACTOR_SUB_KEY
 from meho_backplane.auth.operator import PrincipalKind, TenantRole
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import TenantPolicy
 from meho_backplane.main import app
 from meho_backplane.operations._preview import (
     _PREVIEW_BUILDERS,
@@ -41,7 +43,10 @@ from meho_backplane.operations.approval_rights import (
     ApproveRightReason,
     approve_right,
 )
+from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.operations.grant_approval import register_rights_change_op
+from meho_backplane.operations.typed_register import register_typed_operation
+from meho_backplane.policy.document import document_of, parse_policy_file
 from meho_backplane.policy.explain import CallQuestion, explain_call
 from meho_backplane.settings import get_settings
 
@@ -57,6 +62,7 @@ from ._own_approval_cases import (
     OPS,
     SAFE_MARKED,
     SERVICE,
+    TENANT,
     Caller,
     Row,
     agrees,
@@ -302,6 +308,68 @@ def test_a_reader_cannot_ask_for_themselves(
         resp = reader.post(client, key, op("caution"))
     assert resp.status_code == 403, resp.text
     assert resp.json()["detail"] == "insufficient_role"
+
+
+async def _no_op(target: Any, params: dict[str, Any]) -> dict[str, Any]:
+    del target, params
+    return {}
+
+
+async def _store_stricter_dangerous() -> None:
+    """The tenant's policy file asks for an Admin at ``dangerous``."""
+    parsed = parse_policy_file(b"policy: v1\napprovals:\n  levels:\n    dangerous: Admin\n")
+    model = parsed.model
+    assert model is not None, parsed.mistakes
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(TenantPolicy(tenant_id=TENANT, document=document_of(model), set_by_sub="a"))
+
+
+@pytest.mark.asyncio
+async def test_the_part_asks_the_approve_rule_at_the_level_in_force(
+    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``caution`` operation that leaves out a fact and takes an address waits at ``dangerous``.
+
+    With a stored entry that asks for an Admin at ``dangerous``, the approve
+    refuses an Operator. The part says the same, with the same reason: it
+    asks at the level in force of the call, not at the row's own level.
+    """
+    switches(monkeypatch, CUSTOM_POLICY="true")
+    marked = op("caution-with-address")
+    await register_typed_operation(
+        product="demo",
+        version="1.x",
+        impl_id="demo",
+        op_id=marked,
+        handler=_no_op,
+        summary="Fixture operation.",
+        description="Fixture operation that sends a request to an address the caller gives.",
+        parameter_schema={
+            "type": "object",
+            "properties": {"url": {"type": "string", CALLER_ADDRESS_MARKER: True}},
+        },
+        group_key="compute",
+        when_to_use="Fixture group.",
+        safety_level="caution",
+        embedding_service=embedding,
+    )
+    await _store_stricter_dangerous()
+    key = make_rsa_keypair("kid-ownappr-level-in-force")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        operator, admin = await _rows(client, key, (OPERATOR_TOKEN, ADMIN_TOKEN), (marked,))
+
+    assert operator.request_id is not None
+    card = (await stored(operator.request_id)).proposed_effect
+    assert (card["safety_level"], card["registered_level"]) == ("dangerous", "caution")
+    assert agrees(operator) == []
+    assert agrees(admin) == []
+    assert operator.own is not None
+    assert (operator.own["web"], operator.own["token"]) == (False, False)
+    assert "approve:stricter_level" in operator.own["web_reason"]
+    assert "dangerous" in operator.own["web_reason"]
+    assert admin.own is not None
+    assert (admin.own["web"], admin.own["token"]) == (True, True)
 
 
 @pytest.mark.asyncio

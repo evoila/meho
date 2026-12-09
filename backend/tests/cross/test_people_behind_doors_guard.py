@@ -87,14 +87,18 @@ def test_the_single_request_doors_reach_the_shared_check() -> None:
     assert "_right" in _calls(approval_rights.approve_right_any_status)
     assert "_check_approver_group" in _calls(approval_rights._right)
     shared = _calls(approval_queue._check_approver_group)
-    assert {"check_rights_change_approval", "approval_relation", "may_approve"} <= shared
+    assert {"check_rights_change_approval", "_check_approve_rule"} <= shared
+    assert "_check_approve_rule" in _calls(approval_queue.reject_request)
+    assert {"approval_relation", "may_approve"} <= _calls(approval_queue._check_approve_rule)
     relation = _calls(approval_queue.approval_relation)
     assert {"is_person_behind", "people_behind_unknown"} <= relation
 
 
 def test_the_run_approval_door_reaches_the_check() -> None:
     assert "_check_approver_group" in _calls(run_approvals.RunApprovalService.approve)
-    assert {"_relation", "may_approve"} <= _calls(run_approvals._check_approver_group)
+    assert "_check_approve_rule" in _calls(run_approvals._check_approver_group)
+    assert "_check_approve_rule" in _calls(run_approvals.RunApprovalService.revoke)
+    assert {"_relation", "may_approve"} <= _calls(run_approvals._check_approve_rule)
     assert {"is_person_behind", "people_behind_unknown"} <= _calls(run_approvals._relation)
 
 

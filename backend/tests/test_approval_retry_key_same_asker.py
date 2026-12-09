@@ -385,7 +385,9 @@ async def test_a_request_with_a_linked_key_refuses_another_call(
     second = await _park(_agent())
     assert second.id != first.id
     async with get_sessionmaker()() as session:
-        await approval_queue_module.reject_request(session, first.id, operator=_person("reviewer"))
+        # The stored test request has no level on its card, so only an Admin may reject it.
+        admin = _person("reviewer", TenantRole.TENANT_ADMIN)
+        await approval_queue_module.reject_request(session, first.id, operator=admin)
         await session.commit()
 
     _behind(monkeypatch, {"agent:nightly": ["person-c"]})

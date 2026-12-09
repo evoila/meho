@@ -271,6 +271,78 @@ async def whole_run(
     return await dispatch_child(connector_id=h.CONNECTOR_ID, op_id=_CAUTION_CHILD.op_id, params={})
 
 
+async def _require_whole_approval(op_id: str) -> None:
+    """Make every call of the multi-step operation *op_id* wait for approval as a whole."""
+    async with get_sessionmaker()() as s:
+        await s.execute(
+            update(EndpointDescriptor)
+            .where(EndpointDescriptor.op_id == op_id)
+            .values(requires_approval=True)
+        )
+        await s.commit()
+
+
+async def _approve_and_resume_whole_run(op_id: str, caller: Operator) -> tuple[Any, UUID]:
+    """*caller* starts the run, another person approves it as a whole, and it runs again."""
+    first = await h.run(op_id, caller)
+    assert first.status == "awaiting_approval", first.error
+    approved = await h.approve(UUID(first.extras["approval_request_id"]), sub=c.APPROVER_SUB)
+    resumed = await resume_dispatch_after_approval(
+        operator=c.token_approver(), request=approved, params=None
+    )
+    assert resumed.status == "awaiting_approval", resumed.error
+    return resumed, approved.id
+
+
+async def _assert_the_starter_approves_as_their_own(own: ApprovalRequest, caller: Operator) -> None:
+    """The waiting request names the starter, so the starter's approve is of their own request."""
+    assert own.op_id == _CAUTION_CHILD.op_id
+    assert own.principal_sub == caller.sub
+    approved = await _approve(own.id, caller)
+    assert approved.status == "approved"
+    assert approved.reviewed_by == caller.sub
+    [decision] = [
+        row.payload
+        for row in await h.rows("approval.decision")
+        if row.payload.get("approval_request_id") == str(own.id)
+    ]
+    assert decision["approver_relation"] == "own"
+    assert decision["self_approved"] is True
+    assert decision["approval_rule"] == "approve:operator_up_to_dangerous"
+
+
+async def test_child_of_a_run_approved_as_a_whole_belongs_to_its_starter(
+    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock, session: AsyncSession
+) -> None:
+    """The run waits as a whole; after its approval the child's request names the starter."""
+    c.switch(monkeypatch, on=False)
+    await c.register(session, stub_embedding_service, _CAUTION_CHILD, child=True)
+    await h.register_composite(session, _WHOLE_RUN, "whole_run", module=__name__)
+    await _require_whole_approval(_WHOLE_RUN)
+    caller = _person(_PERSON_SUB)
+
+    resumed, _ = await _approve_and_resume_whole_run(_WHOLE_RUN, caller)
+
+    own = await h.request(UUID(resumed.extras["approval_request_id"]))
+    await _assert_the_starter_approves_as_their_own(own, caller)
+
+
+async def test_child_of_a_run_approved_as_a_whole_with_a_waiting_step_belongs_to_its_starter(
+    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock, session: AsyncSession
+) -> None:
+    """The run waits as a whole; a step that waits in the re-run names the starter."""
+    c.switch(monkeypatch, on=False)
+    await h.register_child(stub_embedding_service)
+    await h.register_composite(session, _WHOLE_STEP_RUN, "whole_step_run", module=__name__)
+    await _require_whole_approval(_WHOLE_STEP_RUN)
+    caller = _person(_PERSON_SUB)
+
+    _, first_id = await _approve_and_resume_whole_run(_WHOLE_STEP_RUN, caller)
+
+    [own] = [row for row in await c.requests() if row.id != first_id]
+    await _assert_the_starter_approves_as_their_own(own, caller)
+
+
 _WHOLE_STEP_RUN = "vault.composite.step_after_whole_approval"
 
 

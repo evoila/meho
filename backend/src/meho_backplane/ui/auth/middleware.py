@@ -949,7 +949,7 @@ async def _reader_call_sentence(operator: Operator, request: Request) -> str | N
     from meho_backplane.auth.operator import TenantRole
     from meho_backplane.operations.reader_call import reader_call_refusal
 
-    if operator.tenant_role is not TenantRole.READ_ONLY:
+    if operator.effective_tenant_role is not TenantRole.READ_ONLY:
         return None
     form = await request.form()
     params: object
@@ -1031,8 +1031,9 @@ async def _require_ui_role(
 
             raise RoleRefusedError(READER_CHANGE_CODE, sentence)
 
+    # A platform admin counts as ``tenant_admin`` in every tenant (effective_tenant_role).
     _assert_min_role(
-        operator.tenant_role,
+        operator.effective_tenant_role,
         minimum=minimum,
         detail=detail,
         log_event=f"{log_prefix}_forbidden",

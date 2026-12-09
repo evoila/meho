@@ -107,11 +107,13 @@ A connector package operation may leave out a fact. The plan says what
 MEHO does then, in the table `missing_attribute`:
 
 - With the approval mark, or with an address from the caller, the
-  operation counts as at least `dangerous`: a call waits for a person,
-  unless a standing grant or a run approval covers it, as for any
-  `dangerous` call.
-- Without them, MEHO decides the call at the level the package
-  registered.
+  operation counts as at least `dangerous`: a call waits for a person.
+- A standing grant or a run approval can cover a call with the approval
+  mark, as for any `dangerous` call.
+- No standing grant and no run approval covers a call that takes an
+  address from the caller: a person approves each such call.
+- Without the mark and the address, MEHO decides the call at the level
+  the package registered.
 - An imported operation that leaves out a fact and is stored below
   `destructive` is `destructive` when it has a preview. With no preview
   it is `dangerous`, and every call waits for a person.
@@ -119,7 +121,11 @@ MEHO does then, in the table `missing_attribute`:
 The plan's rows give the answer with no standing grant and no run
 approval. So use a service login that has no standing grant for the
 operation of a package row, and start no run that has a run approval for
-it. The two import rows are about an operation stored below
+it. In CI, `backend/tests/test_policy_doors_missing_fact.py` has a cell
+for each of the two cover sentences: a matching standing grant runs the
+call with the approval mark, and the call that takes an address from the
+caller waits for a person also with a matching standing grant. The two
+import rows are about an operation stored below
 `destructive`. An imported operation stored as `destructive` with no
 preview keeps that level: MEHO refuses its call with
 `preview_binding_required`, and no person can approve it

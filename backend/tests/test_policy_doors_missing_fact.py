@@ -9,19 +9,24 @@ code. Its sentence is the project owner's (8 and 9 December 2026) and holds
 for release 0.50:
 
 * A connector package operation with a missing fact keeps its registered
-  level. With the approval mark it counts as at least ``dangerous``: a call
-  waits for a person, unless a standing grant or a run approval covers it,
-  as for any ``dangerous`` call. Without the mark, MEHO decides the call at
-  the registered level: a change at ``caution`` runs at once for a person in
-  the web console and waits for an agent or a service login, and a read at
-  ``safe`` runs for every caller.
+  level. When it carries the approval mark, or takes an address from the
+  caller, it counts as at least ``dangerous``: a call waits for a person. A
+  standing grant or a run approval can cover a call with the approval mark,
+  as for any ``dangerous`` call. No standing grant and no run approval
+  covers a call that takes an address from the caller: a person approves
+  each such call. Without the mark and the address, MEHO decides the call
+  at the registered level: a change at ``caution`` runs at once for a person
+  in the web console and waits for an agent or a service login, and a read
+  at ``safe`` runs for every caller.
 * An imported operation with a missing fact that is stored below
   ``destructive`` is ``destructive`` when it has a preview. With no preview
   it is ``dangerous``, and every call waits.
 
 The rows of the plan give the answer with no standing grant and no run
-approval. One more cell shows the cover: a service login with a matching
+approval. Two more cells show the cover. A service login with a matching
 standing grant runs the package operation with the approval mark at once.
+The same login with a matching standing grant still waits for a person when
+the package operation takes an address from the caller.
 
 Each row of the plan runs for four logins (a person in the web console, the
 person's own token, an agent login and a service login), each with the
@@ -73,6 +78,7 @@ from meho_backplane.db.models import EndpointDescriptor, ServicePrincipalGrant
 from meho_backplane.operations import register_typed_operation
 from meho_backplane.operations._preview import PreviewContext, register_preview_builder
 from meho_backplane.operations.attribute_rules import leaves_out_a_fact
+from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER, has_caller_address
 from tests._hard_to_undo_helpers import TENANT, add_connector, seed_target
 from tests._policy_doors_helpers import (
     CALLER_KIND,
@@ -118,8 +124,17 @@ _CALLS: dict[str, dict[str, Any]] = {
     "import_with_preview": {"connector_id": _API_CONNECTOR, "op_id": "POST:/boxes/tune"},
     "import_no_preview": {"connector_id": _API_CONNECTOR, "op_id": "POST:/boxes/trim"},
 }
+#: A package operation that takes an address from the caller. The plan has
+#: no row for it: its cell is about what a standing grant covers.
+_ADDRESS_OP = "cellbox.pack.reach"
+_ADDRESS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"host": {"type": "string", CALLER_ADDRESS_MARKER: True}},
+}
 #: What the made-up HTTP connector sent, so a cell can prove that a call ran.
 SENT: list[str] = []
+#: The calls that reached the handler of the package operations.
+HANDLED: list[dict[str, Any]] = []
 
 
 class _ApiConnector(HttpConnector):
@@ -143,12 +158,19 @@ class _ApiConnector(HttpConnector):
 
 
 async def _handler(target: Any, params: dict[str, Any]) -> dict[str, Any]:
-    del target, params
+    del target
+    HANDLED.append(params)
     return {"done": True}
 
 
-async def _register_package(op_id: str, row: dict[str, Any]) -> None:
-    """A package operation at the row's registered level that leaves out the six newer facts."""
+async def _register_package(
+    op_id: str, row: dict[str, Any], *, address_schema: dict[str, Any] | None = None
+) -> None:
+    """A package operation at the row's registered level that leaves out the six newer facts.
+
+    With *address_schema*, the operation takes an address from the caller.
+    """
+    older_facts = {**_OLDER_FACTS, "caller_address": address_schema is not None}
     embedding = AsyncMock()
     embedding.encode_one.return_value = [0.1] * 384
     embedding.encode.return_value = [[0.1] * 384]
@@ -159,12 +181,12 @@ async def _register_package(op_id: str, row: dict[str, Any]) -> None:
         handler=_handler,
         summary="Work on a box.",
         description="Works on one box of a made-up product.",
-        parameter_schema={"type": "object"},
+        parameter_schema=address_schema or {"type": "object"},
         when_to_use=None,
         safety_level=row["registered"],
         requires_approval=row["approval_mark"],
         embedding_service=embedding,
-        **_OLDER_FACTS,
+        **older_facts,
     )
 
 
@@ -219,6 +241,7 @@ def stand_ins(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         register_connector_v2(**_API, cls=_ApiConnector)
         seed_tenant()
         SENT.clear()
+        HANDLED.clear()
 
         async def _seed() -> None:
             for row_id, row in _ROWS.items():
@@ -243,6 +266,7 @@ def stand_ins(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         for op_id in with_preview:
             register_preview_builder(op_id, _what_else_is_affected)
         SENT.clear()
+        HANDLED.clear()
 
 
 def _body(row_id: str) -> dict[str, Any]:
@@ -396,6 +420,68 @@ def test_a_standing_grant_runs_the_package_call_with_the_approval_mark(
 
     other = Doors("agent_login", "Operator").ask(door, _body("package_caution_marked"))
     assert other.answer == "wait", other
+
+
+# -- no standing grant covers a call that takes an address from the caller -----
+
+
+@pytest.mark.parametrize("door", ["rest_call", "mcp_call"])
+def test_a_standing_grant_does_not_run_the_package_call_with_an_address_from_the_caller(
+    stand_ins: None, door: str
+) -> None:
+    """The call waits for a person, also for the service login of a matching standing grant.
+
+    The grant row has the shape of the grant that runs the package call with
+    the approval mark. Here it covers nothing: the call writes one audit row,
+    its approval request, and the handler does not run.
+    """
+    del stand_ins
+    row = {"registered": "caution", "approval_mark": False}
+    asyncio.run(_register_package(_ADDRESS_OP, row, address_schema=_ADDRESS_SCHEMA))
+
+    async def _stored() -> EndpointDescriptor:
+        async with get_sessionmaker()() as session:
+            found = (
+                await session.scalars(
+                    select(EndpointDescriptor).where(EndpointDescriptor.op_id == _ADDRESS_OP)
+                )
+            ).one()
+            session.expunge_all()
+        return found
+
+    stored = asyncio.run(_stored())
+    assert stored.source_kind != "ingested"
+    assert leaves_out_a_fact(stored)
+    assert has_caller_address(stored.parameter_schema)
+    assert stored.safety_level == "caution"
+
+    service = Doors("service_login", "Operator")
+    asyncio.run(
+        seed_grant_row(
+            model=ServicePrincipalGrant,
+            tenant_id=TENANT,
+            principal_sub=service.sub,
+            op_id=_ADDRESS_OP,
+            connector_id=_CONNECTOR,
+            target_product=_PRODUCT["product"],
+        )
+    )
+    body = {
+        "connector_id": _CONNECTOR,
+        "op_id": _ADDRESS_OP,
+        "target": _BOX,
+        "params": {"host": "example.test"},
+    }
+    got = service.ask(door, body)
+    assert (got.answer, got.reason, got.http_status) == ("wait", "", 200), got
+    check_call_row(
+        got,
+        op_id=_ADDRESS_OP,
+        sub=service.sub,
+        kind=CALLER_KIND["service_login"],
+        rule="model:waits_for_person",
+    )
+    assert HANDLED == []
 
 
 # -- who may approve the waiting call ------------------------------------------

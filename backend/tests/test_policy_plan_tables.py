@@ -78,11 +78,13 @@ _NOT_DECLARED = [rule for rule, level in _RULES.items() if level is None]
 _MISSING_FACT = (
     "A connector package operation with a missing fact keeps its registered level. "
     "When it carries the approval mark, or takes an address from the caller, it counts "
-    "as at least `dangerous`: a call waits for a person, unless a standing grant or a "
-    "run approval covers it, as for any `dangerous` call. Without them, MEHO decides "
-    "the call at the registered level. An imported operation with a missing fact that "
-    "is stored below `destructive` is `destructive` when it has a preview; with no "
-    "preview it is `dangerous`, and every call waits for a person."
+    "as at least `dangerous`: a call waits for a person. A standing grant or a run "
+    "approval can cover a call with the approval mark, as for any `dangerous` call. "
+    "No standing grant and no run approval covers a call that takes an address from "
+    "the caller: a person approves each such call. Without the mark and the address, "
+    "MEHO decides the call at the registered level. An imported operation with a "
+    "missing fact that is stored below `destructive` is `destructive` when it has a "
+    "preview; with no preview it is `dangerous`, and every call waits for a person."
 )
 #: The rows of ``missing_attribute``, in file order.
 _MISSING_ROWS = [

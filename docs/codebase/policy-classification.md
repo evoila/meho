@@ -601,12 +601,15 @@ project owner's decisions of 8 and 9 December 2026):
 - **A connector package operation** keeps its registered level. The table's
   `destructive` is not used for its level. When it carries the approval
   mark, or takes an address from the caller, it counts as at least
-  `dangerous`: a call waits for a person, unless a standing grant or a run
-  approval covers it, as for any `dangerous` call. Without them, MEHO decides
-  the call at the registered level: a read at `safe` runs, and a change at
-  `caution` runs at once for a person in the web console and waits for an
-  agent or a service login. A package operation that declares all its facts
-  gets its level checked against the table.
+  `dangerous`: a call waits for a person. A standing grant or a run approval
+  can cover a call with the approval mark, as for any `dangerous` call. No
+  standing grant and no run approval covers a call that takes an address
+  from the caller: a person approves each such call. Without the mark and
+  the address, MEHO decides the call at the registered level: a read at
+  `safe` runs, and a change at `caution` runs at once for a person in the
+  web console and waits for an agent or a service login. A package
+  operation that declares all its facts gets its level checked against the
+  table.
 - **An imported operation** that is stored below `destructive` gets the
   table's level: it is `destructive` when it has a preview. With no preview
   it is `dangerous`, and every call waits for a person. An imported

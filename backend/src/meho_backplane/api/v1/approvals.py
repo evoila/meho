@@ -167,7 +167,9 @@ from meho_backplane.operations.approval_queue import (
     get_decision_delegation,
     get_request,
     is_self_approval,
+    load_approve_policy,
     read_approval_result,
+    reader_refusal_rule,
     record_approval_step_event,
     reject_request,
     resume_dispatch_after_approval,
@@ -201,7 +203,6 @@ from meho_backplane.operations.people_behind import entries_of, people_behind_li
 from meho_backplane.operations.platform_admin_card import card_for_reader
 from meho_backplane.operations.role_floors import READER_CHANGE_CODE, reader_change_refusal
 from meho_backplane.operations.uncertain_outcome import UNCERTAIN_OUTCOME, envelope_is_uncertain
-from meho_backplane.policy.routing_floor import current_install_floor, load_install_floor
 from meho_backplane.settings import get_settings
 from meho_backplane.work_ref import (
     WORK_REF_FILTER_DESCRIPTION,
@@ -227,8 +228,14 @@ router = APIRouter(prefix="/api/v1/approvals", tags=["approvals"])
 _require_approvals_access = Depends(require_approvals_access)
 
 
-def _require_human_approver(operator: Operator = Depends(verify_jwt_and_bind)) -> Operator:
-    """Refuse a machine login on a decision route; the answer names the fixed rule."""
+async def _require_human_approver(operator: Operator = Depends(verify_jwt_and_bind)) -> Operator:
+    """Refuse a machine login on a decision route; the answer names the fixed rule.
+
+    The audit row of the refused attempt names that rule as ``approval_rule``.
+    An ``async def``, so the key reaches the audit row.
+    """
+    if not is_human_principal(operator):
+        structlog.contextvars.bind_contextvars(audit_approval_rule=NonHumanApprovalError.rule)
     ensure_human_principal(
         operator,
         remediation=f"{HUMAN_ONLY_REST_REMEDIATION} Rule: {NonHumanApprovalError.rule}.",
@@ -244,6 +251,23 @@ def _require_human_approver(operator: Operator = Depends(verify_jwt_and_bind)) -
 #: (list / show / result) keep ``require_approvals_access`` alone so a
 #: service principal's approval bridge can still list the queue.
 _require_human = Depends(_require_human_approver)
+
+
+async def _note_reader_rule(operator: Operator = Depends(verify_jwt_and_bind)) -> None:
+    """Name the approve rule on the audit row when a Reader tries to decide.
+
+    The route check refuses a Reader before the approve rule runs
+    (:func:`~meho_backplane.auth.rbac.require_approvals_access`). The audit
+    row of the attempt still names the rule that refuses a Reader, as
+    ``approval_rule``. An ``async def``, so the key reaches the audit row.
+    """
+    rule = reader_refusal_rule(operator)
+    if rule is not None:
+        structlog.contextvars.bind_contextvars(audit_approval_rule=rule)
+
+
+#: The dependencies of the three decision routes (approve, reject, decide).
+_DECISION_ROUTE_CHECKS = [_require_human, Depends(_note_reader_rule)]
 
 #: Approve-only proof that a person is present (#3979, #5515): the token must
 #: come from a fresh approval sign-in, else ``401`` with the RFC 9470
@@ -1160,9 +1184,9 @@ async def list_approvals(
                 offset=offset,
                 order=order,
             )
-            floor = await load_install_floor(session)
+            policy = await load_approve_policy(operator.tenant_id, session)
         return [
-            _view(r, right=approve_right(operator, r, floor=floor), operator=operator)
+            _view(r, right=approve_right(operator, r, policy=policy), operator=operator)
             for r in unknown_rows
         ]
     # Validate status value against the closed enum; "all" means no filter.
@@ -1195,10 +1219,10 @@ async def list_approvals(
             stmt = stmt.limit(limit)
         result = await session.execute(stmt)
         rows = list(result.scalars().all())
-        floor = await load_install_floor(session)
+        policy = await load_approve_policy(operator.tenant_id, session)
 
     return [
-        _view(r, right=approve_right(operator, r, floor=floor), operator=operator) for r in rows
+        _view(r, right=approve_right(operator, r, policy=policy), operator=operator) for r in rows
     ]
 
 
@@ -1237,12 +1261,12 @@ async def get_approval_request(
             shown = without_switched_object_field(row.op_id, reviewer_context.blast_radius)
             reviewer_context = reviewer_context.model_copy(update={"blast_radius": shown})
         delegation = await get_decision_delegation(session, row)
-        floor = await load_install_floor(session)
+        policy = await load_approve_policy(operator.tenant_id, session)
     return _view(
         row,
         reviewer_context,
         delegation,
-        approve_right(operator, row, floor=floor),
+        approve_right(operator, row, policy=policy),
         operator=operator,
     )
 
@@ -1457,7 +1481,7 @@ async def _record_approval_decision(
 @router.post(
     "/{request_id}/approve",
     response_model=ApproveResponseBody,
-    dependencies=[_require_human],
+    dependencies=_DECISION_ROUTE_CHECKS,
 )
 async def approve_approval_request(
     request_id: Annotated[uuid.UUID, Path()],
@@ -1495,8 +1519,8 @@ async def approve_approval_request(
       with ``max_age`` (RFC 9470). Approve in the web interface, or sign in
       again. The request stays pending.
     * 403 — caller lacks approvals-plane access (neither ``operator`` role
-      nor the ``approver`` capability, #3243), **or** the approver is the
-      requester and self-approval break-glass is disabled (G11.7-T1 #1401).
+      nor the ``approver`` capability, #3243), **or** the one approve rule
+      does not let the approver's role approve the request at its level.
     * 404 — request not found (or belongs to another tenant).
     * 409 — request is already decided.
     * 422 — params hash mismatch, a reason over 2000 characters, or a
@@ -1565,7 +1589,7 @@ async def approve_approval_request(
 @router.post(
     "/{request_id}/reject",
     response_model=RejectResponseBody,
-    dependencies=[_require_human],
+    dependencies=_DECISION_ROUTE_CHECKS,
 )
 async def reject_approval_request(
     request_id: Annotated[uuid.UUID, Path()],
@@ -1579,6 +1603,8 @@ async def reject_approval_request(
     * 200 — rejected successfully.
     * 403 — caller lacks approvals-plane access (neither ``operator`` role
       nor the ``approver`` capability, #3243).
+    * 403 — the one approve rule does not let the caller's role decide the
+      request at its level. The request stays pending.
     * 404 — request not found (or belongs to another tenant).
     * 409 — request is already decided.
     * 422 — a reason over 2000 characters, or a delegated reason
@@ -1610,10 +1636,17 @@ async def reject_approval_request(
             status_code=http_status.HTTP_404_NOT_FOUND,
             detail="approval_request_not_found",
         ) from exc
+    except ApprovalGroupForbiddenError as exc:
+        raise _approval_group_http_error(exc) from exc
     except UnauthorizedApprovalError as exc:
         raise HTTPException(
             status_code=http_status.HTTP_403_FORBIDDEN,
             detail="insufficient_role",
+        ) from exc
+    except SelfApprovalForbiddenError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN,
+            detail=f"self_approval_forbidden: {exc}",
         ) from exc
     except ApprovalRequestAlreadyDecidedError as exc:
         raise HTTPException(
@@ -1754,7 +1787,9 @@ async def mark_approval_outcome_checked(
         ) from exc
     return _view(
         request,
-        right=approve_right(operator, request, floor=await current_install_floor()),
+        right=approve_right(
+            operator, request, policy=await load_approve_policy(operator.tenant_id)
+        ),
         operator=operator,
     )
 
@@ -1993,9 +2028,9 @@ class DecideResponseBody(BaseModel):
 
     ``self_approved`` and ``approval_rule`` (#3329) are the same values the
     ``approval.decision`` audit row records: whether the person approved
-    their own change, and the rule that allowed the approval
-    (``sa_operator_self_approval``, ``break_glass_self_approval``,
-    ``sa_operator_or_admin`` or ``reviewer``). The command line prints a
+    their own change, and the rule of the one approve rule that allowed the
+    approval (for example ``approve:operator_up_to_dangerous`` or
+    ``approve:admin_all``). The command line prints a
     self-approval line from them. Both are ``None`` on a rejection.
 
     ``dispatch_execution_outcome`` (#5025) is ``uncertain`` when the run
@@ -2030,7 +2065,7 @@ class DecideResponseBody(BaseModel):
 @router.post(
     "/{request_id}/decide",
     response_model=DecideResponseBody,
-    dependencies=[_require_human],
+    dependencies=_DECISION_ROUTE_CHECKS,
     responses={
         http_status.HTTP_202_ACCEPTED: {
             "model": DecideAcceptedBody,

@@ -49,7 +49,6 @@ from meho_backplane.ui.routes.approvals.touch_attempts import (
 )
 from tests._console_app import build_console_app, console_app_guard
 from tests.test_ui_approvals import (
-    _REQUESTER_SUB,
     _REVIEWER_SUB,
     _TENANT_A,
     _TENANT_B,
@@ -395,11 +394,15 @@ def test_a_console_approve_deletes_every_failed_start_of_its_request() -> None:
 
 
 def test_a_refused_approve_keeps_the_failed_start_for_the_next_one() -> None:
-    """MEHO refuses the approve of the person's own request: nothing is saved or deleted."""
-    touch = _Touch()
+    """An Operator may not approve a destructive request: nothing is saved or deleted.
+
+    The one approve rule refuses the Operator (``approve:operator_up_to_dangerous``).
+    The Admin's approve after it is taken.
+    """
+    touch = _Touch(level="destructive")
     challenge_id = _failed_start(touch)
     reviewer = touch.operator
-    touch.operator = _operator(tenant_id=_TENANT_A, sub=_REQUESTER_SUB)
+    touch.operator = _operator(tenant_id=_TENANT_A, sub="another-operator")
     refused = _approve_without_a_passkey(touch)
     assert "approval-decided" not in refused.headers.get("HX-Trigger", "")
     assert _request_status(touch.rid) == _PENDING

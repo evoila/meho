@@ -124,7 +124,7 @@ async def _park(
             target=None,
             params=_PARAMS,
             params_hash=compute_params_hash(_PARAMS),
-            proposed_effect={"safety_level": "caution"},
+            proposed_effect={"safety_level": "caution", "registered_level": "caution"},
         )
         if status is not None:
             request.status = status
@@ -362,7 +362,11 @@ _MAIN_ANSWER: dict[str, Any] = {
     "target_id": None,
     "params_hash": "<params hash>",
     "preview_hash": None,
-    "proposed_effect": {"safety_level": "caution", "caller_kind": "service_agent"},
+    "proposed_effect": {
+        "safety_level": "caution",
+        "registered_level": "caution",
+        "caller_kind": "service_agent",
+    },
     "reveal_secret": False,
     "waits_for_requester": False,
     "reveal_changes_something": False,

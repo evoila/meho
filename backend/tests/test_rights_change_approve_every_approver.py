@@ -108,7 +108,6 @@ _PLATFORM_ADMIN = "A second person who is a platform admin must approve it"
 _WITH_A_TOKEN = "you asked for it with a token"
 _SIGN_IN = "it can change the sign-in that MEHO asks for before an approval"
 _OWN_PASSWORD = "this change sets the password of your own login"
-_GROUP_RULE = "You cannot approve this dangerous change of another person."
 
 
 def _person(
@@ -219,7 +218,12 @@ async def _park(kind: _Kind) -> uuid.UUID:
     params, card = kind.params, kind.preview
     if kind.op_id == "policy.apply":
         params, card = await h.tenant_import(kind.asker.tenant_id)
-    effect = {"op_id": kind.op_id, "safety_level": "dangerous", "preview": card}
+    effect = {
+        "op_id": kind.op_id,
+        "safety_level": "dangerous",
+        "registered_level": "dangerous",
+        "preview": card,
+    }
     async with get_sessionmaker()() as session:
         request = await create_pending_request(
             session,
@@ -334,8 +338,9 @@ def _expected(kind: _Kind, approver: _Approver) -> str:
     return {
         "tenant-admin-token": _CONSOLE_ONLY,
         "platform-admin-web": _APPROVED,
+        # A platform admin approves as Platform Admin in every tenant, whatever the group.
+        "platform-admin-with-an-operator-group-web": _APPROVED,
         "platform-admin-token": _CONSOLE_ONLY,
-        "platform-admin-with-an-operator-group-web": _GROUP_RULE,
         "operator-web": _ONLY_AN_ADMIN,
     }[approver.name]
 

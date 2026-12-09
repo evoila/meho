@@ -6237,9 +6237,9 @@ type DecideRequestBody struct {
 //
 // “self_approved“ and “approval_rule“ (#3329) are the same values the
 // “approval.decision“ audit row records: whether the person approved
-// their own change, and the rule that allowed the approval
-// (“sa_operator_self_approval“, “break_glass_self_approval“,
-// “sa_operator_or_admin“ or “reviewer“). The command line prints a
+// their own change, and the rule of the one approve rule that allowed the
+// approval (for example “approve:operator_up_to_dangerous“ or
+// “approve:admin_all“). The command line prints a
 // self-approval line from them. Both are “None“ on a rejection.
 //
 // “dispatch_execution_outcome“ (#5025) is “uncertain“ when the run

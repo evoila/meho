@@ -10,14 +10,14 @@ agent run or MEHO's own code builds. The real gate decides, and the test
 reads the stored request and the audit rows.
 
 * A ``caution`` operation with the plain mark waits for every caller, with
-  the switch on and off. With the switch on its request carries the level
+  the switch on and off. Its request carries the level in force,
   ``dangerous``. A service login with a standing grant runs it in both.
 * An imported ``safe`` operation with the plain mark still waits.
 * An Operator can no longer approve another person's request for it; an
   Admin can.
 * "Approve each call", "wait when set", a credential call, a change of
   rights, a caller address and a delete keep their wait and their level.
-  A change of the policy waits at ``caution``, and a ``destructive``
+  A change of the policy waits (its card says the level in force), and a ``destructive``
   operation gets the same answer in both switch states.
 * When a platform admin turned approval off, the operation stays
   ``caution`` and runs at once in the web console.
@@ -277,7 +277,8 @@ async def test_each_caller_waits_and_the_request_shows_the_level(
     await _register()
     await seed_target(_TARGET, _PRODUCT, _VERSION)
 
-    await _waits_at_level(await _call_as(caller, client), "dangerous" if on else "caution")
+    # The card holds the level in force: the floor of the open row lifts it to dangerous.
+    await _waits_at_level(await _call_as(caller, client), "dangerous")
 
 
 @pytest.mark.parametrize("on", [False, True], ids=["switch-off", "switch-on"])
@@ -351,33 +352,6 @@ async def _approve(client: tuple[httpx.AsyncClient, Any], request_id: Any, role:
     return response.status_code
 
 
-@pytest.mark.parametrize("on", [False, True], ids=["switch-off", "switch-on"])
-async def test_only_an_admin_approves_another_person_s_request_with_the_switch_on(
-    monkeypatch: pytest.MonkeyPatch, client: tuple[httpx.AsyncClient, Any], on: bool
-) -> None:
-    custom_policy(monkeypatch, on=on)
-    await _register()
-    await seed_target(_TARGET, _PRODUCT, _VERSION)
-    assert await _rest(client, kind=None, sub="person-requester") == "awaiting_approval"
-    (request,) = await _requests()
-
-    operator_status = await _approve(client, request.id, TenantRole.OPERATOR)
-    if on:
-        assert operator_status == 403
-        assert RUNS == []
-        assert await _approve(client, request.id, TenantRole.TENANT_ADMIN) == 200
-    else:
-        assert operator_status == 200
-    assert RUNS == [{}]
-    async with get_sessionmaker()() as session:
-        decisions = await session.execute(
-            select(AuditLog).where(AuditLog.path == "approval.decision")
-        )
-        assert [row.payload["approval_request_id"] for row in decisions.scalars()] == [
-            str(request.id)
-        ]
-
-
 # --- Marks with a reason, and the two edits of today ------------------------------------
 
 
@@ -390,7 +364,7 @@ async def test_approve_each_call_behaves_as_with_the_switch_off(
     await _register()
     await seed_target(_TARGET, _PRODUCT, _VERSION)
 
-    await _waits_at_level(await _console(), "caution")
+    await _waits_at_level(await _console(), "dangerous")
 
 
 async def test_wait_when_set_still_waits_when_the_param_is_set(
@@ -404,7 +378,7 @@ async def test_wait_when_set_still_waits_when_the_param_is_set(
     assert await _console(params={}) == "ok"
     assert RUNS == [{}]
     RUNS.clear()
-    await _waits_at_level(await _console(params={"force": True}), "caution")
+    await _waits_at_level(await _console(params={"force": True}), "dangerous")
 
 
 _ADDRESS_SCHEMA = {
@@ -442,7 +416,7 @@ async def test_a_mark_with_a_reason_keeps_its_wait_and_its_level(
     await seed_target(_TARGET, _PRODUCT, _VERSION)
     params = {"address": "widget.example.invalid"} if "schema" in extra else {}
 
-    await _waits_at_level(await _console(op_id, params), "caution")
+    await _waits_at_level(await _console(op_id, params), "dangerous")
 
 
 async def _denied(status: str, op_id: str) -> None:
@@ -458,7 +432,7 @@ async def _denied(status: str, op_id: str) -> None:
 
 
 @pytest.mark.parametrize("on", [True, False], ids=["switch-on", "switch-off"])
-async def test_a_policy_change_with_the_plain_mark_waits_at_caution(
+async def test_a_policy_change_with_the_plain_mark_waits(
     monkeypatch: pytest.MonkeyPatch, on: bool
 ) -> None:
     custom_policy(monkeypatch, on=on)
@@ -468,7 +442,7 @@ async def test_a_policy_change_with_the_plain_mark_waits_at_caution(
     await _register(op_id)
     await seed_target(_TARGET, _PRODUCT, _VERSION)
 
-    await _waits_at_level(await _console(op_id), "caution")
+    await _waits_at_level(await _console(op_id), "dangerous")
 
 
 @pytest.mark.parametrize("on", [True, False], ids=["switch-on", "switch-off"])
@@ -522,7 +496,7 @@ async def test_an_admin_s_override_with_approval_on_keeps_waiting(
     await seed_target(_TARGET, _PRODUCT, _VERSION)
     await _override(tenant_id=TENANT, requires_approval=True)
 
-    await _waits_at_level(await _console(), "caution")
+    await _waits_at_level(await _console(), "dangerous")
 
 
 # --- What an agent sees -------------------------------------------------------------

@@ -106,6 +106,7 @@ def _seed_touch_request(level: str = "dangerous", tenant_id: uuid.UUID = _TENANT
             "op_id": "vsphere.vm.destroy",
             "connector_id": "vsphere-1.x",
             "safety_level": level,
+            "registered_level": level,
         },
         preview_hash="preview-hash" if level == "destructive" else None,
     )
@@ -453,8 +454,11 @@ def test_the_card_says_that_a_cancel_on_the_sign_in_page_approves_with_the_sign_
 
 
 def test_the_card_of_a_person_who_may_not_approve_is_the_normal_window() -> None:
-    """The requester opens the card address of their own change: no challenge is made."""
-    touch = _Touch()
+    """An Operator opens the card address of a ``destructive`` change: no challenge is made.
+
+    An Operator approves up to ``dangerous``, so they may not approve it.
+    """
+    touch = _Touch(level="destructive")
     touch.operator = _operator(tenant_id=_TENANT_A, sub=_REQUESTER_SUB)
     card = touch.card()
     assert 'data-testid="approval-touch-card"' not in card.text
@@ -633,6 +637,27 @@ def test_an_operator_and_an_admin_pass_the_role_check_of_the_touch_routes(
     assert touch.card().status_code == 200
     with respx.mock(assert_all_called=False), touch.signed_in():
         assert touch.client.get(f"/ui/approvals/{touch.rid}/touch").status_code == 200
+
+
+def test_a_platform_admin_in_the_reader_group_passes_the_role_check_of_the_touch_routes() -> None:
+    """A platform admin counts as the highest role in every tenant, whatever their group there.
+
+    The role check of the console lets them in, and the approve rule lets
+    them approve the ``destructive`` request, so the touch card is shown.
+    """
+    touch = _Touch(level="destructive")
+    reader_group = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB, role=TenantRole.READ_ONLY)
+    touch.operator = reader_group.model_copy(update={"platform_admin": True})
+
+    card = touch.card()
+
+    assert card.status_code == 200, card.text
+    assert 'data-testid="approval-touch-card"' in card.text
+    (challenge,) = _challenges()
+    assert _match_code(card.text) == challenge.match_code
+    with respx.mock(assert_all_called=False), touch.signed_in():
+        assert touch.client.get(f"/ui/approvals/{touch.rid}/touch").status_code == 200
+    assert touch.start(challenge.id).status_code != 403
 
 
 # ---------------------------------------------------------------------------

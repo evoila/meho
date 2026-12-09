@@ -1261,63 +1261,67 @@ model, or resume endpoint):
    it. The rule lives in `_person_park_reason` (`_validate.py`). Service
    principals keep their standing-grant rule (`_service_safety_gate_reason`).
 
-   **Own approval of a token `caution` change.** When a person's `caution`
-   change waits only because it came with a token, the park stamps
-   `proposed_effect["waits_because"] = "token_call"`
-   (`waits_only_for_token_call`, stamped in `_build_proposed_effect`).
-   The same person may then approve it with a click in the web interface
-   (`approval_rule` `token_call_self_approval`). The same approval on the
-   command line or REST is refused with `SelfApprovalForbiddenError`,
-   which points to the web interface. A change marked `requires_approval`
-   never carries the reason and keeps the group rules below. A call that
-   waits during the re-run of an approved call (`resume_requester_var` is
-   bound) never carries the reason: the login that runs the re-run is not
-   the caller who asked.
-2. **Self-approval guard (requester != approver).** `approve_request`
-   raises `SelfApprovalForbiddenError` (→ HTTP 403 `self_approval_forbidden`
-   on REST; the console shows the plain text) when `operator.sub ==
-   request.principal_sub` and none of the self-approval rules below
-   allows it. The person is not a MEHO-Admin, the change did not
-   wait only because it came with a token, and the audited **emergency
-   break-glass** switch `APPROVAL_ALLOW_SELF_APPROVAL=true`
-   (`Settings.approval_allow_self_approval`, default `False` =
-   fail-closed) does not cover it. There is no MCP form of this error:
-   approve has no MCP path. The REST `detail` keeps the
-   `self_approval_forbidden` token as a prefix and appends the
-   exception message. It says only who may approve instead and where to
-   ask (the Approvals page of the web interface). The groups come from
-   `_approver_kinds`: today's group rule (`policy.routing.today_kinds`),
-   and with approver routing on, only the kinds the request stored as
-   well. The text names no setting and no other way to approve the
-   change. Even under break-glass the self-approval writes
-   its decision audit row, so the use is forensically visible. Reject
-   has no self-guard. To take back your own pending request, do not
-   reject it: use withdraw (see
-   [The sender withdraws its own request](#the-sender-withdraws-its-own-request-4987)).
-   The guard runs after the role check and before
-   the params-hash check, so a self-approver gets the precise refusal
-   reason.
+2. **Who may approve: one approve rule.** `approve_request` asks
+   `_check_approver_group` (`approval_queue.py`) after the role check.
+   First the role rules that stay next to the approve rule: a change of
+   rights inside MEHO only for an Admin or a Platform Admin, with a click
+   in the web console (`check_rights_change_approval`), and a change of a
+   login's or group's rights (`check_grant_approval`). Then the one
+   approve rule, `may_approve` in `policy/approve_rule.py`, with:
+   - the approver's role: Reader, Operator, Admin or Platform Admin. A
+     platform admin counts as the highest role in every tenant, whatever
+     their role group there is. `Operator.effective_tenant_role` is the
+     one place of this rule, and every tenant role check reads it: the
+     shared role check of the REST routes (`require_role` in
+     `auth/rbac.py`), the role check of the web console
+     (`_require_ui_role`, so also the passkey step
+     `/ui/approvals/{id}/touch`), the route check of the approvals pages,
+     the Reader check and the role floor of an approve and a reject, and
+     the role check of the run after the approval (`dispatcher.py`). So a
+     platform admin in a tenant's Operator group approves a waiting
+     `policy.apply` request there, and the approved operation runs;
+   - the level in force of the call (`approval_risk_level`: the card's
+     `safety_level`). A card with no level, with a value that is not one
+     of the four level names, or with no `registered_level` key (a card
+     made before release 0.50) counts as `destructive`;
+   - the relation of the approver to the request (`approval_relation`):
+     their own, their own agent's (one of the people behind the login
+     that asked), any agent's, another person's, or nobody known behind
+     the login that asked;
+   - the stricter entries of the stored install's and tenant's policy
+     files (`approvals.levels`, `approvals.operations`), read once per
+     request (`load_approve_policy`).
 
-   **Who may approve, by group (#3328).** `_check_approver_group`
-   (`approval_queue.py`) decides, after the role check. The rules come
-   from [the decision record](../decisions/approval-groups-and-self-approval.md):
-   - A MEHO-Admin (`Operator.may_self_approve`)
-     may approve their own change at every risk level. Everyone else gets
-     `SelfApprovalForbiddenError` for their own change, unless break-glass
-     covers it (`safe` and `caution` only).
-   - Another person's `dangerous` or `destructive` change may be approved
-     only by a tenant admin. Everyone else gets
-     `ApprovalGroupForbiddenError` (a subclass of
-     `UnauthorizedApprovalError`; REST answers 403
-     `approval_group_required: <text>`).
-   - Another person's lower-risk change keeps the reviewer rule
-     (operator-or-higher, or the `approver` flag).
-   - A request without a stamped `safety_level`, or with a value that is
-     not one of the four level names, counts as `destructive`
-     (`approval_risk_level`): only a person who may approve another
-     person's `destructive` change may approve it, and break-glass never
-     covers it. Its approval sign-in is single-use, as for any
-     `destructive` request (`_check_sign_in_use`).
+   The default table: an Operator approves `safe`, `caution` and
+   `dangerous`, also their own and their own agent's; an Admin and a
+   Platform Admin approve every level; a Reader approves nothing, also
+   with the `approver` flag. A request with nobody known behind the login
+   that asked needs the role for `destructive`. A refusal of the
+   approver's own request or their own agent's is
+   `SelfApprovalForbiddenError` (REST 403 `self_approval_forbidden: ...`);
+   any other refusal is `ApprovalGroupForbiddenError` (REST 403
+   `approval_group_required: ...`). Both texts name the rule and the
+   roles that may approve. There is no break-glass self-approval, no
+   own-approval rule for a token `caution` change, and approver routing
+   does not decide who may approve.
+
+   **Who may reject.** `reject_request` asks the same approve rule before
+   the state changes (`_check_approve_rule`, the part of
+   `_check_approver_group` after the role rules). A person whom the rule
+   refuses for an approve is refused for a reject too, with the same two
+   errors and a text that says "reject". The request stays `pending` and
+   no decision row is written. The role rules of a change of rights are
+   asked only at an approve. To take back your own pending request, use
+   withdraw (see
+   [The sender withdraws its own request](#the-sender-withdraws-its-own-request-4987)).
+
+   **The audit row of a refused attempt.** A refused approve or reject
+   writes no `approval.decision` row. The audit row of the HTTP request
+   itself names the rule that refused, as `approval_rule` in its payload,
+   next to its `caller_kind` (`refusal_rule_on_audit_row` in
+   `approval_queue.py`). The REST route check refuses a Reader before the
+   approve rule runs, so the three decision routes name the Reader rule
+   there themselves (`_note_reader_rule` in `api/v1/approvals.py`).
 
    **When the preview fails.** At park time the dispatcher builds the
    approval card with `_build_proposed_effect`. When that build raises,
@@ -1330,30 +1334,18 @@ model, or resume endpoint):
    its preview binding and blast radius. The multi-step park
    (`composite.py`) uses the same helper.
 
-   **How to audit a self-approval.** The `approval.decision` audit row
+   **How to audit an approval.** The `approval.decision` audit row
    carries `reviewed_by` (the approver's `sub`), `self_approved` (true
-   when requester and approver are the same `sub`) and `approval_rule`:
-   `sa_operator_self_approval`, `break_glass_self_approval`,
-   `sa_operator_or_admin`, `reviewer` or `token_call_self_approval`
-   (#3980). The `approval.approved` add-on
-   step event carries the same three fields.
-   A break-glass self-approval also logs the WARNING event
-   `approval_self_approval_break_glass` (with `approval_request_id`,
-   `op_id`, `operator_sub`, `tenant_id`). Whether the deploy currently
-   allows break-glass at all is visible without grepping the values
-   file: `GET /ready` → `features.approval_queue.effective_posture`
-   is `"single_operator_break_glass"` when
-   `APPROVAL_ALLOW_SELF_APPROVAL=true`, `"four_eyes_enforced"`
-   otherwise (see `features.py::_approval_queue_block`).
-
-   `APPROVAL_ALLOW_SELF_APPROVAL` is an **emergency** escape, not the
-   endorsed single-operator posture: enabling it posture-wide re-opens,
-   for every `safe` and `caution` op, the single-account request+grant
-   hole this guard closes. On a single-operator tenant, make the
-   operator an Admin (MEHO-Admins): they approve their own change on
-   purpose, with a click in the web interface. See
-   [Single-operator tenants](#single-operator-tenants-make-the-person-an-admin)
-   below.
+   when the approver asked, or is one of the people behind the login that
+   asked), `approval_rule` (the rule of the approve rule, for example
+   `approve:operator_up_to_dangerous`, `approve:admin_all`,
+   `approve:stricter_level`), `approver_role`, `approver_relation`,
+   `approver_platform_admin` and `approver_may_approve_high_risk`. That
+   last key keeps its meaning (the approver is an admin): the steps and
+   the run after approval read it, so a call whose level rose to
+   `dangerous` after an Operator's approval is refused and needs a new
+   approval. The approve rule does not change it. The `approval.approved` add-on step
+   event carries `reviewed_by`, `self_approved` and `approval_rule`.
 3. **Resume target re-hydration.** The REST `…/approve` route persists
    only `target_id` on the row, so it re-loads the live `Target` by id
    (`targets.resolver.resolve_target_by_id`, tenant-scoped, `deleted_at
@@ -1400,47 +1392,51 @@ waits counts at a re-run. To stop a login at once, block it.
 
 ## The approval groups and how a person approves (#3325)
 
-The rules come from the decision record
-[approval-groups-and-self-approval.md](../decisions/approval-groups-and-self-approval.md).
-Initiative [#3325](https://github.com/evoila/meho/issues/3325) has the
-full table of who may approve what. The code is `_check_approver_group`
-and `_check_self_approval` in `operations/approval_queue.py`.
+**Who may approve.** One approve rule decides: `may_approve` in
+`policy/approve_rule.py`, asked by `_check_approver_group` in
+`operations/approval_queue.py` (see step 2 of the approval flow above).
+MEHO reads the person's role only from the signed login token. No request
+field, header or command-line flag can set it.
 
-**Who may approve.** The person's login group decides. MEHO reads the
-group only from the signed login token (`Operator.may_self_approve`,
-read by `auth/jwt.py` from the `meho_tenants` entry of the current
-tenant, or from the `groups` claim on a site with one tenant). No
-request field, header or command-line flag can set it.
+| Role | `safe` | `caution` | `dangerous` | `destructive` |
+|---|---|---|---|---|
+| Reader (also with the `approver` flag) | no | no | no | no |
+| Operator | yes | yes | yes | no |
+| Admin | yes | yes | yes | yes |
+| Platform Admin | yes | yes | yes | yes |
 
-| Group | Their own change | Another person's `safe` or `caution` change (also one marked `requires_approval`) | Another person's `dangerous` or `destructive` change |
-|---|---|---|---|
-| MEHO-Admins | yes, at every risk level, on purpose | yes | yes |
-| MEHO-Operators (also MEHO-SA-Operators, read as Operators) | only a `caution` change that waited because it came with a token, with a click in the web interface | yes | no |
-| MEHO-Readers (also MEHO-Approvers, read as Readers) | (they cannot run changes) | no | no |
-
-A Reader cannot ask for a change at all. MEHO refuses the call at once with
-`insufficient_role` and a plain sentence, and stores no approval request, so
-a Reader's change never waits for approval. See
-[agent-permission-model.md](agent-permission-model.md#a-reader-cannot-ask-for-a-change-operationsrole_floorspy).
-
-MEHO reads the old group MEHO-SA-Operators as Operators and MEHO-Approvers as
-Readers. The default groups set no `approver` flag and no self-approval flag
-(`_GROUP_GRANTS` in `auth/operator.py`). MEHO keeps the `approver` flag in the
-code. No role gives it today; roles that customers define come later. The old
-names stay known until they are removed.
+The relation does not change the table: the person's own request, their
+own agent's, any agent's and another person's are the same. A request
+with nobody known behind the login that asked needs the role for
+`destructive`. A stricter `approvals.levels` or `approvals.operations`
+entry of the stored policy files raises the role that is needed; it never
+lowers it. The full table with every relation is
+`backend/tests/policy_plan/plan_tables.yaml` (section `approve`).
+`tests/test_approve_rule_table.py` runs every cell of it through the web
+console and REST, with the `may_approve` field of the list, the
+decision audit row of an approve and the audit row of a refused attempt;
+`tests/test_approve_rule_reject.py` checks who may reject;
+`tests/test_approve_rule_card_level.py` checks a card
+that the floor of an open row raised;
+`tests/test_approve_rule_platform_admin.py` and
+`tests/test_approve_rule_platform_admin_run.py` check a platform admin
+with a lower role group in the tenant, through the approve and the run
+after it.
 
 - Agents, service principals and runners never approve, on any path
   (`NonHumanApprovalError`, checked first).
-- The emergency switch `APPROVAL_ALLOW_SELF_APPROVAL` adds only one
-  thing: anyone may approve their own `safe` or `caution` change. It
-  never reaches `dangerous` or `destructive`.
+- A change of rights inside MEHO: only an Admin or a Platform Admin,
+  never an Operator (`check_rights_change_approval`). A Keycloak write in
+  MEHO's own login realm: only a Platform Admin. A platform admin
+  approves a change of rights in every tenant, whatever their role group
+  there is.
 - There are no exceptions per system, per connector or for a limited
-  time.
+  time. Break-glass self-approval and approver routing do not decide.
 - An op with a role floor (for example `targets.register` and the
-  `topology.*` writes) also needs an approver with that role, whatever
-  the group (`_check_approver_role_floor`).
-- The groups decide *which people* may approve. They never open an MCP
-  path: approve and reject stay human-only (`mcp/human_only.py`).
+  `topology.*` writes) also needs an approver with that role
+  (`_check_approver_role_floor`).
+- Approve and reject stay human-only: they have no MCP path
+  (`mcp/human_only.py`).
 
 **How a person approves.** The web interface is the normal place.
 
@@ -1807,9 +1803,8 @@ A waiting request can carry one mark: "this is a change of rights"
 (`ApprovalRequest.rights_change`). Only an admin approves it, and only
 with a click in the web console (`Operator.web_session`). The admin may be
 the person who asked: the decision row then has `self_approved: true` and
-the rule `sa_operator_self_approval`. No other group approves it, at any
-risk level. The break-glass switch `APPROVAL_ALLOW_SELF_APPROVAL` does not
-clear the mark.
+the rule of the approve rule that allowed it. An Operator never approves
+it, at any risk level.
 
 **One check.** `Operator.may_approve_rights_change()` decides who is an
 admin: a person in a chosen tenant with the `tenant_admin` role or
@@ -1853,7 +1848,8 @@ built and before the request is stored (the call answers
 `refused_before_approval` and nothing is stored), in `preview_operation`
 for a call that would wait (the same refusal), and at every approve click
 in `_load_pending_for_approval`, for every person, also a platform admin,
-before anything is recorded. A click on Reject still clears the request.
+before anything is recorded. A click on Reject by a person the approve
+rule allows still clears the request.
 An operation with no registered check takes the same path as without the
 hook.
 
@@ -2109,17 +2105,16 @@ interface only show it.
   `approve_request` in the same order: a machine login never approves
   (`not_a_person`), a `read_only` person without the `approver` flag
   cannot decide (`no_approval_access`), only a `pending` request can be
-  approved (`not_pending`), the group rule of #3328 (`rights_change`,
-  `own_change`, `wrong_group`), and the role floor of the operation
-  (`role_too_low`).
-  Otherwise the answer is `ok`. For an own change that a
-  MEHO-Admin (or break-glass) may approve, the answer is yes with
-  `own_change`. So is a web click on an own `caution` change that
-  waited only because it came with a token (#3980): the web interface
-  says yes, the command line and REST say no. It does not check what can change before the click: the
+  approved (`not_pending`), the role rules and the one approve rule
+  (`rights_change`, `own_change`, `wrong_group`), and the role floor of
+  the operation (`role_too_low`). The caller loads the stored policy
+  files once per request (`load_approve_policy`) and passes them, so the
+  stricter entries count in the list as at the click.
+  Otherwise the answer is `ok`. For the person's own request or their
+  own agent's that the approve rule allows, the answer is yes with
+  `own_change`. It does not check what can change before the click: the
   sign-in age, the deadline, the params and the preview binding. The
-  approve still checks those. The read writes nothing and logs no
-  break-glass warning (`_check_self_approval(..., log_break_glass=False)`).
+  approve still checks those. The read writes nothing.
 - **REST.** `GET /api/v1/approvals` and `GET /api/v1/approvals/{id}`
   carry `may_approve` and `may_approve_reason` for the caller. The
   withdraw answer leaves both `null`. `POST …/decide` answers with
@@ -2156,7 +2151,10 @@ interface only show it.
 
 With the `POLICY_ENGINE_SHADOW` switch on (off by default), every "may I
 approve this?" answer (`approve_right`) and every approve also run the
-policy evaluator's `may_approve` (`policy/approve.py`). When the two
+policy evaluator's `may_approve` (`policy/approve.py`). The evaluator
+gets the stricter entries of the stored policy files that the decision
+loaded (`ApprovalAsk.stricter`), so a stricter `approvals.levels` or
+`approvals.operations` entry gives the same answer on both sides. When the two
 answers differ, MEHO logs `policy_shadow_mismatch` with `kind=approval`
 and counts the metric `policy_shadow_mismatch_total`. It also stores the
 difference and counts every compare in the database. Today's answer still
@@ -2544,39 +2542,17 @@ person, and was a decision an agent must never make.
 - **MCP:** there is no withdraw tool. Adding one to the agent tool list
   is a separate team decision.
 
-## Single-operator tenants: make the person an Admin
+## Single-operator tenants
 
-The self-approval guard enforces requester != approver on the stable
-`sub` claim. On a tenant with **one** human operator, the operator's
-change waits, and the only person who could approve it is the operator.
-The answer is to make the person an **Admin**:
-
-1. Put the operator in MEHO-Admins (the login group,
-   [keycloak-realm.md](../../docs-site/install/keycloak-realm.md)).
-2. The operator's change waits as before. The wait keeps the preview
-   binding, the blast-radius review and the approval record.
-3. The operator opens the request in the web interface and approves it
-   with a click. The `approval.decision` row records
-   `self_approved: true` and `approval_rule: sa_operator_self_approval`
-   (the stored value keeps its name).
-   On the command line the same works with a fresh approval sign-in (see
-   [The approval groups and how a person approves](#the-approval-groups-and-how-a-person-approves-3325)).
-
-This works at every risk level, also for `dangerous` and `destructive`
-changes, because `Operator.may_self_approve` is true for the
-`tenant_admin` role. MEHO reads the old group MEHO-SA-Operators as
-Operators: it gives no self-approval. A site that wants a second person
-for an admin's risky changes keeps the admins out of risky work and gives
-the people who run changes the MEHO-Operators group.
-
-The break-glass switch `APPROVAL_ALLOW_SELF_APPROVAL` is still an
-**emergency** escape, not the everyday answer. Flipping it posture-wide
-re-opens, for every `safe` and `caution` op, the single-account
-*request + grant* hole #1401 was created to close, and it never reaches
-`dangerous` or `destructive`. Whether a deploy has it set is surfaced on
-`GET /ready` → `features.approval_queue.effective_posture`
-(`"single_operator_break_glass"` vs the default
-`"four_eyes_enforced"`, #2087).
+On a tenant with **one** person, that person approves their own change
+where the approve rule allows it: an Operator their own `safe`,
+`caution` and `dangerous` change, an Admin also their own `destructive`
+change. The wait keeps the preview binding, the blast-radius review and
+the approval record. The `approval.decision` row records
+`self_approved: true` and the rule that allowed it. A site that wants a
+second person makes it stricter with an `approvals.levels` entry of its
+policy file. There is no break-glass switch any more:
+`APPROVAL_ALLOW_SELF_APPROVAL` no longer changes who may approve.
 
 ### Who is the requester of an agent run
 
@@ -2666,23 +2642,20 @@ web push):
 1. A change of rights: `Operator.may_approve_rights_change(requester,
    behind)` refuses the requester and every person behind it, also an
    admin.
-2. A machine login asked and MEHO knows nobody behind it:
-   `_check_requester_known` lets only an admin approve
-   (`UnknownRequesterApprovalError`, 403). An unknown origin never gets
-   less control than a known one.
-3. `_check_self_approval` treats a person behind the login like the
-   requester: they may approve only where they may approve their own
-   change (`Operator.may_self_approve`, the web click on a `caution`
-   change that waited only for its token, the emergency switch for
-   `safe` and `caution`). Else `SelfApprovalForbiddenError` with
-   `behind=True`; its text says the change counts as the person's own
-   change, and who may approve it.
+2. The one approve rule (`may_approve`) gets the relation of the person
+   to the request (`approval_relation`): a person behind the login that
+   asked is `own_agent`, and a machine login with nobody known behind it
+   is `unknown_requester`, which needs the role for `destructive`. An
+   unknown origin never gets less control than a known one. A refusal of
+   a person behind the login is `SelfApprovalForbiddenError` with
+   `behind=True`.
 
 Run approval lists (`RunApprovalService.approve`) look up the people
-behind the service login at approve time (`_check_people_behind`), so a
-list that waited across the upgrade follows the rule too. A person behind
-it may approve the list only when `may_self_approve` is true; nobody
-known: only an admin; a change of rights: never a person behind it. The
+behind the service login at approve time (`_relation` in
+`operations/run_approvals.py`), so a list that waited across the upgrade
+follows the rule too. The relation goes to the same approve rule: a person
+behind it is `own_agent`; nobody known is `unknown_requester` (only an
+Admin or a Platform Admin); a change of rights is never in a list. The
 policy evaluator (`policy/approve.py`) gets the same facts on
 `ApprovalAsk` (`people_behind`, `requester_unknown`), so shadow mode
 reports no difference. `tests/cross/test_people_behind_doors_guard.py` lists
@@ -5189,13 +5162,9 @@ enforcement that #3196/#3197 left, plus one machinery limitation:
   legitimately register on the reversible `dangerous` tier (e.g. a KV
   secret-version soft-delete) while still being the four-eyes-critical
   action the requirement protects, so #3290 widened the refusal to cover
-  it; `caution` / `safe` still honour break-glass. Since #3328 the
-  group rules decide the rest: a MEHO-Admin may approve their own
-  `dangerous` or `destructive` change (`approval_rule`
-  `sa_operator_self_approval`), and another person's change at these
-  levels needs a tenant admin (see
-  [Who may approve, by group](#the-approval-groups-and-how-a-person-approves-3325)).
-  A single-operator tenant makes its operator an Admin (MEHO-Admins).
+  it. Since release 0.50 break-glass is gone: the one approve rule
+  decides (see
+  [Who may approve](#the-approval-groups-and-how-a-person-approves-3325)).
 - **Registration fail-fast.** `_register_in_session` (`operations/typed_register.py`)
   now rejects a `destructive` descriptor declared `requires_approval=False`
   at registration time — an inconsistent row can't exist. Belt-and-suspenders
@@ -5658,7 +5627,7 @@ no claim recipe for approval.
 | `GET` | `/api/v1/approvals/{id}/result` | **request owner** (any role) | **Read the approved dispatch's result** (#3209). Principal-scoped: only `principal_sub` reads it; any other principal gets 403 `not_request_owner`. Writes an `approval.result` audit row. |
 | `POST` | `/api/v1/approvals/{id}/approve` | **human** operator **or** approver, **fresh approval sign-in** | Approve. 401 `fresh_sign_in_required` / `fresh_sign_in_already_used` without a fresh approval sign-in, or for a destructive request without a sign-in of its own (#3979, #5515). Requires `params` (hash-verified). Re-hydrates the target by id, then re-dispatches with `dispatch(..., _approved=True)`. 403 `self_approval_forbidden` when the approver is the requester and no self-approval rule allows it: only an Admin may approve their own change at every risk level, break-glass covers only `safe` and `caution` (G11.7-T1, #3328); 403 `approval_group_required` for another person's `dangerous` or `destructive` change when the approver is not an Admin; 403 `human_principal_required` for a machine `principal_kind`. |
 | `POST` | `/api/v1/approvals/{id}/decide` | **human** operator **or** approver; **fresh sign-in** for `approved` | Decide (`approved` / `rejected`) by id alone. `approved` needs a fresh approval sign-in like `/approve` (#3979, #5515). On every approval it runs the op with the **stored** params (#1503) and returns the outcome in `dispatch_*`. This is the same for a direct op and an agent-run request (#2293): `claim_resume` lets only one caller run it, so when the waiting agent ran it first, `dispatch_status` is `already_resumed`. 403 `human_principal_required` for a machine `principal_kind`. |
-| `POST` | `/api/v1/approvals/{id}/reject` | **human** operator **or** approver | Reject. The op never executes. 403 `human_principal_required` for a machine `principal_kind`. |
+| `POST` | `/api/v1/approvals/{id}/reject` | **human** operator **or** approver | Reject. The op never executes. 403 `approval_group_required` or `self_approval_forbidden` when the one approve rule does not let the person decide the request; it stays pending. 403 `human_principal_required` for a machine `principal_kind`. |
 | `POST` | `/api/v1/approvals/{id}/withdraw` | **request sender** (any role, any principal kind) | The sender takes back its own pending request (#4987). Not a decision. 403 `not_request_sender` for anyone else; 409 on a closed request. Writes an `approval.withdraw` audit row. |
 | `POST` | `/api/v1/approvals/{id}/outcome-check` | **human** operator **or** approver | Record what a person found on the target of an approved run whose outcome MEHO does not know (#5026): `verdict` `happened` / `did_not_happen` and a `note`. Runs nothing; writes an `approval.outcome_check` audit row. 409 `outcome_not_unknown` / `outcome_already_checked`. `GET /api/v1/approvals?outcome_unknown=true` lists these requests. |
 
@@ -5876,9 +5845,10 @@ the orthogonal `approver` flag, `Operator.approver`; MEHO does not read an
 `approve_request` / `reject_request`; their `_check_reviewer_role` admits
 a principal that is `operator`-or-higher **or** carries `approver`, and
 refuses only a `read_only` principal *without* the flag (403, re-rendered
-in the modal banner naming both levers). So a `read_only` principal
-with `approver=true` would clear a four-eyes gate through the console
-exactly as over REST/CLI. MEHO keeps the flag in the code; no role gives
+in the modal banner naming both levers). A `read_only` principal
+with `approver=true` passes this first check only: the approve rule then
+refuses it, for an approve and for a reject, because a Reader decides
+nothing. MEHO keeps the flag in the code; no role gives
 it today, and roles that customers define come later. The read
 surfaces (badge / panel / history / detail) stay gated on the BFF session
 alone — any authenticated console session may glance the tenant-scoped
@@ -7215,11 +7185,10 @@ and `/preview`. Paths are under `backend/src/meho_backplane/`.
    lives on the row's `proposed_effect`. The add-on gets
    `status="awaiting_approval"` and `extras.approval_request_id`. It should
    store that id.
-4. **A human approves.** A MEHO-Admin may approve their own delete.
-   Everyone else needs a tenant admin to approve it,
-   and break-glass never covers this tier
-   (`operations/approval_queue.py` `_check_self_approval`,
-   `_check_approver_group`, #3328). The approve
+4. **A human approves.** An Admin or a Platform Admin approves a
+   `destructive` delete, also their own; an Operator never does
+   (`_check_approver_group` in `operations/approval_queue.py`, the one
+   approve rule). The approve
    step checks the preview hash again
    (`_check_destructive_preview_binding` in `operations/approval_queue.py`). The decision verbs are human-only
    on every surface, so the add-on cannot approve its own request.

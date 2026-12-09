@@ -434,7 +434,9 @@ async def test_full_governed_flow_preview_park_approve_resume() -> None:
 
     # 4) A DIFFERENT operator approves (four-eyes) — the binding re-verifies.
     # A MEHO-SA-Operator may approve another person's high-risk change (#3328).
-    approver = _make_operator(sub="op-approver").model_copy(update={"self_approver": True})
+    approver = _make_operator(sub="op-approver").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN}
+    )
     async with get_sessionmaker()() as s:
         approved = await approve_request(s, request_id, operator=approver, params=None)
         await s.commit()
@@ -478,7 +480,9 @@ async def test_approved_remove_of_an_absent_name_is_refused_when_records_appear(
     # While the request waited, someone added records at the name.
     recorder._zonefile = _ZONEFILE + "nope IN A 192.0.2.40\nnope IN AAAA 2001:db8::40\n"
 
-    approver = _make_operator(sub="op-approver").model_copy(update={"self_approver": True})
+    approver = _make_operator(sub="op-approver").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN}
+    )
     async with get_sessionmaker()() as s:
         await approve_request(s, request_id, operator=approver, params=None)
         await s.commit()
@@ -512,7 +516,9 @@ async def test_approved_remove_runs_when_the_records_are_gone() -> None:
 
     recorder._zonefile = _ZONEFILE.replace("dual IN A 192.0.2.30\ndual IN AAAA 2001:db8::30\n", "")
 
-    approver = _make_operator(sub="op-approver").model_copy(update={"self_approver": True})
+    approver = _make_operator(sub="op-approver").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN}
+    )
     async with get_sessionmaker()() as s:
         await approve_request(s, request_id, operator=approver, params=None)
         await s.commit()

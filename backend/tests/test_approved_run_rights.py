@@ -139,6 +139,16 @@ async def op(stub_embedding_service: AsyncMock) -> AsyncIterator[None]:
         # A high-risk target: the made-up operation declares no change of rights, so the
         # target does not raise it to destructive and the approval card keeps its level.
         changes_rights=False,
+        # It declares all nine facts, so the floor of an operation that leaves one out does
+        # not lift it to dangerous: its card stays caution, and an Operator approves it.
+        effect="change",
+        credential="none",
+        caller_address=False,
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     )
     yield
     _RUNS.clear()

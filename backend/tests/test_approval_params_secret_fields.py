@@ -108,16 +108,21 @@ def _requester() -> Operator:
     )
 
 
-def _reviewer() -> Operator:
+def _reviewer(role: TenantRole = TenantRole.OPERATOR) -> Operator:
     return Operator(
         sub=_REVIEWER_SUB,
         name="Reviewer",
         email=None,
         raw_jwt="<test-raw-jwt>",
         tenant_id=_TENANT_ID,
-        tenant_role=TenantRole.OPERATOR,
+        tenant_role=role,
         principal_kind=PrincipalKind.USER,
     )
+
+
+def _admin_reviewer() -> Operator:
+    """The stored test request has no level on its card, so only an Admin may reject it."""
+    return _reviewer(TenantRole.TENANT_ADMIN)
 
 
 class _FakeDispatch:
@@ -330,7 +335,7 @@ async def test_rejected_request_keeps_no_numeric_password() -> None:
     request_id = await _park(_NUMERIC_PARAMS)
 
     async with get_sessionmaker()() as s:
-        await reject_request(s, request_id, operator=_reviewer(), reason="wrong spec")
+        await reject_request(s, request_id, operator=_admin_reviewer(), reason="wrong spec")
         await s.commit()
 
     assert await _stored_params(request_id) == _HIDDEN_NUMERIC_PARAMS
@@ -359,7 +364,7 @@ async def test_rejected_request_keeps_no_secret_values() -> None:
     request_id = await _park(_SPEC_PARAMS)
 
     async with get_sessionmaker()() as s:
-        await reject_request(s, request_id, operator=_reviewer(), reason="wrong spec")
+        await reject_request(s, request_id, operator=_admin_reviewer(), reason="wrong spec")
         await s.commit()
 
     _assert_hidden(await _stored_params(request_id))
@@ -675,7 +680,7 @@ async def test_rejected_apply_of_a_secret_keeps_no_secret_value(k8s_rules: None)
     request_id = await _park_apply(_SECRET_MANIFEST_PARAMS)
 
     async with get_sessionmaker()() as s:
-        await reject_request(s, request_id, operator=_reviewer(), reason="wrong manifest")
+        await reject_request(s, request_id, operator=_admin_reviewer(), reason="wrong manifest")
         await s.commit()
 
     await _assert_no_secret_value(request_id)

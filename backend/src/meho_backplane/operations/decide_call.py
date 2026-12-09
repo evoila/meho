@@ -289,13 +289,14 @@ def _reason(rule: str, level: LevelInForce, text: str | None = None) -> str:
 
 
 def _card_level(level: LevelInForce | None) -> str | None:
-    """The level in force for the approval card, or ``None`` to keep the row's own level.
+    """The level in force for the approval card, or ``None`` when the gate gave no level.
 
-    The floor of an open row (``open_row_floor``) keeps its calls waiting as
-    before the policy model. It does not change who may approve them: the
-    card of such a call keeps the level of the operation's row.
+    Every card holds the level in force in ``safety_level``, also when only
+    the floor of an open row (``open_row_floor``) raised the call. The
+    approve rule and the card's text read it. The row's own level stays in
+    ``registered_level``.
     """
-    if level is None or "open_row_floor" in level.reasons:
+    if level is None:
         return None
     return level.level
 

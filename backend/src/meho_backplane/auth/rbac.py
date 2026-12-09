@@ -10,7 +10,8 @@ The G0.1 RBAC surface is intentionally small: three roles
 ordering, one dependency. Routes that require a minimum role declare
 ``Depends(require_role(TenantRole.OPERATOR))`` (or ``TENANT_ADMIN``);
 the dependency runs after :func:`verify_jwt_and_bind` succeeds, reads
-``operator.tenant_role``, and raises HTTP 403 if the operator's role
+``operator.effective_tenant_role`` (a platform admin counts as
+``tenant_admin`` in every tenant), and raises HTTP 403 if that role
 ranks below the required minimum.
 
 Role ordering is **explicit**, not implicit in the StrEnum. Iterating
@@ -92,7 +93,8 @@ def require_role(
 
     Returns a callable suitable for ``Depends(...)`` whose body reads
     the validated :class:`Operator` produced by
-    :func:`verify_jwt_and_bind`, compares ``operator.tenant_role``
+    :func:`verify_jwt_and_bind`, compares ``operator.effective_tenant_role``
+    (a platform admin counts as ``tenant_admin`` in every tenant)
     against *min_role* using the linear ordering in
     :data:`_ROLE_ORDER`, and either returns the operator (route is
     authorised) or raises HTTP 403 ``insufficient_role`` (see :func:`_raise_reader_change_refusal`).
@@ -147,7 +149,7 @@ def require_role(
         operator: Operator = Depends(verify_jwt_and_bind),
         request: Request = _NO_REQUEST,
     ) -> Operator:
-        actual_rank = _ROLE_ORDER.index(operator.tenant_role)
+        actual_rank = _ROLE_ORDER.index(operator.effective_tenant_role)
         if actual_rank < min_rank:
             # Resolve the logger per-call rather than from a module-
             # level proxy. The module-level shape interacts badly with
@@ -208,7 +210,7 @@ async def require_operator_for_call(
     found and a body that names no operation get the plain ``403
     {"detail": "insufficient_role"}``. MEHO stores nothing and runs nothing.
     """
-    if operator.tenant_role is TenantRole.READ_ONLY:
+    if operator.effective_tenant_role is TenantRole.READ_ONLY:
         from meho_backplane.auth.role_refusal import RoleRefusedError
         from meho_backplane.operations.reader_call import reader_call_refusal
         from meho_backplane.operations.role_floors import READER_CHANGE_CODE
@@ -268,7 +270,7 @@ def _raise_reader_change_refusal(
         and request is not None
         and request.method.upper() not in _READ_METHODS
     )
-    sentence = reader_change_refusal(operator.tenant_role, is_change=is_change)
+    sentence = reader_change_refusal(operator.effective_tenant_role, is_change=is_change)
     if sentence is not None:
         raise RoleRefusedError(READER_CHANGE_CODE, sentence)
 
@@ -320,7 +322,7 @@ def require_approvals_access(
     parameter to bind), so it is used directly as
     ``Depends(require_approvals_access)`` rather than via a factory call.
     """
-    actual_rank = _ROLE_ORDER.index(operator.tenant_role)
+    actual_rank = _ROLE_ORDER.index(operator.effective_tenant_role)
     if actual_rank >= _OPERATOR_RANK or operator.approver:
         return operator
     structlog.get_logger(__name__).warning(

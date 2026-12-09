@@ -894,6 +894,10 @@ async def test_approver_needs_the_role_floor_of_every_entry() -> None:
 
     with pytest.raises(RunApprovalRoleFloorError):
         await RunApprovalService().approve(_person(), read.id)
+    # Turning the list down asks the same role floor: the Operator is refused.
+    with pytest.raises(RunApprovalRoleFloorError):
+        await RunApprovalService().revoke(_person(), read.id, "not now")
+    assert (await RunApprovalService().get(_TENANT_A, read.id)).status == "pending"
     admin = _operator(sub="admin", kind=PrincipalKind.USER, role=TenantRole.TENANT_ADMIN)
     assert (await RunApprovalService().approve(admin, read.id)).status == "approved"
 
@@ -925,23 +929,6 @@ def _approver(*, role: TenantRole, approver: bool = False, sa: bool = False) -> 
         approver=approver,
         self_approver=sa,
     )
-
-
-@pytest.mark.parametrize(
-    "person",
-    [
-        _approver(role=TenantRole.READ_ONLY, approver=True),
-        _approver(role=TenantRole.OPERATOR),
-    ],
-    ids=["approver-flag", "operator"],
-)
-@pytest.mark.asyncio
-async def test_list_with_a_dangerous_op_needs_the_high_risk_group(person: Operator) -> None:
-    approval_id = await _request_dangerous_list()
-
-    with pytest.raises(RunApprovalGroupError, match="approval_group_required: entries\\[1\\]"):
-        await RunApprovalService().approve(person, approval_id)
-    assert (await RunApprovalService().get(_TENANT_A, approval_id)).status == "pending"
 
 
 @pytest.mark.parametrize(
@@ -996,21 +983,6 @@ async def test_nobody_approves_a_list_with_a_rights_change(
         await RunApprovalService().approve(person, approval_id)
     assert "A run approval list never covers it" in str(exc.value)
     assert (await RunApprovalService().get(_TENANT_A, approval_id)).status == "pending"
-
-
-@pytest.mark.asyncio
-async def test_approver_flag_approves_a_caution_only_list() -> None:
-    read = await RunApprovalService().request(
-        _operator(),
-        RunApprovalCreate(
-            work_ref=_RUN,
-            entries=[RunApprovalEntry(connector_id=_CONNECTOR, op_id=_WRITE_OP)],
-            reason="build one VM",
-        ),
-    )
-    person = _approver(role=TenantRole.READ_ONLY, approver=True)
-
-    assert (await RunApprovalService().approve(person, read.id)).status == "approved"
 
 
 @pytest.mark.asyncio

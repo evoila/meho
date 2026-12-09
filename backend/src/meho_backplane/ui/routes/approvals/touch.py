@@ -67,10 +67,10 @@ from meho_backplane.operations.approval_queue import (
     ApprovalNotFoundError,
     ApprovalRequestAlreadyDecidedError,
     approval_risk_level,
+    load_approve_policy,
 )
 from meho_backplane.operations.approval_rights import approve_right
 from meho_backplane.operations.approved_reveal import runs_when_called_again, waits_for_requester
-from meho_backplane.policy.routing_floor import current_install_floor
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.flow import OAuthFlowConfigurationError, build_authorization_request
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
@@ -171,7 +171,7 @@ async def _render_card(
     ) = await _routes._get_request_with_context_or_404(session, request_id)
     if not touch_applies(approval):
         return await _routes._render_detail_modal(request, session, request_id)
-    right = approve_right(operator, approval, floor=await current_install_floor())
+    right = approve_right(operator, approval, policy=await load_approve_policy(operator.tenant_id))
     needs_sign_in, _sign_in_url = await approve_sign_in_state(
         operator, session.session_id, _routes._APPROVALS_PATH
     )

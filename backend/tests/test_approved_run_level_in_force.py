@@ -22,6 +22,9 @@ functions as the park, and compares it with the card.
 * A caution operation that leaves out a fact and has no approval mark runs
   after its approval, when its target has no mark.
 * A row whose own level was raised after the approval is refused as before.
+* When only a declared step's row rose after the approval, the check of the
+  level in force decides: an Operator's approval does not cover
+  ``dangerous``, an Admin's does.
 * A card with no stamped level is not checked by this rule. It keeps the
   check of the operation's own level: the operation is not
   ``destructive``, so the call runs.
@@ -66,6 +69,7 @@ from meho_backplane.operations.approval_queue import (
 from meho_backplane.operations.approval_rerun import RERUN_AUDIT_PATH
 from meho_backplane.operations.composite import enforce_subop_policy
 from meho_backplane.operations.deny_reasons import LEVEL_ROSE_SINCE_APPROVAL
+from meho_backplane.operations.governed_subops import _REGISTRY, GovernedSubopSurface
 from meho_backplane.settings import get_settings
 from tests._composite_wait_audit_helpers import EMBEDDING
 from tests._oidc_jwt_helpers import (
@@ -93,6 +97,19 @@ _CONNECTOR = "levelpack-1.x"
 _TARGET = "levelpack-target"
 _PARAMS: dict[str, Any] = {"name": "thing-1"}
 _REVIEWER = "reviewer-1"
+#: The nine facts of the operation. It changes rights, so a high-risk target raises it.
+_NINE_FACTS: dict[str, Any] = {
+    "effect": "change",
+    "credential": "none",
+    "caller_address": False,
+    "deletes": False,
+    "cannot_be_undone": False,
+    "runs_caller_code": False,
+    "turns_off_safeguard": False,
+    "interrupts_service": False,
+    "changes_rights": True,
+}
+
 _ROSE = "the risk level of this call rose since it was approved, from 'caution' to 'destructive'"
 
 #: Every run of the stand-in operation; the first one fails when asked to.
@@ -135,10 +152,11 @@ async def _handler(operator: Operator, target: Any, params: dict[str, Any]) -> d
 
 @pytest.fixture
 async def op(stub_embedding_service: AsyncMock) -> None:
-    """A ``caution`` pack operation with the approval mark that leaves out its facts.
+    """A ``caution`` pack operation with the approval mark that declares all nine facts.
 
-    It does not say whether it changes rights, so a high-risk target makes
-    it ``destructive``.
+    It declares a change of rights, so a high-risk target makes it
+    ``destructive``. With every fact declared, no floor lifts it: its card
+    says ``caution``.
     """
     register_connector_v2(product="levelpack", version="", impl_id="", cls=_PackConnector)
     await register_typed_operation(
@@ -154,6 +172,7 @@ async def op(stub_embedding_service: AsyncMock) -> None:
         requires_approval=True,
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        **_NINE_FACTS,
     )
 
 
@@ -299,7 +318,7 @@ async def _agent_wait(request_id: uuid.UUID) -> dict[str, Any]:
 
 
 async def _assert_card_says_caution(request_id: uuid.UUID) -> None:
-    """Only the floor raised the call: the card keeps the row's level."""
+    """The card holds the level in force of the call and the row's own level: both ``caution``."""
     effect = (await _request(request_id)).proposed_effect or {}
     assert effect["safety_level"] == "caution"
     assert effect["registered_level"] == "caution"
@@ -459,6 +478,56 @@ async def test_a_rise_after_the_approval_resumes_as_main_decides_it(
     assert _RUNS == []
 
 
+@pytest.mark.parametrize(
+    ("role", "runs"),
+    [(TenantRole.OPERATOR, False), (TenantRole.TENANT_ADMIN, True)],
+    ids=["operator", "admin"],
+)
+@pytest.mark.usefixtures("op")
+async def test_a_step_raised_after_the_approval_raises_only_the_calls_level(
+    monkeypatch: pytest.MonkeyPatch, role: TenantRole, runs: bool
+) -> None:
+    """The operation declares one step. Its row keeps ``caution``; the step's row rises.
+
+    The step's stored level goes from ``caution`` to ``dangerous`` after the
+    approval. Only the level in force of the call rises, so the check of the
+    level in force decides: after an Operator's approval the call does not
+    run, after an Admin's approval it runs.
+    """
+    monkeypatch.setitem(_REGISTRY, _OP, GovernedSubopSurface(_CONNECTOR, (_STEP,)))
+    async with get_sessionmaker()() as session:
+        session.add(_step_row())
+        await session.commit()
+    await _grant(_OP, "needs-approval")
+    request_id = await _park(_operator())
+    await _assert_card_says_caution(request_id)
+    who = _person(_REVIEWER).model_copy(update={"tenant_role": role})
+    async with get_sessionmaker()() as session:
+        await approve_request(session, request_id, operator=who, params=_PARAMS)
+        await session.commit()
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(EndpointDescriptor)
+            .where(EndpointDescriptor.op_id == _STEP)
+            .values(safety_level="dangerous")
+        )
+        await session.commit()
+    reset_dispatcher_caches()
+
+    envelope = await _agent_wait(request_id)
+
+    if runs:
+        assert envelope["status"] == "ok", envelope
+        assert len(_RUNS) == 1
+        return
+    assert envelope["status"] == "denied", envelope
+    assert envelope["extras"]["reason_code"] == LEVEL_ROSE_SINCE_APPROVAL
+    assert "from 'caution' to 'dangerous'" in envelope["extras"]["reason"]
+    assert _RUNS == []
+    (row,) = await _denied_rows()
+    assert row.payload["error"]["reason_code"] == LEVEL_ROSE_SINCE_APPROVAL
+
+
 # --- The first run on the REST approve route ------------------------------------------
 
 
@@ -589,7 +658,34 @@ async def _store_run() -> None:
                 changes_rights=False,
             )
         )
+        session.add(_step_row())
         await session.commit()
+
+
+def _step_row() -> EndpointDescriptor:
+    """The step's stored row.
+
+    It declares all nine facts, so no floor lifts it: its card says
+    ``caution``. It declares a change of rights, so a high-risk target raises it.
+    """
+    return EndpointDescriptor(
+        id=uuid.uuid4(),
+        tenant_id=None,
+        product="levelpack",
+        version="1.x",
+        impl_id="levelpack",
+        op_id=_STEP,
+        source_kind="typed",
+        summary="The step.",
+        description="The step.",
+        tags=[],
+        parameter_schema={"type": "object"},
+        safety_level="caution",
+        requires_approval=True,
+        is_enabled=True,
+        embedding=EMBEDDING,
+        **_NINE_FACTS,
+    )
 
 
 @pytest.mark.parametrize("mark", [True, False], ids=["marked", "not-marked"])

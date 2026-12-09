@@ -44,8 +44,6 @@ from meho_backplane.operations._preview import approved_preview
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import (
     ResumeRequester,
-    SelfApprovalForbiddenError,
-    approve_request,
     composite_resume_binding,
     resume_requester_var,
 )
@@ -711,53 +709,6 @@ def test_resume_binding_hands_the_approved_preview_to_the_parked_op() -> None:
 # tier-keyed self-approval carve-out + the destructive-binding refusal on
 # composite sub-op parks
 # ===========================================================================
-
-
-@pytest.mark.asyncio
-async def test_self_approval_of_dangerous_composite_subop_refused_under_break_glass(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Self-approval of a parked dangerous sub-op is refused even under break-glass.
-
-    The composite-seam analogue of
-    ``test_approval_queue.py::test_self_approval_refused_on_no_break_glass_tier_even_with_break_glass``.
-    The seam now stamps ``safety_level="dangerous"`` on the row via the
-    dispatcher's ``_build_proposed_effect`` (#294), so the tier-keyed carve-out
-    (#3290) fires and the requester cannot clear their own park even with
-    ``APPROVAL_ALLOW_SELF_APPROVAL=true``. Before the fix the row's
-    identifier-only envelope carried no ``safety_level``, so
-    ``_check_self_approval`` read ``None``, treated the row as
-    break-glass-eligible, and let the requester self-approve their own
-    dangerous write.
-    """
-    monkeypatch.setenv("APPROVAL_ALLOW_SELF_APPROVAL", "true")
-    get_settings.cache_clear()
-
-    requester = _operator()
-    result = await enforce_subop_policy(
-        operator=requester,
-        connector_id=_CONNECTOR_ID,
-        op_id=_SUB_OP_ID,
-        safety_level="dangerous",
-        requires_approval=True,
-        target=None,
-        params=_SUB_PARAMS,
-    )
-    assert result is not None
-    assert result.status == "awaiting_approval"
-    request_id = uuid.UUID(result.extras["approval_request_id"])
-
-    # Requester == approver: refused unconditionally on the dangerous tier,
-    # even though break-glass is on.
-    async with get_sessionmaker()() as s2:
-        with pytest.raises(SelfApprovalForbiddenError):
-            await approve_request(s2, request_id, operator=requester, params=_SUB_PARAMS)
-
-    # A refused self-approval is not a decision -- the row stays pending.
-    async with get_sessionmaker()() as s3:
-        row = await s3.get(ApprovalRequest, request_id)
-        assert row is not None
-        assert row.status == ApprovalRequestStatus.PENDING.value
 
 
 @pytest.mark.asyncio

@@ -5247,7 +5247,7 @@ async def _dispatch_now(
             role_denial, role_code = (
                 (reader_change_denial(operator, descriptor, params), INSUFFICIENT_ROLE)
                 if requester_runs
-                else (role_floor_denial(op_id, operator.tenant_role), ROLE_INSUFFICIENT)
+                else (role_floor_denial(op_id, operator.effective_tenant_role), ROLE_INSUFFICIENT)
             )
             if role_denial is not None:
                 if requester_runs:

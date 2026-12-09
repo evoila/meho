@@ -36,7 +36,9 @@ registers at start-up, of every connector, against fourteen rules:
     ``safe`` on purpose is declared by its own connector, next to the
     operation (:func:`meho_backplane.op_classes.declare_safe_writes`). The
     check reads that mark from the registry and keeps no list of such
-    writes, so a ``safe`` write without the mark fails.
+    writes, so a ``safe`` write without the mark fails. Only the mark of the
+    row's own connector counts, not the mark another connector gave the same
+    id (:mod:`tests._operation_contract_safe_writes`).
 11. ``example_placeholders`` -- no example value looks real: no IP address
     outside the documentation ranges, no host name with a real top-level
     domain, no vendor-shaped id such as ``vm-42``, and no UUID other than the
@@ -92,7 +94,6 @@ from sqlalchemy import select
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.delete_names import write_word_in_op_id
-from meho_backplane.op_classes import is_safe_write
 from meho_backplane.operations._param_errors import describe_violation
 from meho_backplane.operations._preview import _PREVIEW_BUILDERS
 from meho_backplane.operations.op_policy import SAFETY_RANK
@@ -106,6 +107,7 @@ from tests._operation_contract_addresses import (
     unmarked_address_fields,
 )
 from tests._operation_contract_placeholders import PLACEHOLDER, example_value_problems
+from tests._operation_contract_safe_writes import declared_by_own_connector
 
 GAPS_FILE: Final[Path] = Path(__file__).parents[1] / "data" / "operation_contract_gaps.yaml"
 
@@ -568,7 +570,7 @@ def _stub_embedding_service() -> AsyncMock:
 
 
 def contract_of(row: EndpointDescriptor, group: OperationGroup | None) -> OperationContract:
-    """What the stored *row* tells the AI, with the marks the registries keep for its id."""
+    """What the stored *row* tells the AI, with the marks the registries keep for it."""
     return OperationContract(
         connector=row.impl_id,
         op_id=row.op_id,
@@ -582,7 +584,7 @@ def contract_of(row: EndpointDescriptor, group: OperationGroup | None) -> Operat
         group_text=group.when_to_use if group is not None else None,
         has_preview_builder=row.op_id in _PREVIEW_BUILDERS,
         effect=row.effect,
-        declared_safe_write=is_safe_write(row.op_id),
+        declared_safe_write=declared_by_own_connector(row.op_id, row.handler_ref),
     )
 
 

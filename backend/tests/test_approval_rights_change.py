@@ -344,7 +344,6 @@ def test_the_sign_says_who_must_approve(
 ) -> None:
     row = ApprovalRequest(
         id=uuid.uuid4(),
-        tenant_id=_TENANT_A,
         status=ApprovalRequestStatus.PENDING.value,
         principal_sub=_REQUESTER,
         op_id="demo.change",

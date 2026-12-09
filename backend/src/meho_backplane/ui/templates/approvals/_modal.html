@@ -491,7 +491,7 @@
       {% if request.rights_change %}
         <div class="flex items-baseline justify-between gap-4" data-approval-rights-change>
           <dt class="shrink-0 text-subtle">Rights change</dt>
-          <dd class="text-right font-semibold">{{ request.rights_change_approver }}</dd>
+          <dd class="text-right font-semibold">An admin approves it in the web console</dd>
         </div>
       {% endif %}
       {#- A change in MEHO's own login realm that can give platform admin
@@ -1052,7 +1052,7 @@
     {% elif request.status == "pending" and approve_blocked and not error_status %}
       {#- #3329: the person may not approve this request (wrong group, a role
           too low for the operation, no approvals access). The text is the one
-          the approve shows when it refuses: it says who may decide. -#}
+          the approve shows when it refuses. -#}
       <div class="mt-3 rounded-box border border-base-300 bg-base-200/40 p-3 text-sm" role="note" data-approve-right="no" data-approve-reason="{{ approve_right.reason }}">
         <h4 class="font-semibold">You cannot approve or deny this request</h4>
         <p class="mt-1 text-muted">{{ approve_right.message }} {{ no_deny_sentence() }}</p>

@@ -1357,32 +1357,14 @@ model, or resume endpoint):
    `approval_group_required` or `self_approval_forbidden` (the approve
    rule, with the roles that may decide), `role_floor_required` (the role
    the operation needs) and `rights_change_required` (a change of
-   rights: "Only an admin may approve or reject it.", "Only a Platform
-   Admin may approve or reject it." when only a platform admin decides
-   the request, or over REST "Reject this change of rights in the web
-   console.").
+   rights: "Only an admin may approve or reject it.", or over REST
+   "Reject this change of rights in the web console.").
 
    **The web console window.** The request window asks the same function
    through `approve_right` (`operations/approval_rights.py`). When the
    answer is no, the Approve button is disabled, the window shows no Deny
-   button and no Deny form, and a sentence says who may decide. The
-   person who asked also reads the withdraw command
-   (`ui/templates/approvals/_modal.html`). For a change of rights, the
-   sentence and the card line "Rights change" say the answer of one
-   function, `rights_change_decider` in `operations/grant_approval.py`.
-   It asks `check_may_decide`, with the stored policy files the window
-   has loaded, whether a second person in the web console may decide the
-   request: first as an Admin, then as a Platform Admin. There are three
-   answers:
-
-   - A role may decide. The texts name the lowest one. With
-     `approvals.levels.dangerous: Platform Admin` in the stored policy,
-     the line of a `dangerous` change of rights is "A Platform Admin
-     approves it in the web console".
-   - No role may decide, for example when MEHO could not find the group
-     or the login of the change. The line is "It cannot be approved. Send
-     a new request." and names no approver.
-   - The function cannot tell. The texts are the same as for "no role".
+   button and no Deny form, and a sentence says so. The person who asked
+   also reads the withdraw command (`ui/templates/approvals/_modal.html`).
 
    **The audit row of a refused attempt.** A refused approve or reject
    writes no `approval.decision` row. The audit row of the HTTP request
@@ -1893,20 +1875,13 @@ platform admin rights. It is used by `check_rights_change_approval` in
 approve?" sign (`approve_right`) give the same answer. The refusal is one
 sentence:
 
-- not an admin: the sentence names the lowest role that may decide the
-  request with the stored policy files (`rights_change_decider`). An
-  Admin: "This is a change of rights. Only an admin may approve it." A
-  Platform Admin (a change in MEHO's own login realm, a card that needs a
-  platform admin, or a stricter entry of the stored policy): "This is a
-  change of rights. Only a Platform Admin may approve it." No role, or
-  MEHO cannot tell: "This is a change of rights. It cannot be approved.
-  Send a new request."
+- not an admin: "This is a change of rights. Only an admin may approve it."
 - an admin on the command line or over REST (no web session): "This is a
   change of rights. Approve this change of rights in the web console."
   This holds also for another admin's request.
-- a reject gets the same answers with the word "reject": "Only an
-  admin may approve or reject it.", "Only a Platform Admin may approve or
-  reject it." and "Reject this change of rights in the web console."
+- a reject gets the same two answers with the word "reject": "Only an
+  admin may approve or reject it." and "Reject this change of rights in
+  the web console."
 
 The REST detail is `rights_change_required: <that sentence>`, and
 `may_approve_reason` is `rights_change`.

@@ -84,15 +84,6 @@ change of rights may not reject it, and the refusal says "reject"
 (:data:`RIGHTS_CHANGE_REJECT_REFUSAL`,
 :data:`RIGHTS_CHANGE_REJECT_CONSOLE_ONLY`).
 
-The refusal of a person who is not an admin and the "Rights change" line
-of the approval card say who decides the request. Both take it from one
-function, :func:`rights_change_decider`. It asks the function that
-decides the approve, with the stored policy files, and gives one of three
-answers: the lowest role that may decide, no role (for example when the
-group or the login of the change is not known), or "cannot tell". For the
-last two the texts give the instruction to send a new request
-(:data:`NOBODY_DECIDES`) and name no approver.
-
 An admin's own call of a registered change of rights in the web console
 waits like every other call of its level; the admin may then approve it.
 
@@ -116,15 +107,13 @@ from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator
 from meho_backplane.op_classes import declare_per_call_approval
 from meho_backplane.operations.approval_sign_in_writes import approval_sign_in_check
 from meho_backplane.operations.role_floors import has_requester_check
 
 if TYPE_CHECKING:
     from meho_backplane.db.models import ApprovalRequest
-    from meho_backplane.operations.approval_queue import ApprovePolicy
-    from meho_backplane.policy.approvals_part import Role
 
 __all__ = [
     "ASKED_IN_WEB_CONSOLE",
@@ -134,12 +123,8 @@ __all__ = [
     "GRANT_REASON_STRICTER",
     "GRANT_REASON_UNREADABLE",
     "HARMLESS_KEYS_ONLY",
-    "NOBODY_DECIDES",
     "PLATFORM_ADMIN_REASON_DEFAULT",
     "RIGHTS_CHANGE_CONSOLE_ONLY",
-    "RIGHTS_CHANGE_NOBODY_REFUSAL",
-    "RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL",
-    "RIGHTS_CHANGE_PLATFORM_ADMIN_REJECT_REFUSAL",
     "RIGHTS_CHANGE_REFUSAL",
     "RIGHTS_CHANGE_REJECT_CONSOLE_ONLY",
     "RIGHTS_CHANGE_REJECT_REFUSAL",
@@ -165,8 +150,6 @@ __all__ = [
     "register_platform_admin_approves",
     "register_rights_change_check",
     "register_rights_change_op",
-    "rights_change_approver_line",
-    "rights_change_decider",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -178,22 +161,8 @@ RIGHTS_CHANGE_RULE: Final[str] = "approve:rights_change"
 #: The rule of a refusal by :func:`check_grant_approval`, as ``source:rule_id``.
 RIGHTS_OF_A_LOGIN_RULE: Final[str] = "approve:rights_of_a_login"
 
-#: What MEHO says about a request that no role may decide.
-NOBODY_DECIDES: Final[str] = "It cannot be approved. Send a new request"
-
-#: The refusal of a rights-change approval by a person who is not an admin,
-#: when an Admin is the lowest role that may decide it
-#: (:func:`rights_change_decider`).
+#: The refusal of a rights-change approval by a person who is not an admin.
 RIGHTS_CHANGE_REFUSAL: Final[str] = "This is a change of rights. Only an admin may approve it."
-
-#: The same refusal when a Platform Admin is the lowest role that may decide it.
-RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL: Final[str] = (
-    "This is a change of rights. Only a Platform Admin may approve it."
-)
-
-#: The same refusal, for an approve and for a reject, when no role may
-#: decide it or MEHO cannot tell which role may.
-RIGHTS_CHANGE_NOBODY_REFUSAL: Final[str] = f"This is a change of rights. {NOBODY_DECIDES}."
 
 #: The refusal of a rights-change approval on the command line or over REST.
 RIGHTS_CHANGE_CONSOLE_ONLY: Final[str] = (
@@ -203,11 +172,6 @@ RIGHTS_CHANGE_CONSOLE_ONLY: Final[str] = (
 #: The refusal of a rights-change reject by a person who is not an admin.
 RIGHTS_CHANGE_REJECT_REFUSAL: Final[str] = (
     "This is a change of rights. Only an admin may approve or reject it."
-)
-
-#: The same refusal when a Platform Admin is the lowest role that may decide it.
-RIGHTS_CHANGE_PLATFORM_ADMIN_REJECT_REFUSAL: Final[str] = (
-    "This is a change of rights. Only a Platform Admin may approve or reject it."
 )
 
 #: The refusal of a rights-change reject on the command line or over REST.
@@ -518,11 +482,7 @@ def is_rights_change(request: ApprovalRequest) -> bool:
 
 
 def check_rights_change_approval(
-    operator: Operator,
-    request: ApprovalRequest,
-    policy: ApprovePolicy,
-    *,
-    decision: str = "approve",
+    operator: Operator, request: ApprovalRequest, *, decision: str = "approve"
 ) -> None:
     """Refuse *operator* when *request* is a change of rights they may not approve.
 
@@ -535,26 +495,22 @@ def check_rights_change_approval(
     web console (:func:`check_grant_approval`).
 
     A reject asks the same check (*decision* is ``reject``). The answer is
-    the same; only the words of the refusal say "reject". *policy* is the
-    stored policy files the caller holds. It does not change the answer of
-    this check. The refusal of a person who is not an admin reads it to
-    name the lowest role that may decide the request
-    (:func:`rights_change_decider`).
+    the same; only the words of the refusal say "reject".
     """
     if not is_rights_change(request):
         return
     from meho_backplane.operations.approval_queue import RightsChangeApprovalError
 
     reject = decision == "reject"
-    card_reason = (
+    needs_platform_admin = (
         None if operator.platform_admin else _card_check(_PLATFORM_ADMIN_APPROVES, request)
     )
     if not operator.may_approve_rights_change():
-        reason = _not_an_admin_refusal(request, policy, reject=reject)
+        reason = RIGHTS_CHANGE_REJECT_REFUSAL if reject else RIGHTS_CHANGE_REFUSAL
     elif not operator.web_session:
         reason = RIGHTS_CHANGE_REJECT_CONSOLE_ONLY if reject else RIGHTS_CHANGE_CONSOLE_ONLY
-    elif card_reason is not None:
-        reason = card_reason
+    elif needs_platform_admin is not None:
+        reason = needs_platform_admin
     else:
         return
     raise RightsChangeApprovalError(
@@ -564,83 +520,6 @@ def check_rights_change_approval(
         reason=reason,
         decision=decision,
     )
-
-
-#: The login of the second person :func:`rights_change_decider` asks for.
-_SECOND_PERSON: Final[str] = "meho:a-second-person"
-
-#: The roles that can decide a change of rights, lowest first, each with its
-#: platform admin flag. An Operator never decides one
-#: (:meth:`~meho_backplane.auth.operator.Operator.may_approve_rights_change`).
-_RIGHTS_DECIDERS: Final[tuple[tuple[Role, bool], ...]] = (
-    ("Admin", False),
-    ("Platform Admin", True),
-)
-
-
-def rights_change_decider(request: ApprovalRequest, policy: ApprovePolicy) -> Role | None:
-    """The lowest role that may decide the change of rights *request*, or ``None``.
-
-    It asks the function that decides the approve and the reject
-    (:func:`~meho_backplane.operations.approval_queue.check_may_decide`),
-    with the stored policy files *policy*: may a second person in the web
-    console decide this request, first as an Admin, then as a Platform
-    Admin? The answer is the first role that function allows. ``None``
-    when it refuses both, and when it cannot tell (it fails in another
-    way). It reads nothing and writes nothing.
-    """
-    from meho_backplane.operations.approval_queue import ApprovalError, check_may_decide
-
-    for role, platform_admin in _RIGHTS_DECIDERS:
-        try:
-            second_person = Operator(
-                sub=_SECOND_PERSON,
-                raw_jwt="",
-                tenant_id=request.tenant_id,
-                tenant_role=TenantRole.TENANT_ADMIN,
-                platform_admin=platform_admin,
-                web_session=True,
-                in_code_kind="person",
-            )
-            check_may_decide(second_person, request, policy)
-        except ApprovalError:
-            continue
-        except Exception:
-            _log.warning("rights_change_decider_cannot_tell", op_id=request.op_id, exc_info=True)
-            return None
-        return role
-    return None
-
-
-def _not_an_admin_refusal(request: ApprovalRequest, policy: ApprovePolicy, *, reject: bool) -> str:
-    """The refusal of a person who is not an admin: the answer of :func:`rights_change_decider`."""
-    role = rights_change_decider(request, policy)
-    if role is None:
-        return RIGHTS_CHANGE_NOBODY_REFUSAL
-    if role == "Platform Admin":
-        return (
-            RIGHTS_CHANGE_PLATFORM_ADMIN_REJECT_REFUSAL
-            if reject
-            else RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL
-        )
-    return RIGHTS_CHANGE_REJECT_REFUSAL if reject else RIGHTS_CHANGE_REFUSAL
-
-
-def rights_change_approver_line(request: ApprovalRequest, policy: ApprovePolicy) -> str | None:
-    """The line of the approval card that says who approves *request*.
-
-    ``None`` when *request* is not a change of rights. Else the line says
-    what :func:`rights_change_decider` answers with *policy*: the lowest
-    role that may decide, or :data:`NOBODY_DECIDES` when no role may or
-    MEHO cannot tell.
-    """
-    if not is_rights_change(request):
-        return None
-    role = rights_change_decider(request, policy)
-    if role is None:
-        return f"{NOBODY_DECIDES}."
-    article = "An" if role[0] in "AO" else "A"
-    return f"{article} {role} approves it in the web console"
 
 
 def _same_login(first: str | None, second: str) -> bool:
@@ -681,7 +560,7 @@ def _check_who_the_change_is_for(
             request,
             operator,
             "MEHO could not establish which login this change is for when the request "
-            f"was made. {NOBODY_DECIDES}",
+            "was made. It cannot be approved. Send a new request",
             decision,
         )
     if facts.for_group and facts.group_id is None:
@@ -689,7 +568,7 @@ def _check_who_the_change_is_for(
             request,
             operator,
             "MEHO could not establish which group this change is for when the request "
-            f"was made. {NOBODY_DECIDES}",
+            "was made. It cannot be approved. Send a new request",
             decision,
         )
     if _stamp(request).get(FOR_LOGIN) is True and _same_login(facts.user_id, operator.sub):

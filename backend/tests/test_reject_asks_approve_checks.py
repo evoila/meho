@@ -12,11 +12,9 @@ The cases are the checks next to the approve rule for the level: a change
 of rights, a change of a login's rights in MEHO's own login realm, and the
 minimum role of the operation. The web console window offers no Deny
 button to a person whose reject the server refuses, and says who may
-decide: the lowest role the server lets decide with the stored policy, or
-the instruction to send a new request when no role may. The audit row of a
-refused attempt names the rule that refused, for an approve and for a
-reject. The row of an attempt by a machine login names the kind of caller
-too.
+decide. The audit row of a refused attempt names the rule that refused,
+for an approve and for a reject. The row of an attempt by a machine login
+names the kind of caller too.
 
 Every refusal comes from the stored request and the login of the person:
 no test replaces the decision code.
@@ -37,10 +35,6 @@ from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import ROLE_FLOOR_RULE, create_pending_request
 from meho_backplane.operations.grant_approval import (
-    NOBODY_DECIDES,
-    RIGHTS_CHANGE_NOBODY_REFUSAL,
-    RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL,
-    RIGHTS_CHANGE_PLATFORM_ADMIN_REJECT_REFUSAL,
     RIGHTS_CHANGE_REJECT_CONSOLE_ONLY,
     RIGHTS_CHANGE_REJECT_REFUSAL,
     RIGHTS_CHANGE_RULE,
@@ -59,7 +53,6 @@ from tests._approve_rule_helpers import (
     decision_row,
     park,
     status_of,
-    store_tenant_policy,
 )
 from tests._oidc_jwt_helpers import mint_token
 
@@ -75,11 +68,6 @@ _GROUP_ADD_PARAMS: Final[dict[str, Any]] = {"group_id": "group-0001", "user_id":
 
 #: An operation of MEHO that needs the Admin role from the person who runs it.
 _ADMIN_ONLY_OP: Final = "targets.register"
-
-#: A stored tenant entry, stricter than the default: a Platform Admin approves ``dangerous``.
-_DANGEROUS_NEEDS_PLATFORM_ADMIN: Final = (
-    "policy: v1\napprovals:\n  levels:\n    dangerous: Platform Admin\n"
-)
 
 
 @pytest.fixture
@@ -226,14 +214,8 @@ def test_an_admin_decides_a_change_of_rights_in_the_web_console(decision: str) -
 # -- a change of a login's rights in MEHO's own login realm -------------------------
 
 
-def _grant_request(*, group_known: bool = True) -> uuid.UUID:
-    """Another person's request to add a login to a group in MEHO's own login realm.
-
-    Without *group_known* the request names the group by a name that MEHO
-    could not resolve when the request was made: the card holds no group id.
-    """
-    group = {"group_id": _GROUP_ADD_PARAMS["group_id"]} if group_known else {"group_name": "x"}
-    params = {**group, "user_id": _GROUP_ADD_PARAMS["user_id"]}
+def _grant_request() -> uuid.UUID:
+    """Another person's request to add a login to a group in MEHO's own login realm."""
     effect = {
         "op_id": _GROUP_ADD,
         "op_class": "write",
@@ -241,19 +223,18 @@ def _grant_request(*, group_known: bool = True) -> uuid.UUID:
         "registered_level": "dangerous",
         "preview": {
             "grant": {
-                "user_id": params["user_id"],
-                "group_id": params.get("group_id"),
+                "user_id": _GROUP_ADD_PARAMS["user_id"],
+                "group_id": _GROUP_ADD_PARAMS["group_id"],
                 "login_realm": True,
                 "platform_admin": False,
                 "harmless_keys_only": False,
             }
         },
     }
-    request_id = _store(_GROUP_ADD, params, effect)
+    request_id = _store(_GROUP_ADD, _GROUP_ADD_PARAMS, effect)
     facts = grant_facts(_row(request_id))
     assert facts is not None
     assert facts.login_realm
-    assert (facts.group_id is not None) is group_known
     return request_id
 
 
@@ -456,127 +437,6 @@ def test_an_operator_sees_no_deny_button_on_a_change_of_rights() -> None:
     assert not _has_deny(page.text)
     assert "Only an admin may approve it" in page.text
     assert 'data-deny-right="no"' in page.text
-
-
-@pytest.mark.usefixtures("env")
-@pytest.mark.parametrize("role", ["Operator", "Admin"])
-def test_the_window_of_a_grant_request_names_the_platform_admin(role: str) -> None:
-    """The page is read before any click: it names the role that can decide, and no other."""
-    request_id = _grant_request()
-
-    page = Approver(role).open(request_id)
-
-    assert page.status_code == 200, page.text
-    assert "A Platform Admin approves it in the web console" in page.text
-    assert "An Admin approves it" not in page.text
-    assert "Only an admin may approve it" not in page.text
-    if role == "Operator":
-        assert RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL in page.text
-    else:
-        assert "A second person who is a platform admin must approve it" in page.text
-    assert not _has_deny(page.text)
-    assert 'data-deny-right="no"' in page.text
-    assert status_of(request_id) == "pending"
-
-
-@pytest.mark.usefixtures("env")
-def test_a_platform_admin_sees_both_buttons_on_a_grant_request() -> None:
-    """The person the window names can decide: the page offers Approve and Deny."""
-    request_id = _grant_request()
-
-    page = Approver("Platform Admin").open(request_id)
-
-    assert page.status_code == 200, page.text
-    assert "A Platform Admin approves it in the web console" in page.text
-    assert 'data-action="reject"' in page.text
-    assert 'data-deny-right="no"' not in page.text
-
-
-@pytest.mark.usefixtures("env")
-@pytest.mark.parametrize("door", _DOORS)
-def test_an_operator_refused_a_grant_request_reads_the_platform_admin(door: str) -> None:
-    """The refusal of the approve and of the reject names the role that can decide."""
-    request_id = _grant_request()
-    operator = Approver("Operator")
-
-    approved = _approve(operator, door, request_id, _GROUP_ADD_PARAMS)
-    assert RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL in approved.text
-    _assert_still_waits(request_id, door, "approve", RIGHTS_CHANGE_RULE)
-
-    rejected = operator.reject(door, request_id)
-
-    assert RIGHTS_CHANGE_PLATFORM_ADMIN_REJECT_REFUSAL in rejected.text
-    assert "Only an admin may" not in rejected.text
-    _assert_still_waits(request_id, door, "reject", RIGHTS_CHANGE_RULE)
-
-
-def _rights_row(page: str) -> str:
-    """The "Rights change" row of the window."""
-    assert page.count("data-approval-rights-change") == 1
-    return page.split("data-approval-rights-change", 1)[1].split("</div>", 1)[0]
-
-
-@pytest.mark.usefixtures("env")
-def test_the_window_names_the_platform_admin_of_a_stricter_stored_entry() -> None:
-    """The page is read before any click. The server decides as the page says."""
-    store_tenant_policy(_DANGEROUS_NEEDS_PLATFORM_ADMIN)
-    request_id = _rights_change()
-    admin = Approver("Admin")
-
-    page = admin.open(request_id)
-
-    assert page.status_code == 200, page.text
-    assert "A Platform Admin approves it in the web console" in _rights_row(page.text)
-    assert "An Admin approves it" not in page.text
-    assert "Only a Platform Admin may approve it" in page.text
-    assert not _has_deny(page.text)
-    admin.approve("console", request_id)
-    assert status_of(request_id) == "pending"
-    Approver("Platform Admin", sub="platform-person").approve("console", request_id)
-    assert status_of(request_id) == "approved"
-
-
-@pytest.mark.usefixtures("env")
-def test_an_operator_reads_the_platform_admin_of_a_stricter_stored_entry() -> None:
-    """The refusal text of an Operator names the role the stored entry asks for."""
-    store_tenant_policy(_DANGEROUS_NEEDS_PLATFORM_ADMIN)
-    request_id = _rights_change()
-    operator = Approver("Operator")
-
-    page = operator.open(request_id)
-
-    assert page.status_code == 200, page.text
-    assert RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL in page.text
-    assert "Only an admin may" not in page.text
-    assert not _has_deny(page.text)
-    rejected = operator.reject("console", request_id)
-    assert RIGHTS_CHANGE_PLATFORM_ADMIN_REJECT_REFUSAL in rejected.text
-    assert "Only an admin may" not in rejected.text
-    _assert_still_waits(request_id, "console", "reject", RIGHTS_CHANGE_RULE)
-
-
-@pytest.mark.usefixtures("env")
-@pytest.mark.parametrize("role", ["Operator", "Admin", "Platform Admin"])
-def test_the_window_of_a_change_for_an_unknown_group_names_no_approver(role: str) -> None:
-    """Nobody can decide it: the page gives the instruction, before any click."""
-    request_id = _grant_request(group_known=False)
-    person = Approver(role)
-
-    page = person.open(request_id)
-
-    assert page.status_code == 200, page.text
-    assert f"{NOBODY_DECIDES}." in _rights_row(page.text)
-    assert "Admin" not in _rights_row(page.text)
-    assert "approves it in the web console" not in page.text
-    assert "Only an admin may" not in page.text
-    assert "Only a Platform Admin may" not in page.text
-    if role == "Operator":
-        assert RIGHTS_CHANGE_NOBODY_REFUSAL in page.text
-    else:
-        assert "MEHO could not establish which group this change is for" in page.text
-    assert not _has_deny(page.text)
-    person.approve("console", request_id)
-    assert status_of(request_id) == "pending"
 
 
 @pytest.mark.usefixtures("env")

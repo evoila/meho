@@ -100,9 +100,9 @@ policy files (read once per page), then the role the operation needs.
 
 The server asks the same checks for a reject as for an approve. So a
 person who may not approve a request may not deny it either. When the
-answer is no, the **Approve** button is disabled, the window shows no
-**Deny** button, and it says who may decide. The person who asked takes
-their own request back with ``meho approvals withdraw``.
+answer is no, the **Approve** button is disabled and the window shows no
+**Deny** button. The person who asked takes their own request back with
+``meho approvals withdraw``.
 
 This adds no new gate. The button state is UX only: the approve POST
 runs ``approve_request`` and the deny POST runs ``reject_request``. Each
@@ -1178,8 +1178,7 @@ async def _render_detail_modal(
 
     # The function the approve and the reject ask (#3329): the sign and
     # both buttons match what the POST decides. The POST checks again.
-    policy = await load_approve_policy(operator.tenant_id)
-    right = approve_right(operator, approval, policy=policy)
+    right = approve_right(operator, approval, policy=await load_approve_policy(operator.tenant_id))
     self_approval_blocked = not right.may_approve and right.reason == ApproveRightReason.OWN_CHANGE
     approve_needs_sign_in, sign_in_url = await approve_sign_in_state(
         operator, session.session_id, _APPROVALS_PATH
@@ -1226,7 +1225,6 @@ async def _render_detail_modal(
             operation=operation_of(operations, approval),
             chain_blocks=blocked,
             reader=operator,
-            policy=policy,
         ),
         "topology_impact": topology_impact,
         # Redacted reviewer context (#3353), resolved from the shared

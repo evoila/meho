@@ -110,7 +110,7 @@ bell with the live pending count, a request-detail window with the
 proposed effect, and Approve / Deny buttons. The window also says
 whether you may approve the request, and why not. When you may not
 approve a request, you may not deny it either: the window then shows no
-Deny button and says who may decide.
+Deny button.
 
 A `linux.script.run` request shows the script and each `env` name with
 its value. Read the `env` values as carefully as the script: some names
@@ -341,15 +341,7 @@ or protocol mapper, a change of a realm or a client, or turning a login
 on).
 
 When you may not approve such a change, MEHO answers "This is a change
-of rights. Only an admin may approve it." The answer names the lowest
-role that may approve the change with the policy your install has
-stored. For a change that only a Platform Admin may approve, such as a
-change in MEHO's own login realm, or a change at a level for which the
-policy file asks for a Platform Admin, it says "Only a Platform Admin
-may approve it." The "Rights change" line of the request window names
-the same role. When nobody can approve the change, for example because
-MEHO could not find its group or login, both say "It cannot be approved.
-Send a new request." On the command line and over
+of rights. Only an admin may approve it." On the command line and over
 REST it answers "This is a change of rights. Approve this change of
 rights in the web console."
 
@@ -734,8 +726,7 @@ of rights. When the answer says "Approve this change of rights in the web
 console.", you approved on the command line or over REST: open the request
 on the Approvals page of the web console and approve it there. When the
 answer says "Only an admin may approve it.", you are not an admin in this
-tenant: ask an admin. When it says "Only a Platform Admin may approve
-it.", ask a Platform Admin. No role, risk level or setting changes this
+tenant: ask an admin. No role, risk level or setting changes this
 (see [Changes of rights](#changes-of-rights)).
 
 **The Approve button is greyed out in the console, and there is no Deny
@@ -749,8 +740,7 @@ check that refused: `approval_group_required` or
 `self_approval_forbidden` (the approve rule; the text names the roles
 that may decide), `role_floor_required` (the operation needs a higher
 role) or `rights_change_required` (a change of rights: only an admin,
-in the web console; the text names a Platform Admin when only a Platform
-Admin may decide). The request stays pending. Ask a person who may
+in the web console). The request stays pending. Ask a person who may
 approve it, or take back your own request with
 `meho approvals withdraw <id>`.
 

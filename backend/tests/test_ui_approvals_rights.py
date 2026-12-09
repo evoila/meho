@@ -145,7 +145,7 @@ def test_a_marked_request_says_only_an_admin_approves() -> None:
     body = _modal(_console(_operator(tenant_id=_TENANT_A, sub="person-op")), rid)
 
     assert "data-approval-rights-change" in body
-    assert "An Admin approves it in the web console" in body
+    assert "An admin approves it in the web console" in body
     assert 'data-approve-reason="rights_change"' in body
     assert "This is a change of rights. Only an admin may approve it." in body
     assert "disabled" in _approve_button(body)

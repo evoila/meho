@@ -41,6 +41,12 @@ const (
 	reasonNotRouted        = "not_routed"
 )
 
+// roleMayNotApproveLevel is the reason of a refusal by the approve rule,
+// for the show view. It holds for the default table and for a stricter
+// entry of the policy of the install or the tenant.
+const roleMayNotApproveLevel = "your role may not approve a change at this risk level " +
+	"(the policy of this install or tenant sets the role that may)"
+
 // Approval rules the server sends in approval_rule after an approve.
 const (
 	ruleSAOperatorSelf = "sa_operator_self_approval"
@@ -106,11 +112,14 @@ func approveRightText(may *bool, reason *string) string {
 		}
 		return "yes"
 	}
+	// The server decides with one approve rule: the role, the risk level
+	// and the stricter entries of the stored policy files. The reason
+	// names no fixed level or group, so it also fits a stricter policy.
 	switch *reason {
 	case reasonOwnChange:
-		return "no, it is your own change"
+		return "no, it is your own change, and " + roleMayNotApproveLevel
 	case reasonWrongGroup:
-		return "no, another person's dangerous or destructive change needs a MEHO-Admin"
+		return "no, " + roleMayNotApproveLevel
 	case reasonRoleTooLow:
 		return "no, the operation needs a higher role than yours"
 	case reasonRightsChange:

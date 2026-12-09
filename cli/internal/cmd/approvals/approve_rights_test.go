@@ -175,8 +175,8 @@ func TestPrintDetailShowsMayApprove(t *testing.T) {
 	}{
 		{ptr(true), ptr("ok"), "May approve:  yes\n"},
 		{ptr(true), ptr("own_change"), "May approve:  yes, your own change (a self-approval"},
-		{ptr(false), ptr("own_change"), "May approve:  no, it is your own change"},
-		{ptr(false), ptr("wrong_group"), "May approve:  no, another person's dangerous or destructive change needs a MEHO-Admin"},
+		{ptr(false), ptr("own_change"), "May approve:  no, it is your own change, and your role may not approve a change at this risk level"},
+		{ptr(false), ptr("wrong_group"), "May approve:  no, your role may not approve a change at this risk level (the policy of this install or tenant sets the role that may)"},
 		{ptr(false), ptr("rights_change"), "May approve:  no, it is a change of rights: approve this change of rights in the web console"},
 		{ptr(false), ptr("not_routed"), "May approve:  no, approvals of this change go to other login groups"},
 		{ptr(false), ptr("something_new"), "May approve:  no (something_new)"},
@@ -196,6 +196,27 @@ func TestPrintDetailShowsMayApprove(t *testing.T) {
 	printDetail(cmd, &d)
 	if strings.Contains(stdout.String(), "May approve:") {
 		t.Errorf("show printed May approve without an answer from the server:\n%s", stdout.String())
+	}
+}
+
+// TestMayApproveReasonFitsAStricterPolicy checks that the reason of a
+// refusal by the approve rule names no fixed level and no group. A
+// stricter policy can refuse an Operator at caution, so "dangerous or
+// destructive" and "MEHO-Admin" would be wrong there.
+func TestMayApproveReasonFitsAStricterPolicy(t *testing.T) {
+	for _, reason := range []string{"own_change", "wrong_group"} {
+		got := approveRightText(ptr(false), ptr(reason))
+		if !strings.Contains(got, "your role may not approve a change at this risk level") {
+			t.Errorf("%s: the reason does not say the role may not approve the level: %q", reason, got)
+		}
+		if !strings.Contains(got, "the policy of this install or tenant sets the role that may") {
+			t.Errorf("%s: the reason does not name the policy: %q", reason, got)
+		}
+		for _, wrong := range []string{"dangerous", "destructive", "MEHO-Admin"} {
+			if strings.Contains(got, wrong) {
+				t.Errorf("%s: the reason names %q, which a stricter policy makes wrong: %q", reason, wrong, got)
+			}
+		}
 	}
 }
 

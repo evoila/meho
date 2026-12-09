@@ -356,7 +356,12 @@ carries, unhashed: `safety_level` (`safe` / `caution` / `dangerous` /
 policy gate for this caller and target, and `policy_reason` (the gate's
 reason, or `null` when it gives none — a person's call that runs at once).
 The CLI prints them as one plain line, for example
-"Risk level: dangerous. This call waits for approval." The line names no
+"Risk level: dangerous. This call waits for approval." The level in the
+line is the level in force of the call, which the approval card shows too.
+The CLI reads it from `policy_reason` ("level in force: dangerous"). When
+it differs from `safety_level`, the line names both: "Risk level: dangerous
+(registered at caution)." With no level in force in the reason, the line
+shows `safety_level`. The line names no
 approver: who may approve depends on the caller's role and the approve
 rule (an admin may approve the own call, an Operator may not), and the
 preview answer does not carry that. `meho policy explain` and

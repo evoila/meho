@@ -31,7 +31,13 @@ the stored row of the step says. A declared read step raises nothing. So
 the approval card of the operation shows the level its steps are checked
 at, and one approval of that card covers them. A write step that waits for
 its own approval on every call does not count
-(:func:`_has_write_step_a_card_covers`).
+(:func:`_waits_for_its_own_approval`).
+
+Each declared step counts with the row the step gate checks it with
+(:func:`_steps`). A step with no stored row counts with the row the gate
+builds for it (:func:`~meho_backplane.operations.write_steps.step_gate_row`),
+and its own declared steps count too. A step that is an operation already
+on the way to it is a loop, not a step with no stored row.
 
 A call whose input makes it a delete counts at least as ``dangerous``. A
 call with a rule for the call itself waits for a person on every call, and
@@ -63,7 +69,11 @@ from meho_backplane.operations._preview import has_blast_radius_preview
 from meho_backplane.operations.attribute_rules import LEVELS, leaves_out_a_fact
 from meho_backplane.operations.caller_address import has_caller_address
 from meho_backplane.operations.governed_subops import governed_subops_for
-from meho_backplane.operations.write_steps import WRITE_STEP_LEVEL, write_steps
+from meho_backplane.operations.write_steps import (
+    WRITE_STEP_LEVEL,
+    declared_write_steps,
+    step_gate_row,
+)
 from meho_backplane.policy.level import LevelInForce, Step, level_in_force
 from meho_backplane.targets.high_risk import is_high_risk
 
@@ -240,8 +250,8 @@ def _key(row: EndpointDescriptor) -> tuple[str, str, str, str]:
 
 async def _step_rows(
     session: AsyncSession, tenant_id: Any, op_id: str
-) -> tuple[list[str], dict[str, EndpointDescriptor]] | None:
-    """The declared step ids of *op_id* and the stored rows the tenant has for them."""
+) -> tuple[str, list[str], dict[str, EndpointDescriptor]] | None:
+    """The connector and the declared step ids of *op_id*, and the stored rows of the steps."""
     surface = governed_subops_for(op_id)
     if surface is None:
         return None
@@ -265,7 +275,7 @@ async def _step_rows(
         # A tenant's own row wins over the built-in one.
         if row.op_id not in by_op or row.tenant_id is not None:
             by_op[row.op_id] = row
-    return list(surface.sub_op_ids), by_op
+    return surface.connector_id, list(surface.sub_op_ids), by_op
 
 
 async def _steps(
@@ -278,22 +288,36 @@ async def _steps(
 ) -> list[tuple[str, Step | None]] | None:
     """One step for each declared step of *op_id*, on the parent's target.
 
+    *seen* holds the operations on the way to *op_id*. A step that is one
+    of them is a loop (:attr:`~meho_backplane.policy.level.Step.loops`),
+    also when it has a stored row. A step with no stored row gets the row
+    the step gate checks it with, and its own declared steps are read too.
+    When every call of such a step waits for its own approval, the step
+    itself does not count for a package operation, and its declared steps
+    count as steps of *op_id*.
+
     The id of each step that a call raises to at least ``dangerous``
     (:func:`_raised_when_called`) is added to *raised*.
     """
     found = await _step_rows(session, tenant_id, op_id)
     if found is None:
         return None
-    step_ids, by_op = found
-    overrides = await _overrides(session, tenant_id, list(by_op.values()))
+    connector_id, step_ids, by_op = found
+    rows = {
+        step_id: by_op.get(step_id) or step_gate_row(connector_id, step_id) for step_id in step_ids
+    }
+    overrides = await _overrides(session, tenant_id, list(rows.values()))
     steps: list[tuple[str, Step | None]] = []
     for step_id in step_ids:
-        row = by_op.get(step_id)
-        if row is None or step_id in seen:
-            steps.append((step_id, None))
+        row = rows[step_id]
+        preview = has_blast_radius_preview(step_id)
+        if step_id in seen:
+            steps.append((step_id, Step(row, high_risk=high_risk, has_preview=preview, loops=True)))
             continue
-        if _raised_when_called(row):
+        stored = step_id in by_op
+        if stored and _raised_when_called(row):
             raised.append(step_id)
+        own_approval = not stored and _waits_for_its_own_approval(step_id, connector_id)
         inner = await _steps(session, tenant_id, step_id, high_risk, seen | {step_id}, raised)
         steps.append(
             (
@@ -302,11 +326,15 @@ async def _steps(
                     row,
                     high_risk=high_risk,
                     overrides=overrides.get(_key(row), ()),
-                    steps=inner,
-                    has_preview=has_blast_radius_preview(step_id),
+                    steps=None if own_approval else inner,
+                    has_preview=preview,
+                    stored=stored,
+                    own_approval=own_approval,
                 ),
             )
         )
+        if own_approval:
+            steps.extend(inner or ())
     return steps
 
 
@@ -371,24 +399,32 @@ async def call_level(
     return answer
 
 
+def _waits_for_its_own_approval(op_id: str, connector_id: str) -> bool:
+    """True when every call of the step *op_id* of *connector_id* waits for its own approval.
+
+    That is a credential call
+    (:func:`~meho_backplane.operations.service_grants.credential_call_waits`)
+    and a step its connector marked "a person approves each call". The mark
+    is read for the step's own connector, as the step gate reads it: a mark
+    of another connector does not count.
+    """
+    from meho_backplane.operations.service_grants import credential_call_waits
+
+    product, _version, impl_id = parse_connector_id(connector_id)
+    return credential_call_waits(op_id) or needs_per_call_approval(op_id, product, impl_id)
+
+
 def _has_write_step_a_card_covers(op_id: str) -> bool:
     """True when *op_id* declares a write step that one approval of its card can cover.
 
     A write step that waits for its own approval on every call does not
-    count: a credential call
-    (:func:`~meho_backplane.operations.service_grants.credential_call_waits`)
-    and a step a connector marked "a person approves each call". No card
-    covers such a step at any level, so counting it would make the run wait
-    twice: for the card, and for the step.
+    count (:func:`_waits_for_its_own_approval`). No card covers such a step
+    at any level, so counting it would make the run wait twice: for the
+    card, and for the step.
     """
-    from meho_backplane.operations.service_grants import (
-        credential_call_waits,
-        per_call_approval_grant_reason,
-    )
-
     return any(
-        not credential_call_waits(step) and per_call_approval_grant_reason(step) is None
-        for step in write_steps(op_id)
+        not _waits_for_its_own_approval(step.op_id, step.connector_id)
+        for step in declared_write_steps(op_id)
     )
 
 

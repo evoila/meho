@@ -61,7 +61,6 @@ from meho_backplane.auth.permissions import agent_grant_name, agent_no_grant_alr
 from meho_backplane.broadcast.history import WRITE_OP_CLASSES
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.operations._audit import descriptor_op_class
-from meho_backplane.operations._lookup import parse_connector_id
 from meho_backplane.operations._validate import policy_gate
 from meho_backplane.operations.deny_reasons import (
     AGENT_GRANT_DENIED,
@@ -72,7 +71,7 @@ from meho_backplane.operations.deny_reasons import (
 )
 from meho_backplane.operations.governed_subops import steps_declared
 from meho_backplane.operations.op_policy import apply_step_policy
-from meho_backplane.operations.write_steps import WRITE_STEP_LEVEL, write_steps
+from meho_backplane.operations.write_steps import step_gate_row, write_steps
 from meho_backplane.policy.stamp import forget_rule, keep_rule, take_rule
 from meho_backplane.settings import get_settings
 
@@ -102,17 +101,7 @@ async def _step_verdict(
 
     *documents* are policy files to decide with in place of the stored ones.
     """
-    product, version, impl_id = parse_connector_id(connector_id)
-    step = EndpointDescriptor(
-        product=product,
-        version=version,
-        impl_id=impl_id,
-        op_id=step_op_id,
-        source_kind="composite",
-        safety_level=WRITE_STEP_LEVEL,
-        requires_approval=False,
-        parameter_schema={},
-    )
+    step = step_gate_row(connector_id, step_op_id)
     await apply_step_policy(tenant_id=operator.tenant_id, step=step)
     return await policy_gate(
         operator=operator,

@@ -2018,7 +2018,10 @@ narrow-waist contract.
   MCP-only. Whenever the op resolved, the human output also prints one
   plain line with the risk level and what MEHO would do with this call
   for this caller and target (#3973 / #4923) — for example "Risk level:
-  dangerous. This call waits for approval." The line names no approver:
+  dangerous. This call waits for approval." The level is the level in
+  force of the call, read from `policy_reason`; when the operation is
+  registered at another level, the line names it too ("Risk level:
+  dangerous (registered at caution)."). The line names no approver:
   an admin may approve the own call and an Operator may not, and the
   preview answer does not say which. `--json` carries
   `safety_level`, `requires_approval`, `policy_verdict` and

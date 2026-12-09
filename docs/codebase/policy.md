@@ -391,7 +391,9 @@ mark of the call's target (`is_high_risk`).
    declared step with no row in the tenant counts as `destructive`. In a
    multi-step operation of a connector package it counts as `dangerous`
    (`step_row_missing_in_package`; see "A declared step with no stored
-   row" in the plan below). When
+   row" in the plan below). A step that is an operation already on the
+   way to it (a loop in the step lists) counts as `destructive`, with or
+   without a stored row. When
    every call of a step waits for a person, every call of the operation
    waits too (`step_always_waits:<op_id>`).
 4. The highest level wins. A level that is not one of the four counts as
@@ -646,14 +648,25 @@ its steps: no step waits for a second approval because its level is above
 the card. Read steps raise nothing: an operation whose steps are all
 declared reads keeps its level. A write step that waits for its own
 approval on every call does not count either: a credential step
-(`credential_call_waits`) and a step marked "a person approves each call".
+(`credential_call_waits`) and a step that its own connector marked "a
+person approves each call" (a mark of another connector does not count).
 No card covers such a step, so counting it would make the run wait twice,
-for the card and for the step. `call_level` also counts a step whose open
+for the card and for the step. This holds with and without a stored row
+for the step. `call_level` also counts a step whose open
 row a call raises (`step_raised_when_called`). The level never goes down by
 this rule. `backend/tests/test_write_step_card_level.py` runs a call and
 its approval, and `test_no_built_in_operation_rises_by_a_declared_write_step`
 in `backend/tests/cross/test_approval_table_snapshot.py` pins that no
 built-in operation rises by it.
+
+**The card shows what the steps are checked at.** The level on the card is
+the highest level that a declared step of the operation is checked at, on
+the target of the call. `call_level` works it out with the functions the
+step gate uses: each step counts with the row the gate checks it with, and
+`level_in_force` gives the level of that row. Where MEHO cannot tell, the
+card gets the higher level. `meho operation preview` prints the level in
+force, and names the registered level next to it when the two differ.
+`backend/tests/test_card_level_is_the_step_gate_level.py` runs these cases.
 
 **The two covers.** A live standing grant and a live run approval cover a
 waiting call of a service login by level only: up to `dangerous`, never
@@ -1337,6 +1350,20 @@ such a step counts as `dangerous`, and the level names the reason
 of MEHO's own code. `backend/tests/test_policy_level_step_no_row.py` runs
 every row through `level_in_force`, and
 `backend/tests/test_step_with_no_stored_row.py` runs a call and its approval.
+
+The table holds for a target that is not high risk. In a package operation
+the step counts with the row the step gate checks it with (`step_gate_row`
+in `operations/write_steps.py`): it names the step's connector and declares
+no fact. So the rules for every row count for it too:
+
+- On a high-risk target the step counts as `destructive`: it does not
+  declare `changes_rights`, and "not declared" counts as yes.
+- A raise of the install or the tenant for the step's operation counts.
+- The step's own declared steps count. A step with no stored row below a
+  step with no stored row counts as `destructive`: the row of the upper step
+  names no handler, so MEHO cannot tell that it is a package operation.
+- A step that waits for its own approval on every call does not count; its
+  own declared steps still do.
 
 <!-- policy-plan:step-no-stored-row -->
 

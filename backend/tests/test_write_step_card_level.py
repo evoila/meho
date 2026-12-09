@@ -22,7 +22,8 @@ level its steps are checked at:
 * a credential step does not raise the operation. It waits for its own
   approval on every call and no card covers it, so counting it would make
   the run wait twice. A run whose only step is a credential write runs at
-  its own level, and the step waits once.
+  its own level, and the step waits once. This holds with and without a
+  stored row for the step.
 
 All names and values are made up.
 """
@@ -465,10 +466,15 @@ async def credential_run(operator: Operator, target: Any, params: dict[str, Any]
     return await _run_steps(operator, target, (_SECRET_WRITE,), WRITE_STEP_LEVEL)
 
 
+@pytest.mark.parametrize("stored_row", [True, False])
 async def test_a_run_with_only_a_credential_write_step_waits_once_for_that_step(
-    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub: AsyncMock
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub: AsyncMock, stored_row: bool
 ) -> None:
-    """A person runs the ``caution`` run at once; its credential step waits once, then runs."""
+    """A person runs the ``caution`` run at once; its credential step waits once, then runs.
+
+    The same with no stored row for the step: the rule for a step with no
+    stored row does not count a step that waits for its own approval.
+    """
     declare_op_classes(credential_write=[_SECRET_WRITE])
     monkeypatch.setitem(
         governed_subops._REGISTRY,
@@ -476,10 +482,13 @@ async def test_a_run_with_only_a_credential_write_step_waits_once_for_that_step(
         GovernedSubopSurface(_CONNECTOR, (_SECRET_WRITE,)),
     )
     await h.register_child(stub)
-    await h.store_step_rows(_CONNECTOR, (_SECRET_WRITE,), level="caution")
+    if stored_row:
+        await h.store_step_rows(_CONNECTOR, (_SECRET_WRITE,), level="caution")
     await h.register_composite(
         session, _CREDENTIAL_RUN, "credential_run", safety_level="caution", module=__name__
     )
+    level = await call_level(h.TENANT_ID, await _stored(_CREDENTIAL_RUN), None, machine=False)
+    assert (level.level, level.reasons) == ("caution", ("code_level",))
     person = _person(TenantRole.TENANT_ADMIN)
 
     first = await dispatch(
@@ -523,5 +532,8 @@ async def test_the_preview_of_a_run_with_a_write_step_names_the_level_of_the_car
         "a person approves this call (level in force: dangerous; code_level, "
         "declared_write_step; rule model:waits_for_person)"
     )
-    # The preview field is the level the operation was registered with.
+    # ``safety_level`` is the level the operation was registered with. The level
+    # in force is in the reason, and ``meho operation preview`` prints it from
+    # there: "Risk level: dangerous (registered at caution)."
+    # (``TestPrintPreviewResultShowsTheLevelInForce`` in the CLI, with this reason).
     assert preview["safety_level"] == "caution"

@@ -47,8 +47,11 @@ The order:
    ``destructive``. A declared step with no stored row counts as
    ``destructive`` too (``unknown_is_destructive``), with one exception: for
    a multi-step operation of a connector package (:func:`_of_a_package`)
-   such a step counts as ``dangerous``, and an operation that is
-   ``dangerous`` with such a step names ``step_row_missing_in_package``.
+   such a step counts at the level the step gate checks it at
+   (:func:`_step_answer`), and at least as ``dangerous``. An operation that
+   is ``dangerous`` with such a step, or that such a step raised, names
+   ``step_row_missing_in_package``. A step that is an operation already on
+   the way to it (:attr:`Step.loops`) counts as ``destructive``.
 5. The high-risk raise. On a high-risk target (*high_risk*), and for every
    operation of MEHO itself (its connector is in
    :data:`~meho_backplane.policy.meho_itself.MEHO_OWN_CONNECTORS`), an
@@ -70,7 +73,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 
 from meho_backplane.operations.attribute_rules import (
     LEVELS,
@@ -111,6 +114,13 @@ class Step:
     that is the parent's mark. *has_preview* is the *has_preview* argument
     for the step's own row; it has no default either: the caller passes the
     real fact of the step's own preview.
+
+    *stored* is false for a step the tenant has no stored row for. Then
+    *row* is the row the step gate checks the step with: it names the
+    connector of the step and declares no fact. *own_approval* is true for
+    such a step when every call of it waits for its own approval, so no
+    approval card covers it. *loops* is true for a step that is an
+    operation already on the way to it: the step list comes back to it.
     """
 
     row: EndpointDescriptor
@@ -118,6 +128,9 @@ class Step:
     overrides: Sequence[Override] = ()
     steps: Sequence[tuple[str, Step | None]] | None = None
     has_preview: bool = field(kw_only=True)
+    stored: bool = field(default=True, kw_only=True)
+    own_approval: bool = field(default=False, kw_only=True)
+    loops: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -207,8 +220,10 @@ def level_in_force(
     default: every caller must say it. *overrides* are the stored overrides
     that reach the row (``tenant_id`` ``None`` is the install's). *steps*
     holds one pair for each declared call of a step: its op id, and its
-    :class:`Step`, or ``None`` when the tenant has no row for it. An op id
-    that is called twice is in it twice. *has_preview* is false when *row* has
+    :class:`Step`. ``None`` in place of the step says only that the tenant
+    has no row for it; a :class:`Step` with ``stored`` false says the same
+    and holds what is known of the step. An op id that is called twice is
+    in it twice. *has_preview* is false when *row* has
     no preview that gives the "what else is affected" block; it counts only
     for a row whose stored level is below ``destructive`` and that the code
     level raised to ``destructive``. A step uses its own
@@ -221,6 +236,9 @@ def level_in_force(
 
 #: The reason of a declared step with no stored row, in an operation of a connector package.
 _MISSING_IN_PACKAGE = "step_row_missing_in_package"
+
+#: The answer of a declared step that nothing is known of.
+_UNKNOWN: Final = LevelInForce("destructive", ("unknown_is_destructive",))
 
 
 def _of_a_package(row: EndpointDescriptor) -> bool:
@@ -235,22 +253,54 @@ def _of_a_package(row: EndpointDescriptor) -> bool:
     return row.source_kind != "ingested" and isinstance(handler, str) and not is_built_in(handler)
 
 
-def _step_answers(
-    steps: Sequence[tuple[str, Step | None]], no_row: LevelInForce
-) -> list[tuple[str, Step | None, LevelInForce]]:
-    """The answer of each step, by op id and highest first: the order of *steps* never counts.
+def _step_answer(step: Step | None, *, package: bool, high_risk: bool) -> LevelInForce | None:
+    """The answer of one declared step, or ``None`` for a step that does not count.
 
-    *no_row* is the answer of a declared step with no stored row.
+    *package* says that the operation with the step is one of a connector
+    package, and *high_risk* is the mark of that operation's target.
+
+    A step with a stored row gets the answer of its row. A step whose list
+    comes back to it (:attr:`Step.loops`) and a step with no stored row
+    count as ``destructive``. For an operation of a connector package, a
+    step with no stored row gets the answer of the row the step gate checks
+    it with, and at least ``dangerous``: its own declared steps, its
+    overrides and the high-risk raise count as for every row. That row
+    declares no fact, so on a high-risk target the step is ``destructive``.
+    Such a step does not count when every call of it waits for its own
+    approval (:attr:`Step.own_approval`): no card covers it.
+    """
+    if step is not None and step.loops:
+        return _UNKNOWN
+    if step is not None and step.stored:
+        return _answer(step.row, step.high_risk, step.overrides, step.steps, step.has_preview)
+    if not package:
+        return _UNKNOWN
+    if step is None:
+        # Only the target of the operation is known. ``changes_rights`` is
+        # not declared, and that counts as yes: the high-risk raise reaches the step.
+        raised = ("high_risk_target",) if high_risk else ()
+        return LevelInForce(
+            "destructive" if high_risk else "dangerous", (_MISSING_IN_PACKAGE, *raised)
+        )
+    if step.own_approval:
+        return None
+    answer = _answer(step.row, step.high_risk, step.overrides, step.steps, step.has_preview)
+    level: SafetyLevel = "dangerous" if answer.level in ("safe", "caution") else answer.level
+    return LevelInForce(level, (_MISSING_IN_PACKAGE, *answer.reasons), answer.always_waits)
+
+
+def _step_answers(
+    steps: Sequence[tuple[str, Step | None]], *, package: bool, high_risk: bool
+) -> list[tuple[str, Step | None, LevelInForce]]:
+    """The answer of each step that counts, by op id and highest first.
+
+    The order of *steps* never counts. *package* and *high_risk* are the
+    arguments of :func:`_step_answer`.
     """
     answers = [
-        (
-            op_id,
-            step,
-            no_row
-            if step is None
-            else _answer(step.row, step.high_risk, step.overrides, step.steps, step.has_preview),
-        )
+        (op_id, step, answer)
         for op_id, step in steps
+        if (answer := _step_answer(step, package=package, high_risk=high_risk)) is not None
     ]
     return sorted(
         answers,
@@ -283,25 +333,24 @@ def _answer(
         )
     level = _raised_by_overrides(level, reasons, overrides)
     package = _of_a_package(row)
-    no_row = (
-        LevelInForce("dangerous", (_MISSING_IN_PACKAGE,))
-        if package
-        else LevelInForce("destructive", ("unknown_is_destructive",))
-    )
     step_row_missing = False
-    for op_id, step, step_answer in _step_answers(steps or (), no_row):
+    set_by_missing = False
+    for op_id, _step, step_answer in _step_answers(
+        steps or (), package=package, high_risk=high_risk
+    ):
         # A step of a step with no stored row counts as such a step too.
-        if step is None or _MISSING_IN_PACKAGE in step_answer.reasons:
-            step_row_missing = True
+        missing = _MISSING_IN_PACKAGE in step_answer.reasons
+        step_row_missing = step_row_missing or missing
         if LEVELS.index(step_answer.level) > LEVELS.index(level):
             level = step_answer.level
+            set_by_missing = missing
             reasons.append(f"highest_step:{op_id}")
-            if step is None and not package:
+            if step_answer is _UNKNOWN:
                 reasons.append("unknown_is_destructive")
         if step_answer.always_waits and not always_waits:
             always_waits = True
             reasons.append(f"step_always_waits:{op_id}")
-    if package and step_row_missing and level == "dangerous":
+    if package and (set_by_missing or (step_row_missing and level == "dangerous")):
         reasons.append(_MISSING_IN_PACKAGE)
     raised_by = _high_risk_reason(row, high_risk=high_risk)
     if raised_by is not None and level != "destructive":

@@ -156,11 +156,90 @@ def test_a_raise_of_the_install_to_destructive_still_wins() -> None:
     assert answer == LevelInForce("destructive", ("code_level", "raised_by_install"))
 
 
-def test_the_high_risk_raise_still_counts_on_top() -> None:
-    row = _row("caution", handler_ref=_PACKAGE_HANDLER, changes_rights=True)
+@pytest.mark.parametrize("changes_rights", [True, False])
+def test_on_a_high_risk_target_the_step_with_no_row_is_destructive(changes_rights: bool) -> None:
+    """The step declares no fact, so the high-risk raise reaches it, whatever the operation says."""
+    row = _row("caution", handler_ref=_PACKAGE_HANDLER, changes_rights=changes_rights)
     answer = level_in_force(row, high_risk=True, steps=[(_GONE, None)])
+    assert answer == LevelInForce(
+        "destructive", ("code_level", f"highest_step:{_GONE}", "step_row_missing_in_package")
+    )
+
+
+def _no_row(op_id: str = _GONE, *, high_risk: bool = False, **more: Any) -> Step:
+    """A step with no stored row, with the row the step gate checks it with."""
+    gate_row = _row("dangerous", op_id, changes_rights=None, credential=None)
+    return Step(gate_row, high_risk=high_risk, has_preview=False, stored=False, **more)
+
+
+@pytest.mark.parametrize(("high_risk", "level"), [(False, "dangerous"), (True, "destructive")])
+def test_a_step_with_no_row_counts_with_the_row_the_step_gate_checks(
+    high_risk: bool, level: str
+) -> None:
+    answer = level_in_force(
+        _package("caution"), high_risk=high_risk, steps=[(_GONE, _no_row(high_risk=high_risk))]
+    )
+    assert answer == LevelInForce(
+        level, ("code_level", f"highest_step:{_GONE}", "step_row_missing_in_package")
+    )
+    # The row of the step alone gives the same level: the card and the step gate agree.
+    assert level_in_force(_no_row().row, high_risk=high_risk).level == level
+
+
+def test_the_walk_goes_on_through_a_step_with_no_row() -> None:
+    wipe = Step(_package("destructive", "lvl.step.wipe"), high_risk=False, has_preview=True)
+    step = _no_row(steps=[("lvl.step.wipe", wipe)])
+    answer = level_in_force(_package("caution"), high_risk=False, steps=[(_GONE, step)])
     assert answer.level == "destructive"
-    assert answer.reasons[-1] == "high_risk_target"
+    assert f"highest_step:{_GONE}" in answer.reasons
+
+
+def test_a_step_with_no_row_under_a_step_with_no_row_is_destructive() -> None:
+    """The row of a step with no stored row names no handler: it is no package operation."""
+    step = _no_row(steps=[("lvl.step.gone_too", _no_row("lvl.step.gone_too"))])
+    answer = level_in_force(_package("caution"), high_risk=False, steps=[(_GONE, step)])
+    assert answer.level == "destructive"
+
+
+def test_a_raise_of_the_step_with_no_row_counts() -> None:
+    class _Raise:
+        tenant_id = None
+        safety_level = "destructive"
+
+    answer = level_in_force(
+        _package("caution"), high_risk=False, steps=[(_GONE, _no_row(overrides=[_Raise()]))]
+    )
+    assert answer.level == "destructive"
+
+
+def test_a_step_with_no_row_that_waits_for_its_own_approval_does_not_count_in_a_package() -> None:
+    step = _no_row(own_approval=True)
+    for level in _LEVELS:
+        answer = level_in_force(_package(level), high_risk=True, steps=[(_GONE, step)])
+        assert answer == LevelInForce(level, ("code_level",))
+    # An imported operation and an operation of MEHO's own code keep ``destructive``.
+    assert level_in_force(_imported("caution"), high_risk=False, steps=[(_GONE, step)]).level == (
+        "destructive"
+    )
+    own = _row("caution", handler_ref=_OWN_HANDLER)
+    assert level_in_force(own, high_risk=False, steps=[(_GONE, step)]).level == "destructive"
+
+
+@pytest.mark.parametrize("make", [_package, _imported])
+def test_a_step_that_loops_back_is_destructive_for_every_operation(make: Any) -> None:
+    """A loop is no step with a missing row: it never gets the lower level."""
+    back = Step(_package("caution", "lvl.flow.back"), high_risk=False, has_preview=True, loops=True)
+    answer = level_in_force(make("caution"), high_risk=False, steps=[("lvl.flow.back", back)])
+    assert answer.level == "destructive"
+    assert answer.reasons[-2:] == ("highest_step:lvl.flow.back", "unknown_is_destructive")
+    assert "step_row_missing_in_package" not in answer.reasons
+
+
+def test_a_step_with_no_row_is_only_lower_in_a_package_operation() -> None:
+    for parent in (_imported("caution"), _row("caution", handler_ref=_OWN_HANDLER)):
+        answer = level_in_force(parent, high_risk=False, steps=[(_GONE, _no_row())])
+        assert answer.level == "destructive"
+        assert answer.reasons[-2:] == (f"highest_step:{_GONE}", "unknown_is_destructive")
 
 
 def test_a_step_of_a_step_with_no_row_is_named_on_the_operation_too() -> None:

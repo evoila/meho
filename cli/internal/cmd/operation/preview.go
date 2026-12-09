@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 
 	"github.com/spf13/cobra"
 
@@ -355,11 +356,21 @@ func printPreviewResult(w io.Writer, connectorID, opID string, r *PreviewResult)
 // backplane sent no risk level (the op did not resolve, or an older
 // backplane). Without a policy_verdict (an older backplane that only sent
 // requires_approval, #3973) the line falls back to the approval flag.
+//
+// The level in the line is the level in force of this call, when the
+// reason of the policy gate names one. An operation can be registered at
+// one level and count at a higher one for this call, for example a
+// multi-step operation with a write step. The approval card shows the
+// level in force, so the line shows it too, and names the registered
+// level next to it when the two differ.
 func policyLine(r *PreviewResult) string {
 	if r.SafetyLevel == "" {
 		return ""
 	}
 	line := "Risk level: " + r.SafetyLevel + "."
+	if inForce := levelInForce(r.PolicyReason); inForce != "" && inForce != r.SafetyLevel {
+		line = "Risk level: " + inForce + " (registered at " + r.SafetyLevel + ")."
+	}
 	switch r.PolicyVerdict {
 	case "auto-execute":
 		return line + " This call runs at once."
@@ -375,6 +386,24 @@ func policyLine(r *PreviewResult) string {
 		return line + waitsForApproval
 	}
 	return line
+}
+
+// levelInForcePattern finds the level in force in the reason text of the
+// policy gate: "... (level in force: dangerous; code_level; rule ...)".
+var levelInForcePattern = regexp.MustCompile(`\(level in force: (safe|caution|dangerous|destructive); `)
+
+// levelInForce is the level in force that the policy reason names, or ""
+// when there is no reason or it names none (a call that runs at once, or
+// an older backplane).
+func levelInForce(reason *string) string {
+	if reason == nil {
+		return ""
+	}
+	found := levelInForcePattern.FindStringSubmatch(*reason)
+	if found == nil {
+		return ""
+	}
+	return found[1]
 }
 
 // waitsForApproval says only that the call waits. Who may approve depends

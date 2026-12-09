@@ -413,8 +413,10 @@ in `ui/routes/operations/routes.py`). First the ticket id of the form
 (`work_ref`), with the check of the call: one that breaks the rule is a
 `422`. Then the second sign-in: the page runs such a call only with a
 second sign-in of at most 5 minutes; without one the call shows the link to
-sign in again, and so does the preview. A preview without `reveal_secret`,
-or with `reveal_secret: false`, is not changed.
+sign in again, and so does the preview. A ticket id that breaks the rule
+stops every preview of the page with status `422` and the rule text, also
+without `reveal_secret` or with `reveal_secret: false`. Every other preview
+without `reveal_secret`, or with `reveal_secret: false`, is not changed.
 
 When the op has its own check that runs before the wait for approval
 (`_park_check_envelope` in `operations/_request_preview.py`), the preview

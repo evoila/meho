@@ -66,6 +66,7 @@ from meho_backplane.mcp import registry as mcp_registry
 from meho_backplane.operations import role_floors
 from meho_backplane.operations._audit import work_ref_var
 from meho_backplane.operations._validate import policy_gate, waits_only_for_token_call
+from meho_backplane.operations.approval_queue import ApprovePolicy
 from meho_backplane.operations.approval_rights import ApproveRightReason, approve_right
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.policy.approve import may_approve
@@ -385,7 +386,9 @@ def _today_approvers(level: str, op_id: str) -> frozenset[str]:
     return frozenset(
         f"MEHO-{group.value}"
         for group in (RoleGroup.READERS, RoleGroup.OPERATORS, RoleGroup.ADMINS)
-        if approve_right(_operator("person_web", group.value, "approver"), request).may_approve
+        if approve_right(
+            _operator("person_web", group.value, "approver"), request, policy=ApprovePolicy()
+        ).may_approve
     )
 
 
@@ -491,6 +494,8 @@ _APPROVER_KINDS = ("person_web", "person_token", "agent", "service", "runner")
 _REQUEST_LEVELS = (*_LEVELS, None)
 
 #: The evaluator's refusal rule and today's refusal reason that mean the same.
+_APPROVE_RULE_REFUSALS = frozenset({ApproveRightReason.OWN_CHANGE, ApproveRightReason.WRONG_GROUP})
+
 _REFUSALS = {
     "only_a_person_approves": ApproveRightReason.NOT_A_PERSON,
     "no_approval_access": ApproveRightReason.NO_APPROVAL_ACCESS,
@@ -551,13 +556,18 @@ def _approval_differences() -> tuple[int, list[str]]:
             pending=pending,
             rights_change=rights,
         )
-        today = approve_right(approver, request)
+        today = approve_right(approver, request, policy=ApprovePolicy())
         allowed, rule = may_approve(asker_of(approver), approval_ask_of(approver, request))
         cases += 1
         if allowed:
-            same = today.may_approve and today.rule is not None and today.rule.value == rule.rule_id
+            same = today.may_approve and today.rule is not None and today.rule.rule == rule.rule_id
         else:
-            same = not today.may_approve and _REFUSALS.get(rule.rule_id) is today.reason
+            same = not today.may_approve and (
+                _REFUSALS.get(rule.rule_id) is today.reason
+                # The approve rule refuses: own_change for the person's own request
+                # or their own agent's, wrong_group for every other one.
+                or (rule.rule_id.startswith("approve:") and today.reason in _APPROVE_RULE_REFUSALS)
+            )
         if not same:
             differences.append(
                 f"approver={kind} login={login} own={own} level={level} token_wait={token} "

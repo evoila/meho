@@ -45,10 +45,7 @@ from meho_backplane.operations._lookup import lookup_descriptor
 from meho_backplane.operations._preview_steps import preview_step_verdict
 from meho_backplane.operations._validate import policy_gate
 from meho_backplane.operations.composite import approved_run_var, enforce_subop_policy
-from meho_backplane.operations.governed_subops import (
-    register_governed_subops,
-    reset_governed_subop_registry,
-)
+from meho_backplane.operations.governed_subops import register_governed_subops
 from meho_backplane.operations.meta_tools import (
     UnknownConnectorError,
     call_operation,
@@ -66,6 +63,7 @@ from meho_backplane.operations.typed_register import (
     register_typed_operation,
 )
 from meho_backplane.settings import get_settings
+from tests._step_lists import own_step_lists
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000006271")
 _FIX = {"product": "clsgrant", "version": "1.x", "impl_id": "clsgrant"}
@@ -329,9 +327,8 @@ _RUN = "run-6271"
 
 @pytest.fixture
 def _no_step_lists() -> Iterator[None]:
-    reset_governed_subop_registry()
-    yield
-    reset_governed_subop_registry()
+    with own_step_lists():
+        yield
 
 
 async def _step_status() -> str | None:
@@ -414,7 +411,7 @@ async def test_run_approval_does_not_clear_an_always_wait_step(
 async def test_approval_of_the_run_does_not_clear_an_always_wait_step(
     embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, stored_row: bool, switch_on: bool
 ) -> None:
-    """A person approved the multi-step operation; the marked step still waits."""
+    """The run flag is set with no bound approval card: the marked step waits in both states."""
     _switch(monkeypatch, switch_on)
     await _setup_step(embedding, stored_row=stored_row)
     token = approved_run_var.set(True)
@@ -422,7 +419,7 @@ async def test_approval_of_the_run_does_not_clear_an_always_wait_step(
         status = await _step_status()
     finally:
         approved_run_var.reset(token)
-    assert status == (None if not switch_on else "awaiting_approval")
+    assert status == "awaiting_approval"
 
 
 @_STEP_CASES

@@ -26,7 +26,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import (
-    ApprovalRule,
+    ApprovePolicy,
     RightsChangeApprovalError,
     UnauthorizedApprovalError,
     approve_request,
@@ -99,7 +99,11 @@ async def _park(
     effect: dict[str, Any] | None = None,
     requester: str = _REQUESTER,
 ) -> uuid.UUID:
-    proposed = effect if effect is not None else {"op_id": op_id, "safety_level": level}
+    proposed = (
+        effect
+        if effect is not None
+        else {"op_id": op_id, "safety_level": level, "registered_level": level}
+    )
     async with get_sessionmaker()() as session:
         request = await create_pending_request(
             session,
@@ -156,7 +160,9 @@ async def test_an_admin_approves_their_own_marked_request_in_the_console(
     request = await _approve(request_id, _ADMINS[group])
 
     assert request.status == ApprovalRequestStatus.APPROVED.value
-    assert request._approval_rule == ApprovalRule.SA_OPERATOR_SELF_APPROVAL  # type: ignore[attr-defined]
+    # A platform admin approves as a Platform Admin, also with the Operator role in this tenant.
+    rule = "approve:admin_all"
+    assert str(request.__dict__["_approval_rule"]) == rule
     assert request.reviewed_by == request.principal_sub
 
 
@@ -221,20 +227,21 @@ async def test_the_break_glass_switch_does_not_clear_the_console_rule(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "approver",
+    ("approver", "rule"),
     [
-        _person("person-admin", role=TenantRole.TENANT_ADMIN),
-        _person("person-platform", platform_admin=True),
+        (_person("person-admin", role=TenantRole.TENANT_ADMIN), "approve:admin_all"),
+        # A platform admin approves as a Platform Admin, also with the Operator role here.
+        (_person("person-platform", platform_admin=True), "approve:admin_all"),
     ],
     ids=["tenant-admin", "platform-admin"],
 )
-async def test_another_admin_approves_a_marked_request(approver: Operator) -> None:
+async def test_another_admin_approves_a_marked_request(approver: Operator, rule: str) -> None:
     request_id = await _park("caution")
 
     request = await _approve(request_id, approver)
 
     assert request.status == ApprovalRequestStatus.APPROVED.value
-    assert request._approval_rule == ApprovalRule.REVIEWER  # type: ignore[attr-defined]
+    assert str(request.__dict__["_approval_rule"]) == rule
 
 
 @pytest.mark.asyncio
@@ -282,7 +289,11 @@ async def test_a_group_or_role_change_in_the_login_realm_is_marked_at_park(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setitem(_GRANT_OPS, _GRANT_OP, _GrantOp(("user_id",), ()))
-    effect = {"safety_level": "dangerous", "preview": {"grant": {"login_realm": True}}}
+    effect = {
+        "safety_level": "dangerous",
+        "registered_level": "dangerous",
+        "preview": {"grant": {"login_realm": True}},
+    }
 
     request_id = await _park(rights_change=False, op_id=_GRANT_OP, effect=effect)
 
@@ -294,7 +305,11 @@ async def test_a_group_or_role_change_outside_the_login_realm_is_not_marked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setitem(_GRANT_OPS, _GRANT_OP, _GrantOp(("user_id",), ()))
-    effect = {"safety_level": "dangerous", "preview": {"grant": {"login_realm": False}}}
+    effect = {
+        "safety_level": "dangerous",
+        "registered_level": "dangerous",
+        "preview": {"grant": {"login_realm": False}},
+    }
 
     request_id = await _park(rights_change=False, op_id=_GRANT_OP, effect=effect)
 
@@ -332,11 +347,11 @@ def test_the_sign_says_who_must_approve(
         status=ApprovalRequestStatus.PENDING.value,
         principal_sub=_REQUESTER,
         op_id="demo.change",
-        proposed_effect={"safety_level": "caution"},
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
         rights_change=True,
     )
 
-    right = approve_right(operator, row)
+    right = approve_right(operator, row, policy=ApprovePolicy())
 
     assert right.may_approve is False
     assert right.reason == reason
@@ -361,11 +376,11 @@ def test_the_sign_allows_an_admin_in_the_console(
         status=ApprovalRequestStatus.PENDING.value,
         principal_sub=_REQUESTER,
         op_id="demo.change",
-        proposed_effect={"safety_level": "caution"},
+        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
         rights_change=True,
     )
 
-    right = approve_right(operator, row)
+    right = approve_right(operator, row, policy=ApprovePolicy())
 
     assert right.may_approve is True
     assert right.reason == reason

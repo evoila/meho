@@ -29,18 +29,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 import respx
-import structlog
 from fastapi.testclient import TestClient
 
 from meho_backplane.api.v1 import policy as policy_api
-from meho_backplane.auth.delegation import ACTOR_SUB_KEY
 from meho_backplane.auth.operator import PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import TenantPolicy
 from meho_backplane.main import app
 from meho_backplane.operations.grant_approval import register_rights_change_op
-from meho_backplane.policy.explain import CallQuestion, explain_call
-from meho_backplane.policy.explain_asker import what_if_operator
 from meho_backplane.policy.explain_models import (
     REASON_WITHOUT_PLACE,
     ExplainOwnApproval,
@@ -125,28 +121,6 @@ async def _case_e_answers(client: TestClient, key: Any) -> dict[str, Any]:
     return answers
 
 
-@pytest.mark.asyncio
-async def test_case_e_the_whole_answer_names_a_place_only_for_an_admin(
-    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    switches(monkeypatch, CUSTOM_POLICY="true", APPROVAL_ALLOW_SELF_APPROVAL="true")
-    await register(embedding, op("caution"), "caution")
-    await _routing("install", ["Admins"])
-    key = make_rsa_keypair("kid-ownappr-case-e")
-    with respx.mock as r:
-        mock_discovery_and_jwks(r, public_jwks(key))
-        answers = await _case_e_answers(client, key)
-    assert answers == json.loads(_EXPECTED.read_text())
-    operator = answers["operator"]["own_approval"]["token_reason"]
-    assert "MEHO-Admins" in operator and "MEHO-Operators" in operator
-    assert "routing[" not in json.dumps(answers["operator"])
-    platform = answers["platform_admin_with_groups"]["own_approval"]["token_reason"]
-    assert "MEHO-Admins" in platform and "install:routing[0]" in platform
-    # The approve itself names the place; the Operator reads the same sentence without it.
-    approve_text = answers["op-token approve"]["token"][1]
-    assert approve_text.replace(" (`install:routing[0]`)", "") == operator
-
-
 #: A platform admin whose role in the tenant is ``operator``: an admin for a
 #: change of rights, but in MEHO-Operators for the routing.
 _PLATFORM_OPERATOR = Caller(
@@ -179,55 +153,6 @@ async def test_case_f_a_change_of_rights_for_every_call_is_not_routed(
 
 
 _TENANT_REFUSAL = "Only MEHO-Admins may approve this change{}. You are in MEHO-Operators."
-
-
-@pytest.mark.asyncio
-async def test_a_tenant_routing_entry_that_refuses(
-    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The install's routing has no entry; the refusal comes from the stored groups."""
-    switches(monkeypatch, CUSTOM_POLICY="true", APPROVAL_ALLOW_SELF_APPROVAL="true")
-    await register(embedding, op("caution"), "caution")
-    await _routing("tenant", ["Admins"])
-    key = make_rsa_keypair("kid-ownappr-tenant-routing")
-    with respx.mock as r:
-        mock_discovery_and_jwks(r, public_jwks(key))
-        row = await row_of(client, key, OPERATOR_TOKEN, op("caution"))
-    assert row.own == {
-        "web": False,
-        "web_reason": _TENANT_REFUSAL.format(""),
-        "token": False,
-        "token_reason": _TENANT_REFUSAL.format(""),
-    }
-    for way in ("web", "token"):
-        done = row.done[way]
-        assert not done.accepted
-        assert done.reason == _TENANT_REFUSAL.format(" (routing rule `tenant:routing[0]`)")
-
-
-@pytest.mark.asyncio
-async def test_a_question_with_groups_in_a_hosted_run_asks_as_its_own_login(
-    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The run's agent is not the asker: a caution call by token waits only for its token."""
-    switches(monkeypatch, CUSTOM_POLICY="true", APPROVAL_ALLOW_SELF_APPROVAL="false")
-    await register(embedding, op("caution"), "caution")
-    asker = what_if_operator(
-        PLATFORM_TOKEN.operator(), groups=["Operators"], principal="person", via="token"
-    )
-    with structlog.contextvars.bound_contextvars(**{ACTOR_SUB_KEY: "agent:hosted"}):
-        answer = await explain_call(
-            CallQuestion(
-                asker=asker,
-                me=False,
-                connector_id="demo-1.x",
-                op_id=op("caution"),
-                groups=("Operators",),
-            )
-        )
-    own = answer.own_approval
-    assert answer.answer == "wait" and own is not None
-    assert (own.web, own.token) == (True, False), own
 
 
 _PLACED = "Only MEHO-Admins may approve it (`install:routing[0]`). You are in MEHO-Operators."

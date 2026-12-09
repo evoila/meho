@@ -896,7 +896,6 @@
   "tests/test_mcp_resources_memory.py": 16.7,
   "tests/test_mcp_resources_retrieve.py": 14.35,
   "tests/test_mcp_result_query_small_form.py": 14.69,
-  "tests/test_mcp_reveal_fetch.py": 25.95,
   "tests/test_mcp_server.py": 1.47,
   "tests/test_mcp_session_limit.py": 0.17,
   "tests/test_mcp_session_open_audit.py": 15.61,

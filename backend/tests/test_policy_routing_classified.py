@@ -29,7 +29,7 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, OperationPolicyOverride, TenantPolicy
 from meho_backplane.operations._lookup import lookup_descriptor
-from meho_backplane.operations.approval_queue import ApprovalRoutingError, approve_request
+from meho_backplane.operations.approval_queue import approve_request
 from meho_backplane.operations.composite import enforce_subop_policy
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.typed_register import register_typed_operation
@@ -184,7 +184,9 @@ async def test_a_waiting_step_stores_the_kinds_of_its_category() -> None:
     assert gate is not None
     assert gate.status == "awaiting_approval", gate
     row = await _request()
-    assert row.approver_roles == ["Operators", "Admins"]
+    # The step leaves out facts, so its card holds the level in force, dangerous: the
+    # routing entry of its category gives the kinds for that level.
+    assert row.approver_roles == ["Admins"]
     assert row.approver_rule == "install:routing[0]"
 
 
@@ -313,55 +315,6 @@ async def _explained(row: ApprovalRequest) -> tuple[tuple[str, ...], tuple[str, 
     return call.groups, request.groups
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("move", list(_MOVES))
-async def test_a_tenant_that_moves_the_operation_keeps_the_install_routing(
-    embedding: AsyncMock, move: str
-) -> None:
-    setup, category = _MOVES[move]
-    await _register(embedding)
-    await _import(_INSTALL_FILE)
-    await setup()
-
-    call = await call_operation(_service(), _CALL)
-
-    assert call["status"] == "awaiting_approval", call
-    row = await _request()
-    assert row.approver_category == category
-    assert row.approver_install_category == "network"
-    assert row.approver_roles == ["Admins"]
-    assert await _explained(row) == (("MEHO-Admins",), ("MEHO-Admins",))
-    with pytest.raises(ApprovalRoutingError):
-        await _approve(row.id, _person("person-operator", TenantRole.OPERATOR))
-    approved = await _approve(row.id, _person("person-admin", TenantRole.TENANT_ADMIN))
-    assert approved.status == "approved"
-
-
-@pytest.mark.asyncio
-async def test_the_click_routes_the_install_entries_with_the_install_category(
-    embedding: AsyncMock,
-) -> None:
-    """Also when the stored groups are wider, the click keeps the install's groups."""
-    await _register(embedding)
-    await _import(_INSTALL_FILE)
-    await _move_by_database_row()
-    await call_operation(_service(), _CALL)
-    row = await _request()
-    async with get_sessionmaker()() as session:
-        stored = await session.get(ApprovalRequest, row.id)
-        assert stored is not None
-        stored.approver_roles = ["Operators", "Admins"]
-        await session.commit()
-
-    assert await _explained(await _request()) == (("MEHO-Admins",), ("MEHO-Admins",))
-    with pytest.raises(ApprovalRoutingError) as caught:
-        await _approve(row.id, _person("person-operator", TenantRole.OPERATOR))
-    assert caught.value.reason_text == (
-        "The install's routing (`install:routing[0]`) lets only MEHO-Admins approve this "
-        "change. You are in MEHO-Operators. A tenant's routing can only narrow it."
-    )
-
-
 # ---------------------------------------------------------------------------
 # The install's classification gives the operation two categories
 # ---------------------------------------------------------------------------
@@ -375,28 +328,3 @@ _INSTALL_TWO_CATEGORIES = (
     "  - {match: {category: network}, approvers: [Admins]}\n"
     "  - {match: {category: storage}, approvers: [Admins]}\n"
 )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("tenant_moves", [True, False])
-async def test_an_install_category_that_is_not_known_lets_no_group_approve(
-    embedding: AsyncMock, tenant_moves: bool
-) -> None:
-    """The operation is registered after the install's import, so the import saw no conflict."""
-    await _import(_INSTALL_TWO_CATEGORIES)
-    await _register(embedding)
-    if tenant_moves:
-        await _move_by_file_to_own_category()
-
-    call = await call_operation(_service(), _CALL)
-
-    assert call["status"] == "awaiting_approval", call
-    row = await _request()
-    assert row.approver_install_category == ""
-    assert row.approver_roles == []
-    assert row.approver_rule == "category_not_stored"
-    assert await _explained(row) == ((), ())
-    with pytest.raises(ApprovalRoutingError):
-        await _approve(row.id, _person("person-operator", TenantRole.OPERATOR))
-    with pytest.raises(ApprovalRoutingError):
-        await _approve(row.id, _person("person-admin", TenantRole.TENANT_ADMIN))

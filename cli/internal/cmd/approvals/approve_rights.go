@@ -16,10 +16,11 @@ import (
 // approveRightsHelp is the part of `meho approvals approve --help` that
 // explains who may approve (#3329). The server decides; the CLI only
 // shows its answer.
-const approveRightsHelp = "Who may approve: a MEHO-Admin may " +
-	"approve their own change. Then approve prints a self-approval line, and the audit " +
-	"log records the self-approval. Another person's dangerous or " +
-	"destructive change needs a MEHO-Admin. MEHO " +
+const approveRightsHelp = "Who may approve: an Operator approves up to dangerous, " +
+	"also their own change. An Admin and a Platform Admin approve every level. " +
+	"A stricter stored policy can ask for a higher role. When you approve your own " +
+	"change, approve prints a self-approval line, and the audit " +
+	"log records the self-approval. MEHO " +
 	"refuses an approval you may not make (403); approve then prints " +
 	"MEHO's reason as it is. meho approvals list and show say for each " +
 	"request whether you may approve it. " + approveWebHint
@@ -40,6 +41,12 @@ const (
 	reasonNotPending       = "not_pending"
 	reasonNotRouted        = "not_routed"
 )
+
+// roleMayNotApproveLevel is the reason of a refusal by the approve rule,
+// for the show view. It holds for the default table and for a stricter
+// entry of the policy of the install or the tenant.
+const roleMayNotApproveLevel = "your role may not approve a change at this risk level " +
+	"(the policy of this install or tenant sets the role that may)"
 
 // Approval rules the server sends in approval_rule after an approve.
 const (
@@ -106,11 +113,14 @@ func approveRightText(may *bool, reason *string) string {
 		}
 		return "yes"
 	}
+	// The server decides with one approve rule: the role, the risk level
+	// and the stricter entries of the stored policy files. The reason
+	// names no fixed level or group, so it also fits a stricter policy.
 	switch *reason {
 	case reasonOwnChange:
-		return "no, it is your own change"
+		return "no, it is your own change, and " + roleMayNotApproveLevel
 	case reasonWrongGroup:
-		return "no, another person's dangerous or destructive change needs a MEHO-Admin"
+		return "no, " + roleMayNotApproveLevel
 	case reasonRoleTooLow:
 		return "no, the operation needs a higher role than yours"
 	case reasonRightsChange:

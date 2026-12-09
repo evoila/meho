@@ -11,6 +11,8 @@ Whole-path runs through the real gate, then the test reads the audit row:
 * a person's token over MCP: ``personal_agent``, and the block names the
   tool name the MCP client sent in ``initialize``, also with
   ``AUDIT_CLIENT_IDENTITY`` off;
+* a person's token on ``GET /api/v1/retrieve/usage``, the row of an audit
+  query: ``personal_agent`` and no block ``caller``;
 * an agent token and a service token: ``service_agent``;
 * a runner token: ``runner``;
 * a row under MEHO's own ``system`` name: ``system``
@@ -313,6 +315,34 @@ def test_an_agent_and_a_service_token_write_service_agent(
     assert rows
     assert {row.caller_kind for row in rows} == {"service_agent"}
     assert all("caller" not in row.payload for row in rows)
+
+
+def test_the_row_of_a_retrieval_usage_query_has_no_caller_block(
+    monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
+) -> None:
+    """``GET /api/v1/retrieve/usage`` writes the row of an audit query.
+
+    Such a row keeps only its fixed keys. Called with a person's token it
+    gets the kind ``personal_agent`` and no ``caller`` block. Another REST
+    read with the same token gets the block, so the check can see one.
+    """
+    _switch(monkeypatch, on=True)
+    _seed_tenant(_TENANT_A, "tenant-a")
+    token = tokens.token(_PERSON, azp="meho-cli")
+
+    usage = tokens.send("GET", "/api/v1/retrieve/usage", token)
+    assert usage.status_code == 200, usage.text
+    listed = tokens.send("GET", "/api/v1/targets", token)
+    assert listed.status_code == 200, listed.text
+
+    row = _one_row("/api/v1/retrieve/usage")
+    assert row.payload["op_class"] == "audit_query"
+    assert (row.operator_sub, row.caller_kind) == (_PERSON, "personal_agent")
+    assert "caller" not in row.payload
+
+    other = _one_row("/api/v1/targets")
+    assert (other.operator_sub, other.caller_kind) == (_PERSON, "personal_agent")
+    assert other.payload["caller"] == {"azp": "meho-cli", "tool": None}
 
 
 def test_a_runner_writes_runner(monkeypatch: pytest.MonkeyPatch, tokens: _Tokens) -> None:

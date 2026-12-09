@@ -12,8 +12,10 @@ operations one run may use and approve it once.
    The request is `pending`.
 2. **A person approves it in MEHO**, on REST or with
    `meho approvals runs approve <id>`. The CLI shows the list and asks for
-   `yes` first. The same group rule as for one request holds: a list with a
-   `dangerous` operation needs a tenant admin.
+   `yes` first. The same approve rule as for one request holds, for the
+   highest level in force of the list: an Operator approves a list up to
+   `dangerous`; a list with an entry that is `destructive` in force needs
+   an Admin or a Platform Admin.
 3. **The add-on reads the result.** It polls
    `GET /api/v1/service-principals/run-approvals/{id}` until the status is
    `approved` (or `revoked`).
@@ -189,29 +191,40 @@ is not marked: it does not change the host.
 ## The steps of an approved multi-step operation, with `CUSTOM_POLICY` on
 
 This is a different approval: a person approves one whole multi-step
-operation, and its steps go ahead under that approval. With the switch
-`CUSTOM_POLICY` off, a step keeps its own approval when it is
-`destructive`, marked `requires_approval`, "always wait" or a credential
-call. With the switch on, a step keeps its own approval also when one of
-these holds (`operations/run_step_rules.py`):
+operation once, for the steps on its approval card (the operation and the
+steps it declares, at every level), and those steps go ahead under that
+approval up to `dangerous` (`run_step_wait_reason` in
+`operations/run_step_rules.py`). The rule is the same with the switch
+`CUSTOM_POLICY` on and off. These steps wait for their own approval:
 
-- a fixed rule (`policy/fixed_rules.fixed_rule_for`), asked as a caller
-  who is not in the web console: a change of rights or of the policy keeps
-  its own approval whoever approved the run;
-- a rule that no run approval covers (`never_covered_reason`, plus the
-  root shell mark above, the same check as `_never_covered` here).
-- the call changes MEHO's own login realm (`grant_cover_refusal`, the
-  same check a direct call gets), and the person who approved the run is
-  not a platform admin.
+- a step that is not on the card, for example a step the operation does
+  not declare or declared after the request, a listed operation under
+  another connector, a second call of an approved step (the approved call
+  counts once, with the same connector, target and params),
+  or a later step when the person approved only one earlier step. The card
+  lists its steps when the request is made; a card with no list covers no
+  step;
+- a `destructive` step, and a step whose every call waits (a credential
+  call, "wait when set", a per-call approval, "always wait", a policy file
+  rule that makes it wait);
+- a step that a fixed rule holds (`policy/fixed_rules.fixed_rule_for`),
+  asked as a caller who is not in the web console: a change of rights or
+  of the policy keeps its own approval whoever approved the run;
+- a step that no run approval covers (the root shell mark, the same check
+  as `_never_covered` here);
+- a Keycloak write in MEHO's own login realm, in `master` or in the
+  target's admin realm (`grant_cover_refusal`, the same check a direct call
+  gets). No run approval covers it, also not a Platform Admin's; the
+  direct call's checks decide its own request;
+- a step above the card's level, when the person who approved may not
+  approve that level;
+- a step whose own level the person who approved may not approve by the
+  one approve rule, with the stricter entries of the policy files.
 
-`fixed_rule_for` alone is not enough: it has no root-shell rule. A step
-with only the plain "always ask" mark goes ahead under the run's approval.
-These rules hold for a step of the step gate, which reads the stored facts
-of the step's operation (the built-in row and the caller's tenant's row
-both count), and for a child call. In a run after an approval they hold
-also when the step's policy answer lets it run at once, and the stored
+In a run after an approval, the rules of a step that keeps its own approval
+hold also when the step's policy answer lets it run at once, and the stored
 reason of the wait names the rule.
-Details: [approvals.md](approvals.md#steps-of-an-approved-multi-step-operation-with-custom_policy-on).
+Details: [approvals.md](approvals.md#steps-of-an-approved-multi-step-operation).
 
 ## Never covered: a call a person approves one by one
 
@@ -328,38 +341,68 @@ Secret or cannot be read. The rule is the one of the standing grants
   that returns no secret value gets no note. Request answers have an empty
   list. The list, revoke and end routes leave the field `null`, because
   they look up no operation.
+  An operation that declares all nine facts gets its note from the level
+  check, with the target the entry names, resolved in the tenant of the
+  request. So when a "high risk" mark makes a call `destructive` on its
+  target, the card says that this call still waits for a person, before
+  and after the list is approved.
   `meho approvals runs show` and `approve` print the reason under the
   entry.
 
-## Approver routing
+## Who may approve the list
 
-With the `POLICY_APPROVER_ROUTING` switch on, each entry of the list is
-routed like a single request ([approvals.md](approvals.md), "Approver
-routing"). When a person approves the list, `_check_routed_entry` works
-out the login group kinds that may approve each entry, from the policy
-file's `routing` section, the entry's risk level and connector in this
-tenant, and its category when the lookup gave one. A person whose group
-kind is not among them gets 403 `approval_group_required` with the entry
-and one sentence that names who may approve. A change of rights is not
-routed. A run approval stores no kinds: they are worked out at the
-approve. With the switch off, nothing changes.
+`RunApprovalService.approve` asks one function, `_check_may_decide` in
+`operations/run_approvals.py`. For each entry it asks the role the
+operation needs, the rule for a change of rights, and the one approve
+rule (`may_approve` in `policy/approve_rule.py`), so the person needs the
+role for the highest level in force of the list:
 
-## The people behind the service login
-
-`RunApprovalService.approve` looks up the people behind the service login
-that asked (`_check_people_behind`): who paired or owns its add-on and who
-gave one of its standing grants in force. MEHO finds the add-on pairing by
-the login id, and by the client id it stored on the list when the add-on
-asked (`run_approval.principal_client_id`). The lookup runs at approve time,
-so a list that waited across an upgrade follows the rule too.
-
-- A person behind the login may approve the list only when they may approve
-  their own change (`Operator.may_self_approve`). Else `403`
-  `own_change: ...`.
-- MEHO knows nobody behind the login: only an admin may approve. Else `403`
-  `requester_not_known: ...`.
+- **The level in force of an entry.** An entry that names a target
+  (`target_id`) is checked with that target, resolved in the tenant of
+  the person who approves: its "high risk" mark counts. An entry with no
+  target, or with a target kind, is checked with no target, as
+  `cover_refusal_by_level` does. So a list that a high-risk mark made
+  `destructive` after it was asked for needs an Admin.
+- **The relation.** MEHO looks up the people behind the service login
+  that asked (`_relation`): who paired or owns its add-on and who gave one
+  of its standing grants in force. MEHO finds the add-on pairing by the
+  login id, and by the client id it stored on the list when the add-on
+  asked (`run_approval.principal_client_id`). A person behind it is
+  `own_agent`; nobody known is `unknown_requester` (only an Admin or a
+  Platform Admin); anyone else is `any_agent`. The lookup runs at approve
+  time, so a list that waited across an upgrade follows the rule too.
+- **The stricter entries** of the stored policy files count, as for one
+  request.
+- A refusal is 403 `approval_group_required: ...`; the text names the
+  entry, the rule and the roles that may approve.
 - An entry that is a change of rights: never the requester and never a
   person behind it (`rights_change_required`).
+
+**Who may turn a pending list down.** `RunApprovalService.revoke` on a
+`pending` list asks the same function as the approve
+(`_check_may_decide`), for every entry, before the state changes: a
+person who may not approve the list may not turn it down, the answer is
+403 (`approval_group_required: ...`, `role_floor_required: ...` or
+`rights_change_required: ...`), and the list stays pending.
+
+Nobody can approve two kinds of list:
+
+- A list with a change of rights. Nobody can turn it down either, also
+  not an Admin or a Platform Admin: the turn-down gets the answer of the
+  approve (`rights_change_required`). The list stays pending and covers
+  no call. It ends when the add-on ends its run (`.../{id}/end`) or at
+  `expires_at`.
+- A list with an entry whose operation or target MEHO cannot find. That
+  entry counts as `destructive` in a turn-down, so only a person with the
+  role for the strictest level ends such a list.
+
+Revoking an `approved` list stays open to every person with approvals
+access.
+
+**When it is asked for.** An entry that names a target is checked with
+that target at the request too. A call that is `destructive` on its named
+target is refused with a text that names the level: a run approval never
+covers `destructive`. A target the tenant does not have is refused.
 
 See [The people behind a request](approvals.md#the-people-behind-a-request).
 
@@ -370,8 +413,8 @@ See [The people behind a request](approvals.md#the-people-behind-a-request).
 | `POST` | `/api/v1/service-principals/run-approvals` | a service principal; others get 403 `service_principal_required`. 422 for a delete entry, an entry that runs a command as root on the host, a target kind the tenant does not allow, a bad expiry; 409 when the run already has a live request. 422 also for an entry that reads, writes or makes a credential |
 | `GET` | `/api/v1/service-principals/run-approvals` | approvals access (`operator` role or `approver`); filters `principal_sub`, `status` |
 | `GET` | `.../{id}` | approvals access; 404 across tenants |
-| `POST` | `.../{id}/approve` | a person with approvals access and a fresh approval sign-in, like approving one request: a machine token gets 403 `human_principal_required`, a stored login token gets 401 with the RFC 9470 challenge. 409 when not pending; 403 `role_floor_required` when an entry needs a higher role; 403 `approval_group_required` when an entry's operation is `dangerous` (or `destructive`) and the person is not a tenant admin (MEHO-Admins), the same group rule as approving one request ([decision](../decisions/approval-groups-and-self-approval.md)); 422 when MEHO cannot find an entry's operation in the tenant, because its risk level is not known |
-| `POST` | `.../{id}/revoke` | a person with approvals access. Body `{"reason": ...}` (optional). Works on a pending request too (turns it down) |
+| `POST` | `.../{id}/approve` | a person with approvals access and a fresh approval sign-in, like approving one request: a machine token gets 403 `human_principal_required`, a stored login token gets 401 with the RFC 9470 challenge. 409 when not pending; 403 `role_floor_required` when an entry needs a higher role; 403 `approval_group_required` when the one approve rule does not let the person's role approve an entry at its level in force, the same rule as approving one request; 422 when MEHO cannot find an entry's operation in the tenant, because its risk level is not known |
+| `POST` | `.../{id}/revoke` | a person with approvals access. Body `{"reason": ...}` (optional). Works on a pending request too (turns it down); then 403 `approval_group_required` when the one approve rule does not let the person approve the list, and the list stays pending |
 | `POST` | `.../{id}/end` | the principal that asked; 404 for anyone else |
 
 There is no MCP tool. Approving is a person's decision (v0.1-spec §7).
@@ -388,10 +431,13 @@ There is no MCP tool. Approving is a person's decision (v0.1-spec §7).
 
 `tests/test_run_approvals.py` (call time, dispatch, revoke, end, expiry,
 destructive, root commands, tenants, target kinds),
+`tests/test_approve_rule_run_approvals.py` (who may approve the list and
+who may turn a pending one down, the level in force of an entry with its
+named target, the note on the card before and after the approve),
 `tests/test_run_approval_credential_reads.py` (every registered credential
 read, from the registry; the gate and the shadow evaluator agree; the
 notes of show and approve), `tests/test_credential_calls_always_wait.py`
 (every registered credential read, write and mint, from the registry;
 refusals at create time), `tests/test_api_v1_run_approvals.py`
-(REST rules), `tests/test_run_approvals_routing.py` (approver routing), `tests/migrations/test_migration_0143_add_run_approval.py`,
+(REST rules), `tests/migrations/test_migration_0143_add_run_approval.py`,
 `cli/internal/cmd/approvals/runs_test.go`.

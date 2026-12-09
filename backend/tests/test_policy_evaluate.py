@@ -281,6 +281,11 @@ def test_unknown_role_falls_back_to_read_only() -> None:
 # ---------------------------------------------------------------------------
 
 
+#: The rule ids of the one approve rule (policy/approve_rule.py).
+_OPERATOR = "approve:operator_up_to_dangerous"
+_ADMIN = "approve:admin_all"
+
+
 def _ask(**kw: Any) -> ApprovalAsk:
     return ApprovalAsk(
         requester_sub=kw.pop("requester_sub", "someone"),
@@ -296,22 +301,22 @@ def _ask(**kw: Any) -> ApprovalAsk:
         (_asker("agent"), _ask(), False, "only_a_person_approves"),
         (_asker("service", role="tenant_admin"), _ask(), False, "only_a_person_approves"),
         (_asker(role="read_only"), _ask(), False, "no_approval_access"),
-        (_asker(role="read_only", flags={"approver"}), _ask(), True, "reviewer"),
+        (_asker(role="read_only", flags={"approver"}), _ask(), False, "approve:reader_never"),
         (_asker(), _ask(pending=False), False, "not_pending"),
-        (_asker(), _ask(risk="dangerous"), False, "wrong_group"),
-        (_asker(flags={"sa_operator"}), _ask(risk="destructive"), True, "sa_operator_or_admin"),
+        (_asker(), _ask(risk="dangerous"), True, _OPERATOR),
+        (_asker(flags={"sa_operator"}), _ask(risk="destructive"), False, _OPERATOR),
         (
             _asker(role="tenant_admin", tenant_chosen=False),
             _ask(risk="dangerous"),
             True,
-            "sa_operator_or_admin",
+            _ADMIN,
         ),
         (_asker(), _ask(rights_change=True), False, "rights_change"),
         (_asker(role="tenant_admin"), _ask(rights_change=True), False, "rights_change"),
-        (_asker(role="tenant_admin", via="web"), _ask(rights_change=True), True, "reviewer"),
-        (_asker(flags={"platform_admin"}, via="web"), _ask(rights_change=True), True, "reviewer"),
+        (_asker(role="tenant_admin", via="web"), _ask(rights_change=True), True, _ADMIN),
+        (_asker(flags={"platform_admin"}, via="web"), _ask(rights_change=True), True, _ADMIN),
         (_asker(), _ask(grant_refusal="for your own login"), False, "grant_change"),
-        (_asker(role="tenant_admin"), _ask(op_id=_FLOOR_OP), True, "reviewer"),
+        (_asker(role="tenant_admin"), _ask(op_id=_FLOOR_OP), True, _ADMIN),
         (_asker(), _ask(op_id=_FLOOR_OP), False, "role_floor"),
     ],
 )
@@ -323,30 +328,30 @@ def test_may_approve_others(asker: Asker, ask: ApprovalAsk, allowed: bool, rule_
 @pytest.mark.parametrize(
     ("asker", "ask", "allowed", "rule_id"),
     [
-        (_asker(sub="me"), _ask(), False, "own_change"),
+        (_asker(sub="me"), _ask(), True, _OPERATOR),
         (
             _asker(sub="me", flags={"sa_operator"}),
             _ask(risk="destructive"),
-            True,
-            "sa_operator_self_approval",
+            False,
+            _OPERATOR,
         ),
-        (_asker(sub="me", role="tenant_admin"), _ask(), True, "sa_operator_self_approval"),
-        (_asker(sub="me", role="tenant_admin", tenant_chosen=False), _ask(), False, "own_change"),
+        (_asker(sub="me", role="tenant_admin"), _ask(), True, _ADMIN),
+        (_asker(sub="me", role="tenant_admin", tenant_chosen=False), _ask(), True, _ADMIN),
         (
             _asker(sub="me", via="web"),
             _ask(waits_because=TOKEN_CALL_WAIT),
             True,
-            "token_call_self_approval",
+            _OPERATOR,
         ),
-        (_asker(sub="me"), _ask(waits_because=TOKEN_CALL_WAIT), False, "own_change"),
-        (_asker(sub="me"), _ask(break_glass=True), True, "break_glass_self_approval"),
-        (_asker(sub="me"), _ask(break_glass=True, risk="dangerous"), False, "own_change"),
+        (_asker(sub="me"), _ask(waits_because=TOKEN_CALL_WAIT), True, _OPERATOR),
+        (_asker(sub="me"), _ask(break_glass=True), True, _OPERATOR),
+        (_asker(sub="me"), _ask(break_glass=True, risk="dangerous"), True, _OPERATOR),
         (_asker(sub="me", role="tenant_admin"), _ask(rights_change=True), False, "rights_change"),
         (
             _asker(sub="me", role="tenant_admin", via="web"),
             _ask(rights_change=True),
             True,
-            "sa_operator_self_approval",
+            _ADMIN,
         ),
     ],
 )

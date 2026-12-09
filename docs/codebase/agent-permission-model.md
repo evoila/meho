@@ -385,8 +385,9 @@ login, an agent login, and a hosted agent run that a Reader started.
 
 - a call at any risk level above `safe`: a write, a delete, a multi-step
   operation. An operation that declares the effect `read` is the one
-  exception: above `safe` it is no change, unless it changes rights or its
-  params write a credential, so a Reader's call of it gets the answer of
+  exception: above `safe` it is no change, unless it changes rights, it
+  stores or makes a credential, or its params write a credential (see the
+  stored facts below), so a Reader's call of it gets the answer of
   its level (for example a Reader's `vault.kv.read` waits for a person);
 - an operation that always waits for approval (`requires_approval`, or a
   classification that makes it always wait);
@@ -395,12 +396,29 @@ login, an agent login, and a hosted agent run that a Reader started.
   (`declare_safe_writes`, `is_safe_write`);
 - a credential write or mint;
 - a change of rights;
+- an operation whose stored facts say it changes rights
+  (`changes_rights`), or that it stores or makes a credential (`write` or
+  `mint`). These facts count at every risk level, also at `safe`, and also
+  when the operation declares the effect `read`. The check reads them the
+  way the level code does (`facts_of` in `operations/attribute_rules.py`):
+  a typed or multi-step operation has the credential kind in its
+  `credential` column, and an imported operation has it in its op class
+  (`class_credential`). The `credential` column of an imported operation
+  does not count;
 - a multi-step operation that registers a step list
-  (`register_governed_subops`, read with `governed_subops_for`). This
-  holds for a list with a write step, a credential step or only read
-  steps. MEHO takes no class of a step from its op id. A multi-step
+  (`register_governed_subops`, read with `governed_subops_for`), unless
+  the operation's own stored facts say no change and every step on its
+  list is a declared read. Both use the same three facts (`says_no_change`):
+  the effect `read`, `changes_rights=False` and a `credential` that is
+  declared and is not `write` or `mint`; for a step, its own registered
+  row holds them (`is_declared_read`). A step with its own list is checked the same way,
+  at every level, and each operation once. A step with no row or no
+  declared effect counts as a change, and so does a step list registered
+  under another connector than the operation's own. MEHO records a declared effect only for an
+  operation that is not left out at registration. MEHO takes no class of a step from its op id. A multi-step
   operation with no step list counts by its own class, as a single call
-  does.
+  does. The migration inventories of `connectors/inventory/` declare
+  their read steps, so a Reader runs them.
 
 A `safe` read is not a change. A credential read is at least `caution` and
 waits for a person's approval (`operations/credential_read.py`). It counts

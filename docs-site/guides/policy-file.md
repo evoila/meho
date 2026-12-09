@@ -475,9 +475,12 @@ agents:
   rules let every role that can reach that level run it, on every
   connector. A rule with `connectors` can only make that stricter.
 - The part holds at most 200 rules. A file with more is refused.
-- With the setting `CUSTOM_POLICY` on, the import plan (the preview and
-  the approval card) shows, for each role, the operations that a personal
-  agent would start to run at once (`runs_at_once`).
+- The import plan of a tenant's file (the preview and the approval card)
+  shows, for each role, with the setting `CUSTOM_POLICY` on or off, the operations that a personal
+  agent would start to run at once (`runs_at_once`). MEHO builds the list
+  by asking the gate, the same check a call goes through, for each
+  operation and each role: once with the file and once with the stored
+  policy.
   The list holds each operation that waits under the tenant's stored
   policy and runs at once under the file. MEHO reads the stored rules with
   the stored classifications, and the file's rules with the file's
@@ -492,10 +495,13 @@ agents:
   operation, a delete, an operation that is hard to undo, a credential
   call, a call to an address the caller gives, a change of rights in
   MEHO, a change of the policy, an operation that must be approved call
-  by call, an operation that a classification sets to "always wait", a
-  root shell, and a multi-step operation. An operation that waits only
+  by call, an operation that a classification sets to "always wait", and
+  a root shell. An operation that waits only
   because its code asks for approval counts as `dangerous`: it is in the
   list only under a rule that allows `dangerous`.
+- A multi-step operation is in the list when the policy lets it run. Its
+  risk level is at least the level of its highest step. It still waits,
+  and is not in the list, when one of its steps always waits.
 - A person reads each role's whole list over REST, in the history and in
   the web console. Every MCP answer (`meho_approvals_get`,
   `meho_approvals_list` and `preview_operation` of `policy.apply`), also
@@ -516,6 +522,17 @@ agents:
   again with "No change.", with or without stored bindings.
 - `meho policy diff` prints each rule the file adds, changes or removes,
   by name, and for each role the operations that start to run at once.
+- A Keycloak write in the list has a note, in the plan (`note`) and as a
+  second line in `meho policy diff`: it can start to run in an ordinary
+  realm when the target's risk level allows it. In a protected realm
+  (MEHO's own login realm, `master`, the admin realm of the target) it
+  waits for a person.
+- MEHO works the list out with no target. A high-risk target raises the
+  level of a call, so a call from the list can wait for a person there. A
+  plan that lists an operation says so next to the list
+  (`runs_at_once_note`), and `meho policy diff` prints the sentence after
+  the list: "The list is worked out with no target, so on a high-risk
+  target a listed call can wait for a person."
 - The install's file never holds `agents`. When a platform admin lowers
   the outer limit, the install's import plan lists each tenant with a rule
   above the new limit (`agents_above_limit`). Only a platform admin who
@@ -531,9 +548,9 @@ agents:
   whose code leaves out one of its facts reads no rule: it runs as with
   no rule.
 
-The `agents` part is accepted, shown in the plan and exported with the
-setting `CUSTOM_POLICY` on or off. The list of what runs at once needs the
-setting on. A click on a request asked with the setting in the other
+The `agents` part is accepted, shown in the plan with the list of what
+runs at once, and exported with the setting `CUSTOM_POLICY` on or off. A
+click on a request asked with the setting in the other
 state stores nothing: ask again.
 
 ## Stricter approvals
@@ -822,6 +839,13 @@ Not checked: idempotency_key, connector_resolution
 "Always wait" makes an operation wait for approval on every call. It is
 saved in two places: an admin's override with approval on, or a policy
 file entry with `always_wait: true`.
+
+Since release 0.50, an edit of one operation (in the web console or with
+`meho connector edit-op`) stores only a risk level: "approval on" is
+stored as a raise to `destructive`, and "approval off" stores nothing. So
+such an edit adds no "always wait" for the dry run to list. The upgrade to
+release 0.50 stores the edits of earlier releases the same way (database
+step 0206).
 
 The dry run lists every saved "always wait" and what changes for each
 setting if MEHO reads it as `destructive`. It only reads: it changes no

@@ -337,22 +337,6 @@ async def test_a_reader_cannot_ask_to_remove_a_target() -> None:
     assert await _is_removed(row.id) is False
 
 
-@pytest.mark.parametrize("asker_role", [TenantRole.OPERATOR])
-async def test_the_target_stays_when_an_operator_approves(asker_role: TenantRole) -> None:
-    row = await _seed(f"asked-by-{asker_role.value}")
-    asker = _operator("op-asker", role=asker_role)
-    # A MEHO-SA-Operator may approve the change (#3328), but the removal
-    # still needs the tenant_admin role when it runs.
-    approver = _operator("op-approver", role=TenantRole.OPERATOR).model_copy(
-        update={"self_approver": True}
-    )
-
-    result = await _ask_and_approve(asker, approver, row.id)
-    assert result.status == "error", result
-    assert "tenant_admin" in str(result.extras.get("exception_message"))
-    assert await _is_removed(row.id) is False
-
-
 async def test_the_target_goes_when_a_tenant_admin_approves() -> None:
     row = await _seed("admin-approves")
     asker = _operator("op-asker", role=TenantRole.OPERATOR)

@@ -85,7 +85,7 @@ no exception per system.
 - From v0.50.0, the person who asked fetches that value only on its
   value page in the web console. A call with `reveal_secret: true` from
   the command line, REST or MCP is refused and does not run. See
-  [Secret values stay hidden](hidden-secrets.md).
+  [Where MEHO shows a secret value](hidden-secrets.md#where-meho-shows-a-secret-value).
 
 ## Operator guide
 

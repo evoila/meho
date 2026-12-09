@@ -226,13 +226,19 @@ of `docs-site/guides/policy-file.md`.
   runs only under a rule that names its connector with
   `rights_changes: allow`. The rule id is `tenant_rule:<name>` (`rule_ref`).
 - `agents_plan`: a tenant's plan gets `agents` (rules added, changed,
-  removed, by name) with any state of the switch, and, with the switch on,
-  `runs_at_once`; both only when one side has a rule. `agents_diff` keys a stored rule on its name; a stored
+  removed, by name) and `runs_at_once`, with any state of the switch (the
+  gate reads the stored rules with any state of it); both only when one
+  side has a rule. An install's plan gets `agents_above_limit` only with
+  the switch on. `agents_diff` keys a stored rule on its name; a stored
   rule that is not a mapping, or whose `name` is not text, keys on its
   whole text, so the plan shows it as removed and a valid file replaces it.
 - `runs_at_once` holds, for each role, the operations that run at once
   under the file's rules and the file's classifications, and wait under
-  the stored rules and the stored classifications
+  the stored rules and the stored classifications. The card builds it by
+  asking the gate (`gate_decision`, the same function a call asks) for
+  each operation and each role: once with the file, once with the stored
+  policy, as a personal agent of that role, with no target and no params
+  (`_runs_at_once` and `_card_answer` in `policy/agent_rules_plan.py`)
   (`runs_at_once_by_role(..., before=..., before_ops=...)`; `_rule_ops`
   runs once for each side of the plan). An edit that changes neither the
   rules nor what waits lists none. `_rule_ops` reads the operations with the functions
@@ -247,19 +253,44 @@ of `docs-site/guides/policy-file.md`.
   `destructive` (by code, edit or policy), "always wait" or a
   classification conflict, `never_covered_reason` (credential, per-call
   approval, caller address, delete sign), a MEHO change of rights or of
-  the policy, a root shell, `hard_to_undo`, a multi-step operation, or
-  approval in force that is not the plain mark. An operation is not
+  the policy, a root shell, `hard_to_undo`, or
+  approval in force that is not the plain mark. A multi-step operation is
+  listed when the gate lets it run
+  (`test_the_import_card_lists_what_the_gate_lets_a_personal_agent_run`
+  in `backend/tests/test_policy_switch_doors.py`). Its level in force is
+  at least the level of its highest declared step
+  (`highest_step:<op_id>`). It still waits, and is not listed, when one
+  of its steps always waits (`step_always_waits:<op_id>`, rule
+  `model:always_waits`) or is `destructive`. An operation is not
   listed for a role below its role floor (`role_floor_for`), because a
   person of that role cannot call it at all. An operation with the plain
-  mark (`has_plain_mark`) in force counts as `dangerous`. An install plan
+  mark (`has_plain_mark`) in force counts as `dangerous`. The plan asks
+  with no params, so it cannot know the realm of a Keycloak write. When
+  the policy lets such a write run and only the realm check of the gate
+  makes it wait (`model:protected_realm_waits`), the list names it with
+  the line `note` (`PROTECTED_REALM_NOTE` in `policy/agent_rules_plan.py`):
+  it can start to run in an ordinary realm when the target's risk level
+  allows it, and waits in a protected realm. The card asks with no target,
+  so a high-risk target that makes the write wait is not known to it.
+  This holds for every listed operation: a high-risk target raises the
+  level of a call, so a call the card lists can wait for a person there.
+  A plan that lists at least one operation says so next to the list, in
+  `runs_at_once_note` (`NO_TARGET_NOTE` in `policy/agent_rules_plan.py`):
+  "The list is worked out with no target, so on a high-risk target a
+  listed call can wait for a person." Every reader of the card gets the
+  sentence, in the whole form and in the short form. A plan whose lists
+  are all empty has no such key.
+  An install plan
   gets `agents_above_limit` (each tenant with a stored rule above the
   file's limit, one warning each) only when there is such a tenant.
 - The command line (`printAgents` in `cli/internal/cmd/policy/file.go`):
   `meho policy diff` and the import output print `+ agents: <name>`,
   `~ agents: <name>` and `- agents: <name>` (a rule without a readable
   name shows its whole text), and for each role
-  `runs at once for <role>: <connector> <op> (<risk>, <rule>)`. A file
-  that changes no rule prints no rule line.
+  `runs at once for <role>: <connector> <op> (<risk>, <rule>)`. After
+  these lines it prints the sentence of `runs_at_once_note` as
+  `note: <sentence>`, when the plan has one. A file that changes no rule
+  prints no rule line.
 - `rules_from_document` reads the stored rules; a part MEHO cannot read
   gives no rule and one warning `policy_agent_rules_not_readable`.
 - The export writes the stored `agents` part with any state of the
@@ -538,8 +569,11 @@ What `decide_call` reads, in this order:
    for them no rule lets the call run (no agent rule, no standing grant,
    no run approval, and not the rule that runs a `safe` call), so the call
    waits for a person who has the role, and the person who approves is
-   checked at the approval. In a hosted agent run the person's floor
-   refuses it. An agent
+   checked at the approval. In a hosted agent run of a person below the
+   role, a call that the run's agent would run at once (a `safe` call: no
+   agent rule counts below the role) is refused (`model:role_floor`);
+   every other call waits for a person who has the role, and the person
+   who approves is checked at the approval. An agent
    grant that refuses the call refuses it (`model:agent_grant_refused`); a
    matching grant row that says "needs approval" makes a `safe` call wait
    (`model:agent_grant_waits`). The role limit of a Reader makes no `safe`
@@ -574,10 +608,32 @@ What `decide_call` reads, in this order:
    (MEHO's own login realm, `master`, the admin realm of the target)
    never runs at once, for every kind of caller, with every policy, also
    on a target whose high-risk mark a Platform Admin lowered. It waits for
-   a person (`model:protected_realm_waits`), and only a platform admin
-   approves it. The check is `grant_cover_refusal` in
-   `operations/grant_cover_check.py`, the same one that keeps a grant and
-   a run approval from covering the call.
+   a person, and only a platform admin approves it. When MEHO cannot read
+   the realm (for example Keycloak does not answer), the write counts as
+   one in a protected realm, and the reason of the rule says "or MEHO could
+   not read the realm". For a write without a
+   per-call mark, the audit row names the rule `model:protected_realm_waits`
+   with every policy, also when the policy alone makes the call wait (the
+   default policy). A write with a per-call mark waits on every call, in
+   every realm, and its row names the rule of its per-call wait. A call with no
+   params (the import card, the pre-check of a step in a preview, the
+   check of a second target) keeps the rule of the policy when the policy
+   makes it wait and no standing grant or run approval would cover it.
+   `meho policy explain` asks with empty params, so the
+   check reads the realm of the target, as for a call. When the policy lets it run,
+   or when a service login has a standing grant or a run approval that would
+   cover it in an ordinary realm, MEHO
+   cannot tell the realm: the answer is "wait" under
+   `model:protected_realm_waits`, and its reason says both cases in one
+   line (`REALM_NOT_KNOWN` in `operations/decide_call.py`): in an ordinary
+   realm the realm check lets it pass and the other checks of the call
+   still apply (for example the read scope of a service login), in a
+   protected realm a person approves it. The
+   step pre-check (`preview_step_verdict`) names such steps with that
+   line. The step gate and the call have the params, so they give the
+   answer for the realm of the call. The check is
+   `grant_cover_refusal` in `operations/grant_cover_check.py`, the same one
+   that keeps a grant and a run approval from covering the call.
 
 A hosted agent run asks twice, once for the caller and once for the run's
 agent in the `service_agent` column. The stricter answer wins.
@@ -1019,10 +1075,10 @@ it.
   also empties `agents_above_limit` and drops its `Tenant <id>:`
   warnings). The stored row never changes. The switch counts as it is at
   the time of the read, not as it was when the import was asked. With
-  `CUSTOM_POLICY` off, every view shows the card without `limits` (the
-  outer limit part of an install import), `agents`, `runs_at_once`,
+  `CUSTOM_POLICY` off, every view shows the card without
   `agents_above_limit` and its warnings, `planned_with_custom_policy` and
-  `planned_with_install_limits`. A click on such a card with the switch
+  `planned_with_install_limits`; `runs_at_once` shows with any state of
+  the switch. A click on such a card with the switch
   off writes no policy, and the stored card stays as it is (the switch is
   not the same as on the card). A card
   asked with the switch off has none of these parts, so it reads as
@@ -1031,8 +1087,8 @@ it.
   `planned_with_install_limits` in any view (the REST approvals answers,
   `meho_approvals_get`, `meho_approvals_list`, `preview_operation`, the
   console detail page and the bell panel); it stays in the stored card,
-  where the run reads it. And a person over REST and in
-  the console reads each role's whole `runs_at_once` list; every MCP
+  where the run reads it. With any state of the switch, a person over
+  REST and in the console reads each role's whole `runs_at_once` list; every MCP
   answer (the approval tools and `preview_operation`, also for a person)
   and an agent or service login over REST get, for each role, `count`,
   the first 50 `items`, and `more` ("N more") when there are more. The
@@ -1136,6 +1192,13 @@ waiting with an unknown approver set.
 An operation's attributes give its risk level, and the policy reads only
 the level. The attributes and the rule table are in
 [policy-classification.md](policy-classification.md).
+
+The rule table gives the lowest level an operation may have. A built-in
+operation may have a higher level, but only with a written reason: one
+line in its code (`level_reason`). A built-in operation above the rule
+table without a reason is not registered, and one `operation_left_out` log
+line names it ([policy-classification.md](policy-classification.md),
+"Registration checks the level").
 
 Since release 0.50, MEHO decides every call this way (`decide_call`, see
 "The decision of a call").
@@ -1254,6 +1317,43 @@ call of it waits for a person. A row stored as `destructive` stays
 Without a preview, every call of an operation stored below `destructive` and raised to `destructive` by its facts waits for a person, also when an admin lets agents run `dangerous` calls, and no standing grant or run approval lets it run. An Operator, an Admin or a Platform Admin approves it, as for any `dangerous` call. When the operation gets a preview, it is `destructive`. An operation stored as `destructive` stays `destructive`, and MEHO refuses its call without a preview.
 
 <!-- end policy-plan:imported-no-preview -->
+
+**An operation that leaves out a fact.** A connector package operation may
+leave out a fact; almost every one leaves out the six newer facts today. An
+operation in MEHO's own code that leaves out a fact is not registered. The
+table has one row for each case, and the sentence below it is the project
+owner's (8 and 9 December 2026). It holds for release 0.50. The level in
+force is not the preview field `safety_level`: that field shows the level
+the package registered. `backend/tests/test_policy_doors_missing_fact.py`
+runs every row through every way in.
+
+Each row gives the answer with no standing grant and no run approval. One of
+them can cover a package call with the approval mark, as for any `dangerous`
+call: a service login with a matching standing grant runs the package
+operation of the first row at once
+(`test_a_standing_grant_runs_the_package_call_with_the_approval_mark` in the
+same file). No standing grant and no run approval covers a package call that
+takes an address from the caller: a person approves each such call, also for
+a service login with a matching standing grant
+(`test_a_standing_grant_does_not_run_the_package_call_with_an_address_from_the_caller`
+in the same file). The two import rows are about an operation stored below
+`destructive`. An imported operation stored as `destructive` with no preview
+keeps that level, and MEHO refuses its call (`preview_binding_required`, see
+the table above).
+
+<!-- policy-plan:missing-attribute -->
+
+| Operation that leaves out a fact | Level in force | A person in the web console | A personal agent | A service agent |
+| --- | --- | --- | --- | --- |
+| a connector package operation registered at `caution`, with the approval mark | `dangerous` | `wait` (`model:waits_for_person`) | `wait` (`model:waits_for_person`) | `wait` (`model:waits_for_person`) |
+| a connector package operation registered at `caution`, with no approval mark | `caution` | `run` (`model:person_runs_caution`) | `wait` (`model:waits_for_person`) | `wait` (`model:waits_for_person`) |
+| a connector package read registered at `safe`, with no approval mark | `safe` | `run` (`model:safe_runs`) | `run` (`model:safe_runs`) | `run` (`model:safe_runs`) |
+| an imported operation stored below `destructive`, with a preview | `destructive` | `wait` (`model:destructive_waits`) | `wait` (`model:destructive_waits`) | `wait` (`model:destructive_waits`) |
+| an imported operation stored below `destructive`, with no preview | `dangerous` | `wait` (`model:always_waits`) | `wait` (`model:always_waits`) | `wait` (`model:always_waits`) |
+
+A connector package operation with a missing fact keeps its registered level. When it carries the approval mark, or takes an address from the caller, it counts as at least `dangerous`: a call waits for a person. A standing grant or a run approval can cover a call with the approval mark, as for any `dangerous` call. No standing grant and no run approval covers a call that takes an address from the caller: a person approves each such call. Without the mark and the address, MEHO decides the call at the registered level. An imported operation with a missing fact that is stored below `destructive` is `destructive` when it has a preview; with no preview it is `dangerous`, and every call waits for a person.
+
+<!-- end policy-plan:missing-attribute -->
 
 ## Endpoints and CLI
 

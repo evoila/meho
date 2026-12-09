@@ -45,8 +45,20 @@ The order:
    (:func:`~meho_backplane.operations.grant_cover_check.grant_cover_refusal`):
    a Keycloak write in a protected realm (MEHO's own login realm,
    ``master``, the target's admin realm). Such a call never runs at once:
-   no rule, no agent rule and no cover lets it run. It waits for a person
-   (``model:protected_realm_waits``), for every kind of caller.
+   no rule, no agent rule and no cover lets it run. It waits for a person.
+   A Keycloak write without a per-call mark names the rule
+   ``model:protected_realm_waits``, for every kind of caller and every
+   policy file, also when the policy alone makes it wait. A write with a
+   per-call mark has no such check: it waits on every call, in every realm,
+   and names the rule of its per-call wait.
+   A call with no params (the import card, the pre-check of a step, the
+   check of a second target) waits by this check when the policy lets it
+   run, or when a standing grant or a run approval would cover it in an
+   ordinary realm. Its reason then says both cases in one line
+   (:data:`REALM_NOT_KNOWN`). When the policy makes it wait and nothing
+   would cover it, it keeps the rule of the policy. ``meho policy explain``
+   asks with empty params, so the check reads the realm of the target, as
+   for a call.
 
 An **open row** is a typed or multi-step operation that leaves out one of
 the nine facts (:func:`~meho_backplane.operations.attribute_rules.leaves_out_a_fact`).
@@ -110,6 +122,8 @@ from meho_backplane.policy.stamp import RuleStamp, keep_rule
 from meho_backplane.targets.high_risk import is_high_risk
 
 __all__ = [
+    "REALM_NOT_KNOWN",
+    "REALM_RULE",
     "ROLE_WAIT_NOTE",
     "RULE_TEXTS",
     "CallDecision",
@@ -146,9 +160,22 @@ RULE_TEXTS: Final[dict[str, str]] = {
     "model:run_approval_runs": "a run approval covers this call",
     "model:protected_realm_waits": (
         "the call writes a sign-in realm that MEHO protects (MEHO's own login realm, "
-        "master, or the admin realm of the target), so a person approves it"
+        "master, or the admin realm of the target), or MEHO could not read the realm, "
+        "so a person approves it"
     ),
 }
+
+#: The rule of a call that waits by the check of its input.
+REALM_RULE: Final[str] = "model:protected_realm_waits"
+
+#: The text of that rule for an asker that gives no params: the policy lets the
+#: call run, and the realm it writes is not known.
+REALM_NOT_KNOWN: Final[str] = (
+    "this check does not know the realm of the write: in an ordinary realm the realm "
+    "check lets it pass, and the other checks of the call still apply; in a protected "
+    "realm (MEHO's own login realm, master, or the admin realm of the target) a person "
+    "approves it"
+)
 
 #: The end of the wait reason of an agent, a service login or a hosted run below the role.
 ROLE_WAIT_NOTE: Final[str] = (
@@ -256,30 +283,31 @@ def _ask(inputs: _Inputs, column: str, cover: Cover | None = None) -> ModelAnswe
     )
 
 
-def _reason(rule: str, level: LevelInForce) -> str:
-    text = RULE_TEXTS.get(rule, rule)
+def _reason(rule: str, level: LevelInForce, text: str | None = None) -> str:
+    text = text or RULE_TEXTS.get(rule, rule)
     return f"{text} (level in force: {level.level}; {', '.join(level.reasons)}; rule {rule})"
 
 
 def _card_level(level: LevelInForce | None) -> str | None:
-    """The level in force for the approval card, or ``None`` to keep the row's own level.
+    """The level in force for the approval card, or ``None`` when the gate gave no level.
 
-    The floor of an open row (``open_row_floor``) keeps its calls waiting as
-    before the policy model. It does not change who may approve them: the
-    card of such a call keeps the level of the operation's row.
+    Every card holds the level in force in ``safety_level``, also when only
+    the floor of an open row (``open_row_floor``) raised the call. The
+    approve rule and the card's text read it. The row's own level stays in
+    ``registered_level``.
     """
-    if level is None or "open_row_floor" in level.reasons:
+    if level is None:
         return None
     return level.level
 
 
-def _stamp(rule: str, verdict: str, level: LevelInForce | None) -> None:
+def _stamp(rule: str, verdict: str, level: LevelInForce | None, text: str | None = None) -> None:
     source, _, rule_id = rule.partition(":")
     keep_rule(
         RuleStamp(
             source=source,
             rule_id=rule_id,
-            text=RULE_TEXTS.get(rule, rule),
+            text=text or RULE_TEXTS.get(rule, rule),
             decided=True,
             verdict=verdict,
             level=_card_level(level),
@@ -426,11 +454,45 @@ async def _cover(facts: CallFacts) -> tuple[Cover, str] | None:
     return cleared
 
 
+async def _cover_in_an_ordinary_realm(facts: CallFacts) -> tuple[Cover, str] | None:
+    """With no params: the grant or run approval that would cover the call in an ordinary realm.
+
+    A call with no params does not name the realm it writes, so the input check
+    of the operation keeps every cover from it (:func:`_cover`). This looks up
+    the cover anyway, records nothing, and lets nothing run: the call still
+    waits, by the realm rule. ``None`` when the call has params, when no input
+    check stops the cover, or when nothing would cover it.
+    """
+    from meho_backplane.operations._validate import _grant_or_run_approval
+    from meho_backplane.operations.grant_cover_check import grant_cover_refusal
+
+    if facts.params is not None or facts.connector_id is None:
+        return None
+    if is_open_row(facts.descriptor) and fixed_rule_for(facts.descriptor, facts.operator):
+        return None
+    if not await grant_cover_refusal(
+        facts.operator, facts.descriptor, facts.target, facts.connector_id, None
+    ):
+        return None
+    target_id_str = str(getattr(facts.target, "id", None)) if facts.target is not None else None
+    return await _grant_or_run_approval(
+        operator=facts.operator,
+        descriptor=facts.descriptor,
+        target=facts.target,
+        connector_id=facts.connector_id,
+        target_id_str=target_id_str,
+        preview_hash=facts.preview_hash,
+        params=None,
+        decide_only=True,
+    )
+
+
 def _coverable(answer: ModelAnswer) -> bool:
     return answer.answer == "wait" and answer.rule not in (
         "model:destructive_waits",
         "model:always_waits",
         "model:operation_waits",
+        REALM_RULE,
     )
 
 
@@ -450,6 +512,10 @@ async def _caller_answer(
             covered = _ask(inputs, column, found[0])
             if covered.answer == "run":
                 return covered, found[1]
+        realm_cover = await _cover_in_an_ordinary_realm(facts)
+        if realm_cover is not None and _ask(inputs, column, realm_cover[0]).answer == "run":
+            # A cover lets the call run in an ordinary realm only: it waits, and says both cases.
+            return ModelAnswer("wait", REALM_RULE), None
     return answer, None
 
 
@@ -483,7 +549,9 @@ async def _wait(facts: CallFacts, answer: ModelAnswer, inputs: _Inputs) -> CallD
     from meho_backplane.operations._validate import CREDENTIAL_WAIT_NOTE, _null_target_park_hint
 
     level = inputs.level
-    reason = _reason(answer.rule, level)
+    # With no params only a call that the policy or a cover lets run waits by the realm rule.
+    text = REALM_NOT_KNOWN if answer.rule == REALM_RULE and facts.params is None else None
+    reason = _reason(answer.rule, level, text)
     if "credential_call" in level.reasons:
         reason = f"{reason}; {CREDENTIAL_WAIT_NOTE}"
     if inputs.below_role:
@@ -501,7 +569,7 @@ async def _wait(facts: CallFacts, answer: ModelAnswer, inputs: _Inputs) -> CallD
         )
         if hint is not None:
             reason = f"{reason}; {hint}"
-    _stamp(answer.rule, "wait", level)
+    _stamp(answer.rule, "wait", level, text)
     return CallDecision(PermissionVerdict.NEEDS_APPROVAL, reason, answer.rule, level)
 
 
@@ -566,8 +634,8 @@ async def decide_call(facts: CallFacts) -> CallDecision:
     if answer.answer == "run" and inputs.below_role:
         # Below the operation's role no rule lets a machine login run, also not a safe read.
         answer = ModelAnswer("wait", "model:waits_for_person")
-    if answer.answer == "run" and await _input_needs_person(facts):
-        answer = ModelAnswer("wait", "model:protected_realm_waits")
+    if (answer.answer == "run" or facts.params is not None) and await _input_needs_person(facts):
+        answer = ModelAnswer("wait", REALM_RULE)
     if answer.answer == "run":
         return await _run(facts, answer, cover_reason, inputs.level)
     return await _wait(facts, answer, inputs)

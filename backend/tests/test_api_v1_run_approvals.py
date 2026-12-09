@@ -200,26 +200,6 @@ async def test_approve_writes_an_audit_row_with_the_sign_in(client: TestClient, 
     assert approve_rows[0].payload["approval_auth"]["channel"] == "rest"
 
 
-def test_list_with_a_dangerous_op_needs_the_high_risk_group(client: TestClient, key: Any) -> None:
-    body = {
-        **_BODY,
-        "entries": [*_BODY["entries"], {"connector_id": "vmware-rest-9.0", "op_id": _DANGEROUS_OP}],
-    }
-    created = client.post(_BASE, headers=_service(key), json=body)
-    assert created.status_code == 201, created.text
-    run_approval_id = created.json()["id"]
-    url = f"{_BASE}/{run_approval_id}/approve"
-
-    denied = client.post(url, headers=_person(key))
-    assert denied.status_code == 403
-    assert denied.json()["detail"].startswith("approval_group_required")
-    assert _status(client, key, run_approval_id) == "pending"
-
-    allowed = client.post(url, headers=_person(key, role=TenantRole.TENANT_ADMIN))
-    assert allowed.status_code == 200, allowed.text
-    assert allowed.json()["status"] == "approved"
-
-
 def test_person_cannot_ask_for_a_run_approval(client: TestClient, key: Any) -> None:
     response = client.post(_BASE, headers=_person(key), json=_BODY)
 

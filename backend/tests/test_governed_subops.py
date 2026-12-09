@@ -20,9 +20,10 @@ from meho_backplane.operations.governed_subops import (
     classify_subop_grantability,
     governed_subops_for,
     register_governed_subops,
-    reset_governed_subop_registry,
+    registered_governed_subop_surfaces,
 )
 from meho_backplane.settings import get_settings
+from tests._step_lists import own_step_lists
 
 
 @pytest.fixture(autouse=True)
@@ -38,9 +39,8 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _clean_registry() -> Iterator[None]:
-    reset_governed_subop_registry()
-    yield
-    reset_governed_subop_registry()
+    with own_step_lists():
+        yield
 
 
 def test_register_dedups_and_lookup() -> None:
@@ -62,6 +62,40 @@ def test_register_empty_is_noop() -> None:
         composite_op_id="x.composite.bare", connector_id="x-1.0", sub_op_ids=()
     )
     assert governed_subops_for("x.composite.bare") is None
+
+
+def test_own_step_lists_start_empty_and_put_the_old_lists_back() -> None:
+    """A test that needs its own step lists leaves the lists of before as they were."""
+    register_governed_subops(
+        composite_op_id="x.composite.kept", connector_id="x-1.0", sub_op_ids=("POST:/a",)
+    )
+    kept = governed_subops_for("x.composite.kept")
+
+    with own_step_lists():
+        assert governed_subops_for("x.composite.kept") is None
+        register_governed_subops(
+            composite_op_id="x.composite.own", connector_id="x-1.0", sub_op_ids=("POST:/b",)
+        )
+
+    assert registered_governed_subop_surfaces() == {"x.composite.kept": kept}
+
+
+def _fail_inside_own_step_lists() -> None:
+    """Raise inside ``own_step_lists``, as a test that fails does."""
+    with own_step_lists():
+        raise RuntimeError("the test failed")
+
+
+def test_own_step_lists_put_the_old_lists_back_after_an_error() -> None:
+    register_governed_subops(
+        composite_op_id="x.composite.kept", connector_id="x-1.0", sub_op_ids=("POST:/a",)
+    )
+    kept = governed_subops_for("x.composite.kept")
+
+    with pytest.raises(RuntimeError, match="the test failed"):
+        _fail_inside_own_step_lists()
+
+    assert registered_governed_subop_surfaces() == {"x.composite.kept": kept}
 
 
 def test_classify_flags_delete_shaped() -> None:

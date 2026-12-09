@@ -385,8 +385,9 @@ The role is the one every role check reads,
 every tenant, also when their group in the tenant is Readers. So the rule
 does not refuse a Platform Admin: their call gets the answer that an Admin
 of the tenant gets, and they can run their own approved request again
-after its run failed. A machine login with the platform admin claim keeps
-its own role.
+after its run failed. An agent run inside MEHO that they started gets
+the answer of a run that an Admin started. A machine login with the
+platform admin claim keeps its own role.
 
 "A change" is every call that would not run at once as a plain read
 (`asks_for_change`):

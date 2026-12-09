@@ -1293,7 +1293,7 @@ model, or resume endpoint):
    principals keep their standing-grant rule (`_service_safety_gate_reason`).
 
 2. **Who may approve: one approve rule.** `approve_request` asks
-   `_check_approver_group` (`approval_queue.py`) after the role check.
+   `check_may_decide` (`approval_queue.py`) after the role check.
    First the role rules that stay next to the approve rule: a change of
    rights inside MEHO only for an Admin or a Platform Admin, with a click
    in the web console (`check_rights_change_approval`), and a change of a
@@ -1336,21 +1336,47 @@ model, or resume endpoint):
    own-approval rule for a token `caution` change, and approver routing
    does not decide who may approve.
 
-   **Who may reject.** `reject_request` asks the same approve rule before
-   the state changes (`_check_approve_rule`, the part of
-   `_check_approver_group` after the role rules). A person whom the rule
-   refuses for an approve is refused for a reject too, with the same two
-   errors and a text that says "reject". The request stays `pending` and
-   no decision row is written. The role rules of a change of rights are
-   asked only at an approve. To take back your own pending request, use
-   withdraw (see
+   **Who may reject: the same function.** `reject_request` asks
+   `check_may_decide`, the function that `approve_request` asks, before
+   the state changes. It runs every check of who may approve: the role
+   rules of a change of rights (`check_rights_change_approval`,
+   `check_grant_approval`), the one approve rule with the stricter
+   entries of the stored policy files, and the role the operation needs
+   (`_check_approver_role_floor`). The reject path has no check of its
+   own. Both paths load the row with `_load_pending` (the role check, the
+   tenant, the `pending` guard). So a person who may not approve a
+   request may not reject it, with the same errors and a text that says
+   "reject". The request stays `pending` and no decision row is written.
+   What an approve checks about the moment of the click (the deadline,
+   the sign-in, the params, the preview) is not asked at a reject. To
+   take back your own pending request, use withdraw (see
    [The sender withdraws its own request](#the-sender-withdraws-its-own-request-4987)).
+
+   The REST reject route (`POST /api/v1/approvals/{id}/reject`) gives the
+   reason of each refusal, as the approve and the decide routes do:
+   `approval_group_required` or `self_approval_forbidden` (the approve
+   rule, with the roles that may decide), `role_floor_required` (the role
+   the operation needs) and `rights_change_required` (a change of
+   rights: "Only an admin may approve or reject it.", or over REST
+   "Reject this change of rights in the web console.").
+
+   **The web console window.** The request window asks the same function
+   through `approve_right` (`operations/approval_rights.py`). When the
+   answer is no, the Approve button is disabled, the window shows no Deny
+   button and no Deny form, and a sentence says so. The person who asked
+   also reads the withdraw command (`ui/templates/approvals/_modal.html`).
 
    **The audit row of a refused attempt.** A refused approve or reject
    writes no `approval.decision` row. The audit row of the HTTP request
    itself names the rule that refused, as `approval_rule` in its payload,
    next to its `caller_kind` (`refusal_rule_on_audit_row` in
-   `approval_queue.py`). The REST route check refuses a Reader before the
+   `approval_queue.py`). Every refusal of `check_may_decide` has a rule:
+   `floor:agent_never_approves` (a machine login), the rule of the approve
+   rule (for example `approve:reader_never`), `approve:rights_change`
+   (`check_rights_change_approval`), `approve:rights_of_a_login`
+   (`check_grant_approval`) and `approve:operation_role` (the role the
+   operation needs). `ApprovalRoleFloorError` cannot be built without a
+   rule. The REST route check refuses a Reader before the
    approve rule runs, so the three decision routes name the Reader rule
    there themselves (`_note_reader_rule` in `api/v1/approvals.py`).
 
@@ -1424,7 +1450,7 @@ waits counts at a re-run. To stop a login at once, block it.
 ## The approval groups and how a person approves (#3325)
 
 **Who may approve.** One approve rule decides: `may_approve` in
-`policy/approve_rule.py`, asked by `_check_approver_group` in
+`policy/approve_rule.py`, asked by `check_may_decide` in
 `operations/approval_queue.py` (see step 2 of the approval flow above).
 MEHO reads the person's role only from the signed login token. No request
 field, header or command-line flag can set it.
@@ -1447,6 +1473,10 @@ lowers it. The full table with every relation is
 console and REST, with the `may_approve` field of the list, the
 decision audit row of an approve and the audit row of a refused attempt;
 `tests/test_approve_rule_reject.py` checks who may reject;
+`tests/test_reject_asks_approve_checks.py` checks that a reject asks the
+checks next to the approve rule too (a change of rights, a grant
+request, the role the operation needs) and that the console window
+offers no Deny button to a person who may not reject;
 `tests/test_approve_rule_card_level.py` checks a card
 that the floor of an open row raised;
 `tests/test_approve_rule_platform_admin.py` and
@@ -1719,9 +1749,9 @@ preview of the waiting request:
 
 A value that could not be read is `None`, never a guess.
 
-The group rule (`_check_approver_group`, used by `approve_request` and
-`approve_right`) calls `check_rights_change_approval`, then
-`check_grant_approval`. The second refuses with `ApprovalRoleFloorError`
+The shared check (`check_may_decide`, used by `approve_request`,
+`reject_request` and `approve_right`) calls `check_rights_change_approval`,
+then `check_grant_approval`. The second refuses with `ApprovalRoleFloorError`
 (403):
 
 - when the login or the group the change is for is unknown (the lookup
@@ -1840,8 +1870,8 @@ it, at any risk level.
 **One check.** `Operator.may_approve_rights_change()` decides who is an
 admin: a person in a chosen tenant with the `tenant_admin` role or
 platform admin rights. It is used by `check_rights_change_approval` in
-`operations/grant_approval.py`, which the group rule
-(`_check_approver_group`) runs first. So the approve and the "may I
+`operations/grant_approval.py`, which the shared check
+(`check_may_decide`) runs first. So the approve, the reject and the "may I
 approve?" sign (`approve_right`) give the same answer. The refusal is one
 sentence:
 
@@ -1849,6 +1879,9 @@ sentence:
 - an admin on the command line or over REST (no web session): "This is a
   change of rights. Approve this change of rights in the web console."
   This holds also for another admin's request.
+- a reject gets the same two answers with the word "reject": "Only an
+  admin may approve or reject it." and "Reject this change of rights in
+  the web console."
 
 The REST detail is `rights_change_required: <that sentence>`, and
 `may_approve_reason` is `rights_change`.
@@ -1934,7 +1967,8 @@ starts with that code and a colon. Every other text gets `approval_refused`.
 
 Run approvals (`RunApprovalService.approve`): a list with a rights-change
 operation is refused for everyone (`rights_change_required`): a run
-approval list never covers a change of rights. A list knows the operation
+approval list never covers a change of rights. The turn-down of such a
+pending list is refused for everyone too. A list knows the operation
 but not the realm, so every registered group or role operation counts.
 
 **An admin's own call in the web console waits like every other call.**
@@ -2131,9 +2165,12 @@ People see, for each request, whether they may approve it and why not.
 MEHO works the answer out on the server; the command line and the web
 interface only show it.
 
-- **Where it is worked out.** `approve_right(operator, request)` in
-  `operations/approval_rights.py`. It runs the checks of
-  `approve_request` in the same order: a machine login never approves
+- **Where it is worked out.** `approve_right(operator, request,
+  policy=...)` in `operations/approval_rights.py`. It asks
+  `check_may_decide`, the function that `approve_request` and
+  `reject_request` ask, so the answer also says whether the person may
+  reject. The caller must pass the stored policy files. The checks, in
+  the order of the approve: a machine login never approves
   (`not_a_person`), a `read_only` person without the `approver` flag
   cannot decide (`no_approval_access`), only a `pending` request can be
   approved (`not_pending`), the role rules and the one approve rule
@@ -2663,9 +2700,10 @@ requests follow the agent row. A sensor never makes a request.
   the requests of such logins (`approval_request.principal_kind`) and
   from the `client` block of the audit rows.
 
-**The rule.** One shared check, `_check_approver_group`, used by every
+**The rule.** One shared check, `check_may_decide`, used by every
 approve door (`approve_request`, so REST approve and decide, the CLI and
-the web console) and by the "may I approve?" answer (`approve_right`,
+the web console), by the reject (`reject_request`) and by the "may I
+approve?" answer (`approve_right`,
 `approve_right_any_status`: the button, the lists, the waiting count and
 web push):
 
@@ -7211,7 +7249,7 @@ and `/preview`. Paths are under `backend/src/meho_backplane/`.
    store that id.
 4. **A human approves.** An Admin or a Platform Admin approves a
    `destructive` delete, also their own; an Operator never does
-   (`_check_approver_group` in `operations/approval_queue.py`, the one
+   (`check_may_decide` in `operations/approval_queue.py`, the one
    approve rule). The approve
    step checks the preview hash again
    (`_check_destructive_preview_binding` in `operations/approval_queue.py`). The decision verbs are human-only

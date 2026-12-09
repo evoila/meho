@@ -3239,6 +3239,7 @@ type BodyOperationsPreviewUiOperationsPreviewPost struct {
 	OpId        string  `json:"op_id"`
 	Params      *string `json:"params,omitempty"`
 	Target      *string `json:"target,omitempty"`
+	WorkRef     *string `json:"work_ref,omitempty"`
 }
 
 // BodyRetrievalDiagnosticsUiRetrievalDiagnosticsPost defines model for Body_retrieval_diagnostics_ui_retrieval_diagnostics_post.

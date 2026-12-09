@@ -21,6 +21,7 @@ from meho_backplane.auth.current_tenant import with_membership
 from meho_backplane.auth.jwt import _operator_from_claims
 from meho_backplane.auth.operator import Operator, RoleGroup, TenantMembership
 from meho_backplane.db.models import ApprovalRequest
+from meho_backplane.operations.approval_queue import ApprovePolicy
 from meho_backplane.operations.approval_rights import approve_right
 from meho_backplane.policy.routing import (
     DEFAULT_RULE,
@@ -85,7 +86,9 @@ def _waiting(level: str, kinds: list[str], rule: str = "tenant:routing[0]") -> A
 
 
 def _may(person: str, level: str, kinds: list[str]) -> bool:
-    return approve_right(_PEOPLE[person](), _waiting(level, kinds)).may_approve
+    return approve_right(
+        _PEOPLE[person](), _waiting(level, kinds), policy=ApprovePolicy()
+    ).may_approve
 
 
 @pytest.mark.parametrize(
@@ -260,5 +263,5 @@ def _who_approves(document: dict[str, Any], category: str, level: str) -> set[st
     return {
         name
         for name, person in _KINDS_OF_PEOPLE.items()
-        if approve_right(_PEOPLE[person](), row).may_approve
+        if approve_right(_PEOPLE[person](), row, policy=ApprovePolicy()).may_approve
     }

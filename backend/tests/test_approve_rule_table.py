@@ -226,6 +226,8 @@ def test_a_machine_login_never_approves() -> None:
     attempt = attempt_row(request_id, "rest")
     assert attempt is not None
     assert attempt.payload["approval_rule"] == "floor:agent_never_approves"
+    # The same row says that a machine login tried, next to the rule.
+    assert attempt.caller_kind == "service_agent"
 
 
 @pytest.mark.usefixtures("env")

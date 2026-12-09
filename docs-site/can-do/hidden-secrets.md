@@ -48,8 +48,9 @@ REST and MCP never show a hidden value.
   On the command line, over REST or over MCP, nothing runs, and MEHO
   makes no approval request. This holds for every operation, also one
   that changes something. A call that fails an earlier check, for
-  example a wrong parameter, gets the error of that check. For the
-  rest, the answer depends on the call:
+  example a wrong parameter, gets the error of that check. A preview of
+  such a call gets the same refusal as the call. For the rest, the
+  answer depends on the call:
     - **A call that waits for its answer, to an operation that takes
       the flag, from a person's token or a service login.** The answer
       says `status: "denied"` with the reason code

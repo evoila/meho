@@ -204,6 +204,7 @@ from meho_backplane.operations.approved_reveal import (
 from meho_backplane.operations.grant_approval import (
     ASKED_IN_WEB_CONSOLE,
     RIGHTS_CHANGE_REFUSAL,
+    RIGHTS_CHANGE_RULE,
     asker_never_approves,
     check_grant_approval,
     check_rights_change_approval,
@@ -246,6 +247,7 @@ __all__ = [
     "EXPIRED_REASON_MESSAGES",
     "EXPIRY_OPERATOR_SUB",
     "MAX_REASON_LENGTH",
+    "ROLE_FLOOR_RULE",
     "ApprovalError",
     "ApprovalExpiredReason",
     "ApprovalGroupForbiddenError",
@@ -281,6 +283,7 @@ __all__ = [
     "approve_request",
     "approve_rule_refusal",
     "approver_role",
+    "check_may_decide",
     "claim_resume",
     "composite_resume_binding",
     "consume_remote_write_approval",
@@ -368,6 +371,11 @@ class ApproveDecision:
 
 #: The relations that count as the person's own change.
 _OWN_RELATIONS: Final[frozenset[str]] = frozenset({"own", "own_agent"})
+
+#: The rule of a refusal by the role the operation needs
+#: (:func:`_check_approver_role_floor`), as ``source:rule_id``. The audit row
+#: of the refused attempt names it.
+ROLE_FLOOR_RULE: Final[str] = "approve:operation_role"
 
 
 class ApprovalError(Exception):
@@ -687,19 +695,36 @@ class ApprovalRoleFloorError(UnauthorizedApprovalError):
     Checked before any state change: the request stays ``pending`` and no
     decision audit row is written. Subclasses
     :class:`UnauthorizedApprovalError`, so every handler of that error still
-    answers 403; the approve routes catch this one first to show its text.
+    answers 403; the decision routes catch this one first to show its text.
+    *rule* is the rule id of the check that refused. Every refusal has one,
+    and the audit row of the attempt names it
+    (:func:`refusal_rule_on_audit_row`).
+
+    :func:`reject_request` raises it too (*decision* is ``reject``): a
+    person who may not approve the request may not reject it.
     """
 
-    def __init__(self, request_id: uuid.UUID, *, operator_sub: str, role: str, denial: str) -> None:
+    def __init__(
+        self,
+        request_id: uuid.UUID,
+        *,
+        operator_sub: str,
+        role: str,
+        denial: str,
+        rule: str,
+        decision: str = "approve",
+    ) -> None:
         self.request_id = request_id
         #: The plain refusal text, without ids, for the web interface.
-        self.reason_text = f"You cannot approve this change: {denial}."
+        self.reason_text = f"You cannot {decision} this change: {denial}."
         super().__init__(
             operator_sub=operator_sub,
             role=role,
             message=(
-                f"operator {operator_sub!r} may not approve approval_request {request_id}: {denial}"
+                f"operator {operator_sub!r} may not {decision} approval_request "
+                f"{request_id}: {denial}"
             ),
+            rule=rule,
         )
 
 
@@ -712,8 +737,11 @@ class RightsChangeApprovalError(ApprovalRoleFloorError):
     or approves on the command line or over REST instead of with a click in
     the web console. *reason* is :data:`RIGHTS_CHANGE_REFUSAL` or
     :data:`~meho_backplane.operations.grant_approval.RIGHTS_CHANGE_CONSOLE_ONLY`.
-    Subclasses :class:`ApprovalRoleFloorError`, so every approve route
+    Subclasses :class:`ApprovalRoleFloorError`, so every decision route
     answers 403 with its text.
+
+    :func:`reject_request` raises it too (*decision* is ``reject``), with
+    the reject texts of the same two reasons.
     """
 
     def __init__(
@@ -723,8 +751,16 @@ class RightsChangeApprovalError(ApprovalRoleFloorError):
         operator_sub: str,
         role: str,
         reason: str = RIGHTS_CHANGE_REFUSAL,
+        decision: str = "approve",
     ) -> None:
-        super().__init__(request_id, operator_sub=operator_sub, role=role, denial=reason)
+        super().__init__(
+            request_id,
+            operator_sub=operator_sub,
+            role=role,
+            denial=reason,
+            rule=RIGHTS_CHANGE_RULE,
+            decision=decision,
+        )
         self.reason_text = reason
 
 
@@ -2701,7 +2737,7 @@ async def approve_request(
        ``read_only`` principal carrying the ``approver`` capability
        (#3243); else 403.
     3. The row is still ``pending`` (else 409).
-    4. Who may approve (:func:`_check_approver_group`): the role rules of a
+    4. Who may approve (:func:`check_may_decide`): the role rules of a
        change of rights, then the one approve rule
        (:func:`~meho_backplane.policy.approve_rule.may_approve`) with the
        approver's role, the request's level in force, the approver's
@@ -2885,12 +2921,12 @@ async def reject_request(
 ) -> ApprovalRequest:
     """Reject a pending request — the original dispatch is not executed.
 
-    Same preconditions as :func:`approve_request` (tenant isolation,
-    role check, ``pending`` guard) minus the hash check (no params
-    needed to reject). Before the state changes it asks the one approve
-    rule (:func:`_check_approve_rule`): a person who may not approve the
-    request may not reject it either, and the request stays ``pending``.
-    The person who asked takes their own request back with
+    Loads the row as :func:`approve_request` does (:func:`_load_pending`:
+    the role check, tenant isolation, the ``pending`` guard). Before the
+    state changes it asks :func:`check_may_decide`, the function the
+    approve asks: a person who may not approve the request may not reject
+    it either, and the request stays ``pending``. The reject has no check
+    of its own. The person who asked takes their own request back with
     :func:`withdraw_request`. Flips the row to ``rejected``, stamps
     ``reviewed_by`` + ``decided_at``, writes the decision audit row.
 
@@ -2918,25 +2954,20 @@ async def reject_request(
             for their own request or their own agent's.
         ApprovalGroupForbiddenError: The approve rule refuses the person
             for another person's or an agent's request.
+        RightsChangeApprovalError: The request is a change of rights that
+            the person may not approve.
+        ApprovalRoleFloorError: The person is below the role the operation
+            needs, or may not approve this change of a login's or group's
+            rights.
         DelegatedReasonInvalidError: *reason* names an instructing human
             (``Instructed-by:``) but its trailer block is incomplete (#3692).
         DelegatedDecisionForbiddenError: *reason* is a valid delegated
             decision but test mode is off (#3693).
     """
-    with refusal_rule_on_audit_row():
-        _check_reviewer_role(operator)
-
-    # Row lock (security F12 / #274): a competing approve / reject / expiry
-    # on this row serialises on the lock, so the loser re-reads the
-    # committed terminal state and refuses rather than overwriting it.
-    request = await _load_for_tenant(session, request_id, operator.tenant_id, for_update=True)
-
-    if request.status != ApprovalRequestStatus.PENDING.value:
-        raise ApprovalRequestAlreadyDecidedError(request_id, request.status)
+    request = await _load_pending(session, request_id, operator)
     policy = await load_approve_policy(operator.tenant_id, session)
     with refusal_rule_on_audit_row():
-        _check_approve_rule(operator, request, policy, decision="reject")
-        _check_approver_role_floor(operator, request)
+        check_may_decide(operator, request, policy, decision="reject")
     delegation = parse_delegation(reason)
     _check_delegated_allowed(delegation, request=request, operator=operator, decision="rejected")
 
@@ -4871,8 +4902,12 @@ def refusal_rule_on_audit_row() -> Iterator[None]:
     """Put the rule of a refused approve or reject on the audit row of the attempt.
 
     The audit row of the request takes every ``audit_*`` key. A refusal of
-    the approve rule, of the Reader check or of the machine login check
-    names its rule there as ``approval_rule``. The request stays pending.
+    :func:`check_may_decide` names its rule there as ``approval_rule``: the
+    machine login check, the Reader check, the rules for a change of rights
+    (:data:`~meho_backplane.operations.grant_approval.RIGHTS_CHANGE_RULE`,
+    :data:`~meho_backplane.operations.grant_approval.RIGHTS_OF_A_LOGIN_RULE`),
+    the approve rule and the role the operation needs
+    (:data:`ROLE_FLOOR_RULE`). The request stays pending.
     """
     try:
         yield
@@ -5056,27 +5091,46 @@ def _behind_audit_fields(sub: str, request: ApprovalRequest) -> dict[str, Any]:
     return {"approver_behind_requester": True, "approver_behind_why": whys}
 
 
-def _check_approver_group(
-    operator: Operator, request: ApprovalRequest, policy: ApprovePolicy
+def check_may_decide(
+    operator: Operator,
+    request: ApprovalRequest,
+    policy: ApprovePolicy,
+    *,
+    decision: str = "approve",
 ) -> ApproveDecision:
-    """Return why *operator* may approve *request*, or raise.
+    """May *operator* decide *request*? Return why they may, or raise the refusal.
 
-    Runs after :func:`_check_reviewer_role`, so a machine principal is
-    already refused. First the role rules that stay next to the approve
-    rule: a change of rights inside MEHO only for an Admin or a Platform
-    Admin, in the web console
-    (:func:`~meho_backplane.operations.grant_approval.check_rights_change_approval`),
-    and a change of a login's or group's rights
-    (:func:`~meho_backplane.operations.grant_approval.check_grant_approval`).
-    Then the one approve rule
-    (:func:`~meho_backplane.policy.approve_rule.may_approve`): the
-    approver's role, the level in force (:func:`approval_risk_level`), the
-    relation (:func:`approval_relation`) and the stricter entries of
-    *policy*. A Reader approves nothing, also with the ``approver`` flag.
+    The one function for an approve and a reject of a waiting request, and
+    for the "may I approve?" answer the surfaces show
+    (:func:`~meho_backplane.operations.approval_rights.approve_right`). A
+    person who may not approve a request may not reject it. The checks, in
+    this order:
+
+    1. A machine login never decides, and a ``read_only`` person without
+       the ``approver`` flag cannot decide (:func:`_check_reviewer_role`).
+    2. The role rules that stay next to the approve rule: a change of
+       rights inside MEHO only for an Admin or a Platform Admin, in the
+       web console
+       (:func:`~meho_backplane.operations.grant_approval.check_rights_change_approval`),
+       and a change of a login's or group's rights
+       (:func:`~meho_backplane.operations.grant_approval.check_grant_approval`).
+    3. The one approve rule
+       (:func:`~meho_backplane.policy.approve_rule.may_approve`): the
+       person's role, the level in force (:func:`approval_risk_level`), the
+       relation (:func:`approval_relation`) and the stricter entries of
+       *policy*. A Reader decides nothing, also with the ``approver`` flag.
+    4. The role floor of the operation (:func:`_check_approver_role_floor`).
+
+    *decision* is ``approve`` or ``reject``. It changes only the words of
+    a refusal, never the answer. It reads nothing and writes nothing: the
+    caller loads *policy* once (:func:`load_approve_policy`).
     """
-    check_rights_change_approval(operator, request)
-    check_grant_approval(operator, request)
-    return _check_approve_rule(operator, request, policy)
+    _check_reviewer_role(operator)
+    check_rights_change_approval(operator, request, decision=decision)
+    check_grant_approval(operator, request, decision=decision)
+    answer = _check_approve_rule(operator, request, policy, decision=decision)
+    _check_approver_role_floor(operator, request, decision=decision)
+    return answer
 
 
 def _check_approve_rule(
@@ -5090,9 +5144,9 @@ def _check_approve_rule(
 
     :func:`~meho_backplane.policy.approve_rule.may_approve` with the
     approver's role, the level in force, the relation and the stricter
-    entries of *policy*. The approve asks it after the role rules
-    (:func:`_check_approver_group`); the reject asks it alone (*decision*
-    is ``reject``), so a person the rule refuses cannot end the request.
+    entries of *policy*. The part of :func:`check_may_decide` after the
+    role rules. *decision* is ``approve`` or ``reject``: it sets the words
+    of the refusal.
     """
     role = approver_role(operator)
     level = approval_risk_level(request)
@@ -5130,7 +5184,9 @@ def _approver_is_admin(operator: Operator) -> bool:
     return operator.may_self_approve or operator.effective_tenant_role == TenantRole.TENANT_ADMIN
 
 
-def _check_approver_role_floor(operator: Operator, request: ApprovalRequest) -> None:
+def _check_approver_role_floor(
+    operator: Operator, request: ApprovalRequest, *, decision: str = "approve"
+) -> None:
     """Raise :class:`ApprovalRoleFloorError` when the approver is below the op's floor.
 
     A parked ``targets.register`` or ``topology.*`` write needs the
@@ -5139,7 +5195,8 @@ def _check_approver_role_floor(operator: Operator, request: ApprovalRequest) -> 
     approver is read as recorded at the decision: the agent's own resume
     and the hosted-run resume do not look at who approved again. So the
     role is checked here, at the decision, before any state change. An operation
-    without a floor is not affected.
+    without a floor is not affected. A reject asks it too (*decision* is
+    ``reject``), with the same answer.
     """
     denial = role_floor_denial(request.op_id, operator.effective_tenant_role)
     if denial is not None:
@@ -5148,6 +5205,8 @@ def _check_approver_role_floor(operator: Operator, request: ApprovalRequest) -> 
             operator_sub=operator.sub,
             role=operator.tenant_role.value,
             denial=denial,
+            rule=ROLE_FLOOR_RULE,
+            decision=decision,
         )
 
 
@@ -5171,6 +5230,29 @@ def _shadow_approval(
     )
 
 
+async def _load_pending(
+    session: AsyncSession, request_id: uuid.UUID, operator: Operator
+) -> ApprovalRequest:
+    """Load the pending row *operator* wants to decide, under a row lock.
+
+    The first steps of an approve and of a reject, in this order: a
+    machine login and a ``read_only`` person without the ``approver`` flag
+    are refused before anything of the request is read
+    (:func:`_check_reviewer_role`) → tenant-scoped load → pending guard.
+
+    The row is loaded ``FOR UPDATE`` (security F12 / #274) so a competing
+    approve / reject / expiry serialises on the lock and the loser re-reads
+    the committed terminal state (the pending guard then refuses it) rather
+    than overwriting a decision.
+    """
+    with refusal_rule_on_audit_row():
+        _check_reviewer_role(operator)
+    request = await _load_for_tenant(session, request_id, operator.tenant_id, for_update=True)
+    if request.status != ApprovalRequestStatus.PENDING.value:
+        raise ApprovalRequestAlreadyDecidedError(request_id, request.status)
+    return request
+
+
 async def _load_pending_for_approval(
     session: AsyncSession,
     request_id: uuid.UUID,
@@ -5182,29 +5264,23 @@ async def _load_pending_for_approval(
 
     Runs the full approve precondition ladder in order so callers learn
     the most specific reason first: role gate → tenant-scoped load (under a
-    row lock) → pending guard → deadline guard (security F12 / #274) →
+    row lock) → pending guard (:func:`_load_pending`) → deadline guard
+    (security F12 / #274) →
     the op's check that the change can still run (every person) →
-    the role rules and the one approve rule (:func:`_check_approver_group`,
-    with the stored policy files read once) → the op's role floor
-    (:func:`_check_approver_role_floor`) → params-hash check (only when
+    who may decide (:func:`check_may_decide`, with the stored policy files
+    read once): the role rules, the one approve rule and the op's role
+    floor → params-hash check (only when
     *params* is supplied) → destructive preview-binding re-verification
     (#3197). Returns the validated pending row and the
     :class:`ApproveDecision` that allowed the approval; the caller flips
     status + writes the decision audit row.
 
-    The row is loaded ``FOR UPDATE`` so a competing approve / reject /
-    expiry serialises on the lock and the loser re-reads the committed
-    terminal state (the pending guard then refuses it) rather than
-    overwriting a decision. The deadline guard re-checks ``expires_at`` at
+    The deadline guard re-checks ``expires_at`` at
     decision time — an overdue pending request is refused with
     :class:`ApprovalRequestExpiredError` even while the background sweep is
     delayed or failing, so it can never be approved into execution.
     """
-    with refusal_rule_on_audit_row():
-        _check_reviewer_role(operator)
-    request = await _load_for_tenant(session, request_id, operator.tenant_id, for_update=True)
-    if request.status != ApprovalRequestStatus.PENDING.value:
-        raise ApprovalRequestAlreadyDecidedError(request_id, request.status)
+    request = await _load_pending(session, request_id, operator)
     if _deadline_has_passed(request, _now(), _resolve_default_ttl()):
         raise ApprovalRequestExpiredError(request_id)
     # A change that cannot run now is refused for every person (``register_nobody_approves``).
@@ -5221,8 +5297,7 @@ async def _load_pending_for_approval(
     policy = await load_approve_policy(operator.tenant_id, session)
     try:
         with refusal_rule_on_audit_row():
-            decision = _check_approver_group(operator, request, policy)
-            _check_approver_role_floor(operator, request)
+            decision = check_may_decide(operator, request, policy)
     except (UnauthorizedApprovalError, SelfApprovalForbiddenError):
         _shadow_approval(session, operator, request, policy, today=False)
         raise

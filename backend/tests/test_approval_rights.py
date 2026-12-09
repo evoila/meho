@@ -29,6 +29,7 @@ from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.operations.approval_queue import (
     ApprovalError,
     ApproveDecision,
+    ApprovePolicy,
     approve_request,
     approve_rule_refusal,
 )
@@ -196,7 +197,7 @@ def test_the_answer_follows_the_group_rules(
     reason: str,
     rule: str | None,
 ) -> None:
-    right = approve_right(approver, _row(level, requester=requester))
+    right = approve_right(approver, _row(level, requester=requester), policy=ApprovePolicy())
 
     assert right.may_approve is may
     assert right.reason == reason
@@ -219,7 +220,7 @@ async def test_the_answer_matches_what_the_approve_does(
     async with get_sessionmaker()() as session:
         row = await session.get(ApprovalRequest, request_id)
         assert row is not None
-        assert approve_right(approver, row).may_approve is may
+        assert approve_right(approver, row, policy=ApprovePolicy()).may_approve is may
         try:
             await approve_request(session, request_id, operator=approver, params=_PARAMS)
         except ApprovalError:
@@ -231,7 +232,7 @@ async def test_the_answer_matches_what_the_approve_does(
 
 def test_a_refusal_shows_the_text_of_the_approve() -> None:
     row = _row("destructive")
-    right = approve_right(_person(_OTHER), row)
+    right = approve_right(_person(_OTHER), row, policy=ApprovePolicy())
 
     expected = approve_rule_refusal(
         "destructive", "other_person", Stricter(), "approve:operator_up_to_dangerous"
@@ -251,7 +252,9 @@ def _token_call_row() -> ApprovalRequest:
     [s.value for s in ApprovalRequestStatus if s != ApprovalRequestStatus.PENDING],
 )
 def test_a_request_that_is_not_pending_cannot_be_approved(status: str) -> None:
-    right = approve_right(_person(_OTHER, sa_operator=True), _row("safe", status=status))
+    right = approve_right(
+        _person(_OTHER, sa_operator=True), _row("safe", status=status), policy=ApprovePolicy()
+    )
 
     assert right.may_approve is False
     assert right.reason == ApproveRightReason.NOT_PENDING
@@ -261,8 +264,10 @@ def test_a_request_that_is_not_pending_cannot_be_approved(status: str) -> None:
 def test_a_role_too_low_for_the_operation_cannot_approve() -> None:
     row = _row("caution", op_id=_ROLE_FLOOR_OP)
 
-    operator = approve_right(_person(_OTHER), row)
-    admin = approve_right(_person(_OTHER, role=TenantRole.TENANT_ADMIN), row)
+    operator = approve_right(_person(_OTHER), row, policy=ApprovePolicy())
+    admin = approve_right(
+        _person(_OTHER, role=TenantRole.TENANT_ADMIN), row, policy=ApprovePolicy()
+    )
 
     assert operator.may_approve is False
     assert operator.reason == ApproveRightReason.ROLE_TOO_LOW

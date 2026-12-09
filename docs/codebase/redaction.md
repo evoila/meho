@@ -939,7 +939,9 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   `console_value_page=True`, comes through a signed-in console session
   (`Operator.web_session`), from a person, and no agent acts for that
   person. Only the three value pages set the argument: the Operations page,
-  the Vault page and the value page of an approved request. The dispatcher
+  the Vault page and the value page of an approved request. The Operations
+  page sets it also on its preview of such a call
+  (`preview_operation`), which returns no value. The dispatcher
   asks the function in two places: before the policy gate, where a refused
   call stops, and in `_secret_view`, the one place that picks the
   `"revealed"` view. Every other call with the flag (a person's token, an
@@ -961,6 +963,13 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   params send the flag is refused the same way, before the claim, and
   nothing runs. A call that is rate-limited, or has wrong params, gets that
   answer first. A call from a value page keeps the verdict of the gate.
+  A preview of a call with the flag (`preview_operation`) gives the answer
+  of the call: it runs the call's checks before the policy gate with the
+  call's own function, so it gets the same refusal with the same reason
+  code and text, at the same place in the order of checks. It writes no
+  audit row
+  ([dispatch-request-preview.md](dispatch-request-preview.md), "A preview
+  with `reveal_secret`").
   On a credential read that hides its values by
   default (`vault.kv.read`) the flag also raises the call to at least
   `caution` with approval (`operations/credential_read.py`), so a

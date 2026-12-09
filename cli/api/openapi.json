@@ -13802,7 +13802,7 @@
           "approvals"
         ],
         "summary": "Reject Approval Request",
-        "description": "Reject a pending request; the original operation is not executed.\n\nHTTP status codes:\n\n* 200 \u2014 rejected successfully.\n* 403 \u2014 caller lacks approvals-plane access (neither ``operator`` role\n  nor the ``approver`` capability, #3243).\n* 403 \u2014 the one approve rule does not let the caller's role decide the\n  request at its level. The request stays pending.\n* 404 \u2014 request not found (or belongs to another tenant).\n* 409 \u2014 request is already decided.\n* 422 \u2014 a reason over 2000 characters, or a delegated reason\n  (``Instructed-by:``) missing ``Instruction:`` / ``Refs:`` (#3692).",
+        "description": "Reject a pending request; the original operation is not executed.\n\nHTTP status codes:\n\n* 200 \u2014 rejected successfully.\n* 403 \u2014 caller lacks approvals-plane access (neither ``operator`` role\n  nor the ``approver`` capability, #3243).\n* 403 \u2014 the caller may not approve the request, so they may not reject\n  it: the reject asks every check of the approve. The detail starts\n  with the code of the check that refused and gives its reason:\n  ``approval_group_required`` or ``self_approval_forbidden`` (the one\n  approve rule, with the roles that may decide), ``role_floor_required``\n  (the role the operation needs) or ``rights_change_required`` (a\n  change of rights). The request stays pending.\n* 404 \u2014 request not found (or belongs to another tenant).\n* 409 \u2014 request is already decided.\n* 422 \u2014 a reason over 2000 characters, or a delegated reason\n  (``Instructed-by:``) missing ``Instruction:`` / ``Refs:`` (#3692).",
         "operationId": "reject_approval_request_api_v1_approvals__request_id__reject_post",
         "parameters": [
           {
@@ -26098,7 +26098,7 @@
           "ui-operations"
         ],
         "summary": "Operations Preview",
-        "description": "Render the read-only request **preview** fragment (no dispatch).\n\nCSRF-gated by the ``ui/csrf.py`` middleware (a ``POST`` under\n``/ui/``) and ``require_ui_operator``-gated (``read_only`` gets 403,\nlike on REST). Resolves the same op +\ntarget + params a real dispatch would and renders the literal\nwould-be HTTP request -- ``method`` / ``resolved_path`` / ``query``\n/ ``redacted_body`` -- WITHOUT sending it and WITHOUT writing an\naudit row. Operator-input faults land inside the rendered envelope\n(``status=\"error\"`` / ``\"unavailable\"``); a missing target name\nsurfaces as an inline ``400`` form error.",
+        "description": "Render the read-only request **preview** fragment (no dispatch).\n\nCSRF-gated by the ``ui/csrf.py`` middleware (a ``POST`` under\n``/ui/``) and ``require_ui_operator``-gated (``read_only`` gets 403,\nlike on REST). Resolves the same op +\ntarget + params a real dispatch would and renders the literal\nwould-be HTTP request -- ``method`` / ``resolved_path`` / ``query``\n/ ``redacted_body`` -- WITHOUT sending it and WITHOUT writing an\naudit row. Operator-input faults land inside the rendered envelope\n(``status=\"error\"`` / ``\"unavailable\"``); a missing target name\nsurfaces as an inline ``400`` form error. The run window sends its\n``work_ref`` field too. The preview checks it as the call does, and\nshows a ticket id that breaks the rule as the rule text (status\n``422``).",
         "operationId": "operations_preview_ui_operations_preview_post",
         "requestBody": {
           "content": {
@@ -32250,6 +32250,11 @@
             "type": "string",
             "maxLength": 65536,
             "title": "Params",
+            "default": ""
+          },
+          "work_ref": {
+            "type": "string",
+            "title": "Work Ref",
             "default": ""
           }
         },

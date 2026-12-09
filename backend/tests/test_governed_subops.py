@@ -80,14 +80,20 @@ def test_own_step_lists_start_empty_and_put_the_old_lists_back() -> None:
     assert registered_governed_subop_surfaces() == {"x.composite.kept": kept}
 
 
+def _fail_inside_own_step_lists() -> None:
+    """Raise inside ``own_step_lists``, as a test that fails does."""
+    with own_step_lists():
+        raise RuntimeError("the test failed")
+
+
 def test_own_step_lists_put_the_old_lists_back_after_an_error() -> None:
     register_governed_subops(
         composite_op_id="x.composite.kept", connector_id="x-1.0", sub_op_ids=("POST:/a",)
     )
     kept = governed_subops_for("x.composite.kept")
 
-    with pytest.raises(RuntimeError, match="the test failed"), own_step_lists():
-        raise RuntimeError("the test failed")
+    with pytest.raises(RuntimeError, match="the test failed"):
+        _fail_inside_own_step_lists()
 
     assert registered_governed_subop_surfaces() == {"x.composite.kept": kept}
 

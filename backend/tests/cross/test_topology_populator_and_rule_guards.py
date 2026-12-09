@@ -20,17 +20,18 @@ Three invariants enforced automatically on every PR:
 3. **Fail-closed ``discover_topology`` AST guard.** Topology discovery functions
    and helper modules must not swallow HTTP 403/404/501 responses — doing so
    causes ``refresh_target_topology`` to mark live nodes as removed. One default
-   rule: an ``except`` block must raise on every path unless the guard can tell
-   that it catches no HTTP error, and a 403/404/501 test outside an ``except``
-   block must raise on every path of that status. The vendor's documented
-   "none found" answer and one zone-file parse error have named allow entries.
+   rule: an ``except`` block must raise on every path, and a 403/404/501 test
+   outside an ``except`` block must raise on every path of that status. No
+   error class is trusted on its own. A block that ends without a ``raise``
+   needs a named allow entry (file, function, error class, reason), and each
+   entry must match a real handler. The vendor's documented "none found"
+   answer has its own check, tied to its file.
 """
 
 from __future__ import annotations
 
 import ast
 import asyncio
-import builtins
 import inspect
 import re
 import sys
@@ -86,11 +87,22 @@ _FORBIDDEN_IDENTITY_SEGMENTS: frozenset[str] = frozenset(
 #: HTTP status codes that must never be swallowed inside topology discovery.
 _FORBIDDEN_SWALLOWED_STATUSES: frozenset[int] = frozenset({403, 404, 501})
 
-#: The one allow entry of the fail-closed guard: the helper that reads a
-#: vendor's documented "none found" answer (a 404 with a documented error code
-#: that means "the account has none"). A status path that a true call of this
-#: helper guards may end without a ``raise``; the helper body is that check.
-_DOCUMENTED_NONE_FOUND_CHECK = "_is_documented_empty"
+
+class _NoneFoundCheck(NamedTuple):
+    """The helper of one file that reads a vendor's documented "none found" answer."""
+
+    file_suffix: str
+    function: str
+
+
+#: The allow entry of the fail-closed guard for a documented "none found"
+#: answer: the Hetzner Robot helper that reads a 404 with a documented error
+#: code that means "the account has none". In that file only, a status path
+#: that a true call of this helper guards may end without a ``raise``; the
+#: helper body is that check.
+_DOCUMENTED_NONE_FOUND_CHECK = _NoneFoundCheck(
+    "connectors/hetzner_robot/_topology.py", "_is_documented_empty"
+)
 
 
 class _AllowedHandler(NamedTuple):
@@ -102,11 +114,33 @@ class _AllowedHandler(NamedTuple):
 
 
 #: ``except`` blocks that may end without a ``raise``, each with its reason.
-#: An entry allows exactly one error class in one function of one file.
+#: An entry allows exactly one error class in one function of one file; it
+#: matches by file, function and error class, not by line. No error class is
+#: trusted on its own: every other ``except`` block in a discovery function
+#: must raise on every path. Each entry must still match a real handler
+#: (``test_every_allowed_handler_matches_a_real_handler``), so the list can
+#: only stay true or shrink.
 _ALLOWED_HANDLERS: dict[_AllowedHandler, str] = {
     _AllowedHandler("connectors/bind9/topology.py", "_read_zone", "dns.exception.DNSException"): (
         "a parse error of the DNS library for a zone file that is no text; "
         "no HTTP call is in this function"
+    ),
+    _AllowedHandler("connectors/_shared/dns_topology.py", "_normalise_record", "ValueError"): (
+        "an address parse; no call to a system in the try"
+    ),
+    _AllowedHandler("connectors/pfsense/_topology.py", "_subnets", "ValueError"): (
+        "an address parse; no call to a system in the try"
+    ),
+    _AllowedHandler("connectors/pfsense/_topology.py", "_subnet_for", "ValueError"): (
+        "an address parse; no call to a system in the try"
+    ),
+    _AllowedHandler("connectors/kubernetes/_topology.py", "_estate_graph_enabled", "KeyError"): (
+        "a read of MEHO's own settings; no call to a system in the try"
+    ),
+    _AllowedHandler("connectors/bind9/topology.py", "_read_zone", "UnicodeDecodeError"): (
+        "a file that is not text is skipped and reported as skipped (not_text). A refused "
+        "read whose error text is not UTF-8 ends here too and gets the same reason; the "
+        "zone is still reported as skipped."
     ),
 }
 
@@ -348,30 +382,36 @@ def _split_compare(test: ast.Compare, statuses: _Statuses) -> tuple[_Statuses, _
     return None
 
 
+def _is_none_found_file(filename: str) -> bool:
+    return Path(filename).as_posix().endswith(_DOCUMENTED_NONE_FOUND_CHECK.file_suffix)
+
+
 def _is_documented_none_found_call(test: ast.expr) -> bool:
     if not isinstance(test, ast.Call):
         return False
     func = test.func
     name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-    return name == _DOCUMENTED_NONE_FOUND_CHECK
+    return name == _DOCUMENTED_NONE_FOUND_CHECK.function
 
 
-def _split_statuses(test: ast.expr, statuses: _Statuses) -> tuple[_Statuses, _Statuses]:
+def _split_statuses(
+    test: ast.expr, statuses: _Statuses, *, none_found: bool
+) -> tuple[_Statuses, _Statuses]:
     """Return the statuses that take the true path and the false path of *test*.
 
-    A test this function cannot read sends every status down both paths. A
-    true call of the documented "none found" check sends no status down its
-    true path.
+    A test this function cannot read sends every status down both paths. In
+    the file of the documented "none found" check (*none_found*), a true call
+    of that check sends no status down its true path.
     """
-    if _is_documented_none_found_call(test):
+    if none_found and _is_documented_none_found_call(test):
         return frozenset(), statuses
     if isinstance(test, ast.Compare):
         return _split_compare(test, statuses) or (statuses, statuses)
     if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-        when_true, when_false = _split_statuses(test.operand, statuses)
+        when_true, when_false = _split_statuses(test.operand, statuses, none_found=none_found)
         return when_false, when_true
     if isinstance(test, ast.BoolOp):
-        parts = [_split_statuses(value, statuses) for value in test.values]
+        parts = [_split_statuses(value, statuses, none_found=none_found) for value in test.values]
         trues = [part[0] for part in parts]
         falses = [part[1] for part in parts]
         if isinstance(test.op, ast.And):
@@ -384,7 +424,7 @@ class _StatusSwallowedError(Exception):
     """A refused status leaves the handler without a ``raise``."""
 
 
-def _flow_statuses(stmts: list[ast.stmt], statuses: _Statuses) -> _Statuses:
+def _flow_statuses(stmts: list[ast.stmt], statuses: _Statuses, *, none_found: bool) -> _Statuses:
     """Follow *statuses* through *stmts*; return the ones that reach the end.
 
     Raises :exc:`_StatusSwallowedError` when a status reaches ``return``,
@@ -396,12 +436,12 @@ def _flow_statuses(stmts: list[ast.stmt], statuses: _Statuses) -> _Statuses:
         if isinstance(stmt, ast.Raise):
             return frozenset()
         if isinstance(stmt, ast.If):
-            when_true, when_false = _split_statuses(stmt.test, statuses)
-            statuses = _flow_statuses(stmt.body, when_true) | _flow_statuses(
-                stmt.orelse, when_false
+            when_true, when_false = _split_statuses(stmt.test, statuses, none_found=none_found)
+            statuses = _flow_statuses(stmt.body, when_true, none_found=none_found) | (
+                _flow_statuses(stmt.orelse, when_false, none_found=none_found)
             )
         elif isinstance(stmt, (ast.With, ast.AsyncWith)):
-            statuses = _flow_statuses(stmt.body, statuses)
+            statuses = _flow_statuses(stmt.body, statuses, none_found=none_found)
         elif any(
             isinstance(child, (ast.Return, ast.Continue, ast.Break)) for child in ast.walk(stmt)
         ):
@@ -409,49 +449,27 @@ def _flow_statuses(stmts: list[ast.stmt], statuses: _Statuses) -> _Statuses:
     return statuses
 
 
-def _swallows(stmts: list[ast.stmt], statuses: _Statuses) -> bool:
+def _swallows(stmts: list[ast.stmt], statuses: _Statuses, *, none_found: bool = False) -> bool:
     """True when a status in *statuses* reaches the end of *stmts* or a return."""
     try:
-        return bool(_flow_statuses(stmts, statuses))
+        return bool(_flow_statuses(stmts, statuses, none_found=none_found))
     except _StatusSwallowedError:
         return True
 
 
-def _catches_no_http_error(handler: ast.ExceptHandler) -> bool:
-    """True only when every caught type is a built-in error that no HTTP error inherits.
+def _handler_swallows_http_status(handler: ast.ExceptHandler, *, none_found: bool) -> bool:
+    """True when an ``except`` block may end without a ``raise``.
 
-    HTTP client errors derive from ``Exception`` or from ``OSError``, so a
-    built-in class outside ``OSError`` and its bases cannot catch one. A bare
-    ``except``, ``Exception``, ``OSError`` and its subclasses, and any name the
-    guard cannot resolve to a built-in all count as "may catch an HTTP error".
+    No error class is trusted to catch no HTTP error or refused read: a bare
+    ``except``, ``Exception``, ``ValueError`` (a wrong realm in the Keycloak
+    discovery), ``RuntimeError`` and every subclass of it (a 401 in a
+    connector's discovery), and every other class may hold one. So each
+    403/404/501 is followed through the block, also past an ``if`` that
+    raises, and every path must raise. A block that ends without a ``raise``
+    needs a named entry in :data:`_ALLOWED_HANDLERS`. The guard fails when it
+    cannot tell.
     """
-    if handler.type is None:
-        return False
-    names = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
-    for name in names:
-        cls = getattr(builtins, name.id, None) if isinstance(name, ast.Name) else None
-        if not (isinstance(cls, type) and issubclass(cls, BaseException)):
-            return False
-        if issubclass(cls, OSError) or cls in OSError.__mro__:
-            return False
-    return True
-
-
-def _handler_swallows_http_status(handler: ast.ExceptHandler) -> bool:
-    """True when an ``except`` block may end an HTTP error without a ``raise``.
-
-    A handler that may catch an HTTP error must raise on every path; each
-    403/404/501 is followed through it, also past an ``if`` that raises. A
-    handler that catches no HTTP error is checked for the statuses it names, so
-    ``if status != 404: raise`` and then ``return []`` counts as a swallow of 404.
-    """
-    if _catches_no_http_error(handler):
-        statuses = _forbidden_statuses_in(handler)
-        if not statuses:
-            return False
-    else:
-        statuses = _FORBIDDEN_SWALLOWED_STATUSES
-    return _swallows(handler.body, statuses)
+    return _swallows(handler.body, _FORBIDDEN_SWALLOWED_STATUSES, none_found=none_found)
 
 
 def _is_allowed_handler(filename: str, function: str, handler: ast.ExceptHandler) -> bool:
@@ -466,13 +484,30 @@ def _is_allowed_handler(filename: str, function: str, handler: ast.ExceptHandler
     )
 
 
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+def _own_nodes(func: _Function) -> Iterator[ast.AST]:
+    """Yield the nodes of *func*, without the bodies of the functions nested in it.
+
+    A nested function is a function of its own: the guard reads it once, by
+    itself.
+    """
+    stack: list[ast.AST] = list(ast.iter_child_nodes(func))
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            stack.extend(ast.iter_child_nodes(node))
+
+
 def _status_tests_outside_handlers(
-    func: ast.FunctionDef | ast.AsyncFunctionDef,
+    func: _Function,
 ) -> Iterator[tuple[ast.If, _Statuses, list[ast.stmt]]]:
     """Yield each 403/404/501 test outside an ``except`` block with the code after it.
 
     The code after it is the rest of the block that holds the test, from the
-    test on.
+    test on. A function nested in *func* is left out; it is read by itself.
     """
     stack: list[ast.AST] = [func]
     while stack:
@@ -487,44 +522,70 @@ def _status_tests_outside_handlers(
                     if named:
                         yield stmt, named, block[index:]
         for child in ast.iter_child_nodes(node):
-            if not isinstance(child, ast.ExceptHandler):
+            if not isinstance(
+                child, (ast.ExceptHandler, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+            ):
                 stack.append(child)
+
+
+def _discovery_functions(tree: ast.Module, filename: str) -> Iterator[_Function]:
+    """Yield each discovery function of *tree* once, also one nested in another.
+
+    A discovery function is any function of a topology module, a
+    ``discover_topology``, a ``discover_*topology*`` function, and every
+    function nested in one of these.
+    """
+    is_topology_module = "topology" in Path(filename).name
+    stack: list[tuple[ast.AST, bool]] = [(tree, False)]
+    while stack:
+        node, inside_discovery = stack.pop()
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                is_discovery = (
+                    inside_discovery
+                    or is_topology_module
+                    or child.name == "discover_topology"
+                    or (child.name.startswith("discover_") and "topology" in child.name)
+                )
+                if is_discovery:
+                    yield child
+                stack.append((child, is_discovery))
+            else:
+                stack.append((child, inside_discovery))
 
 
 def _find_fail_open_status_handlers(source: str, filename: str) -> list[str]:
     """AST guard: flag topology discovery functions swallowing HTTP 403/404/501."""
     tree = ast.parse(source, filename=filename)
-    is_topology_module = "topology" in Path(filename).name
+    none_found = _is_none_found_file(filename)
     findings: list[str] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+    for func in _discovery_functions(tree, filename):
+        if none_found and func.name == _DOCUMENTED_NONE_FOUND_CHECK.function:
             continue
-        is_discovery_fn = (
-            is_topology_module
-            or node.name == "discover_topology"
-            or (node.name.startswith("discover_") and "topology" in node.name)
-        )
-        if not is_discovery_fn:
-            continue
-        if node.name == _DOCUMENTED_NONE_FOUND_CHECK:
-            continue
-        for child in ast.walk(node):
+        for child in _own_nodes(func):
             if (
                 isinstance(child, ast.ExceptHandler)
-                and not _is_allowed_handler(filename, node.name, child)
-                and _handler_swallows_http_status(child)
+                and not _is_allowed_handler(filename, func.name, child)
+                and _handler_swallows_http_status(child, none_found=none_found)
             ):
                 findings.append(
-                    f"{filename}:{child.lineno} in {node.name}(): an except block in a "
+                    f"{filename}:{child.lineno} in {func.name}(): an except block in a "
                     "discovery function that does not raise"
                 )
-        for test, statuses, rest in _status_tests_outside_handlers(node):
-            if _swallows(rest, statuses):
+        for test, statuses, rest in _status_tests_outside_handlers(func):
+            if _swallows(rest, statuses, none_found=none_found):
                 findings.append(
-                    f"{filename}:{test.lineno} in {node.name}(): a 403/404/501 test "
+                    f"{filename}:{test.lineno} in {func.name}(): a 403/404/501 test "
                     "does not raise on every path"
                 )
     return findings
+
+
+def _real_discovery_files() -> Iterator[tuple[Path, str]]:
+    """Yield each file the real-tree guard reads, with the name it reports."""
+    for py_file in sorted(_CONNECTORS_ROOT.rglob("*.py")):
+        if py_file.name == "connector.py" or "topology" in py_file.name:
+            yield py_file, str(py_file.relative_to(_CONNECTORS_ROOT.parent.parent))
 
 
 def test_new_topology_populators_require_estate_graph_switch(
@@ -790,17 +851,44 @@ def test_declarative_rule_guard_allows_plain_template_and_skip_path() -> None:
 def test_discover_topology_implementations_do_not_swallow_403_404_501() -> None:
     """AST guard: no in-tree topology discovery function swallows HTTP 403/404/501."""
     findings: list[str] = []
-    for py_file in sorted(_CONNECTORS_ROOT.rglob("*.py")):
-        if py_file.name == "connector.py" or "topology" in py_file.name:
-            findings.extend(
-                _find_fail_open_status_handlers(
-                    py_file.read_text(encoding="utf-8"),
-                    str(py_file.relative_to(_CONNECTORS_ROOT.parent.parent)),
-                )
-            )
+    for py_file, name in _real_discovery_files():
+        findings.extend(_find_fail_open_status_handlers(py_file.read_text(encoding="utf-8"), name))
     assert findings == [], "Fail-open HTTP status swallowing in topology discovery:\n" + "\n".join(
         findings
     )
+
+
+def _entry_matches(entry: _AllowedHandler, filename: str, function: str, handler: Any) -> bool:
+    return (
+        isinstance(handler, ast.ExceptHandler)
+        and handler.type is not None
+        and Path(filename).as_posix().endswith(entry.file_suffix)
+        and function == entry.function
+        and ast.unparse(handler.type) == entry.error_class
+    )
+
+
+def test_every_allowed_handler_matches_a_real_handler() -> None:
+    """Each allow entry, and the "none found" check, still names a real handler of the tree.
+
+    A stale entry fails, so the list can only stay true or shrink.
+    """
+    matched: set[_AllowedHandler] = set()
+    none_found_defined = False
+    for py_file, name in _real_discovery_files():
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=name)
+        for func in _discovery_functions(tree, name):
+            if _is_none_found_file(name) and func.name == _DOCUMENTED_NONE_FOUND_CHECK.function:
+                none_found_defined = True
+            for child in _own_nodes(func):
+                matched.update(
+                    entry
+                    for entry in _ALLOWED_HANDLERS
+                    if _entry_matches(entry, name, func.name, child)
+                )
+    stale = sorted(str(entry) for entry in set(_ALLOWED_HANDLERS) - matched)
+    assert stale == [], f"allow entries that match no real handler: {stale}"
+    assert none_found_defined, f"{_DOCUMENTED_NONE_FOUND_CHECK} names no real function"
 
 
 @pytest.mark.parametrize(
@@ -884,6 +972,49 @@ async def discover_demo_topology(get_list):
                 raise
             return []
         raise
+""",
+        # A refused read that MEHO's own discovery reads raise as RuntimeError.
+        """
+async def discover_demo_topology(get_list):
+    try:
+        return await get_list("/v1/items")
+    except RuntimeError:
+        return []
+""",
+        # A subclass of RuntimeError is not trusted either.
+        """
+async def discover_demo_topology(get_list):
+    try:
+        return await get_list("/v1/items")
+    except NotImplementedError:
+        return []
+""",
+        # ValueError is raised for a refused read too (a wrong realm).
+        """
+async def discover_demo_topology(get_list):
+    try:
+        return await get_list("/v1/items")
+    except ValueError:
+        return []
+""",
+        # No class is trusted on its own, not even one that looks harmless.
+        """
+async def discover_demo_topology(records):
+    for record in records:
+        try:
+            yield ipaddress.ip_address(record)
+        except (ValueError, KeyError):
+            continue
+""",
+        # A nested function is read once, by itself.
+        """
+async def discover_demo_topology(get_list):
+    async def _read():
+        try:
+            return await get_list("/v1/items")
+        except HttpError:
+            return []
+    return await _read()
 """,
     ],
 )
@@ -1006,11 +1137,16 @@ def test_fail_open_ast_guard_catches_handler_and_status_test_without_a_named_sta
     assert len(findings) == 1
 
 
+_NONE_FOUND_FILE = "meho_backplane/" + _DOCUMENTED_NONE_FOUND_CHECK.file_suffix
+
+
 @pytest.mark.parametrize(
-    "good_source",
+    ("filename", "good_source"),
     [
-        # The documented "none found" answer: the allow entry.
-        """
+        # The documented "none found" answer, in the file of its check.
+        pytest.param(
+            _NONE_FOUND_FILE,
+            """
 def _is_documented_empty(exc, code):
     if exc.response.status_code != 404:
         return False
@@ -1028,30 +1164,51 @@ async def discover_demo_topology(get_list, empty_code):
             return []
         raise
 """,
-        # A built-in error that no HTTP error inherits.
-        """
-async def discover_demo_topology(records):
-    for record in records:
-        try:
-            yield ipaddress.ip_address(record)
-        except (ValueError, KeyError):
-            continue
-""",
+            id="none-found",
+        ),
         # A status test outside an except block that raises.
-        """
+        pytest.param(
+            "demo/_topology.py",
+            """
 async def discover_demo_topology(get_response):
     response = await get_response("/v1/items")
     if response.status_code in (403, 404, 501):
         raise LookupError("refused")
     return response.json()
 """,
+            id="status-test-raises",
+        ),
     ],
 )
-def test_fail_open_ast_guard_allows_documented_none_found_and_non_http_errors(
-    good_source: str,
+def test_fail_open_ast_guard_allows_documented_none_found_and_raising_test(
+    filename: str, good_source: str
 ) -> None:
-    """Positive test: the allow entry, a non-HTTP built-in error and a raising test pass."""
-    assert _find_fail_open_status_handlers(good_source, "demo/_topology.py") == []
+    """Positive test: the "none found" check in its own file and a raising test pass."""
+    assert _find_fail_open_status_handlers(good_source, filename) == []
+
+
+def test_fail_open_ast_guard_takes_the_none_found_check_only_in_its_file() -> None:
+    """The "none found" check names its file: the same code in another file is flagged."""
+    source = """
+def _is_documented_empty(exc, code):
+    try:
+        body = exc.response.json()
+    except ValueError:
+        return False
+    return body.get("error", {}).get("code") == code
+
+async def discover_demo_topology(get_list, empty_code):
+    try:
+        return await get_list("/v1/items")
+    except HttpError as exc:
+        if empty_code is not None and _is_documented_empty(exc, empty_code):
+            return []
+        raise
+"""
+    assert _find_fail_open_status_handlers(source, _NONE_FOUND_FILE) == []
+    other_file = "meho_backplane/connectors/demo/_topology.py"
+    findings = _find_fail_open_status_handlers(source, other_file)
+    assert len(findings) == 2, findings
 
 
 def test_fail_open_ast_guard_flags_documented_none_found_check_without_raise() -> None:
@@ -1065,7 +1222,7 @@ async def discover_demo_topology(get_list):
             return []
         return []
 """
-    findings = _find_fail_open_status_handlers(bad_source, "demo/_topology.py")
+    findings = _find_fail_open_status_handlers(bad_source, _NONE_FOUND_FILE)
     assert len(findings) == 1
 
 

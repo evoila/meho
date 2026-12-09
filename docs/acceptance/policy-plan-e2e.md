@@ -136,8 +136,8 @@ What a line compares:
 | Way in | What the line compares |
 | --- | --- |
 | REST call, MCP `call_operation` | the answer, and on the audit row the rule and the kind of caller |
-| MCP `preview_operation` | the answer; when it waits, the level in force; for a package row, the registered level |
-| `meho policy explain` | the answer; when it waits, the level in force |
+| MCP `preview_operation` | the answer; when it waits, the level in force and the rule; for a package row, the registered level |
+| `meho policy explain` | the answer; when it waits, the level in force and the rule |
 
 **The level in force and the registered level are two fields.** The
 preview field `safety_level` is the level the package registered. It is
@@ -145,13 +145,16 @@ not the level in force, so no line compares it with the level in force.
 A preview line of a package row compares `safety_level` with the
 registered level of the plan's row.
 
-**Where the level in force is.** Only an answer that waits carries it,
-in its reason text (`policy_reason` of a preview, `today.reason` of
-explain): `level in force: dangerous`. The runner reads only that word.
-A waiting answer that names no level in force is a failed line. An
-answer that runs, and a call, carry no level in force in any field. Such
-a line compares the answer and the rule: the call lines of the same cell
-read the rule from the audit row.
+**Where the level in force and the rule are.** Only an answer that waits
+carries them, in its reason text (`policy_reason` of a preview,
+`today.reason` of explain): `level in force: dangerous`, and at the end
+`rule model:waits_for_person`. The runner reads only the level word and
+the rule id, and compares each with the plan's row. A right level with
+another rule is a failed line. A waiting answer that names no level in
+force, or no rule, is a failed line too. An answer that runs, and a
+call, carry no level in force in any field. A call line compares the
+answer, and the rule on its audit row. A preview or explain line of an
+answer that runs compares the answer.
 
 These lines do not compare who may approve. No agent rule changes these
 cells: for a package operation that leaves out a fact MEHO reads the
@@ -905,7 +908,9 @@ same result and note with and without its audit row. The class
 `MissingAttributeTest` runs only the cases of an operation that leaves
 out a fact: all pass on a build that equals the plan, and another level
 in force, a waiting answer with no level in force, another registered
-level, a wrong rule and another answer each fail their lines. The CI job
+level, a wrong rule on the audit row, another rule in the reason text
+alone, a waiting answer with no rule and another answer each fail their
+lines. The CI job
 `policy-plan-e2e`
 in `.github/workflows/linux-server-test.yml` runs them:
 

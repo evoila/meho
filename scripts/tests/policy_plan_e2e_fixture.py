@@ -326,6 +326,11 @@ class FakeInstall:
         self.missing: dict[str, dict[str, Any]] = {}
         #: The reason text of an answer that waits names no level in force.
         self.no_level_in_reason = False
+        #: (row of ``missing_attribute``, column) whose reason text names a wrong
+        #: rule. Its audit row keeps the right rule.
+        self.wrong_reason_rule: tuple[str, str] | None = None
+        #: The reason text of an answer that waits names no rule.
+        self.no_rule_in_reason = False
         #: (level, column) whose REST call stores its request and then gives no answer.
         self.no_reply: tuple[str, str] | None = None
         #: (code, address): every route answers with this redirect.
@@ -571,17 +576,21 @@ class FakeInstall:
             return None
         return row, {**FAKE_MISSING[row], **self.missing.get(row, {})}
 
-    def _missing_reason(self, facts: dict[str, Any], column: str) -> str | None:
+    def _missing_reason(self, row: str, facts: dict[str, Any], column: str) -> str | None:
         """The reason text as MEHO writes it: only an answer that waits has one."""
         answer, rule = facts["cells"][column]
         if answer != "wait":
             return None
-        if self.no_level_in_reason:
-            return f"a person approves this call (rule {rule})"
-        level = f"level in force: {facts['level']}; code_level"
-        return f"a person approves this call ({level}; rule {rule})"
+        if self.wrong_reason_rule == (row, column):
+            rule = "model:wrong"
+        level = "code_level" if self.no_level_in_reason else f"level in force: {facts['level']}"
+        if self.no_rule_in_reason:
+            return f"a person approves this call ({level}; code_level)"
+        return f"a person approves this call ({level}; code_level; rule {rule})"
 
-    def _missing_preview(self, facts: dict[str, Any], body: dict[str, Any], login: str) -> Any:
+    def _missing_preview(
+        self, row: str, facts: dict[str, Any], body: dict[str, Any], login: str
+    ) -> Any:
         column = self.column_of(login)
         answer = facts["cells"][column][0]
         reply = {
@@ -589,7 +598,7 @@ class FakeInstall:
             "connector_id": body.get("connector_id"),
             "safety_level": facts["shown"],
             "policy_verdict": {"run": "auto-execute", "wait": "needs-approval"}[answer],
-            "policy_reason": self._missing_reason(facts, column),
+            "policy_reason": self._missing_reason(row, facts, column),
         }
         return {**reply, **self.override.get("preview", {})}
 
@@ -626,15 +635,15 @@ class FakeInstall:
             reply["extras"] = {"approval_request_id": request}
         return {**reply, **self.override.get("call", {})}
 
-    def _missing_explain(self, facts: dict[str, Any], column: str) -> dict[str, Any]:
+    def _missing_explain(self, row: str, facts: dict[str, Any], column: str) -> dict[str, Any]:
         answer = facts["cells"][column][0]
-        today = {"verdict": answer, "reason": self._missing_reason(facts, column)}
+        today = {"verdict": answer, "reason": self._missing_reason(row, facts, column)}
         return {"status": "ok", "answer": answer, "today": today}
 
     def preview(self, body: dict[str, Any], login: str) -> dict[str, Any]:
         missing = self.missing_of(body.get("op_id", ""))
         if missing is not None:
-            return self._missing_preview(missing[1], body, login)
+            return self._missing_preview(*missing, body, login)
         level = self.level_of(body.get("op_id", ""))
         if level is None:
             return {"status": "error", "extras": {"error_code": "unknown_op"}}
@@ -727,7 +736,7 @@ class FakeInstall:
         )
         missing = self.missing_of(body.get("op_id", ""))
         if missing is not None:
-            return self._missing_explain(missing[1], column)
+            return self._missing_explain(*missing, column)
         level = self.level_of(body.get("op_id", ""))
         if level is None:
             return {"status": "error"}

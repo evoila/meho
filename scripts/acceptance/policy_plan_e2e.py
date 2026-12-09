@@ -59,11 +59,12 @@ operation, so a run cannot tell which cell an operation stands for.
 A case of the table ``missing_attribute`` (an operation that leaves out a
 fact) runs with the operation that the stand-in file names for its row. A
 call line compares the answer and the audit row. A preview line and an
-explain line compare the answer and, when it waits, the level in force:
-only the reason text of an answer that waits names it. A preview line of a
-package row also compares ``safety_level`` with the level the package
-registered. An answer that runs, and a call, carry no level in force: there
-the line compares the answer and the rule.
+explain line compare the answer and, when it waits, the level in force and
+the rule: only the reason text of an answer that waits names them. A
+preview line of a package row also compares ``safety_level`` with the level
+the package registered. An answer that runs, and a call, carry no level in
+force: there the line compares the answer, and a call line the rule of its
+audit row.
 
 A "who approves" case whose request can never wait (the cases say so) is
 "proven by test": no run can cover it, and its note names the tests in the
@@ -210,9 +211,10 @@ IMPORTED_LEVEL = (
 #: The shapes of the fields a result line takes from an answer of MEHO.
 #: Why a line of ``missing_attribute`` is not covered when no operation stands for its row.
 NO_MISSING_OPERATION = "the stand-in file names no operation for missing_attribute.{row}"
-#: The level in force, as the reason text of an answer that waits names it
-#: (``_reason`` in ``backend/src/meho_backplane/operations/decide_call.py``).
+#: The level in force and the rule, as the reason text of an answer that waits names
+#: them (``_reason`` in ``backend/src/meho_backplane/operations/decide_call.py``).
 _LEVEL_IN_FORCE = re.compile(r"\(level in force: ([a-z]+); ")
+_RULE_IN_REASON = re.compile(r"; rule ([a-z]+:[a-z_]{1,60})\)$")
 _LEVELS = ("safe", "caution", "dangerous", "destructive")
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -1801,16 +1803,16 @@ def _mark(line: Line, why: str) -> Line:
 def _expected_of(expect: dict[str, Any], way: str) -> dict[str, Any]:
     """What one way in can show: a call its audit row, a preview and explain who approves.
 
-    A preview and explain also show the level in force, but only in the
-    reason text of an answer that waits. A preview shows the registered
-    level (``safety_level``).
+    For a case that names a level in force, a preview and explain also show
+    that level and the rule, but only in the reason text of an answer that
+    waits. A preview shows the registered level (``safety_level``).
     """
     keep = ["answer"]
     if way in ("rest", "mcp_call", "console"):
         keep += ["rule", "caller_kind"]
     else:
         keep += ["approvers"]
-        keep += ["level"] if expect.get("answer") == "wait" else []
+        keep += ["level", "rule"] if "level" in expect and expect["answer"] == "wait" else []
         keep += ["registered"] if way == "mcp_preview" else []
     return {k: expect[k] for k in keep if k in expect}
 
@@ -1900,12 +1902,12 @@ def _check_answer(line: Line, reply: Reply, key: str) -> Line:
 
 
 def _check_levels(line: Line, body: Mapping[str, Any]) -> None:
-    """Compare the registered level and the level in force, where *line* expects them.
+    """Compare the registered level, the level in force and the rule, where *line* expects them.
 
     The registered level is the preview field ``safety_level``. The level in
-    force is in the reason text of an answer that waits: ``policy_reason``
-    of a preview, ``today.reason`` of explain. Only the level word goes into
-    the line, never the reason text.
+    force and the rule are in the reason text of an answer that waits:
+    ``policy_reason`` of a preview, ``today.reason`` of explain. Only the
+    level word and the rule id go into the line, never the reason text.
     """
     if "registered" in line.expected:
         line.got["registered"] = shape(body.get("safety_level"), _LEVELS)
@@ -1921,10 +1923,17 @@ def _check_levels(line: Line, body: Mapping[str, Any]) -> None:
     found = _LEVEL_IN_FORCE.search(reason) if isinstance(reason, str) else None
     if found is None:
         line.fail("the answer names no level in force")
+    else:
+        line.got["level"] = shape(found.group(1), _LEVELS)
+        if line.got["level"] != line.expected["level"]:
+            line.fail(f"level in force: expected {line.expected['level']}, got {line.got['level']}")
+    found = _RULE_IN_REASON.search(reason) if isinstance(reason, str) else None
+    if found is None:
+        line.fail("the answer names no rule")
         return
-    line.got["level"] = shape(found.group(1), _LEVELS)
-    if line.got["level"] != line.expected["level"]:
-        line.fail(f"level in force: expected {line.expected['level']}, got {line.got['level']}")
+    line.got["rule"] = shape(found.group(1), pattern=_RULE)
+    if line.got["rule"] != line.expected["rule"]:
+        line.fail(f"rule: expected {line.expected['rule']}, got {line.got['rule']}")
 
 
 def cell_groups(cells: list[str], lines: list[Line]) -> dict[str, list[str]]:

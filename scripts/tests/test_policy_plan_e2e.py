@@ -1892,7 +1892,8 @@ class MissingAttributeTest(_RunsTheRunner, unittest.TestCase):
                     self.assertTrue(line["audit_id"])
                 else:
                     if answer == "wait":
-                        expected["level"] = FAKE_MISSING[row]["level"]
+                        # Only the reason text of an answer that waits names them.
+                        expected.update(level=FAKE_MISSING[row]["level"], rule=rule)
                     if way == "mcp_preview" and row.startswith("package_"):
                         expected["registered"] = FAKE_MISSING[row]["shown"]
                 self.assertEqual(line["expected"], expected)
@@ -1975,7 +1976,9 @@ class MissingAttributeTest(_RunsTheRunner, unittest.TestCase):
         code, text, _, lines = self.run_cases()
         self.assertEqual(code, 0, text)
         line = lines[("import_no_preview:service_agent", "mcp_preview")]
-        self.assertEqual(line["got"], {"answer": "wait", "level": "dangerous"})
+        self.assertEqual(
+            line["got"], {"answer": "wait", "level": "dangerous", "rule": "model:always_waits"}
+        )
 
     def test_a_wrong_rule_on_the_audit_row_fails_the_call_lines(self) -> None:
         self.install.wrong_rule = ("import_no_preview", "service_agent")
@@ -1987,6 +1990,81 @@ class MissingAttributeTest(_RunsTheRunner, unittest.TestCase):
             self.assertEqual((line["result"], line["note"]), ("fail", note))
         failed = [key for key, line in lines.items() if line["result"] == "fail"]
         self.assertEqual(len(failed), 2)
+
+    def test_only_another_rule_in_the_reason_fails_the_preview_and_the_explain_lines(self) -> None:
+        # The answer, the level in force and the audit row are right. Only the
+        # rule in the reason text of the answer that waits is another one.
+        for caller, ways in (
+            ("person", ("explain",)),
+            ("service_agent", ("mcp_preview", "explain")),
+        ):
+            with self.subTest(caller=caller):
+                self.install.wrong_reason_rule = ("package_caution_marked", caller)
+                code, text, _, lines = self.run_cases()
+                self.assertEqual(code, 1, text)
+                note = "rule: expected model:waits_for_person, got model:wrong"
+                for way in ways:
+                    line = lines[(f"package_caution_marked:{caller}", way)]
+                    self.assertEqual((line["result"], line["note"]), ("fail", note))
+                    self.assertEqual(line["got"]["answer"], "wait")
+                    self.assertEqual(line["got"]["level"], "dangerous")
+                    self.assertEqual(line["got"]["rule"], "model:wrong")
+                failed = [key for key, line in lines.items() if line["result"] == "fail"]
+                self.assertEqual(len(failed), len(ways))
+                self.assertIn("ran and equal: 14; ran and different: 1;", text)
+
+    def test_another_rule_of_the_plan_s_cell_fails_every_line_that_ran(self) -> None:
+        # MEHO waits at the right level, but by another rule, for every kind of caller.
+        other = ("wait", "model:always_waits")
+        self.install.missing = {
+            "package_caution_marked": {
+                "cells": dict.fromkeys(("person", "personal_agent", "service_agent"), other)
+            }
+        }
+        code, text, _, lines = self.run_cases()
+        self.assertEqual(code, 1, text)
+        for (cell, way), line in lines.items():
+            with self.subTest(cell=cell, way=way):
+                if way == "console":
+                    continue
+                if not cell.startswith("package_caution_marked:"):
+                    self.assertEqual(line["result"], "pass", line)
+                elif way in ("mcp_preview", "explain"):
+                    note = "rule: expected model:waits_for_person, got model:always_waits"
+                    self.assertEqual((line["result"], line["note"]), ("fail", note))
+                else:
+                    note = "audit row rule: expected model:waits_for_person, got model:always_waits"
+                    self.assertEqual((line["result"], line["note"]), ("fail", note))
+        self.assertIn("ran and equal: 12; ran and different: 3;", text)
+
+    def test_a_waiting_answer_that_names_no_rule_fails(self) -> None:
+        self.install.no_rule_in_reason = True
+        code, _, _, lines = self.run_cases()
+        self.assertEqual(code, 1)
+        for (cell, way), line in lines.items():
+            with self.subTest(cell=cell, way=way):
+                waits = line["expected"]["answer"] == "wait"
+                if waits and way in ("mcp_preview", "explain"):
+                    self.assertEqual(
+                        (line["result"], line["note"]), ("fail", "the answer names no rule")
+                    )
+                    self.assertNotIn("rule", line["got"])
+                    self.assertEqual(line["got"]["level"], line["expected"]["level"])
+                elif way != "console":
+                    self.assertEqual(line["result"], "pass", line)
+
+    def test_a_rule_in_the_reason_that_is_not_a_rule_id_is_written_as_its_kind_only(self) -> None:
+        other = ("wait", "model:" + "x" * 80)
+        self.install.missing = {
+            "import_no_preview": {
+                "cells": {**FAKE_MISSING["import_no_preview"]["cells"], "service_agent": other}
+            }
+        }
+        _, _, _, lines = self.run_cases()
+        line = lines[("import_no_preview:service_agent", "explain")]
+        # Too long for a rule id: the reason text names no rule the runner reads.
+        self.assertEqual((line["result"], line["note"]), ("fail", "the answer names no rule"))
+        self.assertNotIn("x" * 80, json.dumps(line))
 
     def test_another_answer_fails_every_line_of_its_cell(self) -> None:
         # The package operation with no mark waits for a person in the console,

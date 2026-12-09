@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Chart-render checks for sandbox mode (#4622).
+"""Chart-render checks for the removed policy and sandbox keys, and for test mode.
 
-The default renders no sandbox setting. With ``sandboxMode.enabled=true``
-the ConfigMap carries ``MEHO_SANDBOX_MODE`` and
-``MEHO_SANDBOX_MODE_CONFIRM`` (and ``MEHO_SANDBOX_DELETE_GRANTS_FROM_API``
-when ``sandboxMode.deleteGrantsFromApi`` is on too, #5251), the render fails when ``confirmHost`` is
-not ``ingress.host`` (or is missing), and the install notes warn. Skips
-where ``helm`` is absent unless ``MEHO_REQUIRE_HELM=1``.
+The chart has no key for the four old policy switches, for self-approval,
+for sandbox mode, or for the two approval sign-in settings. Helm refuses a
+values file that still sets one of them ("additional properties ... not
+allowed"), so an upgrade with such a file does not run. Without them the
+chart renders, and the ConfigMap holds none of their install variables.
+Skips where ``helm`` is absent unless ``MEHO_REQUIRE_HELM=1``.
 
 Test mode (``config.yoloMode``) renders ``YOLO_MODE`` and
 ``YOLO_MODE_ROBOT_SUB`` only when it is on, and the render fails without
@@ -18,6 +18,7 @@ a robot login or with the retired ``config.approvalAllowDelegatedDecision``.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -63,16 +64,6 @@ _BASE_OVERRIDES = [
     "networkPolicy.keycloakCIDR=10.0.3.0/24",
 ]
 
-_ON = ["--set", "sandboxMode.enabled=true", "--set", f"sandboxMode.confirmHost={_HOST}"]
-
-_NOTES_PROBE = """apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: notes-probe
-data:
-  notes: {{ tpl (.Files.Get "notes-probe.txt") . | quote }}
-"""
-
 pytestmark = pytest.mark.skipif(
     shutil.which("helm") is None and os.environ.get("MEHO_REQUIRE_HELM") != "1",
     reason="helm not installed; set MEHO_REQUIRE_HELM=1 to fail instead of skip",
@@ -98,57 +89,89 @@ def _configmap_data(*extra: str) -> dict[str, Any]:
     raise AssertionError("backplane ConfigMap not found in the rendered chart")
 
 
-def _render_notes(tmp_path: Path, *extra: str) -> str:
-    chart = tmp_path / "meho"
-    shutil.copytree(_CHART_DIR, chart)
-    shutil.copy(chart / "templates" / "NOTES.txt", chart / "notes-probe.txt")
-    (chart / "templates" / "zz-notes-probe.yaml").write_text(_NOTES_PROBE, encoding="utf-8")
-    result = _helm_template(chart, "--show-only", "templates/zz-notes-probe.yaml", *extra)
-    assert result.returncode == 0, result.stderr
-    notes: str = yaml.safe_load(result.stdout)["data"]["notes"]
-    return notes
+#: Each removed key as a values file, and the name Helm must say is not allowed.
+_REMOVED_KEYS: dict[str, tuple[dict[str, Any], str]] = {
+    "config.policy.classification": ({"config": {"policy": {"classification": "true"}}}, "policy"),
+    "config.policy.engineShadow": ({"config": {"policy": {"engineShadow": "true"}}}, "policy"),
+    "config.policy.approverRouting": (
+        {"config": {"policy": {"approverRouting": "true"}}},
+        "policy",
+    ),
+    "config.policy.customPolicy": ({"config": {"policy": {"customPolicy": "true"}}}, "policy"),
+    "config.approvalAllowSelfApproval": (
+        {"config": {"approvalAllowSelfApproval": "false"}},
+        "approvalAllowSelfApproval",
+    ),
+    "sandboxMode": ({"sandboxMode": {"enabled": False}}, "sandboxMode"),
+    "sandboxMode.deleteGrantsFromApi": (
+        {"sandboxMode": {"deleteGrantsFromApi": True}},
+        "sandboxMode",
+    ),
+    "config.freshSignInMaxAgeSeconds": (
+        {"config": {"freshSignInMaxAgeSeconds": "900"}},
+        "freshSignInMaxAgeSeconds",
+    ),
+    "config.approvalSignInLevel": (
+        {"config": {"approvalSignInLevel": "auto"}},
+        "approvalSignInLevel",
+    ),
+}
+
+#: The install variables that the removed keys filled.
+_REMOVED_VARIABLES = (
+    "POLICY_CLASSIFICATION",
+    "POLICY_ENGINE_SHADOW",
+    "POLICY_APPROVER_ROUTING",
+    "CUSTOM_POLICY",
+    "APPROVAL_ALLOW_SELF_APPROVAL",
+    "FRESH_SIGN_IN_MAX_AGE_SECONDS",
+    "APPROVAL_SIGN_IN_LEVEL",
+)
+
+#: Helm's refusal of a key the schema does not know. The words differ by Helm version.
+_NOT_ALLOWED = re.compile(r"additional propert(?:y|ies)\b.*\bnot allowed", re.IGNORECASE)
 
 
-def test_default_renders_no_sandbox_setting(tmp_path: Path) -> None:
+def _values_file(tmp_path: Path, values: dict[str, Any]) -> str:
+    path = tmp_path / "values.yaml"
+    path.write_text(yaml.safe_dump(values), encoding="utf-8")
+    return str(path)
+
+
+def test_default_renders_none_of_the_removed_install_variables() -> None:
     data = _configmap_data()
     assert not [key for key in data if key.startswith("MEHO_SANDBOX")]
-    assert "sandbox mode is ON" not in _render_notes(tmp_path)
+    assert not [key for key in _REMOVED_VARIABLES if key in data]
 
 
-def test_enabled_renders_both_settings_and_warns(tmp_path: Path) -> None:
-    data = _configmap_data(*_ON)
-    assert data["MEHO_SANDBOX_MODE"] == "true"
-    assert data["MEHO_SANDBOX_MODE_CONFIRM"] == _HOST
-    notes = _render_notes(tmp_path, *_ON)
-    assert "WARNING: sandbox mode is ON" in notes
-    assert "disposable" in notes
+def test_a_values_file_without_the_removed_keys_renders(tmp_path: Path) -> None:
+    values = _values_file(tmp_path, {"config": {"mcpShortToolTexts": "false"}})
+    result = _helm_template(_CHART_DIR, "-f", values)
+    assert result.returncode == 0, result.stderr
 
 
-def test_delete_grants_from_api_renders_only_with_the_mode_on() -> None:
-    assert "MEHO_SANDBOX_DELETE_GRANTS_FROM_API" not in _configmap_data(*_ON)
-    on = _configmap_data(*_ON, "--set", "sandboxMode.deleteGrantsFromApi=true")
-    assert on["MEHO_SANDBOX_DELETE_GRANTS_FROM_API"] == "true"
-    off = _configmap_data("--set", "sandboxMode.deleteGrantsFromApi=true")
-    assert not [key for key in off if key.startswith("MEHO_SANDBOX")]
+@pytest.mark.parametrize("key", sorted(_REMOVED_KEYS))
+def test_a_values_file_with_a_removed_key_is_refused(tmp_path: Path, key: str) -> None:
+    values, name = _REMOVED_KEYS[key]
+    result = _helm_template(_CHART_DIR, "-f", _values_file(tmp_path, values))
+    assert result.returncode != 0, key
+    assert result.stdout == "", key
+    refusals = [line for line in result.stderr.splitlines() if _NOT_ALLOWED.search(line)]
+    assert [line for line in refusals if name in line], result.stderr
 
 
-def test_confirm_host_must_equal_ingress_host() -> None:
-    result = _helm_template(
-        _CHART_DIR,
-        "--set",
-        "sandboxMode.enabled=true",
-        "--set",
-        "sandboxMode.confirmHost=other.sandbox.test",
-    )
-    assert result.returncode != 0
-    assert "sandboxMode.confirmHost" in result.stderr
-    assert "must equal ingress.host" in result.stderr
-
-
-def test_confirm_host_is_required_when_enabled() -> None:
-    result = _helm_template(_CHART_DIR, "--set", "sandboxMode.enabled=true")
-    assert result.returncode != 0
-    assert "sandboxMode" in result.stderr
+@pytest.mark.parametrize("key", sorted(_REMOVED_KEYS))
+def test_a_removed_key_on_the_command_line_is_refused(key: str) -> None:
+    """``--set`` is refused like a values file, also for an upgrade script that passes it."""
+    values, name = _REMOVED_KEYS[key]
+    ((section, inner),) = values.items()
+    ((leaf, value),) = inner.items()
+    if isinstance(value, dict):
+        ((last, value),) = value.items()
+        leaf = f"{leaf}.{last}"
+    result = _helm_template(_CHART_DIR, "--set-string", f"{section}.{leaf}={value}")
+    assert result.returncode != 0, key
+    assert name in result.stderr, result.stderr
 
 
 # ---------------------------------------------------------------------------

@@ -385,8 +385,9 @@ login, an agent login, and a hosted agent run that a Reader started.
 
 - a call at any risk level above `safe`: a write, a delete, a multi-step
   operation. An operation that declares the effect `read` is the one
-  exception: above `safe` it is no change, unless it changes rights or its
-  params write a credential, so a Reader's call of it gets the answer of
+  exception: above `safe` it is no change, unless it changes rights, it
+  stores or makes a credential, or its params write a credential (see the
+  stored facts below), so a Reader's call of it gets the answer of
   its level (for example a Reader's `vault.kv.read` waits for a person);
 - an operation that always waits for approval (`requires_approval`, or a
   classification that makes it always wait);
@@ -395,6 +396,15 @@ login, an agent login, and a hosted agent run that a Reader started.
   (`declare_safe_writes`, `is_safe_write`);
 - a credential write or mint;
 - a change of rights;
+- an operation whose stored facts say it changes rights
+  (`changes_rights`), or that it stores or makes a credential (`write` or
+  `mint`). These facts count at every risk level, also at `safe`, and also
+  when the operation declares the effect `read`. The check reads them the
+  way the level code does (`facts_of` in `operations/attribute_rules.py`):
+  a typed or multi-step operation has the credential kind in its
+  `credential` column, and an imported operation has it in its op class
+  (`class_credential`). The `credential` column of an imported operation
+  does not count;
 - a multi-step operation that registers a step list
   (`register_governed_subops`, read with `governed_subops_for`), unless
   the operation's own stored facts say no change and every step on its

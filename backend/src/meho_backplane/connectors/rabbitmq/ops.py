@@ -8,11 +8,13 @@ only**, that let an agent inspect a broker through ``call_operation``
 without reaching for ``rabbitmqctl`` or the management UI: cluster
 identity + health,
 messaging topology, live connectivity, cross-site shovel / federation
-topology, and the full broker definitions export. Every op is a single
-``GET`` against the ``/api`` surface — :class:`RabbitMqConnector`'s method
-gate guarantees no other verb reaches the wire. The ``rabbitmq.request``
-passthrough is the one op declared as a change: a GET of this API can
-change the broker. So it is the one op without the ``read-only`` tag.
+topology, and the full broker definitions export. Each of the 15 curated
+ops is a single ``GET`` against the ``/api`` surface. The
+``rabbitmq.request`` passthrough takes ``GET`` or ``HEAD``.
+:class:`RabbitMqConnector`'s method gate guarantees no other verb reaches
+the wire. The passthrough is the one op declared as a change: a GET of
+this API can change the broker. So it is the one op without the
+``read-only`` tag.
 
 Each op's ``tags`` carry the RabbitMQ **user tag** the broker user needs
 to read that surface (the second load-bearing nuance beside redaction):

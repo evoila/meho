@@ -675,6 +675,17 @@ async def test_a_reason_that_looks_like_a_secret_is_refused_and_not_stored() -> 
 # ---------------------------------------------------------------------------
 
 
+def test_the_take_off_text_lifts_only_what_the_mark_adds() -> None:
+    """The take-off removes only the mark's extra Admin need, not an operation's own rules.
+
+    A destructive operation on the target, for example a robot delete,
+    needs an Admin with or without the mark.
+    """
+    assert "the extra need for an Admin that the mark adds goes away" in UNMARK_CHANGE
+    assert "every operation keeps its own approval rules" in UNMARK_CHANGE
+    assert "no longer need an Admin" not in UNMARK_CHANGE
+
+
 @pytest.mark.parametrize(
     ("op_id", "change", "params"),
     [(_MARK, MARK_CHANGE, {}), (_UNMARK, UNMARK_CHANGE, {"reason": _REASON})],

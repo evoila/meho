@@ -178,8 +178,8 @@ MARK_CHANGE: Final[str] = (
     "credential, will need an Admin to approve it."
 )
 UNMARK_CHANGE: Final[str] = (
-    "On this target, a call that changes rights, or that stores or makes a "
-    "credential, will no longer need an Admin to approve it."
+    "On this target, the extra need for an Admin that the mark adds goes away; "
+    "every operation keeps its own approval rules."
 )
 
 #: What the preview says about bringing the earlier state back.

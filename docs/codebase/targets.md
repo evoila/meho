@@ -483,7 +483,9 @@ everything of the two operations by itself when it is imported.
   like a secret (`reason_refusal`) are refused before the call waits.
 - **The preview** names the target (id, name, product, `host`, `fqdn`),
   says what changes ("every call that changes rights, or that stores or
-  makes a credential, will need an Admin", or "will no longer need"), and
+  makes a credential, will need an Admin"; for a take-off: the extra need
+  for an Admin that the mark adds goes away, and every operation keeps its
+  own approval rules), and
   holds the "what else is affected" block (`blast_radius`). Under
   `target_now` it holds the target as it is at the request: name, product,
   `host`, `port`, `fqdn`, `tls_server_name` and the stored mark. Right

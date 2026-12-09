@@ -1245,20 +1245,61 @@ class RunnerTest(_RunsTheRunner, unittest.TestCase):
             self.assertTrue(line["expected"]["approvers"], line)
             self.assertEqual(line["got"]["approvers"], line["expected"]["approvers"])
 
+    def test_an_explain_line_expects_the_roles_of_the_plan_in_order(self) -> None:
+        _, _, _, lines = self.run_runner(edit=_no_params)
+        expected = {x["cell"]: x["expected"]["approvers"] for x in _waits(lines, "explain")}
+        every = ["Operator", "Admin", "Platform Admin"]
+        self.assertEqual(expected["default_policy:dangerous:person"], every)
+        self.assertEqual(expected["default_policy:destructive:person"], every[1:])
+        self.assertEqual(expected["default_policy:caution:service_agent"], every)
+
     def test_another_list_of_approvers_fails_the_explain_line(self) -> None:
-        self.install.approvers_echo = "MEHO-Readers"
+        self.install.approvers_echo = "Reader"
         code, _, _, lines = self.run_runner(edit=_no_params)
         self.assertEqual(code, 1)
         waits = _waits(lines, "explain")
         self.assertTrue(waits)
         for line in waits:
             self.assertEqual(line["result"], "fail", line)
-            self.assertEqual(line["got"]["approvers"], ["Readers"])
+            self.assertEqual(line["got"]["approvers"], ["Reader"])
             self.assertIn("who may approve: expected", line["note"])
         # The preview lines of the same cells compare no list, so they pass.
         previews = _waits(lines, "mcp_preview")
         self.assertTrue(previews)
         self.assertEqual({x["result"] for x in previews}, {"pass"})
+
+    def test_a_list_without_the_platform_admin_fails_the_explain_line(self) -> None:
+        self.install.approvers_without = "Platform Admin"
+        code, _, _, lines = self.run_runner(edit=_no_params)
+        self.assertEqual(code, 1)
+        waits = _waits(lines, "explain")
+        self.assertIn("default_policy:destructive:person", {x["cell"] for x in waits})
+        for line in waits:
+            self.assertEqual(line["result"], "fail", line)
+            self.assertEqual(line["expected"]["approvers"][-1], "Platform Admin")
+            self.assertEqual(line["got"]["approvers"], line["expected"]["approvers"][:-1])
+            self.assertIn("Admin", line["got"]["approvers"])
+            self.assertIn("who may approve: expected", line["note"])
+
+    def test_a_group_kind_in_place_of_a_role_fails_the_explain_line(self) -> None:
+        self.install.approvers_echo = "MEHO-Admins"
+        code, _, _, lines = self.run_runner(edit=_no_params)
+        self.assertEqual(code, 1)
+        waits = _waits(lines, "explain")
+        self.assertTrue(waits)
+        for line in waits:
+            self.assertEqual(line["result"], "fail", line)
+            self.assertEqual(line["got"]["approvers"], ["(str of length 11)"])
+
+    def test_the_roles_in_another_order_fail_the_explain_line(self) -> None:
+        self.install.approvers_reversed = True
+        code, _, _, lines = self.run_runner(edit=_no_params)
+        self.assertEqual(code, 1)
+        waits = _waits(lines, "explain")
+        self.assertTrue(waits)
+        for line in waits:
+            self.assertEqual(line["result"], "fail", line)
+            self.assertEqual(line["got"]["approvers"], line["expected"]["approvers"][::-1])
 
     def test_a_token_in_a_returned_list_is_hidden_in_the_summary_and_json(self) -> None:
         self.install.approvers_echo = SECRET

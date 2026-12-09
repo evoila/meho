@@ -146,13 +146,16 @@ def _answer_of(row: dict[str, Any], caller: str) -> str:
 
 
 def _approvers(plan: dict[str, Any], level: str, relation: str) -> list[str]:
-    """The group kinds that may approve a request at *level* with *relation*."""
-    kinds = {
-        GROUP_OF_ROLE[row["role"]]
-        for row in plan["approve"]
-        if row["level"] == level and row[relation] == "yes"
+    """The roles that may approve a request at *level* with *relation*, the lowest first.
+
+    The order is the order of the plan's ``roles``. Explain names the same
+    roles in the same order, and the runner compares the two lists as they
+    are.
+    """
+    allowed = {
+        row["role"] for row in plan["approve"] if row["level"] == level and row[relation] == "yes"
     }
-    return sorted(kinds)
+    return [role for role in plan["roles"] if role in allowed]
 
 
 def _expect(plan: dict[str, Any], level: str, caller: str, answer: str) -> dict[str, Any]:

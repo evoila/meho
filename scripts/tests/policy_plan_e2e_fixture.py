@@ -343,8 +343,12 @@ class FakeInstall:
         self.preview_status: dict[str, str] = {}
         #: The tenants of each login (default: the one made-up tenant).
         self.tenants: dict[str, set[str]] = {}
-        #: A value explain shows as the only approver group.
+        #: A value explain shows as the only role that may approve.
         self.approvers_echo = ""
+        #: A role explain leaves out of its list of who may approve.
+        self.approvers_without = ""
+        #: Explain names the roles in the other order: the highest first.
+        self.approvers_reversed = False
         #: The status every MCP preview answers with HTTP 200.
         self.mcp_preview_status = ""
         #: The lookup at the end shows the requests without their id.
@@ -744,7 +748,9 @@ class FakeInstall:
         answer = _answer(level, column)
         reply: dict[str, Any] = {"status": "ok", "answer": answer}
         if answer == "wait" and not self.no_approvers:
-            roles = self.approver_roles(level, column)
+            roles = [r for r in self.approver_roles(level, column) if r != self.approvers_without]
+            if self.approvers_reversed:
+                roles.reverse()
             if self.approvers_echo:
                 roles = [self.approvers_echo]
             reply["approvers"] = {"roles": roles, "rule": None}

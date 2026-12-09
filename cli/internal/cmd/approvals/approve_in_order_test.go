@@ -508,7 +508,8 @@ func TestInOrderHandoffExportQuestionSaysWhoRunsIt(t *testing.T) {
 	for _, want := range []string{
 		"Step 1 of 3 is dangerous. Approving it runs nothing. It runs once, when the person who asked " +
 			showValueStep + " (`/ui/secret-values/" + inOrderID(1) + "`).",
-		"Step 2 of 3 is dangerous. Approving it runs nothing. It runs once, when the person who asked " +
+		"Step 2 of 3 is dangerous. Approving it runs nothing. When a hosted agent run asked and " +
+			"still waits, it runs in that wait. Else it runs once, when the person who asked " +
 			"sends the call once more (" + callAgain + ").",
 	} {
 		if !strings.Contains(stderr, want) {
@@ -544,6 +545,7 @@ func TestInOrderRerunStopsAtAHandoffExportNotRunYet(t *testing.T) {
 	}
 	for _, want := range []string{
 		"approved earlier and not run yet",
+		"When a hosted agent run asked and still waits, it runs in that wait.",
 		"sends the call once more (`meho operation call <connector> <operation> --approval " + inOrderID(1) + "`)",
 		"approve the later steps by id",
 	} {

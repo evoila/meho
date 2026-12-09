@@ -74,7 +74,8 @@ func callAgainStepFor(id string) string {
 const requesterRunsHelp = "A request that shows secret values (reveal_secret) " +
 	"runs once, when the person who asked " + showValueStep + " (" + valuePagePath + "). " +
 	"A request whose answer only the caller gets (for example the export of a " +
-	"secret handoff) runs once, when the person who asked " + callAgainStep +
+	"secret handoff) runs in the wait of a hosted agent run that asked and " +
+	"still waits. Else it runs once, when the person who asked " + callAgainStep +
 	" (" + callAgainCommand + ")."
 
 // requesterStepFor says what the person who asked does to run the request
@@ -89,6 +90,22 @@ func requesterStepFor(id string, d *api.ApprovalRequestView) string {
 		return callAgainStepFor(id)
 	}
 	return ""
+}
+
+// requesterRunsFor says, in full sentences, who runs the request d with the
+// given id and how, in the words of the approve answer. It is "" when the
+// approve itself runs the request.
+func requesterRunsFor(id string, d *api.ApprovalRequestView) string {
+	step := requesterStepFor(id, d)
+	switch {
+	case step == "":
+		return ""
+	case d.RevealSecret != nil && *d.RevealSecret:
+		return "It runs once, when the person who asked " + step + "."
+	default:
+		return "When a hosted agent run asked and still waits, it runs in that wait. " +
+			"Else it runs once, when the person who asked " + step + "."
+	}
 }
 
 // requesterFetchNote says what happens after the approve of such a request.

@@ -446,10 +446,17 @@ async def _run_steps(
 
 
 def _requester_runs(row: ApprovalRequest) -> str:
-    """When a request that waits for the person who asked runs."""
+    """Who runs a request that waits for the person who asked, and how: full sentences.
+
+    The words are those of the approve answer
+    (:func:`~meho_backplane.operations.requester_run_text.approved_step`).
+    """
     if runs_when_called_again(row):
-        return "the person who asked sends the call once more"
-    return f"the person who asked {show_value_step_for(row)}"
+        return (
+            "When a hosted agent run asked and still waits, it runs in that wait. "
+            "Else it runs once, when the person who asked sends the call once more."
+        )
+    return f"It runs once, when the person who asked {show_value_step_for(row)}."
 
 
 def _settle_approved_step(step: _Step) -> None:
@@ -466,7 +473,7 @@ def _settle_approved_step(step: _Step) -> None:
         # has not happened yet.
         step.outcome, step.detail = (
             "stopped",
-            f"Approved earlier. It did not run yet: it runs when {_requester_runs(step.row)}. "
+            f"Approved earlier. It did not run yet. {_requester_runs(step.row)} "
             "The steps after it wait until then.",
         )
     elif (step.row.resume_result or {}).get("status") == AWAITING_APPROVAL:
@@ -525,7 +532,7 @@ async def _run_step(
         # value, so the steps after it must not run before it.
         step.outcome, step.detail = (
             "stopped",
-            f"Approved. It did not run yet: it runs when {_requester_runs(approved)}. "
+            f"Approved. It did not run yet. {_requester_runs(approved)} "
             "The steps after it wait until then.",
         )
     elif status == WAITING_FOR_REQUESTER:

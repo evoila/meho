@@ -238,13 +238,12 @@ func (r *inOrderRunner) runStep(ctx context.Context, item *api.ApprovalRequestVi
 		if item.ResultState != nil && *item.ResultState == api.ApprovalResultStateUncertain {
 			return &stepStop{detail: "approved earlier, but " + uncertainStopAdvice}
 		}
-		if requesterStep := requesterStepFor(step.ID, item); requesterStep != "" &&
+		if requesterRuns := requesterRunsFor(step.ID, item); requesterRuns != "" &&
 			item.ResultState != nil && *item.ResultState == api.ApprovalResultStateNotStarted {
 			return &stepStop{detail: fmt.Sprintf(
-				"approved earlier and not run yet. Approving it ran nothing: it runs "+
-					"only when the person who asked %s, "+
-					"and this run cannot go past it before that. To go on now, approve the later "+
-					"steps by id", requesterStep)}
+				"approved earlier and not run yet. Approving it ran nothing. %s "+
+					"This run cannot go past it before it runs. To go on now, approve the later "+
+					"steps by id", requesterRuns)}
 		}
 		if waitsForStepApproval(item) {
 			return &stepStop{detail: "approved earlier. " + stepWaitsStop}
@@ -409,8 +408,8 @@ func (r *inOrderRunner) confirm(ctx context.Context, item *api.ApprovalRequestVi
 		level = "of unknown risk level"
 	}
 	runs := "Approving it runs it at once."
-	if requesterStep := requesterStepFor(step.ID, detail); requesterStep != "" {
-		runs = "Approving it runs nothing. It runs once, when the person who asked " + requesterStep + "."
+	if requesterRuns := requesterRunsFor(step.ID, detail); requesterRuns != "" {
+		runs = "Approving it runs nothing. " + requesterRuns
 	}
 	showRequest(w, fmt.Sprintf("Step %d of %d is %s. %s", step.Step, r.total, output.SafeText(level), runs), detail)
 	if !askYes(r.in, w, fmt.Sprintf("Type yes to approve step %d and go on. Anything else stops here: ", step.Step)) {

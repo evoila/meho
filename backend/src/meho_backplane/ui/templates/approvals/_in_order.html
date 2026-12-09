@@ -34,7 +34,7 @@
     work_ref, steps (list of {step, request, safety_level, outcome, detail,
     right (ApproveRight | None), self_approval (str | None),
     requester_runs (str | None: set when approving the step runs nothing;
-    it says what the person who asked does to run it)}),
+    it says who runs it, and how)}),
     total, pending, started, warnings, waiting, waiting_context, stopped,
     next_refused (a step | None), unseen (list of steps),
     sign_in_url (str | None), approved_now,
@@ -72,7 +72,8 @@
         step runs nothing. A step that shows hidden values to the requester
         runs once, when the person who asked {{ show_value_step }}. A step
         whose answer only the caller gets (for example the export of a secret
-        handoff) runs once, when the person who asked sends the call once
+        handoff) runs in the wait of a hosted agent run that asked and still
+        waits. Else it runs once, when the person who asked sends the call once
         more. MEHO goes on only when the run was OK, or after such a step
         that only reads. It stops at the first step that fails or is refused,
         and at such a step that changes something. At a dangerous or
@@ -178,7 +179,7 @@
         <div class="min-w-0">
           <p class="font-semibold">
             Step {{ waiting.step }} of {{ total }} is {{ waiting.safety_level }}.
-            {% if waiting.requester_runs %}Approving it runs nothing. It runs once, when {{ waiting.requester_runs }}.{% else %}Approving it runs it at once.{% endif %}
+            {% if waiting.requester_runs %}Approving it runs nothing. {{ waiting.requester_runs }}{% else %}Approving it runs it at once.{% endif %}
           </p>
           {% if waiting_context.summary %}
             <p class="[overflow-wrap:anywhere]">{{ waiting_context.summary }}</p>

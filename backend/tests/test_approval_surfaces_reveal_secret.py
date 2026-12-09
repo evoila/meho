@@ -258,7 +258,8 @@ def test_in_order_window_marks_only_the_reveal_step() -> None:
         "Each approval runs the operation at once, with two exceptions. Approving such a "
         "step runs nothing. A step that shows hidden values to the requester runs once, "
         f"when the person who asked {SHOW_VALUE_STEP}. A step whose answer only the caller "
-        "gets (for example the export of a secret handoff) runs once, when the person who "
+        "gets (for example the export of a secret handoff) runs in the wait of a hosted "
+        "agent run that asked and still waits. Else it runs once, when the person who "
         "asked sends the call once more."
     ) in opening
     assert "Each approval runs the operation at once. MEHO goes on" not in opening

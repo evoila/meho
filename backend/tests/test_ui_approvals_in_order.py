@@ -937,9 +937,10 @@ def test_the_question_at_a_dangerous_reveal_step_does_not_say_it_runs_at_once() 
 
 
 def test_the_question_at_a_dangerous_handoff_export_says_who_runs_it() -> None:
-    """Approving the export of a secret handoff runs nothing: the person who
-    asked sends the call once more. The question says so, like the question
-    of a step that shows hidden values (the test above)."""
+    """Approving the export of a secret handoff runs nothing. The question
+    names both ways it runs, in the words of the approve answer: a waiting
+    hosted agent run goes on in its wait; any other requester sends the call
+    once more."""
     assert has_caller_only_fields("secret.handoff.export")
     session_id = _session()
     s1 = _seed(1, "dangerous", op_id="secret.handoff.export")
@@ -951,8 +952,9 @@ def test_the_question_at_a_dangerous_handoff_export_says_who_runs_it() -> None:
     assert 'data-approval-in-order-waiting="1"' in first
     assert "Step 1 of 2 is dangerous." in first
     assert (
-        "Approving it runs nothing. It runs once, when the person who asked "
-        "sends the call once more."
+        "Approving it runs nothing. When a hosted agent run asked and still waits, "
+        "it runs in that wait. Else it runs once, when the person who asked sends "
+        "the call once more."
     ) in first
     assert "Approving it runs it at once." not in first
     # The export shows no hidden value, so the question names no value page.
@@ -964,7 +966,11 @@ def test_the_question_at_a_dangerous_handoff_export_says_who_runs_it() -> None:
     second = html.unescape(_post(session_id, resume, confirm_id=str(s1)).text)
 
     assert 'data-approval-in-order-stopped="1"' in second
-    assert "it runs when the person who asked sends the call once more." in second
+    assert (
+        "It did not run yet. When a hosted agent run asked and still waits, it runs "
+        "in that wait. Else it runs once, when the person who asked sends the call "
+        "once more."
+    ) in second
     assert [_request_status(r) for r in (s1, s2)] == ["approved", "pending"]
 
 
@@ -980,7 +986,7 @@ def test_a_write_reveal_waiting_for_the_requester_stops_the_run() -> None:
 
     assert 'data-approval-in-order-stopped="1"' in response.text
     assert "The steps after it wait until then" in response.text
-    assert f"it runs when {_value_page_step(s1)}." in html.unescape(response.text)
+    assert f"It runs once, when {_value_page_step(s1)}." in html.unescape(response.text)
     assert _request_status(s1) == "approved"
     assert _request_status(s2) == "pending"
     assert resume.await_count == 1
@@ -1016,7 +1022,7 @@ def test_an_earlier_approved_reveal_not_yet_fetched_stops_with_a_clear_message()
 
     assert 'data-approval-in-order-stopped="1"' in response.text
     assert "Approved earlier. It did not run yet" in response.text
-    assert f"it runs when {_value_page_step(s1)}." in html.unescape(response.text)
+    assert f"It runs once, when {_value_page_step(s1)}." in html.unescape(response.text)
     assert "did not end OK" not in response.text
     assert _request_status(s2) == "pending"
     resume.assert_not_awaited()

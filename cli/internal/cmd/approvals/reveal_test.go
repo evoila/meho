@@ -88,11 +88,12 @@ func TestApproveHelpSaysWhenASecretValueRequestRuns(t *testing.T) {
 
 // TestApproveHelpSaysWhenAHandoffExportRuns: the help of approve also names
 // the request whose answer only the caller gets (for example the export of
-// a secret handoff). Approving it runs nothing: the person who asked sends
-// the call once more.
+// a secret handoff). Approving it runs nothing: a waiting hosted agent run
+// goes on in its wait, and any other requester sends the call once more.
 func TestApproveHelpSaysWhenAHandoffExportRuns(t *testing.T) {
 	want := "A request whose answer only the caller gets (for example the export of a secret handoff) " +
-		"runs once, when the person who asked sends the call once more " +
+		"runs in the wait of a hosted agent run that asked and still waits. " +
+		"Else it runs once, when the person who asked sends the call once more " +
 		"(`meho operation call <connector> <operation> --approval <id>`)."
 	for name, text := range map[string]string{"--in-order": inOrderHelp, "--wait": approveWaitHelp} {
 		if !strings.Contains(text, want) {
@@ -124,6 +125,30 @@ func TestRequesterStepForNamesTheWayOfTheRequest(t *testing.T) {
 		if got := requesterStepFor(stubID, d); got != "" {
 			t.Errorf("%s: the approve runs this request, so there is no step; got %q", name, got)
 		}
+	}
+}
+
+// TestRequesterRunsForNamesBothWaysOfAHandoffExport: the sentence before
+// a step whose answer only the caller gets names both ways it runs, in the
+// words of the approve answer. A request that shows secret values names
+// its value page, and any other request has no sentence.
+func TestRequesterRunsForNamesBothWaysOfAHandoffExport(t *testing.T) {
+	yes, no := true, false
+	export := requesterRunsFor(stubID, &api.ApprovalRequestView{RevealSecret: &no, WaitsForRequester: &yes})
+	for _, want := range []string{
+		"When a hosted agent run asked and still waits, it runs in that wait.",
+		"Else it runs once, when the person who asked " + callAgainStepFor(stubID) + ".",
+	} {
+		if !strings.Contains(export, want) {
+			t.Errorf("a handoff export must say %q; got %q", want, export)
+		}
+	}
+	reveal := requesterRunsFor(stubID, &api.ApprovalRequestView{RevealSecret: &yes, WaitsForRequester: &yes})
+	if reveal != "It runs once, when the person who asked "+showValueStepFor(stubID)+"." {
+		t.Errorf("a request that shows secret values: got %q", reveal)
+	}
+	if got := requesterRunsFor(stubID, &api.ApprovalRequestView{RevealSecret: &no, WaitsForRequester: &no}); got != "" {
+		t.Errorf("the approve runs this request, so there is no sentence; got %q", got)
 	}
 }
 

@@ -13,21 +13,29 @@ checks the file with one rule per kind of value
 (:func:`_check_no_install_values`):
 
 * A key named as a secret field of the connector (its stored secret field
-  names), anywhere in the file at any depth.
+  names), checked by one walk over every key of the file at every depth,
+  the format's own field names too. A name counts exactly as stored, and
+  also in its form of letters and digits when that form is not empty
+  (:func:`_is_secret_field`).
 * The unique values of the install: the addresses of the API files, the
   tenant id, the ids and secret paths of the tenant's targets, and the
   login ids of the tenant's people and of the install rows of the
   connector, in any string or key of the file, in upper or lower case. A
   value that is a UUID or has at least :data:`_LONG_VALUE` characters
   counts as plain text, whatever stands next to it. A shorter one counts
-  as a whole word: only a letter or a digit next to it joins it to a
-  longer word, so ``/tenant-<id>`` holds it.
+  as a whole word: only a letter or a digit next to it, in any script,
+  joins it to a longer word, so ``/tenant-<id>`` holds it and ``mañana``
+  does not hold ``ana``.
 * The names of the tenant's targets, in the free texts only, as whole
   words.
 * What looks like a credential, in every field of the file: every text at
   any depth passes :func:`~meho_backplane.kb.secret_check.find_secret`
   (the check of an exported knowledge page), and every field as a whole
-  passes MEHO's rule for secret-named fields.
+  passes MEHO's rule for secret-named fields. An attribute of an
+  operation whose value is one the format defines for it
+  (:class:`~meho_backplane.operations.attribute_rules.OperationFacts`, for
+  example ``"credential": "write"``) is not a credential; any other value
+  there is checked like any text.
 
 A hit stops the export (:class:`InstallValueInTextError`); MEHO never
 changes the text itself.
@@ -47,13 +55,16 @@ sorted, and the file holds no time of the export. The format is in
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import re
+import types
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hints
 from uuid import UUID
 
 from sqlalchemy import and_, or_, select, text
@@ -70,6 +81,7 @@ from meho_backplane.db.models import (
     TenantPolicy,
 )
 from meho_backplane.kb.secret_check import find_secret
+from meho_backplane.operations.attribute_rules import OperationFacts
 from meho_backplane.operations.ingest._internals import ConnectorScope
 from meho_backplane.operations.ingest.group_attributes import stored_answers
 from meho_backplane.operations.ingest.spec_provenance import load_spec_provenance
@@ -142,12 +154,13 @@ LEFT_OUT_AGENT_INSTRUCTIONS: Final[str] = "llm_instructions: needs the Admin rol
 # be the first statement of the transaction.
 _ONE_SNAPSHOT_SQL = text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
 
-# A target name counts only as a whole word: no letter, digit, ``_`` or ``-`` next to it.
-_BEFORE: Final[str] = r"(?<![A-Za-z0-9_-])"
-_AFTER: Final[str] = r"(?![A-Za-z0-9_-])"
-# A short unique value counts as a whole word: no letter or digit next to it.
-_SHORT_BEFORE: Final[str] = r"(?<![A-Za-z0-9])"
-_SHORT_AFTER: Final[str] = r"(?![A-Za-z0-9])"
+# A target name counts only as a whole word: no letter or digit of any script, no ``_``
+# and no ``-`` next to it (``\w`` of a text pattern is a Unicode letter, digit or ``_``).
+_BEFORE: Final[str] = r"(?<![\w-])"
+_AFTER: Final[str] = r"(?![\w-])"
+# A short unique value counts as a whole word: no letter or digit of any script next to it.
+_SHORT_BEFORE: Final[str] = r"(?<![^\W_])"
+_SHORT_AFTER: Final[str] = r"(?![^\W_])"
 #: A unique value with at least this many characters counts as plain text inside any string.
 _LONG_VALUE: Final[int] = 16
 
@@ -171,18 +184,28 @@ class InstallValueInTextError(ValueError):
     """A text the export would write holds a value of this install or a credential.
 
     *where* is always the place in the file (``operation 3 of the file``,
-    ``group 2 of the file``, ``the connector part of the file``), never a
-    path, a key or a text of the file. *field* is the top-level field of that
-    place (``llm_instructions``), *kind* what was found (``an API file
-    address``). Neither the value nor a key inside the field is in the
-    message.
+    ``group 2 of the file``, ``the connector part of the file``, ``the
+    file``), never a path, a key or a text of the file. *field* is the
+    top-level field of that place (``llm_instructions``), *kind* what was
+    found (``an API file address``). Neither the value nor a key inside the
+    field is in the message. *field* is ``None`` when the key that holds the
+    value is that field's own name: then the message names no field, so it
+    never repeats a secret field name.
     """
 
-    def __init__(self, *, where: str, field: str, kind: str) -> None:
-        super().__init__(
-            f"The text {field} of {where} holds {kind}, which a setup file must not carry. "
-            "Correct the text and export again."
-        )
+    def __init__(self, *, where: str, field: str | None, kind: str) -> None:
+        if field is None:
+            message = (
+                f"In {where}, a field name is a secret field name of the connector, which a "
+                "setup file must not carry. "
+                "Correct the secret field names of the connector and export again."
+            )
+        else:
+            message = (
+                f"The text {field} of {where} holds {kind}, which a setup file must not carry. "
+                "Correct the text and export again."
+            )
+        super().__init__(message)
         self.where = where
         self.field = field
         self.kind = kind
@@ -403,12 +426,24 @@ async def _login_ids(session: AsyncSession, tenants: set[UUID], scope: Connector
 
 
 def _name_form(name: str) -> str:
-    """*name* in the form the secret field rule compares: letters and digits, lower case."""
+    """*name* in the letters-and-digits form of the secret field rule, lower case."""
     return "".join(c for c in name.casefold() if c.isalnum())
 
 
+def _is_secret_field(key: str, names: set[str], forms: set[str]) -> bool:
+    """True when *key* is one of the secret field *names*.
+
+    A key counts when it is a name exactly as stored, or when its
+    letters-and-digits form is not empty and is the form of a name
+    (*forms*). A name with no letter or digit, such as ``_``, counts by its
+    exact spelling only.
+    """
+    form = _name_form(key)
+    return key in names or (bool(form) and form in forms)
+
+
 async def _secret_field_names(session: AsyncSession, scope: ConnectorScope) -> set[str]:
-    """The secret field names the connector of *scope* stores, in :func:`_name_form`.
+    """The secret field names the connector of *scope* stores, exactly as stored.
 
     They come from the login setup of the connector (its scope row and the
     install row of the same product, version and implementation) and from
@@ -443,7 +478,7 @@ async def _secret_field_names(session: AsyncSession, scope: ConnectorScope) -> s
             listed = payload.get(key)
             if isinstance(listed, list):
                 names.update(f for f in listed if isinstance(f, str))
-    return {form for form in (_name_form(n) for n in names) if form}
+    return names
 
 
 async def _install_values(
@@ -485,15 +520,98 @@ def _texts(value: object) -> Iterable[str]:
             yield from _texts(inner)
 
 
-def _keys(value: object) -> Iterable[str]:
-    """Each key of a map inside *value*, at any depth."""
+def _key_paths(value: object, path: tuple[Any, ...] = ()) -> Iterable[tuple[tuple[Any, ...], str]]:
+    """Each key of a map inside *value* at any depth, with the path of the map that holds it."""
     if isinstance(value, Mapping):
         for key, inner in value.items():
-            yield str(key)
-            yield from _keys(inner)
+            yield path, str(key)
+            yield from _key_paths(inner, (*path, key))
     elif isinstance(value, list | tuple):
-        for inner in value:
-            yield from _keys(inner)
+        for index, inner in enumerate(value):
+            yield from _key_paths(inner, (*path, index))
+
+
+def _key_place(path: tuple[Any, ...]) -> tuple[str, str | None]:
+    """The place of the file and the top-level field of a key whose map sits at *path*.
+
+    A group or an operation is named by its number. The field is ``None``
+    for a key that is the field's own name (the key of a top part of the
+    file, or of a group or an operation).
+    """
+    if not path:
+        return "the file", None
+    section = str(path[0])
+    if section in ("groups", "operations") and len(path) >= 2 and isinstance(path[1], int):
+        label = "group" if section == "groups" else "operation"
+        field = str(path[2]) if len(path) >= 3 else None
+        return f"{label} {path[1] + 1} of the file", field
+    return f"the {section} part of the file", section
+
+
+def _check_no_secret_field_keys(content: Mapping[str, Any], names: set[str]) -> None:
+    """Raise :class:`InstallValueInTextError` for the first key named as a secret field.
+
+    One walk over every key of the file at every depth: the keys inside a
+    text such as the agent instructions, and the format's own field names
+    of the groups, the operations and the other parts of the file.
+    """
+    forms = {form for form in (_name_form(n) for n in names) if form}
+    for path, key in _key_paths(content):
+        if _is_secret_field(key, names, forms):
+            where, field = _key_place(path)
+            raise InstallValueInTextError(where=where, field=field, kind=KIND_SECRET_FIELD)
+
+
+def _allowed_values(facts: type) -> dict[str, tuple[object, ...]]:
+    """For each field of the dataclass *facts*, the values its type allows.
+
+    The values come from the type of the field: each value of a
+    ``Literal``, ``True`` and ``False`` for ``bool``, and ``None`` for an
+    optional field.
+    """
+    hints = get_type_hints(facts)
+    allowed: dict[str, tuple[object, ...]] = {}
+    for field in dataclasses.fields(facts):
+        values: list[object] = []
+        pending = [hints[field.name]]
+        while pending:
+            hint = pending.pop()
+            origin = get_origin(hint)
+            if origin is Literal:
+                values.extend(get_args(hint))
+            elif origin in (Union, types.UnionType):
+                pending.extend(get_args(hint))
+            elif hint is bool:
+                values.extend((True, False))
+            elif hint is type(None):
+                values.append(None)
+        allowed[field.name] = tuple(values)
+    return allowed
+
+
+#: The values the format defines for the attributes of an operation, from the
+#: class that defines the nine attributes.
+_ATTRIBUTE_VALUES: Final[dict[str, tuple[object, ...]]] = _allowed_values(OperationFacts)
+
+
+def _is_allowed(value: object, allowed: tuple[object, ...]) -> bool:
+    return any(type(value) is type(a) and value == a for a in allowed)
+
+
+def _without_format_values(field: str, value: object) -> object:
+    """*value* of *field* without the attributes whose value the format defines.
+
+    An attribute such as ``"credential": "write"`` is a value of the format,
+    not a credential. An attribute with any other value stays and is checked
+    like any text.
+    """
+    if field != "attributes" or not isinstance(value, Mapping):
+        return value
+    return {
+        key: inner
+        for key, inner in value.items()
+        if not (key in _ATTRIBUTE_VALUES and _is_allowed(inner, _ATTRIBUTE_VALUES[key]))
+    }
 
 
 #: The free texts of a group and of an operation: all four kinds of value are checked.
@@ -511,9 +629,14 @@ _Patterns = Sequence[tuple[re.Pattern[str], str]]
 
 
 def _found_kind(text: str, patterns: _Patterns) -> str | None:
-    """What *text* holds that a setup file must not carry, or ``None``."""
+    """What *text* holds that a setup file must not carry, or ``None``.
+
+    The values are looked for in the composed form of the text (NFC), so a
+    letter written with a separate accent mark is one letter next to a value.
+    """
+    composed = unicodedata.normalize("NFC", text)
     for pattern, kind in patterns:
-        if pattern.search(text):
+        if pattern.search(composed):
             return kind
     return KIND_CREDENTIAL if find_secret(text) is not None else None
 
@@ -523,19 +646,16 @@ def _field_kind(
     *,
     unique: _Patterns,
     names: _Patterns,
-    secret_fields: set[str],
     free_text: bool,
 ) -> str | None:
     """What the field *value* holds that a setup file must not carry, or ``None``.
 
-    Every field: a key named as a secret field of the connector, the unique
-    values of the install inside any text or key, a credential in any text,
-    and MEHO's rule for secret-named fields on the whole value (so
-    ``{"password": "..."}`` counts although neither its key nor its value
-    does alone). A free text also: the names of targets as whole words.
+    Every field: the unique values of the install inside any text or key, a
+    credential in any text, and MEHO's rule for secret-named fields on the
+    whole value (so ``{"password": "..."}`` counts although neither its key
+    nor its value does alone). A free text also: the names of targets as
+    whole words.
     """
-    if any(_name_form(key) in secret_fields for key in _keys(value)):
-        return KIND_SECRET_FIELD
     patterns = [*unique, *names] if free_text else list(unique)
     for found in _texts(value):
         kind = _found_kind(found, patterns)
@@ -566,9 +686,10 @@ def _is_uuid(value: str) -> bool:
 
 def _unique_pattern(value: str) -> str:
     """The pattern of a unique value: plain text when long or a UUID, else a whole word."""
+    escaped = re.escape(unicodedata.normalize("NFC", value))
     if _is_uuid(value) or len(value) >= _LONG_VALUE:
-        return re.escape(value)
-    return _SHORT_BEFORE + re.escape(value) + _SHORT_AFTER
+        return escaped
+    return _SHORT_BEFORE + escaped + _SHORT_AFTER
 
 
 def _check_no_install_values(
@@ -576,20 +697,28 @@ def _check_no_install_values(
 ) -> None:
     """Raise :class:`InstallValueInTextError` for the first field that holds what it must not.
 
-    One rule per kind of value (see the module text). A target name counts
+    One rule per kind of value (see the module text). The keys of the whole
+    file are checked first, in one walk (:func:`_check_no_secret_field_keys`).
+    *secret_fields* are the secret field names exactly as stored. A target name counts
     only as a whole word and only in a free text: a path segment or a key
     such as ``vcenter`` comes from the API file and is often also the name
     of a target. Every other value of the install counts inside any string,
     as :func:`_unique_pattern` says. The refusal names the place by its number and the
     field, never a path, a key or a text of the file.
     """
+    _check_no_secret_field_keys(content, set(secret_fields))
     unique = [
         (re.compile(_unique_pattern(value), re.IGNORECASE), kind)
         for value, kind in values
         if kind != _KIND_TARGET_NAME
     ]
     names = [
-        (re.compile(_BEFORE + re.escape(value) + _AFTER, re.IGNORECASE), kind)
+        (
+            re.compile(
+                _BEFORE + re.escape(unicodedata.normalize("NFC", value)) + _AFTER, re.IGNORECASE
+            ),
+            kind,
+        )
         for value, kind in values
         if kind == _KIND_TARGET_NAME
     ]
@@ -597,10 +726,9 @@ def _check_no_install_values(
         # The key of a group and the path of an operation first, then the other fields.
         for field in sorted(item, key=lambda name: (name not in _NAME_FIELDS, name)):
             kind = _field_kind(
-                item[field],
+                _without_format_values(field, item[field]),
                 unique=unique,
                 names=names,
-                secret_fields=secret_fields,
                 free_text=field in free_texts,
             )
             if kind is not None:

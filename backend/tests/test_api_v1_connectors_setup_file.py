@@ -39,8 +39,10 @@ from meho_backplane.db.models import (
     TenantPolicy,
 )
 from meho_backplane.middleware import RequestContextMiddleware
+from meho_backplane.operations.ingest.group_attributes import stored_answers
 from meho_backplane.operations.ingest.imported_groups import imported_counts
 from meho_backplane.operations.ingest.setup_file import (
+    KIND_SECRET_FIELD,
     InstallValueInTextError,
     _check_no_install_values,
     setup_file_name,
@@ -1165,6 +1167,212 @@ async def test_a_credential_in_any_field_of_the_file_stops_the_export(client: Te
             _check_no_install_values(_with(content, path, planted), [], set())
         assert refused.value.kind == "what looks like a credential", path
         assert credential.split()[1] not in str(refused.value), path
+
+
+def _maps(value: Any, path: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+    """The place of every map of the file, the whole file too."""
+    found = [path] if isinstance(value, dict) else []
+    if isinstance(value, dict):
+        found += [p for key, inner in value.items() for p in _maps(inner, (*path, key))]
+    elif isinstance(value, list):
+        found += [p for index, inner in enumerate(value) for p in _maps(inner, (*path, index))]
+    return found
+
+
+def _keys_of(value: Any) -> set[str]:
+    """Every key of the file at every depth."""
+    if isinstance(value, dict):
+        return set(value) | {k for inner in value.values() for k in _keys_of(inner)}
+    if isinstance(value, list):
+        return {k for inner in value for k in _keys_of(inner)}
+    return set()
+
+
+def _with_key(content: Any, path: tuple[Any, ...], key: str, value: str) -> Any:
+    changed = copy.deepcopy(content)
+    node = changed
+    for step in path:
+        node = node[step]
+    node[key] = value
+    return changed
+
+
+#: Stored secret field names: only signs, mixed case and signs, and other scripts.
+_STORED_NAMES = ["_", "-", "__", "Access-Code", "access_code", "пароль", "Schlüssel"]
+#: For each stored name, keys that are the same name in another form.
+_SAME_NAME = {"Access-Code": ["ACCESS_CODE", "access code"], "Schlüssel": ["SCHLÜSSEL"]}
+
+
+@pytest.mark.asyncio
+async def test_a_stored_secret_field_name_as_a_key_anywhere_in_the_file_is_refused(
+    client: TestClient,
+) -> None:
+    """Generated: each stored name, planted as a key in every map of a whole file, is refused.
+
+    The refusal names the place by its number and holds neither the name nor the value.
+    """
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    content = _get(client, tenant_id=tenant, role="tenant_admin").json()
+    places = _maps(content)
+    assert len(places) > 15
+    value = "".join(["plain", "-", "word", "-", "77"])
+    for name in _STORED_NAMES:
+        for written in [name, *_SAME_NAME.get(name, [])]:
+            for path in places:
+                planted = _with_key(content, path, written, value)
+                with pytest.raises(InstallValueInTextError) as refused:
+                    _check_no_install_values(planted, [], {name})
+                assert refused.value.kind == KIND_SECRET_FIELD, (name, written, path)
+                said = str(refused.value)
+                assert value not in said, path
+                assert refused.value.field != written, path
+                if len(written) > 2:
+                    assert written.casefold() not in said.casefold(), (written, path)
+    # A name of signs only counts by its exact spelling: ``__`` is not ``_``.
+    _check_no_install_values(_with_key(content, ("operations", 0), "__", value), [], {"_"})
+
+
+@pytest.mark.asyncio
+async def test_each_field_name_of_the_format_as_a_stored_secret_field_is_refused(
+    client: TestClient,
+) -> None:
+    """Generated: every key of a whole file, named as a secret field, stops the export."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    content = _get(client, tenant_id=tenant, role="tenant_admin").json()
+    names = _keys_of(content)
+    assert {"custom_description", "llm_instructions", "credential", "format"} <= names
+    _check_no_install_values(content, [], set())
+    for name in sorted(names):
+        with pytest.raises(InstallValueInTextError) as refused:
+            _check_no_install_values(content, [], {name})
+        assert refused.value.kind == KIND_SECRET_FIELD, name
+        assert refused.value.field != name, name
+
+
+@pytest.mark.asyncio
+async def test_a_secret_field_named_only_with_signs_stops_the_export(client: TestClient) -> None:
+    """The import takes ``_`` as a secret field name; guidance uses it as a key."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    value = "".join(["plain", "-", "word", "-", "52"])
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(IngestedAuthProfile)
+            .where(IngestedAuthProfile.tenant_id == tenant)
+            .values(secret_fields=["_"])
+        )
+        await session.commit()
+    await _set_description(tenant, "GET:/items", llm_instructions={"steps": [{"_": value}]})
+
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "llm_instructions", KIND_SECRET_FIELD
+    )
+    _holds_none(response, value, "/items")
+
+
+@pytest.mark.asyncio
+async def test_a_field_of_the_format_named_as_a_secret_field_stops_the_export(
+    client: TestClient,
+) -> None:
+    """``custom_description`` is a secret field of the connector: the key is refused, also empty."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(IngestedAuthProfile)
+            .where(IngestedAuthProfile.tenant_id == tenant)
+            .values(secret_fields=["custom_description"])
+        )
+        await session.commit()
+    await _set_description(tenant, "GET:/items", custom_description=None)
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == (
+        "In operation 1 of the file, a field name is a secret field name of the connector, "
+        "which a setup file must not carry. Correct the secret field names of the connector "
+        "and export again."
+    )
+    _holds_none(response, "custom_description", "/items")
+
+
+@pytest.mark.asyncio
+async def test_a_connector_with_an_operation_of_each_credential_class_exports(
+    client: TestClient,
+) -> None:
+    """The format's own credential values are no credential: ``"credential": "write"`` exports."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    classes = {
+        "GET:/items": "credential_read",
+        "POST:/items/create": "credential_write",
+        "DELETE:/items/purge": "credential_mint",
+        "GET:/loose": "credential_use",
+    }
+    for op_id, op_class in classes.items():
+        await _set_description(tenant, op_id, op_class=op_class)
+    async with get_sessionmaker()() as session:
+        rows = (
+            await session.execute(
+                select(EndpointDescriptor).where(
+                    EndpointDescriptor.tenant_id == tenant,
+                    EndpointDescriptor.source_kind == "ingested",
+                )
+            )
+        ).scalars()
+        expected = {(row.method, row.path): stored_answers(row)["credential"] for row in rows}
+    assert {"write", "mint", "use"} <= set(expected.values())
+
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    assert response.status_code == 200, response.text
+    found = {key: op["attributes"]["credential"] for key, op in _by_path(response.json()).items()}
+    assert found == expected
+
+    content = response.json()
+    content["operations"][0]["attributes"]["credential"] = "".join(["plain", "-", "41"])
+    with pytest.raises(InstallValueInTextError) as refused:
+        _check_no_install_values(content, [], set())
+    assert refused.value.kind == "what looks like a credential"
+
+
+#: Letters and digits of other scripts, and a letter written with a separate accent mark.
+_OTHER_SCRIPTS = ["ñ", "é", "ß", "ж", "λ", "日", "ك", "٣", "७", "n\u0303"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("letter", _OTHER_SCRIPTS, ids=[ascii(c) for c in _OTHER_SCRIPTS])
+async def test_a_short_login_id_inside_a_word_of_another_script_does_not_stop_the_export(
+    client: TestClient, letter: str
+) -> None:
+    """Generated: ``ana`` inside ``mañana``, and a short id next to letters of other scripts."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    async with get_sessionmaker()() as session:
+        session.add(
+            AuditLog(
+                tenant_id=tenant,
+                operator_sub="ana",
+                method="GET",
+                path="/api/v1/example",
+                status_code=200,
+            )
+        )
+        await session.commit()
+    text = f"Ma{letter}ana and {letter}{_SHORT_LOGIN}{letter} both."
+    await _set_description(tenant, "GET:/items", custom_description=text)
+
+    response = _get(client, tenant_id=tenant)
+
+    assert response.status_code == 200, response.text
+    await _set_description(tenant, "GET:/items", custom_description="Ask ana first.")
+    assert _refusal(_get(client, tenant_id=tenant)) == _said(
+        "operation 1 of the file", "custom_description", "the login id of a person"
+    )
 
 
 async def _set_policy(tenant: uuid.UUID, classifications: list[dict[str, Any]]) -> None:

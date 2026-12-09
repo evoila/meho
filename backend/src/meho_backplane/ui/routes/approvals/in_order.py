@@ -143,6 +143,7 @@ from meho_backplane.ui.routes.approvals.render import (
     set_csrf_cookie,
 )
 from meho_backplane.ui.routes.approvals.sign_in import sign_in_url, web_sign_in_level
+from meho_backplane.ui.routes.approvals.touch_attempts import failed_start_note
 from meho_backplane.ui.routes.work_ref_form import (
     filter_work_ref,
     mark_work_ref_refused,
@@ -555,6 +556,9 @@ async def _approve_step(
             decision="approved",
             reason=reason,
             session_id=session_id,
+            # A passkey touch of this step that could not start in the
+            # approval window goes on the audit row of this approve too.
+            amend_auth=failed_start_note(session_id, step.row.id, tenant_id=operator.tenant_id),
         )
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)

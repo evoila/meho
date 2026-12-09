@@ -2435,8 +2435,10 @@ single-line edit.
   (check-and-set; only sent when explicitly passed). `delete` takes
   `--versions 3,4,5` (parsed client-side to `[]int` so a bad value is
   an argv error, not a backend schema-rejection round-trip). `read`
-  replaces the consumer's `_secret-read.sh secret/<mount>/<path>`
-  wrapper.
+  returns the key names and the version of the secret. Every value is
+  hidden as `[REDACTED:secret_value]`: MEHO shows a secret value only
+  in the web console
+  ([redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-for-people-and-service-principals)).
 - `meho vault sys health|seal-status|mounts-list|auth-list` — read-
   only diagnostics (`vault.sys.*`, G3.3-T2 #546). No args, no params.
 - `meho vault auth userpass-list|userpass-read <user>|approle-list|approle-read <role>`

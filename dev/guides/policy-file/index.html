@@ -2630,6 +2630,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#what-a-category-is" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What a category is
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#who-approves-routing" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3432,6 +3443,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#what-a-category-is" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What a category is
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#who-approves-routing" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3692,13 +3714,58 @@ tenant's own file cannot set <code>taxonomy.default</code>.</p>
 <li>An entry sets one or more of: <code>category</code>, <code>labels</code>, <code>risk</code>
   (<code>safe</code>, <code>caution</code>, <code>dangerous</code>, <code>destructive</code>) and <code>always_wait</code>.</li>
 <li>Since release 0.50, <code>risk</code> and <code>always_wait</code> no longer decide whether a
-  call runs or waits. The decision reads only the parts <code>agents</code>,
-  <code>limits</code> and <code>approvals</code>. To raise the level of an operation, make a
-  raise for it (<code>meho connector edit-op</code>). To make it wait on every call,
-  name it under <code>approvals.operations</code>.</li>
+  call runs or waits. One kind of operation is the exception: see
+  <a href="#what-a-category-is">What a category is</a>. The decision reads only the
+  parts <code>agents</code>, <code>limits</code> and <code>approvals</code>. To raise the level of an
+  operation, make a raise for it (<code>meho connector edit-op</code>). To make it
+  wait on every direct call, name it under <code>approvals.operations</code>.</li>
 <li><code>labels</code> follow the same rules as a single label change: at most 32
   labels, a key of 1 to 63 characters, a value of 1 to 255 characters.</li>
 </ul>
+<h2 id="what-a-category-is">What a category is<a class="headerlink" href="#what-a-category-is" title="Permanent link">&para;</a></h2>
+<p>A category is a name for the area of work of an operation, for example
+<code>network</code> or <code>storage</code>. An operation that no entry gives a category has
+the default category. The install's file can set it with
+<code>taxonomy.default</code>. The built-in value is <code>other</code>.</p>
+<p>MEHO uses a category for three things:</p>
+<ul>
+<li><strong>Who may approve.</strong> A <code>routing</code> entry can match on a category. So the
+  category helps to decide who may approve a change that waits (see
+  <a href="#who-approves-routing">Who approves: routing</a>). The install's routing
+  is checked with the category that the install's file alone gives the
+  operation.</li>
+<li><strong>What an agent sees.</strong> An agent sees the category and the labels in a
+  <code>search_operations</code> hit and in the call contract of an operation.</li>
+<li><strong>What a person sees.</strong> A person sees the category on an approval
+  request.</li>
+</ul>
+<p>A category never does these two things:</p>
+<ul>
+<li>It never raises or lowers a risk level.</li>
+<li>It never decides by itself whether a call runs or waits.</li>
+</ul>
+<p>Since release 0.50, the risk level of a call starts from two things: the
+level of the operation in MEHO's code, and the stored raises
+(<code>meho connector edit-op</code>). Two more things can raise it further:</p>
+<ul>
+<li>the target, for example a target marked high risk;</li>
+<li>the steps of a multi-step operation.</li>
+</ul>
+<p>MEHO skips the <code>risk</code> key of a classification entry when it works out
+this level. So a <code>risk</code> in an entry is no sure way to make a call wait.
+To make every direct call of an operation wait, name the operation under
+<code>approvals.operations</code>. A direct call is a call of the operation itself,
+not a step of a multi-step operation.
+<a href="#stricter-approvals">Stricter approvals</a> says what holds for a step.</p>
+<p>For one kind of operation, an entry can still make a call wait: an
+operation that leaves out a fact. Its code does not state one of the
+nine safety facts of an operation, for example whether it deletes
+something. An entry with <code>risk: destructive</code> or <code>always_wait: true</code>
+gives such an operation the approval mark. MEHO then counts each call of
+it at least as <code>dangerous</code>. So the call waits like a <code>dangerous</code> call.</p>
+<p>A <code>bindings</code> entry also has <code>categories</code> (see
+<a href="#which-login-group-is-which-team">Which login group is which team</a>).
+MEHO stores them, but it does not read them yet.</p>
 <h2 id="who-approves-routing">Who approves: routing<a class="headerlink" href="#who-approves-routing" title="Permanent link">&para;</a></h2>
 <p>The <code>routing</code> section says which login groups may approve a change that
 waits. It needs the setting <code>CUSTOM_POLICY</code> or <code>POLICY_APPROVER_ROUTING</code>
@@ -4065,8 +4132,8 @@ service agent is an agent login, a service login or a hosted agent run.</p>
   stored rule it cannot read as removed.</li>
 <li>Since release 0.50, the decision of every call reads the rules. With
   no rule, an agent runs only <code>safe</code> operations at once. An operation
-  whose code leaves out one of its facts (every connector package
-  operation today) reads no rule: it runs as with no rule.</li>
+  whose code leaves out one of its facts reads no rule: it runs as with
+  no rule.</li>
 </ul>
 <p>The <code>agents</code> part is accepted, shown in the plan with the list of what
 runs at once, and exported with the setting <code>CUSTOM_POLICY</code> on or off. A
@@ -4105,8 +4172,22 @@ risk level or for one operation:</p>
   and <code>meho policy export</code> writes the part.</li>
 <li>The part is accepted with the setting <code>CUSTOM_POLICY</code> on or off.</li>
 <li>Since release 0.50, the decision of every call reads <code>operations</code>: a
-  named operation waits for every caller, and no rule, standing grant or
-  run approval lets it run.</li>
+  direct call of a named operation waits for every caller, and no rule,
+  standing grant or run approval lets it run. A direct call is a call of
+  the operation itself.</li>
+<li>A named operation can also run as a step of a multi-step operation.
+  Then MEHO decides in this way:<ul>
+<li>No person has approved the multi-step operation: the step waits
+  for its own approval.</li>
+<li>A person approved the multi-step operation, or an earlier step of
+  the same run: the step goes ahead under that approval when the
+  entry under <code>operations</code> is its only reason to wait. MEHO asks for
+  no second approval.</li>
+<li>Some steps keep their own approval. That approval never covers a
+  step at the level <code>destructive</code>. A step that reads, writes or
+  makes a credential always waits for its own approval.</li>
+</ul>
+</li>
 </ul>
 <h2 id="risk-level-edits-in-the-file">Risk-level edits in the file<a class="headerlink" href="#risk-level-edits-in-the-file" title="Permanent link">&para;</a></h2>
 <p>An admin can raise the risk level of one operation, or make it ask for
@@ -4203,11 +4284,15 @@ refused, and the message names the entry and the operation.</p>
   example <code>{match: {connector: X, group: &lt;group&gt;, op: &lt;op-id&gt;}, risk: &lt;level&gt;}</code>.
   Without the group, the new entry is less specific than the refused
   one, and the file is refused again.</li>
-<li>Which install values make <strong>every</strong> call wait: <code>always_wait: true</code> and
-  <code>risk: destructive</code>. With <code>risk: dangerous</code>, a call waits too, but
-  two things can still let it run without a new approval: a standing
-  grant of a service account, and a run approval of a service account.
-  An agent grant cannot: a <code>dangerous</code> call of an agent always waits.</li>
+<li>Since release 0.50, <code>always_wait: true</code> and <code>risk: destructive</code> in an
+  install entry are no sure way to make <strong>every</strong> call wait (see
+  <a href="#what-a-category-is">What a category is</a>). To make every direct call
+  of an operation wait, name the operation under <code>approvals.operations</code>
+  in the install's file (see <a href="#stricter-approvals">Stricter approvals</a>).
+  Then a direct call of the operation waits for every caller in every
+  tenant. No rule, standing grant or run approval lets it run. As a step
+  of a multi-step operation that a person approved, the operation can go
+  ahead under that approval. "Stricter approvals" says when.</li>
 <li>An install entry matches connectors by their id, not by product. A
   connector that a tenant registers itself, under its own id, is matched
   only by an install entry with a wildcard connector, for example

@@ -414,8 +414,12 @@ def test_redacted_op_ids_match_credential_bearing_surfaces() -> None:
     )
 
 
-def test_no_write_or_mutating_op_is_registered() -> None:
-    """This connector sends GET and HEAD only — no write/mutating op."""
+def test_every_op_has_its_risk_level_and_no_write_tag_or_write_name() -> None:
+    """Each op: its risk level, no ``write`` tag, no write word in its name.
+
+    ``rabbitmq.request`` is ``caution``, the 15 curated ops are ``safe``.
+    The op id has no ``.create``, ``.delete``, ``.set`` or ``.update`` part.
+    """
     for op in RABBITMQ_OPS:
         assert op.safety_level == ("caution" if op.op_id == "rabbitmq.request" else "safe")
         assert "write" not in op.tags

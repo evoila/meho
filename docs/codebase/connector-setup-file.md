@@ -172,15 +172,19 @@ of value:
    `secret_fields` and `previous_secret_fields` of every audit row of a
    login setup of the connector (`meho_connector_profile_stamp`). A key of
    the file with one of these names, anywhere and at any depth, stops the
-   export. Names compare by their letters and digits in lower case, so
-   `access_code`, `Access-Code` and `ACCESSCODE` are the same name.
+   export. A key counts when it is a name exactly as stored. It also counts
+   when its letters and digits in lower case are those of a name, so
+   `access_code`, `Access-Code` and `ACCESSCODE` are the same name. A name
+   with no letter or digit, such as `_`, counts only as itself. No name is
+   left out.
 2. **The unique values of this install**, in any string or key of the
    file, in upper or lower case. A value that is a UUID or has at least 16
    characters counts as plain text, whatever stands next to it. A shorter
    value (for example a short login id) counts as a whole word: only a
-   letter or a digit next to it joins it to a longer word, so `-`, `/`,
-   `.`, `_`, `:`, a space and the start and end of the text are borders,
-   and `/tenant-<id>` holds it. The values:
+   letter, a digit or an accent mark next to it joins it to a longer word,
+   in any script, so `ana` in `mañana` is part of a longer word. `-`, `/`, `.`, `_`, `:`,
+   a space and the start and end of the text are borders, and
+   `/tenant-<id>` holds it. The values:
    - the address of each API file of the connector (`spec_provenance.uri`);
    - the tenant id (the connector's and the caller's);
    - the id and the secret path (`secret_ref`) of each target of the tenant;
@@ -193,8 +197,8 @@ of value:
      records, group confirmations and overrides. So a built-in import does
      not carry the login id of the person who imported it to another tenant.
 3. **The names of the targets of the tenant** (`name` and `aliases`), in the
-   free texts only, as whole words in any case: no letter, digit, `_` or `-`
-   next to them. The free texts are the group `name`, `when_to_use`,
+   free texts only, as whole words in any case: no letter, digit or accent
+   mark of any script, `_` or `-` next to them. The free texts are the group `name`, `when_to_use`,
    `category` and `labels`, and per operation `custom_description`,
    `llm_instructions` (at every depth, keys too), `category` and `labels`. A
    path segment or a group key such as `vcenter` comes from the API file and
@@ -205,15 +209,53 @@ of value:
    passes MEHO's rule for secret-named fields (`scrub_secret_fields` in
    `redaction/secret_fields.py`): `{"password": "..."}` counts as a
    credential, although neither the key nor the value looks like one alone.
+   The values the format itself defines are not credentials: an attribute
+   of an operation with one of its allowed values counts as that value, for
+   example `"credential": "write"`. The allowed values of the nine
+   attributes come from `OperationFacts` in
+   `operations/attribute_rules.py`, read from its types. Any other value of
+   an attribute is checked like any text.
 
-A hit is refused with `422`. The answer always names the place by its number
-in the file and the field, for example `The text path of operation 4 of the
-file holds the tenant id` or `The text key of group 2 of the file holds the
-id of a target`; for the other parts of the file it says `the connector part
-of the file`. It never prints a path, a key or a text of the file, and never
-the key inside a field. The groups and the operations are numbered in the
+Every check compares a key or a text in two forms: as it is written to the
+file, and in one folded form, the composed form of Unicode (NFC). Names and
+values are folded by the same function (`_fold` in `setup_file.py`), so a
+letter written with a separate accent mark and the same letter written as
+one sign are the same. A hit in either form stops the export. A separate
+accent mark belongs to the letter before it, so it is never a word border.
+
+A hit is refused with `422`. The answer names the place: a group or an
+operation by its number in the file, any other part by its name (for
+example `the connector part of the file`), and a key at the top of the file
+as `the file`. It also names the field, for example `The text path of
+operation 4 of the file holds the tenant id` or `The text key of group 2 of
+the file holds the id of a target`. When the refused key is the field's own
+name, it is a field name of the format, and the answer names no field: `In
+operation 1 of the file, a field name of the setup file is a secret field
+name of the connector`. It also says that the connector cannot be exported
+as a setup file: MEHO keeps the secret field names of every login setup of
+the connector, earlier ones too, so a new name does not remove the old one. It never prints a path, a key or a
+text of the file, and never the key inside a field. The groups and the operations are numbered in the
 order of the file (sorted by key, and by path and method). MEHO never cuts or
 changes the text itself.
+
+## Read the file before you share it
+
+The check finds the values MEHO stores and text that has the shape of a
+credential. It cannot find everything:
+
+- a secret written as plain text under a key that is not a secret name, with
+  no credential shape;
+- a value of this install written in a changed form: split, spelled out,
+  encoded, or with a letter from another script that looks the same;
+- a value written with two or more accent marks on one letter in another
+  order;
+- a target name inside a path or a group key (not checked on purpose);
+- values MEHO does not store, such as other systems' credentials, people's
+  names, or host names that are not target names.
+
+A connector whose login setup ever named a field of the format (for example
+`key`, `name` or `path`) as a secret field cannot be exported as a setup
+file. A new name does not change this.
 
 ## Dependencies
 
@@ -222,6 +264,8 @@ changes the text itself.
 - `policy/classification.py` (`RISK_LEVELS`, `has_wildcard`,
   `entries_from_document`, `ClassificationEntry`, `OpCoordinates`).
 - `kb/secret_check.py` (`find_secret`, the check for a credential).
+- `operations/attribute_rules.py` (`OperationFacts`, the allowed values of the
+  nine attributes).
 - `redaction/secret_fields.py` (`scrub_secret_fields`, the rule for
   secret-named fields).
 - `api/v1/_errors.py` (`register_error`, `http_for`, the one `422` shape).

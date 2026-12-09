@@ -10,7 +10,10 @@ its on/off state and its nine attributes. It also holds the SHA-256 checksum
 of each API file. It never holds the API file, its address, a tenant id, a
 login id, a target, a credential or a secret path. Before it answers, it
 checks the file with one rule per kind of value
-(:func:`_check_no_install_values`):
+(:func:`_check_no_install_values`). Every check compares a key or a text
+as it is written to the file and in one folded form (:func:`_fold`, Unicode
+NFC), and folds the names and values it looks for the same way; a hit in
+either form counts:
 
 * A key named as a secret field of the connector (its stored secret field
   names), checked by one walk over every key of the file at every depth,
@@ -23,9 +26,9 @@ checks the file with one rule per kind of value
   connector, in any string or key of the file, in upper or lower case. A
   value that is a UUID or has at least :data:`_LONG_VALUE` characters
   counts as plain text, whatever stands next to it. A shorter one counts
-  as a whole word: only a letter or a digit next to it, in any script,
-  joins it to a longer word, so ``/tenant-<id>`` holds it and ``mañana``
-  does not hold ``ana``.
+  as a whole word: only a letter, a digit or an accent mark next to it, in
+  any script, joins it to a longer word, so ``/tenant-<id>`` holds it and
+  ``mañana`` does not hold ``ana``.
 * The names of the tenant's targets, in the free texts only, as whole
   words.
 * What looks like a credential, in every field of the file: every text at
@@ -154,13 +157,10 @@ LEFT_OUT_AGENT_INSTRUCTIONS: Final[str] = "llm_instructions: needs the Admin rol
 # be the first statement of the transaction.
 _ONE_SNAPSHOT_SQL = text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
 
-# A target name counts only as a whole word: no letter or digit of any script, no ``_``
-# and no ``-`` next to it (``\w`` of a text pattern is a Unicode letter, digit or ``_``).
-_BEFORE: Final[str] = r"(?<![\w-])"
-_AFTER: Final[str] = r"(?![\w-])"
-# A short unique value counts as a whole word: no letter or digit of any script next to it.
-_SHORT_BEFORE: Final[str] = r"(?<![^\W_])"
-_SHORT_AFTER: Final[str] = r"(?![^\W_])"
+#: What joins a short unique value to a longer word, besides a letter, digit or mark.
+_SHORT_JOINERS: Final[frozenset[str]] = frozenset()
+#: What joins a target name to a longer word, besides a letter, digit or mark.
+_NAME_JOINERS: Final[frozenset[str]] = frozenset("_-")
 #: A unique value with at least this many characters counts as plain text inside any string.
 _LONG_VALUE: Final[int] = 16
 
@@ -196,9 +196,10 @@ class InstallValueInTextError(ValueError):
     def __init__(self, *, where: str, field: str | None, kind: str) -> None:
         if field is None:
             message = (
-                f"In {where}, a field name is a secret field name of the connector, which a "
-                "setup file must not carry. "
-                "Correct the secret field names of the connector and export again."
+                f"In {where}, a field name of the setup file is a secret field name of the "
+                "connector. MEHO keeps the secret field names of every login setup of the "
+                "connector, earlier ones too, so a new name does not remove it. This connector "
+                "cannot be exported as a setup file."
             )
         else:
             message = (
@@ -425,21 +426,39 @@ async def _login_ids(session: AsyncSession, tenants: set[UUID], scope: Connector
     return {value for value in found if not value.startswith(_PACKAGE_ID_PREFIX)}
 
 
+def _fold(text: str) -> str:
+    """*text* in the one folded form every check also compares: Unicode NFC.
+
+    A letter written with a separate accent mark and the same letter
+    written as one sign become the same. Every check compares a text both
+    as it is written to the file and in this form, and it folds the names
+    and values it looks for with this same function.
+    """
+    return unicodedata.normalize("NFC", text)
+
+
+def _both_forms(text: str) -> tuple[str, ...]:
+    """*text* as written, and its folded form when that differs."""
+    folded = _fold(text)
+    return (text,) if folded == text else (text, folded)
+
+
 def _name_form(name: str) -> str:
-    """*name* in the letters-and-digits form of the secret field rule, lower case."""
-    return "".join(c for c in name.casefold() if c.isalnum())
+    """*name* in the letters-and-digits form of the secret field rule, folded, lower case."""
+    return "".join(c for c in _fold(name).casefold() if c.isalnum())
 
 
 def _is_secret_field(key: str, names: set[str], forms: set[str]) -> bool:
     """True when *key* is one of the secret field *names*.
 
-    A key counts when it is a name exactly as stored, or when its
-    letters-and-digits form is not empty and is the form of a name
-    (*forms*). A name with no letter or digit, such as ``_``, counts by its
-    exact spelling only.
+    A key counts when it is a name as stored, in either of its two forms
+    (as written and folded, :func:`_both_forms`; *names* holds both forms of
+    every name), or when its letters-and-digits form is not empty and is the
+    form of a name (*forms*). A name with no letter or digit, such as ``_``,
+    counts by its spelling only.
     """
     form = _name_form(key)
-    return key in names or (bool(form) and form in forms)
+    return any(written in names for written in _both_forms(key)) or (bool(form) and form in forms)
 
 
 async def _secret_field_names(session: AsyncSession, scope: ConnectorScope) -> set[str]:
@@ -555,9 +574,10 @@ def _check_no_secret_field_keys(content: Mapping[str, Any], names: set[str]) -> 
     text such as the agent instructions, and the format's own field names
     of the groups, the operations and the other parts of the file.
     """
+    spellings = {written for name in names for written in _both_forms(name)}
     forms = {form for form in (_name_form(n) for n in names) if form}
     for path, key in _key_paths(content):
-        if _is_secret_field(key, names, forms):
+        if _is_secret_field(key, spellings, forms):
             where, field = _key_place(path)
             raise InstallValueInTextError(where=where, field=field, kind=KIND_SECRET_FIELD)
 
@@ -625,20 +645,47 @@ _OPERATION_TEXT_FIELDS: Final[tuple[str, ...]] = (
 #: The key of a group and the path of an operation: checked first in their place.
 _NAME_FIELDS: Final[tuple[str, ...]] = ("key", "path")
 
-_Patterns = Sequence[tuple[re.Pattern[str], str]]
+#: A value to look for: its pattern, what it is, and what joins it to a longer word
+#: (``None``: it counts as plain text, whatever stands next to it).
+_Patterns = Sequence[tuple[re.Pattern[str], str, frozenset[str] | None]]
+
+
+def _joins(char: str, joiners: frozenset[str]) -> bool:
+    """True when *char* next to a value joins it to a longer word.
+
+    A letter or a digit of any script does, and so does an accent mark
+    (Unicode category M), which belongs to the letter before it. So does a
+    sign in *joiners*.
+    """
+    return char.isalnum() or unicodedata.category(char).startswith("M") or char in joiners
+
+
+def _holds(text: str, pattern: re.Pattern[str], joiners: frozenset[str] | None) -> bool:
+    """True when *text* holds *pattern*, as a whole word unless *joiners* is ``None``."""
+    position = 0
+    while (match := pattern.search(text, position)) is not None:
+        if joiners is None:
+            return True
+        start, end = match.start(), match.end()
+        joined_before = start > 0 and _joins(text[start - 1], joiners)
+        joined_after = end < len(text) and _joins(text[end], joiners)
+        if not joined_before and not joined_after:
+            return True
+        position = start + 1  # also the matches that overlap this one
+    return False
 
 
 def _found_kind(text: str, patterns: _Patterns) -> str | None:
     """What *text* holds that a setup file must not carry, or ``None``.
 
-    The values are looked for in the composed form of the text (NFC), so a
-    letter written with a separate accent mark is one letter next to a value.
+    Each value is looked for in the text as it is written to the file and
+    in its folded form (:func:`_both_forms`); a hit in either counts.
     """
-    composed = unicodedata.normalize("NFC", text)
-    for pattern, kind in patterns:
-        if pattern.search(composed):
+    forms = _both_forms(text)
+    for pattern, kind, joiners in patterns:
+        if any(_holds(written, pattern, joiners) for written in forms):
             return kind
-    return KIND_CREDENTIAL if find_secret(text) is not None else None
+    return KIND_CREDENTIAL if any(find_secret(w) is not None for w in forms) else None
 
 
 def _field_kind(
@@ -684,12 +731,14 @@ def _is_uuid(value: str) -> bool:
     return True
 
 
-def _unique_pattern(value: str) -> str:
-    """The pattern of a unique value: plain text when long or a UUID, else a whole word."""
-    escaped = re.escape(unicodedata.normalize("NFC", value))
-    if _is_uuid(value) or len(value) >= _LONG_VALUE:
-        return escaped
-    return _SHORT_BEFORE + escaped + _SHORT_AFTER
+def _value_pattern(value: str) -> re.Pattern[str]:
+    """The pattern of *value* in both of its forms (:func:`_both_forms`), in any case."""
+    return re.compile("|".join(re.escape(w) for w in _both_forms(value)), re.IGNORECASE)
+
+
+def _unique_joiners(value: str) -> frozenset[str] | None:
+    """Plain text (``None``) for a long value or a UUID; else a whole word."""
+    return None if _is_uuid(value) or len(value) >= _LONG_VALUE else _SHORT_JOINERS
 
 
 def _check_no_install_values(
@@ -703,22 +752,17 @@ def _check_no_install_values(
     only as a whole word and only in a free text: a path segment or a key
     such as ``vcenter`` comes from the API file and is often also the name
     of a target. Every other value of the install counts inside any string,
-    as :func:`_unique_pattern` says. The refusal names the place by its number and the
+    as :func:`_unique_joiners` says. The refusal names the place by its number and the
     field, never a path, a key or a text of the file.
     """
     _check_no_secret_field_keys(content, set(secret_fields))
     unique = [
-        (re.compile(_unique_pattern(value), re.IGNORECASE), kind)
+        (_value_pattern(value), kind, _unique_joiners(value))
         for value, kind in values
         if kind != _KIND_TARGET_NAME
     ]
     names = [
-        (
-            re.compile(
-                _BEFORE + re.escape(unicodedata.normalize("NFC", value)) + _AFTER, re.IGNORECASE
-            ),
-            kind,
-        )
+        (_value_pattern(value), kind, _NAME_JOINERS)
         for value, kind in values
         if kind == _KIND_TARGET_NAME
     ]

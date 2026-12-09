@@ -1293,9 +1293,10 @@ async def test_a_field_of_the_format_named_as_a_secret_field_stops_the_export(
     response = _get(client, tenant_id=tenant)
 
     assert _refusal(response) == (
-        "In operation 1 of the file, a field name is a secret field name of the connector, "
-        "which a setup file must not carry. Correct the secret field names of the connector "
-        "and export again."
+        "In operation 1 of the file, a field name of the setup file is a secret field name of "
+        "the connector. MEHO keeps the secret field names of every login setup of the "
+        "connector, earlier ones too, so a new name does not remove it. This connector cannot "
+        "be exported as a setup file."
     )
     _holds_none(response, "custom_description", "/items")
 
@@ -1421,3 +1422,118 @@ async def test_an_operation_that_moved_group_gets_the_rule_of_its_present_group(
 
     assert items["labels"] == {"area": "from-reads", "present": "yes"}
     assert items["category"] == "inventory"
+
+
+# -- one folded form (NFC) and the text as written ------------------------------------------
+
+_U_COMPOSED = "\u00fc"
+_U_DECOMPOSED = "u\u0308"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "written"),
+    [(_U_COMPOSED, _U_DECOMPOSED), (_U_DECOMPOSED, _U_COMPOSED)],
+    ids=["composed-name-decomposed-key", "decomposed-name-composed-key"],
+)
+async def test_a_secret_field_name_in_another_unicode_spelling_stops_the_export(
+    client: TestClient, stored: str, written: str
+) -> None:
+    """The stored name and the key spell the same letter differently: the key is refused."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    value = "".join(["plain", "-", "word", "-", "77"])
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(IngestedAuthProfile)
+            .where(IngestedAuthProfile.tenant_id == tenant)
+            .values(secret_fields=[f"Schl{stored}ssel"])
+        )
+        await session.commit()
+    await _set_description(
+        tenant, "GET:/items", llm_instructions={"steps": [{f"Schl{written}ssel": value}]}
+    )
+
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "llm_instructions", KIND_SECRET_FIELD
+    )
+    _holds_none(response, value, "/items")
+
+
+async def _login_id(tenant: uuid.UUID, sub: str) -> None:
+    async with get_sessionmaker()() as session:
+        session.add(
+            AuditLog(
+                tenant_id=tenant,
+                operator_sub=sub,
+                method="GET",
+                path="/api/v1/example",
+                status_code=200,
+            )
+        )
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_long_login_id_followed_by_an_accent_mark_stops_the_export(
+    client: TestClient,
+) -> None:
+    """The folded text joins the mark to the last letter; the text as written holds the id."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    sub = "".join(["service", "-", "account", "-", "alpha"])
+    await _login_id(tenant, sub)
+    await _set_description(tenant, "GET:/items", custom_description=f"Ask {sub}\u0301 first.")
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "custom_description", "the login id of a person"
+    )
+    _holds_none(response, sub, "/items")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "written"),
+    [("\u00e9", "e\u0301"), ("e\u0301", "\u00e9")],
+    ids=["composed-id-decomposed-text", "decomposed-id-composed-text"],
+)
+async def test_a_long_login_id_in_another_unicode_spelling_stops_the_export(
+    client: TestClient, stored: str, written: str
+) -> None:
+    """The stored id and the text spell the same letter differently: the text is refused."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    stem = "".join(["service", "-", "account", "-", "jos"])
+    await _login_id(tenant, stem + stored)
+    await _set_description(tenant, "GET:/items", custom_description=f"Ask {stem}{written} first.")
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "custom_description", "the login id of a person"
+    )
+    _holds_none(response, stem, "/items")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    ["Plain text with no value of the install.", "Man\u0303ana is fine.", "Ma\u00f1ana is fine."],
+    ids=["plain", "decomposed-word", "composed-word"],
+)
+async def test_a_text_without_a_value_of_the_install_still_exports(
+    client: TestClient, text: str
+) -> None:
+    """Control: a plain text exports, also a word that holds a short login id with an accent."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    await _login_id(tenant, "ana")
+    await _set_description(tenant, "GET:/items", custom_description=text)
+
+    response = _get(client, tenant_id=tenant)
+
+    assert response.status_code == 200, response.text

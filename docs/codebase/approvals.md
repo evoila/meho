@@ -1402,6 +1402,12 @@ names stay known until they are removed.
 - An op with a role floor (for example `targets.register` and the
   `topology.*` writes) also needs an approver with that role, whatever
   the group (`_check_approver_role_floor`).
+- A role floor can leave a Platform Admin out
+  (`register_role_floor(..., platform_admin_approves=True)` in
+  `operations/role_floors.py`). Then a Platform Admin approves another
+  person's call of that operation whatever role they have in the tenant.
+  Only `targets.mark_high_risk` and `targets.unmark_high_risk` are
+  registered so.
 - The groups decide *which people* may approve. They never open an MCP
   path: approve and reject stay human-only (`mcp/human_only.py`).
 
@@ -2152,8 +2158,14 @@ audit row names the rules that set the level
 that record (`read_recorded_reasons` in `ui/routes/approvals/raised_level.py`,
 called by `operations_for` in `render.py`) and `raised_line` gives the line.
 Nothing is worked out a second time, and nothing more is stored. A request
-made before the card had both levels, and one whose record names no reason
-with a line, shows no line. The answers that an agent
+whose record names no reason with a line shows no line.
+
+A higher level that a tenant or the installation stored for the operation
+is in both levels of the card, so the two are equal. The record names this
+raise (`raised_by_tenant`, `raised_by_install`), and the request shows its
+line: "Raised: this tenant set a higher level for the operation" or
+"Raised: this installation set a higher level for the operation". For every
+other reason the line shows only when the first level is above the second. The answers that an agent
 reads have no new field. See `docs/codebase/policy.md`, "The default
 policy", part "High-risk targets".
 

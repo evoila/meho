@@ -1210,7 +1210,9 @@ for example "Raised: the target is high risk", "Raised: inside MEHO" or
 "Raised: the call cannot be undone". The card stores the level in force
 (`safety_level`) and the level of the operation's own row
 (`registered_level`), and no list of reasons. The line shows when the first
-is above the second. The reason is the one the policy decision recorded:
+is above the second. It also shows for a higher level that a tenant or the
+installation stored for the operation: that raise is in both levels, and
+the record names it (`raised_by_tenant`, `raised_by_install`). The reason is the one the policy decision recorded:
 the `approval.request` audit row keeps the reasons of the level in force in
 its `wait_reason`, and the console reads them from there
 (`recorded_level_reasons` in `operations/decide_call.py`,

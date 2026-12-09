@@ -416,9 +416,18 @@ everything of the two operations by itself when it is imported.
   waits for a person, needs a preview first (`preview_operation`, then the
   call with its `preview_hash`), and no standing grant or run approval
   covers it.
-- The set has the role floor `tenant_admin` (`register_role_floor`): a
-  person below it is refused, and so is an approver below it. An agent
-  login or a service login below the role waits for a person.
+- Both have the role floor `tenant_admin` (`register_role_floor`): a
+  person below it who asks is refused, and so is an approver below it. An
+  agent login or a service login below the role waits for a person.
+- The floor never limits a Platform Admin who approves
+  (`platform_admin_approves=True`): a Platform Admin approves another
+  person's set or take-off also with the Operator role in the tenant
+  (`approver_floor_denial` and `platform_admin_approves_below_floor` in
+  `operations/role_floors.py`, used by the approve checks and by the run
+  after the approval). For the take-off it also does not limit a Platform
+  Admin who asks (`platform_admin_asks=True`, `asker_floor_denial`). A
+  person who asks for a set needs the Admin role in the tenant, also a
+  Platform Admin. Every other approver is refused as before.
 - The take-off has a requester check (`unmark_requester_refusal`): a
   person who is not a Platform Admin is refused. An agent login, a service
   login and a hosted agent run are not refused there: the call waits.
@@ -430,17 +439,25 @@ everything of the two operations by itself when it is imported.
   command line and REST). That is the one place of the check; every
   approve path runs it (`_check_approver_group` in
   `operations/approval_queue.py`).
-- The role a Platform Admin has in the tenant does not limit a take-off.
-  The take-off has no role floor of its own, because both of its checks
-  ask for more than the Admin role. And it is registered with
-  `in_any_tenant_role=True`, so a Platform Admin approves another person's
-  take-off also with the Operator role in the tenant
-  (`platform_admin_decides`). Every other approver is refused as before.
 - The target is named by its id, never by its name. It is found only when
-  the caller may see it (`_find`): a target of another tenant, and for a
+  the caller may see it (`_find`): a target of another tenant, for a
   hosted agent with a list of connectors a target of a connector outside
-  the list (`targets_within_limit`), counts as not there. That holds in the
-  preview, before the call waits and when it runs.
+  the list (`targets_within_limit`), and for an MCP session a target of a
+  connector outside its profile (`profile_target_denial`, as in
+  `list_targets`), counts as not there. That holds in the preview, before
+  the call waits and when it runs.
+- **A call that names two targets.** A call can carry a target of its own
+  (`target` of `call_operation`). It must be the target that `target_id`
+  names. Else the call is refused before it waits (also in
+  `preview_operation`) and again when it runs, and nothing changes.
+- **MEHO's policy for the target.** The dispatcher asks the policy gate
+  with the target of the call, and that is empty here. So the check before
+  the wait (`_before_wait_check`) asks the gate again with the found
+  target, and refuses the call when the gate refuses it. An approved run
+  asks again for the login that asked (`_refuse_if_asker_may_not_now`,
+  with `approved_run_refusal`). So a rule for one target counts, for
+  example an agent grant that refuses the operation on it, also when the
+  grant was made while the call waited.
 - **An id that names no target the caller may see.** The preview answers
   `ok`, shows no target, and says "no live target with this id in your
   tenant". It holds no "what else is affected" block, so a call with its
@@ -482,6 +499,15 @@ everything of the two operations by itself when it is imported.
   runs both operations with no target of their own; the handler names the
   target with `name_changed_target`
   (`operations/audit_changed_target.py`), and the audit writer stores it.
+  It comes before a target the call carries: it is the row the handler
+  changed.
+- **The audit rows of the approval request** (the request and the
+  decision) name the target too. Both operations register where their
+  card names it (`register_card_target`), and the audit writer of the
+  approval queue reads it (`card_target_id`). A run that MEHO refuses
+  before the handler, because the target is not the one on the card, gets
+  one `approval.resume` row with the target and the error code
+  (`refuse_resume_if_preview_changed` in `operations/approval_queue.py`).
 
 Ways in: `call_operation` on MCP and REST (no own MCP tool), the commands
 `meho targets mark-high-risk <name, alias or id>` and

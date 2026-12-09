@@ -6,7 +6,8 @@
 * The request window names the roles the approve rule lets approve. The
   group kinds that approver routing stored on a request change nothing.
 * The bell list names no approver.
-* There is no "For you" tab, and the bell counts every pending request.
+* There is no "For you" tab, and the bell counts every pending request
+  of the tenant, also past the rows the bell list shows.
 
 Each case runs with the old ``POLICY_APPROVER_ROUTING`` variable set and
 not set: the answer is the same.
@@ -15,6 +16,7 @@ not set: the answer is the same.
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from collections.abc import Iterator
 from unittest.mock import AsyncMock, patch
@@ -32,8 +34,10 @@ from tests.test_ui_approvals import (
     _HX_HEADERS,
     _RESOLVE_OPERATOR,
     _TENANT_A,
+    _TENANT_B,
     _authenticated_client,
     _bff_env,  # noqa: F401 -- autouse fixture: pins the BFF env for these tests
+    _new_notice_baseline,
     _operator,
     _seed_request,
     _seed_session_sync,
@@ -142,3 +146,25 @@ def test_the_bell_counts_every_pending_request() -> None:
     assert code == 200, body
     assert 'data-pending-count="2"' in body
     assert "for you" not in body
+
+
+@pytest.mark.usefixtures("_old_variable")
+def test_the_bell_and_the_pending_tab_count_past_the_rows_of_the_bell_list() -> None:
+    """With 51 pending requests the bell says 51; the bell list shows 50 rows."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    for index in range(51):
+        _seed_request(tenant_id=_TENANT_A, op_id=f"demo.change.n{index:02d}")
+    _seed_request(tenant_id=_TENANT_B, op_id="demo.change.other-tenant")
+    operator = _operator(tenant_id=_TENANT_A)
+
+    badge_code, badge = _get("/ui/approvals/badge", operator)
+    list_code, pending = _get("/ui/approvals/list?tab=pending", operator, htmx=True)
+    panel_code, panel = _get("/ui/approvals", operator, htmx=True)
+
+    assert (badge_code, list_code, panel_code) == (200, 200, 200)
+    assert 'data-pending-count="51"' in badge
+    assert 'aria-label="51 pending approval requests"' in badge
+    assert _new_notice_baseline(pending) == 51
+    assert len(set(re.findall(r"demo\.change\.n\d\d", panel))) == 50
+    assert "demo.change.other-tenant" not in panel

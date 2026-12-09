@@ -187,6 +187,7 @@ from meho_backplane.operations.approval_queue import (
     SelfApprovalForbiddenError,
     UnauthorizedApprovalError,
     approve_request,
+    count_pending,
     get_decision_delegation,
     get_request,
     list_pending,
@@ -395,23 +396,6 @@ def _is_htmx(request: Request) -> bool:
     the header and gets the full page instead.
     """
     return request.headers.get("hx-request", "").lower() == "true"
-
-
-async def _list_pending_for_session(session: UISessionContext) -> list[ApprovalRequest]:
-    """List this session tenant's pending approval requests (newest-first).
-
-    Tenant-isolated by the ``list_pending`` WHERE clause -- the tenant id
-    comes from the validated session only, so cross-tenant requests are
-    invisible. Bounded to :data:`_PENDING_LIMIT`.
-    """
-    sessionmaker = get_sessionmaker()
-    async with sessionmaker() as db_session:
-        return await list_pending(
-            db_session,
-            tenant_id=session.tenant_id,
-            status="pending",
-            limit=_PENDING_LIMIT,
-        )
 
 
 async def _list_panel_for_session(
@@ -735,10 +719,13 @@ async def _render_badge(request: Request, session: UISessionContext) -> HTMLResp
 async def _badge_count(session: UISessionContext) -> int:
     """The bell's count: every pending request of the tenant.
 
-    The bell badge and the Pending list (#6932) both use it, so the list's
-    starting count is the number the bell shows.
+    A count of its own, not the rows of the bell panel: the panel shows at
+    most :data:`_PENDING_LIMIT` rows, and the count goes on past that. The
+    bell badge and the Pending list both use it, so the list's starting
+    count is the number the bell shows.
     """
-    return len(await _list_pending_for_session(session))
+    async with get_sessionmaker()() as db_session:
+        return await count_pending(db_session, tenant_id=session.tenant_id)
 
 
 async def _list_baseline(session: UISessionContext, tab: str) -> int | None:

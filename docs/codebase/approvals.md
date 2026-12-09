@@ -2484,9 +2484,10 @@ closed).
 "Who can approve" from the list of who may decide (see "The list of who
 may decide" above), not from the stored kinds. The bell list names no
 approver. There is no **For you** tab (`tab=for_you` is an unknown tab,
-422), and the bell counts every pending request of the tenant. The
-Pending tab still lists the requests the signed-in person may approve
-first.
+422), and the bell counts every pending request of the tenant
+(`count_pending`, a count query of its own). The bell list shows at most
+50 rows; the count goes on past that. The Pending tab still lists the
+requests the signed-in person may approve first.
 
 **Run approvals** use the same routing for each entry of the list, with
 the policy that is stored at the moment a person approves it

@@ -88,7 +88,7 @@ from enum import StrEnum
 from typing import Any, Final, Literal, NamedTuple, cast
 
 import structlog
-from sqlalchemy import CursorResult, and_, or_, select, text, update
+from sqlalchemy import CursorResult, and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -291,6 +291,7 @@ __all__ = [
     "claim_resume",
     "composite_resume_binding",
     "consume_remote_write_approval",
+    "count_pending",
     "create_pending_request",
     "expire_older_release_requests",
     "expire_stale_requests",
@@ -5489,6 +5490,24 @@ async def list_pending(
     stmt = stmt.limit(limit).offset(offset)
     result = await session.execute(stmt)
     return list(result.scalars().all())
+
+
+async def count_pending(session: AsyncSession, *, tenant_id: uuid.UUID) -> int:
+    """How many requests of *tenant_id* wait for a decision.
+
+    Every pending row of the tenant, the rows :func:`list_pending` reads
+    with ``status="pending"``, without a page limit. Cross-tenant rows are
+    not counted.
+    """
+    stmt = (
+        select(func.count())
+        .select_from(ApprovalRequest)
+        .where(
+            ApprovalRequest.tenant_id == tenant_id,
+            ApprovalRequest.status == ApprovalRequestStatus.PENDING.value,
+        )
+    )
+    return int((await session.execute(stmt)).scalar_one())
 
 
 @dataclass(frozen=True)

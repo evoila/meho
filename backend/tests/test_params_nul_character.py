@@ -7,7 +7,7 @@ The database cannot store a NUL character, and a call that waits for
 approval is stored with its params. So the params check refuses such a
 call first, for every operation, and names the param.
 
-* The rule alone: every spot, the path, what passes, the cap.
+* The rule alone: every spot, the path, what passes, the count above ten.
 * A change that waits and a read that runs at once: the bad-input answer,
   nothing waits and nothing runs.
 * The preview gives the same answer as the call.
@@ -28,6 +28,7 @@ import pytest
 
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.operations import reset_dispatcher_caches
+from meho_backplane.operations._errors import result_invalid_params
 from meho_backplane.operations._validate import params_errors, validate_params
 from meho_backplane.operations.meta_tools import preview_operation
 from meho_backplane.operations.param_text_rule import (
@@ -134,10 +135,27 @@ def test_a_key_name_and_a_text_get_their_own_words() -> None:
     assert text_entry["expected"].startswith("text without a NUL character")
 
 
-def test_the_list_stops_at_the_cap() -> None:
+def test_every_bad_spot_is_counted_and_the_first_ten_are_named() -> None:
     entries = nul_character_errors({"labels": ["\x00"] * (MAX_ENTRIES * 50)})
 
-    assert len(entries) == MAX_ENTRIES
+    assert len(entries) == MAX_ENTRIES * 50
+    assert [entry["path"] for entry in entries[:MAX_ENTRIES]] == [
+        f"$.labels[{index}]" for index in range(MAX_ENTRIES)
+    ]
+    assert {entry["path"] for entry in entries[MAX_ENTRIES:]} == {"$"}
+    assert {entry["validator"] for entry in entries} == {NUL_CHARACTER_VALIDATOR}
+    assert {frozenset(entry) for entry in entries} == {
+        frozenset({"path", "validator", "expected", "remediation"})
+    }
+
+
+def test_ten_bad_spots_are_all_named() -> None:
+    entries = nul_character_errors({"labels": ["\x00"] * MAX_ENTRIES})
+
+    assert [entry["path"] for entry in entries] == [
+        f"$.labels[{index}]" for index in range(MAX_ENTRIES)
+    ]
+    assert result_invalid_params(READ_OP, entries, 0.0).extras["validation_errors_suppressed"] == 0
 
 
 def test_params_nested_very_deep_do_not_end_the_check() -> None:
@@ -190,6 +208,19 @@ def test_the_operations_own_check_does_not_replace_the_rule() -> None:
 
 
 # --- a call ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("op_id", [CHANGE_OP, READ_OP])
+async def test_fifteen_bad_texts_give_ten_entries_and_five_left_out(op_id: str) -> None:
+    result = await call(person(_TENANT), op_id, {"labels": ["a\x00"] * 15})
+
+    assert result.status == "error", result.error
+    assert result.error == "invalid_params: 15 validation error(s); showing the first 10"
+    assert refused_paths(result.extras) == [f"$.labels[{index}]" for index in range(10)]
+    assert result.extras["validation_errors_suppressed"] == 5
+    assert not holds_nul(result.model_dump(mode="json"))
+    assert await approval_requests(_TENANT) == []
+    assert helpers.ran == []
 
 
 @pytest.mark.parametrize(("params", "path"), _SPOTS)

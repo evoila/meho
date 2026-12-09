@@ -11,9 +11,11 @@ and each key name in the params that holds the character.
 :func:`~meho_backplane.operations._validate.validate_params` runs the rule
 first, for every operation of every connector, before anything of the call
 is stored. The caller gets ``invalid_params`` with one entry per bad spot.
-An entry names the param by its path. It never holds the text itself, and
-a key name that holds the character is named by its place (``<key 2>``),
-so the answer can always be sent and stored.
+The answer holds the first ten entries and says how many it left out
+(``validation_errors_suppressed``). An entry names the param by its path.
+It never holds the text itself, and a key name that holds the character is
+named by its place (``<key 2>``), so the answer can always be sent and
+stored.
 
 Every other control character (a newline, a tab) passes: the database
 stores them.
@@ -22,11 +24,10 @@ stores them.
 from __future__ import annotations
 
 from collections.abc import Collection, Iterator, Mapping
-from itertools import islice
 from typing import Any, Final
 
 from meho_backplane.input_refusal import key_place
-from meho_backplane.operations._errors import _sanitize_free_text
+from meho_backplane.operations._errors import _MAX_VALIDATION_ERRORS, _sanitize_free_text
 from meho_backplane.operations._param_errors import _key_step
 
 __all__ = ["MAX_ENTRIES", "NUL_CHARACTER_VALIDATOR", "nul_character_errors"]
@@ -34,9 +35,10 @@ __all__ = ["MAX_ENTRIES", "NUL_CHARACTER_VALIDATOR", "nul_character_errors"]
 #: The ``validator`` of an entry of this rule.
 NUL_CHARACTER_VALIDATOR: Final[str] = "nul_character"
 
-#: Most entries the rule returns. One entry is enough to refuse the call, so
-#: the walk stops here and a huge list of bad texts stays cheap.
-MAX_ENTRIES: Final[int] = 10
+#: Most entries that name their spot by its path: as many as the answer
+#: holds. Each later bad spot is counted with :data:`_COUNTED_ENTRY`, so a
+#: huge list of bad texts stays cheap.
+MAX_ENTRIES: Final[int] = _MAX_VALIDATION_ERRORS
 
 _NUL: Final[str] = "\x00"
 
@@ -48,6 +50,17 @@ _KEY_TEXT: Final[tuple[str, str]] = (
     "key name without a NUL character (the character with code 0)",
     "remove the NUL character from this key name; MEHO cannot store it",
 )
+
+#: The entry of one bad spot after the first :data:`MAX_ENTRIES`. It makes the
+#: count right, and the answer of a call counts it as left out.
+_COUNTED_ENTRY: Final[Mapping[str, str]] = {
+    "path": "$",
+    "validator": NUL_CHARACTER_VALIDATOR,
+    "expected": "params without a NUL character (the character with code 0)",
+    "remediation": (
+        "remove the NUL character from one more text or key name; its path is not listed"
+    ),
+}
 
 #: Marks a stack entry of :func:`_bad_spots` that stands for a key name.
 _KEY_NAME: Final[object] = object()
@@ -112,15 +125,25 @@ def nul_character_errors(
 
     Same keys as a schema entry: ``path``, ``validator``
     (:data:`NUL_CHARACTER_VALIDATOR`), ``expected`` and ``remediation``. No
-    entry holds the character or the text around it. At most
-    :data:`MAX_ENTRIES` entries come back.
+    entry holds the character or the text around it.
+
+    Every bad spot gets one entry, so the length of the list is the number
+    of bad spots. The first :data:`MAX_ENTRIES` entries name their spot by
+    its path. Each later one is the same short entry without a path of its
+    own. :func:`~meho_backplane.operations._errors.result_invalid_params`
+    keeps the first entries in the answer and counts the others in
+    ``validation_errors_suppressed``.
 
     Pass *stored* and *fields* (the top-level names the schema declares)
     as :func:`~meho_backplane.operations._validate.validate_params` gets
     them, for entries that MEHO stores.
     """
     entries: list[dict[str, Any]] = []
-    for steps, is_key in islice(_bad_spots(params), MAX_ENTRIES):
+    counted = 0
+    for steps, is_key in _bad_spots(params):
+        if len(entries) == MAX_ENTRIES:
+            counted += 1
+            continue
         expected, remediation = _KEY_TEXT if is_key else _VALUE_TEXT
         entries.append(
             {
@@ -130,4 +153,6 @@ def nul_character_errors(
                 "remediation": remediation,
             }
         )
+    if counted:
+        entries.extend([dict(_COUNTED_ENTRY)] * counted)
     return entries

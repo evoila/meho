@@ -16,13 +16,11 @@ install-wide override row of a step that declares ``safe``, by its own
 level in the code, or (for a step-gate step) by the stored row of its
 operation.
 
-With ``CUSTOM_POLICY`` on, the step goes ahead under the run's approval only
-when the person who approved the run may approve ``dangerous``: an Admin.
-Otherwise it waits for its own approval: its own request carries
-``dangerous`` and the handler is not called. When an Admin approves that
-request, the step runs once and the earlier step does not run again.
-
-With the switch off: as on main.
+The person approves only the first step, so the step under test is not
+on that approval's card. In both switch states, and whoever approved, it
+waits for its own approval: its own request carries ``dangerous`` and the
+handler is not called. When an Admin approves that request, the step runs
+once and the earlier step does not run again.
 
 All names and values are made up.
 """
@@ -122,8 +120,11 @@ async def _raised_run(session: AsyncSession, stub: AsyncMock, *, child: bool) ->
 
 
 def _waits(*, on: bool, role: TenantRole) -> bool:
-    """Switch on: the step waits after an Operator's approval. Switch off: as on main."""
-    return on and role is TenantRole.OPERATOR
+    """The step waits in both switch states and for both approvers.
+
+    The person approved only the first step, so the step is not on that card.
+    """
+    return True
 
 
 async def _assert(step: Step, *, child: bool, waits: bool) -> ApprovalRequest | None:

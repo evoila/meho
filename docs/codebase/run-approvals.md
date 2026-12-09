@@ -191,29 +191,40 @@ is not marked: it does not change the host.
 ## The steps of an approved multi-step operation, with `CUSTOM_POLICY` on
 
 This is a different approval: a person approves one whole multi-step
-operation, and its steps go ahead under that approval. With the switch
-`CUSTOM_POLICY` off, a step keeps its own approval when it is
-`destructive`, marked `requires_approval`, "always wait" or a credential
-call. With the switch on, a step keeps its own approval also when one of
-these holds (`operations/run_step_rules.py`):
+operation once, for the steps on its approval card (the operation and the
+steps it declares, at every level), and those steps go ahead under that
+approval up to `dangerous` (`run_step_wait_reason` in
+`operations/run_step_rules.py`). The rule is the same with the switch
+`CUSTOM_POLICY` on and off. These steps wait for their own approval:
 
-- a fixed rule (`policy/fixed_rules.fixed_rule_for`), asked as a caller
-  who is not in the web console: a change of rights or of the policy keeps
-  its own approval whoever approved the run;
-- a rule that no run approval covers (`never_covered_reason`, plus the
-  root shell mark above, the same check as `_never_covered` here).
-- the call changes MEHO's own login realm (`grant_cover_refusal`, the
-  same check a direct call gets), and the person who approved the run is
-  not a platform admin.
+- a step that is not on the card, for example a step the operation does
+  not declare or declared after the request, a listed operation under
+  another connector, a second call of an approved step (the approved call
+  counts once, with the same connector, target and params),
+  or a later step when the person approved only one earlier step. The card
+  lists its steps when the request is made; a card with no list covers no
+  step;
+- a `destructive` step, and a step whose every call waits (a credential
+  call, "wait when set", a per-call approval, "always wait", a policy file
+  rule that makes it wait);
+- a step that a fixed rule holds (`policy/fixed_rules.fixed_rule_for`),
+  asked as a caller who is not in the web console: a change of rights or
+  of the policy keeps its own approval whoever approved the run;
+- a step that no run approval covers (the root shell mark, the same check
+  as `_never_covered` here);
+- a Keycloak write in MEHO's own login realm, in `master` or in the
+  target's admin realm (`grant_cover_refusal`, the same check a direct call
+  gets). No run approval covers it, also not a Platform Admin's; the
+  direct call's checks decide its own request;
+- a step above the card's level, when the person who approved may not
+  approve that level;
+- a step whose own level the person who approved may not approve by the
+  one approve rule, with the stricter entries of the policy files.
 
-`fixed_rule_for` alone is not enough: it has no root-shell rule. A step
-with only the plain "always ask" mark goes ahead under the run's approval.
-These rules hold for a step of the step gate, which reads the stored facts
-of the step's operation (the built-in row and the caller's tenant's row
-both count), and for a child call. In a run after an approval they hold
-also when the step's policy answer lets it run at once, and the stored
+In a run after an approval, the rules of a step that keeps its own approval
+hold also when the step's policy answer lets it run at once, and the stored
 reason of the wait names the rule.
-Details: [approvals.md](approvals.md#steps-of-an-approved-multi-step-operation-with-custom_policy-on).
+Details: [approvals.md](approvals.md#steps-of-an-approved-multi-step-operation).
 
 ## Never covered: a call a person approves one by one
 

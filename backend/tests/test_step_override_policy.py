@@ -238,16 +238,17 @@ async def test_an_override_risk_level_gives_the_step_the_verdict_of_a_direct_cal
 
 
 @pytest.mark.asyncio
-async def test_the_approval_of_the_run_covers_a_step_the_override_made_dangerous(
+async def test_a_run_with_no_bound_approval_card_does_not_cover_a_step(
     embedding: AsyncMock,
 ) -> None:
+    """A step is covered only by the card of a bound approval; here there is none."""
     await _register(embedding)
     await _override("install", safety_level="dangerous")
     assert await _step("service") == "awaiting_approval"
 
     token = approved_run_var.set(True)
     try:
-        assert await _step("service") is None
+        assert await _step("service") == "awaiting_approval"
     finally:
         approved_run_var.reset(token)
 

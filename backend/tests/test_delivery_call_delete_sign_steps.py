@@ -12,7 +12,9 @@ as a child call (``probe.composite.remote_child``).
 
 With ``CUSTOM_POLICY`` on, a sync with ``prune`` ``true`` has a delete sign
 of its own, so it waits for its own approval, and its approval card has the
-delete line. A sync without ``prune`` goes ahead under the run's approval.
+delete line. A sync without ``prune`` has no delete sign. The person approved
+the first step's own request, and the sync is not on that card, so it waits
+for its own approval at its own level (``dangerous``), with no delete line.
 With the switch off, both forms wait for their own approval, as on main,
 because the step's approval flag is on.
 
@@ -31,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.connectors.argocd.op_classes import SYNC_PRUNE_LINE
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.policy.fixed_rules import DELETE_WAITS
 from tests import _composite_wait_audit_helpers as h
 from tests import _custom_policy_remote_steps_helpers as r
 from tests import _custom_policy_run_steps_helpers as c
@@ -42,7 +45,7 @@ _SYNC = Step("argocd.app.sync", "dangerous", True)
 _PRUNE: dict[str, Any] = {"name": "web", "prune": True}
 _PLAIN: dict[str, Any] = {"name": "web"}
 _TYPED = {"typed": True}
-#: A tenant Admin may approve a dangerous run, so only the delete sign can make the step wait.
+#: A tenant Admin may approve a dangerous run, so the approver's role never makes the step wait.
 _ADMIN = TenantRole.TENANT_ADMIN
 _CHILD = pytest.mark.parametrize("child", [False, True], ids=["step-gate", "child-call"])
 
@@ -95,12 +98,13 @@ async def test_on_a_step_that_prunes_waits_with_the_delete_line(
 
 
 @_CHILD
-async def test_on_a_step_without_prune_goes_ahead(
+async def test_on_a_step_without_prune_waits_at_its_own_level_not_as_a_delete(
     monkeypatch: pytest.MonkeyPatch,
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
     child: bool,
 ) -> None:
+    """The person approved the first step's own request; the sync is not on that card."""
     c.switch(monkeypatch, on=True)
     result = await r.run_remote(
         session,
@@ -112,8 +116,18 @@ async def test_on_a_step_without_prune_goes_ahead(
         params=_PLAIN,
         approver_role=_ADMIN,
     )
-    assert result.status == "ok", result.error
-    await c.assert_went_ahead(_SYNC, child=child, run_op_id=_run_op(child))
+    assert result.status == "awaiting_approval", result.error
+    own = await c.assert_waits(
+        _SYNC,
+        child=child,
+        wait_reason=c.STEP_RULE_WAIT.format("not_on_the_approval_card"),
+        run_op_id=_run_op(child),
+    )
+    card = own.proposed_effect or {}
+    assert card["safety_level"] == "dangerous"
+    assert card["safety_level"] != "destructive"
+    assert "delete_wait" not in card
+    assert DELETE_WAITS not in (await c.own_request_row(own)).payload["wait_reason"]
 
 
 @_CHILD

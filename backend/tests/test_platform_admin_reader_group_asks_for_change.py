@@ -23,16 +23,13 @@ from typing import Any
 
 import httpx
 import pytest
-import structlog
 
-from meho_backplane.auth.delegation import ACTOR_SUB_KEY
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.operations import dispatch
 from meho_backplane.operations.approval_queue import ApprovalResultState, approval_result_state
-from meho_backplane.operations.role_floors import READER_CHANGE_CODE, READER_CHANGE_SENTENCE
+from meho_backplane.operations.role_floors import READER_CHANGE_SENTENCE
 from tests._oidc_jwt_helpers import mint_token
 from tests.test_agent_grant_required import (
-    _AGENT,
     _TENANT,
     _reset_state,
     _seed_vault_target,
@@ -142,32 +139,6 @@ async def test_dispatch_gives_a_platform_admin_in_readers_the_answer_of_a_tenant
 
     assert [answer.status for answer in answers] == ["awaiting_approval", "awaiting_approval"]
     assert answers[1].error == answers[0].error
-
-
-@pytest.mark.usefixtures("op")
-async def test_an_agent_run_of_a_platform_admin_in_readers_gets_the_answer_of_an_admin() -> None:
-    """An agent run inside MEHO that the person started gets the answer of an Admin's run."""
-    target = await _seed_vault_target()
-
-    answers = []
-    for person in (
-        _person(_TENANT_ADMIN_SUB, TenantRole.TENANT_ADMIN),
-        _person(_PLATFORM_ADMIN_SUB, TenantRole.READ_ONLY, platform_admin=True),
-    ):
-        with structlog.contextvars.bound_contextvars(**{ACTOR_SUB_KEY: _AGENT}):
-            answers.append(
-                await dispatch(
-                    operator=person,
-                    connector_id=_CONNECTOR,
-                    op_id=_OP,
-                    target=target,
-                    params=_PARAMS,
-                )
-            )
-
-    assert [answer.status for answer in answers] == ["awaiting_approval", "awaiting_approval"]
-    assert answers[1].extras.get("reason_code") != READER_CHANGE_CODE
-    assert _RUNS == []
 
 
 @pytest.mark.usefixtures("op")

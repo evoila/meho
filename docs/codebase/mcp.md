@@ -2171,19 +2171,15 @@ A third switch works the other way: `MCP_SHORT_TOOL_TEXTS` (off by
 default) gives the biggest tools a short text while it is on. One session
 can also ask for these texts. See "Short tool texts" below.
 
-A fourth switch adds an input while it is on: `MCP_REVEAL_FETCH` (off by
-default). With it on, `call_operation` has the input
+A fourth switch adds an input while it is on: `MCP_OWN_REQUEST_STATUS`
+(off by default). With it on, `call_operation` has the input
 `approval_request_id` and a paragraph about it, added after the short
-text, so both switches can be on. With it off, the tool is the registered
-one and a call that sends the input is refused with `-32602`. See "Getting
-an approved secret value on MCP" below.
+text, so both switches can be on. The input reads the state of the
+caller's own approval request. With it off, the tool is the registered
+one and a call that sends the input is refused with `-32602`. See
+"Reading the state of your own approval request" below.
 
-A fifth switch, `MCP_OWN_REQUEST_STATUS` (off by default), adds the same
-input for another use: reading the state of the caller's own approval
-request. When both switches are on, the input has one text that covers
-both. See "Reading the state of your own approval request" below.
-
-A sixth switch changes an answer: `APPROVAL_SAME_CALL_REUSE` (off by
+A fifth switch changes an answer: `APPROVAL_SAME_CALL_REUSE` (off by
 default). With it on, a call that must wait for approval gets the request
 that already waits, when the same login in the same tenant sent the same
 call. The answer has that request's `approval_request_id` and
@@ -2194,13 +2190,13 @@ request while the switch was on keeps finding that request after it is
 turned off. No tool and no input changes. See
 [approvals.md](approvals.md#the-same-call-without-the-same-key-approval_same_call_reuse-off-by-default).
 
-A seventh switch changes the `audit_id` of an answer: `APPROVAL_RETRY_OWN_AUDIT_ROW`
+A sixth switch changes the `audit_id` of an answer: `APPROVAL_RETRY_OWN_AUDIT_ROW`
 (off by default). With it on, a retry with the same `idempotency_key` that
 gets the waiting request writes its own audit row, and the answer's
 `audit_id` is that row, not the first call's. No tool and no input changes.
 See [approvals.md](approvals.md#1-send-an-idempotency_key-so-a-retry-gets-the-same-request).
 
-An eighth switch changes an answer: `REDIRECT_ON_CHANGE_RESULT` (off by
+A seventh switch changes an answer: `REDIRECT_ON_CHANGE_RESULT` (off by
 default). It decides only the answer of a change (PUT, POST, PATCH,
 DELETE) that ends on a redirect MEHO does not follow, and the error of a
 login that ends on such a redirect. With it off, the answer is the generic
@@ -2224,7 +2220,7 @@ The issue "measure the switch REDIRECT_ON_CHANGE_RESULT and decide its
 default" tracks the measurement. See the `HttpConnector` row in
 [backend.md](backend.md).
 
-A ninth switch adds an input while it is on: `MCP_RUN_APPROVED_REQUEST`
+An eighth switch adds an input while it is on: `MCP_RUN_APPROVED_REQUEST`
 (off by default). With it on, `call_operation` has the input
 `run_approved_request` and a paragraph about it, added after the short
 text. With it off, the tool is the registered one and a call that sends
@@ -2266,49 +2262,11 @@ call_operation(connector_id, op_id, run_approved_request)
   Over it, the caller gets the fixed receipt (`delivery: "unavailable"`,
   no part of the answer) and a step that says to ask again with a new
   call; the approval is used.
-- `approval_request_id` never runs such a call: it is the status read or
-  the value fetch, by their own switches.
+- `approval_request_id` never runs such a call: it is the status read,
+  by its own switch.
 - A hosted agent run has no such input. It gets the answer inside its
   wait for the approval.
 - Tests: `tests/test_secret_broker_handoff.py`.
-
-## Getting an approved secret value on MCP (`MCP_REVEAL_FETCH`, off by default)
-
-A call with `reveal_secret: true` on a secret read waits for a second
-person's approval, and the approval runs nothing. The person who asked
-then fetches the value once, within 15 minutes of the approval
-([approvals.md](approvals.md#an-approved-secret-reveal-runs-when-the-person-who-asked-fetches-it)).
-On MCP that person calls:
-
-```
-call_operation(connector_id, op_id, approval_request_id)
-```
-
-- The code is in `mcp/tools/_call_operation_reveal.py`. The
-  `call_operation` handler hands the call over when it has
-  `approval_request_id`; it writes no call record.
-- Only `connector_id`, `op_id` and `approval_request_id` may be sent.
-  Any other input is refused with `-32602` (`reveal_fetch_extra_inputs`):
-  what runs is the stored request, never new params.
-- `connector_id` and `op_id` must be the ones of the request
-  (`reveal_wrong_operation`). An agent is refused
-  (`reveal_agent_refused`). These checks run before the fetch, so a
-  refused call does not use up the one-time permission.
-- The rest is `fetch_approved_reveal`: the same person and tenant
-  (`not_request_owner`, `approval_request_not_found`), once
-  (`reveal_already_used`), within the time limit (`reveal_window_passed`).
-- A refused fetch answers `status: "denied"` (`isError: true`) with
-  `extras.error_code` and `extras.approval_request_id`. Nothing ran.
-- When the answer holds the value, it is marked
-  (`no_store.mark_answer_holds_secret`; also for an operation that makes
-  a new credential), and the `/mcp` route sends it
-  with `Cache-Control: no-store` and `Pragma: no-cache`
-  (`no_store.answer_scope`). A run that was refused or ended with an
-  error holds no value and keeps the usual headers.
-- With the switch off, a person who works through MCP gets the value with
-  `POST /api/v1/approvals/{id}/reveal`, for every operation. For
-  `vault.kv.read` the console ("Show value") gives it too.
-- Tests: `tests/test_mcp_reveal_fetch.py`.
 
 ## Reading the state of your own approval request (`MCP_OWN_REQUEST_STATUS`, off by default)
 
@@ -2328,19 +2286,33 @@ The read checks no agent grant.
 - The code is in `mcp/tools/_call_operation_status.py`. The handler hands
   the call over when it has `approval_request_id`. The call runs nothing,
   makes no new request and writes no call record.
-- With `MCP_REVEAL_FETCH` also on, an approved secret reveal of the caller
-  still goes to the value fetch above. Every other request goes here. To
-  pick the path, the handler first looks up the request
-  (`is_approved_reveal`). This lookup runs before the checks below, also
-  when the call has extra inputs. It writes no audit row and its result is
-  not sent. With `MCP_REVEAL_FETCH` off, there is no such lookup.
+- The call gives no secret value. A request stored with `reveal_secret`
+  runs only on its value page in the web console
+  ([approvals.md](approvals.md)). So for such a request, the call is
+  refused with `status: "denied"`: the reason code `reveal_console_only`,
+  the fixed sentence and the address of the web console
+  (`reveal_console_only.reveal_refusal`), or the agent refusal
+  (`agent_reveal_refused`) for an agent. Nothing runs and nothing is used
+  up. The answer is the same in every state of the request:
+
+  | State of the request with `reveal_secret` | Answer on MCP |
+  |---|---|
+  | waits for approval | the refusal |
+  | approved, not run yet | the refusal |
+  | approved, and the person who asked used the approval on the value page | the refusal |
+  | rejected, expired or withdrawn | the refusal |
+
+  The answer holds no value, no result and no state of the request. The
+  checks 4 to 6 below run first, so the refusal tells no other caller
+  that the request exists. With the switch off, the tool has no such
+  input: the input check of every tool call refuses the call with
+  `-32602` before any request is read.
 - Only `connector_id`, `op_id` and `approval_request_id` may be sent
   (`-32602`, `own_request_status_extra_inputs`). `connector_id` and `op_id`
   must be the ones of the request (`request_wrong_operation`). For a request
   made by a step of a multi-step operation, they are the step's, not the
   operation's.
-- The checks of `_call_operation_status.py` run in this order, after that
-  lookup:
+- The checks of `_call_operation_status.py` run in this order:
   1. the switch;
   2. extra inputs (`-32602`);
   3. a bad id (`-32602`);
@@ -2350,16 +2322,18 @@ The read checks no agent grant.
      target are inside the list (`connector_not_allowed`);
   6. `connector_id` and `op_id` are the ones of the request
      (`request_wrong_operation`);
-  7. the read, the only step that writes the `approval.result` row;
-  8. the answer.
+  7. the request is not stored with `reveal_secret`
+     (`reveal_console_only`, or `agent_reveal_refused` for an agent);
+  8. the read, the only step that writes the `approval.result` row;
+  9. the answer.
 - A request of another login, of another tenant and an unknown id all get
   `approval_request_not_found`, word for word.
-- Each refusal in steps 4 to 6 writes one audit row with path
+- Each refusal in steps 4 to 7 writes one audit row with path
   `approval.status` and an `outcome` that names the reason, and no
   `approval.result` row. The row of `approval_request_not_found` is a row of
   the caller in its own tenant. It is linked to no request, so a request of
   another person or tenant gets nothing in its own history. The row of the
-  other two refusals is linked to the request: its parent is the request's
+  other three refusals is linked to the request: its parent is the request's
   `approval.request` row. Its session is the session of the read, not the
   session that made the request.
 - Each read that passes the checks writes one `approval.result` audit row, as
@@ -2673,17 +2647,14 @@ once, in order, how to find and call an operation:
 6. large results come back as a handle, read with `result_query`;
 7. a call that waits for a person's approval: `status` is
    `awaiting_approval`, nothing has run, do not call again. A call with
-   `reveal_secret: true` is different: the approval runs nothing. With
-   `MCP_REVEAL_FETCH` on, the guide says to call `call_operation` again
-   with `approval_request_id` to get the value. With it off, the guide
-   says the person who asked gets the value in the console or on the
-   command line.
+   `reveal_secret: true` is refused and does not run: the step says the
+   one rule (`REVEAL_FLAG_TEXT`), and names no way to a value.
 
 - **Off (default):** the session-start text does not change.
 - **On:** the guide comes first, before the other bands. The full guide
-  is about 235 words, 434 tokens by the same estimate the
-  `mcp_preamble_receipt` log uses (`estimate_tokens`), and 446 tokens with
-  `MCP_REVEAL_FETCH` on. A test keeps both at 450 or less.
+  is about 235 words, 435 tokens by the same estimate the
+  `mcp_preamble_receipt` log uses (`estimate_tokens`). A test keeps it at
+  450 or less.
 - The text is the same for every client. It names only tools the
   session can see (`all_tools_for`, the filter `tools/list` uses). A step
   whose tool is not on the list is left out, and the steps are numbered

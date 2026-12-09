@@ -22,6 +22,7 @@ and :func:`with_short_lists` for the card that ``preview_operation`` gives.
   is not a person over REST) gets, for each role of ``runs_at_once``, the
   count, the first :data:`SHORT_LIST_ITEMS` items, and "N more" when there
   are more. A person over REST and in the web console gets the whole list.
+  Both forms keep the sentence next to the list (``runs_at_once_note``).
 
 An approval card is not an operation result, so it has no result link.
 """

@@ -251,8 +251,15 @@ of `docs-site/guides/policy-file.md`.
   `destructive` (by code, edit or policy), "always wait" or a
   classification conflict, `never_covered_reason` (credential, per-call
   approval, caller address, delete sign), a MEHO change of rights or of
-  the policy, a root shell, `hard_to_undo`, a multi-step operation, or
-  approval in force that is not the plain mark. An operation is not
+  the policy, a root shell, `hard_to_undo`, or
+  approval in force that is not the plain mark. A multi-step operation is
+  listed when the gate lets it run
+  (`test_the_import_card_lists_what_the_gate_lets_a_personal_agent_run`
+  in `backend/tests/test_policy_switch_doors.py`). Its level in force is
+  at least the level of its highest declared step
+  (`highest_step:<op_id>`). It still waits, and is not listed, when one
+  of its steps always waits (`step_always_waits:<op_id>`, rule
+  `model:always_waits`) or is `destructive`. An operation is not
   listed for a role below its role floor (`role_floor_for`), because a
   person of that role cannot call it at all. An operation with the plain
   mark (`has_plain_mark`) in force counts as `dangerous`. The plan asks
@@ -263,6 +270,14 @@ of `docs-site/guides/policy-file.md`.
   it can start to run in an ordinary realm when the target's risk level
   allows it, and waits in a protected realm. The card asks with no target,
   so a high-risk target that makes the write wait is not known to it.
+  This holds for every listed operation: a high-risk target raises the
+  level of a call, so a call the card lists can wait for a person there.
+  A plan that lists at least one operation says so next to the list, in
+  `runs_at_once_note` (`NO_TARGET_NOTE` in `policy/agent_rules_plan.py`):
+  "The list is worked out with no target, so on a high-risk target a
+  listed call can wait for a person." Every reader of the card gets the
+  sentence, in the whole form and in the short form. A plan whose lists
+  are all empty has no such key.
   An install plan
   gets `agents_above_limit` (each tenant with a stored rule above the
   file's limit, one warning each) only when there is such a tenant.
@@ -270,8 +285,10 @@ of `docs-site/guides/policy-file.md`.
   `meho policy diff` and the import output print `+ agents: <name>`,
   `~ agents: <name>` and `- agents: <name>` (a rule without a readable
   name shows its whole text), and for each role
-  `runs at once for <role>: <connector> <op> (<risk>, <rule>)`. A file
-  that changes no rule prints no rule line.
+  `runs at once for <role>: <connector> <op> (<risk>, <rule>)`. After
+  these lines it prints the sentence of `runs_at_once_note` as
+  `note: <sentence>`, when the plan has one. A file that changes no rule
+  prints no rule line.
 - `rules_from_document` reads the stored rules; a part MEHO cannot read
   gives no rule and one warning `policy_agent_rules_not_readable`.
 - The export writes the stored `agents` part with any state of the

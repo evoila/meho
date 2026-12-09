@@ -204,11 +204,12 @@ JSON-shaped (so it can grow without a migration):
     inventory load of an assessment operation find only a result stored
     under a list inside the reader's own. Any other result, for example
     one the person who started the run stored, is "not found".
-  - The fetch of an approved secret reveal
-    (`mcp/tools/_call_operation_reveal.py`) is refused with
+  - A read of the state of an approval request with `approval_request_id`
+    (`mcp/tools/_call_operation_status.py`), also of an approved secret
+    reveal, is refused with
     `connector_not_allowed` when the request's connector, or the connector
     of its stored target, is not in the list, or MEHO finds no target with
-    the stored id. One `approval.reveal` audit row, nothing runs. A hosted run
+    the stored id. One `approval.status` audit row, nothing runs. A hosted run
     does not offer this input today; the check holds wherever the list is
     bound.
   - `list_targets` shows only the targets whose connector is in the list

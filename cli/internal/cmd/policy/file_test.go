@@ -358,6 +358,41 @@ func TestDiffPrintsTheNoteOfAnOperationThatRunsAtOnce(t *testing.T) {
 	}
 }
 
+func TestDiffPrintsTheSentenceAboutTheListAfterTheList(t *testing.T) {
+	const sentence = "The list is worked out with no target, so on a high-risk target " +
+		"a listed call can wait for a person."
+	const head = `{"preview":true,"ok":true,"scope":"tenant","mistakes":[],"warnings":[],` +
+		`"no_change":false,"file_sha256":"a","based_on":"b","diff":{` +
+		`"agents":{"added":[{"entry":{"name":"tools","caller":"personal_agent"}}],` +
+		`"changed":[],"removed":[]},` +
+		`"runs_at_once":{"Reader":[],"Operator":[],"Admin":[` +
+		`{"connector_id":"inslim-1.x","op_id":"inslim.vm.restart",` +
+		`"risk":"caution","rule":"tenant_rule:tools"}]},`
+	const listed = "runs at once for Admin: inslim-1.x inslim.vm.restart (caution, tenant_rule:tools)\n"
+	for name, tc := range map[string]struct {
+		key  string
+		want string
+	}{
+		"the sentence":        {`"runs_at_once_note":"` + sentence + `",`, listed + "note: " + sentence + "\n"},
+		"no sentence":         {"", listed + "Operations whose values change: 0\n"},
+		"an empty sentence":   {`"runs_at_once_note":"",`, listed + "Operations whose values change: 0\n"},
+		"not a text":          {`"runs_at_once_note":{"a":1},`, listed + "Operations whose values change: 0\n"},
+		"a control character": {`"runs_at_once_note":"a\u001bb",`, listed + "note: a\uFFFDb\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got seen
+			srv := server(t, 200, head+tc.key+`"operations_changed":0}}`, &got)
+			stdout, stderr, err := run(t, "diff", writeFile(t), "--backplane", srv.URL)
+			if err != nil {
+				t.Fatalf("diff: %v; stderr=%s", err, stderr)
+			}
+			if !strings.Contains(stdout, tc.want) {
+				t.Errorf("stdout lacks %q:\n%s", tc.want, stdout)
+			}
+		})
+	}
+}
+
 func TestDiffOfAFileThatChangesNoRulePrintsNoRuleLine(t *testing.T) {
 	var got seen
 	srv := server(t, 200, `{"preview":true,"ok":true,"scope":"tenant","mistakes":[],"warnings":[],`+

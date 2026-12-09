@@ -320,7 +320,9 @@ def declare_safe_writes(op_ids: Iterable[str]) -> None:
     Only a connector that registers such a write calls this, for example the
     GitHub ticket writes (``docs/decisions/2026-11-02-github-ticket-writes-are-safe.md``).
     A health check never runs a safe write, and a satellite runner never takes
-    one as a read. Safe to call twice with the same ids.
+    one as a read. The operation contract check
+    (``tests/cross/test_operation_contracts.py``) reads this mark: a ``safe``
+    write without it fails. Safe to call twice with the same ids.
     """
     _SAFE_WRITES.update(op_ids)
 

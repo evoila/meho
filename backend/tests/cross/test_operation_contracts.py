@@ -28,12 +28,15 @@ registers at start-up, of every connector, against fourteen rules:
 8. ``group`` -- the operation's group exists and has a text.
 9. ``preview_builder`` -- every ``destructive`` operation has a preview
    builder (``register_preview_builder``).
-10. ``write_name`` -- a ``safe`` operation has no write word in its id
-    (``create``, ``delete``, ``set``, ``start``, ...; the list is
-    :data:`meho_backplane.delete_names.WRITE_WORDS`). The real reads whose
-    id holds such a word are in :data:`READS_WITH_A_WRITE_WORD`, each with
-    a reason. The few writes that are ``safe`` on purpose are in
-    :data:`SAFE_WRITES_ON_PURPOSE`, each with its decision record.
+10. ``write_name`` -- a ``safe`` operation is no write: it has no write word
+    in its id (``create``, ``delete``, ``set``, ``start``, ...; the list is
+    :data:`meho_backplane.delete_names.WRITE_WORDS`), and its row declares
+    the effect ``read``. The real reads whose id holds such a word are in
+    :data:`READS_WITH_A_WRITE_WORD`, each with a reason. A write that is
+    ``safe`` on purpose is declared by its own connector, next to the
+    operation (:func:`meho_backplane.op_classes.declare_safe_writes`). The
+    check reads that mark from the registry and keeps no list of such
+    writes, so a ``safe`` write without the mark fails.
 11. ``example_placeholders`` -- no example value looks real: no IP address
     outside the documentation ranges, no host name with a real top-level
     domain, no vendor-shaped id such as ``vm-42``, and no UUID other than the
@@ -152,14 +155,9 @@ NOT_OPERATION_IDS: Final[Mapping[str, str]] = {
     "token.redacted": "a field in the answer of the RKE2 posture read",
 }
 
-#: Writes that are ``safe`` on purpose: they need no approval. Each names the
-#: decision record that says why. Their connector marks them as safe writes
-#: (``meho_backplane.op_classes``), so no health check and no satellite runner
-#: takes them as reads. The live test fails when an entry is no longer a
-#: registered ``safe`` operation or is not marked as a safe write. Empty since
-#: the switch to the new policy model: the five GitHub ticket writes now
-#: register at ``caution``, the level the rule table gives a change.
-SAFE_WRITES_ON_PURPOSE: Final[Mapping[str, str]] = {}
+_SAFE_WRITE_HINT: Final[str] = (
+    "a write that is 'safe' on purpose is declared in its own connector with declare_safe_writes"
+)
 
 SUMMARY_MAX: Final[int] = 120
 DESCRIPTION_MAX: Final[int] = 300
@@ -188,6 +186,8 @@ class OperationContract:
     requires_approval: bool = False
     group_text: str | None = None
     has_preview_builder: bool = False
+    effect: str | None = "read"
+    declared_safe_write: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -359,17 +359,21 @@ def check_preview_builder(op: OperationContract) -> list[str]:
 
 
 def check_write_name(op: OperationContract) -> list[str]:
-    if op.safety_level != "safe" or op.op_id in READS_WITH_A_WRITE_WORD:
+    if op.safety_level != "safe" or op.declared_safe_write:
         return []
-    if op.op_id in SAFE_WRITES_ON_PURPOSE:
-        return []
-    word = write_word_in_op_id(op.op_id)
-    if word is None:
-        return []
-    return [
-        f"the id says it writes ({word!r}) but the operation is 'safe'; make it a change, "
-        "or add a real read to READS_WITH_A_WRITE_WORD with a reason"
-    ]
+    problems: list[str] = []
+    word = None if op.op_id in READS_WITH_A_WRITE_WORD else write_word_in_op_id(op.op_id)
+    if word is not None:
+        problems.append(
+            f"the id says it writes ({word!r}) but the operation is 'safe'; make it a change, "
+            f"or add a real read to READS_WITH_A_WRITE_WORD with a reason; {_SAFE_WRITE_HINT}"
+        )
+    if op.effect != "read":
+        problems.append(
+            f"the row has the effect {op.effect!r}, not 'read', but the operation is 'safe'; "
+            f"make it a change; {_SAFE_WRITE_HINT}"
+        )
+    return problems
 
 
 def check_example_placeholders(op: OperationContract) -> list[str]:
@@ -563,6 +567,25 @@ def _stub_embedding_service() -> AsyncMock:
     return service
 
 
+def contract_of(row: EndpointDescriptor, group: OperationGroup | None) -> OperationContract:
+    """What the stored *row* tells the AI, with the marks the registries keep for its id."""
+    return OperationContract(
+        connector=row.impl_id,
+        op_id=row.op_id,
+        summary=row.summary,
+        description=row.description,
+        parameter_schema=row.parameter_schema or {},
+        response_schema=row.response_schema,
+        llm_instructions=row.llm_instructions,
+        safety_level=row.safety_level,
+        requires_approval=row.requires_approval,
+        group_text=group.when_to_use if group is not None else None,
+        has_preview_builder=row.op_id in _PREVIEW_BUILDERS,
+        effect=row.effect,
+        declared_safe_write=is_safe_write(row.op_id),
+    )
+
+
 async def _registered_operations() -> list[OperationContract]:
     await run_typed_op_registrars(embedding_service=_stub_embedding_service())
     async with get_sessionmaker()() as session:
@@ -579,25 +602,7 @@ async def _registered_operations() -> list[OperationContract]:
             .all()
         )
         groups = {g.id: g for g in (await session.execute(select(OperationGroup))).scalars()}
-    ops: list[OperationContract] = []
-    for row in rows:
-        group = groups.get(row.group_id) if row.group_id else None
-        ops.append(
-            OperationContract(
-                connector=row.impl_id,
-                op_id=row.op_id,
-                summary=row.summary,
-                description=row.description,
-                parameter_schema=row.parameter_schema or {},
-                response_schema=row.response_schema,
-                llm_instructions=row.llm_instructions,
-                safety_level=row.safety_level,
-                requires_approval=row.requires_approval,
-                group_text=group.when_to_use if group is not None else None,
-                has_preview_builder=row.op_id in _PREVIEW_BUILDERS,
-            )
-        )
-    return ops
+    return [contract_of(row, groups.get(row.group_id) if row.group_id else None) for row in rows]
 
 
 @pytest.mark.asyncio
@@ -641,18 +646,6 @@ async def test_not_operation_ids_are_named_and_not_registered() -> None:
     named = set().union(*(named_operation_ids(op) for op in ops))
     unused = sorted(set(NOT_OPERATION_IDS) - named)
     assert not unused, f"no guidance names these any more; remove from NOT_OPERATION_IDS: {unused}"
-
-
-@pytest.mark.asyncio
-async def test_safe_writes_on_purpose_are_registered_safe_and_marked() -> None:
-    """Each safe write is a registered 'safe' operation that its connector marks as a safe write."""
-    safe_ops = {op.op_id for op in await _registered_operations() if op.safety_level == "safe"}
-    stale = sorted(set(SAFE_WRITES_ON_PURPOSE) - safe_ops)
-    assert not stale, f"not registered as a 'safe' operation; remove from the list: {stale}"
-    undeclared = sorted(op_id for op_id in SAFE_WRITES_ON_PURPOSE if not is_safe_write(op_id))
-    assert not undeclared, (
-        f"mark these with declare_safe_writes in the connector's op_classes: {undeclared}"
-    )
 
 
 @pytest.mark.asyncio

@@ -14,6 +14,8 @@ from typing import Any, Final
 
 import pytest
 
+from meho_backplane import op_classes
+from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations._validate import validate_params
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from tests._operation_contract_addresses import (
@@ -31,6 +33,7 @@ from tests.cross.test_operation_contracts import (
     OperationContract,
     check_operation,
     compare_with_gaps,
+    contract_of,
     find_problems,
     load_gaps,
     refused_gaps,
@@ -289,6 +292,86 @@ def test_an_allow_listed_read_passes_the_name_rule() -> None:
 
 def test_a_change_may_carry_a_write_word() -> None:
     assert check_operation(_good_op(op_id="fake.vm.power.start")) == {}
+
+
+@pytest.mark.parametrize("effect", ["change", None, "Read"])
+def test_a_safe_operation_whose_row_is_no_read_fails(effect: str | None) -> None:
+    op = _good_op(
+        op_id="fake.ticket.note", safety_level="safe", requires_approval=False, effect=effect
+    )
+    problems = _only_rule(op, "write_name")
+    assert problems == [
+        f"the row has the effect {effect!r}, not 'read', but the operation is 'safe'; make it "
+        "a change; a write that is 'safe' on purpose is declared in its own connector with "
+        "declare_safe_writes"
+    ]
+
+
+def test_a_safe_write_with_a_write_word_and_a_change_row_names_both() -> None:
+    op = _good_op(
+        op_id="fake.ticket.create", safety_level="safe", requires_approval=False, effect="change"
+    )
+    problems = _only_rule(op, "write_name")
+    assert len(problems) == 2
+    assert "'create'" in problems[0]
+    assert "'change'" in problems[1]
+
+
+def test_an_allow_listed_read_whose_row_is_a_change_still_fails() -> None:
+    op = _good_op(
+        op_id=next(iter(READS_WITH_A_WRITE_WORD)),
+        safety_level="safe",
+        requires_approval=False,
+        effect="change",
+    )
+    assert len(_only_rule(op, "write_name")) == 1
+
+
+def test_a_declared_safe_write_passes() -> None:
+    op = _good_op(
+        op_id="fake.ticket.create",
+        safety_level="safe",
+        requires_approval=False,
+        effect="change",
+        declared_safe_write=True,
+    )
+    assert check_operation(op) == {}
+
+
+_TICKET_CREATE: Final[str] = "fake.ticket.create"
+
+
+def _safe_write_row(op_id: str = _TICKET_CREATE) -> EndpointDescriptor:
+    return EndpointDescriptor(
+        impl_id="fake-rest",
+        op_id=op_id,
+        summary="Open a ticket.",
+        description="Opens one ticket in the tracker.",
+        parameter_schema=_GOOD_PARAMS,
+        response_schema={"type": "object", "properties": {"id": {"type": "string"}}},
+        llm_instructions=_GUIDANCE,
+        safety_level="safe",
+        requires_approval=False,
+        effect="change",
+    )
+
+
+def test_a_new_safe_write_that_no_connector_declared_fails() -> None:
+    assert not op_classes.is_safe_write(_TICKET_CREATE)
+    contract = contract_of(_safe_write_row(), None)
+    assert contract.effect == "change"
+    assert not contract.declared_safe_write
+    assert len(check_operation(contract)["write_name"]) == 2
+
+
+def test_the_safe_write_mark_is_read_from_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(op_classes, "_SAFE_WRITES", op_classes._SAFE_WRITES | {_TICKET_CREATE})
+    contract = contract_of(_safe_write_row(), None)
+    assert contract.declared_safe_write
+    assert "write_name" not in check_operation(contract)
+    other = contract_of(_safe_write_row("fake.ticket.delete"), None)
+    assert not other.declared_safe_write
+    assert "write_name" in check_operation(other)
 
 
 def test_a_new_gap_and_a_gone_gap_each_name_the_operation_and_rule() -> None:

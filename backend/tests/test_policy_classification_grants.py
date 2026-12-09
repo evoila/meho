@@ -45,10 +45,7 @@ from meho_backplane.operations._lookup import lookup_descriptor
 from meho_backplane.operations._preview_steps import preview_step_verdict
 from meho_backplane.operations._validate import policy_gate
 from meho_backplane.operations.composite import approved_run_var, enforce_subop_policy
-from meho_backplane.operations.governed_subops import (
-    register_governed_subops,
-    reset_governed_subop_registry,
-)
+from meho_backplane.operations.governed_subops import register_governed_subops
 from meho_backplane.operations.meta_tools import (
     UnknownConnectorError,
     call_operation,
@@ -66,6 +63,7 @@ from meho_backplane.operations.typed_register import (
     register_typed_operation,
 )
 from meho_backplane.settings import get_settings
+from tests._step_lists import own_step_lists
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000006271")
 _FIX = {"product": "clsgrant", "version": "1.x", "impl_id": "clsgrant"}
@@ -329,9 +327,8 @@ _RUN = "run-6271"
 
 @pytest.fixture
 def _no_step_lists() -> Iterator[None]:
-    reset_governed_subop_registry()
-    yield
-    reset_governed_subop_registry()
+    with own_step_lists():
+        yield
 
 
 async def _step_status() -> str | None:

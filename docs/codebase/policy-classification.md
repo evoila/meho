@@ -376,8 +376,9 @@ and `cannot_be_undone=True`; `overwrites` means `cannot_be_undone=True`;
 
 All nine facts are optional for a connector package. A built-in operation
 must declare all nine; registration leaves it out otherwise (see
-"Registration checks the level" below). A missing fact counts as the
-strictest case. The op id never decides a fact: the lists of op ids in
+"Registration checks the level" below). What a missing fact gives depends
+on where the operation comes from (see "The rule table" below). The op id
+never decides a fact: the lists of op ids in
 `broadcast/events.py` and the classes of `op_classes.py` still give the op
 class, which decides what the feed, the preview and the audit row hide and
 whether a grant can cover a call, but the rule table does not read them.
@@ -581,16 +582,39 @@ so no level changes because of it.
 | `deletes` | deletes | `dangerous` |
 | `cannot_be_undone` | cannot be undone | `destructive` |
 
-| `<attribute>_not_declared` | the attribute is not declared | `destructive` |
+| `<attribute>_not_declared` | the attribute is not declared | the table itself gives `destructive`; what MEHO does with it depends on where the operation comes from, see below |
 
-A fact that is not declared counts as the strictest case. When at least one
-of `effect`, `credential`, `changes_rights`, `caller_address`, `deletes`,
-`cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard` or
-`interrupts_service` is not declared, the level is `destructive`, and the
-rule has the name of the attribute with `_not_declared` at the end (for
-example `deletes_not_declared`). These rules come after the rules above, in
-the order of this list. An operation that declares every fact is not
-touched by them. The credential kind `none` is a declared "no credential";
+When at least one of `effect`, `credential`, `changes_rights`,
+`caller_address`, `deletes`, `cannot_be_undone`, `runs_caller_code`,
+`turns_off_safeguard` or `interrupts_service` is not declared, the table
+(`lowest_level`) gives `destructive`, and the rule has the name of the
+attribute with `_not_declared` at the end (for example
+`deletes_not_declared`). These rules come after the rules above, in the
+order of this list. An operation that declares every fact is not touched by
+them.
+
+What MEHO does with a fact that is not declared, in release 0.50 (the
+project owner's decisions of 8 and 9 December 2026):
+
+- **An operation in MEHO's own code** is not registered ("Registration
+  checks the level" below).
+- **A connector package operation** keeps its registered level. The table's
+  `destructive` is not used for its level. When it carries the approval
+  mark, or takes an address from the caller, it counts as at least
+  `dangerous`, and every call waits for a person. Without them, MEHO decides
+  the call at the registered level: a read at `safe` runs, and a change at
+  `caution` runs at once for a person in the web console and waits for an
+  agent or a service login. A package operation that declares all its facts
+  gets its level checked against the table.
+- **An imported operation** gets the table's level: it is `destructive` when
+  it has a preview. With no preview it is `dangerous`, and every call waits
+  for a person.
+
+The plan's data file has one row for each of these cases
+(`missing_attribute` in `backend/tests/policy_plan/plan_tables.yaml`), and
+[policy.md](policy.md) shows them as a table ("An operation that leaves out
+a fact"). `backend/tests/test_policy_doors_missing_fact.py` runs each row
+through every way in. The credential kind `none` is a declared "no credential";
 an empty one is "not declared". A declared credential kind is never
 lowered by a name: an op id that starts with `audit.`, or one that a list
 marks as a read with no secret value, still gets `dangerous` when it

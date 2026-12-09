@@ -1285,6 +1285,29 @@ Without a preview, every call of an operation stored below `destructive` and rai
 
 <!-- end policy-plan:imported-no-preview -->
 
+**An operation that leaves out a fact.** A connector package operation may
+leave out a fact; almost every one leaves out the six newer facts today. An
+operation in MEHO's own code that leaves out a fact is not registered. The
+table has one row for each case, and the sentence below it is the project
+owner's (8 and 9 December 2026). It holds for release 0.50. The level in
+force is not the preview field `safety_level`: that field shows the level
+the package registered. `backend/tests/test_policy_doors_missing_fact.py`
+runs every row through every way in.
+
+<!-- policy-plan:missing-attribute -->
+
+| Operation that leaves out a fact | Level in force | A person in the web console | A personal agent | A service agent |
+| --- | --- | --- | --- | --- |
+| a connector package operation registered at `caution`, with the approval mark | `dangerous` | `wait` (`model:waits_for_person`) | `wait` (`model:waits_for_person`) | `wait` (`model:waits_for_person`) |
+| a connector package operation registered at `caution`, with no approval mark | `caution` | `run` (`model:person_runs_caution`) | `wait` (`model:waits_for_person`) | `wait` (`model:waits_for_person`) |
+| a connector package read registered at `safe`, with no approval mark | `safe` | `run` (`model:safe_runs`) | `run` (`model:safe_runs`) | `run` (`model:safe_runs`) |
+| an imported operation stored below `destructive`, with a preview | `destructive` | `wait` (`model:destructive_waits`) | `wait` (`model:destructive_waits`) | `wait` (`model:destructive_waits`) |
+| an imported operation stored below `destructive`, with no preview | `dangerous` | `wait` (`model:always_waits`) | `wait` (`model:always_waits`) | `wait` (`model:always_waits`) |
+
+A connector package operation with a missing fact keeps its registered level. When it carries the approval mark, or takes an address from the caller, it counts as at least `dangerous`, and every call waits for a person. Without them, MEHO decides the call at the registered level. An imported operation with a missing fact is `destructive` when it has a preview; with no preview it is `dangerous`, and every call waits for a person.
+
+<!-- end policy-plan:missing-attribute -->
+
 ## Endpoints and CLI
 
 Every file route takes `scope` (`tenant`, the default, or `install`). Callers:

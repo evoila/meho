@@ -20,14 +20,15 @@ It has two scripts:
 ## What it proves
 
 On a real install, with real logins and real systems, that MEHO answers as
-the plan says. One case for each cell of five tables:
+the plan says. One case for each cell of six tables:
 
 | Table | One case for each | What MEHO must answer |
 | --- | --- | --- |
 | The default policy | risk level and kind of caller | runs or waits |
 | The hard limit | kind of caller, also with an agent rule, and for a service agent with a standing grant | a `destructive` call waits |
 | Who approves | role, risk level, and how the approver is related to the request | may approve, or may not |
-| The rule table | rule | an operation that fits the rule has at least the rule's level |
+| The rule table | rule that has a level | an operation that fits the rule has at least the rule's level |
+| An operation that leaves out a fact | row and kind of caller | runs or waits, the rule, and the level in force (see "An operation that leaves out a fact") |
 | The level of an imported operation | stored level and level that the confirmed facts give | the level in force (not covered yet, see "The tables it reads") |
 
 For each case of the first four tables it checks, on every way in that
@@ -45,19 +46,32 @@ The cases hold every expected answer. The runner holds none.
 
 ## The tables it reads
 
-The generator reads five tables of the data file, by these names:
+The generator reads six tables of the data file, by these names:
 
 | Name in the data file | Cells with the plan of release 0.50 |
 | --- | --- |
 | `default_policy` | 12 |
 | `hard_limit` | 6 |
 | `approve` | 80 |
-| `rule_table` | 16 |
+| `rule_table` | 10 |
+| `missing_attribute` | 15 |
 | `imported_level` | 16 |
 
-That is 130 cells. `scripts/tests/test_policy_plan_e2e.py` reads the
-cells of these five tables straight from the data file, and fails when a
+That is 139 cells. `scripts/tests/test_policy_plan_e2e.py` reads the
+cells of these six tables straight from the data file, and fails when a
 cell has no case.
+
+**The rule table (`rule_table`).** Ten rules have a level, and each has
+one case. The six rules of a fact that is not declared (for example
+`deletes_not_declared`) have no level in the plan, so they have no case
+here. What holds for them is the table `missing_attribute`.
+
+**An operation that leaves out a fact (`missing_attribute`).** The plan
+has five rows: three for an operation of a connector package and two for
+an imported operation. Each row has one case for each kind of caller.
+The project owner decided the rows on 8 and 9 December 2026; they hold
+for release 0.50. How a case is checked: see "An operation that leaves
+out a fact" below.
 
 **The level of an imported operation (`imported_level`).** An imported
 operation is one that came from an API file. Each cell says the level in
@@ -79,14 +93,64 @@ checks each of these cells against the level code.
 - `imported_no_preview` (an imported operation with no preview). Its
   rows need the same proof as `imported_level`: the confirmed facts of
   an operation, which no answer of MEHO shows.
-- `role_rules`, `knowledge_rules`, `missing_attribute`, `attributes` and
-  `attribute_rules`. They hold rules and texts, not cells with one
-  answer each.
+- `role_rules`, `knowledge_rules`, `attributes` and `attribute_rules`.
+  They hold rules and texts, not cells with one answer each.
 
 In CI, `backend/tests/test_policy_level.py` runs each row of
 `imported_no_preview` through the level code, and
 `backend/tests/test_policy_plan_tables.py` checks the shape of
 `high_risk` and its docs table.
+
+## An operation that leaves out a fact
+
+A connector package operation may leave out a fact. The plan says what
+MEHO does then, in the table `missing_attribute`:
+
+- With the approval mark, or with an address from the caller, the
+  operation counts as at least `dangerous`, and every call waits for a
+  person.
+- Without them, MEHO decides the call at the level the package
+  registered.
+- An imported operation that leaves out a fact is `destructive` when it
+  has a preview. With no preview it is `dangerous`, and every call waits.
+
+The stand-in file names one operation for each row, under
+`missing_attribute` (see "Write the stand-in file"). Only the person who
+writes the stand-in file knows which operation leaves out a fact: no
+answer of MEHO shows it. A row with no operation is "not covered".
+
+What a line compares:
+
+| Way in | What the line compares |
+| --- | --- |
+| REST call, MCP `call_operation` | the answer, and on the audit row the rule and the kind of caller |
+| MCP `preview_operation` | the answer; when it waits, the level in force; for a package row, the registered level |
+| `meho policy explain` | the answer; when it waits, the level in force |
+
+**The level in force and the registered level are two fields.** The
+preview field `safety_level` is the level the package registered. It is
+not the level in force, so no line compares it with the level in force.
+A preview line of a package row compares `safety_level` with the
+registered level of the plan's row.
+
+**Where the level in force is.** Only an answer that waits carries it,
+in its reason text (`policy_reason` of a preview, `today.reason` of
+explain): `level in force: dangerous`. The runner reads only that word.
+A waiting answer that names no level in force is a failed line. An
+answer that runs, and a call, carry no level in force in any field. Such
+a line compares the answer and the rule: the call lines of the same cell
+read the rule from the audit row.
+
+These lines do not compare who may approve. No agent rule changes these
+cells: for a package operation that leaves out a fact MEHO reads the
+default cells, and the two imported rows wait whatever an agent rule
+says. A waiting call of these cases makes a request, and the clean-up
+rejects it at the end, like every other request of the run. No "who
+approves" case reads such a request.
+
+In CI, `backend/tests/test_policy_doors_missing_fact.py` runs the same
+five rows with made-up operations through every way in, also the web
+console.
 
 ## The ways in
 
@@ -435,9 +499,9 @@ plan's default policy, so no run can cover them. This holds for the
 default policy only: an operation's own rule can make even a `safe` call
 wait (`backend/tests/test_policy_model.py::test_an_operation_rule_waits_for_every_caller_also_at_safe`). Their line has the result "proven by
 test", and its note names the tests in the repo that prove the cell. With
-the plan of release 0.50 these are 33 of the 130 cells. The 16 cells of
+the plan of release 0.50 these are 33 of the 139 cells. The 16 cells of
 the level of an imported operation are "not covered" (see "The tables it
-reads"). So a run can cover at most 81:
+reads"). So a run can cover at most 90:
 
 - A Reader's own request, and its own agent's request (8 cells). A
   Reader's call never waits: a change is refused, and a plain read runs
@@ -701,8 +765,8 @@ gave no HTTP answer: the connection was refused".
 ## Write the stand-in file
 
 The stand-in file is YAML. It says which real operation of the install
-stands for each risk level and each rule, and which logins make the
-calls. It holds no secret: each login names the environment variable that
+stands for each risk level, each rule and each row of an operation that
+leaves out a fact, and which logins make the calls. It holds no secret: each login names the environment variable that
 holds its token. An example with made-up names:
 `scripts/acceptance/policy-plan-e2e.example.yaml`.
 
@@ -719,7 +783,8 @@ holds its token. An example with made-up names:
 | `roles` | The login of each role, for the "who approves" cases. |
 | `requesters` | Optional. An agent or service login for `any_agent` (MEHO knows the people behind it) and one for `unknown_requester` (nobody known behind it). Without it, those "who approves" cells are not covered. |
 | `levels` | One operation of each risk level: `connector`, `op_id`, `target`, `params`, `may_run`. Only an operation with `may_run: true` gets a real call. Only an operation without `params` gets checked `explain` lines. |
-| `rules` | One operation for each rule of the rule table. The runner only asks its level. |
+| `rules` | One operation for each rule of the rule table that has a level. The runner only asks its level. |
+| `missing_attribute` | Optional. One operation for each row of the plan's table `missing_attribute`: `package_caution_marked`, `package_caution`, `package_safe`, `import_with_preview`, `import_no_preview`. The same fields as under `levels`. Without an operation, the lines of that row are not covered. |
 
 The runner checks the level of each operation of `levels` first. An
 operation with another level on this install makes its cases "not
@@ -760,8 +825,8 @@ an example until the first real run on a test install gives the record.
 
 ```text
 policy plan test, run policy-plan-e2e-1a2b3c4d, install https://meho.example.test
-cells: 130; ran and equal: 64; ran and different: 2; proven by test: 33; not covered: 31 (of these, differs from the test: 0)
-lines: pass 107, fail 2, differs from the test 0, proven by test 33, not covered 31
+cells: 139; ran and equal: 64; ran and different: 2; proven by test: 33; not covered: 40 (of these, differs from the test: 0)
+lines: pass 107, fail 2, differs from the test 0, proven by test 33, not covered 75
 requests of this run rejected at the end: 34; may still wait: 0
 [FAIL] default_policy:caution:service_agent (rest): expected wait, got run; audit row 3f0c...
 ```
@@ -824,7 +889,11 @@ agent-rule check) is not sent again after a failed or refused read of
 its audit row, which call a "who approves" case reads when one of two
 has a failed step, and that a standing-grant line of a login that MEHO
 shows as a person, with an answer that differs from the plan, has the
-same result and note with and without its audit row. The CI job
+same result and note with and without its audit row. The class
+`MissingAttributeTest` runs only the cases of an operation that leaves
+out a fact: all pass on a build that equals the plan, and another level
+in force, a waiting answer with no level in force, another registered
+level, a wrong rule and another answer each fail their lines. The CI job
 `policy-plan-e2e`
 in `.github/workflows/linux-server-test.yml` runs them:
 

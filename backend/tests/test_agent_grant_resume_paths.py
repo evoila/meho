@@ -43,6 +43,7 @@ from meho_backplane.operations.approval_queue import (
     resume_dispatch_after_approval,
 )
 from meho_backplane.operations.composite import enforce_subop_policy
+from meho_backplane.operations.declared_effects import record_declared_effect
 from meho_backplane.operations.deny_reasons import AGENT_GRANT_DENIED, POLICY_DENIED
 from meho_backplane.operations.governed_subops import register_governed_subops
 from tests._composite_wait_audit_helpers import register_composite, store_step_rows
@@ -130,6 +131,11 @@ async def _register(stub: AsyncMock, handler: Any = _multi_step_handler) -> None
     # Each step has a stored row, as on an install: a step with none counts as destructive,
     # and then the approval card says destructive and only an Admin approves it.
     await store_step_rows("vault-1.x", ("GET:/v1/secret/data/{path}", _WRITE_STEP))
+    # The read step declares the effect "read" and no change, as its connector registers
+    # it; the write step declares none, so it is a write step.
+    record_declared_effect(
+        "vault-1.x", "GET:/v1/secret/data/{path}", "read", changes_rights=False, credential="read"
+    )
 
 
 async def _register_single(stub: AsyncMock) -> None:

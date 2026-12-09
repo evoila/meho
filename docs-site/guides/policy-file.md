@@ -445,10 +445,13 @@ agents:
   operation, a delete, an operation that is hard to undo, a credential
   call, a call to an address the caller gives, a change of rights in
   MEHO, a change of the policy, an operation that must be approved call
-  by call, an operation that a classification sets to "always wait", a
-  root shell, and a multi-step operation. An operation that waits only
+  by call, an operation that a classification sets to "always wait", and
+  a root shell. An operation that waits only
   because its code asks for approval counts as `dangerous`: it is in the
   list only under a rule that allows `dangerous`.
+- A multi-step operation is in the list when the policy lets it run. Its
+  risk level is at least the level of its highest step. It still waits,
+  and is not in the list, when one of its steps always waits.
 - A person reads each role's whole list over REST, in the history and in
   the web console. Every MCP answer (`meho_approvals_get`,
   `meho_approvals_list` and `preview_operation` of `policy.apply`), also

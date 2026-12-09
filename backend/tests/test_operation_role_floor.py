@@ -67,6 +67,7 @@ from meho_backplane.operations.approval_queue import (
     ApprovalGroupForbiddenError,
     ApprovalRoleFloorError,
     approve_request,
+    reject_request,
 )
 from meho_backplane.operations.approval_rerun import rerun_failed_request
 from meho_backplane.operations.meta_tools import preview_operation
@@ -356,6 +357,23 @@ async def test_a_person_below_the_floor_cannot_approve_the_parked_call(
     assert row.reviewed_by is None
     assert await _decision_audit_rows() == []
     assert await _target_rows() == []
+
+
+async def test_an_operator_cannot_reject_the_parked_call_below_the_floor(
+    _registered_ops: None,
+) -> None:
+    """A reject asks the same check as an approve: the operation's role floor too."""
+    agent = _person(TenantRole.OPERATOR, kind=PrincipalKind.AGENT, sub="agent:a")
+    request_id = await _park_for_approval(agent)
+    operator = _person(TenantRole.OPERATOR, sub="approver")
+
+    with pytest.raises(ApprovalRoleFloorError):
+        async with get_sessionmaker()() as session:
+            await reject_request(session, request_id, operator=operator, reason="not now")
+
+    (row,) = await _approval_rows()
+    assert row.status == "pending"
+    assert row.reviewed_by is None
 
 
 async def test_a_tenant_admin_approves_and_the_agent_resume_runs(_registered_ops: None) -> None:

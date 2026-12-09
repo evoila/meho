@@ -37,6 +37,7 @@ names the deciding rule instead (:func:`~meho_backplane.policy.stamp.row_rule`).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import structlog
@@ -47,6 +48,7 @@ from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.operator import Operator, PrincipalKind, is_human_principal
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor, PermissionVerdict
+from meho_backplane.policy.approvals_part import Stricter
 from meho_backplane.policy.approve import ApprovalAsk, may_approve
 from meho_backplane.policy.evaluate import (
     Asked,
@@ -467,17 +469,21 @@ def shadow_approval(
     *,
     today: bool,
     after: AsyncSession | None = None,
+    stricter: Stricter | None = None,
 ) -> None:
     """Compare the evaluator with today's answer *today* to "may approve?". Never raises.
 
     With *after*, the result is stored only when the session *after* is
     closed (:func:`~meho_backplane.policy.shadow_results.record_soon`).
+    *stricter* are the stricter entries of the stored policy files that
+    the decision read; the evaluator asks the approve rule with them.
     Does nothing while the ``POLICY_ENGINE_SHADOW`` switch is off.
     """
     if not shadow_enabled():
         return
     try:
-        allowed, rule = may_approve(asker_of(operator), approval_ask_of(operator, request))
+        ask = replace(approval_ask_of(operator, request), stricter=stricter)
+        allowed, rule = may_approve(asker_of(operator), ask)
     except Exception:
         _log.exception("policy_shadow_failed", kind="approval", op_id=request.op_id)
         POLICY_SHADOW_FAILED_TOTAL.labels(kind="approval").inc()

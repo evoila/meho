@@ -341,6 +341,11 @@ Secret or cannot be read. The rule is the one of the standing grants
   that returns no secret value gets no note. Request answers have an empty
   list. The list, revoke and end routes leave the field `null`, because
   they look up no operation.
+  An operation that declares all nine facts gets its note from the level
+  check, with the target the entry names, resolved in the tenant of the
+  request. So when a "high risk" mark makes a call `destructive` on its
+  target, the card says that this call still waits for a person, before
+  and after the list is approved.
   `meho approvals runs show` and `approve` print the reason under the
   entry.
 
@@ -372,6 +377,15 @@ highest level in force of the list:
 - An entry that is a change of rights: never the requester and never a
   person behind it (`rights_change_required`).
 
+**Who may turn a pending list down.** `RunApprovalService.revoke` on a
+`pending` list asks the same approve rule before the state changes
+(`_check_approve_rule`): a person who may not approve the list may not
+turn it down, the answer is 403 `approval_group_required: ...`, and the
+list stays pending. An entry whose operation or target MEHO cannot find
+counts as `destructive` here, so a person with the role for that level
+can still turn the list down. Revoking an `approved` list stays open to
+every person with approvals access.
+
 **When it is asked for.** An entry that names a target is checked with
 that target at the request too. A call that is `destructive` on its named
 target is refused with a text that names the level: a run approval never
@@ -387,7 +401,7 @@ See [The people behind a request](approvals.md#the-people-behind-a-request).
 | `GET` | `/api/v1/service-principals/run-approvals` | approvals access (`operator` role or `approver`); filters `principal_sub`, `status` |
 | `GET` | `.../{id}` | approvals access; 404 across tenants |
 | `POST` | `.../{id}/approve` | a person with approvals access and a fresh approval sign-in, like approving one request: a machine token gets 403 `human_principal_required`, a stored login token gets 401 with the RFC 9470 challenge. 409 when not pending; 403 `role_floor_required` when an entry needs a higher role; 403 `approval_group_required` when the one approve rule does not let the person's role approve an entry at its level in force, the same rule as approving one request; 422 when MEHO cannot find an entry's operation in the tenant, because its risk level is not known |
-| `POST` | `.../{id}/revoke` | a person with approvals access. Body `{"reason": ...}` (optional). Works on a pending request too (turns it down) |
+| `POST` | `.../{id}/revoke` | a person with approvals access. Body `{"reason": ...}` (optional). Works on a pending request too (turns it down); then 403 `approval_group_required` when the one approve rule does not let the person approve the list, and the list stays pending |
 | `POST` | `.../{id}/end` | the principal that asked; 404 for anyone else |
 
 There is no MCP tool. Approving is a person's decision (v0.1-spec §7).
@@ -404,8 +418,9 @@ There is no MCP tool. Approving is a person's decision (v0.1-spec §7).
 
 `tests/test_run_approvals.py` (call time, dispatch, revoke, end, expiry,
 destructive, root commands, tenants, target kinds),
-`tests/test_approve_rule_run_approvals.py` (who may approve the list, the
-level in force of an entry with its named target),
+`tests/test_approve_rule_run_approvals.py` (who may approve the list and
+who may turn a pending one down, the level in force of an entry with its
+named target, the note on the card before and after the approve),
 `tests/test_run_approval_credential_reads.py` (every registered credential
 read, from the registry; the gate and the shadow evaluator agree; the
 notes of show and approve), `tests/test_credential_calls_always_wait.py`

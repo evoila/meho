@@ -99,6 +99,35 @@ def test_a_platform_admin_with_a_lower_group_approves_every_cell(
     assert row.payload["approver_may_approve_high_risk"] is True
 
 
+@pytest.mark.usefixtures("env")
+@pytest.mark.parametrize(
+    ("approver", "high_risk"),
+    [
+        pytest.param(_PlatformAdmin("operator"), True, id="platform-admin-in-the-operator-group"),
+        pytest.param(Approver("Operator"), False, id="operator"),
+    ],
+)
+def test_the_high_risk_key_is_true_for_a_platform_admin_and_keeps_its_value_for_an_operator(
+    approver: Approver, high_risk: bool
+) -> None:
+    """Both approve another person's ``dangerous`` request; only the key differs.
+
+    The run after an approval reads ``approver_may_approve_high_risk`` when
+    the level of the call rose. A platform admin counts as the highest role
+    in every tenant, so the key is true. For an Operator it stays false.
+    """
+    request_id = _request("dangerous", "other_person")
+
+    response = approver.approve("console", request_id)
+
+    assert response.status_code == 200, response.text
+    assert status_of(request_id) == "approved"
+    row = decision_row(request_id)
+    assert row is not None
+    assert row.payload["approver_may_approve_high_risk"] is high_risk
+    assert row.payload["approver_platform_admin"] is high_risk
+
+
 def _person(tenant_role: TenantRole, *, platform_admin: bool) -> Operator:
     return Operator(
         sub="route-check-person",
@@ -115,11 +144,11 @@ def _person(tenant_role: TenantRole, *, platform_admin: bool) -> Operator:
 def test_the_approvals_route_check_lets_a_platform_admin_with_the_reader_group_in() -> None:
     """The same check guards the approvals pages, sensor acknowledgements and policy explain."""
     admin = _person(TenantRole.READ_ONLY, platform_admin=True)
-    assert admin.approval_tenant_role is TenantRole.TENANT_ADMIN
+    assert admin.effective_tenant_role is TenantRole.TENANT_ADMIN
     assert require_approvals_access(admin) is admin
 
     reader = _person(TenantRole.READ_ONLY, platform_admin=False)
-    assert reader.approval_tenant_role is TenantRole.READ_ONLY
+    assert reader.effective_tenant_role is TenantRole.READ_ONLY
     with pytest.raises(HTTPException) as refused:
         require_approvals_access(reader)
     assert refused.value.status_code == 403

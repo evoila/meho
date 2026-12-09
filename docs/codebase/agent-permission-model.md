@@ -396,11 +396,19 @@ login, an agent login, and a hosted agent run that a Reader started.
 - a credential write or mint;
 - a change of rights;
 - a multi-step operation that registers a step list
-  (`register_governed_subops`, read with `governed_subops_for`). This
-  holds for a list with a write step, a credential step or only read
-  steps. MEHO takes no class of a step from its op id. A multi-step
+  (`register_governed_subops`, read with `governed_subops_for`), unless
+  the operation's own stored facts say no change and every step on its
+  list is a declared read. Both use the same three facts (`says_no_change`):
+  the effect `read`, `changes_rights=False` and a `credential` that is
+  declared and is not `write` or `mint`; for a step, its own registered
+  row holds them (`is_declared_read`). A step with its own list is checked the same way,
+  at every level, and each operation once. A step with no row or no
+  declared effect counts as a change, and so does a step list registered
+  under another connector than the operation's own. MEHO records a declared effect only for an
+  operation that is not left out at registration. MEHO takes no class of a step from its op id. A multi-step
   operation with no step list counts by its own class, as a single call
-  does.
+  does. The migration inventories of `connectors/inventory/` declare
+  their read steps, so a Reader runs them.
 
 A `safe` read is not a change. A credential read is at least `caution` and
 waits for a person's approval (`operations/credential_read.py`). It counts

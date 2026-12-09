@@ -34,6 +34,7 @@ __all__ = [
     "keep_preview_rule",
     "keep_rule",
     "preview_rule_columns",
+    "preview_rule_level",
     "refused_rule",
     "row_rule",
     "take_rule",
@@ -193,6 +194,17 @@ _preview_rule: ContextVar[RuleStamp | None] = ContextVar("policy_preview_rule", 
 def keep_preview_rule(stamp: RuleStamp | None) -> None:
     """Keep *stamp* as the rule of the preview that this request asked for."""
     _preview_rule.set(stamp)
+
+
+def preview_rule_level() -> str | None:
+    """The level in force of the preview's decision, for an approval card; ``None`` with none.
+
+    It is the level the policy gate decided with
+    (:attr:`RuleStamp.level`), the one the dispatcher stamps on the card
+    of the call. The rule stays kept.
+    """
+    stamp = _preview_rule.get()
+    return stamp.level if stamp is not None else None
 
 
 def preview_rule_columns() -> dict[str, object]:

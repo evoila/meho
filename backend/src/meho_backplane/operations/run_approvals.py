@@ -382,11 +382,33 @@ async def _check_approver_group(
     An entry that is a change of rights is refused: a run approval list
     never covers one (a person approves each call in the web console), so
     such a list cannot be approved. Then each entry is asked with
-    :func:`~meho_backplane.policy.approve_rule.may_approve`: the approver's
+    :func:`~meho_backplane.policy.approve_rule.may_approve`
+    (:func:`_check_approve_rule`): the approver's
     role, the entry's level in force (:func:`_entry_level`), the approver's
     relation to the login that asked (:func:`_relation`) and the stricter
     entries of the stored policy files. So the person needs the role for
     the highest level in force of the list.
+    """
+    for index, raw in enumerate(row.entries):
+        entry = RunApprovalEntry.model_validate(raw)
+        if is_rights_change_op(entry.op_id):
+            raise RunApprovalGroupError(
+                f"rights_change_required: entries[{index}] ({entry.op_id!r}): "
+                f"{RIGHTS_CHANGE_IN_LIST}"
+            )
+    await _check_approve_rule(session, operator, row, decision="approve")
+
+
+async def _check_approve_rule(
+    session: AsyncSession, operator: Operator, row: RunApproval, *, decision: str
+) -> None:
+    """Refuse unless the one approve rule lets *operator* decide every entry of *row*.
+
+    *decision* is ``approve``, or ``turn down`` for the turning down of a
+    pending list: a person who may not approve the list may not end it
+    either. When a list is turned down, an entry whose operation or target
+    MEHO cannot find counts as ``destructive``, the strictest level, so a
+    person with the role for that level can still turn the list down.
     """
     from meho_backplane.operations.approval_queue import (
         approve_rule_refusal,
@@ -399,19 +421,30 @@ async def _check_approver_group(
     role = approver_role(operator)
     for index, raw in enumerate(row.entries):
         entry = RunApprovalEntry.model_validate(raw)
-        if is_rights_change_op(entry.op_id):
-            raise RunApprovalGroupError(
-                f"rights_change_required: entries[{index}] ({entry.op_id!r}): "
-                f"{RIGHTS_CHANGE_IN_LIST}"
-            )
-        level = await _entry_level(session, operator.tenant_id, index, entry)
+        try:
+            level = await _entry_level(session, operator.tenant_id, index, entry)
+        except RunApprovalValidationError:
+            if decision == "approve":
+                raise
+            level = "destructive"
         stricter = policy.stricter(entry.op_id)
         answer = may_approve(role, level, relation=relation, stricter=stricter)
         if not answer.yes:
+            text = approve_rule_refusal(level, relation, stricter, answer.rule, decision=decision)
             raise RunApprovalGroupError(
-                f"approval_group_required: entries[{index}] ({entry.op_id!r}): "
-                f"{approve_rule_refusal(level, relation, stricter, answer.rule)}"
+                f"approval_group_required: entries[{index}] ({entry.op_id!r}): {text}"
             )
+
+
+def _check_role_floors(operator: Operator, row: RunApproval) -> None:
+    """Refuse the list when *operator* is below the role floor of one of its entries.
+
+    The approve and the turn-down of a pending list both ask it.
+    """
+    for entry in row.entries:
+        denial = role_floor_denial(str(entry["op_id"]), operator.effective_tenant_role)
+        if denial is not None:
+            raise RunApprovalRoleFloorError(f"role_floor_required: {denial}")
 
 
 async def _load(
@@ -591,10 +624,7 @@ class RunApprovalService:
                 raise RunApprovalConflictError(
                     f"run approval {row.id} is {status}; only a pending one can be approved"
                 )
-            for entry in row.entries:
-                denial = role_floor_denial(str(entry["op_id"]), operator.approval_tenant_role)
-                if denial is not None:
-                    raise RunApprovalRoleFloorError(f"role_floor_required: {denial}")
+            _check_role_floors(operator, row)
             await _check_approver_group(session, operator, row)
             row.approved_at = now
             row.approved_by_sub = operator.sub
@@ -612,7 +642,12 @@ class RunApprovalService:
     async def revoke(
         self, operator: Operator, run_approval_id: uuid.UUID, reason: str | None
     ) -> RunApprovalRead:
-        """A person revokes (or turns down) a ``pending`` or ``approved`` run approval."""
+        """A person revokes (or turns down) a ``pending`` or ``approved`` run approval.
+
+        Turning down a ``pending`` list asks the one approve rule before
+        the state changes (:func:`_check_approve_rule`): a person who may
+        not approve the list may not turn it down, and it stays pending.
+        """
         now = datetime.now(UTC)
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:
@@ -620,6 +655,9 @@ class RunApprovalService:
             status = _status(row, now)
             if status not in ("pending", "approved"):
                 raise RunApprovalConflictError(f"run approval {row.id} is already {status}")
+            if status == "pending":
+                _check_role_floors(operator, row)
+                await _check_approve_rule(session, operator, row, decision="turn down")
             row.revoked_at = now
             row.revoked_by_sub = operator.sub
             row.revoked_reason = reason

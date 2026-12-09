@@ -19,7 +19,9 @@
     request      -- dict: the projected request (id / op_id / ...)
     run          -- dict | None: ``result_state``, ``outcome``, ``polling``,
                     ``run_id`` (see ``run_watch.live_run``); None shows the
-                    plain approved card
+                    plain approved card. A run that waits for the requester
+                    also has ``calls_again`` and ``next_step`` (the next
+                    step of the approve answer)
     poll_seconds -- int: how often to ask again
 -#}
 {% from "_icons.html" import icon %}
@@ -191,9 +193,8 @@
     {% else %}
     <h3 class="text-lg font-semibold">Approved. The person who asked can now get the value.</h3>
     <p class="text-sm text-subtle" data-testid="approval-run-waiting-for-requester">
-      <span class="font-mono">{{ request.op_id }}</span> did not run.
-      It runs once, when the person who asked fetches the value, within a
-      short time. You do not see the value.
+      <span class="font-mono">{{ request.op_id }}</span>:
+      {{ run.next_step }} You do not see the value.
     </p>
     {% endif %}
   {% elif run and run.result_state == "not_started" %}

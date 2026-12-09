@@ -960,7 +960,13 @@ async def _seed_pending_request() -> uuid.UUID:
                 target_id=None,
                 params_hash=compute_params_hash({}),
                 params={},
-                proposed_effect={"op_id": "vault.kv.put", "connector_id": "vault-1.x"},
+                # The card as the dispatcher stamps it: both levels.
+                proposed_effect={
+                    "op_id": "vault.kv.put",
+                    "connector_id": "vault-1.x",
+                    "safety_level": "caution",
+                    "registered_level": "caution",
+                },
                 status=ApprovalRequestStatus.PENDING.value,
             ),
         )

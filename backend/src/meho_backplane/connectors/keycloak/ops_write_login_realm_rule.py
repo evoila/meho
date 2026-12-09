@@ -64,6 +64,7 @@ from meho_backplane.connectors.keycloak.ops_write_platform_reach import (
     SCOPE_MAPPER_UPDATE,
     agent_cards_on,
 )
+from meho_backplane.connectors.keycloak.realm_params import realm_fence_problem
 from meho_backplane.connectors.keycloak.rights_changes import (
     NOT_RIGHTS_CHANGE_OPS,
     RIGHTS_CHANGE_OPS,
@@ -173,6 +174,11 @@ async def _changes_login_realm(op_id: str, ctx: PreviewContext) -> bool:
 
 def _grant_cover_check(op_id: str) -> Any:
     async def _check(ctx: PreviewContext) -> bool:
+        if realm_fence_problem(op_id, ctx.params, ctx.target) is not None:
+            # A realm other than the target's managed realm: the check before the
+            # wait for approval refuses the call (``realm_fence_park_check``). No
+            # grant covers it, and MEHO asks Keycloak nothing about that realm.
+            return True
         if sets_only_harmless_keys(op_id, ctx.params):
             return False
         return await _changes_login_realm(op_id, ctx)

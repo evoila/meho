@@ -355,8 +355,8 @@ meho targets add vault-main --product vault --host vault.example.com --no-secret
 meho approvals approve <approval-id-from-targets-add>
 ```
 
-Then write one test secret, let the approver approve it, and read it
-back:
+Then write one test secret, let the approver approve it, and read its
+key names back:
 
 ```bash
 meho vault kv put --target vault-main secret tenants/<tenant-uuid>/smoke-test --data '{"ok": "yes"}'
@@ -364,10 +364,14 @@ meho vault kv put --target vault-main secret tenants/<tenant-uuid>/smoke-test --
 meho approvals list
 meho approvals approve <approval-id>
 # Back as the first person:
-meho vault kv read --target vault-main secret tenants/<tenant-uuid>/smoke-test
+meho operation call vault-1.x vault.kv.read_hidden --target vault-main \
+  --params '{"mount": "secret", "path": "tenants/<tenant-uuid>/smoke-test"}'
 ```
 
-The read must return `{"ok": "yes"}`. A `permission denied` from Vault
+The read must return the key name `ok`. It never returns the value:
+MEHO shows a secret value only in the web console
+([Secret values stay hidden](../can-do/hidden-secrets.md#where-meho-shows-a-secret-value)).
+A `permission denied` from Vault
 on the write means the identity metadata or the group from Step 6 is
 missing for the approver, or the approver is not a `tenant_admin`. The
 same error on the read means the identity or group is missing for the

@@ -894,6 +894,10 @@ async def test_approver_needs_the_role_floor_of_every_entry() -> None:
 
     with pytest.raises(RunApprovalRoleFloorError):
         await RunApprovalService().approve(_person(), read.id)
+    # Turning the list down asks the same role floor: the Operator is refused.
+    with pytest.raises(RunApprovalRoleFloorError):
+        await RunApprovalService().revoke(_person(), read.id, "not now")
+    assert (await RunApprovalService().get(_TENANT_A, read.id)).status == "pending"
     admin = _operator(sub="admin", kind=PrincipalKind.USER, role=TenantRole.TENANT_ADMIN)
     assert (await RunApprovalService().approve(admin, read.id)).status == "approved"
 

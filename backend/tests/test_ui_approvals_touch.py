@@ -209,12 +209,15 @@ class _Touch:
             yield
 
     def card(self, reason: str = "") -> Any:
+        """Click "Continue to the passkey touch": the reason goes in the form body."""
         with (
             respx.mock(assert_all_called=False),
             self.signed_in(),
         ):
-            return self.client.get(
-                f"/ui/approvals/{self.rid}/touch", params={"reason": reason}, headers=_HX_HEADERS
+            return self.client.post(
+                f"/ui/approvals/{self.rid}/touch",
+                data={"reason": reason},
+                headers={**_HX_HEADERS, CSRF_HEADER_NAME: self.csrf},
             )
 
     def start(self, challenge_id: object, reason: str = "checked", *, csrf: bool = True) -> Any:
@@ -377,7 +380,7 @@ def test_the_approval_window_sends_these_two_levels_to_the_touch_card(level: str
     touch = _Touch(level=level)
     html = _modal(touch)
     assert "You will confirm with your passkey" in html
-    assert f'hx-get="/ui/approvals/{touch.rid}/touch"' in html
+    assert f'hx-post="/ui/approvals/{touch.rid}/touch"' in html
     assert f'hx-post="/ui/approvals/{touch.rid}/approve"' not in html
 
 
@@ -556,7 +559,8 @@ def test_a_read_only_session_is_refused_on_the_card_and_the_result_page() -> Non
     touch.operator = _reader()
     card = touch.card()
     assert card.status_code == 403, card.text
-    assert card.json() == {"detail": "operator_required"}
+    # The card step is a POST: a read-only session gets the answer of a refused change.
+    assert card.json()["detail"] == "insufficient_role"
     with respx.mock(assert_all_called=False), touch.signed_in():
         page = touch.client.get(f"/ui/approvals/{touch.rid}/touch?touch=ok")
     assert page.status_code == 403, page.text
@@ -633,6 +637,27 @@ def test_an_operator_and_an_admin_pass_the_role_check_of_the_touch_routes(
     assert touch.card().status_code == 200
     with respx.mock(assert_all_called=False), touch.signed_in():
         assert touch.client.get(f"/ui/approvals/{touch.rid}/touch").status_code == 200
+
+
+def test_a_platform_admin_in_the_reader_group_passes_the_role_check_of_the_touch_routes() -> None:
+    """A platform admin counts as the highest role in every tenant, whatever their group there.
+
+    The role check of the console lets them in, and the approve rule lets
+    them approve the ``destructive`` request, so the touch card is shown.
+    """
+    touch = _Touch(level="destructive")
+    reader_group = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB, role=TenantRole.READ_ONLY)
+    touch.operator = reader_group.model_copy(update={"platform_admin": True})
+
+    card = touch.card()
+
+    assert card.status_code == 200, card.text
+    assert 'data-testid="approval-touch-card"' in card.text
+    (challenge,) = _challenges()
+    assert _match_code(card.text) == challenge.match_code
+    with respx.mock(assert_all_called=False), touch.signed_in():
+        assert touch.client.get(f"/ui/approvals/{touch.rid}/touch").status_code == 200
+    assert touch.start(challenge.id).status_code != 403
 
 
 # ---------------------------------------------------------------------------

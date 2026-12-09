@@ -677,7 +677,7 @@ async def _check_caller(
             RerunRoleTooLowError(request.id),
             code="insufficient_role",
             status=_FORBIDDEN_STATUS_CODE,
-            reason=reader_change_refusal(operator.tenant_role, is_change=True)
+            reason=reader_change_refusal(operator.effective_tenant_role, is_change=True)
             or f"a re-run needs the operator role; your role is {operator.tenant_role.value}",
         )
 
@@ -710,7 +710,7 @@ async def rerun_failed_request(
     from meho_backplane.db.engine import get_sessionmaker
     from meho_backplane.mcp.registry import role_at_least
 
-    role_too_low = not role_at_least(operator.tenant_role, TenantRole.OPERATOR)
+    role_too_low = not role_at_least(operator.effective_tenant_role, TenantRole.OPERATOR)
     try:
         async with get_sessionmaker()() as session:
             request = await get_request(

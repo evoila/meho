@@ -13799,7 +13799,7 @@
           "approvals"
         ],
         "summary": "Approve Approval Request",
-        "description": "Approve a pending request and re-dispatch the original operation.\n\nThe ``params`` body must be the original params unchanged; the service\nre-hashes them and rejects with 422 on a mismatch. On a successful\napproval the original dispatch is re-executed and the result returned.\n\nAsync governed dispatch (#3079): with ``async: true`` the decision is\nstill recorded + audited synchronously, but the resumed op is dispatched\non a background task and the route returns HTTP 202 + a durable run\nhandle (``{\"run_id\", \"status\": \"pending\", \"async\": true}``) instead of\nblocking for the resumed op's full duration. The resume runs through the\nsame exactly-one-resumer claim + approved-run checks + audit path the inline\nresume uses. Default (``async`` absent / false) is byte-identical to the\npre-#3079 inline resume below.\n\nHTTP status codes:\n\n* 200 \u2014 approved + re-dispatched successfully (sync).\n* 202 \u2014 approved; resume launched in the background (``async: true``).\n* 401 \u2014 the token is not a fresh approval sign-in (#3979, #5515): it\n  does not come from the approval client (``azp``), or its\n  ``auth_time`` is missing or older than\n  ``FRESH_SIGN_IN_MAX_AGE_SECONDS``. For a ``destructive`` request the\n  limit is ``PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`` instead, and the\n  sign-in must not have approved anything else. The answer carries\n  ``WWW-Authenticate: Bearer error=\"insufficient_user_authentication\"``\n  with ``max_age`` (RFC 9470). Approve in the web interface, or sign in\n  again. The request stays pending.\n* 403 \u2014 caller lacks approvals-plane access (neither ``operator`` role\n  nor the ``approver`` capability, #3243), **or** the approver is the\n  requester and self-approval break-glass is disabled (G11.7-T1 #1401).\n* 404 \u2014 request not found (or belongs to another tenant).\n* 409 \u2014 request is already decided.\n* 422 \u2014 params hash mismatch, a reason over 2000 characters, or a\n  delegated reason (``Instructed-by:``) missing ``Instruction:`` /\n  ``Refs:`` (#3692).",
+        "description": "Approve a pending request and re-dispatch the original operation.\n\nThe ``params`` body must be the original params unchanged; the service\nre-hashes them and rejects with 422 on a mismatch. On a successful\napproval the original dispatch is re-executed and the result returned.\n\nAsync governed dispatch (#3079): with ``async: true`` the decision is\nstill recorded + audited synchronously, but the resumed op is dispatched\non a background task and the route returns HTTP 202 + a durable run\nhandle (``{\"run_id\", \"status\": \"pending\", \"async\": true}``) instead of\nblocking for the resumed op's full duration. The resume runs through the\nsame exactly-one-resumer claim + approved-run checks + audit path the inline\nresume uses. Default (``async`` absent / false) is byte-identical to the\npre-#3079 inline resume below.\n\nHTTP status codes:\n\n* 200 \u2014 approved + re-dispatched successfully (sync).\n* 202 \u2014 approved; resume launched in the background (``async: true``).\n* 401 \u2014 the token is not a fresh approval sign-in (#3979, #5515): it\n  does not come from the approval client (``azp``), or its\n  ``auth_time`` is missing or older than\n  ``FRESH_SIGN_IN_MAX_AGE_SECONDS``. For a ``destructive`` request the\n  limit is ``PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`` instead, and the\n  sign-in must not have approved anything else. The answer carries\n  ``WWW-Authenticate: Bearer error=\"insufficient_user_authentication\"``\n  with ``max_age`` (RFC 9470). Approve in the web interface, or sign in\n  again. The request stays pending.\n* 403 \u2014 caller lacks approvals-plane access (neither ``operator`` role\n  nor the ``approver`` capability, #3243), **or** the one approve rule\n  does not let the approver's role approve the request at its level.\n* 404 \u2014 request not found (or belongs to another tenant).\n* 409 \u2014 request is already decided.\n* 422 \u2014 params hash mismatch, a reason over 2000 characters, or a\n  delegated reason (``Instructed-by:``) missing ``Instruction:`` /\n  ``Refs:`` (#3692).",
         "operationId": "approve_approval_request_api_v1_approvals__request_id__approve_post",
         "parameters": [
           {
@@ -13863,7 +13863,7 @@
           "approvals"
         ],
         "summary": "Reject Approval Request",
-        "description": "Reject a pending request; the original operation is not executed.\n\nHTTP status codes:\n\n* 200 \u2014 rejected successfully.\n* 403 \u2014 caller lacks approvals-plane access (neither ``operator`` role\n  nor the ``approver`` capability, #3243).\n* 404 \u2014 request not found (or belongs to another tenant).\n* 409 \u2014 request is already decided.\n* 422 \u2014 a reason over 2000 characters, or a delegated reason\n  (``Instructed-by:``) missing ``Instruction:`` / ``Refs:`` (#3692).",
+        "description": "Reject a pending request; the original operation is not executed.\n\nHTTP status codes:\n\n* 200 \u2014 rejected successfully.\n* 403 \u2014 caller lacks approvals-plane access (neither ``operator`` role\n  nor the ``approver`` capability, #3243).\n* 403 \u2014 the one approve rule does not let the caller's role decide the\n  request at its level. The request stays pending.\n* 404 \u2014 request not found (or belongs to another tenant).\n* 409 \u2014 request is already decided.\n* 422 \u2014 a reason over 2000 characters, or a delegated reason\n  (``Instructed-by:``) missing ``Instruction:`` / ``Refs:`` (#3692).",
         "operationId": "reject_approval_request_api_v1_approvals__request_id__reject_post",
         "parameters": [
           {
@@ -14173,63 +14173,6 @@
                 }
               }
             }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/approvals/{request_id}/reveal": {
-      "post": {
-        "tags": [
-          "approvals"
-        ],
-        "summary": "Reveal Approved Request",
-        "description": "This route gives no secret value. A fetch by the person who asked is refused with HTTP 409: nothing runs, and the fetch uses up nothing. `detail` starts with `reveal_console_only` (`reveal_agent_refused` for an agent). MEHO shows secret values only in the web console, to a signed-in person. The value page of the request in the web console (`/ui/secret-values/{request_id}`) shows whether the value can still be seen. The approved operation of the request runs only when the person who asked presses \"Show value\" on its value page in the web console.",
-        "operationId": "reveal_approved_request_api_v1_approvals__request_id__reveal_post",
-        "parameters": [
-          {
-            "name": "request_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "title": "Request Id"
-            }
-          },
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "nullable": true,
-              "title": "Authorization"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApprovalRevealResult"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The fetch is refused, and MEHO could not save the audit record of the refusal. Nothing ran and nothing is used up. `detail` is the whole answer: `extras.error_code` is `audit_commit_failed`, `extras.execution_outcome` is `not_started` and `extras.retry` is `true`."
           },
           "422": {
             "description": "Validation Error",
@@ -25388,13 +25331,13 @@
       }
     },
     "/ui/approvals/{request_id}/touch": {
-      "get": {
+      "post": {
         "tags": [
           "ui-approvals"
         ],
-        "summary": "Approval Touch",
-        "description": "The touch card (an htmx request), or the result page (a page load).",
-        "operationId": "approval_touch_ui_approvals__request_id__touch_get",
+        "summary": "Approval Touch Card",
+        "description": "The touch card, with the typed reason from the form body.",
+        "operationId": "approval_touch_card_ui_approvals__request_id__touch_post",
         "parameters": [
           {
             "name": "request_id",
@@ -25405,16 +25348,56 @@
               "format": "uuid",
               "title": "Request Id"
             }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_approval_touch_card_ui_approvals__request_id__touch_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "ui-approvals"
+        ],
+        "summary": "Approval Touch",
+        "description": "The result page of the touch.",
+        "operationId": "approval_touch_ui_approvals__request_id__touch_get",
+        "parameters": [
           {
-            "name": "reason",
-            "in": "query",
-            "required": false,
+            "name": "request_id",
+            "in": "path",
+            "required": true,
             "schema": {
               "type": "string",
-              "maxLength": 2000,
-              "default": "",
-              "title": "Reason"
+              "format": "uuid",
+              "title": "Request Id"
             }
           }
         ],
@@ -30153,59 +30136,6 @@
         "title": "ApprovalResumeOutcomeView",
         "description": "What happened when an approved request ran (#3543).\n\nA summary read off the stored result envelope. The result body and the\nfree-text error stay on the owner-only ``/result`` read."
       },
-      "ApprovalRevealResult": {
-        "properties": {
-          "approval_request_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Approval Request Id"
-          },
-          "status": {
-            "type": "string",
-            "title": "Status"
-          },
-          "op_id": {
-            "type": "string",
-            "title": "Op Id"
-          },
-          "result": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "items": {},
-                "type": "array"
-              }
-            ],
-            "nullable": true,
-            "title": "Result"
-          },
-          "error": {
-            "type": "string",
-            "nullable": true,
-            "title": "Error"
-          },
-          "audit_id": {
-            "type": "string",
-            "format": "uuid",
-            "nullable": true,
-            "title": "Audit Id"
-          }
-        },
-        "type": "object",
-        "required": [
-          "approval_request_id",
-          "status",
-          "op_id",
-          "result",
-          "error",
-          "audit_id"
-        ],
-        "title": "ApprovalRevealResult",
-        "description": "The run result of an approved reveal, for the person who asked."
-      },
       "ApprovalScriptPageView": {
         "properties": {
           "approval_request_id": {
@@ -31965,6 +31895,18 @@
         },
         "type": "object",
         "title": "Body_approval_reject_ui_approvals__request_id__reject_post"
+      },
+      "Body_approval_touch_card_ui_approvals__request_id__touch_post": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "Body_approval_touch_card_ui_approvals__request_id__touch_post"
       },
       "Body_approval_touch_start_ui_approvals__request_id__touch_start_post": {
         "properties": {
@@ -37442,7 +37384,7 @@
           "reason"
         ],
         "title": "DecideResponseBody",
-        "description": "Response for a successful operator decision.\n\nThe ``dispatch_*`` fields are populated whenever ``/decide`` attempted\nthe approved op's re-dispatch \u2014 for **every** approved request now, not\nonly direct operator ops (#2293). ``dispatch_status`` is ``\"ok\"`` when\n``/decide`` won the exactly-one-resumer claim and executed (the direct\nop, or the run-bound fallback when the in-process waiter was gone), or\n``\"already_resumed\"`` when the in-process agent waiter won the claim\nfirst (the run-bound waiter-alive case) \u2014 a benign \"executed elsewhere\"\nthat keeps the approver from double-dispatching. They stay ``None``\nonly on a rejection.\n\n``decided_by`` names the effective authenticated user (the reviewer's\nstable ``sub``) whose credential made this decision, so a CLI / console\ncan show *who* decided without a second lookup (#3290). Additive and\noptional \u2014 a client that ignores it is unaffected.\n\n``decided_by_name`` carries the reviewer's human display name alongside\n``decided_by`` (#3300), from the deciding operator's JWT ``name`` claim,\nso a client renders *who* without resolving the GUID itself. ``None``\nwhen the token carried no name \u2014 the client fails open to ``decided_by``.\nDisplay name only: no email or other profile field is added here.\n\n``self_approved`` and ``approval_rule`` (#3329) are the same values the\n``approval.decision`` audit row records: whether the person approved\ntheir own change, and the rule that allowed the approval\n(``sa_operator_self_approval``, ``break_glass_self_approval``,\n``sa_operator_or_admin`` or ``reviewer``). The command line prints a\nself-approval line from them. Both are ``None`` on a rejection.\n\n``dispatch_execution_outcome`` (#5025) is ``uncertain`` when the run\nended without MEHO knowing if the change happened (a lost vendor answer\nafter the request was sent, or a failed audit write): do not run it\nagain, check the target first. ``None`` for any other run, so a client\nthat reads it can tell this run from a plain failure without a second\nread. Additive.\n\n``dispatch_next_step`` is ``extras.next_step`` of the run answer: what\nhappens next when the approve ran nothing (``dispatch_status`` is\n``waiting_for_requester``). ``None`` otherwise."
+        "description": "Response for a successful operator decision.\n\nThe ``dispatch_*`` fields are populated whenever ``/decide`` attempted\nthe approved op's re-dispatch \u2014 for **every** approved request now, not\nonly direct operator ops (#2293). ``dispatch_status`` is ``\"ok\"`` when\n``/decide`` won the exactly-one-resumer claim and executed (the direct\nop, or the run-bound fallback when the in-process waiter was gone), or\n``\"already_resumed\"`` when the in-process agent waiter won the claim\nfirst (the run-bound waiter-alive case) \u2014 a benign \"executed elsewhere\"\nthat keeps the approver from double-dispatching. They stay ``None``\nonly on a rejection.\n\n``decided_by`` names the effective authenticated user (the reviewer's\nstable ``sub``) whose credential made this decision, so a CLI / console\ncan show *who* decided without a second lookup (#3290). Additive and\noptional \u2014 a client that ignores it is unaffected.\n\n``decided_by_name`` carries the reviewer's human display name alongside\n``decided_by`` (#3300), from the deciding operator's JWT ``name`` claim,\nso a client renders *who* without resolving the GUID itself. ``None``\nwhen the token carried no name \u2014 the client fails open to ``decided_by``.\nDisplay name only: no email or other profile field is added here.\n\n``self_approved`` and ``approval_rule`` (#3329) are the same values the\n``approval.decision`` audit row records: whether the person approved\ntheir own change, and the rule of the one approve rule that allowed the\napproval (for example ``approve:operator_up_to_dangerous`` or\n``approve:admin_all``). The command line prints a\nself-approval line from them. Both are ``None`` on a rejection.\n\n``dispatch_execution_outcome`` (#5025) is ``uncertain`` when the run\nended without MEHO knowing if the change happened (a lost vendor answer\nafter the request was sent, or a failed audit write): do not run it\nagain, check the target first. ``None`` for any other run, so a client\nthat reads it can tell this run from a plain failure without a second\nread. Additive.\n\n``dispatch_next_step`` is ``extras.next_step`` of the run answer: what\nhappens next when the approve ran nothing (``dispatch_status`` is\n``waiting_for_requester``). ``None`` otherwise."
       },
       "DeclareCapabilitiesRequest": {
         "properties": {

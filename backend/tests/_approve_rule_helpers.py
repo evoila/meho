@@ -181,6 +181,25 @@ def decision_row(request_id: uuid.UUID) -> AuditLog | None:
     return asyncio.run(_do())
 
 
+#: The path prefix of each door's decision routes.
+_DOOR_PREFIX: Final[dict[str, str]] = {"rest": "/api/v1/approvals", "console": "/ui/approvals"}
+
+
+def attempt_row(request_id: uuid.UUID, door: str, decision: str = "approve") -> AuditLog | None:
+    """The audit row of the *decision* request sent for *request_id* through *door*, or ``None``.
+
+    It is the row MEHO writes for the HTTP request itself. A refused
+    attempt has only this row: no ``approval.decision`` row exists.
+    """
+    path = f"{_DOOR_PREFIX[door]}/{request_id}/{decision}"
+
+    async def _do() -> AuditLog | None:
+        async with get_sessionmaker()() as session:
+            return (await session.scalars(select(AuditLog).where(AuditLog.path == path))).first()
+
+    return asyncio.run(_do())
+
+
 class Approver:
     """One person with one role, and the two doors they approve through."""
 
@@ -220,6 +239,12 @@ class Approver:
         if door == "rest":
             return self.rest(f"/api/v1/approvals/{request_id}/approve", body={"params": PARAMS})
         return self._console(f"/ui/approvals/{request_id}/approve")
+
+    def reject(self, door: str, request_id: uuid.UUID) -> Any:
+        """Reject *request_id* through *door* (``rest`` or ``console``)."""
+        if door == "rest":
+            return self.rest(f"/api/v1/approvals/{request_id}/reject", body={"reason": "no"})
+        return self._console(f"/ui/approvals/{request_id}/reject")
 
     def _console(self, path: str) -> Any:
         access = mint_token(

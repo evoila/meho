@@ -85,7 +85,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
-from typing import Any, ClassVar, Final, Literal, NamedTuple, cast
+from typing import Any, Final, Literal, NamedTuple, cast
 
 import structlog
 from sqlalchemy import CursorResult, and_, or_, select, text, update
@@ -297,7 +297,9 @@ __all__ = [
     "parse_delegation",
     "pending_chain_positions",
     "read_approval_result",
+    "reader_refusal_rule",
     "record_approval_step_event",
+    "refusal_rule_on_audit_row",
     "refuse_resume_if_asker_blocked",
     "refuse_resume_if_parent_changed",
     "refuse_resume_if_preview_changed",
@@ -539,16 +541,25 @@ class SelfApprovalForbiddenError(ApprovalError):
     *reason_text* names the rule and the role that may approve. The route
     layer maps this to 403.
 
-    Reject is deliberately *not* guarded — an operator withdrawing their
-    own pending request is not a privilege escalation.
+    :func:`reject_request` raises it too: the same rule decides who may
+    reject. The person who asked takes their own request back with
+    :func:`withdraw_request`.
     """
 
     def __init__(
-        self, request_id: uuid.UUID, *, principal_sub: str, reason_text: str, behind: bool
+        self,
+        request_id: uuid.UUID,
+        *,
+        principal_sub: str,
+        reason_text: str,
+        behind: bool,
+        rule: str | None = None,
     ) -> None:
         self.request_id = request_id
         self.principal_sub = principal_sub
         self.behind = behind
+        #: The rule id of the approve rule that refused.
+        self.rule = rule
         #: The plain refusal text, without ids, for the web interface.
         self.reason_text = reason_text
         super().__init__(
@@ -566,9 +577,20 @@ class UnauthorizedApprovalError(ApprovalError):
     ``approver=true``, passes. The route layer maps this to 403.
     """
 
-    def __init__(self, *, operator_sub: str, role: str, message: str | None = None) -> None:
+    #: The rule id of the refusal, when it has one.
+    rule: str | None = None
+
+    def __init__(
+        self,
+        *,
+        operator_sub: str,
+        role: str,
+        message: str | None = None,
+        rule: str | None = None,
+    ) -> None:
         self.operator_sub = operator_sub
         self.role = role
+        self.rule = rule
         super().__init__(
             message
             if message is not None
@@ -598,6 +620,7 @@ class ApprovalGroupForbiddenError(UnauthorizedApprovalError):
         role: str,
         safety_level: str,
         reason: str,
+        rule: str | None = None,
     ) -> None:
         self.request_id = request_id
         self.safety_level = safety_level
@@ -610,6 +633,7 @@ class ApprovalGroupForbiddenError(UnauthorizedApprovalError):
                 f"operator {operator_sub!r} may not approve approval_request "
                 f"{request_id}: {self.reason_text}"
             ),
+            rule=rule,
         )
 
 
@@ -633,7 +657,7 @@ class NonHumanApprovalError(UnauthorizedApprovalError):
     """
 
     #: The fixed rule of this refusal, as ``source:rule_id``.
-    rule: ClassVar[str] = f"floor:{AGENT_NEVER_APPROVES}"
+    rule = f"floor:{AGENT_NEVER_APPROVES}"
 
     def __init__(self, *, operator_sub: str, principal_kind: str) -> None:
         self.operator_sub = operator_sub
@@ -2863,7 +2887,11 @@ async def reject_request(
 
     Same preconditions as :func:`approve_request` (tenant isolation,
     role check, ``pending`` guard) minus the hash check (no params
-    needed to reject). Flips the row to ``rejected``, stamps
+    needed to reject). Before the state changes it asks the one approve
+    rule (:func:`_check_approve_rule`): a person who may not approve the
+    request may not reject it either, and the request stays ``pending``.
+    The person who asked takes their own request back with
+    :func:`withdraw_request`. Flips the row to ``rejected``, stamps
     ``reviewed_by`` + ``decided_at``, writes the decision audit row.
 
     Args:
@@ -2886,12 +2914,17 @@ async def reject_request(
         UnauthorizedApprovalError: Operator lacks approvals access
             (``read_only`` without the ``approver`` capability, #3243).
         ApprovalRequestAlreadyDecidedError: Row is not ``pending``.
+        SelfApprovalForbiddenError: The approve rule refuses the person
+            for their own request or their own agent's.
+        ApprovalGroupForbiddenError: The approve rule refuses the person
+            for another person's or an agent's request.
         DelegatedReasonInvalidError: *reason* names an instructing human
             (``Instructed-by:``) but its trailer block is incomplete (#3692).
         DelegatedDecisionForbiddenError: *reason* is a valid delegated
             decision but test mode is off (#3693).
     """
-    _check_reviewer_role(operator)
+    with refusal_rule_on_audit_row():
+        _check_reviewer_role(operator)
 
     # Row lock (security F12 / #274): a competing approve / reject / expiry
     # on this row serialises on the lock, so the loser re-reads the
@@ -2900,6 +2933,10 @@ async def reject_request(
 
     if request.status != ApprovalRequestStatus.PENDING.value:
         raise ApprovalRequestAlreadyDecidedError(request_id, request.status)
+    policy = await load_approve_policy(operator.tenant_id, session)
+    with refusal_rule_on_audit_row():
+        _check_approve_rule(operator, request, policy, decision="reject")
+        _check_approver_role_floor(operator, request)
     delegation = parse_delegation(reason)
     _check_delegated_allowed(delegation, request=request, operator=operator, decision="rejected")
 
@@ -4808,11 +4845,41 @@ def _check_reviewer_role(operator: Operator) -> None:
             principal_kind=operator.principal_kind.value,
         )
 
-    if operator.approval_tenant_role == TenantRole.READ_ONLY and not operator.approver:
+    if operator.effective_tenant_role == TenantRole.READ_ONLY and not operator.approver:
         raise UnauthorizedApprovalError(
             operator_sub=operator.sub,
             role=operator.tenant_role.value,
+            rule=reader_refusal_rule(operator),
         )
+
+
+def reader_refusal_rule(operator: Operator) -> str | None:
+    """The rule of the approve rule that refuses *operator* as a Reader, or ``None``.
+
+    A person whose role in the tenant is Reader decides no request. The
+    route check refuses them before the approve rule runs, so the decision
+    routes name the rule on the audit row of the attempt with this
+    function. ``None`` for every other caller.
+    """
+    if not is_human_principal(operator) or approver_role(operator) != "Reader":
+        return None
+    return may_approve("Reader", "destructive", relation="other_person").rule
+
+
+@contextmanager
+def refusal_rule_on_audit_row() -> Iterator[None]:
+    """Put the rule of a refused approve or reject on the audit row of the attempt.
+
+    The audit row of the request takes every ``audit_*`` key. A refusal of
+    the approve rule, of the Reader check or of the machine login check
+    names its rule there as ``approval_rule``. The request stays pending.
+    """
+    try:
+        yield
+    except (UnauthorizedApprovalError, SelfApprovalForbiddenError) as exc:
+        if exc.rule is not None:
+            structlog.contextvars.bind_contextvars(audit_approval_rule=exc.rule)
+        raise
 
 
 #: The four level names. Any other stored value counts as ``destructive``.
@@ -4895,9 +4962,10 @@ def approver_role(operator: Operator) -> Role:
     """The approver's role for the approve rule: the role in the tenant of the request.
 
     A platform admin counts as ``Platform Admin`` in every tenant, whatever
-    their role group there is (:attr:`~meho_backplane.auth.operator.Operator.approval_tenant_role`).
+    their role group there is
+    (:attr:`~meho_backplane.auth.operator.Operator.effective_tenant_role`).
     """
-    role = operator.approval_tenant_role
+    role = operator.effective_tenant_role
     if role == TenantRole.TENANT_ADMIN:
         return "Platform Admin" if operator.platform_admin else "Admin"
     if role == TenantRole.OPERATOR:
@@ -4945,12 +5013,28 @@ def _who_may_approve(level: str, relation: Relation, stricter: Stricter) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
 
 
-def approve_rule_refusal(level: str, relation: Relation, stricter: Stricter, rule: str) -> str:
-    """The refusal text of the approve rule: it names the rule and the role that may approve."""
+#: What the people the approve rule allows may do, for each decision of a refusal text.
+_MAY_DECIDE: Final[dict[str, str]] = {
+    "approve": "approve it",
+    "reject": "approve or reject it",
+    "turn down": "approve it or turn it down",
+}
+
+
+def approve_rule_refusal(
+    level: str, relation: Relation, stricter: Stricter, rule: str, *, decision: str = "approve"
+) -> str:
+    """The refusal text of the approve rule: it names the rule and the role that may approve.
+
+    *decision* is ``approve``, ``reject`` for a reject of a waiting
+    request, or ``turn down`` for a pending run approval: the same rule
+    decides who may do it.
+    """
     whose = "your own" if relation in _OWN_RELATIONS else "this"
+    may = _MAY_DECIDE.get(decision, "approve it")
     return (
-        f"You cannot approve {whose} {level} change (rule {rule}). Only "
-        f"{_who_may_approve(level, relation, stricter)} may approve it. They find it on the "
+        f"You cannot {decision} {whose} {level} change (rule {rule}). Only "
+        f"{_who_may_approve(level, relation, stricter)} may {may}. They find it on the "
         "Approvals page of the web interface."
     )
 
@@ -4992,19 +5076,38 @@ def _check_approver_group(
     """
     check_rights_change_approval(operator, request)
     check_grant_approval(operator, request)
+    return _check_approve_rule(operator, request, policy)
+
+
+def _check_approve_rule(
+    operator: Operator,
+    request: ApprovalRequest,
+    policy: ApprovePolicy,
+    *,
+    decision: str = "approve",
+) -> ApproveDecision:
+    """Ask the one approve rule whether *operator* may decide *request*, or raise.
+
+    :func:`~meho_backplane.policy.approve_rule.may_approve` with the
+    approver's role, the level in force, the relation and the stricter
+    entries of *policy*. The approve asks it after the role rules
+    (:func:`_check_approver_group`); the reject asks it alone (*decision*
+    is ``reject``), so a person the rule refuses cannot end the request.
+    """
     role = approver_role(operator)
     level = approval_risk_level(request)
     relation = approval_relation(operator.sub, request)
     stricter = policy.stricter(request.op_id)
     answer = may_approve(role, level, relation=relation, stricter=stricter)
     if not answer.yes:
-        text = approve_rule_refusal(level, relation, stricter, answer.rule)
+        text = approve_rule_refusal(level, relation, stricter, answer.rule, decision=decision)
         if relation in _OWN_RELATIONS:
             raise SelfApprovalForbiddenError(
                 request.id,
                 principal_sub=operator.sub,
                 reason_text=text,
                 behind=relation == "own_agent",
+                rule=answer.rule,
             )
         raise ApprovalGroupForbiddenError(
             request.id,
@@ -5012,6 +5115,7 @@ def _check_approver_group(
             role=operator.tenant_role.value,
             safety_level=level,
             reason=text,
+            rule=answer.rule,
         )
     return ApproveDecision(answer.rule, role, relation)
 
@@ -5023,7 +5127,7 @@ def _approver_is_admin(operator: Operator) -> bool:
     steps and the run after approval read it to decide whether the approval
     still covers a call whose level rose to ``dangerous``.
     """
-    return operator.may_self_approve or operator.approval_tenant_role == TenantRole.TENANT_ADMIN
+    return operator.may_self_approve or operator.effective_tenant_role == TenantRole.TENANT_ADMIN
 
 
 def _check_approver_role_floor(operator: Operator, request: ApprovalRequest) -> None:
@@ -5037,7 +5141,7 @@ def _check_approver_role_floor(operator: Operator, request: ApprovalRequest) -> 
     role is checked here, at the decision, before any state change. An operation
     without a floor is not affected.
     """
-    denial = role_floor_denial(request.op_id, operator.approval_tenant_role)
+    denial = role_floor_denial(request.op_id, operator.effective_tenant_role)
     if denial is not None:
         raise ApprovalRoleFloorError(
             request.id,
@@ -5048,15 +5152,23 @@ def _check_approver_role_floor(operator: Operator, request: ApprovalRequest) -> 
 
 
 def _shadow_approval(
-    session: AsyncSession, operator: Operator, request: ApprovalRequest, *, today: bool
+    session: AsyncSession,
+    operator: Operator,
+    request: ApprovalRequest,
+    policy: ApprovePolicy,
+    *,
+    today: bool,
 ) -> None:
     """Compare the policy evaluator with today's answer, when ``POLICY_ENGINE_SHADOW`` is on.
 
-    The result is stored only after *session* is closed.
+    The evaluator gets the stricter entries of *policy*, the files the
+    decision read. The result is stored only after *session* is closed.
     """
     from meho_backplane.policy.shadow import shadow_approval
 
-    shadow_approval(operator, request, today=today, after=session)
+    shadow_approval(
+        operator, request, today=today, after=session, stricter=policy.stricter(request.op_id)
+    )
 
 
 async def _load_pending_for_approval(
@@ -5088,7 +5200,8 @@ async def _load_pending_for_approval(
     :class:`ApprovalRequestExpiredError` even while the background sweep is
     delayed or failing, so it can never be approved into execution.
     """
-    _check_reviewer_role(operator)
+    with refusal_rule_on_audit_row():
+        _check_reviewer_role(operator)
     request = await _load_for_tenant(session, request_id, operator.tenant_id, for_update=True)
     if request.status != ApprovalRequestStatus.PENDING.value:
         raise ApprovalRequestAlreadyDecidedError(request_id, request.status)
@@ -5107,12 +5220,13 @@ async def _load_pending_for_approval(
         )
     policy = await load_approve_policy(operator.tenant_id, session)
     try:
-        decision = _check_approver_group(operator, request, policy)
-        _check_approver_role_floor(operator, request)
+        with refusal_rule_on_audit_row():
+            decision = _check_approver_group(operator, request, policy)
+            _check_approver_role_floor(operator, request)
     except (UnauthorizedApprovalError, SelfApprovalForbiddenError):
-        _shadow_approval(session, operator, request, today=False)
+        _shadow_approval(session, operator, request, policy, today=False)
         raise
-    _shadow_approval(session, operator, request, today=True)
+    _shadow_approval(session, operator, request, policy, today=True)
     if params is not None and not params_hash_matches(params, request.params_hash):
         raise ParamsMismatchError(request_id)
     _check_destructive_preview_binding(request)

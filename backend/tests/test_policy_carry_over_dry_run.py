@@ -72,6 +72,7 @@ from ._carry_over_helpers import (
     tenant_row,
 )
 from ._oidc_jwt_helpers import make_rsa_keypair
+from ._step_lists import own_step_lists
 from ._targets_helpers import (
     _empty_connector_registry,  # noqa: F401
     _isolated_jwks_cache,  # noqa: F401
@@ -107,6 +108,17 @@ def sandbox() -> Iterator[None]:
 def classification_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
     get_settings.cache_clear()
+
+
+@pytest.fixture
+def no_steps() -> Iterator[None]:
+    """No declared steps for this test.
+
+    A test that ran the built-in registrars before in this process leaves the
+    steps of their multi-step operations declared. They are put back after.
+    """
+    with own_step_lists():
+        yield
 
 
 @pytest.fixture
@@ -441,6 +453,7 @@ async def test_an_entry_that_holds_only_the_direct_call_gives_no_step_warning(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_steps")
 async def test_a_tenant_answer_holds_nothing_of_another_tenant(
     client: TestClient, embedding: AsyncMock
 ) -> None:
@@ -467,6 +480,8 @@ async def test_a_tenant_answer_holds_nothing_of_another_tenant(
         ("policy_file", "POST:*"),
     ]
     assert b[1]["operations"] == [op("POST:/b-only")]
+    # No operation of tenant B's own copy of the connector is in tenant A's answer.
+    assert "POST:/b-only" not in {o["op_id"] for s in a for o in s["operations"]}
 
 
 # ---------------------------------------------------------------------------

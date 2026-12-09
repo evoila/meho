@@ -58,7 +58,7 @@ _session = Depends(require_ui_session)
 
 async def _operator(session: UISessionContext = _session) -> Operator:
     operator = await _lift_operator(session)
-    if operator.tenant_role not in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN):
+    if operator.effective_tenant_role not in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="grants_require_operator",
@@ -68,7 +68,7 @@ async def _operator(session: UISessionContext = _session) -> Operator:
 
 async def _admin(session: UISessionContext = _session) -> Operator:
     operator = await _operator(session)
-    if operator.tenant_role != TenantRole.TENANT_ADMIN:
+    if operator.effective_tenant_role != TenantRole.TENANT_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="grants_require_tenant_admin",
@@ -245,7 +245,7 @@ async def _index(
         offset=service_offset,
     )
     agent_rows: list[dict[str, object]] = []
-    if operator.tenant_role == TenantRole.TENANT_ADMIN:
+    if operator.effective_tenant_role == TenantRole.TENANT_ADMIN:
         agents = await AgentGrantService().list_(
             session.tenant_id,
             principal_sub=principal or None,
@@ -262,7 +262,7 @@ async def _index(
     context = {
         "page_title": "Permission grants",
         "active_surface": "grants",
-        "can_write": operator.tenant_role == TenantRole.TENANT_ADMIN,
+        "can_write": operator.effective_tenant_role == TenantRole.TENANT_ADMIN,
         "agent_rows": agent_rows,
         "service_rows": [
             await _service_row(entry, session.tenant_id) for entry in service_grants[:limit]
@@ -362,7 +362,7 @@ async def _create(
                 session.operator_sub,
                 service_payload,
                 from_console=True,
-                creator_role=operator.tenant_role,
+                creator_role=operator.effective_tenant_role,
             )
         else:
             raise ValueError("choose agent or service grant")
@@ -429,7 +429,7 @@ async def _renew_delete_grants(
             expires_at=expiry,
             reason=(reason or "").strip() or None,
             from_console=True,
-            creator_role=operator.tenant_role,
+            creator_role=operator.effective_tenant_role,
         )
     except (ValidationError, ServiceGrantValidationError, ValueError) as exc:
         response = get_templates().TemplateResponse(

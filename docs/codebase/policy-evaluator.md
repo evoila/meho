@@ -543,7 +543,11 @@ approve:
 How it gets the answer: it builds the request in memory, with the fields
 the park would store (who asked, the risk level, "waits only because it
 came with a token" from `waits_only_for_token_call`, the change-of-rights
-mark, and the approver groups of the routing). Nothing is stored. Then it
+mark, and the approver groups of the routing). The risk level is stamped
+as the dispatcher stamps a card (`stamp_card_levels`): the level in force
+that the call decision worked out goes into `safety_level`, and the level
+of the operation's own row into `registered_level`. So the approve rule
+is asked at the level in force, as at the real approve. Nothing is stored. Then it
 asks `approve_right_any_status` (`operations/approval_rights.py`) about
 that request: the same check the approve sign and the approve itself
 run. A machine login never approves, a change of rights only an admin in

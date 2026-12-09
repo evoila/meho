@@ -1349,12 +1349,11 @@ def test_console_decide_admits_operator_or_approver(role: TenantRole, approver: 
     resume_mock.assert_awaited_once()
 
 
-def test_approver_read_only_can_reject_via_bff() -> None:
-    """A ``read_only`` + ``approver`` principal can reject via the console.
+def test_approver_read_only_cannot_reject_via_bff() -> None:
+    """A ``read_only`` + ``approver`` principal cannot reject via the console.
 
-    Reject runs the same ``_check_reviewer_role`` gate as approve, so the
-    approver capability clears it; the row flips to rejected and — as for any
-    reject — the parked op is never re-dispatched.
+    Reject asks the one approve rule, as approve does: a Reader decides
+    nothing, also with the flag. The request stays pending.
     """
     _seed_tenant(_TENANT_A, "tenant-a")
     rid = _seed_request(tenant_id=_TENANT_A, principal_sub=_REQUESTER_SUB)
@@ -1379,8 +1378,9 @@ def test_approver_read_only_can_reject_via_bff() -> None:
             )
 
     assert response.status_code == 200, response.text
-    assert "Request denied" in response.text
-    assert _request_status(rid) == ApprovalRequestStatus.REJECTED.value
+    assert "Request denied" not in response.text
+    assert "approve:reader_never" in response.text
+    assert _request_status(rid) == ApprovalRequestStatus.PENDING.value
     resume_mock.assert_not_awaited()
 
 

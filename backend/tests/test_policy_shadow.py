@@ -299,6 +299,25 @@ def test_approval_answers_agree() -> None:
     assert _mismatches(logs) == []
 
 
+@pytest.mark.parametrize("role", [TenantRole.OPERATOR, TenantRole.TENANT_ADMIN])
+def test_approval_answers_agree_under_a_stricter_entry(role: TenantRole) -> None:
+    """The comparison gets the stricter entries the decision read, so it records no difference.
+
+    The stored policy asks for an Admin at ``dangerous``. The approve rule
+    refuses an Operator and allows an Admin, and the evaluator says the same.
+    """
+    document = {"policy": "v1", "approvals": {"levels": {"dangerous": "Admin"}}}
+    policy = ApprovePolicy(tenant=document)
+    with capture_logs() as logs:
+        right = approve_right(
+            _operator("person", "approver", role=role),
+            _request(requester="someone-else", level="dangerous"),
+            policy=policy,
+        )
+    assert right.may_approve is (role is TenantRole.TENANT_ADMIN)
+    assert _mismatches(logs) == []
+
+
 def test_a_forced_approval_difference_writes_one_line(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         shadow,

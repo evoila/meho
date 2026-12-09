@@ -1143,7 +1143,10 @@ register_mcp_tool(
             "properties": {
                 "status": {
                     "type": "string",
-                    "enum": ["ok", "error", "unavailable"],
+                    # ``rate_limited``: the caller is over the per-minute
+                    # limit or the limit on calls at the same time. The
+                    # answer says when to try again (``retry_after_seconds``).
+                    "enum": ["ok", "error", "unavailable", "rate_limited"],
                 },
                 "op_id": {"type": "string"},
                 "connector_id": {"type": "string"},

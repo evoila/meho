@@ -39,7 +39,11 @@ The order:
 3. For a multi-step operation, the level in force of each declared step,
    worked out with the high-risk mark of the target the step runs on
    (:attr:`Step.high_risk`) and the step's own preview fact
-   (:attr:`Step.has_preview`). Each call of a step is a step of its own,
+   (:attr:`Step.has_preview`). When the caller worked out the level the
+   step gate checks the step at (:attr:`Step.checked`), that level counts.
+   A step that waits for its own approval on every call
+   (:attr:`Step.own_approval`) does not count: no approval card covers it.
+   Each call of a step is a step of its own,
    also when the operation calls the same operation more than once: each
    call has the mark of its own target. When every call of a step waits for
    a person, every call of the operation waits too (``step_always_waits``).
@@ -51,7 +55,10 @@ The order:
    (:func:`_step_answer`), and at least as ``dangerous``. An operation that
    is ``dangerous`` with such a step, or that such a step raised, names
    ``step_row_missing_in_package``. A step that is an operation already on
-   the way to it (:attr:`Step.loops`) counts as ``destructive``.
+   the way to it (:attr:`Step.loops`) counts as ``destructive``. An
+   operation that a step raised to ``dangerous``, and that does not name
+   ``step_row_missing_in_package``, also names the rule of that step, when
+   the step's answer names one (:data:`_STEP_RULES`).
 5. The high-risk raise. On a high-risk target (*high_risk*), and for every
    operation of MEHO itself (its connector is in
    :data:`~meho_backplane.policy.meho_itself.MEHO_OWN_CONNECTORS`), an
@@ -118,9 +125,12 @@ class Step:
     *stored* is false for a step the tenant has no stored row for. Then
     *row* is the row the step gate checks the step with: it names the
     connector of the step and declares no fact. *own_approval* is true for
-    such a step when every call of it waits for its own approval, so no
+    a step when every call of it waits for its own approval, so no
     approval card covers it. *loops* is true for a step that is an
     operation already on the way to it: the step list comes back to it.
+    *checked* is the answer of the step when the caller worked it out: the
+    level the step gate checks the step at. It then stands in place of the
+    answer of *row*.
     """
 
     row: EndpointDescriptor
@@ -131,6 +141,7 @@ class Step:
     stored: bool = field(default=True, kw_only=True)
     own_approval: bool = field(default=False, kw_only=True)
     loops: bool = field(default=False, kw_only=True)
+    checked: LevelInForce | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -240,6 +251,10 @@ _MISSING_IN_PACKAGE = "step_row_missing_in_package"
 #: The answer of a declared step that nothing is known of.
 _UNKNOWN: Final = LevelInForce("destructive", ("unknown_is_destructive",))
 
+#: The rules of a step that its operation names too, when that step raised it
+#: to ``dangerous``; the first one in the step's answer is named.
+_STEP_RULES: Final = ("step_raised_when_called", "declared_write_step")
+
 
 def _of_a_package(row: EndpointDescriptor) -> bool:
     """True for a typed or multi-step operation whose handler is outside MEHO's own code.
@@ -259,20 +274,20 @@ def _step_answer(step: Step | None, *, package: bool, high_risk: bool) -> LevelI
     *package* says that the operation with the step is one of a connector
     package, and *high_risk* is the mark of that operation's target.
 
-    A step with a stored row gets the answer of its row. A step whose list
-    comes back to it (:attr:`Step.loops`) and a step with no stored row
-    count as ``destructive``. For an operation of a connector package, a
-    step with no stored row gets the answer of the row the step gate checks
-    it with, and at least ``dangerous``: its own declared steps, its
-    overrides and the high-risk raise count as for every row. That row
-    declares no fact, so on a high-risk target the step is ``destructive``.
-    Such a step does not count when every call of it waits for its own
-    approval (:attr:`Step.own_approval`): no card covers it.
+    A step with a stored row gets its answer (:func:`_own_answer`). A step
+    whose list comes back to it (:attr:`Step.loops`) and a step with no
+    stored row count as ``destructive``. For an operation of a connector
+    package, a step with no stored row gets the answer of the row the step
+    gate checks it with, and at least ``dangerous``: its own declared
+    steps, its overrides and the high-risk raise count as for every row.
+    That row declares no fact, so on a high-risk target the step is
+    ``destructive``. A step does not count when every call of it waits for
+    its own approval (:attr:`Step.own_approval`): no card covers it.
     """
     if step is not None and step.loops:
         return _UNKNOWN
     if step is not None and step.stored:
-        return _answer(step.row, step.high_risk, step.overrides, step.steps, step.has_preview)
+        return None if step.own_approval else _own_answer(step)
     if not package:
         return _UNKNOWN
     if step is None:
@@ -284,9 +299,16 @@ def _step_answer(step: Step | None, *, package: bool, high_risk: bool) -> LevelI
         )
     if step.own_approval:
         return None
-    answer = _answer(step.row, step.high_risk, step.overrides, step.steps, step.has_preview)
+    answer = _own_answer(step)
     level: SafetyLevel = "dangerous" if answer.level in ("safe", "caution") else answer.level
     return LevelInForce(level, (_MISSING_IN_PACKAGE, *answer.reasons), answer.always_waits)
+
+
+def _own_answer(step: Step) -> LevelInForce:
+    """The answer of *step*: the one its caller worked out, else the answer of its row."""
+    if step.checked is not None:
+        return step.checked
+    return _answer(step.row, step.high_risk, step.overrides, step.steps, step.has_preview)
 
 
 def _step_answers(
@@ -334,24 +356,26 @@ def _answer(
     level = _raised_by_overrides(level, reasons, overrides)
     package = _of_a_package(row)
     step_row_missing = False
-    set_by_missing = False
+    set_by: LevelInForce | None = None
     for op_id, _step, step_answer in _step_answers(
         steps or (), package=package, high_risk=high_risk
     ):
         # A step of a step with no stored row counts as such a step too.
-        missing = _MISSING_IN_PACKAGE in step_answer.reasons
-        step_row_missing = step_row_missing or missing
+        step_row_missing = step_row_missing or _MISSING_IN_PACKAGE in step_answer.reasons
         if LEVELS.index(step_answer.level) > LEVELS.index(level):
             level = step_answer.level
-            set_by_missing = missing
+            set_by = step_answer
             reasons.append(f"highest_step:{op_id}")
             if step_answer is _UNKNOWN:
                 reasons.append("unknown_is_destructive")
         if step_answer.always_waits and not always_waits:
             always_waits = True
             reasons.append(f"step_always_waits:{op_id}")
+    set_by_missing = set_by is not None and _MISSING_IN_PACKAGE in set_by.reasons
     if package and (set_by_missing or (step_row_missing and level == "dangerous")):
         reasons.append(_MISSING_IN_PACKAGE)
+    elif set_by is not None and set_by.level == "dangerous":
+        reasons.extend([rule for rule in _STEP_RULES if rule in set_by.reasons][:1])
     raised_by = _high_risk_reason(row, high_risk=high_risk)
     if raised_by is not None and level != "destructive":
         level = "destructive"

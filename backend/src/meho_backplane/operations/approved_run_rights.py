@@ -334,18 +334,21 @@ async def _rise_covered(run: ApprovedRun, level: str) -> bool:
     return True
 
 
-def card_steps_of(op_id: str) -> list[list[str]]:
+def card_steps_of(op_id: str, connector_id: str | None = None) -> list[list[str]]:
     """The steps an approval card of *op_id* shows: its declared steps, at every level.
 
-    Each step is a ``[connector id, operation id]`` pair.
+    Each step is a ``[connector id, operation id]`` pair. *connector_id* is
+    the connector of the call: the list of *op_id* is the one for that
+    connector, and the list of a step is the one for the connector that
+    names the step.
     """
     from meho_backplane.operations.governed_subops import governed_subops_for
 
     expanded: set[str] = {op_id}
     found: list[list[str]] = []
-    pending = [op_id]
+    pending: list[tuple[str, str | None]] = [(op_id, connector_id)]
     while pending:
-        surface = governed_subops_for(pending.pop())
+        surface = governed_subops_for(*pending.pop())
         if surface is None:
             continue
         for step in surface.sub_op_ids:
@@ -353,13 +356,15 @@ def card_steps_of(op_id: str) -> list[list[str]]:
                 found.append([surface.connector_id, step])
             if step not in expanded:
                 expanded.add(step)
-                pending.append(step)
+                pending.append((step, surface.connector_id))
     return found
 
 
-def with_card_steps(proposed_effect: dict[str, Any], op_id: str) -> dict[str, Any]:
+def with_card_steps(
+    proposed_effect: dict[str, Any], op_id: str, connector_id: str | None = None
+) -> dict[str, Any]:
     """*proposed_effect* with the steps its card shows (:func:`card_steps_of`), when it has any."""
-    steps = card_steps_of(op_id)
+    steps = card_steps_of(op_id, connector_id)
     return {**proposed_effect, CARD_STEPS_KEY: steps} if steps else proposed_effect
 
 

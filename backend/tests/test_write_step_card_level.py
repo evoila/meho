@@ -22,8 +22,9 @@ level its steps are checked at:
 * a credential step does not raise the operation. It waits for its own
   approval on every call and no card covers it, so counting it would make
   the run wait twice. A run whose only step is a credential write runs at
-  its own level, and the step waits once. This holds with and without a
-  stored row for the step.
+  its own level, and the step waits once. This holds with no stored row
+  for the step, and with a stored row at every level. The declared steps
+  of a credential step still count.
 
 All names and values are made up.
 """
@@ -322,7 +323,7 @@ async def test_the_level_code_names_the_write_step_rule(
     level = await call_level(h.TENANT_ID, await _stored(_WRITE_RUN), None, machine=machine)
 
     assert (level.level, level.always_waits) == ("dangerous", False)
-    assert level.reasons == ("code_level", "declared_write_step")
+    assert level.reasons == ("code_level", f"highest_step:{_WRITES[0]}", "declared_write_step")
 
 
 async def test_a_write_step_never_lowers_a_destructive_run(
@@ -466,14 +467,17 @@ async def credential_run(operator: Operator, target: Any, params: dict[str, Any]
     return await _run_steps(operator, target, (_SECRET_WRITE,), WRITE_STEP_LEVEL)
 
 
-@pytest.mark.parametrize("stored_row", [True, False])
+@pytest.mark.parametrize("stored_level", ["caution", "dangerous", None])
 async def test_a_run_with_only_a_credential_write_step_waits_once_for_that_step(
-    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub: AsyncMock, stored_row: bool
+    monkeypatch: pytest.MonkeyPatch,
+    session: AsyncSession,
+    stub: AsyncMock,
+    stored_level: str | None,
 ) -> None:
     """A person runs the ``caution`` run at once; its credential step waits once, then runs.
 
-    The same with no stored row for the step: the rule for a step with no
-    stored row does not count a step that waits for its own approval.
+    The same for a step stored at ``dangerous``, and with no stored row for
+    the step: a step that waits for its own approval does not count.
     """
     declare_op_classes(credential_write=[_SECRET_WRITE])
     monkeypatch.setitem(
@@ -482,8 +486,8 @@ async def test_a_run_with_only_a_credential_write_step_waits_once_for_that_step(
         GovernedSubopSurface(_CONNECTOR, (_SECRET_WRITE,)),
     )
     await h.register_child(stub)
-    if stored_row:
-        await h.store_step_rows(_CONNECTOR, (_SECRET_WRITE,), level="caution")
+    if stored_level is not None:
+        await h.store_step_rows(_CONNECTOR, (_SECRET_WRITE,), level=stored_level)
     await h.register_composite(
         session, _CREDENTIAL_RUN, "credential_run", safety_level="caution", module=__name__
     )
@@ -515,6 +519,41 @@ async def test_a_run_with_only_a_credential_write_step_waits_once_for_that_step(
     assert [r.id for r in await _requests()] == [own.id]
 
 
+async def test_the_declared_steps_of_a_stored_credential_step_still_count(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub: AsyncMock
+) -> None:
+    """The credential step is stored at ``dangerous`` and lists a plain write step."""
+    declare_op_classes(credential_write=[_SECRET_WRITE])
+    monkeypatch.setitem(
+        governed_subops._REGISTRY,
+        _CREDENTIAL_RUN,
+        GovernedSubopSurface(_CONNECTOR, (_SECRET_WRITE,)),
+    )
+    await h.register_child(stub)
+    await h.store_step_rows(_CONNECTOR, (_SECRET_WRITE,), level="dangerous")
+    await h.register_composite(
+        session, _CREDENTIAL_RUN, "credential_run", safety_level="caution", module=__name__
+    )
+    run = await _stored(_CREDENTIAL_RUN)
+    # The credential step alone does not count, at the level of its stored row either.
+    alone = await call_level(h.TENANT_ID, run, None)
+    assert (alone.level, alone.reasons) == ("caution", ("code_level",))
+
+    monkeypatch.setitem(
+        governed_subops._REGISTRY, _SECRET_WRITE, GovernedSubopSurface(_CONNECTOR, _WRITES[:1])
+    )
+    await h.store_step_rows(_CONNECTOR, _WRITES[:1], level="caution")
+
+    with_a_child = await call_level(h.TENANT_ID, run, None)
+
+    assert with_a_child.level == "dangerous"
+    assert with_a_child.reasons == (
+        "code_level",
+        f"highest_step:{_WRITES[0]}",
+        "declared_write_step",
+    )
+
+
 @pytest.mark.parametrize("caller", ["service", "person"])
 async def test_the_preview_of_a_run_with_a_write_step_names_the_level_of_the_card(
     monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub: AsyncMock, caller: str
@@ -530,7 +569,7 @@ async def test_the_preview_of_a_run_with_a_write_step_names_the_level_of_the_car
     assert preview["policy_verdict"] == "needs-approval"
     assert preview["policy_reason"] == (
         "a person approves this call (level in force: dangerous; code_level, "
-        "declared_write_step; rule model:waits_for_person)"
+        f"highest_step:{_WRITES[0]}, declared_write_step; rule model:waits_for_person)"
     )
     # ``safety_level`` is the level the operation was registered with. The level
     # in force is in the reason, and ``meho operation preview`` prints it from

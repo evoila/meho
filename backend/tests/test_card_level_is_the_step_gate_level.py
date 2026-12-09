@@ -515,7 +515,7 @@ async def test_the_per_call_mark_of_one_connector_does_not_count_for_another(
     # On the other connector the step is a plain write step, checked at ``dangerous``.
     assert (not_marked.level, not_marked.reasons) == (
         "dangerous",
-        ("code_level", "declared_write_step"),
+        ("code_level", f"highest_step:{_MARKED}", "declared_write_step"),
     )
 
     first = await dispatch(

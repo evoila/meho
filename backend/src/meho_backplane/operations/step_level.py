@@ -1,0 +1,193 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""The level one step of a multi-step operation is checked at.
+
+:func:`step_check` is the one place that works it out. Two callers:
+
+* the step gate
+  (:func:`~meho_backplane.operations.composite.enforce_subop_policy`), when
+  the step is about to run. It passes the level and the approval flag the
+  handler declares for the step, and the step's params;
+* the level in force of a multi-step operation
+  (:func:`~meho_backplane.operations.call_level.call_level`), for each
+  declared step, before anything runs. So the approval card of the
+  operation shows the level its steps are checked at.
+
+The check, in the order of the step gate:
+
+1. the row of the step, built in memory
+   (:func:`~meho_backplane.operations.write_steps.step_gate_row`);
+2. the override rows and the classification of the step's operation
+   (:func:`~meho_backplane.operations.op_policy.apply_step_policy`), and
+   the rules of the params, when there are params;
+3. the rows the step rule reads
+   (:func:`~meho_backplane.operations.run_step_rules.step_rule_rows`);
+4. the level in force of the row, with the stored facts of the step's
+   operation (:func:`~meho_backplane.operations.call_level.call_level`).
+
+The level of the check is the highest of these
+(:func:`~meho_backplane.operations.run_step_rules.checked_level`).
+
+Before a step runs, nobody knows what its handler will declare for it. Then
+the stored row of the step's operation stands in (:func:`_stand_in`): its
+level, its approval flag and its parameter schema. A write step counts at
+least at :data:`~meho_backplane.operations.write_steps.WRITE_STEP_LEVEL`,
+and so does a step with no stored row. So where MEHO cannot tell, the step
+counts at the higher level.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+from meho_backplane.operations import run_step_rules
+from meho_backplane.operations.attribute_rules import LEVELS
+from meho_backplane.operations.call_level import (
+    call_level,
+    raised_when_called,
+    stored_row_of,
+    with_stored_facts,
+)
+from meho_backplane.operations.op_policy import apply_step_policy
+from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
+from meho_backplane.operations.write_steps import WRITE_STEP_LEVEL, is_write_step, step_gate_row
+from meho_backplane.policy.level import LevelInForce
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from meho_backplane.db.models import EndpointDescriptor
+    from meho_backplane.operations.ingest.schemas import SafetyLevel
+
+__all__ = ["StepCheck", "step_check"]
+
+#: The rules of the call itself after which every call of a step waits for its own approval.
+_OWN_APPROVAL_RULES = frozenset({"credential_call", "per_call_approval"})
+
+
+class StepCheck(NamedTuple):
+    """What one step is checked with, and the level it is checked at.
+
+    *row* is the row of the step after policy; the step gate decides with
+    it. *rule_rows* are the rows the step rule reads, *in_force* is the
+    level in force of *row*, and *stored* says whether the step's operation
+    has a stored row. *rules* names the rules that set the level of a step
+    nobody has run yet (``step_raised_when_called``, ``declared_write_step``).
+    """
+
+    row: EndpointDescriptor
+    rule_rows: list[EndpointDescriptor]
+    in_force: LevelInForce
+    stored: bool
+    rules: tuple[str, ...] = ()
+
+    @property
+    def level(self) -> SafetyLevel:
+        """The level the step is checked at: the highest of its rows and its level in force."""
+        level = run_step_rules.checked_level(self.rule_rows, self.in_force.level)
+        return level if level in LEVELS else "destructive"
+
+    @property
+    def own_approval(self) -> bool:
+        """True when every call of the step waits for its own approval: no card covers it.
+
+        That is a credential call, and a step its own connector marked "a
+        person approves each call".
+        """
+        by_the_call = not _OWN_APPROVAL_RULES.isdisjoint(self.in_force.reasons)
+        return by_the_call or run_step_rules.is_credential_step(self.rule_rows)
+
+    @property
+    def answer(self) -> LevelInForce:
+        """The check as an answer of the level code, at :attr:`level`."""
+        return LevelInForce(
+            self.level, (*self.in_force.reasons, *self.rules), self.in_force.always_waits
+        )
+
+
+def _stand_in(row: EndpointDescriptor, stored: EndpointDescriptor | None, *, write: bool) -> None:
+    """Give *row* the values that stand in for what the step's handler declares.
+
+    The level, the approval flag and the parameter schema of *stored*, the
+    stored row of the step's operation. A write step and a step with no
+    stored row count at least at
+    :data:`~meho_backplane.operations.write_steps.WRITE_STEP_LEVEL`. A
+    stored level that is not one of the four counts as ``destructive``.
+    """
+    levels: list[str] = [WRITE_STEP_LEVEL] if write or stored is None else []
+    if stored is not None:
+        levels.append(stored.safety_level if stored.safety_level in LEVELS else "destructive")
+        row.requires_approval = bool(stored.requires_approval)
+        row.parameter_schema = stored.parameter_schema or {}
+    row.safety_level = max(levels, key=LEVELS.index)
+
+
+def _rules(
+    resolved: EndpointDescriptor, stored: EndpointDescriptor | None, *, write: bool
+) -> tuple[str, ...]:
+    """The rules that set the level of a step nobody has run yet; see :class:`StepCheck`.
+
+    Read before policy, from the values of the stored row that stand in.
+    """
+    if stored is None:
+        return ()
+    rules: list[str] = []
+    if raised_when_called(resolved):
+        rules.append("step_raised_when_called")
+    below = stored.safety_level in LEVELS and LEVELS.index(stored.safety_level) < LEVELS.index(
+        WRITE_STEP_LEVEL
+    )
+    if write and below:
+        rules.append("declared_write_step")
+    return tuple(rules)
+
+
+async def step_check(
+    tenant_id: Any,
+    connector_id: str,
+    op_id: str,
+    target: Any,
+    *,
+    machine: bool,
+    declared: tuple[str, bool] | None = None,
+    params: dict[str, Any] | None = None,
+    session: AsyncSession | None = None,
+    seen: frozenset[str] = frozenset(),
+) -> StepCheck:
+    """Check the step *op_id* of *connector_id* on *target*; see the module text.
+
+    *declared* is the level and the approval flag the handler declares for
+    the step. The step gate passes them, with the step's *params*. With
+    ``None`` the step has not run yet, and the stored row of its operation
+    stands in. *machine* is true for an agent, a service login and a hosted
+    agent run. *session* is a database session to read with; without one
+    each read opens its own. *seen* holds the operations on the way to the
+    step, for a walk over declared steps.
+    """
+    row = step_gate_row(connector_id, op_id, *(declared or ()))
+    resolved = await with_stored_facts(tenant_id, row, session=session)
+    stored = stored_row_of(resolved)
+    rules: tuple[str, ...] = ()
+    if declared is None:
+        write = is_write_step(connector_id, op_id)
+        _stand_in(row, stored, write=write)
+        rules = _rules(resolved, stored, write=write)
+    await apply_step_policy(tenant_id=tenant_id, step=row, session=session)
+    if params is not None:
+        # Some params make a step wait for a person, as for a called operation.
+        raise_descriptor_for_params(row, params)
+    if session is None:
+        rule_rows = await run_step_rules.step_rule_rows(row, tenant_id)
+    else:
+        rule_rows = await run_step_rules.step_rule_rows(row, tenant_id, session=session)
+    in_force = await call_level(
+        tenant_id,
+        resolved,
+        target,
+        params,
+        machine=machine,
+        session=session,
+        seen=seen | {op_id},
+    )
+    return StepCheck(row, rule_rows, in_force, stored is not None, rules)

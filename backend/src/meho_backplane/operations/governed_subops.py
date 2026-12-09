@@ -95,6 +95,12 @@ class SubopGrantability(NamedTuple):
 #: Populated at connector import/registration time.
 _REGISTRY: Final[dict[str, GovernedSubopSurface]] = {}
 
+#: Every registered list, by the connector it names and the composite op id.
+#: Two connectors can publish the same composite op id (two versions of one
+#: product): :data:`_REGISTRY` then holds the list registered last, and this
+#: one holds both.
+_BY_CONNECTOR: Final[dict[tuple[str, str], GovernedSubopSurface]] = {}
+
 
 def register_governed_subops(
     *,
@@ -125,11 +131,24 @@ def register_governed_subops(
             new_connector_id=connector_id,
         )
     _REGISTRY[composite_op_id] = surface
+    _BY_CONNECTOR[(connector_id, composite_op_id)] = surface
 
 
-def governed_subops_for(composite_op_id: str) -> GovernedSubopSurface | None:
-    """Return the registered governed child-op surface for *composite_op_id*."""
-    return _REGISTRY.get(composite_op_id)
+def governed_subops_for(
+    composite_op_id: str, connector_id: str | None = None
+) -> GovernedSubopSurface | None:
+    """Return the registered governed child-op surface for *composite_op_id*.
+
+    *connector_id* is the connector of the call. When two connectors
+    registered a list for the same op id, the list that names the connector
+    of the call counts, in every order of registration. When no list names
+    it (an operation whose steps run on another connector), the list
+    registered last counts, as with no *connector_id*.
+    """
+    surface = _REGISTRY.get(composite_op_id)
+    if surface is None or connector_id is None or surface.connector_id == connector_id:
+        return surface
+    return _BY_CONNECTOR.get((connector_id, composite_op_id), surface)
 
 
 def registered_governed_subop_surfaces() -> dict[str, GovernedSubopSurface]:
@@ -140,6 +159,7 @@ def registered_governed_subop_surfaces() -> dict[str, GovernedSubopSurface]:
 def reset_governed_subop_registry() -> None:
     """Clear the registry. Test seam only — never called in production."""
     _REGISTRY.clear()
+    _BY_CONNECTOR.clear()
 
 
 #: Composites that declared they have no step MEHO checks on its own.

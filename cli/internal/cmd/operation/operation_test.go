@@ -291,7 +291,7 @@ func TestPrintPreviewResultOkRendersPolicyLine(t *testing.T) {
 func TestPrintPreviewResultShowsTheLevelInForce(t *testing.T) {
 	needsApproval := false
 	reason := "a person approves this call (level in force: dangerous; code_level, " +
-		"declared_write_step; rule model:waits_for_person)"
+		"highest_step:pack.disk.add, declared_write_step; rule model:waits_for_person)"
 	r := &PreviewResult{
 		Status:           "unavailable",
 		OpID:             "pack.composite.disk_add",
@@ -322,7 +322,7 @@ func TestPrintPreviewResultShowsTheLevelInForce(t *testing.T) {
 func TestPolicyLine(t *testing.T) {
 	reason := "agent has no grant for this op"
 	raised := "a person approves this call (level in force: dangerous; code_level, " +
-		"declared_write_step; rule model:waits_for_person)"
+		"highest_step:pack.disk.add, declared_write_step; rule model:waits_for_person)"
 	same := "a person approves this call (level in force: dangerous; code_level; " +
 		"rule model:waits_for_person)"
 	notALevel := "a person approves this call (level in force: \x1b[2Kunknown; code_level; rule x)"

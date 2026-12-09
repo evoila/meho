@@ -57,6 +57,7 @@ from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     from meho_backplane.operations.decide_call import CallDecision, CallFacts, PolicyDocuments
+    from meho_backplane.policy.level import LevelInForce
 
 # Read-class HTTP verbs.
 _READ_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD"})
@@ -751,6 +752,7 @@ async def policy_gate(
     params: dict[str, Any] | None = None,
     decide_only: bool = False,
     documents: PolicyDocuments | None = None,
+    level: LevelInForce | None = None,
 ) -> tuple[PermissionVerdict, str | None]:
     """The one policy gate of every call: run at once, wait for a person, or refuse.
 
@@ -765,7 +767,9 @@ async def policy_gate(
     would cover the call is reported but not used. ``preview_hash`` and
     ``params`` go to the decision; *params* also go to the requester check.
     *documents* are policy files to decide with in place of the stored ones
-    (``meho policy explain --file``). The kept rule also holds the level in
+    (``meho policy explain --file``). *level* is the level in force of this
+    same call when the asker has worked it out already: the step gate passes
+    the level of its step check. The kept rule also holds the level in
     force of the decision (:attr:`~meho_backplane.policy.stamp.RuleStamp.level`).
     """
     from meho_backplane.operations.decide_call import CallFacts
@@ -780,6 +784,7 @@ async def policy_gate(
             params=params,
             decide_only=decide_only,
             documents=documents,
+            level=level,
         )
     )
     return decision.verdict, decision.reason

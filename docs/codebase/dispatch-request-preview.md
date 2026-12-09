@@ -290,7 +290,9 @@ says that it waits for approval.
 each write step, so a grant on the operation alone does not let it run.
 When the gate says `auto-execute`, the preview also checks the steps the
 connector lists for the operation (`governed_subops_for`, the list behind
-`GET /api/v1/operations/governed-subops`), in `_preview_steps.py`. It
+`GET /api/v1/operations/governed-subops`), in `_preview_steps.py`. The
+list is the one for the connector of the call, and each step is checked on
+the connector its list names, which can be another connector. It
 skips each step whose own registered row declares the effect `read`, no
 change of rights and no credential write or mint
 (`is_declared_read` in `operations/declared_effects.py`); the step's id

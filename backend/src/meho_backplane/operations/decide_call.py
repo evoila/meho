@@ -130,6 +130,7 @@ __all__ = [
     "CallFacts",
     "PolicyDocuments",
     "decide_call",
+    "machine_call",
     "model_role",
 ]
 
@@ -573,12 +574,22 @@ async def _wait(facts: CallFacts, answer: ModelAnswer, inputs: _Inputs) -> CallD
     return CallDecision(PermissionVerdict.NEEDS_APPROVAL, reason, answer.rule, level)
 
 
-async def _inputs(facts: CallFacts, actor_sub: str | None) -> _Inputs:
-    operator, descriptor = facts.operator, facts.descriptor
-    machine = (
+def machine_call(operator: Operator, actor_sub: str | None) -> bool:
+    """True when an agent, a service login or a hosted agent run makes the call.
+
+    The level in force of a call reads it
+    (:func:`~meho_backplane.operations.call_level.call_level`). *actor_sub*
+    is the acting agent of a hosted run, or ``None``.
+    """
+    return (
         operator.principal_kind in (PrincipalKind.AGENT, PrincipalKind.SERVICE)
         or actor_sub is not None
     )
+
+
+async def _inputs(facts: CallFacts, actor_sub: str | None) -> _Inputs:
+    operator, descriptor = facts.operator, facts.descriptor
+    machine = machine_call(operator, actor_sub)
     level = facts.level
     if level is None:
         level = await call_level(

@@ -638,35 +638,67 @@ default cells. A standing grant and a run approval cover it, and grant
 create checks it, exactly as before release 0.50.
 
 **A write step.** A multi-step operation that declares a write step counts
-at least as `dangerous` (`declared_write_step`, in `call_level`). A write
-step is a declared step that is not a declared read, or that writes or
-makes a credential (`write_steps` in `operations/write_steps.py`). The step
-gate checks every write step at `dangerous` (`WRITE_STEP_LEVEL`), whatever
-the stored row of the step says. So the approval card, the preview and the
-check of each step show the same level, and one approval of the card covers
-its steps: no step waits for a second approval because its level is above
-the card. Read steps raise nothing: an operation whose steps are all
-declared reads keeps its level. A write step that waits for its own
-approval on every call does not count either: a credential step
-(`credential_call_waits`) and a step that its own connector marked "a
-person approves each call" (a mark of another connector does not count).
-No card covers such a step, so counting it would make the run wait twice,
-for the card and for the step. This holds with and without a stored row
-for the step. `call_level` also counts a step whose open
-row a call raises (`step_raised_when_called`). The level never goes down by
-this rule. `backend/tests/test_write_step_card_level.py` runs a call and
-its approval, and `test_no_built_in_operation_rises_by_a_declared_write_step`
+at least as `dangerous`. A write step is a declared step that is not a
+declared read, or that writes or makes a credential (`is_write_step` in
+`operations/write_steps.py`). The step gate checks every shipped write step
+at `dangerous` (`WRITE_STEP_LEVEL`), whatever the stored row of the step
+says. So the approval card, the preview and the check of each step show the
+same level, and one approval of the card covers its steps: no step waits
+for a second approval because its level is above the card. An operation
+that such a step raised names the step (`highest_step:<operation id>`) and
+`declared_write_step`. Read steps raise nothing: an operation whose steps
+are all declared reads keeps its level. The level never goes down by this
+rule. `backend/tests/test_write_step_card_level.py` runs a call and its
+approval, and `test_no_built_in_operation_rises_by_a_declared_write_step`
 in `backend/tests/cross/test_approval_table_snapshot.py` pins that no
 built-in operation rises by it.
 
-**The card shows what the steps are checked at.** The level on the card is
-the highest level that a declared step of the operation is checked at, on
-the target of the call. `call_level` works it out with the functions the
-step gate uses: each step counts with the row the gate checks it with, and
-`level_in_force` gives the level of that row. Where MEHO cannot tell, the
-card gets the higher level. `meho operation preview` prints the level in
-force, and names the registered level next to it when the two differ.
-`backend/tests/test_card_level_is_the_step_gate_level.py` runs these cases.
+**The card shows what the steps are checked at.** One function gives the
+level a step is checked at: `step_check` in `operations/step_level.py`. The
+step gate calls it when the step runs (`_gate_subop` in
+`operations/composite.py`), and `call_level` calls it for each declared
+step of the operation, on the target of the call. The level code reads no
+row, no mark and no classification of a step itself. The check, in the
+order of the step gate:
+
+1. the row of the step, built in memory (`step_gate_row`);
+2. the override rows and the classification of the step's operation
+   (`apply_step_policy`), so a policy rule that raises a step raises the
+   card, also for a step with no stored row;
+3. the rows the step rule reads (`step_rule_rows`). With `CUSTOM_POLICY` on
+   that is the built-in row and the tenant's own row of the step, and the
+   highest level counts;
+4. the level in force of the row, with the stored facts of the step's
+   operation and the step's own declared steps (`call_level`).
+
+The level of the check is the highest of these (`checked_level` in
+`operations/run_step_rules.py`). Before a step runs, nobody knows what its
+handler will declare for it. Then the stored row of the step's operation
+stands in: its level, its approval flag and its parameter schema. A write
+step, and a step with no stored row, counts at least at `dangerous`. So
+where MEHO cannot tell, the card gets the higher level. A stored step whose
+open row a call raises names `step_raised_when_called` on the operation.
+
+- **The connector of the call.** Two connectors can publish the same
+  operation id, for example two versions of one product. The step list of
+  a call is the one its own connector registered, in every order of
+  registration (`governed_subops_for(op_id, connector_id)`). Each step is
+  checked on the connector its list names, with the marks of that
+  connector. The approval card lists the steps the same way
+  (`card_steps_of`), and so do the preview and the check before an agent's
+  call (`declared_write_steps`).
+- **A step that waits for its own approval on every call does not count.**
+  That is a credential step, and a step that its own connector marked "a
+  person approves each call". No card covers such a step, so counting it
+  would make the run wait twice, for the card and for the step. This holds
+  with and without a stored row for the step, at every stored level. The
+  declared steps of such a step still count.
+
+`meho operation preview` prints the level in force, and names the
+registered level next to it when the two differ.
+`backend/tests/test_card_level_is_the_step_gate_level.py` and
+`backend/tests/test_card_level_one_step_check.py` run these cases through
+a call, its approval and the run after it.
 
 **The two covers.** A live standing grant and a live run approval cover a
 waiting call of a service login by level only: up to `dangerous`, never
@@ -1358,7 +1390,8 @@ no fact. So the rules for every row count for it too:
 
 - On a high-risk target the step counts as `destructive`: it does not
   declare `changes_rights`, and "not declared" counts as yes.
-- A raise of the install or the tenant for the step's operation counts.
+- A raise of the install or the tenant for the step's operation counts, and
+  so does a policy rule (a classification) that raises the step.
 - The step's own declared steps count. A step with no stored row below a
   step with no stored row counts as `destructive`: the row of the upper step
   names no handler, so MEHO cannot tell that it is a package operation.

@@ -14,8 +14,12 @@ approved run, and once as a child call
 the rule the dispatcher's child-call block asks):
 
 * a step on the card up to the card's level goes ahead under the
-  approval; a ``dangerous`` step above an Operator's ``caution`` card
-  waits for its own approval, because the Operator may not approve it;
+  approval, when the one approve rule lets the person who approved approve
+  the step's own level: an Operator's ``dangerous`` card covers a
+  ``dangerous`` step, and with the stricter entry "``dangerous``: Platform
+  Admin" an Admin's card does not;
+* a ``dangerous`` step above an Operator's ``caution`` card waits for its
+  own approval: an Operator's approval covers no rise above the card;
 * a ``destructive`` step on the card does not run: it gets the refusal a
   ``destructive`` step with no bound preview gets;
 * a step that is not on the card waits for its own approval, and its
@@ -26,7 +30,8 @@ the rule the dispatcher's child-call block asks):
 * the waiting step's own request names the kind of caller and the rule.
 
 A declared step with no stored row makes the whole operation
-``destructive``, so its card is ``destructive``.
+``destructive``, so its card is ``destructive``. A declared step that a
+call raises to ``dangerous`` makes the whole operation ``dangerous``.
 
 All names and values are made up.
 """
@@ -47,6 +52,7 @@ from meho_backplane.db.models import (
     AuditLog,
     EndpointDescriptor,
     PermissionVerdict,
+    TenantPolicy,
 )
 from meho_backplane.operations import governed_subops
 from meho_backplane.operations._validate import compute_params_hash
@@ -56,6 +62,7 @@ from meho_backplane.operations.call_level import call_level
 from meho_backplane.operations.composite import approved_run_var, enforce_subop_policy
 from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.operations.run_step_rules import WAIT_REASON_PREFIX, run_step_wait_reason
+from meho_backplane.policy.document import document_of, parse_policy_file
 from meho_backplane.settings import get_settings
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-0000000079a1")
@@ -122,11 +129,12 @@ _APPROVERS = {
 }
 
 
-async def _approved_run(approver: str) -> ApprovalRequest:
+async def _approved_run(approver: str, level: str | None = None) -> ApprovalRequest:
     """A run of :data:`_RUN` that a person approved at the card level of :data:`_APPROVERS`.
 
-    A real request and a real decision.
+    A real request and a real decision. *level* is another card level.
     """
+    card = level or _APPROVERS[approver][1]
     async with get_sessionmaker()() as session:
         request = await create_pending_request(
             session,
@@ -137,8 +145,8 @@ async def _approved_run(approver: str) -> ApprovalRequest:
             params=_PARAMS,
             params_hash=compute_params_hash(_PARAMS),
             proposed_effect={
-                "safety_level": _APPROVERS[approver][1],
-                "registered_level": _APPROVERS[approver][1],
+                "safety_level": card,
+                "registered_level": card,
             },
         )
         await session.commit()
@@ -245,6 +253,34 @@ async def test_a_step_on_the_card_up_to_its_level_goes_ahead(approver: str, leve
 
 async def test_a_dangerous_step_above_an_operator_s_card_waits() -> None:
     run = await _approved_run("operator")
+
+    result = await _step(run, _STEPS["dangerous"], "dangerous")
+
+    assert result is not None
+    assert result.status == "awaiting_approval"
+    await _assert_waits_with_rule(_STEPS["dangerous"], "level_above_the_approval")
+
+
+async def test_a_dangerous_step_on_an_operator_s_dangerous_card_goes_ahead() -> None:
+    """The one approve rule lets an Operator approve another person's ``dangerous`` change."""
+    run = await _approved_run("operator", "dangerous")
+
+    result = await _step(run, _STEPS["dangerous"], "dangerous")
+
+    assert result is None
+
+
+async def test_a_stricter_entry_makes_a_step_on_an_admin_s_card_wait() -> None:
+    """The stored entry "``dangerous``: Platform Admin": an Admin may not approve the step."""
+    parsed = parse_policy_file(
+        b"policy: v1\napprovals:\n  levels:\n    dangerous: Platform Admin\n"
+    )
+    assert parsed.model is not None, parsed.mistakes
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            TenantPolicy(tenant_id=_TENANT, document=document_of(parsed.model), set_by_sub="a")
+        )
+    run = await _approved_run("admin", "caution")
 
     result = await _step(run, _STEPS["dangerous"], "dangerous")
 
@@ -370,3 +406,30 @@ async def test_a_declared_step_with_no_stored_row_makes_the_operation_destructiv
     level = await call_level(_TENANT, run_row, None, machine=True)
 
     assert level.level == "destructive"
+
+
+async def test_a_declared_step_raised_when_called_raises_the_operation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``caution`` step with the approval flag and an open row is ``dangerous`` when called."""
+    raised_run = "vault.composite.card_run_raised"
+    monkeypatch.setitem(
+        governed_subops._REGISTRY,
+        raised_run,
+        GovernedSubopSurface(_CONNECTOR, (_STEPS["caution"],)),
+    )
+    step = _child_row(_STEPS["caution"], "caution")
+    step.tenant_id = None
+    step.requires_approval = True
+    step.summary = step.description = "A declared step."
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(step)
+    run_row = _child_row(raised_run, "caution")
+    run_row.source_kind = "composite"
+
+    run_level = await call_level(_TENANT, run_row, None, machine=True)
+    step_level = await call_level(_TENANT, step, None, machine=True)
+
+    assert step_level.level == "dangerous"
+    assert run_level.level == "dangerous"
+    assert "step_raised_when_called" in run_level.reasons

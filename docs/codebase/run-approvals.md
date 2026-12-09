@@ -198,7 +198,10 @@ approval up to `dangerous` (`run_step_wait_reason` in
 `CUSTOM_POLICY` on and off. These steps wait for their own approval:
 
 - a step that is not on the card, for example a step the operation does
-  not declare, or a later step when the person approved only one earlier
+  not declare or declared after the request, a listed operation under
+  another connector, a second call of an approved step with other params,
+  or a later step when the person approved only one earlier step. The card
+  lists its steps when the request is made; a card with no list covers no
   step;
 - a `destructive` step, and a step whose every call waits (a credential
   call, "wait when set", a per-call approval, "always wait", a policy file
@@ -213,7 +216,9 @@ approval up to `dangerous` (`run_step_wait_reason` in
   gets). No run approval covers it, also not a Platform Admin's; the
   direct call's checks decide its own request;
 - a step above the card's level, when the person who approved may not
-  approve that level.
+  approve that level;
+- a step whose own level the person who approved may not approve by the
+  one approve rule, with the stricter entries of the policy files.
 
 In a run after an approval, the rules of a step that keeps its own approval
 hold also when the step's policy answer lets it run at once, and the stored

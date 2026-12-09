@@ -1052,9 +1052,13 @@ these holds:
   "always ask" mark (`op_policy.has_plain_mark`): for example an override
   row, install-wide or of the caller's tenant.
 - No run approval covers it (the root shell mark).
-- The person who approved the run may not approve the step's level
-  (`run_approver_may_approve` in `operations/approved_run_rights.py`, read
-  off the decision of the run's approval).
+- The person who approved the run may not approve the step's level, read
+  off the decision of the run's approval. For a step whose policy answer
+  is "wait", the one approve rule decides, with the role and the relation
+  the decision row records and the stricter entries of the stored policy
+  files (`run_approver_may_approve_by_rule` in
+  `operations/approved_run_rights.py`); for any other step, the recorded
+  `approver_may_approve_high_risk` (`run_approver_may_approve`).
 - It is a Keycloak write in MEHO's own login realm, in `master`, in the
   target's admin realm, or in a realm MEHO cannot read
   (`grant_cover_check.grant_cover_refusal`, the check of a direct call).
@@ -1077,10 +1081,16 @@ when, in addition:
 - its level in force is not `destructive`: a run approval never covers
   `destructive`, and a step has no bound preview;
 - it is on the card of the approval the run goes on under
-  (`run_card_covers` in `operations/approved_run_rights.py`). A step that
-  the operation does not declare is not on the card. When a person
-  approved only one step of a run (that step's own request), its card
-  holds that step and the steps it declares, and no other step of the run;
+  (`run_card_covers` in `operations/approved_run_rights.py`). The card
+  lists the steps it showed, by connector and operation (`card_steps` of
+  the request's `proposed_effect`, written when the request is made). The
+  approved operation itself counts only for the call with the same
+  params. A step that the operation does not declare, declared after the
+  request, or names under another connector is not on the card. A card
+  with no `card_steps` (a request made before this list) covers no step.
+  When a person approved only one step of a run (that step's own
+  request), its card holds that exact call and the steps it declares, and
+  no other step of the run;
 - its level is not above the card's level, or the rule for a level that
   rose covers it (`_rise_covered` in `operations/approved_run_rights.py`):
   a rise to `caution` is covered, a rise to `dangerous` only when the

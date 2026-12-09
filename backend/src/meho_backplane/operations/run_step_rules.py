@@ -28,7 +28,9 @@ these holds (:func:`_keeps_own_approval`):
   "always ask" mark, for example an override row;
 * no run approval covers it (the root shell mark);
 * the person who approved the run may not approve the step's level, read
-  off the decision audit row;
+  off the decision audit row. For a step whose policy answer is "wait" the
+  one approve rule decides, with the role and the relation the row records
+  and the stricter entries of the stored policy files;
 * it is a Keycloak write in a protected realm (MEHO's own login realm,
   ``master``, the target's admin realm), the check of a direct call
   (:func:`~meho_backplane.operations.grant_cover_check.grant_cover_refusal`).
@@ -44,9 +46,10 @@ when, in addition (:func:`_not_covered`):
   "always wait";
 * with ``CUSTOM_POLICY`` off, it is not marked ``requires_approval``;
 * its level in force is not ``destructive``;
-* it is on the card of the approval the run goes on under, and its level
-  is not above the card's level, or the rule for a rise of the approved
-  call covers it
+* it is on the card of the approval the run goes on under (a step the
+  card listed when it was made, by connector and operation, or the
+  approved call itself with the same params), and its level is not above
+  the card's level, or the rule for a rise of the approved call covers it
   (:func:`~meho_backplane.operations.approved_run_rights.run_card_covers`).
 """
 
@@ -120,9 +123,9 @@ async def run_step_wait_reason(
     the reason MEHO stores for the wait: :data:`WAIT_REASON_PREFIX` and
     why. See the module text.
     """
-    why = await _keeps_own_approval(rows, caller, target, connector_id, params)
+    why = await _keeps_own_approval(rows, caller, target, connector_id, params, verdict)
     if why is None and verdict is PermissionVerdict.NEEDS_APPROVAL:
-        why = await _not_covered(rule, rows)
+        why = await _not_covered(rule, rows, connector_id, params)
     if why is None:
         return None
     _log.info("run_step_keeps_own_approval", op_id=rows[0].op_id, why=why)
@@ -135,6 +138,7 @@ async def _keeps_own_approval(
     target: Any,
     connector_id: str,
     params: dict[str, Any] | None,
+    verdict: PermissionVerdict,
 ) -> str | None:
     """The rule by which a step keeps its own approval, whatever its policy answer; else ``None``.
 
@@ -148,7 +152,7 @@ async def _keeps_own_approval(
     if any(descriptor_credential_waits(row) for row in rows):
         return "every_call_waits"
     for row in rows:
-        why = await _own_approval_reason(row, caller)
+        why = await _own_approval_reason(row, caller, verdict)
         if why is not None:
             return why
     for row in rows:
@@ -157,7 +161,9 @@ async def _keeps_own_approval(
     return None
 
 
-async def _own_approval_reason(descriptor: EndpointDescriptor, caller: Operator) -> str | None:
+async def _own_approval_reason(
+    descriptor: EndpointDescriptor, caller: Operator, verdict: PermissionVerdict
+) -> str | None:
     """The rule by which *descriptor* keeps its own approval; else ``None``.
 
     A fixed rule is named first (``floor:<rule id>``): a change of rights or
@@ -179,22 +185,35 @@ async def _own_approval_reason(descriptor: EndpointDescriptor, caller: Operator)
         return "requires_approval"
     if _never_covered(descriptor):
         return "no_run_approval_covers_it"
-    if await _level_past_the_approver(descriptor):
+    if await _level_past_the_approver(descriptor, verdict):
         return "approver_may_not_approve_step_level"
     return None
 
 
-async def _level_past_the_approver(descriptor: EndpointDescriptor) -> bool:
+async def _level_past_the_approver(
+    descriptor: EndpointDescriptor, verdict: PermissionVerdict
+) -> bool:
     """True when the run's approver may not approve *descriptor*'s level.
 
     The person who approved the run is read off the decision of the
-    approval that the run goes on under
+    approval that the run goes on under. For a step whose policy answer is
+    "wait", the one approve rule decides, with the recorded role and
+    relation and the stricter entries of the stored policy files
+    (:func:`~meho_backplane.operations.approved_run_rights.run_approver_may_approve_by_rule`);
+    for any other step, the recorded high-risk mark
     (:func:`~meho_backplane.operations.approved_run_rights.run_approver_may_approve`).
     """
-    from meho_backplane.operations.approved_run_rights import run_approver_may_approve
+    from meho_backplane.operations.approved_run_rights import (
+        run_approver_may_approve,
+        run_approver_may_approve_by_rule,
+    )
 
     level = descriptor.safety_level
-    if await run_approver_may_approve(level):
+    if verdict is PermissionVerdict.NEEDS_APPROVAL:
+        may = await run_approver_may_approve_by_rule(level, descriptor.op_id)
+    else:
+        may = await run_approver_may_approve(level)
+    if may:
         return False
     _log.info("run_step_waits_for_step_level", op_id=descriptor.op_id, level=level)
     return True
@@ -217,7 +236,12 @@ async def _only_plain_mark(descriptor: EndpointDescriptor, caller: Operator) -> 
     return not any(o.requires_approval for o in overrides.get(key, []))
 
 
-async def _not_covered(rule: RuleStamp | None, rows: Sequence[EndpointDescriptor]) -> str | None:
+async def _not_covered(
+    rule: RuleStamp | None,
+    rows: Sequence[EndpointDescriptor],
+    connector_id: str,
+    params: dict[str, Any] | None,
+) -> str | None:
     """Why the run's approval does not cover a waiting step; ``None`` when it covers it.
 
     With ``CUSTOM_POLICY`` off a step marked ``requires_approval`` keeps its
@@ -237,7 +261,7 @@ async def _not_covered(rule: RuleStamp | None, rows: Sequence[EndpointDescriptor
         level = max(level, rule.level, key=_level_rank)
     if level == "destructive":
         return "destructive"
-    return await run_card_covers(rows[0].op_id, level)
+    return await run_card_covers(connector_id, rows[0].op_id, level, params)
 
 
 async def step_rule_rows(

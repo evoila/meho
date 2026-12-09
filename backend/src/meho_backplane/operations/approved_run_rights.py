@@ -91,7 +91,9 @@ __all__ = [
     "approved_step_refusal_now",
     "bind_approved_run",
     "run_approver_may_approve",
+    "run_approver_may_approve_by_rule",
     "run_card_covers",
+    "with_card_steps",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -113,6 +115,10 @@ _HIGH_RISK_RULES: Final[frozenset[str]] = frozenset(
 #: approve a ``dangerous`` change.
 _HIGH_RISK_KEY: Final[str] = "approver_may_approve_high_risk"
 
+#: The key of the approval card that lists the steps it showed, as
+#: ``[connector id, operation id]`` pairs.
+CARD_STEPS_KEY: Final[str] = "card_steps"
+
 
 @dataclass(frozen=True)
 class ApprovedRun:
@@ -128,6 +134,11 @@ class ApprovedRun:
     approved_in_force: str | None = None
     #: True when an agent, a service login or a hosted agent run asked.
     machine: bool = False
+    #: The hash of the approved call's params.
+    params_hash: str | None = None
+    #: The steps the approval card showed, as (connector id, operation id).
+    #: ``None`` when the card lists none.
+    card_steps: frozenset[tuple[str, str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -154,6 +165,7 @@ def _approved_run_of(request: ApprovalRequest) -> ApprovedRun:
     from meho_backplane.operations.approval_queue import registered_level
 
     in_force = (request.proposed_effect or {}).get("safety_level")
+    listed = (request.proposed_effect or {}).get(CARD_STEPS_KEY)
     # The row's level at the request: the check compares it with the row's level now.
     return ApprovedRun(
         request_id=request.id,
@@ -164,6 +176,12 @@ def _approved_run_of(request: ApprovalRequest) -> ApprovedRun:
         approved_in_force=in_force if isinstance(in_force, str) else None,
         # As the policy gate reads it for the call that waited.
         machine=request.principal_kind in _MACHINE_KINDS or request.principal_act is not None,
+        params_hash=request.params_hash,
+        card_steps=(
+            frozenset((str(pair[0]), str(pair[1])) for pair in listed)
+            if isinstance(listed, list)
+            else None
+        ),
     )
 
 
@@ -230,6 +248,29 @@ async def run_approver_may_approve(level: str) -> bool:
     return run is not None and await _approver_may_approve_high_risk(run)
 
 
+async def run_approver_may_approve_by_rule(level: str, op_id: str) -> bool:
+    """True when the one approve rule lets the person who approved the run approve *level*.
+
+    The rule (:func:`~meho_backplane.policy.approve_rule.may_approve`) reads
+    the role and the relation the decision audit row of the bound approval
+    records, and the stricter entries of the stored policy files for
+    *op_id*. A decision row with no recorded role is read as
+    :func:`run_approver_may_approve` reads it.
+    """
+    from meho_backplane.operations.approval_queue import load_approve_policy
+    from meho_backplane.policy.approvals_part import ROLES
+    from meho_backplane.policy.approve_rule import RELATIONS, may_approve
+
+    run = _approved_run_var.get()
+    payload = await _approved_decision(run) if run is not None else None
+    role = payload.get("approver_role") if payload is not None else None
+    relation = payload.get("approver_relation") if payload is not None else None
+    if run is None or role not in ROLES or relation not in RELATIONS:
+        return await run_approver_may_approve(level)
+    policy = await load_approve_policy(run.tenant_id)
+    return may_approve(role, level, relation=relation, stricter=policy.stricter(op_id)).yes
+
+
 async def _rise_covered(run: ApprovedRun, level: str) -> bool:
     """True when the approval of *run* covers a rise of its call to *level*.
 
@@ -246,14 +287,15 @@ async def _rise_covered(run: ApprovedRun, level: str) -> bool:
     return True
 
 
-def _card_steps(op_id: str) -> frozenset[str]:
-    """The operations on the approval card of *op_id*: itself and its declared steps.
+def card_steps_of(op_id: str) -> list[list[str]]:
+    """The steps an approval card of *op_id* shows: its declared steps, at every level.
 
-    The declared steps count at every level.
+    Each step is a ``[connector id, operation id]`` pair.
     """
     from meho_backplane.operations.governed_subops import governed_subops_for
 
     seen: set[str] = {op_id}
+    found: list[list[str]] = []
     pending = [op_id]
     while pending:
         surface = governed_subops_for(pending.pop())
@@ -262,25 +304,46 @@ def _card_steps(op_id: str) -> frozenset[str]:
         for step in surface.sub_op_ids:
             if step not in seen:
                 seen.add(step)
+                found.append([surface.connector_id, step])
                 pending.append(step)
-    return frozenset(seen)
+    return found
 
 
-async def run_card_covers(op_id: str, level: str) -> str | None:
+def with_card_steps(proposed_effect: dict[str, Any], op_id: str) -> dict[str, Any]:
+    """*proposed_effect* with the steps its card shows (:func:`card_steps_of`), when it has any."""
+    steps = card_steps_of(op_id)
+    return {**proposed_effect, CARD_STEPS_KEY: steps} if steps else proposed_effect
+
+
+def _on_the_card(run: ApprovedRun, connector_id: str, op_id: str, params: dict[str, Any]) -> bool:
+    """True when the call is the approved call itself, or a step the card listed.
+
+    The approved operation counts only with the same params. A card that
+    lists no steps covers no step.
+    """
+    from meho_backplane.operations._validate import params_hash_matches
+
+    if op_id == run.op_id and run.params_hash and params_hash_matches(params, run.params_hash):
+        return True
+    return run.card_steps is not None and (connector_id, op_id) in run.card_steps
+
+
+async def run_card_covers(
+    connector_id: str, op_id: str, level: str, params: dict[str, Any] | None
+) -> str | None:
     """Why the approval the run goes on under does not cover a step; ``None`` when it does.
 
-    *op_id* is the step's operation and *level* its level in force. The
-    step is covered when it is on the approval card (the approved
-    operation and the steps it declares, at every level) and its level is
-    not above the card's level (the card's ``safety_level``, else its
-    stamped level). A step above the card is covered by the same rule as a
-    rise of the approved call (:func:`_rise_covered`). With no bound
-    approval nothing is covered.
+    *connector_id* and *op_id* name the step, *level* is its level in force
+    and *params* its params. The step is covered when it is on the approval
+    card (:func:`_on_the_card`) and its level is not above the card's level
+    (the card's ``safety_level``, else its stamped level). A step above the
+    card is covered by the same rule as a rise of the approved call
+    (:func:`_rise_covered`). With no bound approval nothing is covered.
     """
     run = _approved_run_var.get()
     if run is None:
         return "no_approval_of_the_run"
-    if op_id not in _card_steps(run.op_id):
+    if not _on_the_card(run, connector_id, op_id, params or {}):
         return "not_on_the_approval_card"
     card = _rank(run.approved_in_force or run.approved_level)
     rank = _rank(level)

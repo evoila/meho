@@ -42,7 +42,7 @@ from meho_backplane.broadcast import reset_broadcast_client_for_testing
 from meho_backplane.connectors import OperationResult
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor
+from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor
 from meho_backplane.op_classes import _DECLARED, declare_op_classes
 from meho_backplane.operations import dispatch, governed_subops
 from meho_backplane.operations.governed_subops import (
@@ -141,6 +141,17 @@ async def _requests() -> list[ApprovalRequest]:
         return list((await session.execute(stmt)).scalars().all())
 
 
+async def _assert_refused_row(path: str) -> None:
+    """The newest audit row on *path* refuses by the Reader rule, for an agent caller."""
+    async with get_sessionmaker()() as session:
+        stmt = select(AuditLog).where(AuditLog.path == path).order_by(AuditLog.occurred_at)
+        found = list((await session.execute(stmt)).scalars().all())
+    assert found, path
+    assert found[-1].policy_rule == "gate:reader_change"
+    assert found[-1].caller_kind == "service_agent"
+    assert found[-1].payload["result_status"] == "denied"
+
+
 def _assert_reader_refused(result: OperationResult) -> None:
     assert result.status == "denied", result
     assert result.extras["error_code"] == READER_CHANGE_CODE
@@ -163,6 +174,7 @@ async def test_a_reader_multi_step_operation_with_a_step_list_is_refused_before_
     _assert_reader_refused(result)
     assert await _requests() == []
     assert s.sent == []
+    await _assert_refused_row(s.COMPOSITE_OP_ID)
 
 
 @pytest.mark.parametrize("step", list(_CHANGE_STEPS.values()), ids=list(_CHANGE_STEPS))
@@ -177,6 +189,7 @@ async def test_a_reader_change_step_not_on_a_list_is_refused_when_the_call_reach
     assert await _requests() == []
     assert result.status != "ok", result
     assert _ANSWER in str(result.error), result
+    await _assert_refused_row(step)
 
 
 @pytest.mark.parametrize("step", list(_READ_STEPS.values()), ids=list(_READ_STEPS))

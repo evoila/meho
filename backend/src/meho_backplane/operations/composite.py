@@ -1160,6 +1160,7 @@ async def _read_again_refusal(
     from meho_backplane.operations._lookup import parse_connector_id
     from meho_backplane.operations._validate import policy_gate
     from meho_backplane.operations.op_policy import apply_step_policy
+    from meho_backplane.operations.wait_when_set import raise_descriptor_for_call
     from meho_backplane.policy.stamp import take_rule
 
     product, version, impl_id = parse_connector_id(connector_id)
@@ -1174,6 +1175,8 @@ async def _read_again_refusal(
         parameter_schema={},
     )
     await apply_step_policy(tenant_id=operator.tenant_id, step=descriptor)
+    # The rules of this call, as at the first send; a step never asks for hidden values.
+    raise_descriptor_for_call(descriptor, params, reveal_secret=False)
     verdict, _reason = await policy_gate(
         operator=operator,
         descriptor=descriptor,
@@ -1347,6 +1350,7 @@ async def _gate_subop(
             connector_id=connector_id,
             target=target,
             level_rows=await step_rule_rows(descriptor, operator.tenant_id),
+            params=params,
         )
         if step_refusal is None:
             return _GoAhead.PERSON

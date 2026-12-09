@@ -12,6 +12,8 @@
   also one level down. A step that says ``read`` but changes rights is no
   declared read, so a Reader is refused its parent at once.
 * A Reader and a Reader's agent run each migration inventory at once.
+* With a stand-in for the step connectors and a result store, a Reader's
+  inventory ends with the status ``ok`` and a stored inventory.
 * A declared read is accepted only when the row's stored facts agree: a
   row that says it changes rights asks for a change, so a Reader is refused.
 """
@@ -19,20 +21,31 @@
 from __future__ import annotations
 
 import ast
+import base64
 import inspect
+import json
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+import respx
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.connectors.hyperv import HypervConnector
+from meho_backplane.connectors.inventory import adapter_kit
+from meho_backplane.connectors.inventory.inventory_load import load_inventories
 from meho_backplane.connectors.inventory.source_register import SOURCE_ADAPTERS
+from meho_backplane.connectors.proxmox import ProxmoxConnector
+from meho_backplane.connectors.proxmox.session import ProxmoxCredentials
+from meho_backplane.connectors.result_handle_store import ResultHandleStore
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, PermissionVerdict, Target
-from meho_backplane.operations import _left_out, dispatch
-from meho_backplane.operations._handler_resolve import import_handler
+from meho_backplane.operations import _left_out, dispatch, reset_dispatcher_caches
+from meho_backplane.operations._handler_resolve import _CONNECTOR_INSTANCE_CACHE, import_handler
 from meho_backplane.operations._validate import policy_gate
 from meho_backplane.operations.declared_effects import is_declared_read, record_declared_effect
 from meho_backplane.operations.governed_subops import (
@@ -440,6 +453,169 @@ async def test_a_reader_and_a_readers_agent_run_every_migration_inventory(
                 )
             ).all()
         assert rules[-1:] == ["model:safe_runs"], (adapter.op_id, rules)
+
+
+_VM_ID = "5f0c7a52-0d6e-4f0b-9a3e-2b1d4c6e8f10"
+_VM_BIOS_UUID = "1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9"
+
+#: What the Proxmox API answers, by path under ``/api2/json``: one node with one running VM.
+_PROXMOX_ANSWERS: dict[str, Any] = {
+    "nodes": [{"node": "pve-a", "status": "online"}],
+    "nodes/pve-a/qemu": [{"vmid": 101, "name": "app-lnx-01", "status": "running"}],
+    "nodes/pve-a/qemu/101/config": {
+        "cores": 2,
+        "sockets": 2,
+        "memory": "4096",
+        "ostype": "l26",
+        "agent": "1",
+        "scsi0": "local-lvm:vm-101-disk-0,size=32G",
+        "net0": "virtio=BC:24:11:00:00:01,bridge=vmbr0",
+        "smbios1": f"uuid={_VM_BIOS_UUID}",
+    },
+    "nodes/pve-a/qemu/101/snapshot": [{"name": "before-upgrade"}, {"name": "current"}],
+    "nodes/pve-a/qemu/101/agent/get-osinfo": {
+        "result": {"pretty-name": "Debian GNU/Linux 12", "version-id": "12", "machine": "x86_64"}
+    },
+}
+
+#: What the shell of the Hyper-V host prints, by the cmdlet that only that read runs: one VM.
+_HYPERV_ANSWERS: dict[str, Any] = {
+    "Get-VM | Select-Object": {
+        "rows": [
+            {
+                "Name": "app-win-01",
+                "Id": _VM_ID,
+                "State": "Running",
+                "Generation": 2,
+                "ProcessorCount": 4,
+                "MemoryAssigned": 4 * 1024**3,
+            }
+        ],
+        "total": 1,
+    },
+    "Msvm_ComputerSystem": {
+        "rows": [
+            {
+                "Id": _VM_ID.upper(),
+                "Name": "app-win-01",
+                "BIOSGUID": "{" + _VM_BIOS_UUID.upper() + "}",
+                "OSName": "Windows Server 2022 Standard",
+                "OSVersion": "10.0.20348",
+            }
+        ],
+        "total": 1,
+    },
+    "Get-VMFirmware": {
+        "Generation": 2,
+        "ProcessorCount": 4,
+        "MemoryStartup": 4 * 1024**3,
+        "SecureBoot": "On",
+    },
+    "Get-VMHardDiskDrive": {
+        "rows": [
+            {
+                "Path": "C:\\VMs\\app-win-01\\os.vhdx",
+                "ControllerType": "SCSI",
+                "SupportPersistentReservations": False,
+            }
+        ],
+        "total": 1,
+    },
+    "Get-VHD -Path": {"VhdType": "Dynamic", "Size": 64 * 1024**3, "FileSize": 20 * 1024**3},
+    "Get-VMSnapshot": {"rows": [{"Name": "before-patch", "VMName": "app-win-01"}], "total": 1},
+}
+
+
+async def _proxmox_login(_target: object, _operator: Operator) -> ProxmoxCredentials:
+    return ProxmoxCredentials(mode="token", token_id="reader@pve!inventory", token_secret="made-up")
+
+
+async def _hyperv_shell(_target: object, cmd: str, **_options: object) -> SimpleNamespace:
+    """Stands in for the remote shell: prints the answer of the read that the script runs."""
+    script = base64.b64decode(cmd.rsplit(" ", 1)[1]).decode("utf-16-le")
+    printed = [json.dumps(answer) for cmdlet, answer in _HYPERV_ANSWERS.items() if cmdlet in script]
+    if len(printed) != 1:
+        return SimpleNamespace(stdout="", stderr="no stand-in answer", exit_status=1)
+    return SimpleNamespace(stdout=printed[0], stderr="", exit_status=0)
+
+
+class _MemoryValkey:
+    """The two calls of the Valkey client that the result store uses."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, bytes] = {}
+
+    async def set(self, name: str, value: object, ex: int | None = None) -> None:
+        del ex
+        self.values[name] = value if isinstance(value, bytes) else str(value).encode()
+
+    async def get(self, name: str) -> bytes | None:
+        return self.values.get(name)
+
+
+@pytest.fixture
+async def stand_ins(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ResultHandleStore]:
+    """A stand-in for what the two step connectors talk to (HTTP, a remote shell), and a store."""
+    reset_dispatcher_caches()
+    proxmox = ProxmoxConnector(credentials_loader=_proxmox_login)
+    hyperv = HypervConnector()
+    monkeypatch.setattr(hyperv, "_run_command", _hyperv_shell)
+    _CONNECTOR_INSTANCE_CACHE[ProxmoxConnector] = proxmox
+    _CONNECTOR_INSTANCE_CACHE[HypervConnector] = hyperv
+    store = ResultHandleStore(_MemoryValkey())
+    monkeypatch.setattr(adapter_kit, "get_result_handle_store", lambda: store)
+    base_url = "https://proxmox.example.invalid/api2/json"
+    with respx.mock(base_url=base_url, assert_all_called=False) as http:
+        for path, data in _PROXMOX_ANSWERS.items():
+            http.get(f"/{path}").respond(200, json={"data": data})
+        yield store
+    await proxmox.aclose()
+    reset_dispatcher_caches()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("product", "source_id", "os_name", "cores"),
+    [
+        ("proxmox", "proxmox:proxmox-source:101", "Debian GNU/Linux 12", 4),
+        ("hyperv", f"hyperv:{_VM_ID}", "Windows Server 2022 Standard", 4),
+    ],
+    ids=["proxmox-over-http", "hyperv-over-a-remote-shell"],
+)
+async def test_a_readers_migration_inventory_ends_ok_with_a_stored_inventory(
+    stand_ins: ResultHandleStore, product: str, source_id: str, os_name: str, cores: int
+) -> None:
+    """Through ``dispatch()``, every step runs for the Reader and the inventory is stored."""
+    await _built_in_rows()
+    adapter = next(adapter for adapter in SOURCE_ADAPTERS if adapter.product == product)
+    reader = _reader(PrincipalKind.USER)
+
+    result = await dispatch(
+        operator=reader,
+        connector_id=f"{adapter.impl_id}-{adapter.version}",
+        op_id=adapter.op_id,
+        target=await _seed_target(product),
+        params={},
+    )
+
+    assert result.status == "ok", result
+    assert result.result["record_counts"]["server"] == 1
+    assert result.result["counts_match"] is True
+    assert result.result["omissions"] == []
+    loaded = await load_inventories(reader, [result.result["inventory_handle"]], store=stand_ins)
+    (record,) = loaded.envelopes[0].records
+    assert (record.source_id, record.os.name, record.cores) == (source_id, os_name, cores)
+    assert record.identity_hints.bios_uuid == _VM_BIOS_UUID
+    assert (record.snapshot_count, len(record.disks)) == (1, 1)
+    async with get_sessionmaker()() as session:
+        rows = (await session.scalars(select(AuditLog))).all()
+    (own,) = [row for row in rows if row.path == adapter.op_id]
+    assert own.id == result.audit_id
+    steps = [row for row in rows if row.parent_audit_id == own.id]
+    assert {row.path for row in steps} == set(adapter.steps)
+    for row in (own, *steps):
+        assert (row.operator_sub, row.policy_rule) == (reader.sub, "model:safe_runs"), row.path
+        assert row.status_code == 200, row.path
 
 
 def _imported_read(changes_rights: bool) -> EndpointDescriptor:

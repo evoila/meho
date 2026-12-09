@@ -419,15 +419,20 @@ everything of the two operations by itself when it is imported.
 - Both have the role floor `tenant_admin` (`register_role_floor`): a
   person below it who asks is refused, and so is an approver below it. An
   agent login or a service login below the role waits for a person.
-- The floor never limits a Platform Admin who approves
-  (`platform_admin_approves=True`): a Platform Admin approves another
-  person's set or take-off also with the Operator role in the tenant
-  (`approver_floor_denial` and `platform_admin_approves_below_floor` in
-  `operations/role_floors.py`, used by the approve checks and by the run
-  after the approval). For the take-off it also does not limit a Platform
-  Admin who asks (`platform_admin_asks=True`, `asker_floor_denial`). A
-  person who asks for a set needs the Admin role in the tenant, also a
-  Platform Admin. Every other approver is refused as before.
+- Who approves is decided by the level, not by a rule of these two
+  operations. The mark raises the level of a call on the marked target
+  (`policy/level.py`, reason `high_risk_target`), and the two operations
+  are `destructive` themselves. The one approve rule (`may_approve` in
+  `policy/approve_rule.py`) then decides at that level: an Admin or a
+  Platform Admin approves a `destructive` call, an Operator does not. The
+  approve checks and the run after the approval read the role with
+  `Operator.effective_tenant_role`, so a Platform Admin counts as Admin in
+  every tenant, also with the Operator role group there, and no floor
+  limits them.
+- For the take-off the floor also does not limit a Platform Admin who
+  asks (`platform_admin_asks=True`, `asker_floor_denial`). A person who
+  asks for a set needs the Admin role in the tenant, also a Platform
+  Admin.
 - The take-off has a requester check (`unmark_requester_refusal`): a
   person who is not a Platform Admin is refused. An agent login, a service
   login and a hosted agent run are not refused there: the call waits.

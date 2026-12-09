@@ -44,11 +44,13 @@ handler (the same shape as ``register_params_check`` and the preview
 builders). The floor is in memory; it is not a column of the operation
 row.
 
-A floor can leave a platform admin out (:func:`register_role_floor`):
-the role a platform admin has in the tenant then does not limit them when
-they approve a call of the operation, or also when they ask for it. The
-checks of people use :func:`asker_floor_denial` and
-:func:`approver_floor_denial`, which know this.
+A floor can leave a platform admin who asks out
+(:func:`register_role_floor`): the role a platform admin has in the
+tenant then does not limit them when they ask for a call of the
+operation. The check of the person who asks is :func:`asker_floor_denial`.
+The approver and the run after an approval read the floor with
+``Operator.effective_tenant_role``: a platform admin counts as
+``tenant_admin`` there, so no floor limits them.
 
 An operation can also register a requester check
 (:func:`register_requester_check`): who may ask for a call with these
@@ -72,11 +74,9 @@ __all__ = [
     "READER_CHANGE_CODE",
     "READER_CHANGE_SENTENCE",
     "RequesterCheck",
-    "approver_floor_denial",
     "asker_floor_denial",
     "asks_for_change",
     "has_requester_check",
-    "platform_admin_approves_below_floor",
     "reader_change_denial",
     "reader_change_refusal",
     "register_requester_check",
@@ -103,9 +103,6 @@ RequesterCheck = Callable[["Operator", dict[str, Any]], str | None]
 #: op_id -> the lowest role a person needs. Absent means no floor.
 _FLOORS: dict[str, TenantRole] = {}
 
-#: Operations whose floor does not limit a platform admin who approves a call.
-_PLATFORM_ADMIN_APPROVES: set[str] = set()
-
 #: Operations whose floor does not limit a platform admin who asks for a call.
 _PLATFORM_ADMIN_ASKS: set[str] = set()
 
@@ -126,26 +123,18 @@ def register_role_floor(
     op_id: str,
     role: TenantRole,
     *,
-    platform_admin_approves: bool = False,
     platform_admin_asks: bool = False,
 ) -> None:
     """Record that a person needs at least *role* to run *op_id*.
 
-    With *platform_admin_approves*, the floor does not limit a platform
-    admin who approves a call of *op_id*, or who runs it after the
-    approval: they approve it whatever role they have in the tenant. With
-    *platform_admin_asks*, it does not limit a platform admin who asks for
-    the call either. Everyone else is checked against *role* as before.
+    With *platform_admin_asks*, the floor does not limit a platform admin
+    who asks for the call. Everyone else is checked against *role*.
     """
     _FLOORS[op_id] = role
-    for wanted, ops in (
-        (platform_admin_approves, _PLATFORM_ADMIN_APPROVES),
-        (platform_admin_asks, _PLATFORM_ADMIN_ASKS),
-    ):
-        if wanted:
-            ops.add(op_id)
-        else:
-            ops.discard(op_id)
+    if platform_admin_asks:
+        _PLATFORM_ADMIN_ASKS.add(op_id)
+    else:
+        _PLATFORM_ADMIN_ASKS.discard(op_id)
 
 
 def role_floor_for(op_id: str) -> TenantRole | None:
@@ -172,28 +161,6 @@ def asker_floor_denial(op_id: str, operator: Operator) -> str | None:
     an operation registered with ``platform_admin_asks``.
     """
     if operator.platform_admin and op_id in _PLATFORM_ADMIN_ASKS:
-        return None
-    return role_floor_denial(op_id, operator.tenant_role)
-
-
-def platform_admin_approves_below_floor(op_id: str, operator: Operator) -> bool:
-    """True when *operator* is a platform admin whom the floor of *op_id* does not limit.
-
-    Only for an operation registered with ``platform_admin_approves``. Such
-    a person approves another person's call of *op_id* whatever role they
-    have in the tenant.
-    """
-    return operator.platform_admin and op_id in _PLATFORM_ADMIN_APPROVES
-
-
-def approver_floor_denial(op_id: str, operator: Operator) -> str | None:
-    """Why the person *operator* may not approve a call of *op_id*, or ``None``.
-
-    Also the check of the person who runs the call after the approval. The
-    floor of :func:`role_floor_denial`, except for a platform admin on an
-    operation registered with ``platform_admin_approves``.
-    """
-    if platform_admin_approves_below_floor(op_id, operator):
         return None
     return role_floor_denial(op_id, operator.tenant_role)
 

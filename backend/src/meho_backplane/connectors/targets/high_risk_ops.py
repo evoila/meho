@@ -21,14 +21,16 @@ the target, its product and address, and what changes.
 Who may ask, and who approves:
 
 * **Set.** A person needs the ``tenant_admin`` role to ask (the role
-  floor). An Admin or a Platform Admin approves: the floor does not limit
-  a Platform Admin who approves, whatever role they have in the tenant.
+  floor). The call is ``destructive``, and the one approve rule
+  (:func:`~meho_backplane.policy.approve_rule.may_approve`) decides at
+  that level: an Admin or a Platform Admin approves. A Platform Admin
+  counts as Admin in every tenant, whatever role group they have there.
 * **Take off.** A person needs to be a Platform Admin
   (:func:`unmark_requester_refusal`), and only a Platform Admin approves
   (:func:`~meho_backplane.operations.grant_approval.register_platform_admin_approves`).
   The role floor is ``tenant_admin`` too, and it does not limit a Platform
-  Admin who asks or approves: the role a Platform Admin has in the tenant
-  does not count. The take-off is registered as a change of rights, so the
+  Admin who asks; as approver a Platform Admin counts as Admin in every
+  tenant. The take-off is registered as a change of rights, so the
   approve needs a click in the web console; the command line and REST
   refuse every approver.
 * A person below the role is refused. An agent login or a service login
@@ -807,18 +809,14 @@ for _op_id, _builder in (
     register_park_check(_op_id, _before_wait_check)
     # The audit rows of the request name the target of its card.
     register_card_target(_op_id, _card_target)
-# The set: a person below the Admin role is refused. An Admin or a Platform
-# Admin approves: the role a Platform Admin has in the tenant does not count.
-register_role_floor(
-    TARGETS_MARK_HIGH_RISK_OP_ID, TenantRole.TENANT_ADMIN, platform_admin_approves=True
-)
-# The take-off: the same floor. A person must also be a Platform Admin to ask
-# and to approve, and the role a Platform Admin has in the tenant never
-# refuses them.
+# The set: a person below the Admin role is refused. The one approve rule
+# decides who approves, at the level of the call.
+register_role_floor(TARGETS_MARK_HIGH_RISK_OP_ID, TenantRole.TENANT_ADMIN)
+# The take-off: the same floor. A person must also be a Platform Admin to ask,
+# and the role a Platform Admin has in the tenant does not refuse them.
 register_role_floor(
     TARGETS_UNMARK_HIGH_RISK_OP_ID,
     TenantRole.TENANT_ADMIN,
-    platform_admin_approves=True,
     platform_admin_asks=True,
 )
 register_requester_check(TARGETS_UNMARK_HIGH_RISK_OP_ID, unmark_requester_refusal)

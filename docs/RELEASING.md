@@ -383,7 +383,7 @@ sha256sum -c SHA256SUMS
 OS-package file are the whole point:
 
 - Every appliance build installs the newest Ubuntu updates, so a new
-  build carries the fix. Nothing in the repository has to change for it.
+  build carries the fix. No code or build file has to change for it.
 - Never build the published release again: the upload refuses to
   overwrite a file. The fix always gets a new tag.
 - Cut it like every release, with the runbook below, from `main`. When
@@ -393,9 +393,11 @@ OS-package file are the whole point:
   release exists. Name the fix, for example under `### Security`: "The
   appliance OVA and OS-package file carry the Ubuntu updates of
   YYYY-MM-DD (fixes CVE-YYYY-NNNNN)."
-- The release test runs as for any release. Its update part updates the
-  previous release in place with the new OS-package file, so the fix is
-  proven on an installed appliance too.
+- The release test runs as for any release. Installed appliances get the
+  fix through the update, so the update must be tested too. Until "The
+  appliance release test" above includes the update from the previous
+  release, the release owner runs that update by hand, as that paragraph
+  says, before approving the publish job.
 
 **The release owner sets up** the signing key (made once in the release
 owner's own terminal, with the backup of the secret key in the release
@@ -422,7 +424,8 @@ do not hand-edit version files:
 Choose the bump from what's in `[Unreleased]`:
 
 - **patch** (`x.y.Z`) — fixes / docs only. Also a release that only
-  brings OS fixes to the appliance (see "Appliance release files").
+  brings OS fixes to the appliance (see "An urgent OS fix between MEHO
+  releases" under "Appliance release files").
 - **minor** (`x.Y.0`) — new features, new connectors, additive API.
 - **major** (`X.0.0`) — breaking-change-heavy (pre-1.0 we still ship
   breaking changes in minors with a migration recipe; see the CHANGELOG

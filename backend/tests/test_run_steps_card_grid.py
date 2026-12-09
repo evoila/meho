@@ -364,7 +364,8 @@ async def test_an_approval_whose_card_lists_no_steps_covers_no_step(
     await _register(monkeypatch, session, stub_embedding_service, "dangerous")
     request = await _start([_step(_STEP["dangerous"], "dangerous")])
     effect = dict(request.proposed_effect)
-    assert effect.pop("card_steps") == [
+    card_steps = effect.pop("card_steps")
+    assert card_steps == [
         [_CONNECTOR, _STEP["caution"]],
         [_CONNECTOR, _STEP["dangerous"]],
         [_CONNECTOR, _CHILD],

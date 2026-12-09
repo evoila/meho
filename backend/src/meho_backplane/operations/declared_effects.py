@@ -29,6 +29,7 @@ from typing import Final
 __all__ = [
     "is_declared_read",
     "record_declared_effect",
+    "says_no_change",
 ]
 
 #: The credential facts of an operation that stores or makes a credential.
@@ -36,6 +37,20 @@ _CREDENTIAL_CHANGES: Final[frozenset[str]] = frozenset({"write", "mint"})
 
 #: (connector id, op id) -> whether the operation is a declared read.
 _READS: Final[dict[tuple[str, str], bool]] = {}
+
+
+def says_no_change(effect: str | None, changes_rights: bool | None, credential: str | None) -> bool:
+    """True when the three facts make an operation a read that changes nothing.
+
+    The effect is ``read``, ``changes_rights`` is ``False``, and the
+    ``credential`` is declared and is not ``write`` or ``mint``.
+    """
+    return (
+        effect == "read"
+        and changes_rights is False
+        and credential is not None
+        and credential not in _CREDENTIAL_CHANGES
+    )
 
 
 def record_declared_effect(
@@ -47,12 +62,7 @@ def record_declared_effect(
     credential: str | None,
 ) -> None:
     """Record what *op_id* declares on *connector_id*. A later call overwrites it."""
-    _READS[(connector_id, op_id)] = (
-        effect == "read"
-        and changes_rights is False
-        and credential is not None
-        and credential not in _CREDENTIAL_CHANGES
-    )
+    _READS[(connector_id, op_id)] = says_no_change(effect, changes_rights, credential)
 
 
 def is_declared_read(connector_id: str, op_id: str) -> bool:

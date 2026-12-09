@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import ast
 import inspect
 import uuid
 from collections.abc import Iterator
@@ -110,6 +111,17 @@ def _takes_dispatch_child(row: EndpointDescriptor) -> bool:
     return "dispatch_child" in inspect.signature(handler).parameters
 
 
+def _named_op_ids(row: EndpointDescriptor) -> set[str]:
+    """Every text in the module of *row*'s handler that has the form of an op id."""
+    module = inspect.getmodule(import_handler(row.handler_ref))
+    tree = ast.parse(inspect.getsource(module))
+    return {
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and "." in node.value
+    }
+
+
 def step_rule_problems(rows: list[EndpointDescriptor]) -> list[str]:
     """One message per break of the step rule, read from the registry."""
     known = {(_connector_id(row), row.op_id): row for row in rows}
@@ -124,11 +136,16 @@ def step_rule_problems(rows: list[EndpointDescriptor]) -> list[str]:
             continue
         if surface.connector_id != _connector_id(row):
             messages.append(f"{row.op_id} declares its steps under {surface.connector_id}")
+        if _takes_dispatch_child(row):
+            # An operation of its own connector that the handler's module names is a step.
+            for named in sorted(_named_op_ids(row) - set(surface.sub_op_ids) - {row.op_id}):
+                if (_connector_id(row), named) in known:
+                    messages.append(f"{row.op_id} names {named} but does not declare it")
         for step in surface.sub_op_ids:
             step_row = known.get((surface.connector_id, step))
             if step_row is None:
                 messages.append(f"{row.op_id} declares {step}, which is no registered operation")
-            elif row.effect == "read" and step_row.effect != "read":
+            elif row.effect == "read" and not is_declared_read(surface.connector_id, step):
                 messages.append(f"{row.op_id} is a declared read but declares the step {step}")
     return messages
 
@@ -160,7 +177,21 @@ async def test_the_rule_fails_when_one_declaration_is_taken_out() -> None:
     ]
 
 
-def _composite_read(op_id: str) -> EndpointDescriptor:
+@pytest.mark.asyncio
+async def test_the_rule_fails_when_one_step_is_taken_out() -> None:
+    rows = await _built_in_rows()
+    step = "hyperv.disks.vhd.get"
+    adapter = next(adapter for adapter in SOURCE_ADAPTERS if step in adapter.steps)
+    register_governed_subops(
+        composite_op_id=adapter.op_id,
+        connector_id=f"{adapter.impl_id}-{adapter.version}",
+        sub_op_ids=tuple(s for s in adapter.steps if s != step),
+    )
+
+    assert step_rule_problems(rows) == [f"{adapter.op_id} names {step} but does not declare it"]
+
+
+def _composite_read(op_id: str, *, credential: str = "none") -> EndpointDescriptor:
     return EndpointDescriptor(
         product="stepbox",
         version="1.x",
@@ -171,6 +202,8 @@ def _composite_read(op_id: str) -> EndpointDescriptor:
         requires_approval=False,
         parameter_schema={},
         effect="read",
+        changes_rights=False,
+        credential=credential,
     )
 
 
@@ -275,6 +308,30 @@ async def test_a_reader_is_refused_a_read_whose_step_changes_rights() -> None:
         kept = take_rule()
         assert answer is PermissionVerdict.DENY, (descriptor.op_id, reason)
         assert kept is not None and f"{kept.source}:{kept.rule_id}" == "gate:reader_change"
+
+
+@pytest.mark.asyncio
+async def test_a_reader_is_refused_a_multi_step_read_whose_own_facts_store_a_credential() -> None:
+    """A multi-step operation is a read only when its own facts say no change, as a step's do."""
+    parent_id, step = "stepbox.composite.store_key", "stepbox.step.key_list"
+    record_declared_effect("stepbox-1.x", step, "read", changes_rights=False, credential="none")
+    register_governed_subops(
+        composite_op_id=parent_id, connector_id="stepbox-1.x", sub_op_ids=(step,)
+    )
+    parent = _composite_read(parent_id, credential="write")
+
+    assert asks_for_change(parent, {}) is True
+    answer, reason = await policy_gate(
+        operator=_reader(PrincipalKind.USER),
+        descriptor=parent,
+        target=None,
+        connector_id="stepbox-1.x",
+        params={},
+        decide_only=True,
+    )
+    kept = take_rule()
+    assert answer is PermissionVerdict.DENY, reason
+    assert kept is not None and f"{kept.source}:{kept.rule_id}" == "gate:reader_change"
 
 
 async def stepbox_peek(target: object, params: dict[str, object]) -> dict[str, object]:
@@ -440,3 +497,28 @@ async def test_a_declared_read_is_a_read_only_when_its_stored_facts_agree(
     kept = take_rule()
     assert answer is verdict, reason
     assert kept is not None and f"{kept.source}:{kept.rule_id}" == rule
+
+
+@pytest.mark.asyncio
+async def test_a_refused_imported_read_stores_the_reader_rule() -> None:
+    """The audit row of the refused call names the Reader rule."""
+    descriptor = _imported_read(changes_rights=True)
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(descriptor)
+
+    result = await dispatch(
+        operator=_reader(PrincipalKind.USER),
+        connector_id="importbox-1.x",
+        op_id=descriptor.op_id,
+        target=await _seed_target("importbox"),
+        params={},
+    )
+
+    assert result.status == "denied", result
+    async with get_sessionmaker()() as session:
+        rules = (
+            await session.scalars(
+                select(AuditLog.policy_rule).where(AuditLog.path == descriptor.op_id)
+            )
+        ).all()
+    assert rules == ["gate:reader_change"]

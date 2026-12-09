@@ -1104,6 +1104,14 @@ decides (`_risk_refusal` in `operations/approved_run_rights.py`):
 
 With the switch off, nothing more is read.
 
+With the switch on or off, the level in force of the approved step is
+worked out again, as for a single call (`_level_in_force_refusal`): the
+same function as for a new call, with the target's "high risk" mark. When
+it is above the `safety_level` on the step's approval card, the step stops
+(rule `level_rose_since_approval`), with the same two rules as above: a
+rise to `destructive` always, a rise to `dangerous` when the person who
+approved may not approve that level.
+
 In a run that goes on after a person's approval, these rules hold also
 when a step's policy answer lets it run at once
 (`step_wait_reason_after_approval`): the step or child call then waits for
@@ -1354,9 +1362,18 @@ full gate on resume would make the call wait again instead of running it.
 The run still checks what can change while the call waits
 (`operations/approved_run_rights.py`): the grants of an agent that asked,
 a revoked agent login (also the acting agent of a hosted agent run), a
-blocked login, and the risk level. An approved step of a multi-step
-operation gets the same checks before it clears. When a person runs an
-approved call from an approvals surface, the call runs as that person.
+blocked login, and the risk level. The level in force of the call is
+worked out again too, with the same function as for a new call
+(`call_level`): the operation, the "high risk" mark of the target and the
+stored raises. When the level the approval card would show now is higher
+than the card's `safety_level` (for example the target got the "high
+risk" mark after the approval), nothing runs and the call needs a new
+approval. As for the operation's own level, a rise to `dangerous` still
+runs when the person who approved may approve that level. The refusal names the rule `level_rose_since_approval`, and so
+does its audit row. A card with no `safety_level` skips this check. An
+approved step of a multi-step operation gets the same checks before it
+clears. When a person runs an approved call from an approvals surface,
+the call runs as that person.
 MEHO does not read the role of the login that asked again then, because
 it has no newer token of that login. A role lowered while the request
 waits counts at a re-run. To stop a login at once, block it.
@@ -2819,6 +2836,7 @@ There is no MCP tool for it; the agent working surface is unchanged.
 | The caller's role is `operator` or higher, from the caller's token now. | 403 `insufficient_role` (`insufficient_role`); a Reader also gets the plain sentence in `message` |
 | A new call of the caller, made now, would not be refused: no `deny` grant, a grant when the grant switch is `on` (also for the steps of a multi-step operation), a role that meets the operation's floor, an agent login MEHO has not revoked (`approved_run_rights.py`, the same checks as every approved run). | 403 `approval_rerun_refused` (`rights_refused`) |
 | The risk level did not go up to `destructive`, and not to `dangerous` past what the person who approved may approve. | 409 `approval_rerun_needs_new_approval` (`risk_raised`) |
+| The level in force of the call now (the same function as for a new call, with the target's "high risk" mark) did not rise above the `safety_level` on the approval card to `destructive`, and not to `dangerous` past what the person who approved may approve. | 409 `approval_rerun_needs_new_approval` (`level_rose_since_approval`) |
 
 The operation, connector and target always come from the request, so the
 caller cannot change them. A refused re-run runs nothing.

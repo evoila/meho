@@ -20,11 +20,12 @@ import pytest
 
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.operations.reveal_console_only import REVEAL_RULE_TEXT
+from meho_backplane.ui.routes.work_ref_form import WORK_REF_REFUSED_HEADER
 from meho_backplane.work_ref import WORK_REF_MAX_CHARS
 from tests.test_ui_operations import (
     _OP_OPERATOR,
     _TENANT_A,
-    _bff_env,  # noqa: F401 -- autouse fixture: pins the BFF env for these tests
+    _bff_env,
     _build_app,
     _client_with_role_and_csrf,
     _count_audit_rows,
@@ -46,9 +47,25 @@ _FORM = {
 
 _SIGN_IN_NOTICE = "data-secret-sign-in-needed"
 
+#: Every test of this file runs with the console environment of the Operations page tests.
+_BFF_ENV = pytest.mark.usefixtures(_bff_env.__name__)
+
 
 #: One character more than a ticket id may have.
 _LONG_TICKET = "t" * (WORK_REF_MAX_CHARS + 1)
+
+#: The rule text of a ticket id that is too long.
+_TOO_LONG = f"work_ref must be at most {WORK_REF_MAX_CHARS} characters"
+
+
+def _shows_the_rule_text(preview: httpx.Response) -> None:
+    """The page gets the rule text as HTML that ``work-ref-refused.js`` swaps in."""
+    assert preview.status_code == 422, preview.text
+    assert preview.headers[WORK_REF_REFUSED_HEADER] == "1"
+    assert preview.headers["content-type"].startswith("text/html")
+    assert 'data-preview-status="form_error"' in preview.text
+    assert "Cannot preview" in preview.text
+    assert _TOO_LONG in preview.text
 
 
 def _send(
@@ -89,6 +106,7 @@ def _post(second_sign_in_age: int | None, *pages: str) -> list[str]:
     return [response.text for response in answers]
 
 
+@_BFF_ENV
 def test_operations_ui_preview_with_reveal_secret_shows_the_request() -> None:
     """With a fresh second sign-in the call runs, so the preview shows its request."""
     audit_before = _count_audit_rows()
@@ -105,6 +123,7 @@ def test_operations_ui_preview_with_reveal_secret_shows_the_request() -> None:
     assert _count_audit_rows() == audit_before
 
 
+@_BFF_ENV
 @pytest.mark.parametrize("second_sign_in_age", [None, 301], ids=["none", "too-old"])
 def test_operations_ui_preview_without_a_fresh_sign_in_answers_as_the_call(
     second_sign_in_age: int | None,
@@ -118,6 +137,7 @@ def test_operations_ui_preview_without_a_fresh_sign_in_answers_as_the_call(
     assert "/repos/evoila/meho/issues" not in preview
 
 
+@_BFF_ENV
 def test_operations_ui_preview_and_call_agree_with_a_fresh_sign_in() -> None:
     """With a fresh second sign-in neither the preview nor the call asks for a sign-in."""
     preview, call = _post(0, "preview", "call")
@@ -127,24 +147,30 @@ def test_operations_ui_preview_and_call_agree_with_a_fresh_sign_in() -> None:
     assert _SIGN_IN_NOTICE not in call
 
 
+@_BFF_ENV
 @pytest.mark.parametrize("second_sign_in_age", [None, 301, 0], ids=["none", "too-old", "fresh"])
 def test_operations_ui_preview_checks_the_ticket_before_the_sign_in_as_the_call(
     second_sign_in_age: int | None,
 ) -> None:
     """A ticket id that is too long: the call answers 422 with any sign-in. So does the preview.
 
-    A new sign-in cannot repair the ticket id, so neither page shows the link to sign in.
+    Both name the same rule with the same text. The preview answers with its
+    own piece, which the page shows; the call keeps its own answer (a JSON
+    ``detail``). A new sign-in cannot repair the ticket id, so neither page
+    shows the link to sign in.
     """
     form = {**_FORM, "work_ref": _LONG_TICKET}
 
     preview, call = _send(second_sign_in_age, "preview", "call", form=form)
 
-    assert (preview.status_code, call.status_code) == (422, 422), (preview.text, call.text)
-    assert preview.json() == call.json()
-    assert str(WORK_REF_MAX_CHARS) in preview.json()["detail"]
+    _shows_the_rule_text(preview)
+    assert call.status_code == 422, call.text
+    assert call.json() == {"detail": _TOO_LONG}
     assert _SIGN_IN_NOTICE not in preview.text
+    assert _SIGN_IN_NOTICE not in call.text
 
 
+@_BFF_ENV
 def test_operations_ui_preview_with_a_good_ticket_and_no_fresh_sign_in_shows_the_link() -> None:
     """A good ticket id passes the first check; the sign-in decides, as in the call."""
     form = {**_FORM, "work_ref": "CHG-1042"}
@@ -156,11 +182,26 @@ def test_operations_ui_preview_with_a_good_ticket_and_no_fresh_sign_in_shows_the
     assert preview.text == call.text
 
 
-def test_operations_ui_preview_without_reveal_secret_does_not_check_the_ticket() -> None:
-    """A preview without the flag answers as before: it does not read the ticket id."""
+@_BFF_ENV
+def test_operations_ui_preview_refuses_a_bad_ticket_as_the_call_does() -> None:
+    """A preview without the flag refuses a ticket id that is too long, as the call does."""
     params = '{"owner": "evoila", "repo": "meho", "body": {"title": "ok"}}'
+    form = {**_FORM, "params": params, "work_ref": _LONG_TICKET}
 
-    (preview,) = _send(None, "preview", form={**_FORM, "params": params, "work_ref": _LONG_TICKET})
+    preview, call = _send(None, "preview", "call", form=form)
 
-    assert preview.status_code == 200, preview.text
-    assert 'data-preview-status="ok"' in preview.text
+    _shows_the_rule_text(preview)
+    assert call.status_code == 422, call.text
+    assert call.json() == {"detail": _TOO_LONG}
+
+
+@_BFF_ENV
+def test_operations_ui_preview_keeps_the_usual_answer_for_another_bad_field() -> None:
+    """Only a refused ticket id comes back as the preview piece; another bad field keeps its 422."""
+    form = {**_FORM, "connector_id": "c" * 10_000}
+
+    (preview,) = _send(None, "preview", form=form)
+
+    assert preview.status_code == 422, preview.text
+    assert WORK_REF_REFUSED_HEADER not in preview.headers
+    assert preview.json()["detail"][0]["loc"] == ["body", "connector_id"]

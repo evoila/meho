@@ -48,7 +48,6 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.main import app
 from meho_backplane.operations._lookup import lookup_descriptor
-from meho_backplane.operations.governed_subops import reset_governed_subop_registry
 from meho_backplane.policy.carry_over import DRY_RUN_MESSAGE
 from meho_backplane.policy.store import classify_step
 from meho_backplane.sandbox_mode import set_sandbox_mode_active
@@ -73,6 +72,7 @@ from ._carry_over_helpers import (
     tenant_row,
 )
 from ._oidc_jwt_helpers import make_rsa_keypair
+from ._step_lists import own_step_lists
 from ._targets_helpers import (
     _empty_connector_registry,  # noqa: F401
     _isolated_jwks_cache,  # noqa: F401
@@ -108,6 +108,17 @@ def sandbox() -> Iterator[None]:
 def classification_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
     get_settings.cache_clear()
+
+
+@pytest.fixture
+def no_steps() -> Iterator[None]:
+    """No declared steps for this test.
+
+    A test that ran the built-in registrars before in this process leaves the
+    steps of their multi-step operations declared. They are put back after.
+    """
+    with own_step_lists():
+        yield
 
 
 @pytest.fixture
@@ -442,12 +453,10 @@ async def test_an_entry_that_holds_only_the_direct_call_gives_no_step_warning(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_steps")
 async def test_a_tenant_answer_holds_nothing_of_another_tenant(
     client: TestClient, embedding: AsyncMock
 ) -> None:
-    # No declared steps: a test that ran the built-in registrars before in
-    # this process leaves the steps of their multi-step operations declared.
-    reset_governed_subop_registry()
     await register(embedding, "cowapi.vm.list", "compute", "safe")
     await register(embedding, "cowapi.vm.update", "compute", "caution")
     await tenant_row("POST:/b-only", OTHER_TENANT)

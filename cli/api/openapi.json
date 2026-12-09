@@ -25492,13 +25492,13 @@
       }
     },
     "/ui/approvals/{request_id}/touch": {
-      "get": {
+      "post": {
         "tags": [
           "ui-approvals"
         ],
-        "summary": "Approval Touch",
-        "description": "The touch card (an htmx request), or the result page (a page load).",
-        "operationId": "approval_touch_ui_approvals__request_id__touch_get",
+        "summary": "Approval Touch Card",
+        "description": "The touch card, with the typed reason from the form body.",
+        "operationId": "approval_touch_card_ui_approvals__request_id__touch_post",
         "parameters": [
           {
             "name": "request_id",
@@ -25509,16 +25509,56 @@
               "format": "uuid",
               "title": "Request Id"
             }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_approval_touch_card_ui_approvals__request_id__touch_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "ui-approvals"
+        ],
+        "summary": "Approval Touch",
+        "description": "The result page of the touch.",
+        "operationId": "approval_touch_ui_approvals__request_id__touch_get",
+        "parameters": [
           {
-            "name": "reason",
-            "in": "query",
-            "required": false,
+            "name": "request_id",
+            "in": "path",
+            "required": true,
             "schema": {
               "type": "string",
-              "maxLength": 2000,
-              "default": "",
-              "title": "Reason"
+              "format": "uuid",
+              "title": "Request Id"
             }
           }
         ],
@@ -32069,6 +32109,18 @@
         },
         "type": "object",
         "title": "Body_approval_reject_ui_approvals__request_id__reject_post"
+      },
+      "Body_approval_touch_card_ui_approvals__request_id__touch_post": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "Body_approval_touch_card_ui_approvals__request_id__touch_post"
       },
       "Body_approval_touch_start_ui_approvals__request_id__touch_start_post": {
         "properties": {

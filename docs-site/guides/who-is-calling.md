@@ -88,10 +88,11 @@ To make an operation wait for a person without that raise, name it under
 - A person approves in the web console, or on the command line after a
   fresh sign-in in the browser. See
   [Approve on the command line](approvals-and-break-glass.md#approve-on-the-command-line).
-- The person needs the role Operator or higher, or the approver flag. A
-  person with the role `read_only` and no approver flag cannot approve.
-- Only an Admin approves another person's `dangerous` or `destructive`
-  change.
+- The person needs the role Operator or higher. A person with the role
+  `read_only` cannot approve, also with the approver flag.
+- An Operator approves `safe`, `caution` and `dangerous` changes, also
+  their own. Only an Admin or a Platform Admin approves a `destructive`
+  change. A Platform Admin counts as the highest role in every tenant.
 - A change of rights is approved only by an admin, and only with a click
   in the web console. This also holds for a change of rights that waits.
   See [Changes of rights](approvals-and-break-glass.md#changes-of-rights).

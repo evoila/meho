@@ -1249,10 +1249,17 @@ model, or resume endpoint):
    login's or group's rights (`check_grant_approval`). Then the one
    approve rule, `may_approve` in `policy/approve_rule.py`, with:
    - the approver's role: Reader, Operator, Admin or Platform Admin. A
-     platform admin approves as a Platform Admin in every tenant, whatever
-     their role group there is (`Operator.approval_tenant_role`); so does
-     every role check of an approve (the Reader check, the role floor of an
-     operation, the route check of the approvals pages);
+     platform admin counts as the highest role in every tenant, whatever
+     their role group there is. `Operator.effective_tenant_role` is the
+     one place of this rule, and every tenant role check reads it: the
+     shared role check of the REST routes (`require_role` in
+     `auth/rbac.py`), the role check of the web console
+     (`_require_ui_role`, so also the passkey step
+     `/ui/approvals/{id}/touch`), the route check of the approvals pages,
+     the Reader check and the role floor of an approve and a reject, and
+     the role check of the run after the approval (`dispatcher.py`). So a
+     platform admin in a tenant's Operator group approves a waiting
+     `policy.apply` request there, and the approved operation runs;
    - the level in force of the call (`approval_risk_level`: the card's
      `safety_level`). A card with no level, with a value that is not one
      of the four level names, or with no `registered_level` key (a card
@@ -1276,9 +1283,25 @@ model, or resume endpoint):
    `approval_group_required: ...`). Both texts name the rule and the
    roles that may approve. There is no break-glass self-approval, no
    own-approval rule for a token `caution` change, and approver routing
-   does not decide who may approve. Reject has no self-guard. To take
-   back your own pending request, do not reject it: use withdraw (see
+   does not decide who may approve.
+
+   **Who may reject.** `reject_request` asks the same approve rule before
+   the state changes (`_check_approve_rule`, the part of
+   `_check_approver_group` after the role rules). A person whom the rule
+   refuses for an approve is refused for a reject too, with the same two
+   errors and a text that says "reject". The request stays `pending` and
+   no decision row is written. The role rules of a change of rights are
+   asked only at an approve. To take back your own pending request, use
+   withdraw (see
    [The sender withdraws its own request](#the-sender-withdraws-its-own-request-4987)).
+
+   **The audit row of a refused attempt.** A refused approve or reject
+   writes no `approval.decision` row. The audit row of the HTTP request
+   itself names the rule that refused, as `approval_rule` in its payload,
+   next to its `caller_kind` (`refusal_rule_on_audit_row` in
+   `approval_queue.py`). The REST route check refuses a Reader before the
+   approve rule runs, so the three decision routes name the Reader rule
+   there themselves (`_note_reader_rule` in `api/v1/approvals.py`).
 
    **When the preview fails.** At park time the dispatcher builds the
    approval card with `_build_proposed_effect`. When that build raises,
@@ -1370,9 +1393,15 @@ entry of the stored policy files raises the role that is needed; it never
 lowers it. The full table with every relation is
 `backend/tests/policy_plan/plan_tables.yaml` (section `approve`).
 `tests/test_approve_rule_table.py` runs every cell of it through the web
-console and REST, with the `may_approve` field of the list and the
-decision audit row; `tests/test_approve_rule_card_level.py` checks a card
-that the floor of an open row raised.
+console and REST, with the `may_approve` field of the list, the
+decision audit row of an approve and the audit row of a refused attempt;
+`tests/test_approve_rule_reject.py` checks who may reject;
+`tests/test_approve_rule_card_level.py` checks a card
+that the floor of an open row raised;
+`tests/test_approve_rule_platform_admin.py` and
+`tests/test_approve_rule_platform_admin_run.py` check a platform admin
+with a lower role group in the tenant, through the approve and the run
+after it.
 
 - Agents, service principals and runners never approve, on any path
   (`NonHumanApprovalError`, checked first).
@@ -1799,7 +1828,8 @@ built and before the request is stored (the call answers
 `refused_before_approval` and nothing is stored), in `preview_operation`
 for a call that would wait (the same refusal), and at every approve click
 in `_load_pending_for_approval`, for every person, also a platform admin,
-before anything is recorded. A click on Reject still clears the request.
+before anything is recorded. A click on Reject by a person the approve
+rule allows still clears the request.
 An operation with no registered check takes the same path as without the
 hook.
 
@@ -2101,7 +2131,10 @@ interface only show it.
 
 With the `POLICY_ENGINE_SHADOW` switch on (off by default), every "may I
 approve this?" answer (`approve_right`) and every approve also run the
-policy evaluator's `may_approve` (`policy/approve.py`). When the two
+policy evaluator's `may_approve` (`policy/approve.py`). The evaluator
+gets the stricter entries of the stored policy files that the decision
+loaded (`ApprovalAsk.stricter`), so a stricter `approvals.levels` or
+`approvals.operations` entry gives the same answer on both sides. When the two
 answers differ, MEHO logs `policy_shadow_mismatch` with `kind=approval`
 and counts the metric `policy_shadow_mismatch_total`. It also stores the
 difference and counts every compare in the database. Today's answer still
@@ -5500,7 +5533,7 @@ no claim recipe for approval.
 | `GET` | `/api/v1/approvals/{id}/result` | **request owner** (any role) | **Read the approved dispatch's result** (#3209). Principal-scoped: only `principal_sub` reads it; any other principal gets 403 `not_request_owner`. Writes an `approval.result` audit row. |
 | `POST` | `/api/v1/approvals/{id}/approve` | **human** operator **or** approver, **fresh approval sign-in** | Approve. 401 `fresh_sign_in_required` / `fresh_sign_in_already_used` without a fresh approval sign-in, or for a destructive request without a sign-in of its own (#3979, #5515). Requires `params` (hash-verified). Re-hydrates the target by id, then re-dispatches with `dispatch(..., _approved=True)`. 403 `self_approval_forbidden` when the approver is the requester and no self-approval rule allows it: only an Admin may approve their own change at every risk level, break-glass covers only `safe` and `caution` (G11.7-T1, #3328); 403 `approval_group_required` for another person's `dangerous` or `destructive` change when the approver is not an Admin; 403 `human_principal_required` for a machine `principal_kind`. |
 | `POST` | `/api/v1/approvals/{id}/decide` | **human** operator **or** approver; **fresh sign-in** for `approved` | Decide (`approved` / `rejected`) by id alone. `approved` needs a fresh approval sign-in like `/approve` (#3979, #5515). On every approval it runs the op with the **stored** params (#1503) and returns the outcome in `dispatch_*`. This is the same for a direct op and an agent-run request (#2293): `claim_resume` lets only one caller run it, so when the waiting agent ran it first, `dispatch_status` is `already_resumed`. 403 `human_principal_required` for a machine `principal_kind`. |
-| `POST` | `/api/v1/approvals/{id}/reject` | **human** operator **or** approver | Reject. The op never executes. 403 `human_principal_required` for a machine `principal_kind`. |
+| `POST` | `/api/v1/approvals/{id}/reject` | **human** operator **or** approver | Reject. The op never executes. 403 `approval_group_required` or `self_approval_forbidden` when the one approve rule does not let the person decide the request; it stays pending. 403 `human_principal_required` for a machine `principal_kind`. |
 | `POST` | `/api/v1/approvals/{id}/withdraw` | **request sender** (any role, any principal kind) | The sender takes back its own pending request (#4987). Not a decision. 403 `not_request_sender` for anyone else; 409 on a closed request. Writes an `approval.withdraw` audit row. |
 | `POST` | `/api/v1/approvals/{id}/outcome-check` | **human** operator **or** approver | Record what a person found on the target of an approved run whose outcome MEHO does not know (#5026): `verdict` `happened` / `did_not_happen` and a `note`. Runs nothing; writes an `approval.outcome_check` audit row. 409 `outcome_not_unknown` / `outcome_already_checked`. `GET /api/v1/approvals?outcome_unknown=true` lists these requests. |
 
@@ -5718,9 +5751,10 @@ the orthogonal `approver` flag, `Operator.approver`; MEHO does not read an
 `approve_request` / `reject_request`; their `_check_reviewer_role` admits
 a principal that is `operator`-or-higher **or** carries `approver`, and
 refuses only a `read_only` principal *without* the flag (403, re-rendered
-in the modal banner naming both levers). So a `read_only` principal
-with `approver=true` would clear a four-eyes gate through the console
-exactly as over REST/CLI. MEHO keeps the flag in the code; no role gives
+in the modal banner naming both levers). A `read_only` principal
+with `approver=true` passes this first check only: the approve rule then
+refuses it, for an approve and for a reject, because a Reader decides
+nothing. MEHO keeps the flag in the code; no role gives
 it today, and roles that customers define come later. The read
 surfaces (badge / panel / history / detail) stay gated on the BFF session
 alone — any authenticated console session may glance the tenant-scoped

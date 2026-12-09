@@ -219,9 +219,14 @@ raise it). The roles come from the
 - When MEHO knows nobody behind the agent or service login that asked,
   only an Admin or a Platform Admin approves it.
 - A [change of rights](#changes-of-rights) inside MEHO: only an Admin or
-  a Platform Admin, never an Operator. A platform admin who is only an Operator in
-  a tenant cannot approve another person's `dangerous` or `destructive`
-  change of rights there.
+  a Platform Admin, never an Operator.
+- A Platform Admin approves in every tenant, whatever group they have
+  there. MEHO counts a Platform Admin as the highest role in every
+  tenant, so a Platform Admin who is in a tenant's Operator or Reader
+  group approves every level there, also a change of rights.
+- The same rule decides who may reject a waiting request and who may
+  turn down a pending run approval. To take back your own request, use
+  `meho approvals withdraw <id>`.
 - A tenant admin or a platform admin can make it stricter in the policy
   file (`approvals.levels`, `approvals.operations`), never looser.
 - A few operations, for example registering a target, also need an admin
@@ -496,9 +501,10 @@ token, the command line, MCP or an agent. Your own approve is refused for
 both. An install with one platform admin adds a second one first, or
 makes the change by hand in the Keycloak admin console.
 
-If you want a second person to check every risky change, make it
-stricter in the policy file: an `approvals.levels` entry asks for a
-higher role at a level.
+To ask for a higher role at a level, make it stricter in the policy
+file with an `approvals.levels` entry. A stricter role does not ask for
+a second person: a person who has that role, for example an Admin, can
+still approve their own request.
 
 ### No break-glass flag since release 0.50
 
@@ -511,19 +517,16 @@ approve rule above lets one person approve their own change.
 A different need is **separation of duties** — someone who may approve
 other people's changes but may never run an operation. MEHO expresses
 that in the code: a principal can carry an **`approver`** capability,
-independent of its tenant role. An approver may list, inspect, approve,
-and reject waiting requests, yet dispatch stays gated on the operator
-role — so a `read_only` login with the `approver` flag would approve
-another person's lower-risk change but is refused `call_operation`
-outright. No role gives the flag today, and MEHO does not read it from
-the `approver` claim of the token. Roles that customers define come
-later. Today, put a person in `MEHO-Operators` or `MEHO-Admins` to let
-them approve.
+independent of its tenant role. With the flag a `read_only` login may
+list and inspect waiting requests. It does not approve and does not
+reject: a Reader approves nothing, also with the flag, and it is refused
+`call_operation` outright. No role gives the flag today, and MEHO does
+not read it from the `approver` claim of the token. Roles that customers
+define come later. Today, put a person in `MEHO-Operators` or
+`MEHO-Admins` to let them approve.
 
-An approver cannot approve a request it filed itself, and it cannot
-approve a `dangerous` or `destructive` change. The capability grants
-only the queue — an approver does not gain the right to read the
-*result* of a dispatch it did not request. See
+The flag gives only the read of the queue. It does not give the right to
+read the *result* of a dispatch the login did not request. See
 [Keycloak realm setup](../install/keycloak-realm.md#approve-only-principal).
 
 ## Permanent deletes are gated hardest

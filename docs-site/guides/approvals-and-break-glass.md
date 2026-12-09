@@ -341,9 +341,15 @@ or protocol mapper, a change of a realm or a client, or turning a login
 on).
 
 When you may not approve such a change, MEHO answers "This is a change
-of rights. Only an admin may approve it." For a change that only a
-Platform Admin may approve, such as a change in MEHO's own login realm,
-it says "Only a Platform Admin may approve it." On the command line and over
+of rights. Only an admin may approve it." The answer names the lowest
+role that may approve the change with the policy your install has
+stored. For a change that only a Platform Admin may approve, such as a
+change in MEHO's own login realm, or a change at a level for which the
+policy file asks for a Platform Admin, it says "Only a Platform Admin
+may approve it." The "Rights change" line of the request window names
+the same role. When nobody can approve the change, for example because
+MEHO could not find its group or login, both say "It cannot be approved.
+Send a new request." On the command line and over
 REST it answers "This is a change of rights. Approve this change of
 rights in the web console."
 

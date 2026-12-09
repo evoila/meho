@@ -1178,7 +1178,8 @@ async def _render_detail_modal(
 
     # The function the approve and the reject ask (#3329): the sign and
     # both buttons match what the POST decides. The POST checks again.
-    right = approve_right(operator, approval, policy=await load_approve_policy(operator.tenant_id))
+    policy = await load_approve_policy(operator.tenant_id)
+    right = approve_right(operator, approval, policy=policy)
     self_approval_blocked = not right.may_approve and right.reason == ApproveRightReason.OWN_CHANGE
     approve_needs_sign_in, sign_in_url = await approve_sign_in_state(
         operator, session.session_id, _APPROVALS_PATH
@@ -1225,6 +1226,7 @@ async def _render_detail_modal(
             operation=operation_of(operations, approval),
             chain_blocks=blocked,
             reader=operator,
+            policy=policy,
         ),
         "topology_impact": topology_impact,
         # Redacted reviewer context (#3353), resolved from the shared

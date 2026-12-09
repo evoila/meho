@@ -5122,7 +5122,7 @@ def check_may_decide(
     caller loads *policy* once (:func:`load_approve_policy`).
     """
     _check_reviewer_role(operator)
-    check_rights_change_approval(operator, request, decision=decision)
+    check_rights_change_approval(operator, request, policy, decision=decision)
     check_grant_approval(operator, request, decision=decision)
     answer = _check_approve_rule(operator, request, policy, decision=decision)
     _check_approver_role_floor(operator, request, decision=decision)

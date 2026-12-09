@@ -40,6 +40,7 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.operations._lookup import lookup_descriptor
 from meho_backplane.operations.approval_queue import (
+    ApprovePolicy,
     RightsChangeApprovalError,
     approve_request,
     resume_dispatch_after_approval,
@@ -918,11 +919,11 @@ def test_a_classify_request_needs_an_admin_in_the_console() -> None:
     )
     assert is_rights_change(request)
     with pytest.raises(RightsChangeApprovalError):
-        check_rights_change_approval(_admin("admin-a"), request)
+        check_rights_change_approval(_admin("admin-a"), request, ApprovePolicy())
     with pytest.raises(RightsChangeApprovalError):
-        check_rights_change_approval(_admin("admin-b"), request)
-    check_rights_change_approval(_admin("admin-a", web=True), request)
-    check_rights_change_approval(_admin("admin-b", web=True), request)
+        check_rights_change_approval(_admin("admin-b"), request, ApprovePolicy())
+    check_rights_change_approval(_admin("admin-a", web=True), request, ApprovePolicy())
+    check_rights_change_approval(_admin("admin-b", web=True), request, ApprovePolicy())
     operator_b = Operator(
         sub="operator-b",
         tenant_id=_TENANT,
@@ -932,7 +933,7 @@ def test_a_classify_request_needs_an_admin_in_the_console() -> None:
         web_session=True,
     )
     with pytest.raises(RightsChangeApprovalError):
-        check_rights_change_approval(operator_b, request)
+        check_rights_change_approval(operator_b, request, ApprovePolicy())
 
 
 async def test_a_classify_call_with_a_token_waits_and_an_admin_in_the_console_approves_it(

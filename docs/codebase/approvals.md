@@ -1336,11 +1336,22 @@ model, or resume endpoint):
    answer is no, the Approve button is disabled, the window shows no Deny
    button and no Deny form, and a sentence says who may decide. The
    person who asked also reads the withdraw command
-   (`ui/templates/approvals/_modal.html`). The sentence and the card line
-   "Rights change" name the role that can decide: a Platform Admin when
-   only a platform admin decides the request (`needs_platform_admin` and
-   `rights_change_approver_line` in `operations/grant_approval.py`), else
-   an admin.
+   (`ui/templates/approvals/_modal.html`). For a change of rights, the
+   sentence and the card line "Rights change" say the answer of one
+   function, `rights_change_decider` in `operations/grant_approval.py`.
+   It asks `check_may_decide`, with the stored policy files the window
+   has loaded, whether a second person in the web console may decide the
+   request: first as an Admin, then as a Platform Admin. There are three
+   answers:
+
+   - A role may decide. The texts name the lowest one. With
+     `approvals.levels.dangerous: Platform Admin` in the stored policy,
+     the line of a `dangerous` change of rights is "A Platform Admin
+     approves it in the web console".
+   - No role may decide, for example when MEHO could not find the group
+     or the login of the change. The line is "It cannot be approved. Send
+     a new request." and names no approver.
+   - The function cannot tell. The texts are the same as for "no role".
 
    **The audit row of a refused attempt.** A refused approve or reject
    writes no `approval.decision` row. The audit row of the HTTP request
@@ -1851,11 +1862,14 @@ platform admin rights. It is used by `check_rights_change_approval` in
 approve?" sign (`approve_right`) give the same answer. The refusal is one
 sentence:
 
-- not an admin: "This is a change of rights. Only an admin may approve it."
-  When only a platform admin decides the request (a change in MEHO's own
-  login realm, or a card that needs a platform admin;
-  `needs_platform_admin`): "This is a change of rights. Only a Platform
-  Admin may approve it."
+- not an admin: the sentence names the lowest role that may decide the
+  request with the stored policy files (`rights_change_decider`). An
+  Admin: "This is a change of rights. Only an admin may approve it." A
+  Platform Admin (a change in MEHO's own login realm, a card that needs a
+  platform admin, or a stricter entry of the stored policy): "This is a
+  change of rights. Only a Platform Admin may approve it." No role, or
+  MEHO cannot tell: "This is a change of rights. It cannot be approved.
+  Send a new request."
 - an admin on the command line or over REST (no web session): "This is a
   change of rights. Approve this change of rights in the web console."
   This holds also for another admin's request.

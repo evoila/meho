@@ -45,6 +45,7 @@ from meho_backplane.operations.approval_outcome_check import (
 from meho_backplane.operations.approval_queue import (
     EXPIRED_REASON_MESSAGES,
     ApprovalNotFoundError,
+    ApprovePolicy,
     ChainPosition,
     Delegation,
     approval_expired_reason,
@@ -225,6 +226,7 @@ def project_request_to_view(
     *,
     chain_blocks: Sequence[ChainBlock] = (),
     reader: Operator | None = None,
+    policy: ApprovePolicy | None = None,
 ) -> dict[str, Any]:
     """Project an :class:`ApprovalRequest` ORM row into a template dict.
 
@@ -273,7 +275,8 @@ def project_request_to_view(
     request that is not expired.
 
     ``policy_rule`` and ``policy_version`` (#6044): see
-    :func:`_project_policy_rule`. The approver keys: :func:`_project_rights`.
+    :func:`_project_policy_rule`. The approver keys: :func:`_project_rights`,
+    with the stored policy files *policy* that the request window has loaded.
 
     ``who_can_approve`` names the login groups that may approve the
     request, when approver routing stored them
@@ -308,7 +311,7 @@ def project_request_to_view(
         **_project_run(row),
         **_project_chain_keys(chain, chain_blocks),
         **_project_expiry(row),
-        **_project_rights(row),
+        **_project_rights(row, policy),
         **_project_policy_rule(row),
         **_project_target_and_run_start(row, target_name),
         **_project_outcome_check(row),
@@ -366,19 +369,24 @@ def _project_expiry(row: ApprovalRequest) -> dict[str, Any]:
     }
 
 
-def _project_rights(row: ApprovalRequest) -> dict[str, Any]:
+def _project_rights(row: ApprovalRequest, policy: ApprovePolicy | None) -> dict[str, Any]:
     """Who may approve: a change of rights, why only a platform admin may, the routed groups.
 
     ``platform_admin_reason`` is ``None`` unless the request is a change in
     MEHO's own login realm that can give platform admin rights
     (:func:`~meho_backplane.operations.grant_approval.platform_admin_reason`).
-    ``rights_change_approver`` is the line that names the role that approves
-    a change of rights, from the module that decides it
+    ``rights_change_approver`` is the line that says who approves a change
+    of rights. It is the answer of the function that decides the approve,
+    with the stored policy files *policy*
     (:func:`~meho_backplane.operations.grant_approval.rights_change_approver_line`).
+    Only the request window shows the line, so only its route passes
+    *policy*; without it the key is ``None``.
     """
     return {
         "rights_change": is_rights_change(row),
-        "rights_change_approver": rights_change_approver_line(row),
+        "rights_change_approver": (
+            rights_change_approver_line(row, policy) if policy is not None else None
+        ),
         "platform_admin_reason": platform_admin_reason(row),
         "who_can_approve": who_can_approve(row.approver_roles) if routing_enabled() else None,
     }

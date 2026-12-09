@@ -3766,7 +3766,9 @@ printed with one command. Only that person can read it:</p>
 <p>The operator console shows the same queue at <strong><code>/ui/approvals</code></strong>: a
 bell with the live pending count, a request-detail window with the
 proposed effect, and Approve / Deny buttons. The window also says
-whether you may approve the request, and why not.</p>
+whether you may approve the request, and why not. When you may not
+approve a request, you may not deny it either: the window then shows no
+Deny button.</p>
 <p>A <code>linux.script.run</code> request shows the script and each <code>env</code> name with
 its value. Read the <code>env</code> values as carefully as the script: some names
 change what a tool runs (for example <code>TAR_OPTIONS</code> or <code>GIT_SSH_COMMAND</code>).
@@ -3903,9 +3905,11 @@ raise it). The roles come from the
   there. MEHO counts a Platform Admin as the highest role in every
   tenant, so a Platform Admin who is in a tenant's Operator or Reader
   group approves every level there, also a change of rights.</li>
-<li>The same rule decides who may reject a waiting request and who may
-  turn down a pending run approval. To take back your own request, use
-  <code>meho approvals withdraw &lt;id&gt;</code>.</li>
+<li>A reject asks every check that an approve asks: this rule, the rule
+  for a <a href="#changes-of-rights">change of rights</a> and the role that the
+  operation needs. So a person who may not approve a request may not
+  reject it. The same holds for turning down a pending run approval. To
+  take back your own request, use <code>meho approvals withdraw &lt;id&gt;</code>.</li>
 <li>A tenant admin or a platform admin can make it stricter in the policy
   file (<code>approvals.levels</code>, <code>approvals.operations</code>), never looser.</li>
 <li>A few operations, for example registering a target, also need an admin
@@ -4374,10 +4378,19 @@ on the Approvals page of the web console and approve it there. When the
 answer says "Only an admin may approve it.", you are not an admin in this
 tenant: ask an admin. No role, risk level or setting changes this
 (see <a href="#changes-of-rights">Changes of rights</a>).</p>
-<p><strong>The Approve button is greyed out in the console.</strong> The request window
-says why: the approve rule does not let your role approve it, and who
-may approve it. Deny stays enabled. To take back your own
-request, use <code>meho approvals withdraw &lt;id&gt;</code> instead.</p>
+<p><strong>The Approve button is greyed out in the console, and there is no Deny
+button.</strong> The request window says why: you may not approve this request,
+and who may approve it. A reject asks the same checks as an approve, so
+you may not deny it either. To take back your own request, use
+<code>meho approvals withdraw &lt;id&gt;</code>.</p>
+<p><strong><code>reject</code> returns a 403 with a reason.</strong> The answer starts with the
+check that refused: <code>approval_group_required</code> or
+<code>self_approval_forbidden</code> (the approve rule; the text names the roles
+that may decide), <code>role_floor_required</code> (the operation needs a higher
+role) or <code>rights_change_required</code> (a change of rights: only an admin,
+in the web console). The request stays pending. Ask a person who may
+approve it, or take back your own request with
+<code>meho approvals withdraw &lt;id&gt;</code>.</p>
 <p><strong><code>approve</code> fails with <code>fresh_sign_in_required</code> or
 <code>fresh_sign_in_already_used</code>.</strong> The command line or REST call did not show
 a fresh, unused sign-in. Run <code>meho approvals approve &lt;id&gt;</code> in a terminal

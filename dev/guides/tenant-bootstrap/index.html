@@ -3818,16 +3818,20 @@ prints an approval id, so approve it before you use the target:</p>
 <div class="highlight"><pre><span></span><code>meho<span class="w"> </span>targets<span class="w"> </span>add<span class="w"> </span>vault-main<span class="w"> </span>--product<span class="w"> </span>vault<span class="w"> </span>--host<span class="w"> </span>vault.example.com<span class="w"> </span>--no-secret-ref
 meho<span class="w"> </span>approvals<span class="w"> </span>approve<span class="w"> </span>&lt;approval-id-from-targets-add&gt;
 </code></pre></div>
-<p>Then write one test secret, let the approver approve it, and read it
-back:</p>
+<p>Then write one test secret, let the approver approve it, and read its
+key names back:</p>
 <div class="highlight"><pre><span></span><code>meho<span class="w"> </span>vault<span class="w"> </span>kv<span class="w"> </span>put<span class="w"> </span>--target<span class="w"> </span>vault-main<span class="w"> </span>secret<span class="w"> </span>tenants/&lt;tenant-uuid&gt;/smoke-test<span class="w"> </span>--data<span class="w"> </span><span class="s1">'{"ok": "yes"}'</span>
 <span class="c1"># The approver, logged in to the new tenant:</span>
 meho<span class="w"> </span>approvals<span class="w"> </span>list
 meho<span class="w"> </span>approvals<span class="w"> </span>approve<span class="w"> </span>&lt;approval-id&gt;
 <span class="c1"># Back as the first person:</span>
-meho<span class="w"> </span>vault<span class="w"> </span>kv<span class="w"> </span><span class="nb">read</span><span class="w"> </span>--target<span class="w"> </span>vault-main<span class="w"> </span>secret<span class="w"> </span>tenants/&lt;tenant-uuid&gt;/smoke-test
+meho<span class="w"> </span>operation<span class="w"> </span>call<span class="w"> </span>vault-1.x<span class="w"> </span>vault.kv.read_hidden<span class="w"> </span>--target<span class="w"> </span>vault-main<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--params<span class="w"> </span><span class="s1">'{"mount": "secret", "path": "tenants/&lt;tenant-uuid&gt;/smoke-test"}'</span>
 </code></pre></div>
-<p>The read must return <code>{"ok": "yes"}</code>. A <code>permission denied</code> from Vault
+<p>The read must return the key name <code>ok</code>. It never returns the value:
+MEHO shows a secret value only in the web console
+(<a href="../../can-do/hidden-secrets/#where-meho-shows-a-secret-value">Secret values stay hidden</a>).
+A <code>permission denied</code> from Vault
 on the write means the identity metadata or the group from Step 6 is
 missing for the approver, or the approver is not a <code>tenant_admin</code>. The
 same error on the read means the identity or group is missing for the

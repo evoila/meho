@@ -3535,12 +3535,14 @@ calls the caller may make.</p>
   Approve and reject have no MCP tool.</li>
 <li>A <code>destructive</code> operation always waits for a person, for every caller.
   No grant covers it.</li>
-<li>MEHO shows secret values only in the web console, to a signed-in
-  person. A call that asks to show hidden values (<code>reveal_secret</code>) from
-  a person's token, a service account or an agent is refused and does
-  not run, also in a hosted agent run. In the web console, a credential
-  read that shows the secret value (for example <code>vault.kv.read</code>) waits
-  for a second person.</li>
+<li>MEHO shows a secret value only on a page of the web console, to a
+  person who signed in again at most 5 minutes before. A call that asks
+  to show hidden values (<code>reveal_secret</code>) from a person's token, a
+  service account or an agent is refused and does not run, also in a
+  hosted agent run. An agent login and a service login never get a
+  value. In the web console, whether a person must approve first follows
+  from the risk level of the call. See
+  <a href="../../can-do/hidden-secrets/#where-meho-shows-a-secret-value">Where MEHO shows a secret value</a>.</li>
 <li>A read that hides every value follows the normal rules.</li>
 <li>Who may approve which request is in
   <a href="../approvals-and-break-glass/#who-may-approve">Who may approve</a>.</li>

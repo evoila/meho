@@ -1071,14 +1071,10 @@ these holds:
   "always ask" mark (`op_policy.has_plain_mark`): for example an override
   row, install-wide or of the caller's tenant.
 - No run approval covers it (the root shell mark).
-- The person who approved the run may not approve the step's level, read
-  off the decision of the run's approval. For a step whose policy answer
-  is "wait", the one approve rule decides at the step's level in force
-  (the higher of its row's level and the gate's level), with the role and
-  the relation the decision row records and the stricter entries of the
-  stored policy files (`run_approver_may_approve_by_rule` in
-  `operations/approved_run_rights.py`); for any other step, the recorded
-  `approver_may_approve_high_risk` (`run_approver_may_approve`).
+- For a step whose policy answer lets it run at once: the person who
+  approved the run may not approve the step's level, read off the recorded
+  `approver_may_approve_high_risk` of the decision of the run's approval
+  (`run_approver_may_approve` in `operations/approved_run_rights.py`).
 - It is a Keycloak write in MEHO's own login realm, in `master`, in the
   target's admin realm, or in a realm MEHO cannot read
   (`grant_cover_check.grant_cover_refusal`, the check of a direct call).
@@ -1101,7 +1097,7 @@ when, in addition:
 - its level in force is not `destructive`: a run approval never covers
   `destructive`, and a step has no bound preview;
 - it is on the card of the approval the run goes on under
-  (`run_card_covers` in `operations/approved_run_rights.py`). The card
+  (`may_go_ahead` in `operations/approved_run_rights.py`). The card
   lists the steps it showed, by connector and operation (`card_steps` of
   the request's `proposed_effect`, written when the request is made). The
   approved call itself counts once in a run, with the same connector,
@@ -1116,7 +1112,13 @@ when, in addition:
   a rise to `caution` is covered, a rise to `dangerous` only when the
   decision audit row records that the person who approved may approve it
   (`approver_may_approve_high_risk`), and a rise to `destructive` never.
-  The resume asks the same rule.
+  The resume asks the same rule. A card with no level covers no step
+  (`card_has_no_level`);
+- the person who approved may approve the step's level in force (the
+  higher of its row's level and the gate's level) by the one approve rule
+  now, with the role and the relation the decision row records and the
+  stricter entries of the stored policy files. A decision row with no
+  recorded role counts as no.
 
 The reason MEHO stores for such a wait (the `wait_reason` of the step's
 `approval.request` audit row) names the rule:
@@ -1125,7 +1127,7 @@ own approval (not_on_the_approval_card)`. A fixed rule is named as
 `floor:<rule id>`; the other reasons are `requires_approval`,
 `no_run_approval_covers_it`, `approver_may_not_approve_step_level`,
 `login_realm_needs_platform_admin`, `every_call_waits`, `destructive`,
-`level_above_the_approval` and `no_approval_of_the_run`.
+`level_above_the_approval`, `card_has_no_level` and `no_approval_of_the_run`.
 
 The step gate reads the stored facts of the step's operation, when a row is
 stored and the switch is on (`step_rule_rows`): its parameter schema, HTTP
@@ -1165,12 +1167,12 @@ approved may not approve that level.
 
 On both resume paths (the agent's own wait and the requester's re-run)
 and before an approved step clears, the person who approved is checked
-again by the policy now (`_approver_refusal` in
+again by the policy now (`may_go_ahead` in
 `operations/approved_run_rights.py`): the one approve rule, with the role
 and the relation the decision audit row records and the stricter entries
 of the stored policy files, must let that person approve the card's
 level. Otherwise nothing runs, and a new approval is needed. A decision
-row with no recorded role skips this check.
+row with no recorded role counts as no: nothing runs.
 
 A direct call of a service login names the fixed rule too. With the switch
 on, when a fixed rule holds the call, MEHO adds `floor:<rule id>` to the

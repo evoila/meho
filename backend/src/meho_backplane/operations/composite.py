@@ -642,19 +642,18 @@ def _replayed_child(
 
 
 def _subop_resume_cleared(*, op_id: str, params: dict[str, Any]) -> bool:
-    """Return ``True`` when an approval-resume just cleared *this* sub-op (#3351).
+    """Return ``True`` when the resume has reached the approved sub-op (#3351).
 
     Reads :data:`composite_resume_var`, set only on the ``_approved=True``
     re-dispatch of a parent composite whose governed sub-op a human approved.
     When the current sub-op's op_id and *params* match the approved
     ``(op_id, params_hash)`` (checked with
     :func:`~meho_backplane.operations._validate.params_hash_matches`), the
-    gate clears — the composite reproduces the approved step on the
-    direct seam — and the var is consumed (set to ``None``) so the same
-    sub-op cannot clear twice in one re-entry. Matching on
-    the params-hash (not op_id alone) pins the clear to the exact entity
-    approved. This clears **exactly one** sub-op. Every other governed sub-op
-    goes ahead under the approval only when it is on that approval's card
+    var is consumed (set to ``None``): the run reached the approved step.
+    Whether it goes ahead is decided by
+    :func:`~meho_backplane.operations.approved_run_rights.approved_step_refusal_now`.
+    Every other governed sub-op goes ahead under the
+    approval only when it is on that approval's card
     (:func:`~meho_backplane.operations.run_step_rules.run_step_wait_reason`). A
     governed sub-op that needs its own approval waits for it; the steps this
     run did are stored with that request, so its resume does not send them
@@ -1185,10 +1184,7 @@ async def _gate_subop(
         resume_requester_var,
         rights_change_note,
     )
-    from meho_backplane.operations.approved_run_rights import (
-        approved_step_refusal_now,
-        spend_approved_call,
-    )
+    from meho_backplane.operations.approved_run_rights import approved_step_refusal_now
     from meho_backplane.operations.dispatcher import (
         HANDOFF_KEY_MISSING_REASON,
         _audit_denied_and_return,
@@ -1291,8 +1287,6 @@ async def _gate_subop(
             params=params,
         )
         if step_refusal is None:
-            # The approved call itself counts once in this run.
-            spend_approved_call()
             return _GoAhead.PERSON
         policy_token = policy_decision_var.set(PermissionVerdict.DENY.value)
         try:

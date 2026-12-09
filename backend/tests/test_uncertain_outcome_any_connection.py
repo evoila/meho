@@ -36,7 +36,6 @@ from meho_backplane.connectors.adapters.ssh import SshConnector
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequestStatus
 from meho_backplane.operations import (
     PassThroughReducer,
     dispatch,
@@ -48,6 +47,7 @@ from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import (
     ApprovalResultState,
     approval_result_state,
+    approve_request,
     create_pending_request,
     get_request,
 )
@@ -365,13 +365,18 @@ async def _park_with_result(resume_result: dict[str, Any]) -> uuid.UUID:
             params=_PARAMS,
             params_hash=compute_params_hash(_PARAMS),
         )
-        request.status = ApprovalRequestStatus.APPROVED.value
-        request.reviewed_by = "op:approver"
-        request.decided_at = datetime.now(UTC)
-        request.resumed_at = datetime.now(UTC)
-        request.resume_result = resume_result
         await s.commit()
-        return request.id
+        request_id = request.id
+    approver = _operator().model_copy(
+        update={"sub": "op:approver", "tenant_role": TenantRole.TENANT_ADMIN}
+    )
+    async with get_sessionmaker()() as s:
+        await approve_request(s, request_id, operator=approver, params=_PARAMS)
+        approved = await get_request(s, tenant_id=_TENANT_ID, request_id=request_id)
+        approved.resumed_at = datetime.now(UTC)
+        approved.resume_result = resume_result
+        await s.commit()
+    return request_id
 
 
 async def _row(request_id: uuid.UUID) -> Any:

@@ -50,7 +50,10 @@ from meho_backplane.operations._target_connector_limit import (
     allowed_connectors_var,
     connector_limit,
 )
-from meho_backplane.operations.approval_queue import _dispatch_resume_with_bound_context
+from meho_backplane.operations.approval_queue import (
+    _dispatch_resume_with_bound_context,
+    approve_request,
+)
 from meho_backplane.operations.deny_reasons import CONNECTOR_NOT_ALLOWED
 from meho_backplane.settings import get_settings
 
@@ -422,6 +425,16 @@ def _reviewer() -> Operator:
     )
 
 
+async def _approve(request: ApprovalRequest) -> ApprovalRequest:
+    """The reviewer approves *request*; the approved request, as stored."""
+    async with get_sessionmaker()() as s:
+        await approve_request(s, request.id, operator=_reviewer(), params={})
+        await s.commit()
+        approved = await s.get(ApprovalRequest, request.id)
+    assert approved is not None
+    return approved
+
+
 @pytest.mark.asyncio
 async def test_approved_run_outside_the_agent_keeps_the_list() -> None:
     """A person approves after the agent stopped waiting: the steps keep the list."""
@@ -433,6 +446,7 @@ async def test_approved_run_outside_the_agent_keeps_the_list() -> None:
     assert parked.status == "awaiting_approval", parked.error
     [request] = await _approval_requests()
     assert request.allowed_connectors == [_HOST]
+    request = await _approve(request)
 
     assert allowed_connectors_var.get() is None
     result = await _dispatch_resume_with_bound_context(
@@ -453,6 +467,7 @@ async def test_approved_run_without_a_list_runs_every_step() -> None:
     assert parked.status == "awaiting_approval", parked.error
     [request] = await _approval_requests()
     assert request.allowed_connectors is None
+    request = await _approve(request)
 
     result = await _dispatch_resume_with_bound_context(
         operator=_reviewer(), request=request, resolved_target=target, effective_params={}

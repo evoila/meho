@@ -93,7 +93,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.operations._preview import has_blast_radius_preview
 from meho_backplane.operations.call_level import call_level, is_open_row, with_stored_facts
-from meho_backplane.operations.role_floors import role_floor_denial
+from meho_backplane.operations.role_floors import asker_floor_denial, role_floor_denial
 from meho_backplane.policy.approvals_part import Role, operation_rule_for
 from meho_backplane.policy.fixed_rules import fixed_rule_for
 from meho_backplane.policy.level import LevelInForce
@@ -392,7 +392,7 @@ def _person_role_floor(facts: CallFacts) -> str | None:
     operator = facts.operator
     if not is_human_principal(operator):
         return None
-    denial = role_floor_denial(facts.descriptor.op_id, operator.tenant_role)
+    denial = asker_floor_denial(facts.descriptor.op_id, operator)
     if denial is None:
         return None
     _log.info(

@@ -202,6 +202,7 @@ from meho_backplane.operations.approved_reveal import (
     waits_for_requester,
     without_secret_values,
 )
+from meho_backplane.operations.audit_changed_target import card_target_id
 from meho_backplane.operations.grant_approval import (
     ASKED_IN_WEB_CONSOLE,
     RIGHTS_CHANGE_REFUSAL,
@@ -213,7 +214,6 @@ from meho_backplane.operations.grant_approval import (
     grant_facts,
     is_rights_change,
     nobody_approves_reason,
-    platform_admin_decides,
 )
 from meho_backplane.operations.op_class_of import request_op_class
 from meho_backplane.operations.people_behind import (
@@ -224,7 +224,10 @@ from meho_backplane.operations.people_behind import (
     whys_of,
 )
 from meho_backplane.operations.reducer import handle_owner_sub_var
-from meho_backplane.operations.role_floors import role_floor_denial
+from meho_backplane.operations.role_floors import (
+    approver_floor_denial,
+    platform_admin_approves_below_floor,
+)
 from meho_backplane.operations.shutdown_drain import is_draining, shutting_down_result
 from meho_backplane.operations.uncertain_outcome import envelope_is_uncertain
 from meho_backplane.policy.fixed_rules import AGENT_NEVER_APPROVES
@@ -2039,7 +2042,9 @@ async def _write_audit_row(
         occurred_at=_now(),
         operator_sub=operator.sub,
         tenant_id=operator.tenant_id,
-        target_id=request.target_id,
+        # A request with no target of its own can name, on its card, the
+        # target the call changes.
+        target_id=request.target_id or card_target_id(request.op_id, request.proposed_effect),
         parent_audit_id=parent_audit_id,
         agent_session_id=agent_session_id,
         event_class=event_class,
@@ -3943,7 +3948,10 @@ async def refuse_resume_if_preview_changed(
     A fourth check runs for an operation whose card shows the object as it is
     now: that state must still be the one the approver saw
     (:func:`~meho_backplane.operations.approval_state_pin.state_changed_since_request`).
-    Returns ``None`` when all hold. Else the operation does not run: the
+    Returns ``None`` when all hold. Else the operation does not run. A
+    request whose card names the target the call changes
+    (:func:`~meho_backplane.operations.audit_changed_target.card_target_id`)
+    gets one audit row for the refusal, with that target. The
     refusal is stored as the request's run result, so every read surface
     shows the run as failed with the ``preview_changed_since_approval`` or
     ``object_changed_since_approval`` error code. The caller has already
@@ -3976,6 +3984,16 @@ async def refuse_resume_if_preview_changed(
         refusal = result_object_changed_since_approval(
             request.op_id, approval_request_id=request.id, reason=reason
         )
+    if card_target_id(request.op_id, request.proposed_effect) is not None:
+        # The card names the target the call changes: the refused run gets
+        # an audit row, so the history of that target shows it.
+        audit_id = await _audit_resume_refusal(
+            operator,
+            request,
+            extra_payload={"result_status": str((refusal.extras or {}).get("error_code"))},
+        )
+        if audit_id is not None:
+            refusal = refusal.model_copy(update={"audit_id": audit_id})
     await persist_resume_result(
         request.id,
         refusal,
@@ -5108,9 +5126,9 @@ def _check_approver_group(
       admin (:func:`_check_requester_known`).
     * Own change, also as one of the people behind the login that asked:
       :func:`_check_self_approval`.
-    * A request that only a platform admin approves, of an operation
-      registered so: a platform admin approves it in any tenant role
-      (:func:`~meho_backplane.operations.grant_approval.platform_admin_decides`).
+    * A request of an operation whose role floor leaves a platform admin
+      out: a platform admin approves it in any tenant role
+      (:func:`~meho_backplane.operations.role_floors.platform_admin_approves_below_floor`).
     * Another person's ``dangerous`` or ``destructive`` change: only a
       tenant admin may approve it, as the decision
       record ``docs/decisions/approval-groups-and-self-approval.md`` says.
@@ -5131,9 +5149,9 @@ def _check_approver_group(
     self_rule = _check_self_approval(operator, request, log_break_glass=log_break_glass)
     if self_rule is not None:
         return self_rule
-    if platform_admin_decides(operator, request):
-        # Only a platform admin approves this request, and this person is
-        # one: the role they have in the tenant does not limit them.
+    if platform_admin_approves_below_floor(request.op_id, operator):
+        # A platform admin approves a request of this operation: the role
+        # they have in the tenant does not limit them.
         return ApprovalRule.SA_OPERATOR_OR_ADMIN
     level = approval_risk_level(request)
     if not is_high_risk_level(level):
@@ -5157,9 +5175,11 @@ def _check_approver_role_floor(operator: Operator, request: ApprovalRequest) -> 
     approver is read as recorded at the decision: the agent's own resume
     and the hosted-run resume do not look at who approved again. So the
     role is checked here, at the decision, before any state change. An operation
-    without a floor is not affected.
+    without a floor is not affected, and a platform admin is not limited by
+    a floor that leaves them out
+    (:func:`~meho_backplane.operations.role_floors.approver_floor_denial`).
     """
-    denial = role_floor_denial(request.op_id, operator.tenant_role)
+    denial = approver_floor_denial(request.op_id, operator)
     if denial is not None:
         raise ApprovalRoleFloorError(
             request.id,

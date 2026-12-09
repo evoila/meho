@@ -20,14 +20,15 @@ the target, its product and address, and what changes.
 
 Who may ask, and who approves:
 
-* **Set.** A person needs the ``tenant_admin`` role (the role floor). An
-  Admin or a Platform Admin approves.
+* **Set.** A person needs the ``tenant_admin`` role to ask (the role
+  floor). An Admin or a Platform Admin approves: the floor does not limit
+  a Platform Admin who approves, whatever role they have in the tenant.
 * **Take off.** A person needs to be a Platform Admin
   (:func:`unmark_requester_refusal`), and only a Platform Admin approves
   (:func:`~meho_backplane.operations.grant_approval.register_platform_admin_approves`).
-  The role a Platform Admin has in the tenant does not count: the take-off
-  has no role floor of its own, because both checks ask for more than the
-  Admin role. The take-off is registered as a change of rights, so the
+  The role floor is ``tenant_admin`` too, and it does not limit a Platform
+  Admin who asks or approves: the role a Platform Admin has in the tenant
+  does not count. The take-off is registered as a change of rights, so the
   approve needs a click in the web console; the command line and REST
   refuse every approver.
 * A person below the role is refused. An agent login or a service login
@@ -45,12 +46,26 @@ The refusal comes before the call waits (the park check), and again when
 an approved call runs: the target can change while the call waits.
 
 The target is named by its id, never by name. It is found only when the
-caller may see it (:func:`_find`): a target of another tenant, and for a
-hosted agent a target of a connector outside the agent's list, counts as
-not there, in the preview, before the call waits and when it runs. The
+caller may see it (:func:`_find`): a target of another tenant, for a
+hosted agent a target of a connector outside the agent's list, and for an
+MCP session a target of a connector outside its profile, counts as not
+there, in the preview, before the call waits and when it runs. The
 preview of an id that names no such target says so and shows no target. It
 has no "what else is affected" block, so a call with its hash does not
 wait: MEHO refuses it.
+
+A call can also carry a target of its own (``target`` of
+``call_operation``). It must be the target that ``target_id`` names. A
+call that names two targets is refused before it waits, and again when it
+runs.
+
+MEHO's policy is checked for the target the call changes. The dispatcher
+checks the call with no target, because the target is named in the params.
+So the check before the wait asks the policy gate again with the found
+target (:func:`_before_wait_check`), and an approved run asks it again for
+the login that asked (:func:`_refuse_if_asker_may_not_now`). A rule for
+this one target counts in both, for example an agent grant that refuses
+it.
 
 The approval card holds the target as it is at the request
 (:data:`STATE_KEY`): its name, product, address and stored mark. Right
@@ -63,6 +78,9 @@ change that commits in between changes nothing.
 
 The audit row of a run names the target in ``target_id``
 (:func:`~meho_backplane.operations.audit_changed_target.name_changed_target`).
+So do the audit rows of the approval request, and the row of a run that
+MEHO refuses before the handler because the target is not the one on the
+card (:func:`~meho_backplane.operations.audit_changed_target.register_card_target`).
 """
 
 from __future__ import annotations
@@ -73,24 +91,41 @@ import structlog
 
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.operator import TenantRole, is_human_principal
-from meho_backplane.connectors.targets.ops import _GROUP_KEY, _GROUP_WHEN_TO_USE, _parse_target_id
+from meho_backplane.connectors.targets.ops import (
+    _GROUP_KEY,
+    _GROUP_WHEN_TO_USE,
+    TARGETS_REGISTRY_CONNECTOR_ID,
+    _parse_target_id,
+)
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import PermissionVerdict
+from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 from meho_backplane.operations._park_check import register_park_check
 from meho_backplane.operations._preview import (
     BLAST_RADIUS_KEY,
     approved_preview,
     register_preview_builder,
 )
+from meho_backplane.operations._preview_steps import agent_acts
 from meho_backplane.operations._target_connector_limit import targets_within_limit
-from meho_backplane.operations._validate import params_problem, register_params_check
+from meho_backplane.operations._validate import (
+    params_problem,
+    policy_gate,
+    register_params_check,
+)
 from meho_backplane.operations.approval_state_pin import register_state_pin
-from meho_backplane.operations.audit_changed_target import name_changed_target
+from meho_backplane.operations.approved_run_rights import approved_run_refusal
+from meho_backplane.operations.audit_changed_target import (
+    name_changed_target,
+    register_card_target,
+)
 from meho_backplane.operations.change_reason import reason_refusal
 from meho_backplane.operations.grant_approval import (
     register_platform_admin_approves,
     register_rights_change_op,
 )
 from meho_backplane.operations.role_floors import register_requester_check, register_role_floor
+from meho_backplane.operations.secondary_target_policy import approved_requester_sub
 from meho_backplane.operations.typed_register import (
     register_typed_op_registrar,
     register_typed_operation,
@@ -108,6 +143,7 @@ from meho_backplane.targets.resolver import resolve_target_by_id
 
 if TYPE_CHECKING:
     import uuid
+    from collections.abc import Mapping
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -180,6 +216,10 @@ _KEYCLOAK_KEYS_UNREADABLE: Final[str] = (
 _CHANGED_SINCE_APPROVAL: Final[str] = (
     "the target changed after the approval: its name, product, address or stored mark "
     "is not the one on the approval card. Nothing was changed; send a new request"
+)
+_TWO_TARGETS: Final[str] = (
+    "this call names two targets: one in `target` and another one in `target_id`. "
+    "Name the target only in `target_id`. Nothing was changed"
 )
 _REASON_MAX_LENGTH: Final[int] = 500
 
@@ -359,13 +399,67 @@ async def _find(
     The row is found by id in the operator's tenant only. A hosted agent
     with a list of connectors sees only the targets of those connectors, as
     in every other call (``targets_within_limit``); a target outside the
-    list counts as not there. *lock* locks the row until the transaction
-    ends.
+    list counts as not there. So does a target of a connector outside the
+    profile of an MCP session, as in ``list_targets``. *lock* locks the row
+    until the transaction ends.
     """
+    # Imported here: the ``mcp`` package imports the connectors.
+    from meho_backplane.mcp.profiles import profile_target_denial
+
     row = await resolve_target_by_id(session, operator.tenant_id, target_id, for_update=lock)
     if row is None or not await targets_within_limit([row]):
         return None
+    if await profile_target_denial(operator.mcp_tool_profile, row) is not None:
+        return None
     return row
+
+
+def _names_other_target(target: Any, row: Any) -> bool:
+    """True when the call carries a target of its own that is not *row*."""
+    return target is not None and getattr(target, "id", None) != row.id
+
+
+async def _refuse_if_asker_may_not_now(
+    operator: Operator, op_id: str, target_id: uuid.UUID, params: dict[str, Any]
+) -> None:
+    """Refuse the approved run of *op_id* when who asked may not ask for it on this target now.
+
+    The dispatcher checks the rights of the login that asked again when an
+    approved call runs, but with no target. This is the same check
+    (:func:`~meho_backplane.operations.approved_run_rights.approved_run_refusal`)
+    with the target the call changes, so a rule for that one target counts,
+    also one that was made while the call waited. The audit row of the
+    refused run names the target. A call that is not the approved run of a
+    request is not checked here.
+    """
+    if approved_preview(op_id) is None:
+        return
+    async with get_sessionmaker()() as session:
+        row = await _find(session, operator, target_id)
+    if row is None:
+        raise ValueError(_no_target(target_id))
+    name_changed_target(row.id)
+    product, version, impl_id = parse_connector_id(TARGETS_REGISTRY_CONNECTOR_ID)
+    descriptor = await lookup_descriptor(
+        tenant_id=operator.tenant_id,
+        product=product,
+        version=version,
+        impl_id=impl_id,
+        op_id=op_id,
+    )
+    if descriptor is None:
+        raise ValueError(f"{op_id} is not registered, so MEHO cannot check who asked for it")
+    refusal = await approved_run_refusal(
+        operator=operator,
+        requester_runs=agent_acts(operator) or approved_requester_sub() == operator.sub,
+        descriptor=descriptor,
+        connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
+        target=row,
+        params=params,
+        preview_hash=None,
+    )
+    if refusal is not None:
+        raise ValueError(refusal.text)
 
 
 def _refuse_if_changed_since_approval(op_id: str, row: Any) -> None:
@@ -384,17 +478,20 @@ def _refuse_if_changed_since_approval(op_id: str, row: Any) -> None:
 
 
 async def _locked_target(
-    session: AsyncSession, operator: Operator, op_id: str, target_id: uuid.UUID
+    session: AsyncSession, operator: Operator, op_id: str, target: Any, target_id: uuid.UUID
 ) -> Any:
     """The locked row a run of *op_id* changes; a :class:`ValueError` when it must not run.
 
-    The audit row of the run gets the id of the target.
+    *target* is the target the call carries, or ``None``. The audit row of
+    the run gets the id of the row.
     """
     row = await _find(session, operator, target_id, lock=True)
     if row is None:
         raise ValueError(_no_target(target_id))
     name_changed_target(row.id)
     structlog.contextvars.bind_contextvars(target_id=str(row.id), target_name=row.name)
+    if _names_other_target(target, row):
+        raise ValueError(_TWO_TARGETS)
     _refuse_if_changed_since_approval(op_id, row)
     return row
 
@@ -420,13 +517,15 @@ async def targets_mark_high_risk(
     targets the operator may see, and locked until the change commits. A
     target that is one of MEHO's own components gets the source ``meho``;
     every other target gets ``admin``. A stored mark is kept as it is. A
-    missing or deleted target, and a target that is not the one on the
-    approval card, is a :class:`ValueError`.
+    missing or deleted target, a target that is not the one on the
+    approval card, a second target in *target* and a refusal of the policy
+    for who asked are a :class:`ValueError`.
     """
-    del target  # targetless: the target is named by target_id
+    op_id = TARGETS_MARK_HIGH_RISK_OP_ID
     target_id = _parse_target_id(params)
+    await _refuse_if_asker_may_not_now(operator, op_id, target_id, params)
     async with get_sessionmaker()() as session, session.begin():
-        row = await _locked_target(session, operator, TARGETS_MARK_HIGH_RISK_OP_ID, target_id)
+        row = await _locked_target(session, operator, op_id, target, target_id)
         before = (row.high_risk, row.high_risk_source)
         mark_meho_own(row)
         if not row.high_risk:
@@ -443,17 +542,19 @@ async def targets_unmark_high_risk(
     Op-id: ``targets.unmark_high_risk``. The row is found by id, among the
     targets the operator may see, and locked until the change commits. The
     checks of :func:`take_off_refusal` run again on the locked row; a
-    refusal, a missing reason, a missing or deleted target and a target
-    that is not the one on the approval card are a :class:`ValueError`, and
+    refusal, a missing reason, a missing or deleted target, a target that
+    is not the one on the approval card, a second target in *target* and a
+    refusal of the policy for who asked are a :class:`ValueError`, and
     nothing is changed then.
     """
-    del target  # targetless: the target is named by target_id
+    op_id = TARGETS_UNMARK_HIGH_RISK_OP_ID
     target_id = _parse_target_id(params)
     problem = _unmark_params_problem(params)
     if problem is not None:
         raise ValueError(f"reason: {problem['remediation']}")
+    await _refuse_if_asker_may_not_now(operator, op_id, target_id, params)
     async with get_sessionmaker()() as session, session.begin():
-        row = await _locked_target(session, operator, TARGETS_UNMARK_HIGH_RISK_OP_ID, target_id)
+        row = await _locked_target(session, operator, op_id, target, target_id)
         refusal = take_off_refusal(row)
         if refusal is not None:
             raise ValueError(refusal)
@@ -477,14 +578,39 @@ async def _load(ctx: PreviewContext) -> Any:
         return await _find(session, ctx.operator, target_id)
 
 
-async def _take_off_park_check(ctx: PreviewContext) -> str | None:
-    """Refuse a take-off that MEHO never does, before the call waits for approval.
+async def _before_wait_check(ctx: PreviewContext) -> str | None:
+    """Refuse a call that must not wait for approval; ``None`` lets it wait.
+
+    * A call that carries a target of its own that is not the target
+      ``target_id`` names.
+    * A call that MEHO's policy refuses for the target it changes. The
+      dispatcher asked the policy gate with the target of the call; here
+      the gate is asked with the found target, so a rule for this one
+      target counts (for example an agent grant that refuses it).
+    * A take-off that MEHO never does (:func:`take_off_refusal`).
 
     An id that names no target the caller may see is not refused here: the
-    preview says that there is no such target, and shows none.
+    preview says that there is no such target, and shows none. Such a call
+    never waits.
     """
     row = await _load(ctx)
-    return None if row is None else take_off_refusal(row)
+    if row is None:
+        return None
+    if _names_other_target(ctx.target, row):
+        return _TWO_TARGETS
+    verdict, reason = await policy_gate(
+        operator=ctx.operator,
+        descriptor=ctx.descriptor,
+        target=row,
+        connector_id=ctx.connector_id,
+        params=ctx.params,
+        decide_only=True,
+    )
+    if verdict is PermissionVerdict.DENY:
+        return f"MEHO's policy refuses this call on this target ({reason}). Nothing was changed"
+    if ctx.descriptor.op_id == TARGETS_UNMARK_HIGH_RISK_OP_ID:
+        return take_off_refusal(row)
+    return None
 
 
 def _preview(
@@ -583,6 +709,11 @@ async def build_unmark_high_risk_preview(ctx: PreviewContext) -> dict[str, Any] 
     return preview
 
 
+def _card_target(preview: Mapping[str, Any]) -> Any:
+    """The id of the target on the approval card (:func:`_preview`)."""
+    return preview["target"]["id"]
+
+
 def _platform_admin_approves(card: dict[str, Any]) -> str | None:
     """Every take-off needs a Platform Admin to approve it, whatever its card says."""
     del card
@@ -673,17 +804,26 @@ for _op_id, _builder in (
     register_preview_builder(_op_id, _builder, blast_radius=True)
     # An approved call runs only on the target the approver saw.
     register_state_pin(_op_id, STATE_KEY)
-# The set: a person below the Admin role is refused, and an approver below it too.
-register_role_floor(TARGETS_MARK_HIGH_RISK_OP_ID, TenantRole.TENANT_ADMIN)
-# The take-off: a person must be a Platform Admin to ask and to approve. Both
-# checks ask for more than the Admin role, so the take-off has no role floor:
-# the role a Platform Admin has in the tenant never refuses them.
+    register_park_check(_op_id, _before_wait_check)
+    # The audit rows of the request name the target of its card.
+    register_card_target(_op_id, _card_target)
+# The set: a person below the Admin role is refused. An Admin or a Platform
+# Admin approves: the role a Platform Admin has in the tenant does not count.
+register_role_floor(
+    TARGETS_MARK_HIGH_RISK_OP_ID, TenantRole.TENANT_ADMIN, platform_admin_approves=True
+)
+# The take-off: the same floor. A person must also be a Platform Admin to ask
+# and to approve, and the role a Platform Admin has in the tenant never
+# refuses them.
+register_role_floor(
+    TARGETS_UNMARK_HIGH_RISK_OP_ID,
+    TenantRole.TENANT_ADMIN,
+    platform_admin_approves=True,
+    platform_admin_asks=True,
+)
 register_requester_check(TARGETS_UNMARK_HIGH_RISK_OP_ID, unmark_requester_refusal)
 register_params_check(TARGETS_UNMARK_HIGH_RISK_OP_ID, _unmark_params_problem)
-register_park_check(TARGETS_UNMARK_HIGH_RISK_OP_ID, _take_off_park_check)
 # A change of rights: only an admin approves it, in the web console. The
 # check below then lets only a Platform Admin through.
 register_rights_change_op(TARGETS_UNMARK_HIGH_RISK_OP_ID)
-register_platform_admin_approves(
-    TARGETS_UNMARK_HIGH_RISK_OP_ID, _platform_admin_approves, in_any_tenant_role=True
-)
+register_platform_admin_approves(TARGETS_UNMARK_HIGH_RISK_OP_ID, _platform_admin_approves)

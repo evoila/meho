@@ -16,17 +16,25 @@
 * **Bad input** -- a target of another tenant, a missing target, a missing
   reason and a reason that looks like a secret.
 * **A target the caller may not see** -- a hosted agent with a list of
-  connectors gets the answer of a missing target in the preview, before the
-  call waits and when it runs.
+  connectors, and an MCP session whose profile leaves the connector out, get
+  the answer of a missing target in the preview, before the call waits and
+  when it runs.
+* **Policy for the target** -- an agent grant that refuses the operation on
+  one target refuses the call before it waits, and the approved run when
+  the grant was made while the call waited.
+* **Two targets** -- a call that carries a target of its own and names
+  another one by id is refused before it waits and when it runs.
 * **Approval** -- a target that changed while the call waited is not changed,
   also when the change commits right before the handler locks the row.
 * **Platform Admin** -- the role a Platform Admin has in the tenant does not
-  limit a take-off.
-* **Audit** -- the row of a run names the target in ``target_id``.
+  limit a take-off, and not the approve of a set.
+* **Audit** -- the row of a run names the target in ``target_id``, and so do
+  the rows of the request and of a run that MEHO refused.
 """
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -53,6 +61,7 @@ from meho_backplane.connectors.targets.high_risk_ops import (
 from meho_backplane.connectors.targets.ops import TARGETS_REGISTRY_CONNECTOR_ID
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
+    AgentPermission,
     ApprovalRequest,
     AuditLog,
     EndpointDescriptor,
@@ -279,8 +288,8 @@ async def test_both_operations_are_destructive_with_the_affected_preview(op_id: 
 
 async def test_the_set_needs_the_admin_role_and_the_take_off_a_platform_admin() -> None:
     assert role_floor_for(_MARK) is TenantRole.TENANT_ADMIN
+    assert role_floor_for(_UNMARK) is TenantRole.TENANT_ADMIN
     # The take-off asks for more than the Admin role, in its own check.
-    assert role_floor_for(_UNMARK) is None
     assert has_requester_check(_UNMARK) is True
 
 
@@ -725,6 +734,17 @@ async def test_a_target_that_changed_while_the_call_waited_is_not_changed(
     row_now = await _row(row.id)
     assert row_now.high_risk is before[0]
     assert getattr(row_now, field) == value
+    # The audit history of the target: the request, the decision and the refused run.
+    history = [r for r in await _audit_rows() if r.target_id == row.id]
+    assert sorted(r.path for r in history) == [
+        "approval.decision",
+        "approval.request",
+        "approval.resume",
+    ]
+    (refused,) = [r for r in history if r.path == "approval.resume"]
+    assert refused.payload["result_status"] == result.extras["error_code"]
+    assert refused.payload["op_id"] == op_id
+    assert result.audit_id == refused.id
 
 
 async def test_an_executed_call_writes_an_audit_row_that_names_the_target() -> None:
@@ -915,3 +935,190 @@ async def test_the_role_in_the_tenant_still_limits_a_platform_admin_on_a_set() -
 
     assert call["status"] == "denied", call
     assert await _approval_rows() == []
+
+
+async def test_a_platform_admin_with_the_operator_role_approves_another_persons_set() -> None:
+    row = await _seed("pa-operator-approves-set")
+    request_id = await _park(_admin("p-other-admin"), _MARK, row.id)
+
+    # The same role without the Platform Admin right is refused, as before.
+    await _refused_approve(request_id, _operator_person(web_session=True))
+    assert await _mark_of(row.id) == (False, None)
+    result = await _approve(request_id, _platform_admin_with_operator_role())
+
+    assert result.status == "ok", result
+    assert await _mark_of(row.id) == (True, "admin")
+
+
+# ---------------------------------------------------------------------------
+# MEHO's policy for the target the call changes
+# ---------------------------------------------------------------------------
+
+
+async def _refuse_agent_on(agent: Operator, op_id: str, target_id: uuid.UUID) -> None:
+    """Store an agent grant that refuses *op_id* on one target."""
+    async with get_sessionmaker()() as session:
+        session.add(
+            AgentPermission(
+                tenant_id=_TENANT_ID,
+                principal_sub=agent.sub,
+                op_pattern=op_id,
+                verdict="deny",
+                target_scope=str(target_id),
+                created_by_sub="p-admin",
+            )
+        )
+        await session.commit()
+
+
+@pytest.mark.parametrize("op_id", [_MARK, _UNMARK])
+async def test_an_agent_grant_that_refuses_one_target_refuses_the_call_before_it_waits(
+    op_id: str,
+) -> None:
+    refused_row = await _seed(f"grant-refuses-{op_id}", high_risk=op_id == _UNMARK)
+    other_row = await _seed(f"grant-allows-{op_id}", high_risk=op_id == _UNMARK)
+    params = {"reason": _REASON} if op_id == _UNMARK else {}
+    agent = _agent(TenantRole.TENANT_ADMIN)
+    await give_known_person(agent)
+    await _refuse_agent_on(agent, op_id, refused_row.id)
+    before = await _mark_of(refused_row.id)
+
+    preview = await preview_operation(agent, _args(op_id, refused_row.id, **params))
+    call = await call_operation(agent, _args(op_id, refused_row.id, **params))
+
+    assert preview["status"] == "error", preview
+    assert preview["extras"]["error_code"] == "refused_before_approval"
+    assert "policy refuses this call on this target" in preview["error"]
+    assert call["status"] == "denied", call
+    assert await _approval_rows() == []
+    assert await _mark_of(refused_row.id) == before
+    # The grant names one target: the same call for another target waits.
+    await _park(agent, op_id, other_row.id, **params)
+
+
+@pytest.mark.parametrize("op_id", [_MARK, _UNMARK])
+async def test_an_agent_grant_made_while_the_call_waited_refuses_the_approved_run(
+    op_id: str,
+) -> None:
+    row = await _seed(f"grant-late-{op_id}", high_risk=op_id == _UNMARK)
+    await _set(row.id, "high_risk_source", "admin" if op_id == _UNMARK else None)
+    params = {"reason": _REASON} if op_id == _UNMARK else {}
+    agent = _agent(TenantRole.TENANT_ADMIN)
+    request_id = await _park(agent, op_id, row.id, **params)
+    before = await _mark_of(row.id)
+    await _refuse_agent_on(agent, op_id, row.id)
+
+    result = await _approve(request_id, _platform_admin())
+
+    assert result.status == "error", result
+    assert "did not run" in str(result.extras.get("exception_message") or result.error)
+    assert await _mark_of(row.id) == before
+    (run,) = [r for r in await _audit_rows() if r.method == "DISPATCH"]
+    assert run.target_id == row.id
+
+
+# ---------------------------------------------------------------------------
+# A target outside the profile of an MCP session
+# ---------------------------------------------------------------------------
+
+_PROFILE = "registry-only"
+
+
+@pytest.mark.parametrize("op_id", [_MARK, _UNMARK])
+async def test_an_mcp_profile_without_the_connector_gets_the_answer_of_a_missing_target(
+    op_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profiles = {_PROFILE: {"tools": "operate", "connectors": ["targets-registry"]}}
+    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
+    monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(profiles))
+    get_settings.cache_clear()
+    row = await _marked(f"profile-hidden-{op_id}")
+    params = {"reason": _REASON} if op_id == _UNMARK else {}
+    limited = _platform_admin().model_copy(update={"mcp_tool_profile": _PROFILE})
+    args = _args(op_id, row.id, **params)
+    missing = _args(op_id, uuid.uuid4(), **params)
+
+    seen = await preview_operation(_platform_admin(), args)
+    preview = await preview_operation(limited, args)
+    call = await call_operation(limited, {**args, "preview_hash": preview.get("preview_hash")})
+    ran = await _run_approved(limited, op_id, row.id, **params)
+    no_target_preview = await preview_operation(limited, missing)
+    no_target_call = await call_operation(
+        limited, {**missing, "preview_hash": no_target_preview.get("preview_hash")}
+    )
+
+    # Without the profile the same person sees the target.
+    assert row.name in str(seen)
+    # With it: the answers of an id with no target, on all three steps.
+    _assert_no_target_shown(preview, row)
+    assert _shown(preview) == _shown(no_target_preview)
+    assert call["status"] == no_target_call["status"] == "denied", call
+    assert call["error"] == no_target_call["error"]
+    assert await _approval_rows() == []
+    assert ran.status == "error", ran
+    assert "no live target" in str(ran.extras.get("exception_message") or ran.error)
+    assert await _mark_of(row.id) == (True, "admin")
+
+
+# ---------------------------------------------------------------------------
+# A call that names two targets
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("op_id", [_MARK, _UNMARK])
+async def test_a_call_that_names_two_targets_is_refused_before_it_waits(op_id: str) -> None:
+    # The carried target needs a product with a connector: the run picks it.
+    carried = await _seed(f"two-carried-{op_id}", product="vault", high_risk=op_id == _UNMARK)
+    named = await _seed(f"two-named-{op_id}", high_risk=op_id == _UNMARK)
+    params = {"reason": _REASON} if op_id == _UNMARK else {}
+    args = {**_args(op_id, named.id, **params), "target": carried.name}
+    before = (await _mark_of(carried.id), await _mark_of(named.id))
+
+    preview = await preview_operation(_platform_admin(), args)
+    call = await call_operation(_platform_admin(), args)
+    ran = await dispatch(
+        operator=_platform_admin(),
+        connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
+        op_id=op_id,
+        target=await _row(carried.id),
+        params={"target_id": str(named.id), **params},
+        _approved=True,
+    )
+
+    assert preview["status"] == "error", preview
+    assert preview["extras"]["error_code"] == "refused_before_approval"
+    assert "names two targets" in preview["error"]
+    assert call["status"] == "denied", call
+    assert await _approval_rows() == []
+    assert ran.status == "error", ran
+    assert "names two targets" in str(ran.extras.get("exception_message") or ran.error)
+    assert (await _mark_of(carried.id), await _mark_of(named.id)) == before
+
+
+async def test_a_call_that_carries_the_named_target_changes_it_and_the_audit_rows_name_it() -> None:
+    # A product with a connector: the run picks the connector of a carried target.
+    row = await _seed("two-same", product="vault")
+    admin = _admin()
+    args = {**_args(_MARK, row.id), "target": row.name}
+
+    preview = await preview_operation(admin, args)
+    call = await call_operation(admin, {**args, "preview_hash": preview.get("preview_hash")})
+    assert call["status"] == "awaiting_approval", call
+    result = await _approve(uuid.UUID(str(call["extras"]["approval_request_id"])), admin)
+
+    assert result.status == "ok", result
+    assert (await _mark_of(row.id))[0] is True
+    assert {r.target_id for r in await _audit_rows()} == {row.id}
+
+
+async def test_the_audit_rows_of_a_request_name_the_target() -> None:
+    row = await _seed("audited-request")
+    admin = _admin()
+
+    request_id = await _park(admin, _MARK, row.id)
+    result = await _approve(request_id, admin)
+
+    assert result.status == "ok", result
+    rows = await _audit_rows()
+    assert sorted(r.path for r in rows) == ["approval.decision", "approval.request", _MARK]
+    assert {r.target_id for r in rows} == {row.id}

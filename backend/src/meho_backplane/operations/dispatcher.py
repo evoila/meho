@@ -563,7 +563,7 @@ from meho_backplane.operations.reveal_console_only import (
     may_return_secret_values,
     reveal_refusal,
 )
-from meho_backplane.operations.role_floors import reader_change_denial, role_floor_denial
+from meho_backplane.operations.role_floors import approver_floor_denial, reader_change_denial
 from meho_backplane.operations.run_step_rules import (
     step_keeps_own_approval,
     step_wait_reason_after_approval,
@@ -5249,7 +5249,7 @@ async def _dispatch_now(
             role_denial, role_code = (
                 (reader_change_denial(operator, descriptor, params), INSUFFICIENT_ROLE)
                 if requester_runs
-                else (role_floor_denial(op_id, operator.tenant_role), ROLE_INSUFFICIENT)
+                else (approver_floor_denial(op_id, operator), ROLE_INSUFFICIENT)
             )
             if role_denial is not None:
                 if requester_runs:

@@ -100,12 +100,14 @@ To make an operation wait for a person without that raise, name it under
   Approve and reject have no MCP tool.
 - A `destructive` operation always waits for a person, for every caller.
   No grant covers it.
-- MEHO shows secret values only in the web console, to a signed-in
-  person. A call that asks to show hidden values (`reveal_secret`) from
-  a person's token, a service account or an agent is refused and does
-  not run, also in a hosted agent run. In the web console, a credential
-  read that shows the secret value (for example `vault.kv.read`) waits
-  for a second person.
+- MEHO shows a secret value only on a page of the web console, to a
+  person who signed in again at most 5 minutes before. A call that asks
+  to show hidden values (`reveal_secret`) from a person's token, a
+  service account or an agent is refused and does not run, also in a
+  hosted agent run. An agent login and a service login never get a
+  value. In the web console, whether a person must approve first follows
+  from the risk level of the call. See
+  [Where MEHO shows a secret value](../can-do/hidden-secrets.md#where-meho-shows-a-secret-value).
 - A read that hides every value follows the normal rules.
 - Who may approve which request is in
   [Who may approve](approvals-and-break-glass.md#who-may-approve).

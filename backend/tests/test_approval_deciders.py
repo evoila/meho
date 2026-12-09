@@ -31,6 +31,7 @@ from meho_backplane.operations.approval_deciders import deciders_of
 from meho_backplane.operations.approval_queue import (
     ROLE_FLOOR_RULE,
     ApprovePolicy,
+    approval_relation,
     second_person_relation,
     tenant_role_of,
 )
@@ -203,6 +204,16 @@ def test_the_relation_of_a_second_person_reads_only_the_request() -> None:
     assert second_person_relation(_request(kind="agent")) == "unknown_requester"
     behind = [{"sub": "ann", "why": "registered"}]
     assert second_person_relation(_request(kind="agent", people_behind=behind)) == "any_agent"
+
+
+@pytest.mark.parametrize("kind", ["user", "agent", "service", "runner"])
+@pytest.mark.parametrize("behind", [None, [], [{"sub": "ann", "why": "registered"}]])
+def test_the_relation_of_a_second_person_is_the_one_the_approve_works_out(
+    kind: str, behind: list[dict[str, str]] | None
+) -> None:
+    """A login that did not ask and is not behind the request gets the same relation."""
+    request = _request(kind=kind, people_behind=behind)
+    assert second_person_relation(request) == approval_relation("a-second-person", request)
 
 
 def test_the_roles_in_words() -> None:

@@ -5060,10 +5060,13 @@ def approval_relation(sub: str, request: ApprovalRequest) -> Relation:
     """
     if sub == request.principal_sub:
         return "own"
-    relation = second_person_relation(request)
-    if relation != "unknown_requester" and is_person_behind(sub, request.people_behind):
+    if people_behind_unknown(request.principal_kind, request.people_behind):
+        return "unknown_requester"
+    if is_person_behind(sub, request.people_behind):
         return "own_agent"
-    return relation
+    if request.principal_kind in _MACHINE_KINDS:
+        return "any_agent"
+    return "other_person"
 
 
 _MACHINE_KINDS: Final[frozenset[str]] = frozenset(

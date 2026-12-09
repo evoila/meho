@@ -32,7 +32,9 @@
 
   Context:
     work_ref, steps (list of {step, request, safety_level, outcome, detail,
-    right (ApproveRight | None), self_approval (str | None)}),
+    right (ApproveRight | None), self_approval (str | None),
+    requester_runs (str | None: set when approving the step runs nothing;
+    it says what the person who asked does to run it)}),
     total, pending, started, warnings, waiting, waiting_context, stopped,
     next_refused (a step | None), unseen (list of steps),
     sign_in_url (str | None), approved_now,
@@ -66,13 +68,15 @@
     {% if not started %}
       <p class="mt-2 text-sm text-muted">
         MEHO approves the pending steps one by one, oldest first. Each approval
-        runs the operation at once, with one exception: a step that shows
-        hidden values to the requester. Approving it runs nothing. It runs
-        once, when the person who asked {{ show_value_step }}. MEHO goes on
-        only when the run was OK, or after such a step that only reads. It
-        stops at the first step that fails or is refused, and at such a step
-        that changes something. At a dangerous or destructive step it waits
-        and asks you first.
+        runs the operation at once, with two exceptions. Approving such a
+        step runs nothing. A step that shows hidden values to the requester
+        runs once, when the person who asked {{ show_value_step }}. A step
+        whose answer only the caller gets (for example the export of a secret
+        handoff) runs once, when the person who asked sends the call once
+        more. MEHO goes on only when the run was OK, or after such a step
+        that only reads. It stops at the first step that fails or is refused,
+        and at such a step that changes something. At a dangerous or
+        destructive step it waits and asks you first.
       </p>
     {% endif %}
 
@@ -174,7 +178,7 @@
         <div class="min-w-0">
           <p class="font-semibold">
             Step {{ waiting.step }} of {{ total }} is {{ waiting.safety_level }}.
-            {% if waiting.request.reveal_secret %}Approving it runs nothing. It runs once, when the person who asked {{ show_value_step }}.{% else %}Approving it runs it at once.{% endif %}
+            {% if waiting.requester_runs %}Approving it runs nothing. It runs once, when {{ waiting.requester_runs }}.{% else %}Approving it runs it at once.{% endif %}
           </p>
           {% if waiting_context.summary %}
             <p class="[overflow-wrap:anywhere]">{{ waiting_context.summary }}</p>

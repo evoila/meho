@@ -708,4 +708,6 @@ def _project_step(step: _Step, operations: dict[tuple[str, str], OperationRef]) 
         "right": step.right,
         "self_approval": step.self_approval,
         "step_request_id": str(step.step_request_id) if step.step_request_id else None,
+        # Set when approving the step runs nothing: who runs it, and how.
+        "requester_runs": _requester_runs(step.row) if waits_for_requester(step.row) else None,
     }

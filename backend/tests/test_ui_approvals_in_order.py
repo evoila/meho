@@ -43,8 +43,13 @@ from meho_backplane.db.models import (
     ApprovalRequest,
     ApprovalRequestStatus,
 )
+from meho_backplane.operations._secret_values import has_caller_only_fields
 from meho_backplane.operations.approval_rights import WEB_APPROVAL_HINT
-from meho_backplane.operations.approved_reveal import SHOW_VALUE_STEP, WAITING_FOR_REQUESTER
+from meho_backplane.operations.approved_reveal import (
+    SHOW_VALUE_STEP,
+    WAITING_FOR_REQUESTER,
+    waits_for_requester,
+)
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRF_HEADER_NAME
 from meho_backplane.ui.routes.approvals import in_order
@@ -872,11 +877,15 @@ def test_rerun_skips_only_steps_that_ran_ok() -> None:
 
 
 def _fake_reveal_resume() -> AsyncMock:
-    """Stand in for the approve of a reveal: nothing runs; the requester gets the value later."""
+    """Stand in for the approve of a request that waits for the person who asked.
+
+    Nothing runs: the person who asked runs it later (a reveal, or a call
+    whose answer only the caller gets).
+    """
     plain = _fake_resume(failing_ops=set())
 
     async def _run(*, operator: Any, request: ApprovalRequest, params: Any) -> SimpleNamespace:
-        if request.reveal_secret:
+        if waits_for_requester(request):
             return SimpleNamespace(
                 status=WAITING_FOR_REQUESTER, op_id=request.op_id, result=None, error=None
             )
@@ -916,10 +925,7 @@ def test_the_question_at_a_dangerous_reveal_step_does_not_say_it_runs_at_once() 
 
     assert 'data-approval-in-order-waiting="1"' in first
     assert "Step 1 of 2 is dangerous." in first
-    assert (
-        f"Approving it runs nothing. It runs once, when the person who asked {SHOW_VALUE_STEP}."
-        in first
-    )
+    assert f"Approving it runs nothing. It runs once, when {_value_page_step(s1)}." in first
     assert "Approving it runs it at once." not in first
 
     # A dangerous step that shows no hidden values keeps its sentence.
@@ -927,6 +933,38 @@ def test_the_question_at_a_dangerous_reveal_step_does_not_say_it_runs_at_once() 
 
     assert 'data-approval-in-order-waiting="2"' in second
     assert "Approving it runs it at once." in second
+    assert [_request_status(r) for r in (s1, s2)] == ["approved", "pending"]
+
+
+def test_the_question_at_a_dangerous_handoff_export_says_who_runs_it() -> None:
+    """Approving the export of a secret handoff runs nothing: the person who
+    asked sends the call once more. The question says so, like the question
+    of a step that shows hidden values (the test above)."""
+    assert has_caller_only_fields("secret.handoff.export")
+    session_id = _session()
+    s1 = _seed(1, "dangerous", op_id="secret.handoff.export")
+    s2 = _seed(2, "caution")
+    resume = _fake_reveal_resume()
+
+    first = html.unescape(_post(session_id, resume).text)
+
+    assert 'data-approval-in-order-waiting="1"' in first
+    assert "Step 1 of 2 is dangerous." in first
+    assert (
+        "Approving it runs nothing. It runs once, when the person who asked "
+        "sends the call once more."
+    ) in first
+    assert "Approving it runs it at once." not in first
+    # The export shows no hidden value, so the question names no value page.
+    assert "/ui/secret-values/" not in first
+    assert [_request_status(r) for r in (s1, s2)] == ["pending", "pending"]
+
+    # The yes approves the export and runs nothing. The export changes
+    # something when it runs, so the step after it waits.
+    second = html.unescape(_post(session_id, resume, confirm_id=str(s1)).text)
+
+    assert 'data-approval-in-order-stopped="1"' in second
+    assert "it runs when the person who asked sends the call once more." in second
     assert [_request_status(r) for r in (s1, s2)] == ["approved", "pending"]
 
 

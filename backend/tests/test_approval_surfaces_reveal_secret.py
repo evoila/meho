@@ -255,9 +255,11 @@ def test_in_order_window_marks_only_the_reveal_step() -> None:
     # The text above the list does not say that every approval runs at once.
     opening = _one_line(page)
     assert (
-        "Each approval runs the operation at once, with one exception: a step that shows "
-        "hidden values to the requester. Approving it runs nothing. It runs once, when the "
-        f"person who asked {SHOW_VALUE_STEP}."
+        "Each approval runs the operation at once, with two exceptions. Approving such a "
+        "step runs nothing. A step that shows hidden values to the requester runs once, "
+        f"when the person who asked {SHOW_VALUE_STEP}. A step whose answer only the caller "
+        "gets (for example the export of a secret handoff) runs once, when the person who "
+        "asked sends the call once more."
     ) in opening
     assert "Each approval runs the operation at once. MEHO goes on" not in opening
 

@@ -137,6 +137,7 @@ from meho_backplane.operations._search_typed_first import (
     search_raw_block,
     typed_only_for_caller,
 )
+from meho_backplane.operations._secret_values import asks_reveal
 from meho_backplane.operations._target_connector_limit import allowed_connectors_var
 from meho_backplane.operations.addon_orchestration import (
     bound_parent_linkage,
@@ -2127,6 +2128,8 @@ async def _service_may_read_targets(operator: Operator, target_ids: set[uuid.UUI
 async def preview_operation(
     operator: Operator,
     arguments: dict[str, Any],
+    *,
+    console_value_page: bool = False,
 ) -> dict[str, Any]:
     """Resolve an op + params to the literal would-be HTTP request, without sending.
 
@@ -2159,13 +2162,37 @@ async def preview_operation(
     #3500: shares ``call_operation``'s per-principal dispatch rate limit —
     a burst over the per-minute cap is rejected with a structured
     ``rate_limited`` envelope before any target resolution.
+
+    A preview with ``reveal_secret: true`` in ``params`` gets the answer of
+    the call, in the call's order of checks: the per-minute limit counts the
+    preview as one request where the call counts, after the params check.
+    Outside a value page of the web console it ends with the
+    refusal of :mod:`~meho_backplane.operations.reveal_console_only`.
+    *console_value_page* is ``True`` only from the Operations page of the
+    web console. It is an argument of this one preview, never a field of
+    ``arguments``.
     """
-    rate_limited = await rate_limited_read_envelope(operator)
-    if rate_limited is not None:
-        return rate_limited
     connector_id = arguments["connector_id"]
     op_id = arguments["op_id"]
     params: dict[str, Any] = arguments.get("params") or {}
+    if not asks_reveal(params):
+        rate_limited = await rate_limited_read_envelope(operator)
+        if rate_limited is not None:
+            return rate_limited
+    else:
+        # The order of the call: its first check here, and the per-minute
+        # limit after the params check (``stop_before_gate``).
+        refusal = refuse_undeliverable_receipt(
+            op_id, get_settings().result_complete_response_wire_max_bytes
+        )
+        if refusal is not None:
+            return {
+                "status": "error",
+                "op_id": op_id,
+                "connector_id": connector_id,
+                "error": refusal.error,
+                "extras": dict(refusal.extras),
+            }
 
     # #136: same target-resolution-rides-the-envelope contract as ``call``.
     # ``bind_audit_target=False`` — a preview writes no audit row, so there is
@@ -2182,6 +2209,7 @@ async def preview_operation(
         op_id=op_id,
         target=resolved_target,
         params=params,
+        console_value_page=console_value_page,
     )
     # A call the policy refuses gets no topology note: no dependent names, no health.
     # The note needs read access to the target, and to every target of the

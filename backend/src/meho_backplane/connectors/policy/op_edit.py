@@ -3,9 +3,9 @@
 
 """``policy.op_edit`` and ``policy.op_remove_override``: change how one operation waits.
 
-With the ``CUSTOM_POLICY`` switch on, an edit of an operation's risk level
-or approval (``safety_level`` / ``requires_approval``), and the removal of
-such an edit (an override), is a change of the policy. The REST routes,
+An edit of an operation's risk level or approval (``safety_level`` /
+``requires_approval``), and the removal of such an edit (an override), is
+a change of the policy. The REST routes,
 ``meho connector edit-op`` / ``remove-override`` and the admin MCP tool
 ``meho_connector_edit_op`` ask for it with one of these operations:
 
@@ -28,14 +28,12 @@ such an edit (an override), is a change of the policy. The REST routes,
   ask. When the two differ, the edit checks now refuse it, or the override
   to remove is gone, it rolls back and writes nothing (:data:`POLICY_CHANGED_REFUSAL`).
 
-The operations exist only while ``CUSTOM_POLICY`` is on. With the switch
-off the registrar deletes their rows, and a run refuses
-(:data:`SWITCH_OFF_REFUSAL`).
+The operations are registered on every install.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final
 from uuid import UUID
 
 from meho_backplane.auth.delegation import resolve_actor_sub
@@ -50,12 +48,7 @@ from meho_backplane.operations.secondary_target_policy import (
     approved_requester_sub,
     approved_requester_subject,
 )
-from meho_backplane.operations.typed_register import (
-    register_typed_operation,
-    remove_built_in_operation_rows,
-)
-from meho_backplane.policy.switches import custom_policy_on, custom_policy_on_in_environment
-from meho_backplane.settings import get_settings
+from meho_backplane.operations.typed_register import register_typed_operation
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -72,7 +65,6 @@ __all__ = [
     "POLICY_FIELDS",
     "POLICY_OP_EDIT_OP_ID",
     "POLICY_OP_REMOVE_OVERRIDE_OP_ID",
-    "SWITCH_OFF_REFUSAL",
     "PolicyEditAskRefused",
     "approver_sentence",
     "build_op_edit_preview",
@@ -104,11 +96,6 @@ EDIT_NEEDS_PERSON: Final[str] = (
 
 EDIT_NEEDS_APPROVAL: Final[str] = (
     "This edit runs only after an admin approves it in the web console. Send the edit again."
-)
-
-SWITCH_OFF_REFUSAL: Final[str] = (
-    "The switch CUSTOM_POLICY is off now, so MEHO does not run this edit. Nothing was "
-    "changed. Send the edit again."
 )
 
 POLICY_CHANGED_REFUSAL: Final[str] = (
@@ -197,6 +184,15 @@ EDIT_PARAMETER_SCHEMA: Final[dict[str, Any]] = {
             "description": "true: refuse an edit that turns approval off or lowers a level.",
         },
     },
+    "examples": [
+        {
+            "connector_id": "<connector-id>",
+            "op_id": "<op-id>",
+            "safety_level": "dangerous",
+            "reason": "<why the level goes up>",
+        },
+        {"connector_id": "<connector-id>", "op_id": "<op-id>", "requires_approval": True},
+    ],
 }
 
 REMOVE_PARAMETER_SCHEMA: Final[dict[str, Any]] = {
@@ -212,6 +208,15 @@ REMOVE_PARAMETER_SCHEMA: Final[dict[str, Any]] = {
         },
         "reason": _REASON_FIELD,
     },
+    "examples": [
+        {"connector_id": "<connector-id>", "op_id": "<op-id>"},
+        {
+            "connector_id": "<connector-id>",
+            "op_id": "<op-id>",
+            "override_tenant_id": "<tenant-id>",
+            "reason": "<why the change goes>",
+        },
+    ],
 }
 
 _RESPONSE_SCHEMA: Final[dict[str, Any]] = {
@@ -486,8 +491,6 @@ def _check_who_runs(operator: Operator, params: dict[str, Any], op_id: str) -> d
     After an approval, the card's record of who asked is checked again,
     also when the person who asked clicks.
     """
-    if not custom_policy_on(get_settings()):
-        raise ValueError(SWITCH_OFF_REFUSAL)
     requester = approved_requester_sub()
     refusal = None if requester is None else _requester_refusal_at_run()
     if requester is None or requester == operator.sub:
@@ -595,88 +598,74 @@ async def policy_op_remove_override(
     return {"connector_id": params["connector_id"], "op_id": params["op_id"]}
 
 
+_RULES_TEXT: Final[str] = (
+    " A change of the policy: it waits until an admin approves it in the web console. "
+    "Only a person asks for it."
+)
+_EDIT_SUMMARY: Final[str] = "Raise the risk level of an operation, or change its approval."
+_REMOVE_SUMMARY: Final[str] = "Remove a change of the risk level or approval of an operation."
+
+
 async def register_policy_op_edit_operations(
     *,
     embedding_service: EmbeddingService | None = None,
 ) -> None:
-    """Upsert both operations; delete their rows while ``CUSTOM_POLICY`` is off."""
-    op_ids = (POLICY_OP_EDIT_OP_ID, POLICY_OP_REMOVE_OVERRIDE_OP_ID)
-    if not custom_policy_on_in_environment():
-        await remove_built_in_operation_rows(
-            product="policy", version="1.x", impl_id="policy-registry", op_ids=op_ids
-        )
-        return
-    rows: tuple[
-        tuple[str, Any, str, dict[str, Any], Literal["change"], bool, bool, bool, bool, bool], ...
-    ] = (
-        (
-            POLICY_OP_EDIT_OP_ID,
-            policy_op_edit,
-            "Raise the risk level of an operation, or change its approval.",
-            EDIT_PARAMETER_SCHEMA,
-            # An edit replaces an earlier change of the same operation, and it
-            # can take away the wait for approval.
-            "change",
-            True,
-            False,
-            False,
-            True,
-            False,
-        ),
-        (
-            POLICY_OP_REMOVE_OVERRIDE_OP_ID,
-            policy_op_remove_override,
-            "Remove a change of the risk level or approval of an operation.",
-            REMOVE_PARAMETER_SCHEMA,
-            # A removed change can be made again with policy.op_edit, and its
-            # removal can take away a wait for approval.
-            "change",
-            True,
-            False,
-            False,
-            True,
-            False,
-        ),
+    """Upsert both operations."""
+    # An edit replaces an earlier change of the same operation, and it can
+    # take away the wait for approval.
+    await register_typed_operation(
+        product="policy",
+        version="1.x",
+        impl_id="policy-registry",
+        op_id=POLICY_OP_EDIT_OP_ID,
+        handler=policy_op_edit,
+        group_key=GROUP_KEY,
+        when_to_use=GROUP_WHEN_TO_USE,
+        summary=_EDIT_SUMMARY,
+        description=_EDIT_SUMMARY + _RULES_TEXT,
+        parameter_schema=EDIT_PARAMETER_SCHEMA,
+        response_schema=_RESPONSE_SCHEMA,
+        tags=["policy", "write", "rights"],
+        safety_level="dangerous",
+        requires_approval=True,
+        changes_rights=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
+        credential="none",
+        caller_address=False,
+        llm_instructions=_LLM_INSTRUCTIONS,
+        embedding_service=embedding_service,
     )
-    for (
-        op_id,
-        handler,
-        summary,
-        schema,
-        effect,
-        deletes,
-        cannot_be_undone,
-        runs_caller_code,
-        turns_off_safeguard,
-        interrupts_service,
-    ) in rows:
-        await register_typed_operation(
-            product="policy",
-            version="1.x",
-            impl_id="policy-registry",
-            op_id=op_id,
-            handler=handler,
-            group_key=GROUP_KEY,
-            when_to_use=GROUP_WHEN_TO_USE,
-            summary=summary,
-            description=(
-                f"{summary} A change of the policy: it waits until an admin approves it "
-                "in the web console. Only a person asks for it."
-            ),
-            parameter_schema=schema,
-            response_schema=_RESPONSE_SCHEMA,
-            tags=["policy", "write", "rights"],
-            safety_level="dangerous",
-            requires_approval=True,
-            changes_rights=True,
-            effect=effect,
-            deletes=deletes,
-            cannot_be_undone=cannot_be_undone,
-            runs_caller_code=runs_caller_code,
-            turns_off_safeguard=turns_off_safeguard,
-            interrupts_service=interrupts_service,
-            credential="none",
-            caller_address=False,
-            llm_instructions=_LLM_INSTRUCTIONS,
-            embedding_service=embedding_service,
-        )
+    # A removed change can be made again with policy.op_edit, and its removal
+    # can take away a wait for approval.
+    await register_typed_operation(
+        product="policy",
+        version="1.x",
+        impl_id="policy-registry",
+        op_id=POLICY_OP_REMOVE_OVERRIDE_OP_ID,
+        handler=policy_op_remove_override,
+        group_key=GROUP_KEY,
+        when_to_use=GROUP_WHEN_TO_USE,
+        summary=_REMOVE_SUMMARY,
+        description=_REMOVE_SUMMARY + _RULES_TEXT,
+        parameter_schema=REMOVE_PARAMETER_SCHEMA,
+        response_schema=_RESPONSE_SCHEMA,
+        tags=["policy", "write", "rights"],
+        safety_level="dangerous",
+        requires_approval=True,
+        changes_rights=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
+        credential="none",
+        caller_address=False,
+        llm_instructions=_LLM_INSTRUCTIONS,
+        embedding_service=embedding_service,
+    )

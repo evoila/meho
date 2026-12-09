@@ -565,9 +565,7 @@ async def test_routing_on_and_classification_off_warns_on_a_category_entry() -> 
     assert await _import_warnings() == [
         f"`routing[0]` matches on `category`: {CATEGORY_WITHOUT_CLASSIFICATION}"
     ]
-    ready = build_features_block(get_settings())["policy"]
-    assert ready["approver_routing"] is True
-    assert ready["notes"] == [CATEGORY_WITHOUT_CLASSIFICATION]
+    assert "policy" not in build_features_block(get_settings())
 
 
 @pytest.mark.asyncio
@@ -584,9 +582,7 @@ async def test_no_category_warning_unless_routing_on_and_classification_off(
     get_settings.cache_clear()
 
     assert await _import_warnings() == []
-    ready = build_features_block(get_settings())["policy"]
-    assert ready["approver_routing"] is routing
-    assert ready["notes"] == []
+    assert "policy" not in build_features_block(get_settings())
 
 
 # ---------------------------------------------------------------------------

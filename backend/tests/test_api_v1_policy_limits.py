@@ -307,7 +307,13 @@ def test_each_refused_key_in_each_form_is_one_sentence(client: TestClient, scope
                     resp = _post(client, path, token, content, scope=scope, **extra)
                     assert resp.status_code == 200, resp.text
                     assert resp.json()["ok"] is False
-                    assert resp.json()["mistakes"] == [_not_read(name)]
+                    (mistake,) = resp.json()["mistakes"]
+                    if name == "risk_levels":
+                        # The import reads this part to compare it (policy/risk_levels.py).
+                        assert mistake != _not_read(name)
+                        assert "`risk_levels" in mistake
+                    else:
+                        assert mistake == _not_read(name)
                     assert "example-value-7" not in resp.text
                     answers += 1
     assert answers == 5 * 4 * 2
@@ -409,7 +415,7 @@ def test_the_five_keys_are_refused_whatever_the_environment_and_limits_is_accept
                     assert resp.json()["mistakes"] == []
                 elif name == "agents":
                     assert resp.json()["mistakes"] == [AGENTS_IN_INSTALL_FILE]
-                elif name == "risk_levels" and environment == "true":
+                elif name == "risk_levels":
                     assert resp.json()["mistakes"] == [_RISK_LEVELS_NOT_A_LIST]
                 else:
                     assert resp.json()["mistakes"] == [_not_read(name)]

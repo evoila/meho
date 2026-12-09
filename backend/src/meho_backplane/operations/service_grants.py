@@ -1448,6 +1448,7 @@ class ServicePrincipalGrantService:
         principal_sub: str | None = None,
         include_revoked: bool = False,
         include_expired: bool = True,
+        include_delete_grants: bool = True,
         limit: int = DEFAULT_LIST_LIMIT,
         offset: int = 0,
     ) -> list[ServiceGrantRead]:
@@ -1461,7 +1462,9 @@ class ServicePrincipalGrantService:
         :func:`classify_orphaned_grants`). In sandbox mode the list also
         holds the delete grants (``delete_grant=True``), merged newest-first
         with the ordinary grants; with the mode off the delete-grant table
-        is never read.
+        is never read. ``include_delete_grants=False`` leaves the delete
+        grants out before the page is cut, so *limit* and *offset* count
+        only ordinary grants (the grants page of the web console).
         """
         if limit < 0:
             raise ValueError(f"limit must be >= 0; got {limit}")
@@ -1473,7 +1476,8 @@ class ServicePrincipalGrantService:
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:
             entries: list[ServiceGrantRead] = []
-            for model in _grant_models():
+            models = _grant_models() if include_delete_grants else (ServicePrincipalGrant,)
+            for model in models:
                 stmt = (
                     select(model)
                     .where(model.tenant_id == tenant_id)

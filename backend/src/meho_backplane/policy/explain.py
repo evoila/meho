@@ -44,7 +44,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, Final, Literal
+from typing import Any, Final
 from uuid import UUID
 
 import structlog
@@ -88,7 +88,6 @@ from meho_backplane.policy.routing import (
 from meho_backplane.policy.routing import today_kinds as _today_kinds
 from meho_backplane.policy.routing_floor import CATEGORY_NOT_STORED, install_floor
 from meho_backplane.policy.service import builtin_install_document
-from meho_backplane.policy.shadow import shadow_enabled
 from meho_backplane.policy.stamp import forget_rule, keep_preview_rule, preview_rule_level
 from meho_backplane.policy.store import (
     _documents,
@@ -295,14 +294,9 @@ def _classification_view(
 # ---------------------------------------------------------------------------
 
 
-def _engine() -> Literal["off", "shadow"]:
-    return "shadow" if shadow_enabled() else "off"
-
-
 def _error(envelope: Mapping[str, Any], *, connector_id: str, op_id: str) -> PolicyExplainResponse:
     return PolicyExplainResponse(
         status="error",
-        engine=_engine(),
         connector_id=str(envelope.get("connector_id") or connector_id),
         op_id=op_id,
         error=str(envelope.get("error") or "The operation could not be resolved."),
@@ -472,7 +466,6 @@ async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
         )
     return PolicyExplainResponse(
         status="ok",
-        engine=_engine(),
         connector_id=connector_id,
         op_id=descriptor.op_id,
         target=question.target,
@@ -590,7 +583,6 @@ async def explain_request(*, tenant_id: UUID, request_id: UUID) -> PolicyExplain
         )
     return PolicyExplainResponse(
         status="ok",
-        engine=_engine(),
         connector_id=stored.connector_id,
         op_id=stored.op_id,
         request=stored,

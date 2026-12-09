@@ -935,23 +935,25 @@ async def test_explain_with_a_file_decides_the_steps_with_the_file(
 
 
 # ---------------------------------------------------------------------------
-# One rule for a preview: its fields and its audit row
+# One rule for a preview: its audit row names it, the answer has no rule field
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("stored_policy")
-async def test_the_preview_fields_and_the_audit_row_name_the_same_rule(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("old_switch", [None, "POLICY_ENGINE_SHADOW"])
+async def test_the_audit_row_of_a_preview_names_the_rule_and_the_answer_has_no_rule_field(
+    monkeypatch: pytest.MonkeyPatch, old_switch: str | None
 ) -> None:
-    """The operation's own gate runs it; its write step waits: both name the step's rule."""
-    monkeypatch.setenv("POLICY_ENGINE_SHADOW", "true")
+    """The operation's own gate runs it; its write step waits: the row names the step's rule."""
+    if old_switch is not None:
+        monkeypatch.setenv(old_switch, "true")
     get_settings.cache_clear()
     await _register_pack(_PACK, "safe", _op_id("caution"))
     async with service_client() as client:
         token = _token(client[1], "personal_agent", "Operator")
         preview = await _post(client, "/api/v1/operations/preview", token, _body(_PACK))
     assert preview["policy_verdict"] == "needs-approval", preview
-    rule = preview["policy_rule"]
-    assert f"{rule['source']}:{rule['rule_id']}" == "model:above_limit_waits"
+    assert "policy_rule" not in preview
+    assert "approvers" not in preview
     assert await _preview_rows() == [("model:above_limit_waits", "personal_agent")]

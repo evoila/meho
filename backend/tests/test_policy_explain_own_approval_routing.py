@@ -173,7 +173,7 @@ def test_a_part_without_a_text_without_the_place_never_shows_the_place(
 ) -> None:
     switches(monkeypatch, CUSTOM_POLICY="true")
     part = _parts_with_a_place()[built]
-    answer = PolicyExplainResponse(status="ok", engine="off", answer="wait", own_approval=part)
+    answer = PolicyExplainResponse(status="ok", answer="wait", own_approval=part)
     monkeypatch.setattr(policy_api, "_explain", AsyncMock(return_value=answer))
     key = make_rsa_keypair(f"kid-ownappr-place-{built}")
     found = {}

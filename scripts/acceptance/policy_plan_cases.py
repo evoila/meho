@@ -156,6 +156,12 @@ def _approvers(plan: dict[str, Any], level: str, relation: str) -> list[str]:
 
 
 def _expect(plan: dict[str, Any], level: str, caller: str, answer: str) -> dict[str, Any]:
+    """What MEHO must answer for one cell.
+
+    ``approvers`` is for a way in that shows who may approve: explain. A
+    preview answer has no such list, so the runner expects none on a
+    preview line.
+    """
     expect: dict[str, Any] = {
         "answer": answer,
         "rule": _rule_of(level, caller, answer),

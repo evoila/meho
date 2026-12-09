@@ -184,9 +184,6 @@ class PolicyExplainResponse(_Frozen):
     """
 
     status: Literal["ok", "error"]
-    engine: Literal["off", "shadow"] = Field(
-        description="off: the evaluator does not run. shadow: it runs, but today's checks decide."
-    )
     connector_id: str | None = None
     op_id: str | None = None
     target: str | None = None

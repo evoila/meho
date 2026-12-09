@@ -48,8 +48,9 @@ AI tools and agents never approve. Approve and reject have no MCP tool.
 !!! note "No break-glass switch since release 0.50"
 
     One approve rule decides who may approve. The switch
-    `config.approvalAllowSelfApproval` (`APPROVAL_ALLOW_SELF_APPROVAL`)
-    no longer changes who may approve. An Operator approves their own
+    `APPROVAL_ALLOW_SELF_APPROVAL`
+    no longer changes who may approve, and the Helm chart no longer has
+    the key `config.approvalAllowSelfApproval`. An Operator approves their own
     `safe`, `caution` and `dangerous` change; an Admin also their own
     `destructive` change.
 
@@ -512,8 +513,9 @@ still approve their own request.
 
 ### No break-glass flag since release 0.50
 
-The flag `config.approvalAllowSelfApproval`
-(`APPROVAL_ALLOW_SELF_APPROVAL`) no longer changes who may approve. The
+The flag `APPROVAL_ALLOW_SELF_APPROVAL` no longer changes who may approve,
+and the Helm chart no longer has the key
+`config.approvalAllowSelfApproval`. The
 approve rule above lets one person approve their own change.
 
 ## A segregated approver

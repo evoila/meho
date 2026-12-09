@@ -5292,7 +5292,7 @@
           "operations"
         ],
         "summary": "Get Governed Subops",
-        "description": "List the governed child ops a composite may dispatch (#3349).\n\nThe supported way to assemble a composite's standing-grant set without\nreading the connector's ``_SUB_OPS_*`` manifests in source: because child\ngating consults the grant plane on the **child** op id with no\nparent\u2192child inheritance, each governed child needs its own grant. Each\nentry carries a best-effort ``safety_level`` and a ``grantable`` flag;\ndelete-shaped rollback / delete legs are flagged un-grantable (with the\nrefusal reason) so the operator knows a partial failure still needs a\nhuman. ``404`` when *op_id* declares no governed child surface (a\nnon-composite op, or a composite whose children dispatch inline).\nRole: ``operator`` \u2014 the same role that creates grants.",
+        "description": "List the governed child ops a composite may dispatch (#3349).\n\nThe supported way to assemble a composite's standing-grant set without\nreading the connector's ``_SUB_OPS_*`` manifests in source: because child\ngating consults the grant plane on the **child** op id with no\nparent\u2192child inheritance, each governed child needs its own grant. Each\nentry carries a best-effort ``safety_level`` and a ``grantable`` flag;\ndelete-shaped rollback / delete legs are flagged un-grantable (with the\nrefusal reason) so the operator knows a partial failure still needs a\nhuman. ``404`` when *op_id* declares no governed child surface on\n*connector_id* (a non-composite op, or a composite whose children\ndispatch inline). ``422`` without *connector_id*: two connectors can\npublish the same op id, and MEHO does not pick one.\nRole: ``operator`` \u2014 the same role that creates grants.",
         "operationId": "get_governed_subops_api_v1_operations_governed_subops_get",
         "parameters": [
           {
@@ -5314,10 +5314,10 @@
             "schema": {
               "type": "string",
               "nullable": true,
-              "description": "Optional connector-id override for resolving each child's best-effort safety_level; defaults to the connector the composite is registered against.",
+              "description": "Required. The connector of the call, as `meho_connector_list` shows it (for example `vmware-rest-9.0`, or the product name for a connector with no version). Two connectors can publish the same op id: the answer is the step list of this connector. Without it the answer is 422.",
               "title": "Connector Id"
             },
-            "description": "Optional connector-id override for resolving each child's best-effort safety_level; defaults to the connector the composite is registered against."
+            "description": "Required. The connector of the call, as `meho_connector_list` shows it (for example `vmware-rest-9.0`, or the product name for a connector with no version). Two connectors can publish the same op id: the answer is the step list of this connector. Without it the answer is 422."
           },
           {
             "name": "authorization",

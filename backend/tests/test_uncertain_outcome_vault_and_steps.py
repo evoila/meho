@@ -428,7 +428,7 @@ async def test_failed_multi_step_run_with_an_uncertain_step_is_uncertain(
     # The run declares its two steps, so they are on the card of its approval.
     monkeypatch.setitem(
         governed_subops._REGISTRY,
-        _MULTI_OP,
+        (_CONNECTOR_ID, _MULTI_OP),
         GovernedSubopSurface(_CONNECTOR_ID, (_READ_STEP, _CHANGE_STEP)),
     )
 

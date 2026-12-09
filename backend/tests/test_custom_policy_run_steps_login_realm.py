@@ -91,7 +91,7 @@ def _steps_on_the_card(monkeypatch: pytest.MonkeyPatch) -> None:
     """The run declares its steps, so they are on its approval card."""
     monkeypatch.setitem(
         governed_subops._REGISTRY,
-        _RUN_OP,
+        ("keycloak-1.x", _RUN_OP),
         GovernedSubopSurface("keycloak-1.x", (*_KEYCLOAK_STEPS, _SECRET_MOVE)),
     )
 

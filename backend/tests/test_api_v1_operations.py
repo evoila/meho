@@ -1677,7 +1677,7 @@ def test_governed_subops_lists_children_and_flags_rollback(
         response = client.get(
             "/api/v1/operations/governed-subops",
             headers=headers,
-            params={"op_id": "vmware.composite.vm.create"},
+            params={"op_id": "vmware.composite.vm.create", "connector_id": "vault-1.x"},
         )
     assert response.status_code == 200, response.text
     body = response.json()
@@ -1703,7 +1703,43 @@ def test_governed_subops_404_for_unregistered_op(
         response = client.get(
             "/api/v1/operations/governed-subops",
             headers=headers,
-            params={"op_id": "vmware.composite.does.not.exist"},
+            params={"op_id": "vmware.composite.does.not.exist", "connector_id": "vault-1.x"},
+        )
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"]["reason"] == "no_governed_subops"
+
+
+def test_governed_subops_needs_the_connector_of_the_call(
+    client: TestClient, _governed_subop_registry: None
+) -> None:
+    """Without connector_id the route answers 422 with a sentence that says what to send."""
+    key = make_rsa_keypair("kid-gsub3")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        headers = {"Authorization": f"Bearer {_operator_token(key)}"}
+        response = client.get(
+            "/api/v1/operations/governed-subops",
+            headers=headers,
+            params={"op_id": "vmware.composite.vm.create"},
+        )
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail["reason"] == "connector_id_required"
+    assert detail["message"].startswith("Send connector_id: the connector of the call")
+
+
+def test_governed_subops_of_another_connector_are_not_shown(
+    client: TestClient, _governed_subop_registry: None
+) -> None:
+    """The list of one connector never answers for another connector with the same op id."""
+    key = make_rsa_keypair("kid-gsub4")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        headers = {"Authorization": f"Bearer {_operator_token(key)}"}
+        response = client.get(
+            "/api/v1/operations/governed-subops",
+            headers=headers,
+            params={"op_id": "vmware.composite.vm.create", "connector_id": "vault-2.x"},
         )
     assert response.status_code == 404, response.text
     assert response.json()["detail"]["reason"] == "no_governed_subops"

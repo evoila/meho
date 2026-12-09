@@ -478,7 +478,7 @@ async def test_the_pre_check_of_a_step_says_both_realm_cases_in_one_line(
     del keycloak
     monkeypatch.setitem(
         governed_subops._REGISTRY,
-        _ONBOARD,
+        (_CONNECTOR, _ONBOARD),
         governed_subops.GovernedSubopSurface(connector_id=_CONNECTOR, sub_op_ids=(_STEP,)),
     )
     for realm in ("normal_realm", "master"):
@@ -685,7 +685,7 @@ async def test_a_check_with_no_params_says_both_realm_cases_when_a_grant_would_c
     del keycloak
     monkeypatch.setitem(
         governed_subops._REGISTRY,
-        _ONBOARD,
+        (_CONNECTOR, _ONBOARD),
         governed_subops.GovernedSubopSurface(connector_id=_CONNECTOR, sub_op_ids=(_STEP,)),
     )
     await _seed_target("kc-normal-realm", _REALMS["normal_realm"][0], lowered=True)

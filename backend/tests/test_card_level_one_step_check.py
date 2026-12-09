@@ -36,13 +36,13 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict, TenantPolicy
 from meho_backplane.op_classes import declare_per_call_approval
-from meho_backplane.operations import dispatch
+from meho_backplane.operations import dispatch, governed_subops
 from meho_backplane.operations._preview_steps import preview_step_verdict
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations.approval_queue import ApprovalError
 from meho_backplane.operations.call_level import call_level
 from meho_backplane.operations.composite import enforce_subop_policy
-from meho_backplane.operations.governed_subops import register_governed_subops
+from meho_backplane.operations.governed_subops import GovernedSubopSurface, register_governed_subops
 from meho_backplane.operations.typed_register import register_composite_operation
 from meho_backplane.operations.write_steps import (
     WRITE_STEP_LEVEL,
@@ -192,6 +192,21 @@ async def _two_connectors(stub: AsyncMock, order: tuple[str, str]) -> None:
         await _add_step_row(product, "caution")
 
 
+def _list_on_the_other_connector(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The list of the run on ``cardpack`` names its step on ``sidepack``.
+
+    A list is looked up by the connector of the call. Its own connector
+    field says where the steps run. A connector registers a list only for
+    itself (``register_governed_subops`` names one connector), so the test
+    writes this list into the register directly.
+    """
+    monkeypatch.setitem(
+        governed_subops._REGISTRY,
+        (g._CONNECTOR, _RUN),
+        GovernedSubopSurface(g._OTHER_CONNECTOR, (_STEP,)),
+    )
+
+
 _ORDERS = pytest.mark.parametrize(
     "order", [("cardpack", "sidepack"), ("sidepack", "cardpack")], ids=["marked-last", "marked-1st"]
 )
@@ -288,9 +303,7 @@ async def test_the_card_says_the_highest_level_of_the_rows_the_step_check_reads(
     """
     monkeypatch.setenv("CUSTOM_POLICY", "true")
     get_settings.cache_clear()
-    register_governed_subops(
-        composite_op_id=_RUN, connector_id=g._OTHER_CONNECTOR, sub_op_ids=(_STEP,)
-    )
+    _list_on_the_other_connector(monkeypatch)
     await _register_run(stub_embedding_service, "cardpack", steps_on="sidepack")
     await _add_step_row("sidepack", built_in)
     await _add_step_row("sidepack", "caution", g._TENANT)
@@ -367,13 +380,11 @@ async def test_a_policy_rule_that_raises_a_step_with_no_stored_row_raises_the_ca
     [("sidepack", "model:always_waits"), ("cardpack", "model:waits_for_person")],
 )
 async def test_the_preview_checks_a_step_on_the_connector_its_list_names(
-    stub_embedding_service: AsyncMock, marked_on: str, rule: str
+    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock, marked_on: str, rule: str
 ) -> None:
     """The run is on ``cardpack``; its list names the step on ``sidepack``."""
     declare_per_call_approval([_STEP], product=marked_on, impl_id=marked_on)
-    register_governed_subops(
-        composite_op_id=_RUN, connector_id=g._OTHER_CONNECTOR, sub_op_ids=(_STEP,)
-    )
+    _list_on_the_other_connector(monkeypatch)
     await _register_run(stub_embedding_service, "cardpack", steps_on="sidepack")
     for product in _CONNECTORS:
         await _add_step_row(product, "caution")
@@ -393,13 +404,11 @@ async def test_the_preview_checks_a_step_on_the_connector_its_list_names(
 
 
 async def test_the_preview_says_a_step_waits_when_only_its_own_connector_marks_it(
-    stub_embedding_service: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
 ) -> None:
     """The run itself runs at once for the person; the step on ``sidepack`` waits."""
     declare_per_call_approval([_STEP], product="sidepack", impl_id="sidepack")
-    register_governed_subops(
-        composite_op_id=_RUN, connector_id=g._OTHER_CONNECTOR, sub_op_ids=(_STEP,)
-    )
+    _list_on_the_other_connector(monkeypatch)
     await _register_run(stub_embedding_service, "cardpack", steps_on="sidepack")
     for product in _CONNECTORS:
         await _add_step_row(product, "caution")

@@ -91,15 +91,11 @@ class SubopGrantability(NamedTuple):
     ungrantable_reason: str | None
 
 
-#: Process-wide registry of composite op_id -> its governed child-op surface.
-#: Populated at connector import/registration time.
-_REGISTRY: Final[dict[str, GovernedSubopSurface]] = {}
-
-#: Every registered list, by the connector it names and the composite op id.
-#: Two connectors can publish the same composite op id (two versions of one
-#: product): :data:`_REGISTRY` then holds the list registered last, and this
-#: one holds both.
-_BY_CONNECTOR: Final[dict[tuple[str, str], GovernedSubopSurface]] = {}
+#: Every registered step list, by its connector and the composite op id.
+#: Filled at connector import or registration time. Two connectors can
+#: publish the same composite op id (two versions of one product): each
+#: keeps its own list, and a lookup always names the connector.
+_REGISTRY: Final[dict[tuple[str, str], GovernedSubopSurface]] = {}
 
 
 def register_governed_subops(
@@ -122,44 +118,36 @@ def register_governed_subops(
     # both the REST and vim manifest halves of one composite).
     deduped = tuple(dict.fromkeys(sub_op_ids))
     surface = GovernedSubopSurface(connector_id=connector_id, sub_op_ids=deduped)
-    existing = _REGISTRY.get(composite_op_id)
+    key = (connector_id, composite_op_id)
+    existing = _REGISTRY.get(key)
     if existing is not None and existing != surface:
         _log.warning(
             "governed_subop_surface_reregistered",
             composite_op_id=composite_op_id,
-            previous_connector_id=existing.connector_id,
-            new_connector_id=connector_id,
+            connector_id=connector_id,
         )
-    _REGISTRY[composite_op_id] = surface
-    _BY_CONNECTOR[(connector_id, composite_op_id)] = surface
+    _REGISTRY[key] = surface
 
 
-def governed_subops_for(
-    composite_op_id: str, connector_id: str | None = None
-) -> GovernedSubopSurface | None:
-    """Return the registered governed child-op surface for *composite_op_id*.
+def governed_subops_for(composite_op_id: str, connector_id: str) -> GovernedSubopSurface | None:
+    """Return the step list of *composite_op_id* on *connector_id*, or ``None``.
 
-    *connector_id* is the connector of the call. When two connectors
-    registered a list for the same op id, the list that names the connector
-    of the call counts, in every order of registration. When no list names
-    it (an operation whose steps run on another connector), the list
-    registered last counts, as with no *connector_id*.
+    *connector_id* is the connector of the call, in the form dispatch uses
+    (:func:`~meho_backplane.operations._lookup.connector_key`). Only
+    the list that this connector registered counts, in every order of
+    registration. A list of another connector never stands in for it.
     """
-    surface = _REGISTRY.get(composite_op_id)
-    if surface is None or connector_id is None or surface.connector_id == connector_id:
-        return surface
-    return _BY_CONNECTOR.get((connector_id, composite_op_id), surface)
+    return _REGISTRY.get((connector_id, composite_op_id))
 
 
-def registered_governed_subop_surfaces() -> dict[str, GovernedSubopSurface]:
-    """Return a snapshot copy of the whole registry (keyed by composite op_id)."""
+def registered_governed_subop_surfaces() -> dict[tuple[str, str], GovernedSubopSurface]:
+    """Return a snapshot copy of the whole registry, keyed by (connector id, composite op id)."""
     return dict(_REGISTRY)
 
 
 def reset_governed_subop_registry() -> None:
     """Clear the registry. Test seam only — never called in production."""
     _REGISTRY.clear()
-    _BY_CONNECTOR.clear()
 
 
 #: Composites that declared they have no step MEHO checks on its own.
@@ -188,20 +176,24 @@ def composites_without_declared_steps(composite_op_ids: Iterable[str]) -> list[s
     or declares that it has none with :func:`declare_no_governed_subops`.
     The CI check passes the composites that change something.
     """
+    listed = {op_id for _, op_id in _REGISTRY}
     return sorted(
-        op_id
-        for op_id in set(composite_op_ids)
-        if op_id not in _REGISTRY and op_id not in _NO_STEPS
+        op_id for op_id in set(composite_op_ids) if op_id not in listed and op_id not in _NO_STEPS
     )
 
 
-def steps_declared(composite_op_id: str) -> bool:
+def steps_declared(composite_op_id: str, connector_id: str) -> bool:
     """Say whether *composite_op_id* declared its steps, or declared it has none.
+
+    The step list counts only when *connector_id*, the connector of the
+    call, registered it. The declaration that a composite has no steps
+    (:func:`declare_no_governed_subops`) names an op id only, so it counts
+    for every connector that publishes that op id.
 
     The up-front step check of an agent call refuses a multi-step
     operation that changes something and declared neither (#6298).
     """
-    return composite_op_id in _REGISTRY or composite_op_id in _NO_STEPS
+    return (connector_id, composite_op_id) in _REGISTRY or composite_op_id in _NO_STEPS
 
 
 def classify_subop_grantability(op_id: str) -> SubopGrantability:
@@ -286,9 +278,12 @@ async def build_governed_subops_response(
     *,
     tenant_id: UUID,
     op_id: str,
-    connector_id_override: str | None = None,
+    connector_id: str,
 ) -> GovernedSubopsResponse | None:
-    """Build the discovery view for *op_id*, or ``None`` when none is registered.
+    """Build the discovery view for *op_id* on *connector_id*, or ``None`` when none is registered.
+
+    *connector_id* is the connector of the call: only the list it
+    registered counts, and each step's level is read for that connector.
 
     Enumerates the composite's governed child ops (from the registry, derived
     from the connector's manifests), classifying each: a best-effort
@@ -300,12 +295,11 @@ async def build_governed_subops_response(
     """
     from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 
-    surface = governed_subops_for(op_id)
+    surface = governed_subops_for(op_id, connector_id)
     if surface is None:
         return None
 
-    effective_connector_id = connector_id_override or surface.connector_id
-    product, version, impl_id = parse_connector_id(effective_connector_id)
+    product, version, impl_id = parse_connector_id(connector_id)
 
     subops: list[GovernedSubop] = []
     for child_op_id in surface.sub_op_ids:
@@ -327,6 +321,6 @@ async def build_governed_subops_response(
         )
     return GovernedSubopsResponse(
         op_id=op_id,
-        connector_id=effective_connector_id,
+        connector_id=connector_id,
         governed_subops=subops,
     )

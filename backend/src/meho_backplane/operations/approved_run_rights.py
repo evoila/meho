@@ -334,34 +334,37 @@ async def _rise_covered(run: ApprovedRun, level: str) -> bool:
     return True
 
 
-def card_steps_of(op_id: str, connector_id: str | None = None) -> list[list[str]]:
+def card_steps_of(op_id: str, connector_id: str) -> list[list[str]]:
     """The steps an approval card of *op_id* shows: its declared steps, at every level.
 
     Each step is a ``[connector id, operation id]`` pair. *connector_id* is
     the connector of the call: the list of *op_id* is the one for that
     connector, and the list of a step is the one for the connector that
-    names the step.
+    names the step. Each step is expanded once per connector and op id, so
+    the same step id on two connectors gives the steps of both.
     """
     from meho_backplane.operations.governed_subops import governed_subops_for
 
-    expanded: set[str] = {op_id}
+    expanded: set[tuple[str, str]] = {(connector_id, op_id)}
     found: list[list[str]] = []
-    pending: list[tuple[str, str | None]] = [(op_id, connector_id)]
+    pending: list[tuple[str, str]] = [(connector_id, op_id)]
     while pending:
-        surface = governed_subops_for(*pending.pop())
+        parent_connector, parent_op = pending.pop()
+        surface = governed_subops_for(parent_op, parent_connector)
         if surface is None:
             continue
         for step in surface.sub_op_ids:
-            if [surface.connector_id, step] not in found:
-                found.append([surface.connector_id, step])
-            if step not in expanded:
-                expanded.add(step)
-                pending.append((step, surface.connector_id))
+            key = (surface.connector_id, step)
+            if list(key) not in found:
+                found.append(list(key))
+            if key not in expanded:
+                expanded.add(key)
+                pending.append(key)
     return found
 
 
 def with_card_steps(
-    proposed_effect: dict[str, Any], op_id: str, connector_id: str | None = None
+    proposed_effect: dict[str, Any], op_id: str, connector_id: str
 ) -> dict[str, Any]:
     """*proposed_effect* with the steps its card shows (:func:`card_steps_of`), when it has any."""
     steps = card_steps_of(op_id, connector_id)

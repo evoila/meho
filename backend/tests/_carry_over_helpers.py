@@ -68,7 +68,7 @@ def add_steps(
     """Declare *steps* as the step list of the multi-step operation *composite*."""
     monkeypatch.setitem(
         governed_subops._REGISTRY,
-        composite,
+        (connector_id, composite),
         GovernedSubopSurface(connector_id=connector_id, sub_op_ids=steps),
     )
 

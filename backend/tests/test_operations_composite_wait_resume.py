@@ -351,7 +351,7 @@ async def test_one_approval_runs_both_dangerous_steps_once(
         steps = (h.STEP_A, h.STEP_B)
         monkeypatch.setitem(
             governed_subops._REGISTRY,
-            h.TWO_DANGEROUS_OP_ID,
+            (h.STEP_CONNECTOR_ID, h.TWO_DANGEROUS_OP_ID),
             GovernedSubopSurface(h.STEP_CONNECTOR_ID, steps),
         )
         await h.store_step_rows(h.STEP_CONNECTOR_ID, steps, level="dangerous")
@@ -411,7 +411,7 @@ async def test_one_approval_runs_a_dangerous_child_dispatch_once(
     # The run declares its child, so the child is on the card of the run's approval.
     monkeypatch.setitem(
         governed_subops._REGISTRY,
-        h.DANGEROUS_CHILD_COMPOSITE_OP_ID,
+        (h.CONNECTOR_ID, h.DANGEROUS_CHILD_COMPOSITE_OP_ID),
         GovernedSubopSurface(h.CONNECTOR_ID, (h.DANGEROUS_CHILD_OP_ID,)),
     )
     await h.register_composite(

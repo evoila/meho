@@ -60,6 +60,7 @@ from meho_backplane.op_classes import (
     params_make_credential_call,
     waits_when_set,
 )
+from meho_backplane.operations._lookup import connector_key
 from meho_backplane.operations._preview import has_blast_radius_preview
 from meho_backplane.operations.attribute_rules import LEVELS, leaves_out_a_fact
 from meho_backplane.operations.caller_address import has_caller_address
@@ -74,6 +75,7 @@ if TYPE_CHECKING:
     from meho_backplane.db.models import OperationPolicyOverride
 
 __all__ = [
+    "LevelInForce",
     "as_registered",
     "call_level",
     "is_open_row",
@@ -258,14 +260,16 @@ async def _declared_steps(
     op_id: str,
     target: Any,
     machine: bool,
-    seen: frozenset[str],
+    seen: frozenset[tuple[str, str]],
 ) -> list[tuple[str, Step | None]] | None:
     """One step for each declared step of *op_id*, as the step gate checks it on *target*.
 
     *connector_id* is the connector of the call: the list is the one for
     that connector, and each step is checked on the connector the list
-    names. *seen* holds the operations on the way to *op_id*. A step that
-    is one of them is a loop (:attr:`~meho_backplane.policy.level.Step.loops`).
+    names. *seen* holds the operations on the way to *op_id*, each as
+    (connector id, op id). A step that is one of them is a loop
+    (:attr:`~meho_backplane.policy.level.Step.loops`); the same op id on
+    another connector is not.
     Every other step gets the answer of
     :func:`~meho_backplane.operations.step_level.step_check`, which reads
     the step's own declared steps too. A step that waits for its own
@@ -282,7 +286,7 @@ async def _declared_steps(
     steps: list[tuple[str, Step | None]] = []
     for step_id in surface.sub_op_ids:
         preview = has_blast_radius_preview(step_id)
-        if step_id in seen:
+        if (surface.connector_id, step_id) in seen:
             row = step_gate_row(surface.connector_id, step_id)
             steps.append((step_id, Step(row, high_risk=high_risk, has_preview=preview, loops=True)))
             continue
@@ -316,7 +320,7 @@ async def _declared_steps(
                 step_id,
                 target,
                 machine,
-                seen | {step_id},
+                seen | {(surface.connector_id, step_id)},
             )
             steps.extend(inner or ())
     return steps
@@ -330,16 +334,16 @@ async def call_level(
     *,
     machine: bool = True,
     session: AsyncSession | None = None,
-    seen: frozenset[str] | None = None,
+    seen: frozenset[tuple[str, str]] | None = None,
 ) -> LevelInForce:
     """The level in force of one call in *tenant_id* (see the module text, step 2).
 
     *machine* is true for an agent, a service login and a hosted agent run.
     Grant create asks it with the target the grant names, and no params.
     *session* is a database session to read with; without one the function
-    opens its own. *seen* holds the operations on the way to this one, when
-    the call is a declared step of a walk; the operation itself is always
-    one of them.
+    opens its own. *seen* holds the operations on the way to this one, each
+    as (connector id, op id), when the call is a declared step of a walk;
+    the operation itself is always one of them.
     """
     if session is None:
         async with get_sessionmaker()() as own:
@@ -350,14 +354,16 @@ async def call_level(
     row = as_registered(descriptor)
     high_risk = is_high_risk(target) if target is not None else False
     overrides = (await _overrides(session, tenant_id, [descriptor])).get(_key(descriptor), [])
+    # The connector of the call, as dispatch names it: its own step list counts.
+    connector_id = connector_key(descriptor.product, descriptor.version, descriptor.impl_id)
     steps = await _declared_steps(
         session,
         tenant_id,
-        f"{descriptor.impl_id}-{descriptor.version}",
+        connector_id,
         descriptor.op_id,
         target,
         machine,
-        (seen or frozenset()) | {descriptor.op_id},
+        (seen or frozenset()) | {(connector_id, descriptor.op_id)},
     )
     answer = level_in_force(
         row,

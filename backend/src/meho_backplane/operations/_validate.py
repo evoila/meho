@@ -56,8 +56,8 @@ from meho_backplane.policy.stamp import RuleStamp, forget_rule, keep_rule
 from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
+    from meho_backplane.operations.call_level import LevelInForce
     from meho_backplane.operations.decide_call import CallDecision, CallFacts, PolicyDocuments
-    from meho_backplane.policy.level import LevelInForce
 
 # Read-class HTTP verbs.
 _READ_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD"})

@@ -33,7 +33,7 @@ def own_step_lists() -> Iterator[None]:
         yield
     finally:
         reset_governed_subop_registry()
-        for composite_op_id, surface in before.items():
+        for (_, composite_op_id), surface in before.items():
             register_governed_subops(
                 composite_op_id=composite_op_id,
                 connector_id=surface.connector_id,

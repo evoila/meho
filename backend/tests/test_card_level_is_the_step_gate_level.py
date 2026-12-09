@@ -181,7 +181,9 @@ async def _store_step(stub: AsyncMock, op_id: str, level: str, connector: str = 
 def _declare(
     monkeypatch: pytest.MonkeyPatch, op_id: str, *steps: str, connector: str = _CONNECTOR
 ) -> None:
-    monkeypatch.setitem(governed_subops._REGISTRY, op_id, GovernedSubopSurface(connector, steps))
+    monkeypatch.setitem(
+        governed_subops._REGISTRY, (connector, op_id), GovernedSubopSurface(connector, steps)
+    )
 
 
 async def _target(*, high_risk: bool) -> Target:

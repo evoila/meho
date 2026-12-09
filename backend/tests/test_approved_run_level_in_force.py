@@ -500,7 +500,7 @@ async def test_a_step_raised_after_the_approval_raises_only_the_calls_level(
     rises, so the check of the level in force decides: after an Operator's
     approval the call does not run, after an Admin's approval it runs.
     """
-    monkeypatch.setitem(_REGISTRY, _OP, GovernedSubopSurface(_CONNECTOR, (_STEP,)))
+    monkeypatch.setitem(_REGISTRY, (_CONNECTOR, _OP), GovernedSubopSurface(_CONNECTOR, (_STEP,)))
     monkeypatch.setitem(declared_effects._READS, (_CONNECTOR, _STEP), True)
     async with get_sessionmaker()() as session:
         session.add(_step_row())

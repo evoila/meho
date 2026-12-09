@@ -95,35 +95,38 @@ def is_write_step(connector_id: str, op_id: str) -> bool:
     return not is_declared_read(connector_id, op_id) or writes_a_credential(op_id)
 
 
-def declared_write_steps(op_id: str, connector_id: str | None = None) -> list[WriteStep]:
+def declared_write_steps(op_id: str, connector_id: str) -> list[WriteStep]:
     """Every listed write step of *op_id*, at every level, each once.
 
     *connector_id* is the connector of the call: the list of *op_id* is the
     one for that connector. A step can itself be a multi-step operation
     with its own list (for example a host evacuation runs a VM migration,
     which runs a relocate step). Its steps are listed too, with the list
-    for the connector that names the step. Each operation is visited once,
-    so a list that loops back cannot run forever. Only a write step
-    (:func:`is_write_step`) is on the answer.
+    for the connector that names the step. Each step is visited once per
+    connector and op id, so a list that loops back cannot run forever, and
+    two connectors that publish the same step id each count. Only a write
+    step (:func:`is_write_step`) is on the answer.
     """
     steps: list[WriteStep] = []
-    seen: set[str] = {op_id}
-    pending: list[tuple[str, str | None]] = [(op_id, connector_id)]
+    seen: set[WriteStep] = {WriteStep(connector_id, op_id)}
+    pending: list[WriteStep] = [WriteStep(connector_id, op_id)]
     while pending:
-        surface = governed_subops_for(*pending.pop(0))
+        parent = pending.pop(0)
+        surface = governed_subops_for(parent.op_id, parent.connector_id)
         if surface is None:
             continue
         for step_op_id in surface.sub_op_ids:
-            if step_op_id in seen:
+            step = WriteStep(surface.connector_id, step_op_id)
+            if step in seen:
                 continue
-            seen.add(step_op_id)
+            seen.add(step)
             # A step with its own list: check its steps too.
-            pending.append((step_op_id, surface.connector_id))
-            if is_write_step(surface.connector_id, step_op_id):
-                steps.append(WriteStep(surface.connector_id, step_op_id))
+            pending.append(step)
+            if is_write_step(step.connector_id, step.op_id):
+                steps.append(step)
     return steps
 
 
-def write_steps(op_id: str, connector_id: str | None = None) -> list[str]:
+def write_steps(op_id: str, connector_id: str) -> list[str]:
     """The op ids of :func:`declared_write_steps`, in the same order."""
     return [step.op_id for step in declared_write_steps(op_id, connector_id)]

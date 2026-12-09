@@ -65,6 +65,7 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
+from meho_backplane.operations._lookup import connector_key
 from meho_backplane.operations._preview import has_blast_radius_preview
 from meho_backplane.operations._validate import gate_decision
 from meho_backplane.operations.attribute_rules import facts_of, lowest_level
@@ -139,7 +140,9 @@ def declared_calls(descriptor: EndpointDescriptor) -> tuple[str, list[Call]] | N
     ``DispatchChild``). So the table counts each declared call on a high-risk
     target: the highest level the call can have.
     """
-    surface = governed_subops_for(descriptor.op_id)
+    surface = governed_subops_for(
+        descriptor.op_id, connector_key(descriptor.product, descriptor.version, descriptor.impl_id)
+    )
     if surface is None:
         return None
     return surface.connector_id, [(op_id, True) for op_id in surface.sub_op_ids]

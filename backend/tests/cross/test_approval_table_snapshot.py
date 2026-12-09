@@ -25,6 +25,7 @@ import pytest
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
+from meho_backplane.operations._lookup import connector_key
 from meho_backplane.operations.call_level import call_level
 from meho_backplane.operations.governed_subops import governed_subops_for
 from meho_backplane.operations.typed_register import clear_typed_op_snapshot
@@ -138,7 +139,12 @@ async def test_no_built_in_operation_rises_by_a_declared_write_step() -> None:
     declared step with no stored row either.
     """
     built_in = [row for row in await register_all_descriptors() if row.tenant_id is None]
-    with_steps = [row.op_id for row in built_in if governed_subops_for(row.op_id) is not None]
+    with_steps = [
+        (row.op_id, connector_key(row.product, row.version, row.impl_id))
+        for row in built_in
+        if governed_subops_for(row.op_id, connector_key(row.product, row.version, row.impl_id))
+        is not None
+    ]
     assert with_steps, "no built-in operation declares steps: the run below checks nothing"
     raised, no_row = [], []
     async with get_sessionmaker()() as session:
@@ -151,7 +157,7 @@ async def test_no_built_in_operation_rises_by_a_declared_write_step() -> None:
                 no_row.append(name)
     assert sorted(raised) == []
     assert sorted(no_row) == []
-    assert [op_id for op_id in with_steps if write_steps(op_id)] == []
+    assert [op_id for op_id, connector in with_steps if write_steps(op_id, connector)] == []
 
 
 def test_the_checked_in_table_is_sorted_and_whole() -> None:

@@ -120,7 +120,7 @@ def _step_lists_as_before() -> Iterator[None]:
     before = registered_governed_subop_surfaces()
     yield
     reset_governed_subop_registry()
-    for composite_op_id, surface in before.items():
+    for (_, composite_op_id), surface in before.items():
         register_governed_subops(
             composite_op_id=composite_op_id,
             connector_id=surface.connector_id,

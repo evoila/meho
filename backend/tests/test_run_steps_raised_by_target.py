@@ -214,7 +214,9 @@ async def test_a_step_its_target_raises_to_destructive_waits_for_its_own_approva
 ) -> None:
     if declared:
         monkeypatch.setitem(
-            governed_subops._REGISTRY, _PARENT, GovernedSubopSurface(_CONNECTOR, (_STEP,))
+            governed_subops._REGISTRY,
+            (_CONNECTOR, _PARENT),
+            GovernedSubopSurface(_CONNECTOR, (_STEP,)),
         )
     await _register(stub_embedding_service)
     target = await _high_risk_target()

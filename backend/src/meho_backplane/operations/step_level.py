@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from meho_backplane.operations import run_step_rules
 from meho_backplane.operations.attribute_rules import LEVELS
 from meho_backplane.operations.call_level import (
+    LevelInForce,
     call_level,
     raised_when_called,
     stored_row_of,
@@ -52,7 +53,6 @@ from meho_backplane.operations.call_level import (
 from meho_backplane.operations.op_policy import apply_step_policy
 from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
 from meho_backplane.operations.write_steps import WRITE_STEP_LEVEL, is_write_step, step_gate_row
-from meho_backplane.policy.level import LevelInForce
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -153,7 +153,7 @@ async def step_check(
     declared: tuple[str, bool] | None = None,
     params: dict[str, Any] | None = None,
     session: AsyncSession | None = None,
-    seen: frozenset[str] = frozenset(),
+    seen: frozenset[tuple[str, str]] = frozenset(),
 ) -> StepCheck:
     """Check the step *op_id* of *connector_id* on *target*; see the module text.
 
@@ -163,7 +163,7 @@ async def step_check(
     stands in. *machine* is true for an agent, a service login and a hosted
     agent run. *session* is a database session to read with; without one
     each read opens its own. *seen* holds the operations on the way to the
-    step, for a walk over declared steps.
+    step, each as (connector id, op id), for a walk over declared steps.
     """
     row = step_gate_row(connector_id, op_id, *(declared or ()))
     resolved = await with_stored_facts(tenant_id, row, session=session)
@@ -188,6 +188,6 @@ async def step_check(
         params,
         machine=machine,
         session=session,
-        seen=seen | {op_id},
+        seen=seen | {(connector_id, op_id)},
     )
     return StepCheck(row, rule_rows, in_force, stored is not None, rules)

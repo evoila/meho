@@ -18,7 +18,7 @@
 //     — page rows back from a JSONFlux result handle via
 //     POST /api/v1/operations/result-query (#3179), the REST twin of the
 //     MCP `result_query` tool.
-//   - `meho operation subops <op_id> [--connector C]` — the child steps
+//   - `meho operation subops <op_id> --connector C` — the child steps
 //     of a multi-step operation and whether a grant may cover each, via
 //     GET /api/v1/operations/governed-subops (#4983).
 //

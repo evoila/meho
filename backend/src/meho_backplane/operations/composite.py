@@ -784,19 +784,21 @@ def _stopped_at_unfinished(
     )
 
 
-def _warn_if_step_not_declared(step_op_id: str) -> None:
+def _warn_if_step_not_declared(step_op_id: str, connector_id: str) -> None:
     """Log one warning when a composite checks a step its list does not have (#6298).
 
     The up-front step check of an agent call reads that list
     (:mod:`~meho_backplane.operations.governed_subops`), so a step that is
     not on it is not checked before the call starts. The step gate below
-    still checks it; this only makes the gap visible.
+    still checks it; this only makes the gap visible. *connector_id* is the
+    connector of the step, which runs on the connector of its composite:
+    the list is the one that connector registered.
     """
     composite_ctx = composite_dispatch_var.get()
     if composite_ctx is None:
         return
     composite_op_id = composite_ctx[0]
-    surface = governed_subops_for(composite_op_id)
+    surface = governed_subops_for(composite_op_id, connector_id)
     if surface is not None and step_op_id in surface.sub_op_ids:
         return
     _log.warning(
@@ -1204,7 +1206,7 @@ async def _gate_subop(
     from meho_backplane.policy.stamp import take_rule
 
     started = time.monotonic()
-    _warn_if_step_not_declared(op_id)
+    _warn_if_step_not_declared(op_id, connector_id)
     # The hash this step's audit rows carry (secret-named values left out).
     # A parked step stores the full approval hash instead (below).
     params_hash = compute_audit_params_hash(params)
@@ -1265,6 +1267,10 @@ async def _gate_subop(
         params=params,
     )
     descriptor, rule_rows = check.row, check.rule_rows
+    # The one level of this step, from the shared check to the decision: the
+    # highest of the step's rows and its level in force. The policy gate
+    # decides with it, and its kept rule carries it to the approval card.
+    step_level = check.answer
 
     if cleared:
         # The approved step is checked again, as a single call is: its risk
@@ -1308,7 +1314,7 @@ async def _gate_subop(
         target=target,
         connector_id=connector_id,
         params=params,
-        level=check.in_force,
+        level=step_level,
     )
     step_rule = take_rule()
     # The reason MEHO stores when a step of a run after an approval waits

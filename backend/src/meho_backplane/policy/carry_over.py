@@ -216,10 +216,11 @@ def _steps_by_op() -> tuple[dict[_StepKey, list[str]], dict[_StepKey, EndpointDe
     """Map each step to every multi-step operation that runs it, at every level, sorted.
 
     A step is keyed by the connector of the list it is on and its op id.
-    A step that is itself a multi-step operation has its own list, which
-    is walked too. Each list is walked once per multi-step operation, so
-    a list that loops back ends; a multi-step operation is never named
-    as a step of itself.
+    A step that is itself a multi-step operation has its own list: the one
+    the connector of that step registered, which is walked too. Each step
+    is walked once per multi-step operation, by its connector and op id, so
+    a list that loops back ends; a multi-step operation is never named as a
+    step of itself.
 
     The second map holds, per step, the in-memory row the step gate builds
     for it (never stored), to find its group the same way.
@@ -227,9 +228,10 @@ def _steps_by_op() -> tuple[dict[_StepKey, list[str]], dict[_StepKey, EndpointDe
     surfaces = registered_governed_subop_surfaces()
     runs: dict[_StepKey, set[str]] = {}
     rows: dict[_StepKey, EndpointDescriptor] = {}
-    for composite in surfaces:
-        seen = {composite}
-        pending = [composite]
+    for top in surfaces:
+        composite = top[1]
+        seen = {top}
+        pending = [top]
         while pending:
             surface = surfaces.get(pending.pop(0))
             if surface is None:
@@ -237,7 +239,8 @@ def _steps_by_op() -> tuple[dict[_StepKey, list[str]], dict[_StepKey, EndpointDe
             product, version, impl_id = parse_connector_id(surface.connector_id)
             connector_id = f"{impl_id}-{version}"
             for step in surface.sub_op_ids:
-                if step != composite:
+                listed = (surface.connector_id, step)
+                if listed != top:
                     runs.setdefault((connector_id, step), set()).add(composite)
                     rows.setdefault(
                         (connector_id, step),
@@ -245,9 +248,9 @@ def _steps_by_op() -> tuple[dict[_StepKey, list[str]], dict[_StepKey, EndpointDe
                             product=product, version=version, impl_id=impl_id, op_id=step
                         ),
                     )
-                if step not in seen:
-                    seen.add(step)
-                    pending.append(step)
+                if listed not in seen:
+                    seen.add(listed)
+                    pending.append(listed)
     return {key: sorted(composites) for key, composites in runs.items()}, rows
 
 

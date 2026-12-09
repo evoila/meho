@@ -2055,12 +2055,14 @@ narrow-waist contract.
   Paging a document handle without `--path` is a server 422; the CLI
   shows the server's message and adds the `--path` form that works
   (`resultquery_path.go`).
-- `meho operation subops <op_id> [--connector <connector_id>]` (#4983)
+- `meho operation subops <op_id> --connector <connector_id>` (#4983)
   — calls `GET /api/v1/operations/governed-subops`. Prints one row per
   child step of a multi-step operation: the op id, the risk level
   (`unknown` when the step has no descriptor), and whether a standing
-  grant may cover it, with the reason when not. `--connector` sends
-  `connector_id`. When the op has no child steps, the route answers 404
+  grant may cover it, with the reason when not. `--connector` is
+  required and sends `connector_id`: two connectors can publish the same
+  op id, and the answer is the step list of this connector. When the op
+  has no child steps on that connector, the route answers 404
   with `reason: no_governed_subops`; the command prints one plain line
   and exits 0. Any other 404 stays an error. `--json` prints the answer
   as it came (`subops.go`).

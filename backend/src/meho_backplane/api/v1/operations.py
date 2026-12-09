@@ -785,9 +785,11 @@ async def get_governed_subops(
     connector_id: str | None = Query(
         default=None,
         description=(
-            "Optional connector-id override for resolving each child's "
-            "best-effort safety_level; defaults to the connector the "
-            "composite is registered against."
+            "Required. The connector of the call, as `meho_connector_list` "
+            "shows it (for example `vmware-rest-9.0`, or the product name for "
+            "a connector with no version). Two connectors can publish the "
+            "same op id: the answer is the step list of this connector. "
+            "Without it the answer is 422."
         ),
     ),
     operator: Operator = _require_operator,
@@ -801,16 +803,31 @@ async def get_governed_subops(
     entry carries a best-effort ``safety_level`` and a ``grantable`` flag;
     delete-shaped rollback / delete legs are flagged un-grantable (with the
     refusal reason) so the operator knows a partial failure still needs a
-    human. ``404`` when *op_id* declares no governed child surface (a
-    non-composite op, or a composite whose children dispatch inline).
+    human. ``404`` when *op_id* declares no governed child surface on
+    *connector_id* (a non-composite op, or a composite whose children
+    dispatch inline). ``422`` without *connector_id*: two connectors can
+    publish the same op id, and MEHO does not pick one.
     Role: ``operator`` — the same role that creates grants.
     """
     from meho_backplane.operations.governed_subops import build_governed_subops_response
 
+    if not connector_id:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": (
+                    "Send connector_id: the connector of the call, as meho_connector_list "
+                    "shows it. Two connectors can publish the same op id, so MEHO needs "
+                    "to know which step list you ask for."
+                ),
+                "reason": "connector_id_required",
+                "op_id": op_id,
+            },
+        )
     response = await build_governed_subops_response(
         tenant_id=operator.tenant_id,
         op_id=op_id,
-        connector_id_override=connector_id,
+        connector_id=connector_id,
     )
     if response is None:
         raise HTTPException(

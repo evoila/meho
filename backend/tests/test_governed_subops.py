@@ -50,7 +50,7 @@ def test_register_dedups_and_lookup() -> None:
         connector_id="x-rest-1.0",
         sub_op_ids=("POST:/a", "POST:/b", "POST:/a"),
     )
-    surface = governed_subops_for("x.composite.foo")
+    surface = governed_subops_for("x.composite.foo", "x-rest-1.0")
     assert surface is not None
     assert surface.connector_id == "x-rest-1.0"
     assert surface.sub_op_ids == ("POST:/a", "POST:/b")
@@ -61,7 +61,7 @@ def test_register_empty_is_noop() -> None:
     register_governed_subops(
         composite_op_id="x.composite.bare", connector_id="x-1.0", sub_op_ids=()
     )
-    assert governed_subops_for("x.composite.bare") is None
+    assert governed_subops_for("x.composite.bare", "x-1.0") is None
 
 
 def test_own_step_lists_start_empty_and_put_the_old_lists_back() -> None:
@@ -69,15 +69,15 @@ def test_own_step_lists_start_empty_and_put_the_old_lists_back() -> None:
     register_governed_subops(
         composite_op_id="x.composite.kept", connector_id="x-1.0", sub_op_ids=("POST:/a",)
     )
-    kept = governed_subops_for("x.composite.kept")
+    kept = governed_subops_for("x.composite.kept", "x-1.0")
 
     with own_step_lists():
-        assert governed_subops_for("x.composite.kept") is None
+        assert governed_subops_for("x.composite.kept", "x-1.0") is None
         register_governed_subops(
             composite_op_id="x.composite.own", connector_id="x-1.0", sub_op_ids=("POST:/b",)
         )
 
-    assert registered_governed_subop_surfaces() == {"x.composite.kept": kept}
+    assert registered_governed_subop_surfaces() == {("x-1.0", "x.composite.kept"): kept}
 
 
 def _fail_inside_own_step_lists() -> None:
@@ -90,12 +90,12 @@ def test_own_step_lists_put_the_old_lists_back_after_an_error() -> None:
     register_governed_subops(
         composite_op_id="x.composite.kept", connector_id="x-1.0", sub_op_ids=("POST:/a",)
     )
-    kept = governed_subops_for("x.composite.kept")
+    kept = governed_subops_for("x.composite.kept", "x-1.0")
 
     with pytest.raises(RuntimeError, match="the test failed"):
         _fail_inside_own_step_lists()
 
-    assert registered_governed_subop_surfaces() == {"x.composite.kept": kept}
+    assert registered_governed_subop_surfaces() == {("x-1.0", "x.composite.kept"): kept}
 
 
 def test_classify_flags_delete_shaped() -> None:

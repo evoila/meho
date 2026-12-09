@@ -243,12 +243,15 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
     ends. A step that was never registered, or declares no effect, counts
     as a change.
     """
+    from meho_backplane.operations._lookup import connector_key
     from meho_backplane.operations.declared_effects import is_declared_read, says_no_change
     from meho_backplane.operations.governed_subops import governed_subops_for
 
     if descriptor.source_kind != "composite":
         return False
-    surface = governed_subops_for(descriptor.op_id)
+    # The connector of the call: its own list counts, never one of another connector.
+    connector_id = connector_key(descriptor.product, descriptor.version, descriptor.impl_id)
+    surface = governed_subops_for(descriptor.op_id, connector_id)
     if surface is None:
         return False
     if not says_no_change(
@@ -257,7 +260,6 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
         getattr(descriptor, "credential", None),
     ):
         return True
-    connector_id = f"{descriptor.impl_id}-{descriptor.version}"
     seen = {descriptor.op_id}
     pending = [surface]
     while pending:
@@ -270,7 +272,7 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
             if step in seen:
                 continue
             seen.add(step)
-            inner = governed_subops_for(step)
+            inner = governed_subops_for(step, connector_id)
             if inner is not None:
                 pending.append(inner)
     return False

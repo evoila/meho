@@ -63,6 +63,7 @@ from meho_backplane.auth.permissions import agent_grant_name, agent_no_grant_alr
 from meho_backplane.broadcast.history import WRITE_OP_CLASSES
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.operations._audit import descriptor_op_class
+from meho_backplane.operations._lookup import connector_key
 from meho_backplane.operations._validate import policy_gate
 from meho_backplane.operations.deny_reasons import (
     AGENT_GRANT_DENIED,
@@ -195,12 +196,15 @@ def _how_to_change_grant(agent: str) -> str:
     )
 
 
-def _undeclared_write_composite(descriptor: EndpointDescriptor) -> bool:
-    """True for a multi-step operation that changes something and lists no steps."""
+def _undeclared_write_composite(descriptor: EndpointDescriptor, connector_id: str) -> bool:
+    """True for a multi-step operation that changes something and lists no steps.
+
+    *connector_id* is the connector of the call: only its own step list counts.
+    """
     return (
         descriptor.source_kind == "composite"
         and descriptor_op_class(descriptor) in WRITE_OP_CLASSES
-        and not steps_declared(descriptor.op_id)
+        and not steps_declared(descriptor.op_id, connector_id)
     )
 
 
@@ -209,10 +213,10 @@ def has_steps_to_check(descriptor: EndpointDescriptor) -> bool:
 
     That is a listed write step, or a multi-step write that lists no steps.
     """
-    connector_id = f"{descriptor.impl_id}-{descriptor.version}"
+    connector_id = connector_key(descriptor.product, descriptor.version, descriptor.impl_id)
     return bool(
         declared_write_steps(descriptor.op_id, connector_id)
-    ) or _undeclared_write_composite(descriptor)
+    ) or _undeclared_write_composite(descriptor, connector_id)
 
 
 def _steps_not_declared_refusal(operator: Operator, descriptor: EndpointDescriptor) -> str | None:
@@ -269,7 +273,7 @@ async def agent_step_refusal(
     as before.
     """
     op_id = descriptor.op_id
-    if agent_acts(operator) and _undeclared_write_composite(descriptor):
+    if agent_acts(operator) and _undeclared_write_composite(descriptor, connector_id):
         return _steps_not_declared_refusal(operator, descriptor)
     refuse_denied_steps = get_settings().agent_grant_required == "on"
     for step in declared_write_steps(op_id, connector_id):

@@ -835,7 +835,7 @@ supported alternative:
 
 | Verb | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/v1/operations/governed-subops?op_id=<composite>&connector_id=<id>` | List the governed child ops a composite may dispatch (role: `operator`). CLI: `meho operation subops <composite> [--connector <id>]`. |
+| `GET` | `/api/v1/operations/governed-subops?op_id=<composite>&connector_id=<id>` | List the governed child ops a composite may dispatch on the connector `connector_id` (role: `operator`). `connector_id` is required: without it the answer is 422. CLI: `meho operation subops <composite> --connector <id>`. |
 
 **Which connector id a step grant names.** Ask the route with the
 `connector_id` of the target's connector, and write each step grant with the

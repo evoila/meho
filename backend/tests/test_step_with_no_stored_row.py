@@ -149,9 +149,13 @@ def _state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     ran.clear()
     sent.clear()
     builders = dict(_PREVIEW_BUILDERS)
-    monkeypatch.setitem(governed_subops._REGISTRY, _RUN, GovernedSubopSurface(_CONNECTOR, (_STEP,)))
     monkeypatch.setitem(
-        governed_subops._REGISTRY, _API_OP, GovernedSubopSurface(_API_CONNECTOR, (_API_STEP,))
+        governed_subops._REGISTRY, (_CONNECTOR, _RUN), GovernedSubopSurface(_CONNECTOR, (_STEP,))
+    )
+    monkeypatch.setitem(
+        governed_subops._REGISTRY,
+        (_API_CONNECTOR, _API_OP),
+        GovernedSubopSurface(_API_CONNECTOR, (_API_STEP,)),
     )
     yield from c.reset(monkeypatch)
     _PREVIEW_BUILDERS.clear()
@@ -411,7 +415,7 @@ async def test_the_imported_operation_without_the_step_keeps_its_stored_level(
         s.expunge(row)
 
     with_step = await call_level(h.TENANT_ID, row, None)
-    monkeypatch.delitem(governed_subops._REGISTRY, _API_OP)
+    monkeypatch.delitem(governed_subops._REGISTRY, (_API_CONNECTOR, _API_OP))
     without_step = await call_level(h.TENANT_ID, row, None)
 
     assert with_step.level == "destructive"
@@ -461,7 +465,9 @@ async def test_a_step_that_is_a_package_operation_is_checked_as_one(
     """The step gate builds a row in memory; whose code it is comes from the stored row."""
     await _register_run(session, "caution")
     monkeypatch.setitem(
-        governed_subops._REGISTRY, _STEP, GovernedSubopSurface(_CONNECTOR, (_INNER_STEP,))
+        governed_subops._REGISTRY,
+        (_CONNECTOR, _STEP),
+        GovernedSubopSurface(_CONNECTOR, (_INNER_STEP,)),
     )
     await h.register_composite(
         session, _STEP, "no_row_run", safety_level="caution", module=__name__

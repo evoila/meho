@@ -77,7 +77,7 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     before = registered_governed_subop_surfaces()
     yield
     reset_governed_subop_registry()
-    for op_id, surface in before.items():
+    for (_, op_id), surface in before.items():
         register_governed_subops(
             composite_op_id=op_id,
             connector_id=surface.connector_id,
@@ -141,10 +141,10 @@ def step_rule_problems(rows: list[EndpointDescriptor]) -> list[str]:
     messages = [
         f"{row.op_id} calls other operations but declares no steps"
         for row in rows
-        if _takes_dispatch_child(row) and governed_subops_for(row.op_id) is None
+        if _takes_dispatch_child(row) and governed_subops_for(row.op_id, _connector_id(row)) is None
     ]
     for row in rows:
-        surface = governed_subops_for(row.op_id)
+        surface = governed_subops_for(row.op_id, _connector_id(row))
         if surface is None:
             continue
         if surface.connector_id != _connector_id(row):
@@ -175,12 +175,12 @@ async def test_the_rule_fails_when_one_declaration_is_taken_out() -> None:
     rows = await _built_in_rows()
     adapter = SOURCE_ADAPTERS[0]
     others = {
-        op_id: surface
-        for op_id, surface in registered_governed_subop_surfaces().items()
-        if op_id != adapter.op_id
+        key: surface
+        for key, surface in registered_governed_subop_surfaces().items()
+        if key[1] != adapter.op_id
     }
     reset_governed_subop_registry()
-    for op_id, surface in others.items():
+    for (_, op_id), surface in others.items():
         register_governed_subops(
             composite_op_id=op_id, connector_id=surface.connector_id, sub_op_ids=surface.sub_op_ids
         )
@@ -237,16 +237,20 @@ def test_a_multi_step_read_asks_for_a_change_only_by_its_steps(
     register_governed_subops(composite_op_id=op_id, connector_id="stepbox-1.x", sub_op_ids=(step,))
 
     assert asks_for_change(_composite_read(op_id), {}) is asks
-    assert governed_subops_for(op_id) == GovernedSubopSurface("stepbox-1.x", (step,))
+    assert governed_subops_for(op_id, "stepbox-1.x") == GovernedSubopSurface("stepbox-1.x", (step,))
 
 
-def test_a_step_list_of_another_connector_makes_a_read_a_change() -> None:
-    """A list registered under another connector than the operation's own counts as a change."""
+def test_a_step_list_of_another_connector_does_not_count_for_a_read() -> None:
+    """A list that another connector registered is not the list of this call.
+
+    The role check of a Reader reads the list of the call's own connector.
+    This operation has none there, so its own facts decide: it is a read.
+    """
     op_id, step = "stepbox.read.elsewhere", "stepbox.step.elsewhere"
-    record_declared_effect("otherbox-1.x", step, "read", changes_rights=False, credential="none")
+    record_declared_effect("otherbox-1.x", step, "change", changes_rights=False, credential="none")
     register_governed_subops(composite_op_id=op_id, connector_id="otherbox-1.x", sub_op_ids=(step,))
 
-    assert asks_for_change(_composite_read(op_id), {}) is True
+    assert asks_for_change(_composite_read(op_id), {}) is False
 
 
 def _declare_read(op_id: str) -> None:
@@ -436,7 +440,9 @@ async def test_a_reader_and_a_readers_agent_run_every_migration_inventory(
     """The gate lets the call run at once; the handler then fails on the made-up source."""
     await _built_in_rows()
     for adapter in SOURCE_ADAPTERS:
-        assert governed_subops_for(adapter.op_id) is not None, adapter.op_id
+        assert (
+            governed_subops_for(adapter.op_id, f"{adapter.impl_id}-{adapter.version}") is not None
+        ), adapter.op_id
         target = await _seed_target(adapter.product)
         result = await dispatch(
             operator=_reader(kind),

@@ -89,11 +89,13 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("CUSTOM_POLICY", "true")
     monkeypatch.setitem(
         governed_subops._REGISTRY,
-        _RUN,
+        (_CONNECTOR, _RUN),
         GovernedSubopSurface(_CONNECTOR, (*_STEPS.values(), _RIGHTS_STEP)),
     )
     monkeypatch.setitem(
-        governed_subops._REGISTRY, _NO_ROW_RUN, GovernedSubopSurface(_CONNECTOR, (_NO_ROW_STEP,))
+        governed_subops._REGISTRY,
+        (_CONNECTOR, _NO_ROW_RUN),
+        GovernedSubopSurface(_CONNECTOR, (_NO_ROW_STEP,)),
     )
     get_settings.cache_clear()
     yield
@@ -415,7 +417,7 @@ async def test_a_declared_step_raised_when_called_raises_the_operation(
     raised_run = "vault.composite.card_run_raised"
     monkeypatch.setitem(
         governed_subops._REGISTRY,
-        raised_run,
+        (_CONNECTOR, raised_run),
         GovernedSubopSurface(_CONNECTOR, (_STEPS["caution"],)),
     )
     step = _child_row(_STEPS["caution"], "caution")
@@ -446,7 +448,9 @@ async def test_a_listed_child_raised_by_its_own_steps_is_checked_at_its_level_in
     """
     inner = "vault.card.inner_step"
     monkeypatch.setitem(
-        governed_subops._REGISTRY, _STEPS["caution"], GovernedSubopSurface(_CONNECTOR, (inner,))
+        governed_subops._REGISTRY,
+        (_CONNECTOR, _STEPS["caution"]),
+        GovernedSubopSurface(_CONNECTOR, (inner,)),
     )
     await _store_row(_STEPS["caution"], "caution")
     await _store_row(inner, "dangerous")
@@ -469,21 +473,21 @@ def test_the_card_lists_a_step_once_for_each_connector(monkeypatch: pytest.Monke
     """Two nested operations declare the same step on two connectors: both are on the card."""
     monkeypatch.setitem(
         governed_subops._REGISTRY,
-        "vault.composite.nest",
+        ("hub-1.x", "vault.composite.nest"),
         GovernedSubopSurface("hub-1.x", ("vault.nest.one", "vault.nest.two")),
     )
     monkeypatch.setitem(
         governed_subops._REGISTRY,
-        "vault.nest.one",
+        ("hub-1.x", "vault.nest.one"),
         GovernedSubopSurface("one-1.x", ("vault.nest.step",)),
     )
     monkeypatch.setitem(
         governed_subops._REGISTRY,
-        "vault.nest.two",
+        ("hub-1.x", "vault.nest.two"),
         GovernedSubopSurface("two-1.x", ("vault.nest.step",)),
     )
 
-    steps = card_steps_of("vault.composite.nest")
+    steps = card_steps_of("vault.composite.nest", "hub-1.x")
 
     assert ["one-1.x", "vault.nest.step"] in steps
     assert ["two-1.x", "vault.nest.step"] in steps

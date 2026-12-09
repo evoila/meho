@@ -149,7 +149,9 @@ async def _register(
     """The run declares its steps up to *card* and the child, each stored at its level."""
     steps = [_STEP["caution"]] + ([_STEP["dangerous"]] if card == "dangerous" else [])
     monkeypatch.setitem(
-        governed_subops._REGISTRY, _RUN, GovernedSubopSurface(_CONNECTOR, (*steps, _CHILD))
+        governed_subops._REGISTRY,
+        (_CONNECTOR, _RUN),
+        GovernedSubopSurface(_CONNECTOR, (*steps, _CHILD)),
     )
     await h.register_child(stub)
     await register_typed_operation(
@@ -362,10 +364,10 @@ async def test_a_step_declared_after_the_approval_waits(
     await _register(monkeypatch, session, stub_embedding_service, "dangerous")
     request = await _start([_step(_STEP["caution"], "caution"), _step(_OFF, "dangerous")])
     await h.store_step_rows(_CONNECTOR, (_OFF,), level="dangerous")
-    surface = governed_subops._REGISTRY[_RUN]
+    surface = governed_subops._REGISTRY[(_CONNECTOR, _RUN)]
     monkeypatch.setitem(
         governed_subops._REGISTRY,
-        _RUN,
+        (_CONNECTOR, _RUN),
         GovernedSubopSurface(_CONNECTOR, (*surface.sub_op_ids, _OFF)),
     )
 
@@ -400,7 +402,7 @@ async def test_a_step_s_own_approval_covers_only_the_call_the_person_saw(
 ) -> None:
     """The run itself runs at once; its undeclared step waits, then runs once for vm-a only."""
     monkeypatch.setitem(
-        governed_subops._REGISTRY, _RUN, GovernedSubopSurface(_CONNECTOR, (_CHILD,))
+        governed_subops._REGISTRY, (_CONNECTOR, _RUN), GovernedSubopSurface(_CONNECTOR, (_CHILD,))
     )
     await _register_safe_run(session, stub_embedding_service)
     service = h.operator(sub=_SERVICE, principal_kind=PrincipalKind.SERVICE)
@@ -437,7 +439,7 @@ async def test_a_step_s_own_approval_covers_its_call_once(
 ) -> None:
     """The same call again, on the same or another connector, waits for its own approval."""
     monkeypatch.setitem(
-        governed_subops._REGISTRY, _RUN, GovernedSubopSurface(_CONNECTOR, (_CHILD,))
+        governed_subops._REGISTRY, (_CONNECTOR, _RUN), GovernedSubopSurface(_CONNECTOR, (_CHILD,))
     )
     await _register_safe_run(session, stub_embedding_service)
     service = h.operator(sub=_SERVICE, principal_kind=PrincipalKind.SERVICE)

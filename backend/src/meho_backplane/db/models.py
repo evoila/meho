@@ -8212,6 +8212,64 @@ class ApprovalPresenceChallenge(Base):
     )
 
 
+#: Why a passkey touch could not start
+#: (``approval_presence_failed_start.reason``).
+APPROVAL_PRESENCE_NOT_STARTED_REASONS: tuple[str, ...] = (
+    "not_started_keycloak_unavailable",
+    "not_started_not_configured",
+)
+
+
+class ApprovalPresenceFailedStart(Base):
+    """A passkey touch of a console approve that could not start (#7979).
+
+    When the console cannot send a person to Keycloak for the touch, MEHO
+    makes this row. An approve without a passkey, in the same console
+    session, then says on its audit row that a touch was tried and why it
+    did not start. The row is in the database, so a restart of MEHO does
+    not lose it. Written and read by
+    :mod:`meho_backplane.ui.routes.approvals.touch_attempts`. Nothing
+    writes it while the ``APPROVAL_PRESENCE_TOUCH`` switch is off.
+
+    Columns
+    -------
+
+    * ``tenant_id`` -- the tenant of the request (no foreign key).
+    * ``request_id`` -- the approval request (no foreign key).
+    * ``session_mark`` -- a keyed hash (HMAC-SHA256, hex) of the id of the
+      console session. The id itself is the value of the session cookie,
+      so it is never stored here.
+    * ``challenge_id`` -- the touch challenge that could not start. NULL
+      when there was none.
+    * ``reason`` -- one of :data:`APPROVAL_PRESENCE_NOT_STARTED_REASONS`.
+      The CHECK keeps any other text out of the column.
+    * ``created_at`` -- when the start failed.
+
+    An approve in the console deletes the rows of its request. While the
+    switch is not off, the daily clean-up of the touch rows deletes the
+    rows of every request that no longer waits. Added by migration
+    ``0207``.
+    """
+
+    __tablename__ = "approval_presence_failed_start"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False)
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False)
+    session_mark: Mapped[str] = mapped_column(Text, nullable=False)
+    challenge_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), nullable=True, default=None)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        Index("approval_presence_failed_start_request_idx", "request_id", "session_mark"),
+        sa.CheckConstraint(
+            _ck_in("reason", APPROVAL_PRESENCE_NOT_STARTED_REASONS),
+            name="ck_approval_presence_failed_start_reason",
+        ),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Gateway command queue (Initiative #2415 / #2498)
 # ---------------------------------------------------------------------------

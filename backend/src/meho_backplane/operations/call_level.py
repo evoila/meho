@@ -21,6 +21,10 @@ that leaves out one of the nine facts. As before the policy model, its
 approval flag, an address parameter, and for an agent, a service login or a
 hosted run its credential call and the root shell mark make it at least
 ``dangerous``.
+A multi-step operation counts at least as ``dangerous`` when the floor of
+an open row for every caller makes a call of one of its declared steps
+``dangerous`` (:func:`_raised_when_called`). So its approval card shows the level of its
+steps as they are called.
 
 A call whose input makes it a delete counts at least as ``dangerous``. A
 call with a rule for the call itself waits for a person on every call, and
@@ -259,8 +263,13 @@ async def _steps(
     op_id: str,
     high_risk: bool,
     seen: frozenset[str],
+    raised: list[str],
 ) -> list[tuple[str, Step | None]] | None:
-    """One step for each declared step of *op_id*, on the parent's target."""
+    """One step for each declared step of *op_id*, on the parent's target.
+
+    The id of each step that a call raises to at least ``dangerous``
+    (:func:`_raised_when_called`) is added to *raised*.
+    """
     found = await _step_rows(session, tenant_id, op_id)
     if found is None:
         return None
@@ -272,7 +281,9 @@ async def _steps(
         if row is None or step_id in seen:
             steps.append((step_id, None))
             continue
-        inner = await _steps(session, tenant_id, step_id, high_risk, seen | {step_id})
+        if _raised_when_called(row):
+            raised.append(step_id)
+        inner = await _steps(session, tenant_id, step_id, high_risk, seen | {step_id}, raised)
         steps.append(
             (
                 step_id,
@@ -313,8 +324,14 @@ async def call_level(
     row = as_registered(descriptor)
     high_risk = is_high_risk(target) if target is not None else False
     overrides = (await _overrides(session, tenant_id, [descriptor])).get(_key(descriptor), [])
+    raised: list[str] = []
     steps = await _steps(
-        session, tenant_id, descriptor.op_id, high_risk, frozenset({descriptor.op_id})
+        session,
+        tenant_id,
+        descriptor.op_id,
+        high_risk,
+        frozenset({descriptor.op_id}),
+        raised,
     )
     answer = level_in_force(
         row,
@@ -325,6 +342,9 @@ async def call_level(
     )
     if is_open_row(row) and _open_row_floor(descriptor, machine=machine):
         answer = _at_least(answer, "dangerous", "open_row_floor")
+    # A declared step counts at the level a call of it has.
+    if raised:
+        answer = _at_least(answer, "dangerous", "step_raised_when_called")
     if getattr(descriptor, "delete_call_reason", None) is not None:
         answer = _at_least(answer, "dangerous", "delete_call")
     if _credential_call(descriptor, params):
@@ -335,6 +355,18 @@ async def call_level(
     if needs_per_call_approval(descriptor.op_id, descriptor.product, descriptor.impl_id):
         answer = LevelInForce(answer.level, (*answer.reasons, "per_call_approval"), True)
     return answer
+
+
+def _raised_when_called(row: EndpointDescriptor) -> bool:
+    """True when a call of the declared step *row* counts at least as ``dangerous``.
+
+    The floor of an open row for every caller, as for the call itself
+    (:func:`call_level`): the approval flag and an address parameter. The
+    floor for an agent or a service login (a credential call, the root
+    shell mark) is left out: such a step waits for its own approval on
+    every call, so no card covers it at any level.
+    """
+    return is_open_row(row) and _open_row_floor(row, machine=False)
 
 
 def _credential_call(descriptor: EndpointDescriptor, params: dict[str, Any] | None) -> bool:

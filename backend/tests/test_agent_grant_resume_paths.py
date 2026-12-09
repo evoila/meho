@@ -20,6 +20,7 @@ step check refuses nothing.
 
 from __future__ import annotations
 
+import sys
 import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -33,7 +34,7 @@ from meho_backplane.auth.delegation import ACTOR_SUB_KEY
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AgentPermission, ApprovalRequest
+from meho_backplane.db.models import AgentPermission, ApprovalRequest, EndpointDescriptor
 from meho_backplane.operations import dispatch, register_typed_operation
 from meho_backplane.operations._preview import AGENT_REQUESTER_RECORD_KEY
 from meho_backplane.operations.approval_queue import (
@@ -43,6 +44,7 @@ from meho_backplane.operations.approval_queue import (
     resume_dispatch_after_approval,
 )
 from meho_backplane.operations.composite import enforce_subop_policy
+from meho_backplane.operations.declared_effects import record_declared_effect
 from meho_backplane.operations.deny_reasons import AGENT_GRANT_DENIED, POLICY_DENIED
 from meho_backplane.operations.governed_subops import register_governed_subops
 from tests._composite_wait_audit_helpers import register_composite, store_step_rows
@@ -130,6 +132,11 @@ async def _register(stub: AsyncMock, handler: Any = _multi_step_handler) -> None
     # Each step has a stored row, as on an install: a step with none counts as destructive,
     # and then the approval card says destructive and only an Admin approves it.
     await store_step_rows("vault-1.x", ("GET:/v1/secret/data/{path}", _WRITE_STEP))
+    # The read step declares the effect "read" and no change, as its connector registers
+    # it; the write step declares none, so it is a write step.
+    record_declared_effect(
+        "vault-1.x", "GET:/v1/secret/data/{path}", "read", changes_rights=False, credential="read"
+    )
 
 
 async def _register_single(stub: AsyncMock) -> None:
@@ -378,6 +385,18 @@ async def test_observe_logs_the_would_deny_line_once_per_call(
     """
     _switch(monkeypatch, "observe")
     await _register(stub_embedding_service, handler=_write_step_checking_handler)
+    # The handler checks the write step at ``dangerous``; its stored row says so too,
+    # so the step is on the card at the card's level. An Admin approves, so the
+    # approval covers a ``dangerous`` step and it goes ahead.
+    admin = _reviewer().model_copy(update={"tenant_role": TenantRole.TENANT_ADMIN})
+    monkeypatch.setattr(sys.modules[__name__], "_reviewer", lambda: admin)
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(EndpointDescriptor)
+            .where(EndpointDescriptor.op_id == _WRITE_STEP)
+            .values(safety_level="dangerous")
+        )
+        await session.commit()
     await _grant(_OP, "needs-approval")
     spy = MagicMock()
     monkeypatch.setattr(permissions, "_log", spy)

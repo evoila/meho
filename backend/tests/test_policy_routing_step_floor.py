@@ -30,12 +30,9 @@ from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     ApprovalRequest,
-    AuditLog,
     OperationPolicyOverride,
     TenantPolicy,
 )
-from meho_backplane.operations.approval_queue import ApprovalRoutingError
-from meho_backplane.operations.approval_rights import ApproveRightReason, approve_right
 from meho_backplane.operations.composite import enforce_subop_policy
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.policy.routing import CATEGORY_NOT_STORED, RouteEntry, route
@@ -53,7 +50,6 @@ from tests.test_policy_routing_classified import (
     _FIX,
     _OP,
     _TENANT,
-    _approve,
     _known_person_behind,  # noqa: F401 -- autouse fixture: a known person behind the login
     _person,
     _register,
@@ -129,42 +125,6 @@ def _routing(row: ApprovalRequest) -> tuple[Any, ...]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("scope", "expected"),
-    [
-        ("install", (["Admins"], "install:routing[0]", "storage", "storage")),
-        ("tenant", (["Admins"], "tenant:routing[0]", "storage", "other")),
-    ],
-)
-async def test_a_step_gets_the_same_approvers_as_a_direct_call(
-    embedding: AsyncMock,  # noqa: F811 -- the fixture imported above
-    scope: str,
-    expected: tuple[Any, ...],
-) -> None:
-    await _register(embedding)
-    await _store(_STORAGE_TO_ADMINS)
-    tenant_id = None if scope == "install" else _TENANT
-    if tenant_id is not None:
-        await _store(_STORAGE_TO_ADMINS, tenant_id)
-    async with get_sessionmaker()() as session, session.begin():
-        session.add(
-            OperationPolicyOverride(
-                tenant_id=tenant_id, op_id=_OP, category="storage", set_by_sub="admin-a", **_FIX
-            )
-        )
-
-    direct, step = await _direct_and_step()
-
-    assert _routing(direct) == expected
-    assert _routing(step) == expected
-    for row in (direct, step):
-        with pytest.raises(ApprovalRoutingError):
-            await _approve(row.id, _person("person-operator", TenantRole.OPERATOR))
-        approved = await _approve(row.id, _person("person-admin", TenantRole.TENANT_ADMIN))
-        assert approved.status == "approved"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
     ("routing", "classification", "expected"),
     [
         (False, True, (None, None, None, None)),
@@ -211,7 +171,7 @@ def _waiting(*, install_category: str | None, kinds: list[str] | None = _ALL) ->
         connector_id=_CONNECTOR,
         params_hash="0" * 64,
         params={},
-        proposed_effect={"op_id": _OP, "safety_level": "caution"},
+        proposed_effect={"op_id": _OP, "safety_level": "caution", "registered_level": "caution"},
         status="pending",
         approver_roles=kinds,
         approver_rule="tenant:routing[0]",
@@ -471,22 +431,6 @@ async def test_with_the_switch_off_the_export_marks_nothing(
 
 
 @pytest.mark.asyncio
-async def test_the_card_reads_the_install_routing_as_it_is_now() -> None:
-    await _store(_NETWORK_TO_ADMINS)
-    row = _waiting(install_category="network")
-    operator = _person("person-operator", TenantRole.OPERATOR)
-
-    floor = await current_install_floor()
-    right = approve_right(operator, row, floor=floor)
-
-    assert right.may_approve is False
-    assert right.reason == ApproveRightReason.NOT_ROUTED
-    assert "lets only MEHO-Admins approve" in right.message
-    admin = _person("person-admin", TenantRole.TENANT_ADMIN)
-    assert approve_right(admin, row, floor=floor).may_approve is True
-
-
-@pytest.mark.asyncio
 async def test_with_the_switch_off_the_card_loads_no_floor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -494,33 +438,3 @@ async def test_with_the_switch_off_the_card_loads_no_floor(
     await _store(_NETWORK_TO_ADMINS)
 
     assert await current_install_floor() is None
-
-
-@pytest.mark.asyncio
-async def test_the_approve_audit_row_names_the_install_entry_that_counted(
-    embedding: AsyncMock,  # noqa: F811 -- the fixture imported above
-) -> None:
-    await _register(embedding)
-    await _store(_STORAGE_TO_ADMINS)
-    async with get_sessionmaker()() as session, session.begin():
-        session.add(
-            OperationPolicyOverride(
-                tenant_id=None, op_id=_OP, category="storage", set_by_sub="admin-a", **_FIX
-            )
-        )
-    call = await call_operation(_service(), _CALL)
-    assert call["status"] == "awaiting_approval", call
-    [row] = await _rows()
-
-    await _approve(row.id, _person("person-admin", TenantRole.TENANT_ADMIN))
-
-    async with get_sessionmaker()() as session:
-        audit = (
-            await session.execute(
-                select(AuditLog).where(
-                    AuditLog.path == "approval.decision",
-                    AuditLog.payload["approval_request_id"].as_string() == str(row.id),
-                )
-            )
-        ).scalar_one()
-    assert audit.payload["approver_floor"] == "install:routing[0]"

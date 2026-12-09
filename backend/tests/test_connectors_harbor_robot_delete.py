@@ -371,7 +371,9 @@ async def test_full_governed_flow_preview_park_approve_resume(_stub_embedding: A
 
     # 4) A DIFFERENT operator approves (four-eyes) — the binding re-verifies.
     # A MEHO-SA-Operator may approve another person's high-risk change (#3328).
-    approver = _make_operator(sub="op-approver").model_copy(update={"self_approver": True})
+    approver = _make_operator(sub="op-approver").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN}
+    )
     async with get_sessionmaker()() as s:
         approved = await approve_request(s, request_id, operator=approver, params=None)
         await s.commit()
@@ -412,7 +414,9 @@ async def test_approved_delete_refuses_a_robot_outside_the_approved_project(
     assert call["status"] == "awaiting_approval", call
     request_id = UUID(call["extras"]["approval_request_id"])
 
-    approver = _make_operator(sub="op-approver").model_copy(update={"self_approver": True})
+    approver = _make_operator(sub="op-approver").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN}
+    )
     async with get_sessionmaker()() as s:
         await approve_request(s, request_id, operator=approver, params=None)
         await s.commit()
@@ -478,7 +482,9 @@ async def test_service_principal_proposes_destroy_and_adopts_result(
 
     # 4) A distinct human approves; the DELETE runs under the approver.
     # A MEHO-SA-Operator may approve another person's high-risk change (#3328).
-    approver = _make_operator(sub="op-approver").model_copy(update={"self_approver": True})
+    approver = _make_operator(sub="op-approver").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN}
+    )
     async with get_sessionmaker()() as s:
         await approve_request(s, request_id, operator=approver, params=None)
         await s.commit()

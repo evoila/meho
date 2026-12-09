@@ -38,13 +38,12 @@ import pytest
 import requests.exceptions
 import structlog
 from cryptography.fernet import Fernet
-from fastapi import HTTPException, Request, Response
+from fastapi import Request, Response
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from meho_backplane.agent import approval_wait
 from meho_backplane.agent.approval_wait import resume_or_surface_awaiting_approval
-from meho_backplane.api.v1.approval_reveal import reveal_approved_request
 from meho_backplane.api.v1.approvals import DecideRequestBody, decide_approval_request
 from meho_backplane.api.v1.operations import _run_approved_call, post_call
 from meho_backplane.auth import vault as vault_module
@@ -952,10 +951,9 @@ _APPROVER_SUB = "approver-a"
 
 
 def _switches(monkeypatch: pytest.MonkeyPatch, **on: bool) -> None:
-    """Set the MCP switches by name (``status``, ``reveal``, ``run``)."""
+    """Set the MCP switches by name (``status``, ``run``)."""
     names = {
         "status": "MCP_OWN_REQUEST_STATUS",
-        "reveal": "MCP_REVEAL_FETCH",
         "run": "MCP_RUN_APPROVED_REQUEST",
     }
     for key, env in names.items():
@@ -1014,32 +1012,30 @@ async def _outcomes(path: str) -> list[str]:
 
 
 @pytest.mark.parametrize("status_on", [False, True])
-@pytest.mark.parametrize("reveal_on", [False, True])
 async def test_a_status_call_on_an_approved_export_runs_nothing(
     instances: _Instances,
     store_target: None,
     _registered_ops: None,
     monkeypatch: pytest.MonkeyPatch,
     status_on: bool,
-    reveal_on: bool,
 ) -> None:
-    _switches(monkeypatch, status=status_on, reveal=reveal_on)
+    _switches(monkeypatch, status=status_on)
     instances.on_a()
     request_id = await _approve_export_request()
     asker = _operator(_TENANT_A)
 
-    # approval_request_id keeps the meanings of its switches. It never runs the call.
+    # approval_request_id keeps the meaning of its switch. It never runs the call.
     try:
         answer = await _call_operation_handler(
             asker, {**_CALL, "approval_request_id": str(request_id)}
         )
     except McpInvalidParamsError:
-        assert not status_on and not reveal_on
+        assert not status_on
     else:
-        assert answer["status"] in {"pending", "denied"}, answer
-        if status_on:
-            assert "this tool cannot collect its answer" in answer["extras"]["next_step"]
-            assert "run_approved_request" in answer["extras"]["next_step"]
+        assert status_on
+        assert answer["status"] == "pending", answer
+        assert "this tool cannot collect its answer" in answer["extras"]["next_step"]
+        assert "run_approved_request" in answer["extras"]["next_step"]
     assert instances.store_a.handoffs == {}
     assert await _still_usable(request_id)
 
@@ -1216,15 +1212,15 @@ async def test_on_mcp_the_run_needs_its_switch_and_the_wait_says_so(
     assert answer["result"]["handoff_token"] in instances.store_a.handoffs
 
 
-@pytest.mark.parametrize("reveal_on", [False, True])
+@pytest.mark.parametrize("status_on", [False, True])
 async def test_an_export_asked_with_reveal_gives_the_token_only_on_the_value_page(
     instances: _Instances,
     store_target: None,
     _registered_ops: None,
     monkeypatch: pytest.MonkeyPatch,
-    reveal_on: bool,
+    status_on: bool,
 ) -> None:
-    _switches(monkeypatch, reveal=reveal_on, run=True)
+    _switches(monkeypatch, status=status_on, run=True)
     instances.on_a()
     request_id = await _approve_export_request(reveal=True)
     asker = _operator(_TENANT_A)
@@ -1234,15 +1230,19 @@ async def test_an_export_asked_with_reveal_gives_the_token_only_on_the_value_pag
     assert refused["extras"]["error_code"] == "is_a_reveal"
     assert await _still_usable(request_id)
 
-    # The REST route, and the MCP input while its switch is on, are refused.
-    with pytest.raises(HTTPException) as link:
-        await reveal_approved_request(request_id, Response(), operator=asker)
-    assert str(link.value.detail).startswith("reveal_console_only: ")
-    if reveal_on:
+    # The MCP input is refused: as bad input, or with the console-only answer
+    # while the status switch is on.
+    try:
         answer = await _call_operation_handler(
             asker, {**_CALL, "approval_request_id": str(request_id)}
         )
+    except McpInvalidParamsError:
+        assert not status_on
+    else:
+        assert status_on
+        assert answer["status"] == "denied", answer
         assert answer["extras"]["error_code"] == "reveal_console_only", answer
+        assert reveal_refusal_text() in answer["error"]
     assert instances.store_a.handoffs == {}
     assert await _still_usable(request_id)
 
@@ -1301,15 +1301,11 @@ async def _decide_as_signed_in_approver(request_id: UUID) -> Any:
     )
 
 
-@pytest.mark.parametrize("reveal_on", [False, True])
 async def test_the_approval_of_an_export_asked_with_reveal_runs_nothing(
     instances: _Instances,
     store_target: None,
     _registered_ops: None,
-    monkeypatch: pytest.MonkeyPatch,
-    reveal_on: bool,
 ) -> None:
-    _switches(monkeypatch, reveal=reveal_on)
     instances.on_a()
     params = {"from": _FROM, "reveal_secret": True}
     parked = await _dispatch(
@@ -1319,7 +1315,7 @@ async def test_the_approval_of_an_export_asked_with_reveal_runs_nothing(
 
     decided = await _decide_as_signed_in_approver(request_id)
 
-    # The approval runs nothing, with the MCP switch on and off.
+    # The approval runs nothing.
     assert decided.dispatch_status == WAITING_FOR_REQUESTER
     assert decided.dispatch_next_step is not None
     assert instances.store_a.handoffs == {}
@@ -1434,6 +1430,24 @@ async def test_a_cancel_after_a_refused_claim_keeps_the_row_of_the_try(
         assert "execution_outcome" not in row.resume_result["extras"]
 
 
+def _is_the_console_only_refusal(answer: dict[str, Any]) -> None:
+    """The fixed refusal of a call that names a request stored with ``reveal_secret``."""
+    assert answer["status"] == "denied", answer
+    assert answer["error"] == f"reveal_console_only: {reveal_refusal_text()}"
+    assert "result_state" not in answer["extras"]
+    assert "run_ended_without_outcome" not in json.dumps(answer)
+
+
+async def _stored_result(request_id: UUID) -> dict[str, Any]:
+    """The result MEHO stored on the request. The web console reads it."""
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request_id)
+    assert row is not None
+    assert row.resume_result is not None
+    stored: dict[str, Any] = row.resume_result
+    return stored
+
+
 @pytest.mark.parametrize("reveal", [False, True])
 async def test_a_status_read_after_a_cancel_says_the_approval_was_used(
     instances: _Instances,
@@ -1461,16 +1475,25 @@ async def test_a_status_read_after_a_cancel_says_the_approval_was_used(
 
     status = await _call_operation_handler(asker, {**_CALL, "approval_request_id": str(request_id)})
 
-    # The status says the approval was used and no outcome was recorded.
     # It does not say the operation is running, and names no step to run it.
     text = json.dumps(status)
-    assert status["status"] == "error", status
-    assert status["extras"]["error_code"] == "run_ended_without_outcome"
-    assert "The approval was used" in status["error"]
     assert "is running" not in text
     assert "run_approved_request" not in text
     assert "/reveal" not in text
     assert "--approval" not in text
+    if reveal:
+        # A request stored with ``reveal_secret`` gets no state on MCP. The
+        # stored result still says that the approval was used.
+        _is_the_console_only_refusal(status)
+        stored = await _stored_result(request_id)
+        assert stored["extras"]["error_code"] == "run_ended_without_outcome"
+        assert "The approval was used" in stored["error"]
+        assert stored["extras"]["execution_outcome"] == "uncertain"
+        return
+    # The status says the approval was used and no outcome was recorded.
+    assert status["status"] == "error", status
+    assert status["extras"]["error_code"] == "run_ended_without_outcome"
+    assert "The approval was used" in status["error"]
     # An export changes something: MEHO does not know if it happened.
     assert status["extras"]["result_state"] == "uncertain"
     assert status["extras"]["remediation"].startswith("MEHO does not know")
@@ -1565,11 +1588,17 @@ async def test_a_cancel_inside_the_claim_after_its_commit_stores_the_result(
             way="reveal" if reveal else "call",
         )
 
-    # The claim is committed, so the status says the approval was used.
+    # The claim is committed, so the stored result says the approval was used.
     assert not await _still_usable(request_id)
+    stored = await _stored_result(request_id)
+    assert stored["extras"]["error_code"] == "run_ended_without_outcome", stored
     status = await _call_operation_handler(asker, {**_CALL, "approval_request_id": str(request_id)})
-    assert status["extras"]["error_code"] == "run_ended_without_outcome", status
     assert "is running" not in json.dumps(status)
+    if reveal:
+        # A request stored with ``reveal_secret`` gets no state on MCP.
+        _is_the_console_only_refusal(status)
+    else:
+        assert status["extras"]["error_code"] == "run_ended_without_outcome", status
 
 
 #: The response size limit of the size tests, and a handoff token that makes

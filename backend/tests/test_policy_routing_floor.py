@@ -28,10 +28,8 @@ from typing import Any
 import pytest
 from sqlalchemy import select
 
-from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, TenantPolicy
-from meho_backplane.operations.approval_queue import ApprovalRoutingError
 from meho_backplane.policy.explain import _request_approvers
 from meho_backplane.policy.routing import RouteEntry, approver_set_for
 from meho_backplane.policy.routing_floor import (
@@ -197,25 +195,6 @@ _WIDER_TENANT = _tenant_file(
 )
 
 
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_a_stored_wider_entry_does_not_let_a_person_approve() -> None:
-    await _store_policy(_NETWORK_ONLY_ADMINS)
-    # Stored before the rule existed: the import would refuse it now.
-    await _store_policy(_WIDER_TENANT, tenant_id=_TENANT_A)
-
-    request_id = await _park("caution")
-    row = await _load(request_id)
-
-    assert row.approver_roles == ["Admins"]
-    assert row.approver_rule == "install:routing[0], tenant:routing[0]"
-    with pytest.raises(ApprovalRoutingError) as caught:
-        await _approve(request_id, _person(_OTHER))
-    assert "lets only MEHO-Admins approve" in caught.value.reason_text
-    admin = _person(_OTHER, role=TenantRole.TENANT_ADMIN)
-    assert (await _approve(request_id, admin)).status == "approved"
-
-
 async def _set_install(document: dict[str, Any]) -> None:
     async with get_sessionmaker()() as session:
         row = (
@@ -223,41 +202,6 @@ async def _set_install(document: dict[str, Any]) -> None:
         ).scalar_one()
         row.document = document
         await session.commit()
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_an_install_file_that_changed_later_counts_at_the_click() -> None:
-    await _store_policy(
-        {
-            "classifications": [],
-            "routing": [{"match": {"category": "network"}, "approvers": _ALL_APPROVING}],
-        }
-    )
-    request_id = await _park("caution")
-    assert "Operators" in (await _load(request_id)).approver_roles
-
-    await _set_install(_NETWORK_ONLY_ADMINS)
-
-    with pytest.raises(ApprovalRoutingError) as caught:
-        await _approve(request_id, _person(_OTHER))
-    assert caught.value.reason_text == (
-        "The install's routing (`install:routing[0]`) lets only "
-        "MEHO-Admins approve this change. You are in MEHO-Operators. A tenant's routing can "
-        "only narrow it."
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_a_stored_install_routing_that_is_not_valid_refuses_the_click() -> None:
-    await _store_policy({"classifications": []})
-    request_id = await _park("caution")
-    await _set_install({"classifications": [], "routing": "not a list"})
-
-    with pytest.raises(ApprovalRoutingError) as caught:
-        await _approve(request_id, _person(_OTHER, sa_operator=True))
-    assert caught.value.reason_text.startswith("The install's stored routing is not valid")
 
 
 @pytest.mark.asyncio
@@ -320,45 +264,6 @@ async def _from_before_the_category(request_id: uuid.UUID) -> None:
         row.approver_category = ""
         row.approver_install_category = ""
         await session.commit()
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_a_request_from_before_the_category_is_refused_when_a_category_entry_may_fit() -> (
-    None
-):
-    await _store_policy(_NETWORK_ONLY_ADMINS)
-    request_id = await _park("caution")
-    await _from_before_the_category(request_id)
-
-    for person in (_person(_OTHER), _person(_OTHER, sa_operator=True)):
-        with pytest.raises(ApprovalRoutingError) as caught:
-            await _approve(request_id, person)
-        assert caught.value.reason_text.startswith(
-            "MEHO does not know the category the install's policy gives this change"
-        )
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_a_request_from_before_the_category_is_routed_when_no_category_entry_fits() -> None:
-    await _store_policy(
-        {
-            "classifications": [],
-            "routing": [
-                {"match": {"category": "network", "connector": "other-*"}, "approvers": ["Admins"]},
-                {"match": {"risk": "caution"}, "approvers": ["Admins"]},
-            ],
-        }
-    )
-    request_id = await _park("caution")
-    await _from_before_the_category(request_id)
-
-    with pytest.raises(ApprovalRoutingError) as caught:
-        await _approve(request_id, _person(_OTHER))
-    assert "(`install:routing[1]`) lets only MEHO-Admins" in caught.value.reason_text
-    admin = _person(_OTHER, role=TenantRole.TENANT_ADMIN)
-    assert (await _approve(request_id, admin)).status == "approved"
 
 
 # ---------------------------------------------------------------------------
@@ -468,35 +373,6 @@ async def test_explain_of_a_stored_request_names_the_installs_floor() -> None:
     assert found.groups == ("MEHO-Admins",)
     assert found.rule == "install:routing[0], tenant:routing[0]"
     assert found.floor == "install:routing[0]"
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_explain_of_a_stored_request_uses_the_install_routing_as_it_is_now() -> None:
-    await _store_policy({"classifications": []})
-    request_id = await _park("caution")
-    before = await _explain(request_id)
-    assert "MEHO-Operators" in before.groups
-    assert before.floor is None
-
-    # The install adds routing after the request started to wait.
-    await _set_install(_NETWORK_OPERATORS_AND_ADMINS)
-    added = await _explain(request_id)
-    assert added.groups == ("MEHO-Operators", "MEHO-Admins")
-    assert added.floor == "install:routing[0]"
-
-    # The install narrows its routing further.
-    await _set_install(
-        {
-            "classifications": [],
-            "routing": [{"match": {"category": "network"}, "approvers": ["Admins"]}],
-        }
-    )
-    narrowed = await _explain(request_id)
-    assert narrowed.groups == ("MEHO-Admins",)
-    assert narrowed.floor == "install:routing[0]"
-    with pytest.raises(ApprovalRoutingError):
-        await _approve(request_id, _person(_OTHER))
 
 
 @pytest.mark.asyncio

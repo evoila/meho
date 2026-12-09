@@ -110,6 +110,7 @@ async def _park(*, destructive: bool = False, no_level: bool = False) -> uuid.UU
                 else {
                     "op_id": "vm.create",
                     "safety_level": "destructive" if destructive else "caution",
+                    "registered_level": "destructive" if destructive else "caution",
                 }
             ),
             preview_hash="preview-hash" if destructive else None,

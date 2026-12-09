@@ -232,6 +232,26 @@ async def test_failed_request_runs_again_once_with_no_new_approval(
 
 
 @pytest.mark.asyncio
+async def test_a_platform_admin_with_the_reader_group_runs_their_failed_request_again(
+    fake_dispatch: _FakeDispatch,
+) -> None:
+    """A platform admin counts as an Admin in every tenant, also with the Reader group."""
+    request_id = await _park_failed()
+    person = _operator().model_copy(
+        update={
+            "tenant_role": TenantRole.READ_ONLY,
+            "principal_kind": PrincipalKind.USER,
+            "platform_admin": True,
+        }
+    )
+
+    outcome = await rerun_failed_request(operator=person, request_id=request_id)
+
+    assert outcome.result.status == "ok"
+    assert len(fake_dispatch.calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_failed_rerun_can_run_again_and_counts_the_attempt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

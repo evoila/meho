@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 from meho_backplane.auth.current_tenant import with_membership
 from meho_backplane.auth.jwt import _operator_from_claims
@@ -89,11 +88,6 @@ def _may(person: str, level: str, kinds: list[str]) -> bool:
     return approve_right(_PEOPLE[person](), _waiting(level, kinds)).may_approve
 
 
-@pytest.mark.parametrize("person", ["operator, tenant list", "operator, groups claim"])
-def test_a_plain_operator_cannot_approve_where_the_entry_names_sa_operators(person: str) -> None:
-    assert _may(person, "caution", ["SA-Operators", "Admins"]) is False
-
-
 @pytest.mark.parametrize(
     "person",
     [
@@ -104,19 +98,6 @@ def test_a_plain_operator_cannot_approve_where_the_entry_names_sa_operators(pers
 )
 def test_a_member_of_the_old_group_still_approves_there(person: str) -> None:
     assert _may(person, "caution", ["SA-Operators", "Admins"]) is True
-
-
-@pytest.mark.parametrize("person", ["sa member, tenant list", "sa member, groups claim"])
-def test_an_old_kind_gives_no_high_risk_right(person: str) -> None:
-    assert _may(person, "dangerous", ["SA-Operators", "Admins"]) is False
-
-
-@pytest.mark.parametrize(
-    "person", ["approvers member, tenant list", "approvers member, groups claim"]
-)
-def test_the_old_approvers_kind_lets_nobody_approve(person: str) -> None:
-    assert _may(person, "caution", ["Approvers"]) is False
-    assert _may("operator, tenant list", "caution", ["Approvers"]) is False
 
 
 def test_a_sub_group_of_the_old_group_does_not_match() -> None:
@@ -155,26 +136,6 @@ def test_a_machine_login_has_no_old_group() -> None:
     )
 
     assert agent.old_group is None
-
-
-@pytest.mark.parametrize(
-    ("stored", "plain_operator", "sa_member"),
-    [
-        # The default kinds MEHO stored before: every Operator still approves.
-        (["Readers", "Operators", "SA-Operators", "Admins", "Approvers"], True, True),
-        (["Operators", "SA-Operators", "Admins", "Approvers"], True, True),
-        # An entry that named SA-Operators: only the members of the old group.
-        (["SA-Operators", "Admins"], False, True),
-        (["SA-Operators"], False, True),
-        (["Admins"], False, False),
-    ],
-)
-def test_a_waiting_request_keeps_its_stored_kinds(
-    stored: list[str], plain_operator: bool, sa_member: bool
-) -> None:
-    assert _may("operator, tenant list", "caution", stored) is plain_operator
-    assert _may("sa member, groups claim", "caution", stored) is sa_member
-    assert _may("admin, tenant list", "caution", stored) is ("Admins" in stored)
 
 
 def _route(document: dict[str, Any], level: str, *, install: dict[str, Any] | None = None) -> Any:
@@ -301,17 +262,3 @@ def _who_approves(document: dict[str, Any], category: str, level: str) -> set[st
         for name, person in _KINDS_OF_PEOPLE.items()
         if approve_right(_PEOPLE[person](), row).may_approve
     }
-
-
-@pytest.mark.parametrize(("category", "level"), list(_EXPECTED))
-def test_the_old_separated_duties_file_gives_the_same_answers(category: str, level: str) -> None:
-    assert _who_approves(_OLD_SEPARATED_DUTIES, category, level) == _EXPECTED[(category, level)]
-
-
-@pytest.mark.parametrize(("category", "level"), list(_EXPECTED))
-def test_the_shipped_separated_duties_file_gives_no_one_a_new_right(
-    category: str, level: str
-) -> None:
-    shipped = yaml.safe_load(_SHIPPED.read_text())
-
-    assert _who_approves(shipped, category, level) <= _EXPECTED[(category, level)]

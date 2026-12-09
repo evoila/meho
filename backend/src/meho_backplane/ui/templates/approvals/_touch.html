@@ -106,6 +106,7 @@
         Back
       </button>
       <form
+        method="post"
         hx-post="/ui/approvals/{{ approval.id }}/touch/start"
         hx-target="#meho-approvals-modal-container"
         hx-swap="innerHTML"
@@ -128,6 +129,7 @@
       </p>
       <form
         class="mt-2 flex justify-end"
+        method="post"
         hx-post="/ui/approvals/{{ approval.id }}/approve"
         hx-target="#meho-approvals-modal-container"
         hx-swap="innerHTML"

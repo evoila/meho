@@ -45,14 +45,12 @@ from meho_backplane.operations.composite import (
     composite_resume_scope_var,
     enforce_subop_policy,
 )
-from meho_backplane.operations.governed_subops import (
-    register_governed_subops,
-    reset_governed_subop_registry,
-)
+from meho_backplane.operations.governed_subops import register_governed_subops
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.op_policy import apply_step_policy
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import get_settings
+from tests._step_lists import own_step_lists
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000005712")
 _FIX = {"product": "stepovr", "version": "1.x", "impl_id": "stepovr"}
@@ -85,9 +83,8 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.fixture
 def _step_lists() -> Iterator[None]:
-    reset_governed_subop_registry()
-    yield
-    reset_governed_subop_registry()
+    with own_step_lists():
+        yield
 
 
 def _switches(monkeypatch: pytest.MonkeyPatch, *, classification: bool, routing: bool) -> None:
@@ -241,16 +238,17 @@ async def test_an_override_risk_level_gives_the_step_the_verdict_of_a_direct_cal
 
 
 @pytest.mark.asyncio
-async def test_the_approval_of_the_run_covers_a_step_the_override_made_dangerous(
+async def test_a_run_with_no_bound_approval_card_does_not_cover_a_step(
     embedding: AsyncMock,
 ) -> None:
+    """A step is covered only by the card of a bound approval; here there is none."""
     await _register(embedding)
     await _override("install", safety_level="dangerous")
     assert await _step("service") == "awaiting_approval"
 
     token = approved_run_var.set(True)
     try:
-        assert await _step("service") is None
+        assert await _step("service") == "awaiting_approval"
     finally:
         approved_run_var.reset(token)
 

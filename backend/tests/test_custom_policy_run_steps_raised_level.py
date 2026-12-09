@@ -16,13 +16,11 @@ install-wide override row of a step that declares ``safe``, by its own
 level in the code, or (for a step-gate step) by the stored row of its
 operation.
 
-With ``CUSTOM_POLICY`` on, the step goes ahead under the run's approval only
-when the person who approved the run may approve ``dangerous``: an Admin.
-Otherwise it waits for its own approval: its own request carries
-``dangerous`` and the handler is not called. When an Admin approves that
-request, the step runs once and the earlier step does not run again.
-
-With the switch off: as on main.
+The person approves only the first step, so the step under test is not
+on that approval's card. In both switch states, and whoever approved, it
+waits for its own approval: its own request carries ``dangerous`` and the
+handler is not called. When an Admin approves that request, the step runs
+once and the earlier step does not run again.
 
 All names and values are made up.
 """
@@ -122,8 +120,11 @@ async def _raised_run(session: AsyncSession, stub: AsyncMock, *, child: bool) ->
 
 
 def _waits(*, on: bool, role: TenantRole) -> bool:
-    """Switch on: the step waits after an Operator's approval. Switch off: as on main."""
-    return on and role is TenantRole.OPERATOR
+    """The step waits in both switch states and for both approvers.
+
+    The person approved only the first step, so the step is not on that card.
+    """
+    return True
 
 
 async def _assert(step: Step, *, child: bool, waits: bool) -> ApprovalRequest | None:
@@ -248,7 +249,8 @@ async def test_a_stored_level_above_the_declared_one_is_on_the_step_request(
 ) -> None:
     """Switch on: the step's own request carries the stored level ``dangerous``.
 
-    So an Operator cannot approve it, and an Admin can; then the step runs once.
+    An Operator approves a ``dangerous`` request of an agent (the one approve
+    rule); then the step runs once.
     """
     c.switch(monkeypatch, on=True)
     await c.register(session, stub_embedding_service, _GROW, child=False, stored=True)
@@ -266,10 +268,8 @@ async def test_a_stored_level_above_the_declared_one_is_on_the_step_request(
     own = await _assert(_GROW, child=False, waits=True)
     assert own is not None
     operator = await _approve_as(client, own.id, TenantRole.OPERATOR)
-    assert operator.status_code == 403, operator.text
-    admin = await _approve_as(client, own.id, TenantRole.TENANT_ADMIN)
-    assert admin.status_code == 200, admin.text
-    assert admin.json()["dispatch_status"] == "ok"
+    assert operator.status_code == 200, operator.text
+    assert operator.json()["dispatch_status"] == "ok"
     _ran_once_after_the_admin(_GROW)
 
 

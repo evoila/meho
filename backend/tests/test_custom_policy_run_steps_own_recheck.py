@@ -26,10 +26,10 @@ its own approval, and the Admin ``admin-probe-5`` approves it:
   the step runs, because the Admin may approve that level. A child call of
   the same operation runs too.
 
-With the switch off, every answer is the one of main (values recorded from
-a run on main): the step goes ahead under the run's approval and no stored
-row is read; the child call waits for its own approval, and its re-check
-refuses it when the stored level rose and runs it when it did not.
+With the switch off, no stored row is read for the step: it is not on the
+card of the first step's approval, so it waits for its own approval. The
+child call waits for its own approval too, and its re-check refuses it
+when the stored level rose and runs it when it did not.
 
 All names and values are made up.
 """
@@ -279,12 +279,12 @@ async def test_on_without_a_level_change_the_approved_step_runs(
     assert len(await c.requests()) == 2
 
 
-async def test_off_the_step_goes_ahead_and_no_stored_row_is_read(
+async def test_off_the_step_not_on_the_card_waits_and_no_stored_row_is_read(
     monkeypatch: pytest.MonkeyPatch,
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
 ) -> None:
-    """As on main: the step runs under the run's approval and never waits on its own."""
+    """The person approved only the first step: the step is not on that card and waits."""
     c.switch(monkeypatch, on=False)
     reads: list[str] = []
     real = run_step_rules._stored_step_rows
@@ -296,9 +296,9 @@ async def test_off_the_step_goes_ahead_and_no_stored_row_is_read(
     monkeypatch.setattr(run_step_rules, "_stored_step_rows", _read)
     result = await _start_and_approve_first(session, stub_embedding_service, child=False)
     assert reads == []
-    assert result.status == "ok", result.error
-    assert c.ran == [h.STEP_A, _FETCH2.op_id]
-    assert len(await c.requests()) == 1
+    assert result.status == "awaiting_approval", result.error
+    assert c.ran == [h.STEP_A]
+    assert len(await c.requests()) == 2
 
 
 @pytest.mark.parametrize("raise_level", [True, False], ids=["level-raised", "no-change"])
@@ -333,19 +333,15 @@ async def test_dangerous_above_the_card_runs_when_the_admin_may_approve_it(
 ) -> None:
     """A ``caution`` step whose stored level rose to ``dangerous`` runs, as a child call does.
 
-    With the switch off the step goes ahead under the run's approval, as on
-    main, and only the child call waits for its own approval.
+    The person approved only the first step, so in both switch states the
+    step is not on that card and waits for its own approval first.
     """
     c.switch(monkeypatch, on=on)
     waiting = await _start_and_approve_first(
         session, stub_embedding_service, child=child, step=_FETCH3
     )
-    if on or child:
-        assert waiting.status == "awaiting_approval", waiting.error
-        result = await _approve_own_and_go_on(raise_level=True, level="dangerous")
-        assert len(await c.requests()) == 2
-    else:
-        result = waiting
-        assert len(await c.requests()) == 1
+    assert waiting.status == "awaiting_approval", waiting.error
+    result = await _approve_own_and_go_on(raise_level=True, level="dangerous")
+    assert len(await c.requests()) == 2
     assert result.status == "ok", result.error
     assert c.ran == [h.STEP_A, _FETCH3.op_id]

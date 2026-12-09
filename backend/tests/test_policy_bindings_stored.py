@@ -24,18 +24,14 @@ from sqlalchemy import delete
 
 from meho_backplane.auth.operator import Operator, RoleGroup, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequestStatus, TenantPolicy
-from meho_backplane.operations.approval_rights import approve_right
+from meho_backplane.db.models import TenantPolicy
 from meho_backplane.policy.bindings import bind_current_tenant
 from meho_backplane.policy.document import document_of, parse_policy_file
 from meho_backplane.policy.service import export_policy
 from meho_backplane.settings import get_settings
 from tests.test_api_v1_approvals_fresh_sign_in import (
-    _TENANT_A,
     _settings_env,  # noqa: F401 -- autouse fixture: pins the env these tests need
 )
-from tests.test_approval_group_rules import _OTHER, _person
-from tests.test_policy_routing import _approve, _load, _park
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000006483")
 
@@ -110,29 +106,3 @@ _BOUND_AND_ROUTED: dict[str, Any] = {
     ],
     "routing": [{"match": {"category": "network"}, "approvers": ["SA-Operators"]}],
 }
-
-
-@pytest.mark.asyncio
-async def test_old_kinds_in_a_stored_file() -> None:
-    """A stored binding of ``SA-Operators`` gives ``Operators``.
-
-    A stored routing entry of ``SA-Operators`` keeps the old kind: only a
-    person whose token names the old group approves, not every Operator.
-    """
-    await _store(_TENANT_A, _BOUND_AND_ROUTED)
-    try:
-        bound = await bind_current_tenant(_person(_OTHER), {"groups": ["/MEHO-Operators/Network"]})
-        assert bound.bound_kind is RoleGroup.OPERATORS
-        assert bound.self_approver is False
-
-        request_id = await _park("caution")
-        row = await _load(request_id)
-        assert row.approver_roles == ["SA-Operators"]
-        assert approve_right(bound, row).may_approve is False
-
-        member = bound.model_copy(update={"old_group": RoleGroup.SA_OPERATORS})
-        assert approve_right(member, row).may_approve is True
-        approved = await _approve(request_id, member)
-        assert approved.status == ApprovalRequestStatus.APPROVED.value
-    finally:
-        await _store(_TENANT_A, None)

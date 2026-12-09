@@ -138,15 +138,23 @@ async def _edit_card(request_id: uuid.UUID, **changes: Any) -> None:
 async def test_risk_raise_on_the_first_run(
     switch: str, client: tuple[httpx.AsyncClient, Any], kind: str, path: str, change: str
 ) -> None:
-    """The card says ``caution``; the level goes up while the call waits."""
+    """The card says ``caution``; the level goes up while the call waits.
+
+    A person in the web console runs a ``caution`` call at once, so the
+    console kind calls the operation at ``dangerous``: its card says
+    ``dangerous``, which an Operator may approve, and only a rise to
+    ``destructive`` is a rise.
+    """
     await _grant(_OP, "needs-approval")
+    if kind == "console":
+        await _raise_risk_level("dangerous")
     request_id = await _park(_kind_requester(kind))
     await _raise_risk_level(change.removesuffix("_admin_approved"))
     approver = _ADMIN_SUB if change == "dangerous_admin_approved" else _REVIEWER_SUB
 
     status, error = await _run_first(client, request_id, path, approver)
 
-    if change == "dangerous_admin_approved":
+    if change == "dangerous_admin_approved" or (kind == "console" and change == "dangerous"):
         assert status == "ok", error
         assert len(_RUNS) == 1
         return

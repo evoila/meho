@@ -153,6 +153,7 @@ class RerunRefusal(StrEnum):
     OBJECT_CHANGED = "object_changed"
     MULTI_STEP_RUN = "multi_step_run"
     RISK_RAISED = "risk_raised"
+    LEVEL_ROSE = "level_rose_since_approval"
 
 
 _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
@@ -174,6 +175,10 @@ _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
     ),
     RerunRefusal.RISK_RAISED: (
         "the risk level of the operation went up, and the approval does not cover it"
+    ),
+    RerunRefusal.LEVEL_ROSE: (
+        "the risk level of this call rose since it was approved, so the approval does not cover it "
+        "(rule level_rose_since_approval)"
     ),
 }
 
@@ -509,7 +514,12 @@ def _acting_agent(request: ApprovalRequest) -> Any:
 
 
 async def _rights_refusal(
-    operator: Operator, request: ApprovalRequest, target: Any, params: dict[str, Any]
+    operator: Operator,
+    request: ApprovalRequest,
+    target: Any,
+    params: dict[str, Any],
+    *,
+    reveal_secret: bool,
 ) -> ApprovalError | None:
     """Refuse the re-run when a new call of *operator* made now would not run.
 
@@ -519,6 +529,7 @@ async def _rights_refusal(
     run, which refuses it.
     """
     from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
+    from meho_backplane.operations.wait_when_set import raise_descriptor_for_call
 
     product, version, impl_id = parse_connector_id(request.connector_id)
     descriptor = await lookup_descriptor(
@@ -530,6 +541,8 @@ async def _rights_refusal(
     )
     if descriptor is None:
         return None
+    # The rules of this call, as the dispatcher applies them to its row.
+    raise_descriptor_for_call(descriptor, params, reveal_secret=reveal_secret)
     with _acting_agent(request), bind_approved_run(request):
         refusal = await approved_run_refusal(
             operator=operator,
@@ -549,11 +562,13 @@ async def _rights_refusal(
                 target=target,
             )
     if refusal is not None and refusal.new_approval:
+        # A refusal with its own rule id names it; the others are ``risk_raised``.
+        why = RerunRefusal(refusal.rule or RerunRefusal.RISK_RAISED.value)
         return await _refuse(
             operator,
             request,
-            RerunNeedsNewApprovalError(request.id, RerunRefusal.RISK_RAISED),
-            code=RerunRefusal.RISK_RAISED.value,
+            RerunNeedsNewApprovalError(request.id, why),
+            code=why.value,
             status=_CONFLICT_STATUS_CODE,
             reason=refusal.reason,
         )
@@ -629,7 +644,9 @@ async def _check_rerun(
             code=reason.value,
             status=_CONFLICT_STATUS_CODE,
         )
-    rights = await _rights_refusal(operator, request, target, effective)
+    rights = await _rights_refusal(
+        operator, request, target, effective, reveal_secret=reveal_secret
+    )
     if rights is not None:
         raise rights
     return effective, target, reveal_secret
@@ -660,7 +677,7 @@ async def _check_caller(
             RerunRoleTooLowError(request.id),
             code="insufficient_role",
             status=_FORBIDDEN_STATUS_CODE,
-            reason=reader_change_refusal(operator.tenant_role, is_change=True)
+            reason=reader_change_refusal(operator.effective_tenant_role, is_change=True)
             or f"a re-run needs the operator role; your role is {operator.tenant_role.value}",
         )
 
@@ -693,7 +710,7 @@ async def rerun_failed_request(
     from meho_backplane.db.engine import get_sessionmaker
     from meho_backplane.mcp.registry import role_at_least
 
-    role_too_low = not role_at_least(operator.tenant_role, TenantRole.OPERATOR)
+    role_too_low = not role_at_least(operator.effective_tenant_role, TenantRole.OPERATOR)
     try:
         async with get_sessionmaker()() as session:
             request = await get_request(

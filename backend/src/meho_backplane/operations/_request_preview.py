@@ -81,6 +81,7 @@ from meho_backplane.operations._catalog_guard import (
 )
 from meho_backplane.operations._errors import (
     result_denied,
+    result_invalid_params,
     result_license_read_off,
     result_park_check_refused,
     result_target_required,
@@ -128,6 +129,7 @@ from meho_backplane.operations.grant_approval import nobody_approves_reason
 from meho_backplane.operations.license_reads import is_license_read
 from meho_backplane.operations.op_class_of import descriptor_op_class
 from meho_backplane.operations.op_policy import plain_mark_counts_as_level
+from meho_backplane.operations.param_text_rule import are_nul_character_errors
 from meho_backplane.operations.preview_needs_switch import preview_needs_switch
 from meho_backplane.operations.reveal_console_only import (
     may_return_secret_values,
@@ -893,7 +895,19 @@ def _invalid_params_envelope(
     source_kind: str,
     validation_errors: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Structured envelope for params that failed the stored schema."""
+    """Structured envelope for params that failed the stored schema.
+
+    For a text with a NUL character
+    (:mod:`~meho_backplane.operations.param_text_rule`) the ``extras`` are
+    the ones the call gives, built by the same function: the first entries
+    and ``validation_errors_suppressed``, the count of the ones left out.
+    """
+    extras: dict[str, Any] = {
+        "error_code": "invalid_params",
+        "validation_errors": validation_errors,
+    }
+    if are_nul_character_errors(validation_errors):
+        extras = dict(result_invalid_params(op_id, validation_errors, 0.0).extras)
     return {
         "status": "error",
         "op_id": op_id,
@@ -904,10 +918,7 @@ def _invalid_params_envelope(
             "fix the params shape (see extras.validation_errors) before "
             "previewing."
         ),
-        "extras": {
-            "error_code": "invalid_params",
-            "validation_errors": validation_errors,
-        },
+        "extras": extras,
     }
 
 

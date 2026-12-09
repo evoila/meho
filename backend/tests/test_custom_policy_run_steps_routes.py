@@ -9,7 +9,7 @@ or in the web console (``POST /ui/approvals/{id}/approve``). The route runs
 the rest of the run, which reaches the step under test as a step of the
 step gate or as a child call.
 
-With ``CUSTOM_POLICY`` on:
+In both states of ``CUSTOM_POLICY``:
 
 * a change of rights or of the policy waits for its own approval, whoever
   approved the run and wherever (token or web console);
@@ -18,9 +18,8 @@ With ``CUSTOM_POLICY`` on:
   a root-shell step and a delete name, both ``safe``. A plain ``safe``
   step runs at once.
 
-With the switch off, each test asserts the fixed answer of
-:data:`_OFF_WAITS_ON_MAIN`, recorded from a run on main. Each waiting step's
-own ``approval.request`` audit row names the step and its request, and the
+With the switch off the answers are the same. Each waiting step's own
+``approval.request`` audit row names the step and its request, and the
 stored reason of a wait the step rule makes names the rule. All names and
 values are made up.
 """
@@ -105,37 +104,14 @@ async def _approved_with_token(
     return status
 
 
-#: With the switch off: does the step wait for its own approval? One entry per
-#: approve route, step and path. Recorded from a run of these tests on main,
-#: where the step rule did not exist; no entry comes from the rule under test.
-_OFF_WAITS_ON_MAIN: dict[tuple[str, str, str], bool] = {
-    ("console", c.RIGHTS.op_id, "step"): False,
-    ("console", c.RIGHTS.op_id, "child-call"): True,
-    ("console", c.POLICY.op_id, "step"): False,
-    ("console", c.POLICY.op_id, "child-call"): True,
-    ("token", c.RIGHTS.op_id, "step"): False,
-    ("token", c.RIGHTS.op_id, "child-call"): True,
-    ("token", c.POLICY.op_id, "step"): False,
-    ("token", c.POLICY.op_id, "child-call"): True,
-    ("token", c.SNAPSHOT_SAVE.op_id, "step"): False,
-    ("token", c.SNAPSHOT_SAVE.op_id, "child-call"): False,
-    ("token", _DELETE_OLD.op_id, "step"): False,
-    ("token", _DELETE_OLD.op_id, "child-call"): False,
-    ("token", _VIEW.op_id, "step"): False,
-    ("token", _VIEW.op_id, "child-call"): False,
-}
-
-
 def _expected_wait(route: str, step: Step, *, child: bool, on: bool, waits_on: bool) -> bool:
-    """Switch on: *waits_on*. Switch off: the fixed answer of :data:`_OFF_WAITS_ON_MAIN`."""
-    if on:
-        return waits_on
-    return _OFF_WAITS_ON_MAIN[(route, step.op_id, "child-call" if child else "step")]
+    """*waits_on*, in both switch states, on both approve routes and both paths."""
+    return waits_on
 
 
-def _rule_reason(on: bool, rule: str) -> str | None:
-    """The stored reason of a wait the step rule makes; ``None`` with the switch off."""
-    return c.STEP_RULE_WAIT.format(rule) if on else None
+def _rule_reason(on: bool, rule: str) -> str:
+    """The stored reason of a wait the step rule makes, in both switch states."""
+    return c.STEP_RULE_WAIT.format(rule)
 
 
 async def _assert(step: Step, *, child: bool, waits: bool, wait_reason: str | None = None) -> None:

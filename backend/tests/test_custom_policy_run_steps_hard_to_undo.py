@@ -18,8 +18,8 @@ step waits for a person, who approves it with a token, and the run goes on.
 With ``CUSTOM_POLICY`` on, ``hard_to_undo`` is a delete sign (the fixed
 rule ``floor:delete_waits``), so each waits for its own approval: its
 handler is not called and its own ``approval.request`` audit row exists.
-Without ``hard_to_undo``, each goes ahead after an Admin's approval. With the switch off, each goes
-ahead under the run's approval, as on main.
+Without ``hard_to_undo``, and with the switch off, each waits too: the
+person approved only the first step, so the step is not on that card.
 
 All names and values are made up.
 """
@@ -95,14 +95,14 @@ async def test_on_a_step_that_is_hard_to_undo_waits_for_its_own_approval(
 
 
 @_CASES
-async def test_on_without_hard_to_undo_the_step_goes_ahead(
+async def test_on_without_hard_to_undo_a_step_not_on_the_card_waits(
     monkeypatch: pytest.MonkeyPatch,
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
     step: Step,
     child: bool,
 ) -> None:
-    """An Admin approves the run: an Admin may approve the step's ``dangerous`` level."""
+    """An Admin approves only the first step: the step is not on that card."""
     c.switch(monkeypatch, on=True)
     result = await r.run_remote(
         session,
@@ -113,22 +113,22 @@ async def test_on_without_hard_to_undo_the_step_goes_ahead(
         child=child,
         approver_role=TenantRole.TENANT_ADMIN,
     )
-    assert result.status == "ok", result.error
-    await c.assert_went_ahead(step, child=child, run_op_id=_run_op(child))
+    assert result.status == "awaiting_approval", result.error
+    await c.assert_waits(step, child=child, run_op_id=_run_op(child))
 
 
 @_CASES
-async def test_off_a_step_that_is_hard_to_undo_goes_ahead(
+async def test_off_a_step_that_is_hard_to_undo_and_not_on_the_card_waits(
     monkeypatch: pytest.MonkeyPatch,
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
     step: Step,
     child: bool,
 ) -> None:
-    """As on main: ``hard_to_undo`` changes no answer with the switch off."""
+    """With the switch off ``hard_to_undo`` is no delete sign; the step is not on the card."""
     c.switch(monkeypatch, on=False)
     result = await r.run_remote(
         session, stub_embedding_service, step, _HARD_TO_UNDO, None, child=child
     )
-    assert result.status == "ok", result.error
-    await c.assert_went_ahead(step, child=child, run_op_id=_run_op(child))
+    assert result.status == "awaiting_approval", result.error
+    await c.assert_waits(step, child=child, run_op_id=_run_op(child))

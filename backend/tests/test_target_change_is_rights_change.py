@@ -40,13 +40,18 @@ from meho_backplane.connectors.targets.update import (
     register_targets_update_operation,
 )
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor
+from meho_backplane.db.models import (
+    ApprovalRequest,
+    AuditLog,
+    EndpointDescriptor,
+    PermissionVerdict,
+)
 from meho_backplane.operations._preview import has_blast_radius_preview
 from meho_backplane.operations.attribute_rules import LEVELS, facts_of
 from meho_backplane.operations.composite import approved_run_var
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.op_policy import OpPolicyEditError, apply_policy_edit
-from meho_backplane.operations.run_step_rules import step_wait_reason_after_approval
+from meho_backplane.operations.run_step_rules import run_step_wait_reason
 from meho_backplane.policy.approve_rule import may_approve
 from meho_backplane.policy.level import LevelInForce, level_in_force
 from meho_backplane.policy.model import AgentLimits, PolicyCells, decide
@@ -188,7 +193,9 @@ async def test_with_the_switch_on_a_call_waits_by_target_rights_waits(
 
     token = approved_run_var.set(True)
     try:
-        reason = await step_wait_reason_after_approval(
+        reason = await run_step_wait_reason(
+            PermissionVerdict.AUTO_EXECUTE,
+            None,
             [await _stored(op_id)],
             caller,
             target=None,

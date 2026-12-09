@@ -19,9 +19,11 @@ REST and MCP call doors:
   refused with the Reader sentence and is not sent; a read step is sent
   once. No approval request is stored.
 * An Operator's agent login and hosted run keep their answers.
-* A guard: no operation the core registers with a step list would count
-  as a read for a Reader by its own class and level. So a step list never
-  takes a read away from a Reader without anyone seeing it.
+* A guard: no operation the core registers with a step list loses a read
+  by that list. An operation that is a read by its own class and level
+  still counts as a read with its list, because it is a declared read and
+  every step on the list is a declared read. So a step list never takes a
+  read away from a Reader without anyone seeing it.
 """
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ from meho_backplane.broadcast import reset_broadcast_client_for_testing
 from meho_backplane.connectors import OperationResult
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor
+from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor
 from meho_backplane.op_classes import _DECLARED, declare_op_classes
 from meho_backplane.operations import dispatch, governed_subops
 from meho_backplane.operations.governed_subops import (
@@ -141,6 +143,17 @@ async def _requests() -> list[ApprovalRequest]:
         return list((await session.execute(stmt)).scalars().all())
 
 
+async def _assert_refused_row(path: str) -> None:
+    """The newest audit row on *path* refuses by the Reader rule, for an agent caller."""
+    async with get_sessionmaker()() as session:
+        stmt = select(AuditLog).where(AuditLog.path == path).order_by(AuditLog.occurred_at)
+        found = list((await session.execute(stmt)).scalars().all())
+    assert found, path
+    assert found[-1].policy_rule == "gate:reader_change"
+    assert found[-1].caller_kind == "service_agent"
+    assert found[-1].payload["result_status"] == "denied"
+
+
 def _assert_reader_refused(result: OperationResult) -> None:
     assert result.status == "denied", result
     assert result.extras["error_code"] == READER_CHANGE_CODE
@@ -163,6 +176,7 @@ async def test_a_reader_multi_step_operation_with_a_step_list_is_refused_before_
     _assert_reader_refused(result)
     assert await _requests() == []
     assert s.sent == []
+    await _assert_refused_row(s.COMPOSITE_OP_ID)
 
 
 @pytest.mark.parametrize("step", list(_CHANGE_STEPS.values()), ids=list(_CHANGE_STEPS))
@@ -177,6 +191,7 @@ async def test_a_reader_change_step_not_on_a_list_is_refused_when_the_call_reach
     assert await _requests() == []
     assert result.status != "ok", result
     assert _ANSWER in str(result.error), result
+    await _assert_refused_row(step)
 
 
 @pytest.mark.parametrize("step", list(_READ_STEPS.values()), ids=list(_READ_STEPS))
@@ -327,21 +342,26 @@ async def _register_the_core(embedding_service: AsyncMock) -> None:
     await run_typed_op_registrars(embedding_service=embedding_service)
 
 
-async def _reads_with_a_step_list() -> list[str]:
-    """Every registered operation that has a step list but counts as a read for a Reader."""
+async def _reads_lost_to_a_step_list() -> list[str]:
+    """Every registered operation that is a read by itself, but not with its step list."""
     async with get_sessionmaker()() as session:
         stmt = select(EndpointDescriptor).where(EndpointDescriptor.tenant_id.is_(None))
         rows = (await session.execute(stmt)).scalars().all()
     assert rows, "the core registered no operation"
     listed = [row for row in rows if governed_subops_for(row.op_id) is not None]
-    return sorted(row.op_id for row in listed if not _asks_for_change_without_its_list(row))
+    return sorted(
+        row.op_id
+        for row in listed
+        if not _asks_for_change_without_its_list(row) and asks_for_change(row, {})
+    )
 
 
 def _asks_for_change_without_its_list(row: EndpointDescriptor) -> bool:
     """Judge *row* by its own class and level, as if it had no step list.
 
-    With a step list, every multi-step row counts as a change. So the guard
-    hides the list, else it could never name a multi-step read.
+    With a step list, a multi-step row counts as a change unless the row
+    and each step are declared reads. So the guard hides the list to see
+    what the row is by itself.
     """
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(governed_subops, "governed_subops_for", lambda _op_id: None)
@@ -349,12 +369,12 @@ def _asks_for_change_without_its_list(row: EndpointDescriptor) -> bool:
 
 
 @pytest.mark.usefixtures("_own_catalog_snapshot")
-async def test_no_operation_of_the_core_with_a_step_list_counts_as_a_read(
+async def test_no_operation_of_the_core_loses_a_read_by_its_step_list(
     stub_embedding_service: AsyncMock,
 ) -> None:
     await _register_the_core(stub_embedding_service)
 
-    assert await _reads_with_a_step_list() == []
+    assert await _reads_lost_to_a_step_list() == []
 
 
 @pytest.mark.usefixtures("_own_catalog_snapshot")
@@ -373,4 +393,6 @@ async def test_the_guard_names_a_read_with_a_step_list(stub_embedding_service: A
             composite_op_id=read.op_id, connector_id=s.CONNECTOR_ID, sub_op_ids=(_CLASS_STEP,)
         )
 
-    assert await _reads_with_a_step_list() == sorted([single.op_id, multi_step.op_id])
+    # The step is a plain write, so the multi-step read loses its read; a single
+    # operation is judged by itself, not by a list.
+    assert await _reads_lost_to_a_step_list() == [multi_step.op_id]

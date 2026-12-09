@@ -9,30 +9,23 @@ each rule fails with a message that names the problem, without a database.
 
 from __future__ import annotations
 
-import importlib
-import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Final
 
 import pytest
 
-from meho_backplane import op_classes
-from meho_backplane.connectors.github.composites._sub_issues import (
-    MOVE_OP_ID,
-    sub_issue_move_composite,
-)
-from meho_backplane.connectors.github.op_classes import TICKET_WRITE_OP_IDS
 from meho_backplane.db.models import EndpointDescriptor
+from meho_backplane.op_classes import declare_safe_writes, is_safe_write
 from meho_backplane.operations._validate import validate_params
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
+from tests._op_class_state import kept_op_class_state
 from tests._operation_contract_addresses import (
     NOT_CALLER_ADDRESSES,
     stored_secret_fields,
     unmarked_address_fields,
 )
 from tests._operation_contract_placeholders import REAL_TOP_LEVEL_DOMAINS, load_top_level_domains
-from tests._operation_contract_safe_writes import connector_package, safe_writes_declared_in
 from tests.cross.test_operation_contracts import (
     DESCRIPTION_MAX,
     GAPS_FILE,
@@ -311,8 +304,8 @@ def test_a_safe_operation_whose_row_is_no_read_fails(effect: str | None) -> None
     problems = _only_rule(op, "write_name")
     assert problems == [
         f"the row has the effect {effect!r}, not 'read', but the operation is 'safe'; make it "
-        "a change; a write that is 'safe' on purpose is declared in its own connector with "
-        "declare_safe_writes"
+        "a change; a 'safe' operation passes only when its row has the effect 'read' and its "
+        "id has no write word"
     ]
 
 
@@ -336,51 +329,23 @@ def test_an_allow_listed_read_whose_row_is_a_change_still_fails() -> None:
     assert len(_only_rule(op, "write_name")) == 1
 
 
-def test_a_declared_safe_write_passes() -> None:
-    op = _good_op(
-        op_id="fake.ticket.create",
-        safety_level="safe",
-        requires_approval=False,
-        effect="change",
-        declared_safe_write=True,
-    )
-    assert check_operation(op) == {}
-
-
 _TICKET_CREATE: Final[str] = "fake.ticket.create"
-_TICKET_DELETE: Final[str] = "fake.ticket.delete"
-_IMPORT_DECLARE: Final[str] = "from meho_backplane.op_classes import declare_safe_writes\n"
-_DECLARES_CREATE: Final[str] = _IMPORT_DECLARE + f"declare_safe_writes(({_TICKET_CREATE!r},))\n"
-_DECLARES_DELETE: Final[str] = _IMPORT_DECLARE + f"declare_safe_writes(({_TICKET_DELETE!r},))\n"
+_TICKET_NOTE: Final[str] = "fake.ticket.note"
 
 
 @pytest.fixture
-def fake_connector(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[Callable[[str, str], None]]:
-    """Make and import a fake connector package; its ``__init__`` holds the given source."""
-    monkeypatch.setattr(op_classes, "_SAFE_WRITES", set(op_classes._SAFE_WRITES))
-    monkeypatch.syspath_prepend(tmp_path)
-    made: list[str] = []
-
-    def make(name: str, source: str) -> None:
-        (tmp_path / name).mkdir()
-        (tmp_path / name / "__init__.py").write_text(source)
-        made.append(name)
-        importlib.invalidate_caches()
-        importlib.import_module(name)
-
-    yield make
-    for name in made:
-        sys.modules.pop(name, None)
+def own_safe_write_marks() -> Iterator[None]:
+    """Put the safe write marks back as they were, when the test ends."""
+    with kept_op_class_state():
+        yield
 
 
-def _safe_write_row(package: str, op_id: str = _TICKET_CREATE) -> EndpointDescriptor:
-    """A ``safe`` row that changes things. Its handler is in the connector *package*."""
+def _safe_row(impl_id: str, op_id: str, effect: str | None = "change") -> EndpointDescriptor:
+    """A stored row at ``safe`` of the connector implementation *impl_id*."""
     return EndpointDescriptor(
-        impl_id=package,
+        impl_id=impl_id,
         op_id=op_id,
-        handler_ref=f"{package}.ops.run",
+        handler_ref=f"{impl_id}.ops.run",
         summary="Open a ticket.",
         description="Opens one ticket in the tracker.",
         parameter_schema=_GOOD_PARAMS,
@@ -388,98 +353,47 @@ def _safe_write_row(package: str, op_id: str = _TICKET_CREATE) -> EndpointDescri
         llm_instructions=_GUIDANCE,
         safety_level="safe",
         requires_approval=False,
-        effect="change",
+        effect=effect,
     )
 
 
-def _named_by_write_name(ops: list[OperationContract]) -> set[tuple[str, str]]:
-    """The (connector, operation id) pairs that the rule ``write_name`` names."""
+def _named_by_write_name(rows: list[EndpointDescriptor]) -> set[tuple[str, str]]:
+    """The (connector, operation id) pairs of *rows* that the rule ``write_name`` names."""
+    ops = [contract_of(row, None) for row in rows]
     return {
         (connector, op_id) for connector, op_id, rule in find_problems(ops) if rule == "write_name"
     }
 
 
-def test_a_new_safe_write_that_no_connector_declared_fails(
-    fake_connector: Callable[[str, str], None],
+def test_two_implementations_share_an_id_and_one_declares_it_and_both_are_named(
+    own_safe_write_marks: None,
 ) -> None:
-    fake_connector("fake_tracker", "")
-    assert not op_classes.is_safe_write(_TICKET_CREATE)
-    contract = contract_of(_safe_write_row("fake_tracker"), None)
-    assert contract.effect == "change"
-    assert not contract.declared_safe_write
-    assert len(check_operation(contract)["write_name"]) == 2
-
-
-def test_two_connectors_share_an_id_and_only_the_one_that_declares_it_passes(
-    fake_connector: Callable[[str, str], None],
-) -> None:
-    fake_connector("fake_tracker_a", _DECLARES_CREATE)
-    fake_connector("fake_tracker_b", "")
-    ops = [
-        contract_of(_safe_write_row(name), None) for name in ("fake_tracker_a", "fake_tracker_b")
-    ]
-    assert [op.declared_safe_write for op in ops] == [True, False]
-    assert _named_by_write_name(ops) == {("fake_tracker_b", _TICKET_CREATE)}
-
-
-def test_a_connector_that_declares_another_id_does_not_get_the_mark_of_the_shared_id(
-    fake_connector: Callable[[str, str], None],
-) -> None:
-    fake_connector("fake_tracker_a", _DECLARES_CREATE)
-    fake_connector("fake_tracker_b", _DECLARES_DELETE)
-    ops = [
-        contract_of(_safe_write_row(package, op_id), None)
-        for package in ("fake_tracker_a", "fake_tracker_b")
-        for op_id in (_TICKET_CREATE, _TICKET_DELETE)
-    ]
-    assert _named_by_write_name(ops) == {
-        ("fake_tracker_a", _TICKET_DELETE),
-        ("fake_tracker_b", _TICKET_CREATE),
+    declare_safe_writes((_TICKET_CREATE,))
+    assert is_safe_write(_TICKET_CREATE)
+    rows = [_safe_row("tracker-1.x", _TICKET_CREATE), _safe_row("tracker-2.x", _TICKET_CREATE)]
+    assert _named_by_write_name(rows) == {
+        ("tracker-1.x", _TICKET_CREATE),
+        ("tracker-2.x", _TICKET_CREATE),
     }
 
 
-def test_a_declare_call_whose_id_left_the_registry_is_no_mark(
-    fake_connector: Callable[[str, str], None],
+def test_a_safe_change_row_whose_id_is_declared_by_keyword_is_still_named(
+    own_safe_write_marks: None,
 ) -> None:
-    fake_connector("fake_tracker", _DECLARES_CREATE)
-    assert contract_of(_safe_write_row("fake_tracker"), None).declared_safe_write
-    op_classes._SAFE_WRITES.discard(_TICKET_CREATE)
-    contract = contract_of(_safe_write_row("fake_tracker"), None)
-    assert not contract.declared_safe_write
-    assert "write_name" in check_operation(contract)
+    declare_safe_writes(op_ids=(_TICKET_NOTE,))
+    assert is_safe_write(_TICKET_NOTE)
+    contract = contract_of(_safe_row("tracker-1.x", _TICKET_NOTE), None)
+    assert check_operation(contract)["write_name"] == [
+        "the row has the effect 'change', not 'read', but the operation is 'safe'; make it "
+        "a change; a 'safe' operation passes only when its row has the effect 'read' and its "
+        "id has no write word"
+    ]
 
 
-@pytest.mark.parametrize(
-    "source",
-    [
-        _IMPORT_DECLARE + f"WRITES = ({_TICKET_CREATE!r},)\ndeclare_safe_writes(WRITES)\n",
-        _IMPORT_DECLARE + f"CREATE = {_TICKET_CREATE!r}\ndeclare_safe_writes([CREATE])\n",
-        "from meho_backplane import op_classes\n"
-        f"op_classes.declare_safe_writes({{{_TICKET_CREATE!r}}})\n",
-    ],
-)
-def test_the_mark_is_read_from_each_way_a_connector_writes_the_ids(
-    fake_connector: Callable[[str, str], None], source: str
-) -> None:
-    fake_connector("fake_tracker", source)
-    assert safe_writes_declared_in("fake_tracker") == {_TICKET_CREATE}
-    assert "write_name" not in check_operation(contract_of(_safe_write_row("fake_tracker"), None))
-
-
-def test_a_declare_call_the_check_cannot_read_fails_and_names_the_module(
-    fake_connector: Callable[[str, str], None],
-) -> None:
-    fake_connector(
-        "fake_tracker",
-        _IMPORT_DECLARE + f"declare_safe_writes(op_id for op_id in ({_TICKET_CREATE!r},))\n",
-    )
-    with pytest.raises(AssertionError, match=r"^fake_tracker: the contract check cannot read"):
-        contract_of(_safe_write_row("fake_tracker"), None)
-
-
-def test_the_marks_of_a_built_in_connector_are_read() -> None:
-    declared = safe_writes_declared_in(connector_package(sub_issue_move_composite.__module__))
-    assert declared >= {*TICKET_WRITE_OP_IDS, MOVE_OP_ID}
+def test_a_safe_read_row_passes_and_the_same_row_as_a_change_is_named() -> None:
+    read = _safe_row("tracker-1.x", _TICKET_NOTE, effect="read")
+    change = _safe_row("tracker-2.x", _TICKET_NOTE)
+    assert _named_by_write_name([read, change]) == {("tracker-2.x", _TICKET_NOTE)}
 
 
 def test_a_new_gap_and_a_gone_gap_each_name_the_operation_and_rule() -> None:

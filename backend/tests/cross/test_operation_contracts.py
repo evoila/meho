@@ -28,17 +28,13 @@ registers at start-up, of every connector, against fourteen rules:
 8. ``group`` -- the operation's group exists and has a text.
 9. ``preview_builder`` -- every ``destructive`` operation has a preview
    builder (``register_preview_builder``).
-10. ``write_name`` -- a ``safe`` operation is no write: it has no write word
-    in its id (``create``, ``delete``, ``set``, ``start``, ...; the list is
-    :data:`meho_backplane.delete_names.WRITE_WORDS`), and its row declares
-    the effect ``read``. The real reads whose id holds such a word are in
-    :data:`READS_WITH_A_WRITE_WORD`, each with a reason. A write that is
-    ``safe`` on purpose is declared by its own connector, next to the
-    operation (:func:`meho_backplane.op_classes.declare_safe_writes`). The
-    check reads that mark from the registry and keeps no list of such
-    writes, so a ``safe`` write without the mark fails. Only the mark of the
-    row's own connector counts, not the mark another connector gave the same
-    id (:mod:`tests._operation_contract_safe_writes`).
+10. ``write_name`` -- a ``safe`` operation is no write. It passes only when
+    its row has the effect ``read`` and its id has no write word
+    (``create``, ``delete``, ``set``, ``start``, ...; the list is
+    :data:`meho_backplane.delete_names.WRITE_WORDS`). The real reads whose
+    id holds such a word are in :data:`READS_WITH_A_WRITE_WORD`, each with
+    a reason. The rule has no exception for a write: it reads the row and
+    nothing else, so a ``safe`` row with another effect always fails.
 11. ``example_placeholders`` -- no example value looks real: no IP address
     outside the documentation ranges, no host name with a real top-level
     domain, no vendor-shaped id such as ``vm-42``, and no UUID other than the
@@ -107,7 +103,6 @@ from tests._operation_contract_addresses import (
     unmarked_address_fields,
 )
 from tests._operation_contract_placeholders import PLACEHOLDER, example_value_problems
-from tests._operation_contract_safe_writes import declared_by_own_connector
 
 GAPS_FILE: Final[Path] = Path(__file__).parents[1] / "data" / "operation_contract_gaps.yaml"
 
@@ -157,8 +152,8 @@ NOT_OPERATION_IDS: Final[Mapping[str, str]] = {
     "token.redacted": "a field in the answer of the RKE2 posture read",
 }
 
-_SAFE_WRITE_HINT: Final[str] = (
-    "a write that is 'safe' on purpose is declared in its own connector with declare_safe_writes"
+_SAFE_ROW_HINT: Final[str] = (
+    "a 'safe' operation passes only when its row has the effect 'read' and its id has no write word"
 )
 
 SUMMARY_MAX: Final[int] = 120
@@ -189,7 +184,6 @@ class OperationContract:
     group_text: str | None = None
     has_preview_builder: bool = False
     effect: str | None = "read"
-    declared_safe_write: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -361,19 +355,19 @@ def check_preview_builder(op: OperationContract) -> list[str]:
 
 
 def check_write_name(op: OperationContract) -> list[str]:
-    if op.safety_level != "safe" or op.declared_safe_write:
+    if op.safety_level != "safe":
         return []
     problems: list[str] = []
     word = None if op.op_id in READS_WITH_A_WRITE_WORD else write_word_in_op_id(op.op_id)
     if word is not None:
         problems.append(
             f"the id says it writes ({word!r}) but the operation is 'safe'; make it a change, "
-            f"or add a real read to READS_WITH_A_WRITE_WORD with a reason; {_SAFE_WRITE_HINT}"
+            f"or add a real read to READS_WITH_A_WRITE_WORD with a reason; {_SAFE_ROW_HINT}"
         )
     if op.effect != "read":
         problems.append(
             f"the row has the effect {op.effect!r}, not 'read', but the operation is 'safe'; "
-            f"make it a change; {_SAFE_WRITE_HINT}"
+            f"make it a change; {_SAFE_ROW_HINT}"
         )
     return problems
 
@@ -570,7 +564,7 @@ def _stub_embedding_service() -> AsyncMock:
 
 
 def contract_of(row: EndpointDescriptor, group: OperationGroup | None) -> OperationContract:
-    """What the stored *row* tells the AI, with the marks the registries keep for it."""
+    """What the stored *row* tells the AI."""
     return OperationContract(
         connector=row.impl_id,
         op_id=row.op_id,
@@ -584,7 +578,6 @@ def contract_of(row: EndpointDescriptor, group: OperationGroup | None) -> Operat
         group_text=group.when_to_use if group is not None else None,
         has_preview_builder=row.op_id in _PREVIEW_BUILDERS,
         effect=row.effect,
-        declared_safe_write=declared_by_own_connector(row.op_id, row.handler_ref),
     )
 
 

@@ -360,7 +360,8 @@ The first check that stops the call is the answer of the preview, with the
   `extras.error_code` says what refused the call. A limit answers
   `rate_limited`, with `error_code`, `kind`, `limit` and
   `retry_after_seconds` also beside `extras`, as every preview over the
-  per-minute limit has them.
+  per-minute limit has them. The output schema that `tools/list` sends for
+  `preview_operation` lists the status `rate_limited`.
 - The preview writes no audit row and makes no approval request.
 - The preview uses up nothing. A call is counted as one request by the
   per-minute limit (`check_dispatch_rate_limit`) and takes one slot of the
@@ -378,11 +379,20 @@ knowledge block for `reveal_console_only`, like the call.
 The Operations page of the web console sends the call that may return the
 values. So its preview passes `console_value_page=True`, and a signed-in
 person there gets the verdict of the gate, with the raised level of a
-reveal of a secret read. The page runs such a call only with a second
-sign-in of at most 5 minutes; without one the call shows the link to sign
-in again, and so does the preview (`_render_preview` in
-`ui/routes/operations/routes.py`). A preview without `reveal_secret`, or
-with `reveal_secret: false`, is not changed.
+reveal of a secret read. When an earlier check stops such a preview (for
+example wrong params), the two rules that raise the level of a call apply
+before the gate is asked, as in the call: the reveal
+(`raise_descriptor_for_reveal`) and a param that makes the call wait
+(`raise_descriptor_for_params`). So `safety_level`, `requires_approval` and
+`policy_verdict` beside the error are the ones of the repaired call.
+
+The page checks such a preview in the order of its call (`_render_preview`
+in `ui/routes/operations/routes.py`). First the ticket id of the form
+(`work_ref`), with the check of the call: one that breaks the rule is a
+`422`. Then the second sign-in: the page runs such a call only with a
+second sign-in of at most 5 minutes; without one the call shows the link to
+sign in again, and so does the preview. A preview without `reveal_secret`,
+or with `reveal_secret: false`, is not changed.
 
 When the op has its own check that runs before the wait for approval
 (`_park_check_envelope` in `operations/_request_preview.py`), the preview

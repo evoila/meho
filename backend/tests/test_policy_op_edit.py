@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""With ``CUSTOM_POLICY`` on, a risk level / approval edit with a token waits for an Admin's click.
+"""A risk level / approval edit with a token waits for an Admin's click.
 
 * A PATCH that sets ``safety_level`` or ``requires_approval`` and the
   DELETE of an override answer ``202`` and write nothing. After a click in
@@ -12,8 +12,8 @@
 * An agent login, a service login and a hosted agent run are refused
   before anything waits; an Operator is refused by the role, as today.
 * An agent, a service login and a runner never approve.
-* With the switch off the routes work as today and the two operations do
-  not exist.
+* On a default install (no policy switch set) the edit waits in the same
+  way, and nothing is written before the click.
 
 Drives the production ``meho_backplane.main:app``. DB is the autouse
 per-test SQLite + ``alembic upgrade head``.
@@ -889,38 +889,28 @@ async def test_a_reason_that_looks_like_a_secret_is_refused_before_anything_wait
     assert_no_trace(secret, edited.text, removed.text, audit, meho_logs.text())
 
 
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("switch_on")
-async def test_the_switch_off_at_the_click_writes_nothing(
-    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The switch goes off and the registrar runs before the click: the run is refused."""
-    await _setup(embedding)
-    key = make_rsa_keypair("kid-opedit-switch-off")
-    with respx.mock as r:
-        mock_discovery_and_jwks(r, public_jwks(key))
-        request_id = _waits(_patch(client, _token(key), _RESTART, {"safety_level": "dangerous"}))
-        monkeypatch.setenv("CUSTOM_POLICY", "false")
-        get_settings.cache_clear()
-        clear_typed_op_snapshot()
-        try:
-            async with operation_catalog_write(embedding_service=embedding):
-                pass
-        finally:
-            clear_typed_op_snapshot()
-        await h.console_approve(client, key, request_id, sub="admin-b", platform_admin=False)
-    assert await _overrides(_RESTART) == []
-    (request,) = await h.requests()
-    assert request.resume_result["status"] == "error", request.resume_result
-
-
 # ---------------------------------------------------------------------------
-# The switch off: as today
+# A default install: no policy switch is set
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(name="default_install")
+def default_install_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No policy switch is set. Only the approval sign-in check is eased, for the click."""
+    for name in (
+        "CUSTOM_POLICY",
+        "POLICY_CLASSIFICATION",
+        "POLICY_ENGINE_SHADOW",
+        "POLICY_APPROVER_ROUTING",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "observe")
+    get_settings.cache_clear()
+
+
 @pytest.mark.asyncio
-async def test_with_the_switch_off_a_token_raise_runs_at_once_and_the_ops_do_not_exist(
+@pytest.mark.usefixtures("default_install")
+async def test_on_a_default_install_a_token_raise_waits_and_writes_nothing_before_the_click(
     client: TestClient, embedding: AsyncMock
 ) -> None:
     await _setup(embedding)
@@ -938,13 +928,56 @@ async def test_with_the_switch_off_a_token_raise_runs_at_once_and_the_ops_do_not
                 )
             )
         )
-        assert list(rows.scalars()) == []
-    key = make_rsa_keypair("kid-opedit-off-switch")
+        assert sorted(rows.scalars()) == [POLICY_OP_EDIT_OP_ID, POLICY_OP_REMOVE_OVERRIDE_OP_ID]
+    key = make_rsa_keypair("kid-opedit-default")
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
-        edited = _patch(client, _token(key), _RESTART, {"safety_level": "dangerous"})
-        assert edited.status_code == 200, edited.text
-        removed = _delete(client, _token(key), _RESTART, tenant_id=str(h.TENANT))
-        assert removed.status_code == 204, removed.text
+        asked = _patch(client, _token(key), _RESTART, {"safety_level": "dangerous"})
+        request_id = _waits(asked)
+        assert await _overrides(_RESTART) == []
+        (request,) = await h.requests()
+        assert (request.id, request.status) == (request_id, "pending")
+
+        clicked = await h.console_approve(
+            client, key, request_id, sub="admin-b", platform_admin=False
+        )
+        assert clicked.status_code == 200, clicked.text
+    (override,) = await _overrides(_RESTART)
+    assert (override.tenant_id, override.safety_level) == (h.TENANT, "dangerous")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("default_install")
+async def test_on_a_default_install_a_token_removal_waits_and_the_override_stays(
+    client: TestClient, embedding: AsyncMock
+) -> None:
+    await _setup(embedding)
+    await _raise_now(h.person("admin-a", platform_admin=False), _RESTART, "dangerous")
+    key = make_rsa_keypair("kid-opedit-default-remove")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        _waits(_delete(client, _token(key), _RESTART, tenant_id=str(h.TENANT)))
+    (override,) = await _overrides(_RESTART)
+    assert override.safety_level == "dangerous"
+    (request,) = await h.requests()
+    assert request.status == "pending"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("default_install")
+async def test_on_a_default_install_an_agent_login_is_refused_and_nothing_waits(
+    client: TestClient, embedding: AsyncMock
+) -> None:
+    await _setup(embedding)
+    key = make_rsa_keypair("kid-opedit-default-agent")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        refused = _patch(
+            client,
+            _token(key, principal_kind="agent"),
+            _RESTART,
+            {"safety_level": "dangerous"},
+        )
+    assert refused.status_code == 403, refused.text
     assert await h.requests() == []
     assert await _overrides(_RESTART) == []

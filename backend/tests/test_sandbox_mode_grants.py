@@ -18,7 +18,7 @@
 * **Mode on, REST** -- a person's token gets 403
   ``delete_grant_console_only``; an agent or service token gets 403
   ``human_principal_required``. A console session that holds a machine
-  token gets the same 403 on the create and the renew routes.
+  token gets the same 403 on the create route.
 * **Mode on, REST, with ``MEHO_SANDBOX_DELETE_GRANTS_FROM_API`` on**
   (#5251) -- a tenant admin who is a person creates a delete grant with
   the same checks as the console; an ``operator`` gets 403
@@ -28,9 +28,10 @@
 * **Other operations** keep today's rules (expiry optional) in every mode.
 * **Renewal as a set** -- the live delete grants of one service principal
   are renewed together, each checked like a new grant; one failed check
-  renews nothing. Only the console renews, and only with the mode on.
-* **List, get, revoke, the orphan check and the console page** cover both
-  tables.
+  renews nothing. The console has no form and no route for it.
+* **List, get, revoke and the orphan check** cover both tables. The
+  console page shows no sandbox part: no banner, no delete grant mark, no
+  count of grants that expire soon.
 """
 
 from __future__ import annotations
@@ -63,7 +64,6 @@ from meho_backplane.operations.service_grants import (
     GrantValidationError,
     ServicePrincipalGrantService,
 )
-from meho_backplane.sandbox_mode import SANDBOX_DELETE_GRANT_MAX_DAYS
 from meho_backplane.settings import get_settings
 from tests._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from tests._oidc_jwt_helpers import ISSUER as _ISSUER
@@ -646,37 +646,9 @@ def _console_form(**overrides: str) -> dict[str, str]:
 
 
 @pytest.mark.usefixtures("_console_env")
-@pytest.mark.parametrize("expires_at", ["", "far"])
-def test_console_shows_the_expiry_error(monkeypatch: pytest.MonkeyPatch, expires_at: str) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    _seed_tenant(_TENANT_A, "tenant-a")
-    value = (
-        (soon(SANDBOX_DELETE_GRANT_MAX_DAYS) + timedelta(days=1)).isoformat()
-        if expires_at == "far"
-        else ""
-    )
-    client, mock, token = _admin_client(csrf=True)
-    try:
-        response = client.post(
-            "/ui/grants/create", data=_console_form(expires_at=value), headers=_csrf_headers(token)
-        )
-    finally:
-        mock.stop()
-    assert response.status_code == 422
-    assert "delete grant" in response.text
-    assert "30 days" in response.text
-    # The refusal shows at the top of the form, not only in the sandbox note.
-    assert '<div class="alert alert-error" role="alert">' in response.text
-    assert asyncio.run(rows_in(SandboxDeleteGrant)) == 0
-
-
-@pytest.mark.usefixtures("_console_env")
 @pytest.mark.parametrize("kind", ["agent", "service"])
-@pytest.mark.parametrize("route", ["create", "renew"])
-def test_console_refuses_a_machine_session(
-    monkeypatch: pytest.MonkeyPatch, kind: str, route: str
-) -> None:
-    """A machine token that says tenant_admin does not make or renew a grant.
+def test_console_refuses_a_machine_session(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """A machine token that says tenant_admin does not make a grant.
 
     An agent acts with operator rights, so the role check refuses it first.
     """
@@ -686,12 +658,9 @@ def test_console_refuses_a_machine_session(
     before = asyncio.run(rows_in(SandboxDeleteGrant))
     client, mock, token = _machine_admin_client(kind, csrf=True)
     try:
-        if route == "create":
-            response = client.post(
-                "/ui/grants/create", data=_console_form(), headers=_csrf_headers(token)
-            )
-        else:
-            response = client.post(_RENEW_URL, data=_renew_form(), headers=_csrf_headers(token))
+        response = client.post(
+            "/ui/grants/create", data=_console_form(), headers=_csrf_headers(token)
+        )
     finally:
         mock.stop()
     assert response.status_code == 403, response.text
@@ -723,37 +692,19 @@ def test_console_refuses_an_ordinary_grant_from_a_machine_session(
 
 
 @pytest.mark.usefixtures("_console_env")
-@pytest.mark.parametrize("fault", ["far", "blank", "not_a_time", "no_principal"])
-def test_console_shows_the_renewal_error(monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    _seed_tenant(_TENANT_A, "tenant-a")
-    seeded = asyncio.run(_seed_renewal_set())
-    form = _renew_form()
-    if fault == "far":
-        form["expires_at"] = (soon(SANDBOX_DELETE_GRANT_MAX_DAYS) + timedelta(days=1)).isoformat()
-    elif fault == "blank":
-        form["expires_at"] = ""
-    elif fault == "not_a_time":
-        form["expires_at"] = "next month"
+@pytest.mark.parametrize("mode", ["off", "on"])
+def test_console_refuses_a_delete_grant_and_has_no_sandbox_part(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """With the old mode off and on: no delete grant, no banner, no renew form, no renew route."""
+    if mode == "on":
+        turn_sandbox_mode_on(monkeypatch)
     else:
-        form["principal_sub"] = " "
-    client, mock, token = _admin_client(csrf=True)
-    try:
-        response = client.post(_RENEW_URL, data=form, headers=_csrf_headers(token))
-    finally:
-        mock.stop()
-    assert response.status_code == 422, response.text
-    assert "data-renew-delete-grants" in response.text
-    assert 'role="alert"' in response.text
-    asyncio.run(_assert_set_unchanged(seeded))
-
-
-@pytest.mark.usefixtures("_console_env")
-def test_console_mode_off_still_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    turn_sandbox_mode_off(monkeypatch)
+        turn_sandbox_mode_off(monkeypatch)
     _seed_tenant(_TENANT_A, "tenant-a")
     client, mock, token = _admin_client(csrf=True)
     try:
+        form = client.get("/ui/grants/create")
         response = client.post(
             "/ui/grants/create", data=_console_form(), headers=_csrf_headers(token)
         )
@@ -761,17 +712,21 @@ def test_console_mode_off_still_refuses(monkeypatch: pytest.MonkeyPatch) -> None
         renewed = client.post(_RENEW_URL, data=_renew_form(), headers=_csrf_headers(token))
     finally:
         mock.stop()
+    assert form.status_code == 200, form.text
+    assert "data-sandbox-delete-grant-note" not in form.text
+    assert "Delete-shaped operations cannot be granted" in form.text
     assert response.status_code == 422
-    assert "delete-shaped" in response.text
+    assert '<div class="alert alert-error" role="alert">' in response.text
+    assert page.status_code == 200, page.text
     assert "data-sandbox-banner" not in page.text
     assert "data-renew-delete-grants" not in page.text
-    assert renewed.status_code == 422
-    assert "not in sandbox mode" in renewed.text
+    assert renewed.status_code in (404, 405), renewed.text
     assert asyncio.run(rows_in(SandboxDeleteGrant)) == 0
+    assert asyncio.run(rows_in(ServicePrincipalGrant)) == 0
 
 
 @pytest.mark.usefixtures("_console_env")
-def test_console_revokes_a_delete_grant_and_counts_expiring_ones(
+def test_console_revokes_a_delete_grant_and_shows_no_count_of_expiring_ones(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     turn_sandbox_mode_on(monkeypatch)
@@ -797,7 +752,8 @@ def test_console_revokes_a_delete_grant_and_counts_expiring_ones(
     client, mock, token = _admin_client(csrf=True)
     try:
         page = client.get("/ui/grants")
-        assert "1 delete grant expires within 7 days" in page.text
+        assert "expires within 7 days" not in page.text
+        assert "data-delete-grant" not in page.text
         revoked = client.post(
             f"/ui/grants/service/{delete_id}/revoke", headers=_csrf_headers(token)
         )

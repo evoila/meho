@@ -32,15 +32,12 @@ When it runs it plans again
 (:func:`~meho_backplane.policy.service.apply_policy`). When the stored
 policy changed after the plan, it writes nothing and says so. The
 install's policy (``scope: install``) is imported only when a platform
-admin approves it. With the ``CUSTOM_POLICY`` switch on, the install's
-file may hold the outer limit (``limits``,
-:mod:`~meho_backplane.policy.limits`), and a tenant's file the personal
-agent rules (``agents``, :mod:`~meho_backplane.policy.agent_rules`). The
-approval card records the switch; a run with the switch not the same as on
-the card writes nothing.
+admin approves it. The install's file may hold the outer limit
+(``limits``, :mod:`~meho_backplane.policy.limits`), and a tenant's file
+the personal agent rules (``agents``,
+:mod:`~meho_backplane.policy.agent_rules`).
 
-The operation exists only while the ``POLICY_CLASSIFICATION`` switch is
-on, like ``policy.classify``.
+The operation is registered on every install, like ``policy.classify``.
 """
 
 from __future__ import annotations
@@ -57,10 +54,7 @@ from meho_backplane.operations.secondary_target_policy import (
     approved_requester_sub,
     approved_requester_subject,
 )
-from meho_backplane.operations.typed_register import (
-    register_typed_operation,
-    remove_built_in_connector_rows,
-)
+from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.policy.document import MAX_POLICY_BYTES
 from meho_backplane.policy.service import (
     POLICY_CHANGED,
@@ -69,12 +63,6 @@ from meho_backplane.policy.service import (
     install_limits_sha256,
     stored_policy_sha256,
 )
-from meho_backplane.policy.store import classification_enabled
-from meho_backplane.policy.switches import (
-    classification_on_in_environment,
-    custom_policy_on,
-)
-from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     import uuid
@@ -87,7 +75,6 @@ __all__ = [
     "IMPORT_NEEDS_APPROVAL",
     "INSTALL_POLICY_CHANGED",
     "POLICY_APPLY_OP_ID",
-    "SWITCH_OFF_IMPORT",
     "build_policy_apply_preview",
     "import_named_refusal",
     "import_refusal",
@@ -100,14 +87,6 @@ __all__ = [
 
 #: The op id of a policy file import.
 POLICY_APPLY_OP_ID: Final[str] = "policy.apply"
-
-#: What an import says while the switch is off.
-SWITCH_OFF_IMPORT: Final[str] = (
-    "The policy file import is off on this MEHO, because classification is off. An "
-    "admin can turn it on in one of two ways. The POLICY_CLASSIFICATION setting turns "
-    "on classification only. The CUSTOM_POLICY setting turns on all three policy parts: "
-    "classification, the policy evaluator and approver routing."
-)
 
 #: Why an install-wide import did not run.
 INSTALL_NEEDS_PLATFORM_ADMIN: Final[str] = (
@@ -306,8 +285,8 @@ async def import_refusal(
     (``register_nobody_approves``). The run does not call it: it calls
     :func:`import_named_refusal` first, then ``apply_policy`` compares the
     one plan it saves with the card, under the policy lock (*check_plan*).
-    The switch, the ``CUSTOM_POLICY`` value and a stored policy that changed
-    after the plan depend on the moment: they can still turn up at the run.
+    A stored policy that changed after the plan depends on the moment: it
+    can still turn up at the run.
     First the named checks (:func:`import_named_refusal`), then, for a
     *stored* card (the click), the plan made now must equal the card's plan.
     """
@@ -320,7 +299,7 @@ async def import_refusal(
             scope=card["scope"],
             tenant_id=tenant_id,
             content=str(params.get("file", "")).encode("utf-8"),
-            custom_policy=custom_policy_on(get_settings()),
+            custom_policy=True,
         )
     return _not_the_card(vars(plan), card)
 
@@ -329,28 +308,21 @@ async def import_named_refusal(
     card: dict[str, Any], params: dict[str, Any], tenant_id: uuid.UUID
 ) -> str | None:
     """The named checks of :func:`import_refusal`, without the compare of the plan."""
-    if not classification_enabled():
-        return SWITCH_OFF_IMPORT
     if "scope" not in card:
         return NO_PLAN_NOBODY_APPROVES
     if card.get("mistakes"):
         return f"{PLAN_HAS_MISTAKES} {' '.join(map(str, card['mistakes']))}"
     if card.get("file_sha256") != params.get("file_sha256"):
         return FILE_HASH_DIFFERS
-    custom_policy = custom_policy_on(get_settings())
-    if (card.get("planned_with_custom_policy") is True) is not custom_policy:
-        return POLICY_CHANGED
     scope = card["scope"]
     async with get_sessionmaker()() as session:
         now = await stored_policy_sha256(session, scope, tenant_id if scope == "tenant" else None)
         if params.get("based_on") != now:
             return POLICY_CHANGED
         # The key decides, not its value: an empty hash differs from the install's.
-        if (
-            custom_policy
-            and PLANNED_WITH_INSTALL_KEY in card
-            and card[PLANNED_WITH_INSTALL_KEY] != await install_limits_sha256(session)
-        ):
+        if PLANNED_WITH_INSTALL_KEY in card and card[
+            PLANNED_WITH_INSTALL_KEY
+        ] != await install_limits_sha256(session):
             return INSTALL_POLICY_CHANGED
     return None
 
@@ -407,8 +379,6 @@ async def policy_apply(operator: Operator, target: Any, params: dict[str, Any]) 
     refusal = None if card is None else await import_named_refusal(card, params, operator.tenant_id)
     if refusal is not None:
         raise ValueError(refusal)
-    if not classification_enabled():
-        raise ValueError(SWITCH_OFF_IMPORT)
     scope = params["scope"]
     importer = approved_requester_sub()
     if importer is None or importer == operator.sub:
@@ -420,7 +390,6 @@ async def policy_apply(operator: Operator, target: Any, params: dict[str, Any]) 
         raise ValueError(refusal)
     if scope == "install" and not operator.platform_admin:
         raise ValueError(INSTALL_NEEDS_PLATFORM_ADMIN)
-    custom_policy = custom_policy_on(get_settings())
     async with get_sessionmaker()() as session, session.begin():
         return await apply_policy(
             session,
@@ -431,7 +400,7 @@ async def policy_apply(operator: Operator, target: Any, params: dict[str, Any]) 
             based_on=params["based_on"],
             imported_by=importer,
             approved_by=operator.sub,
-            custom_policy=custom_policy,
+            custom_policy=True,
             check_plan=None if card is None else lambda now: _not_the_card(now, card),
         )
 
@@ -443,15 +412,12 @@ def _not_the_card(plan: dict[str, Any], card: dict[str, Any]) -> str | None:
 async def build_policy_apply_preview(ctx: PreviewContext) -> dict[str, Any] | None:
     """The plan on the approval card: what the file adds, changes and removes.
 
-    An import planned with ``CUSTOM_POLICY`` on also holds
-    ``planned_with_custom_policy: true``. The stored card of a tenant import
-    also holds the hash of the install's limits and classifications it was
-    planned with
+    The stored card of a tenant import also holds the hash of the install's
+    limits and classifications it was planned with
     (:data:`~meho_backplane.connectors.policy.apply_card.PLANNED_WITH_INSTALL_KEY`);
     the run compares it with the install's stored policy. ``preview_operation``
     gives no such hash, and no view of the stored card shows it.
-    A card planned with the switch off has the keys it had before the
-    switch existed. ``preview_operation`` gives each role's list of
+    ``preview_operation`` gives each role's list of
     ``runs_at_once`` in the short form
     (:func:`~meho_backplane.connectors.policy.apply_card.with_short_lists`),
     also to a person. Builds no plan for a caller who may not ask for the
@@ -461,16 +427,15 @@ async def build_policy_apply_preview(ctx: PreviewContext) -> dict[str, Any] | No
     refusal = policy_apply_requester_refusal(ctx.operator, params)
     if refusal is not None:
         raise ValueError(refusal)
-    custom_policy = custom_policy_on(get_settings())
     async with get_sessionmaker()() as session:
         plan = await build_plan(
             session,
             scope=params["scope"],
             tenant_id=ctx.operator.tenant_id,
             content=str(params["file"]).encode("utf-8"),
-            custom_policy=custom_policy,
+            custom_policy=True,
         )
-        record_install = custom_policy and plan.scope == "tenant" and not ctx.agent_preview
+        record_install = plan.scope == "tenant" and not ctx.agent_preview
         install_sha = await install_limits_sha256(session) if record_install else None
     card: dict[str, Any] = {
         "scope": plan.scope,
@@ -482,10 +447,8 @@ async def build_policy_apply_preview(ctx: PreviewContext) -> dict[str, Any] | No
         "no_change": plan.no_change,
         "diff": plan.diff,
     }
-    if custom_policy:
-        card["planned_with_custom_policy"] = True
-        if record_install:
-            card[PLANNED_WITH_INSTALL_KEY] = install_sha
+    if record_install:
+        card[PLANNED_WITH_INSTALL_KEY] = install_sha
     return with_short_lists(card) if ctx.agent_preview else card
 
 
@@ -493,12 +456,7 @@ async def register_policy_apply_operation(
     *,
     embedding_service: EmbeddingService | None = None,
 ) -> None:
-    """Upsert the ``policy.apply`` typed op; delete it while the switch is off."""
-    if not classification_on_in_environment():
-        await remove_built_in_connector_rows(
-            product="policy", version="1.x", impl_id="policy-registry"
-        )
-        return
+    """Upsert the ``policy.apply`` typed op."""
     await register_typed_operation(
         product="policy",
         version="1.x",

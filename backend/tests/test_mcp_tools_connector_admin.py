@@ -787,7 +787,7 @@ def test_call_meho_connector_edit_op_distinguishes_omitted_from_null(
                 "arguments": {
                     "connector_id": "vmware-rest-9.0",
                     "op_id": "GET:/api/vcenter/cluster",
-                    "safety_level": "dangerous",
+                    "is_enabled": True,
                 },
             },
         },
@@ -803,10 +803,10 @@ def test_call_meho_connector_edit_op_distinguishes_omitted_from_null(
                 "arguments": {
                     "connector_id": "vmware-rest-9.0",
                     "op_id": "GET:/api/vcenter/cluster",
-                    "safety_level": "dangerous",
+                    "is_enabled": True,
                     "custom_description": None,
                     "requires_approval": None,
-                    "is_enabled": None,
+                    "safety_level": None,
                 },
             },
         },
@@ -816,13 +816,13 @@ def test_call_meho_connector_edit_op_distinguishes_omitted_from_null(
     omitted_call, explicit_null_call = all_calls
     assert "custom_description" not in omitted_call
     assert "requires_approval" not in omitted_call
-    assert "is_enabled" not in omitted_call
+    assert "safety_level" not in omitted_call
     assert "custom_description" in explicit_null_call
     assert "requires_approval" in explicit_null_call
-    assert "is_enabled" in explicit_null_call
+    assert "safety_level" in explicit_null_call
     assert explicit_null_call["custom_description"] is None
     assert explicit_null_call["requires_approval"] is None
-    assert explicit_null_call["is_enabled"] is None
+    assert explicit_null_call["safety_level"] is None
 
 
 @pytest.mark.parametrize(
@@ -1658,9 +1658,15 @@ async def test_edit_handler_maps_value_error_to_invalid_params(
     :func:`raise_invalid_params_for_edit_value_error` mapping.
     """
     import meho_backplane.mcp.tools.connector_admin as ca_mod
+    from meho_backplane.operations.ingest import service as review_service
+
+    async def _refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise ValueError(message)
 
     monkeypatch.setattr(_FakeReviewService, "raise_value_error", ValueError(message))
     monkeypatch.setattr(ca_mod, "ReviewService", _FakeReviewService)
+    # An edit that sets a risk level asks first: its checks run in the real service.
+    monkeypatch.setattr(review_service.ReviewService, "check_op_edit", _refuse)
     handler = getattr(ca_mod, handler_name)
     op = build_operator(TenantRole.TENANT_ADMIN)
 
@@ -2219,7 +2225,7 @@ def test_call_meho_connector_list_with_target_over_the_wire(
 
 
 # ---------------------------------------------------------------------------
-# The review answer keeps its shape while POLICY_CLASSIFICATION is off
+# The review answer has category and labels on every install
 # ---------------------------------------------------------------------------
 
 #: The keys of one op in the review answer before ``category`` / ``labels``.
@@ -2300,17 +2306,13 @@ def classified_review(monkeypatch: pytest.MonkeyPatch) -> Iterator[ConnectorRevi
     get_settings.cache_clear()
 
 
-@pytest.mark.parametrize("switch", ["false", None])
-async def test_review_answer_has_no_classification_fields_while_switch_off(
+@pytest.mark.parametrize("switch", ["false", None, "true"])
+async def test_review_answer_has_classification_fields_on_every_install(
     monkeypatch: pytest.MonkeyPatch,
     classified_review: ConnectorReviewPayload,
     switch: str | None,
 ) -> None:
-    """Switch off (or not set): the whole answer is the shape it was before.
-
-    Grouped and ungrouped ops lose ``category`` and ``labels``; nothing
-    else in the answer changes.
-    """
+    """Each op carries its ``category`` and ``labels``, with the old switch off, unset and on."""
     import meho_backplane.mcp.tools.connector_admin as ca_mod
     from meho_backplane.settings import get_settings
 
@@ -2318,31 +2320,6 @@ async def test_review_answer_has_no_classification_fields_while_switch_off(
         monkeypatch.delenv("POLICY_CLASSIFICATION", raising=False)
     else:
         monkeypatch.setenv("POLICY_CLASSIFICATION", switch)
-    get_settings.cache_clear()
-
-    answer = await ca_mod._review_handler(
-        build_operator(TenantRole.OPERATOR),
-        {"connector_id": "vmware-rest-9.0"},
-    )
-
-    expected = classified_review.model_dump(mode="json")
-    for op in [*expected["groups"][0]["ops"], *expected["ungrouped_ops"]]:
-        del op["category"]
-        del op["labels"]
-    assert answer == expected
-    assert set(answer["groups"][0]["ops"][0]) == _REVIEW_OP_KEYS
-    assert set(answer["ungrouped_ops"][0]) == _REVIEW_OP_KEYS
-
-
-async def test_review_answer_has_classification_fields_while_switch_on(
-    monkeypatch: pytest.MonkeyPatch,
-    classified_review: ConnectorReviewPayload,
-) -> None:
-    """Switch on: each op carries its ``category`` and ``labels``."""
-    import meho_backplane.mcp.tools.connector_admin as ca_mod
-    from meho_backplane.settings import get_settings
-
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
     get_settings.cache_clear()
 
     answer = await ca_mod._review_handler(

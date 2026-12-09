@@ -28,6 +28,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationPolicyOverride, PermissionVerdict
 from meho_backplane.operations._lookup import lookup_descriptor
 from meho_backplane.operations._validate import policy_gate
+from meho_backplane.operations.ingest import ReviewService
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.typed_register import clear_typed_op_snapshot
 from meho_backplane.policy.explain import CallQuestion, explain_call
@@ -40,10 +41,8 @@ from tests._hard_to_undo_helpers import (
     add_connector,
     finish,
     seed_target,
-    service_client,
     start,
 )
-from tests._oidc_jwt_helpers import mint_token
 from tests.approval_table import register_all_descriptors
 from tests.test_policy_switch_cells import _CONNECTOR, _FACTS, _PRODUCT, _caller, _op_id, _register
 
@@ -171,20 +170,15 @@ async def test_an_approval_on_edit_is_a_raise_to_destructive_and_no_call_runs_al
         before = await call_operation(person, body)
         assert before["status"] == "ok", before
 
-    # The edit goes over the real route, with an Admin's token.
-    async with service_client() as (ac, key):
-        token = mint_token(
-            key,
-            sub="person-admin",
-            tenant_role=TenantRole.TENANT_ADMIN.value,
-            tenant_id=str(TENANT),
-        )
-        edited = await ac.patch(
-            f"/api/v1/connectors/{_CONNECTOR}/operations/{op_id}",
-            json={"requires_approval": True, "reason": "needs a second look"},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-    assert edited.status_code == 200, edited.text
+    # The edit as the approved run stores it. Over REST it waits for an admin's
+    # click first (tests/test_policy_op_edit.py).
+    await ReviewService(_caller("person", "Admin")).edit_op(
+        _CONNECTOR,
+        op_id,
+        tenant_id=TENANT,
+        requires_approval=True,
+        reason="needs a second look",
+    )
 
     async with get_sessionmaker()() as session:
         (stored,) = (await session.scalars(select(OperationPolicyOverride))).all()

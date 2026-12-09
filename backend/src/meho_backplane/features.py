@@ -110,13 +110,6 @@ from typing import Any, Final, Literal, NotRequired, TypedDict
 
 from cryptography.fernet import Fernet
 
-from meho_backplane.policy.switches import (
-    approver_routing_on,
-    classification_on,
-    custom_policy_on,
-    engine_shadow_on,
-)
-from meho_backplane.sandbox_mode import sandbox_mode_label
 from meho_backplane.settings import Settings
 from meho_backplane.yolo_mode import yolo_mode_label
 
@@ -432,29 +425,10 @@ def _approval_queue_block(settings: Settings) -> dict[str, Any]:
     ``missing_env`` so the operator's remediation chain is one step
     deep ("configure agent_runtime, the queue activates").
 
-    ``effective_posture`` surfaces the resolved four-eyes stance
-    (#2087): ``"four_eyes_enforced"`` when
-    :attr:`Settings.approval_allow_self_approval` is ``False`` (the
-    fail-closed default — requester != approver enforced by
-    :func:`~meho_backplane.operations.approval_queue.approve_request`),
-    ``"single_operator_break_glass"`` when the emergency
-    ``APPROVAL_ALLOW_SELF_APPROVAL=true`` escape is live. One GET on
-    ``/ready`` tells an operator (or auditor) whether the deploy is
-    running with the break-glass flag set, without grepping the
-    values file. The field reports posture, not health — it never
-    affects ``configured``.
-
     ``yolo_mode`` is ``"on"`` or ``"off"``: whether test mode
     (``YOLO_MODE``, :mod:`meho_backplane.yolo_mode`) is on. With it on, one
     robot login approves waiting requests in the web console, and a
     delegated decision (an ``Instructed-by:`` block) is allowed.
-
-    ``sandbox_mode`` (#4622) is ``"on"`` or ``"off"``: whether a standing
-    grant made in the web console may cover a delete by a service
-    principal on this instance. Read from the process flag the boot sets
-    after it checks the stored mode (:mod:`meho_backplane.sandbox_mode`),
-    not from the settings object, so the value is the one MEHO enforces.
-    ``/ready`` repeats it at the top level for every caller.
 
     ``fresh_sign_in_max_age_seconds`` and ``one_time_code_acr_values``
     (#3979) show how an approve on the command line or REST must prove a
@@ -470,13 +444,7 @@ def _approval_queue_block(settings: Settings) -> dict[str, Any]:
     return {
         "configured": agent_runtime["configured"],
         "depends_on": "agent_runtime",
-        "effective_posture": (
-            "single_operator_break_glass"
-            if settings.approval_allow_self_approval
-            else "four_eyes_enforced"
-        ),
         "yolo_mode": yolo_mode_label(settings),
-        "sandbox_mode": sandbox_mode_label(),
         "fresh_sign_in_max_age_seconds": settings.fresh_sign_in_max_age_seconds,
         "per_action_sign_in_max_age_seconds": settings.per_action_sign_in_max_age_seconds,
         "one_time_code_acr_values": list(settings.approval_one_time_code_acr_values),
@@ -535,8 +503,7 @@ def _vault_tenant_scope_block(settings: Settings) -> dict[str, Any]:
     }
 
 
-#: The ``/ready`` policy note, and the import warning, when approver routing
-#: is on and the classification is off
+#: The import warning when approver routing is on and the classification is off
 #: (:func:`meho_backplane.policy.routing.category_routing_warnings`).
 CATEGORY_WITHOUT_CLASSIFICATION: Final[str] = (
     "Approver routing is on and classification is off, so no change has a category "
@@ -545,52 +512,6 @@ CATEGORY_WITHOUT_CLASSIFICATION: Final[str] = (
     "turns on classification only. The CUSTOM_POLICY setting turns on all three policy "
     "parts: classification, the policy evaluator and approver routing."
 )
-
-
-def _policy_block(settings: Settings) -> dict[str, Any]:
-    """The policy switches, so ``/ready`` shows which are on.
-
-    ``custom_policy`` is the ``CUSTOM_POLICY`` switch, the one switch of
-    the custom policy model. Off by default. With it on, the three parts
-    below count as on (:mod:`meho_backplane.policy.switches`), so each of
-    the three fields says whether its part is on, by its own switch or by
-    ``CUSTOM_POLICY``.
-
-    ``classification`` is the ``POLICY_CLASSIFICATION`` switch: category,
-    labels and "always wait" on connectors, operation groups and
-    operations (:mod:`meho_backplane.policy.classification`). It is off by
-    default. Nothing is missing when it is off, so ``configured`` is always
-    ``True`` and ``missing_env`` is always empty.
-
-    ``engine_shadow`` is the ``POLICY_ENGINE_SHADOW`` switch: the policy
-    evaluator runs next to today's checks and logs every difference
-    (:mod:`meho_backplane.policy.shadow`). It also writes the rule it
-    matched on audit rows and approval requests
-    (:mod:`meho_backplane.policy.stamp`), and a preview shows the rule
-    and who may approve. It decides nothing. Off by default.
-
-    ``approver_routing`` is the ``POLICY_APPROVER_ROUTING`` switch: a
-    waiting request stores who may approve it, from the policy file's
-    ``routing`` section (:mod:`meho_backplane.policy.routing`), and the
-    ``bindings`` of the policy file give login groups a group kind and
-    categories (:mod:`meho_backplane.policy.bindings`). Off by default.
-
-    ``notes`` holds one sentence when ``approver_routing`` is on and
-    ``classification`` is off: then no change has a category, so a routing
-    entry that matches on ``category`` fits nothing. Empty otherwise.
-    """
-    classification = classification_on(settings)
-    approver_routing = approver_routing_on(settings)
-    notes = [CATEGORY_WITHOUT_CLASSIFICATION] if approver_routing and not classification else []
-    return {
-        "configured": True,
-        "custom_policy": custom_policy_on(settings),
-        "classification": classification,
-        "engine_shadow": engine_shadow_on(settings),
-        "approver_routing": approver_routing,
-        "notes": notes,
-        "missing_env": [],
-    }
 
 
 def build_features_block(settings: Settings) -> dict[str, dict[str, Any]]:
@@ -633,8 +554,7 @@ def build_features_block(settings: Settings) -> dict[str, dict[str, Any]]:
           "audit_replay":   {"configured": true,   "capture_mode": "...", "missing_env": [],
                              "maturity": "ga"},
           "approval_queue": {"configured": <bool>, "depends_on": "agent_runtime",
-                             "effective_posture": "four_eyes_enforced" |
-                                                  "single_operator_break_glass",
+                             "yolo_mode": "on" | "off",
                              "maturity": "ga"},
           "approval_custody": {"configured": <bool>,
                                "custody": "configured" | "missing" | "malformed",
@@ -645,11 +565,7 @@ def build_features_block(settings: Settings) -> dict[str, dict[str, Any]]:
                                  "maturity": "ga"},
           "mcp":            {"configured": true,   "protocol_version": "...",
                              "short_tool_texts": <bool>,
-                             "profile_connector_lists": <bool>, "missing_env": []},
-          "policy":         {"configured": true, "custom_policy": <bool>,
-                             "classification": <bool>,
-                             "engine_shadow": <bool>, "approver_routing": <bool>,
-                             "notes": [<text>], "missing_env": []}
+                             "profile_connector_lists": <bool>, "missing_env": []}
         }
     """
     block: dict[str, dict[str, Any]] = {
@@ -660,7 +576,6 @@ def build_features_block(settings: Settings) -> dict[str, dict[str, Any]]:
         "approval_custody": _approval_custody_block(settings),
         "vault_tenant_scope": _vault_tenant_scope_block(settings),
         "mcp": _mcp_block(settings),
-        "policy": _policy_block(settings),
     }
     for entry_name, feature_key in _READY_ENTRY_FEATURE.items():
         block[entry_name].update(FEATURE_MATURITY[feature_key])

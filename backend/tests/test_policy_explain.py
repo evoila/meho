@@ -151,7 +151,7 @@ async def test_run_is_the_answer_of_the_gate(client: TestClient, embedding: Asyn
         mock_discovery_and_jwks(r, public_jwks(key))
         body = _ask(client, _token(key), **_groups(_SAFE, "Operators")).json()
     assert body["status"] == "ok", body
-    assert body["engine"] == "shadow"
+    assert "engine" not in body
     assert body["answer"] == "run"
     assert body["decided_by"] == "today"
     assert body["approvers"] is None
@@ -239,7 +239,7 @@ async def test_with_the_switch_off_only_todays_answer(
             op_id=_CAUTION,
             me=True,
         ).json()
-    assert body["engine"] == "off"
+    assert "engine" not in body
     assert "evaluator" not in body
     assert body["answer"] == "wait"
     assert body["today"]["policy_verdict"] == "needs-approval"
@@ -375,15 +375,18 @@ async def test_a_file_with_mistakes_is_422(client: TestClient, embedding: AsyncM
 
 
 @pytest.mark.asyncio
-async def test_a_file_needs_the_classification_switch(
+async def test_the_route_reads_no_switch_for_a_file_and_the_policy_code_answers(
     client: TestClient, embedding: AsyncMock
 ) -> None:
+    """The route asks no switch. While the policy code still reads the
+    classification switch, it refuses the file with its own sentence.
+    """
     await _setup(embedding)
     key = make_rsa_keypair("kid-expl-fileoff")
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         resp = _ask(client, _token(key), **_groups(_SAFE, "Operators", file=_WAIT_FILE))
-    assert resp.status_code == 409
+    assert resp.status_code == 422
     assert resp.json()["detail"] == FILE_NEEDS_CLASSIFICATION
 
 

@@ -9,13 +9,13 @@
   ``classification_rule``.
 * A conflict between two entries shows as a null category.
 * With the switch off, every answer has exactly the keys it had before,
-  in the same order, and the ``search_operations`` output schema is the
-  one from before.
+  in the same order.
+* The ``search_operations`` output schema names both fields with the switch
+  on and off.
 """
 
 from __future__ import annotations
 
-import json
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -27,10 +27,7 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, TenantPolicy
 from meho_backplane.mcp.registry import ToolDefinition
-from meho_backplane.mcp.tools._search_classification import (
-    CLASSIFICATION_PROPERTIES,
-    classification_schema_for_settings,
-)
+from meho_backplane.mcp.tools._search_classification import CLASSIFICATION_PROPERTIES
 from meho_backplane.operations.meta_tools import call_operation, search_operations
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import get_settings
@@ -321,31 +318,14 @@ def _object_schemas(definition: ToolDefinition) -> list[dict[str, Any]]:
     return [ranked["properties"]["hits"]["items"], exact["properties"]["operation"]]
 
 
-def test_output_schema_names_the_fields_while_the_switch_is_on(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("on", [True, False])
+def test_output_schema_names_the_fields_with_the_switch_on_and_off(
+    monkeypatch: pytest.MonkeyPatch, on: bool
 ) -> None:
-    _switch(monkeypatch, True)
-    definition = _search_tool()
-    shown = classification_schema_for_settings(definition)
-    assert shown is definition
+    from meho_backplane.mcp.tools.operations import _search_schema_for_settings
+
+    _switch(monkeypatch, on)
+    shown = _search_schema_for_settings(_search_tool())
     for schema in _object_schemas(shown):
         for name, value in CLASSIFICATION_PROPERTIES.items():
             assert schema["properties"][name] == value
-
-
-def test_output_schema_is_as_before_while_the_switch_is_off(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The schema without the two fields is, byte for byte, the registered one without them."""
-    _switch(monkeypatch, False)
-    definition = _search_tool()
-    shown = classification_schema_for_settings(definition)
-    for schema in _object_schemas(shown):
-        assert not CLASSIFICATION_PROPERTIES.keys() & schema["properties"].keys()
-    expected = json.loads(json.dumps(definition.outputSchema))
-    for schema in _object_schemas(definition.model_copy(update={"outputSchema": expected})):
-        for name in CLASSIFICATION_PROPERTIES:
-            del schema["properties"][name]
-    assert json.dumps(shown.outputSchema) == json.dumps(expected)
-    assert shown.inputSchema == definition.inputSchema
-    assert shown.description == definition.description

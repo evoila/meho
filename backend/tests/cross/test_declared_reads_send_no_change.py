@@ -264,6 +264,10 @@ NOT_REACHED: Final[Mapping[ReadKey, str]] = {
     ("proxmox-api-8.x", "proxmox.migration.inventory"): ONLY_CALLS_STEPS,
     ("audit-integrity-1.x", "audit.loose_rows"): "it reads MEHO's own audit table, no HTTP",
     ("inventory-1.x", "inventory.export"): "it reads an inventory MEHO stored, no HTTP",
+    (
+        "policy-registry-1.x",
+        "policy.classify_preview",
+    ): "it reads MEHO's own operation rows and stored policy, no HTTP",
     ("spaces-records-1.x", "spaces.drift"): "it reads MEHO's own space records, no HTTP",
     ("spaces-records-1.x", "spaces.overview"): "it reads MEHO's own space records, no HTTP",
 }

@@ -3,13 +3,14 @@
 
 """A tenant import is refused when the install policy differs at the run.
 
-With ``CUSTOM_POLICY`` on, the stored card of a tenant import records the
+The stored card of a tenant import records the
 hash of the install's ``limits`` and ``classifications``. At the run after
 the click, MEHO compares the recorded value with the install's stored
 policy. When they differ, the run is refused with one sentence, nothing is
 stored, and the audit row of the run holds the sentence. When only other
 parts of the install's policy changed, the run stores the file.
-With the switch off, the card has no such record and the run is as before.
+The old switch ``CUSTOM_POLICY`` changes none of this: off, the card has the
+same record and the run compares it.
 
 A tenant admin asks for the import with a token; another admin of the
 tenant clicks Approve in the web console.
@@ -147,24 +148,28 @@ async def test_a_tenant_import_is_refused_when_the_install_policy_differs_at_the
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("change", "runs"), _CHANGES)
-async def test_with_the_switch_off_the_run_does_not_read_the_install_policy(
+async def test_with_the_old_switch_off_the_run_reads_the_install_policy_too(
     client: TestClient,
     embedding: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
     change: Callable[[dict[str, Any]], None],
     runs: bool,
 ) -> None:
-    del runs
     _switch(monkeypatch, False)
     await h.setup_ops(embedding)
     await h.store_install(copy.deepcopy(_INSTALL))
 
-    card, run_rows, _page = await _ask_change_and_click(client, a.FILE_NO_RULES, change)
+    card, run_rows, page = await _ask_change_and_click(client, a.FILE_NO_RULES, change)
 
-    assert "planned_with_install_limits" not in card
+    assert len(card["planned_with_install_limits"]) == 64
     assert "planned_with_custom_policy" not in card
     stored = await a.stored_tenant()
-    assert stored is not None
-    assert stored.get("description") == "an unrelated edit"
-    assert "agents" not in stored
-    assert [row.status_code for row in run_rows] == [200]
+    if runs:
+        assert stored is not None
+        assert stored.get("description") == "an unrelated edit"
+        assert "agents" not in stored
+        assert [row.status_code for row in run_rows] == [200]
+    else:
+        assert stored is None
+        assert run_rows == []
+        assert INSTALL_POLICY_CHANGED.replace("'", "&#39;") in page

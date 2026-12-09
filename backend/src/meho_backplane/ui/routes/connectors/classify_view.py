@@ -34,11 +34,7 @@ from meho_backplane.policy.bulk import (
     preview_classification_edit,
     request_classification_edit,
 )
-from meho_backplane.policy.store import (
-    ClassificationEdit,
-    classification_enabled,
-    load_classification,
-)
+from meho_backplane.policy.store import ClassificationEdit, load_classification
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token
 from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
@@ -117,18 +113,14 @@ async def _classify_page(
     operator: Operator = _require_admin_dep,
 ) -> HTMLResponse:
     """Render the edit form, with the match from the query filled in."""
-    enabled = classification_enabled()
-    categories: list[str] = []
-    if enabled:
-        async with get_sessionmaker()() as session:
-            taxonomy, _ = await load_classification(session, operator.tenant_id)
-        categories = list(taxonomy.categories)
+    async with get_sessionmaker()() as session:
+        taxonomy, _ = await load_classification(session, operator.tenant_id)
+    categories = list(taxonomy.categories)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     response = get_templates().TemplateResponse(
         request,
         "policy/classify.html",
         {
-            "enabled": enabled,
             "categories": categories,
             "match": {"connector": connector, "group": group, "op": op},
             "csrf_token": csrf_token,

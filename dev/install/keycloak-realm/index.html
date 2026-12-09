@@ -5921,8 +5921,9 @@ Sessions</strong> in the Keycloak admin console and set <strong>SSO Session Idle
 <code>ssoSessionMaxLifespan</code>). Make it in the Keycloak admin console.</p>
 <h2 id="approve-only-principal">Approve-only principal<a class="headerlink" href="#approve-only-principal" title="Permanent link">&para;</a></h2>
 <p>Clearing the approval queue needs the <strong>operator</strong> role. MEHO keeps an
-<strong><code>approver</code></strong> capability in the code: a <code>read_only</code> login with it would
-approve and reject waiting requests but is refused <code>call_operation</code>
+<strong><code>approver</code></strong> capability in the code: a <code>read_only</code> login with it may
+list waiting requests. It does not approve and does not reject, and it
+is refused <code>call_operation</code>
 (see
 <a href="../../guides/approvals-and-break-glass/#a-segregated-approver">Approvals and break-glass</a>).
 No role gives it today. Roles that customers define come later:</p>
@@ -5932,9 +5933,9 @@ No role gives it today. Roles that customers define come later:</p>
 <li>MEHO does not read the <code>approver</code> claim of the token, in any token
   form. A token that carries it gets no approval right from it.</li>
 </ul>
-<p>To let a person approve, put them in <code>MEHO-Operators</code> (other people's
-<code>safe</code> and <code>caution</code> changes) or <code>MEHO-Admins</code> (also <code>dangerous</code> and
-<code>destructive</code> changes, and their own changes).</p>
+<p>To let a person approve, put them in <code>MEHO-Operators</code> (<code>safe</code>,
+<code>caution</code> and <code>dangerous</code> changes, also their own) or <code>MEHO-Admins</code>
+(also <code>destructive</code> changes).</p>
 <h2 id="remember-the-browser-and-passkeys">Remember the browser, and passkeys<a class="headerlink" href="#remember-the-browser-and-passkeys" title="Permanent link">&para;</a></h2>
 <p>Two realm settings make a login rare for a person:</p>
 <ul>

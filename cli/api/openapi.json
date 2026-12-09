@@ -38,7 +38,7 @@
           "health"
         ],
         "summary": "Ready",
-        "description": "Readiness probe with deploy-time feature-gate visibility.\n\nThe verdict comes from :func:`readiness_snapshot` with the default\nwindow (:data:`DEFAULT_READINESS_TTL_S`): the probes run at most once\nper window, and every call inside it reads the cached verdict. The\nprobes do live network calls, and ``/ready`` needs no login, so a\ncaller must not be able to make them run on every call.\n``sandbox_mode`` and ``features`` are added per call, never cached.\n\nThe body depends on the opt-in ``METRICS_AUTH_TOKEN`` guard (#3499,\n#3594). When the token is unset, every caller gets the full body. When\nit is set, only a caller with the matching bearer token gets the\n``features`` block; every other caller (for example a kubelet\nreadiness probe, which cannot send a header from a Secret) gets just\n``status`` + ``checks`` with the same 200 / 503 status code. ``/ready``\nnever answers 401. See\n:func:`~meho_backplane.metrics_access.has_metrics_access`.\n\nReturns 200 with\n``{\"status\": \"ready\", \"checks\": [...], \"sandbox_mode\": \"off\",\n\"features\": {...}}`` when\nat least one probe is registered and every probe reports ``ok``.\nReturns 503 with\n``{\"status\": \"not_ready\", \"checks\": [...], \"sandbox_mode\": \"off\",\n\"features\": {...}}``\notherwise \u2014 including the fail-closed empty-registry case at the\nchassis stage. The empty case is handled explicitly because\n``all([])`` is vacuously ``True`` in Python, which would otherwise\nflip the chassis to \"ready\" with zero evidence.\n\nThe ``features`` block (G0.14-T7 #1148) enumerates the four gated\nfeatures and their configured-vs-missing-env state. It is emitted\non **both** branches \u2014 the operator's \"is this deploy correctly\nwired?\" question is independent of the probe-registry verdict.\nSee :func:`meho_backplane.features.build_features_block` for the\nblock's shape and the audit table in\n``docs/codebase/error-message-shape.md`` for why this surface\nexists (signals 16, 17).\n\n``sandbox_mode`` (#4622) sits at the top level, for every caller, on\npurpose: when the metrics token is set, ``features`` is hidden from a\ncaller without it, and the mode must be readable on every instance.\n\nOnce the pod got its stop signal (#5024), ``/ready`` answers 503 with\n``{\"status\": \"draining\", \"checks\": []}`` and runs no probe, so no new\ntraffic is sent to a pod that is stopping.",
+        "description": "Readiness probe with deploy-time feature-gate visibility.\n\nThe verdict comes from :func:`readiness_snapshot` with the default\nwindow (:data:`DEFAULT_READINESS_TTL_S`): the probes run at most once\nper window, and every call inside it reads the cached verdict. The\nprobes do live network calls, and ``/ready`` needs no login, so a\ncaller must not be able to make them run on every call.\n``features`` is added per call, never cached.\n\nThe body depends on the opt-in ``METRICS_AUTH_TOKEN`` guard (#3499,\n#3594). When the token is unset, every caller gets the full body. When\nit is set, only a caller with the matching bearer token gets the\n``features`` block; every other caller (for example a kubelet\nreadiness probe, which cannot send a header from a Secret) gets just\n``status`` + ``checks`` with the same 200 / 503 status code. ``/ready``\nnever answers 401. See\n:func:`~meho_backplane.metrics_access.has_metrics_access`.\n\nReturns 200 with\n``{\"status\": \"ready\", \"checks\": [...], \"features\": {...}}`` when\nat least one probe is registered and every probe reports ``ok``.\nReturns 503 with\n``{\"status\": \"not_ready\", \"checks\": [...], \"features\": {...}}``\notherwise \u2014 including the fail-closed empty-registry case at the\nchassis stage. The empty case is handled explicitly because\n``all([])`` is vacuously ``True`` in Python, which would otherwise\nflip the chassis to \"ready\" with zero evidence.\n\nThe ``features`` block (G0.14-T7 #1148) enumerates the four gated\nfeatures and their configured-vs-missing-env state. It is emitted\non **both** branches \u2014 the operator's \"is this deploy correctly\nwired?\" question is independent of the probe-registry verdict.\nSee :func:`meho_backplane.features.build_features_block` for the\nblock's shape and the audit table in\n``docs/codebase/error-message-shape.md`` for why this surface\nexists (signals 16, 17).\n\nOnce the pod got its stop signal (#5024), ``/ready`` answers 503 with\n``{\"status\": \"draining\", \"checks\": []}`` and runs no probe, so no new\ntraffic is sent to a pod that is stopping.",
         "operationId": "ready_ready_get",
         "responses": {
           "200": {
@@ -2494,71 +2494,13 @@
         }
       }
     },
-    "/api/v1/policy/carry-over/dry-run": {
-      "get": {
-        "tags": [
-          "policy"
-        ],
-        "summary": "Carry Over",
-        "description": "Every saved \"always wait\" of *scope*, and what changes if MEHO reads it as ``destructive``.\n\nAn agent login gets 403, also one with the platform admin mark. Every\nother caller gets the export's answer. Writes only its audit row and\nreads no switch.",
-        "operationId": "carry_over_api_v1_policy_carry_over_dry_run_get",
-        "parameters": [
-          {
-            "name": "scope",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "enum": [
-                "tenant",
-                "install"
-              ],
-              "type": "string",
-              "default": "tenant",
-              "title": "Scope"
-            }
-          },
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "nullable": true,
-              "title": "Authorization"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CarryOverDryRun"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/policy/explain": {
       "post": {
         "tags": [
           "policy"
         ],
         "summary": "Explain",
-        "description": "Why a call runs, waits or is denied, and who may approve it. Runs nothing.\n\nThe answer is today's answer (the policy gate, decide-only), the policy\nevaluator's answer with every rule it matched (with ``CUSTOM_POLICY``\nor ``POLICY_ENGINE_SHADOW`` on), the classification entries that match, and\nthe groups that may approve. No audit row for a call, no approval\nrequest, no call to an outside system. A caller who is not a tenant\nadmin or a platform admin gets the answer without the policy's entries\n(:func:`~meho_backplane.policy.explain.without_policy`).",
+        "description": "Why a call runs, waits or is denied, and who may approve it. Runs nothing.\n\nThe answer is today's answer (the policy gate, decide-only), the\nclassification entries that match, and the groups that may approve. No\naudit row for a call, no approval request, no call to an outside system.\nA caller who is not a tenant admin or a platform admin gets the answer\nwithout the policy's entries\n(:func:`~meho_backplane.policy.explain.without_policy`).",
         "operationId": "explain_api_v1_policy_explain_post",
         "parameters": [
           {
@@ -5936,7 +5878,7 @@
           "connectors"
         ],
         "summary": "Edit Op Endpoint",
-        "description": "Edit a per-op operator override.\n\nAt least one of ``custom_description`` / ``safety_level`` /\n``requires_approval`` / ``is_enabled`` must be set; an empty\nbody yields 400. Writes one ``meho_connector_edit_op`` audit\nrow. Returns 200 with an :class:`EditOpResponse` on success.\n\nG0.23-T4 (#1630) promoted the route from 204 No Content to 200\nso enable-time advisories have a structured wire home:\n``is_enabled=true`` on an op whose resolved connector is the\nunconfigured ingest auto-shim returns\n``warnings=[{code='unreplaced_auto_shim', ...}]`` \u2014 the edit\nstill lands (warnings never block the write), but the operator\nlearns about the guaranteed dispatch dead end here instead of\none ``call_operation`` later. The sibling ``edit_group`` route\nstays at 204 \u2014 it has no advisory to carry.\n\nThe ``op_id`` path parameter uses the ``:path`` converter so\noperations whose natural key contains slashes\n(``\"GET:/repos/{owner}/{repo}/issues\"``) round-trip without\nURL-encoding the colon-prefixed path segment.\n\n``safety_level`` / ``requires_approval`` are stored as an operator\noverride (#4711). Turning approval off needs a person with a fresh\nsign-in (:func:`~meho_backplane.auth.fresh_sign_in.has_fresh_sign_in`):\nan API token with an old sign-in, a service principal or an agent gets\n``401`` with ``WWW-Authenticate: Bearer\nerror=\"insufficient_user_authentication\"``. A tenant admin asking for it\ngets ``403``; a level below the classification, a missing reason or a\ndestructive operation gets ``400``.\n\n``category`` / ``labels`` (#6038) are a change of rights: sent alone,\nthey ask for the change and answer ``202`` with the approval request\nid; a tenant admin must approve it in the web console. Sent with other fields: 400.\n\nWith ``CUSTOM_POLICY`` on, a PATCH that sets ``safety_level`` or\n``requires_approval`` waits as a whole, also its ``custom_description``\nand ``is_enabled``: ``202`` with the approval request id, after the same\nchecks as above (the fresh sign-in is the approve click). A caller who\nis not a person gets ``403``.",
+        "description": "Edit a per-op operator override.\n\nAt least one of ``custom_description`` / ``safety_level`` /\n``requires_approval`` / ``is_enabled`` must be set; an empty\nbody yields 400. Writes one ``meho_connector_edit_op`` audit\nrow. Returns 200 with an :class:`EditOpResponse` on success.\n\nG0.23-T4 (#1630) promoted the route from 204 No Content to 200\nso enable-time advisories have a structured wire home:\n``is_enabled=true`` on an op whose resolved connector is the\nunconfigured ingest auto-shim returns\n``warnings=[{code='unreplaced_auto_shim', ...}]`` \u2014 the edit\nstill lands (warnings never block the write), but the operator\nlearns about the guaranteed dispatch dead end here instead of\none ``call_operation`` later. The sibling ``edit_group`` route\nstays at 204 \u2014 it has no advisory to carry.\n\nThe ``op_id`` path parameter uses the ``:path`` converter so\noperations whose natural key contains slashes\n(``\"GET:/repos/{owner}/{repo}/issues\"``) round-trip without\nURL-encoding the colon-prefixed path segment.\n\n``safety_level`` / ``requires_approval`` are stored as an operator\noverride (#4711), after an admin approves the edit in the web console\n(see below). A tenant admin who asks to turn approval off gets ``403``;\na level below the classification, a missing reason or a destructive\noperation gets ``400``.\n\n``category`` / ``labels`` (#6038) are a change of rights: sent alone,\nthey ask for the change and answer ``202`` with the approval request\nid; a tenant admin must approve it in the web console. Sent with other fields: 400.\n\nA PATCH that sets ``safety_level`` or\n``requires_approval`` waits as a whole, also its ``custom_description``\nand ``is_enabled``: ``202`` with the approval request id, after the\nchecks above. The ask needs no fresh sign-in: the click in the web\nconsole is the proof. A caller who is not a person gets ``403``.",
         "operationId": "edit_op_endpoint_api_v1_connectors__connector_id__operations__op_id__patch",
         "parameters": [
           {
@@ -5990,7 +5932,7 @@
             }
           },
           "202": {
-            "description": "category / labels were sent: the change waits until a tenant admin approves it in the web console. With CUSTOM_POLICY on, safety_level / requires_approval were sent: the change waits until an admin approves it in the web console.",
+            "description": "category / labels were sent: the change waits until a tenant admin approves it in the web console. safety_level / requires_approval were sent: the change waits until an admin approves it in the web console.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6019,7 +5961,7 @@
           "connectors"
         ],
         "summary": "Remove Op Override Endpoint",
-        "description": "Remove one operator override of a risk level or approval flag.\n\nThe override is the one ``GET /api/v1/connectors/operation-overrides``\nlists for ``connector_id``, ``op_id`` and ``tenant_id`` (none for the\ninstall-wide one). A platform admin can remove any tenant's override;\na tenant admin only their own tenant's (``403`` for the install-wide\none, ``404`` for another tenant's). When the removal ends approval in\nthat scope it needs ``platform_admin`` (``403``), a ``reason``\n(``400``) and a fresh sign-in (``401``), like turning approval off.\n``404`` when there is no such override. Writes one\n``meho_connector_edit_op`` audit row. Returns 204 on success.\n\nWith ``CUSTOM_POLICY`` on, the removal waits: ``202`` with the approval\nrequest id, after the same checks. An admin approves it in the web\nconsole; only a platform admin approves one that ends approval or\nremoves the install-wide override.",
+        "description": "Ask to remove one operator override of a risk level or approval flag.\n\nThe override is the one ``GET /api/v1/connectors/operation-overrides``\nlists for ``connector_id``, ``op_id`` and ``tenant_id`` (none for the\ninstall-wide one). The caller names an override of the tenant they act\nin, or the install-wide one: an ask that names another tenant's\noverride gets ``403``. The checks of the removal run before anything\nwaits: a removal that ends approval in that scope needs\n``platform_admin`` (``403``) and a ``reason`` (``400``), like turning\napproval off. ``404`` when there is no such override.\n\nThe removal waits: ``202`` with the approval request id. An admin\napproves it in the web console; only a platform admin approves one that\nends approval or removes the install-wide override. The ask needs no\nfresh sign-in: the click in the web console is the proof. The approved\nrun writes one ``meho_connector_edit_op`` audit row.",
         "operationId": "remove_op_override_endpoint_api_v1_connectors__connector_id__operation_overrides__op_id__delete",
         "parameters": [
           {
@@ -6048,10 +5990,10 @@
               "type": "string",
               "format": "uuid",
               "nullable": true,
-              "description": "The tenant whose override to remove. Leave it out for the install-wide override. A tenant admin can name only their own tenant.",
+              "description": "The tenant whose override to remove. Leave it out for the install-wide override. Name only the tenant you act in.",
               "title": "Tenant Id"
             },
-            "description": "The tenant whose override to remove. Leave it out for the install-wide override. A tenant admin can name only their own tenant."
+            "description": "The tenant whose override to remove. Leave it out for the install-wide override. Name only the tenant you act in."
           },
           {
             "name": "reason",
@@ -6079,11 +6021,8 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "Successful Response"
-          },
           "202": {
-            "description": "With CUSTOM_POLICY on: the change waits until an admin approves it in the web console.",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
@@ -14288,7 +14227,7 @@
           "service-principal-grants"
         ],
         "summary": "Create Grant",
-        "description": "Create a standing grant (the operator's upfront review).\n\nOnly a person may create one: a machine principal gets 403\n``human_principal_required`` before this runs.\nReturns 422 when the op is delete-shaped, a scope field carries a\nwildcard, ``expires_at`` is in the past, or an active grant for the\nsame fully-scoped key already exists. On an instance in sandbox mode\n(#4622) a delete-shaped op is a delete grant. The web console creates\nit; this route refuses it with 403 ``delete_grant_console_only`` unless\n``MEHO_SANDBOX_DELETE_GRANTS_FROM_API`` is on (#5251). With the setting\non, a tenant admin may create it here, with the same checks as the\nconsole; an ``operator`` without ``tenant_admin`` gets 403\n``grants_require_tenant_admin``. A grant lets the service principal run\nthe op with no approval, so the caller needs the op's role floor\n(the ``topology.*`` writes need ``tenant_admin``); below it the answer\nis 403 ``role_floor_required``. A grant for ``targets.register`` or\n``targets.update`` is refused, because a person approves each call of\nthese ops: 422, or 403 ``role_floor_required`` below ``tenant_admin``.\nAudited via the audit middleware; the\npayload's ``created_via`` is ``api``.",
+        "description": "Create a standing grant (the operator's upfront review).\n\nOnly a person may create one: a machine principal gets 403\n``human_principal_required`` before this runs.\nReturns 422 when the op is delete-shaped, a scope field carries a\nwildcard, ``expires_at`` is in the past, or an active grant for the\nsame fully-scoped key already exists. MEHO makes no delete grant.\nA grant lets the service principal run\nthe op with no approval, so the caller needs the op's role floor\n(the ``topology.*`` writes need ``tenant_admin``); below it the answer\nis 403 ``role_floor_required``. A grant for ``targets.register`` or\n``targets.update`` is refused, because a person approves each call of\nthese ops: 422, or 403 ``role_floor_required`` below ``tenant_admin``.\nAudited via the audit middleware; the\npayload's ``created_via`` is ``api``.",
         "operationId": "create_grant_api_v1_service_principals_grants_post",
         "parameters": [
           {
@@ -21252,47 +21191,6 @@
             "application/x-www-form-urlencoded": {
               "schema": {
                 "$ref": "#/components/schemas/Body__create_ui_grants_create_post"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "text/html": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/ui/grants/service/renew-delete-grants": {
-      "post": {
-        "tags": [
-          "ui-grants"
-        ],
-        "summary": " Renew Delete Grants",
-        "description": "Renew the live delete grants of one service principal as one set (#4622).",
-        "operationId": "_renew_delete_grants_ui_grants_service_renew_delete_grants_post",
-        "requestBody": {
-          "content": {
-            "application/x-www-form-urlencoded": {
-              "schema": {
-                "$ref": "#/components/schemas/Body__renew_delete_grants_ui_grants_service_renew_delete_grants_post"
               }
             }
           }
@@ -30228,10 +30126,6 @@
             "type": "string",
             "title": "Custody"
           },
-          "effective_posture": {
-            "type": "string",
-            "title": "Effective Posture"
-          },
           "delegated_decision_posture": {
             "type": "string",
             "title": "Delegated Decision Posture"
@@ -30273,11 +30167,10 @@
         "type": "object",
         "required": [
           "custody",
-          "effective_posture",
           "delegated_decision_posture"
         ],
         "title": "ApprovalsStatus",
-        "description": "The approval settings in force.\n\n``custody`` is the state of the approval key: ``configured``,\n``missing`` or ``malformed``. ``effective_posture`` says whether a\nsecond person must approve (``four_eyes_enforced``) or one operator\nmay approve their own request (``single_operator_break_glass``).\n``delegated_decision_posture`` says whether a decision made on\nsomeone else's instruction is allowed: ``lab_class_delegation_allowed``\nonly while test mode (``YOLO_MODE``) is on, else\n``production_own_hand_only``. The first two values come from\n:func:`meho_backplane.features.build_features_block`; all three are\nstate words only, never a key value. ``sign_in`` is the state of the\napproval client's own login flow in Keycloak\n(:mod:`meho_backplane.auth.approval_sign_in_flow`). ``sign_in_level``\nis the value of ``APPROVAL_SIGN_IN_LEVEL``: ``off``,\n``observe``, ``auto`` or ``required``. ``sign_in_level_in_force`` is\nwhat MEHO does now with an approval sign-in that lacks the approval\nlevel: ``off``, ``observe`` or ``required`` (``auto`` is ``observe``\nonly while ``sign_in`` shows for sure that the realm does not give the\nlevel, and ``required`` when it is ``ok`` or its read failed).\n``web_sign_in`` and ``web_sign_in_level_in_force`` are the same for the\nconsole's approval client: ``auto`` reads each client's\nbinding, so the two can differ. ``sign_in_level_warning`` is a short\nsentence whenever the level is not required in practice for either\nclient or a read failed, else ``None``.\n``rights_change_admins`` is the number of tenant admins and platform\nadmins of the caller's tenant together\n(:mod:`meho_backplane.auth.tenant_admins`), or ``None`` when MEHO cannot\ncount them."
+        "description": "The approval settings in force.\n\n``custody`` is the state of the approval key: ``configured``,\n``missing`` or ``malformed``.\n``delegated_decision_posture`` says whether a decision made on\nsomeone else's instruction is allowed: ``lab_class_delegation_allowed``\nonly while test mode (``YOLO_MODE``) is on, else\n``production_own_hand_only``. ``custody`` comes from\n:func:`meho_backplane.features.build_features_block`; both are\nstate words only, never a key value. ``sign_in`` is the state of the\napproval client's own login flow in Keycloak\n(:mod:`meho_backplane.auth.approval_sign_in_flow`). ``sign_in_level``\nis the value of ``APPROVAL_SIGN_IN_LEVEL``: ``off``,\n``observe``, ``auto`` or ``required``. ``sign_in_level_in_force`` is\nwhat MEHO does now with an approval sign-in that lacks the approval\nlevel: ``off``, ``observe`` or ``required`` (``auto`` is ``observe``\nonly while ``sign_in`` shows for sure that the realm does not give the\nlevel, and ``required`` when it is ``ok`` or its read failed).\n``web_sign_in`` and ``web_sign_in_level_in_force`` are the same for the\nconsole's approval client: ``auto`` reads each client's\nbinding, so the two can differ. ``sign_in_level_warning`` is a short\nsentence whenever the level is not required in practice for either\nclient or a read failed, else ``None``.\n``rights_change_admins`` is the number of tenant admins and platform\nadmins of the caller's tenant together\n(:mod:`meho_backplane.auth.tenant_admins`), or ``None`` when MEHO cannot\ncount them."
       },
       "ApproveRequestBody": {
         "properties": {
@@ -31784,27 +31677,6 @@
           "status"
         ],
         "title": "Body__edit_ui_event_sources__slug__edit_post"
-      },
-      "Body__renew_delete_grants_ui_grants_service_renew_delete_grants_post": {
-        "properties": {
-          "principal_sub": {
-            "type": "string",
-            "title": "Principal Sub",
-            "default": ""
-          },
-          "expires_at": {
-            "type": "string",
-            "nullable": true,
-            "title": "Expires At"
-          },
-          "reason": {
-            "type": "string",
-            "nullable": true,
-            "title": "Reason"
-          }
-        },
-        "type": "object",
-        "title": "Body__renew_delete_grants_ui_grants_service_renew_delete_grants_post"
       },
       "Body_annotate_ui_topology_edges_post": {
         "properties": {
@@ -34596,125 +34468,6 @@
         "title": "CapabilityRead",
         "description": "One persisted capability row, built from the ORM via ``model_validate``."
       },
-      "CarryOverDryRun": {
-        "properties": {
-          "scope": {
-            "type": "string",
-            "enum": [
-              "install",
-              "tenant"
-            ],
-            "title": "Scope"
-          },
-          "sandbox_mode": {
-            "type": "boolean",
-            "title": "Sandbox Mode"
-          },
-          "settings": {
-            "items": {
-              "$ref": "#/components/schemas/CarryOverSetting"
-            },
-            "type": "array",
-            "title": "Settings"
-          },
-          "message": {
-            "type": "string",
-            "title": "Message",
-            "default": "Dry run: nothing was changed."
-          }
-        },
-        "type": "object",
-        "required": [
-          "scope",
-          "sandbox_mode",
-          "settings"
-        ],
-        "title": "CarryOverDryRun",
-        "description": "The answer of the dry run: every saved \"always wait\" of ``scope``. Nothing is changed."
-      },
-      "CarryOverOperation": {
-        "properties": {
-          "connector_id": {
-            "type": "string",
-            "title": "Connector Id"
-          },
-          "op_id": {
-            "type": "string",
-            "title": "Op Id"
-          },
-          "step_of": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Step Of"
-          }
-        },
-        "type": "object",
-        "required": [
-          "connector_id",
-          "op_id",
-          "step_of"
-        ],
-        "title": "CarryOverOperation",
-        "description": "One operation a saved setting matches.\n\n``step_of`` lists every multi-step operation that runs it as a step,\nat every level, each once. It is empty when none does, or when the\nsetting makes only the direct call wait, not the step."
-      },
-      "CarryOverSetting": {
-        "properties": {
-          "source": {
-            "type": "string",
-            "enum": [
-              "override",
-              "policy_file"
-            ],
-            "title": "Source"
-          },
-          "scope": {
-            "type": "string",
-            "enum": [
-              "install",
-              "tenant"
-            ],
-            "title": "Scope"
-          },
-          "ref": {
-            "type": "string",
-            "title": "Ref"
-          },
-          "match": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "type": "object",
-            "title": "Match"
-          },
-          "operations": {
-            "items": {
-              "$ref": "#/components/schemas/CarryOverOperation"
-            },
-            "type": "array",
-            "title": "Operations"
-          },
-          "warnings": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Warnings"
-          }
-        },
-        "type": "object",
-        "required": [
-          "source",
-          "scope",
-          "ref",
-          "match",
-          "operations",
-          "warnings"
-        ],
-        "title": "CarryOverSetting",
-        "description": "One saved \"always wait\" and what the carry-over to ``destructive`` means for it.\n\n``source`` is ``override`` (an admin's approval on one operation) or\n``policy_file`` (an entry with ``always_wait: true``). ``ref`` names\nthe place: ``<scope>:override`` or ``<scope>:classifications[<index>]``.\n``match`` is what the setting matches (``connector``, ``group``,\n``op``). ``warnings`` say what changes if MEHO reads it as ``destructive``."
-      },
       "CatalogListResponse": {
         "properties": {
           "catalog": {
@@ -34880,10 +34633,6 @@
       },
       "ClassificationListResponse": {
         "properties": {
-          "enabled": {
-            "type": "boolean",
-            "title": "Enabled"
-          },
           "taxonomy": {
             "$ref": "#/components/schemas/ClassificationTaxonomyOut"
           },
@@ -34897,12 +34646,11 @@
         },
         "type": "object",
         "required": [
-          "enabled",
           "taxonomy",
           "entries"
         ],
         "title": "ClassificationListResponse",
-        "description": "The taxonomy and the stored entries of the caller's tenant and of the install.\n\n``enabled`` is ``false`` while the ``CUSTOM_POLICY`` and\n``POLICY_CLASSIFICATION`` switches are off; then nothing is read and ``entries`` is empty."
+        "description": "The taxonomy and the stored entries of the caller's tenant and of the install."
       },
       "ClassificationMatch": {
         "properties": {
@@ -39602,11 +39350,6 @@
               "operator_surface_listed": false
             }
           },
-          "sandbox_mode": {
-            "type": "string",
-            "title": "Sandbox Mode",
-            "default": "off"
-          },
           "yolo_mode": {
             "type": "string",
             "title": "Yolo Mode",
@@ -39659,7 +39402,7 @@
           "mcp_session_id_capture"
         ],
         "title": "HealthResponse",
-        "description": "``GET /api/v1/health`` response body.\n\n``mcp_session_id_capture`` (G0.14-T6 #1147) reports the deploy's\naudit-replay capture mode in a single field:\n\n* ``\"when_negotiated\"`` \u2014 a ``Mcp-Session-Id`` header is captured\n  into ``audit_log.agent_session_id`` only when the client\n  negotiated a session via the ``initialize`` handshake and echoes\n  the server-issued id; a header-less call is accepted and its row's\n  session id lands as NULL (invisible to session-lineage replay).\n  This is the default. It reads ``\"when_negotiated\"`` rather than\n  ``\"always\"`` because capture is not a guarantee \u2014 #2700 reported\n  the former ``\"always\"`` label as misleading, since header-less\n  callers stay out of lineage. Distinguish an empty forest from an\n  empty history via the replay surface's\n  ``excluded_null_session_count``.\n* ``\"enforced\"`` \u2014 capture works the same way **plus** a missing\n  header is a JSON-RPC ``-32600`` reject before any audit row is\n  written, so every accepted MCP call carries a session id. Flipped\n  on by ``MCP_REQUIRE_SESSION_ID=true`` in compliance deploys that\n  forbid header-less calls.\n\nThe field is the canonical operator-facing surface for the\ncapture state until T7 #1148's ``/ready`` features block ships\nthe richer enumeration (T7's ``audit_replay`` block pulls from\nthe same\n:func:`~meho_backplane.mcp.server.mcp_session_id_capture_mode`\nhelper so both surfaces stay consistent).\n\n``sensor_runner`` (#2763) carries the checks evaluation-loop's\nliveness (:class:`SensorRunnerStatus`), and is ``None`` exactly\nwhen ``SENSOR_RUNNER_ENABLED=false`` \u2014 a deliberately disabled\nrunner must not read as stalled. The ``None`` default keeps\nresponse decoders generated against the pre-#2763 shape working;\nthe handler always populates it on an enabled runner.\n\n``mcp_protocol_version`` (G0.14-T13 #1202) reports the server's\npinned :data:`~meho_backplane.mcp.schemas.PROTOCOL_VERSION`.\nMirrors the ``mcp_session_id_capture`` precedent: single-field\noperator visibility into the MCP layer's runtime state. The\nmatching ``mcp.protocol_version`` entry on ``/ready``'s features\nblock (see :func:`meho_backplane.features.build_features_block`)\nsurfaces the same value on the unauthenticated readiness probe so\na deploy operator can answer \"which MCP revision will this server\nnegotiate with my clients?\" without an authenticated GET.\n\n``pairings`` (#3025) carries the tenant's active add-on pairings \u2014\neach add-on's negotiated contract version, whether it is still\ncontract-compatible with this backplane build, and its last liveness\nheartbeat. The list is empty when nothing is paired; the empty-default\nkeeps response decoders generated against the pre-#3025 shape working.\n\n``granted_scopes`` (#3666) lists the OAuth scope names on the caller's\ntoken, sorted. It carries scope names only, never token material.\n``surface_summary`` (#3666) compares the working-surface tools the\nserver registers with the ones this session lists\n(:class:`SurfaceSummary`). Both have empty defaults so older response\ndecoders keep working; the handler always fills them.\n\n``sandbox_mode`` (#4622) is ``\"on\"`` or ``\"off\"``: whether this\ninstance lets a standing grant made in the web console cover a delete\nby a service principal. ``meho status`` prints one line when it is on.\nThe default ``\"off\"`` keeps older response decoders working.\n\n``yolo_mode`` is ``\"on\"`` or ``\"off\"``: whether test mode\n(``YOLO_MODE``, :mod:`meho_backplane.yolo_mode`) is on for this\ninstall. With it on, one robot login approves waiting requests in the\nweb console. ``meho status`` and ``meho login`` print a warning then.\n\n``readiness``, ``approvals`` and ``features`` (#4830) let an operator\nconfirm an upgrade through MEHO: the same checks ``/ready`` returns\n(:class:`ReadinessStatus`), the approval settings in force\n(:class:`ApprovalsStatus`) and the gated features with the names of\nthe settings they still need (:class:`FeatureStatus`). The route is\nOPERATOR-gated, so unlike ``/ready`` no metrics token is needed.\n``None`` / empty defaults keep older response decoders working; the\nhandler always fills them.\n\n``connector_packages`` (#5036) lists the connector packages this image\ncarries, the same list ``GET /version`` shows. It is empty for the\nplain public image.\n\n``operation_catalog`` (#5019) names the release that wrote the shared\noperation rows and says whether it is this pod's release\n(:class:`OperationCatalogStatus`). The ``None`` default keeps older\nresponse decoders working; the handler always fills it.\n\n``agent_model_spend`` (#5771) says whether the spend limits count the\ncost of runs on the default agent model (:class:`AgentModelSpend`).\nThe ``None`` default keeps older response decoders working; the\nhandler always fills it.\n\n``server_time`` (#5504) is the server's time now, in UTC, to the\nsecond (ISO 8601 with a ``Z`` suffix). An agent with no shell has no\nother clock, so it reads this when it must write down the time. Both\nanswers fill it, also the one for a login that chose no tenant. The\n``None`` default keeps older response decoders working."
+        "description": "``GET /api/v1/health`` response body.\n\n``mcp_session_id_capture`` (G0.14-T6 #1147) reports the deploy's\naudit-replay capture mode in a single field:\n\n* ``\"when_negotiated\"`` \u2014 a ``Mcp-Session-Id`` header is captured\n  into ``audit_log.agent_session_id`` only when the client\n  negotiated a session via the ``initialize`` handshake and echoes\n  the server-issued id; a header-less call is accepted and its row's\n  session id lands as NULL (invisible to session-lineage replay).\n  This is the default. It reads ``\"when_negotiated\"`` rather than\n  ``\"always\"`` because capture is not a guarantee \u2014 #2700 reported\n  the former ``\"always\"`` label as misleading, since header-less\n  callers stay out of lineage. Distinguish an empty forest from an\n  empty history via the replay surface's\n  ``excluded_null_session_count``.\n* ``\"enforced\"`` \u2014 capture works the same way **plus** a missing\n  header is a JSON-RPC ``-32600`` reject before any audit row is\n  written, so every accepted MCP call carries a session id. Flipped\n  on by ``MCP_REQUIRE_SESSION_ID=true`` in compliance deploys that\n  forbid header-less calls.\n\nThe field is the canonical operator-facing surface for the\ncapture state until T7 #1148's ``/ready`` features block ships\nthe richer enumeration (T7's ``audit_replay`` block pulls from\nthe same\n:func:`~meho_backplane.mcp.server.mcp_session_id_capture_mode`\nhelper so both surfaces stay consistent).\n\n``sensor_runner`` (#2763) carries the checks evaluation-loop's\nliveness (:class:`SensorRunnerStatus`), and is ``None`` exactly\nwhen ``SENSOR_RUNNER_ENABLED=false`` \u2014 a deliberately disabled\nrunner must not read as stalled. The ``None`` default keeps\nresponse decoders generated against the pre-#2763 shape working;\nthe handler always populates it on an enabled runner.\n\n``mcp_protocol_version`` (G0.14-T13 #1202) reports the server's\npinned :data:`~meho_backplane.mcp.schemas.PROTOCOL_VERSION`.\nMirrors the ``mcp_session_id_capture`` precedent: single-field\noperator visibility into the MCP layer's runtime state. The\nmatching ``mcp.protocol_version`` entry on ``/ready``'s features\nblock (see :func:`meho_backplane.features.build_features_block`)\nsurfaces the same value on the unauthenticated readiness probe so\na deploy operator can answer \"which MCP revision will this server\nnegotiate with my clients?\" without an authenticated GET.\n\n``pairings`` (#3025) carries the tenant's active add-on pairings \u2014\neach add-on's negotiated contract version, whether it is still\ncontract-compatible with this backplane build, and its last liveness\nheartbeat. The list is empty when nothing is paired; the empty-default\nkeeps response decoders generated against the pre-#3025 shape working.\n\n``granted_scopes`` (#3666) lists the OAuth scope names on the caller's\ntoken, sorted. It carries scope names only, never token material.\n``surface_summary`` (#3666) compares the working-surface tools the\nserver registers with the ones this session lists\n(:class:`SurfaceSummary`). Both have empty defaults so older response\ndecoders keep working; the handler always fills them.\n\n``yolo_mode`` is ``\"on\"`` or ``\"off\"``: whether test mode\n(``YOLO_MODE``, :mod:`meho_backplane.yolo_mode`) is on for this\ninstall. With it on, one robot login approves waiting requests in the\nweb console. ``meho status`` and ``meho login`` print a warning then.\n\n``readiness``, ``approvals`` and ``features`` (#4830) let an operator\nconfirm an upgrade through MEHO: the same checks ``/ready`` returns\n(:class:`ReadinessStatus`), the approval settings in force\n(:class:`ApprovalsStatus`) and the gated features with the names of\nthe settings they still need (:class:`FeatureStatus`). The route is\nOPERATOR-gated, so unlike ``/ready`` no metrics token is needed.\n``None`` / empty defaults keep older response decoders working; the\nhandler always fills them.\n\n``connector_packages`` (#5036) lists the connector packages this image\ncarries, the same list ``GET /version`` shows. It is empty for the\nplain public image.\n\n``operation_catalog`` (#5019) names the release that wrote the shared\noperation rows and says whether it is this pod's release\n(:class:`OperationCatalogStatus`). The ``None`` default keeps older\nresponse decoders working; the handler always fills it.\n\n``agent_model_spend`` (#5771) says whether the spend limits count the\ncost of runs on the default agent model (:class:`AgentModelSpend`).\nThe ``None`` default keeps older response decoders working; the\nhandler always fills it.\n\n``server_time`` (#5504) is the server's time now, in UTC, to the\nsecond (ISO 8601 with a ``Z`` suffix). An agent with no shell has no\nother clock, so it reads this when it must write down the time. Both\nanswers fill it, also the one for a login that chose no tenant. The\n``None`` default keeps older response decoders working."
       },
       "ImportedConnectorRow": {
         "properties": {
@@ -42943,15 +42686,6 @@
             ],
             "title": "Status"
           },
-          "engine": {
-            "type": "string",
-            "enum": [
-              "off",
-              "shadow"
-            ],
-            "title": "Engine",
-            "description": "off: the evaluator does not run. shadow: it runs, but today's checks decide."
-          },
           "connector_id": {
             "type": "string",
             "nullable": true,
@@ -43039,8 +42773,7 @@
         },
         "type": "object",
         "required": [
-          "status",
-          "engine"
+          "status"
         ],
         "title": "PolicyExplainResponse",
         "description": "The answer of ``POST /api/v1/policy/explain``.\n\n``status`` is ``error`` when the operation or the target cannot be\nfound; ``error`` and ``extras`` then say why, as in the preview."

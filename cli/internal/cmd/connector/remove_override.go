@@ -48,7 +48,7 @@ func newRemoveOverrideCmd() *cobra.Command {
 			"minutes. That is the same rule as turning approval off.\n\n" +
 			"A reason never holds a secret. MEHO refuses a --reason that looks\n" +
 			"like a secret and writes nothing.\n\n" +
-			"When the backplane runs with CUSTOM_POLICY on, the removal does not\n" +
+			"The removal does not\n" +
 			"run at once. It waits until an admin approves it in the web console;\n" +
 			"a platform admin approves a removal that ends approval. The command\n" +
 			"prints the approval request id.\n\n" +
@@ -156,10 +156,10 @@ func runRemoveOverride(cmd *cobra.Command, opts removeOverrideOptions) error {
 }
 
 // deleteOverride drives the typed-client remove-override endpoint with
-// a one-shot 401-retry. The route returns 204 No Content. With
-// CUSTOM_POLICY on it returns 202: the removal waits for an admin's click
-// in the web console, and the decoded answer is returned. Any other
-// status surfaces as *httpResponseError.
+// a one-shot 401-retry. The route returns 202: the removal waits for an
+// admin's click in the web console, and the decoded answer is returned.
+// An older backplane may still answer 204 No Content. Any other status
+// surfaces as *httpResponseError.
 func deleteOverride(
 	ctx context.Context,
 	backplaneURL, connectorID, opID string,

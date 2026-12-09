@@ -176,24 +176,6 @@ const (
 	CapabilityKindMetaToolFamily CapabilityKind = "meta_tool_family"
 )
 
-// Defines values for CarryOverDryRunScope.
-const (
-	CarryOverDryRunScopeInstall CarryOverDryRunScope = "install"
-	CarryOverDryRunScopeTenant  CarryOverDryRunScope = "tenant"
-)
-
-// Defines values for CarryOverSettingScope.
-const (
-	CarryOverSettingScopeInstall CarryOverSettingScope = "install"
-	CarryOverSettingScopeTenant  CarryOverSettingScope = "tenant"
-)
-
-// Defines values for CarryOverSettingSource.
-const (
-	CarryOverSettingSourceOverride   CarryOverSettingSource = "override"
-	CarryOverSettingSourcePolicyFile CarryOverSettingSource = "policy_file"
-)
-
 // Defines values for CheckSourceKind.
 const (
 	CheckSourceKindDashboard CheckSourceKind = "dashboard"
@@ -722,12 +704,6 @@ const (
 	PolicyExplainResponseAnswerWait PolicyExplainResponseAnswer = "wait"
 )
 
-// Defines values for PolicyExplainResponseEngine.
-const (
-	PolicyExplainResponseEngineOff    PolicyExplainResponseEngine = "off"
-	PolicyExplainResponseEngineShadow PolicyExplainResponseEngine = "shadow"
-)
-
 // Defines values for PolicyExplainResponseStatus.
 const (
 	PolicyExplainResponseStatusError PolicyExplainResponseStatus = "error"
@@ -1184,12 +1160,6 @@ const (
 const (
 	ListKbApiV1KbGetParamsOrderNewest ListKbApiV1KbGetParamsOrder = "newest"
 	ListKbApiV1KbGetParamsOrderSlug   ListKbApiV1KbGetParamsOrder = "slug"
-)
-
-// Defines values for CarryOverApiV1PolicyCarryOverDryRunGetParamsScope.
-const (
-	CarryOverApiV1PolicyCarryOverDryRunGetParamsScopeInstall CarryOverApiV1PolicyCarryOverDryRunGetParamsScope = "install"
-	CarryOverApiV1PolicyCarryOverDryRunGetParamsScopeTenant  CarryOverApiV1PolicyCarryOverDryRunGetParamsScope = "tenant"
 )
 
 // Defines values for ExportApiV1PolicyExportGetParamsScope.
@@ -2323,14 +2293,12 @@ type ApprovalSignInStatusState string
 // ApprovalsStatus The approval settings in force.
 //
 // “custody“ is the state of the approval key: “configured“,
-// “missing“ or “malformed“. “effective_posture“ says whether a
-// second person must approve (“four_eyes_enforced“) or one operator
-// may approve their own request (“single_operator_break_glass“).
+// “missing“ or “malformed“.
 // “delegated_decision_posture“ says whether a decision made on
 // someone else's instruction is allowed: “lab_class_delegation_allowed“
 // only while test mode (“YOLO_MODE“) is on, else
-// “production_own_hand_only“. The first two values come from
-// :func:`meho_backplane.features.build_features_block`; all three are
+// “production_own_hand_only“. “custody“ comes from
+// :func:`meho_backplane.features.build_features_block`; both are
 // state words only, never a key value. “sign_in“ is the state of the
 // approval client's own login flow in Keycloak
 // (:mod:`meho_backplane.auth.approval_sign_in_flow`). “sign_in_level“
@@ -2352,7 +2320,6 @@ type ApprovalSignInStatusState string
 type ApprovalsStatus struct {
 	Custody                  string `json:"custody"`
 	DelegatedDecisionPosture string `json:"delegated_decision_posture"`
-	EffectivePosture         string `json:"effective_posture"`
 	RightsChangeAdmins       *int   `json:"rights_change_admins"`
 
 	// SignIn The state of the approval sign-in flow and its binding (#6280).
@@ -3056,13 +3023,6 @@ type BodyEditUiEventSourcesSlugEditPost struct {
 	Kind         string  `json:"kind"`
 	Secret       *string `json:"secret,omitempty"`
 	Status       string  `json:"status"`
-}
-
-// BodyRenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPost defines model for Body__renew_delete_grants_ui_grants_service_renew_delete_grants_post.
-type BodyRenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPost struct {
-	ExpiresAt    *string `json:"expires_at"`
-	PrincipalSub *string `json:"principal_sub,omitempty"`
-	Reason       *string `json:"reason"`
 }
 
 // BodyAnnotateUiTopologyEdgesPost defines model for Body_annotate_ui_topology_edges_post.
@@ -4788,50 +4748,6 @@ type CapabilityRead struct {
 	Name string         `json:"name"`
 }
 
-// CarryOverDryRun The answer of the dry run: every saved "always wait" of “scope“. Nothing is changed.
-type CarryOverDryRun struct {
-	Message     *string              `json:"message,omitempty"`
-	SandboxMode bool                 `json:"sandbox_mode"`
-	Scope       CarryOverDryRunScope `json:"scope"`
-	Settings    []CarryOverSetting   `json:"settings"`
-}
-
-// CarryOverDryRunScope defines model for CarryOverDryRun.Scope.
-type CarryOverDryRunScope string
-
-// CarryOverOperation One operation a saved setting matches.
-//
-// “step_of“ lists every multi-step operation that runs it as a step,
-// at every level, each once. It is empty when none does, or when the
-// setting makes only the direct call wait, not the step.
-type CarryOverOperation struct {
-	ConnectorId string   `json:"connector_id"`
-	OpId        string   `json:"op_id"`
-	StepOf      []string `json:"step_of"`
-}
-
-// CarryOverSetting One saved "always wait" and what the carry-over to “destructive“ means for it.
-//
-// “source“ is “override“ (an admin's approval on one operation) or
-// “policy_file“ (an entry with “always_wait: true“). “ref“ names
-// the place: “<scope>:override“ or “<scope>:classifications[<index>]“.
-// “match“ is what the setting matches (“connector“, “group“,
-// “op“). “warnings“ say what changes if MEHO reads it as “destructive“.
-type CarryOverSetting struct {
-	Match      map[string]string      `json:"match"`
-	Operations []CarryOverOperation   `json:"operations"`
-	Ref        string                 `json:"ref"`
-	Scope      CarryOverSettingScope  `json:"scope"`
-	Source     CarryOverSettingSource `json:"source"`
-	Warnings   []string               `json:"warnings"`
-}
-
-// CarryOverSettingScope defines model for CarryOverSetting.Scope.
-type CarryOverSettingScope string
-
-// CarryOverSettingSource defines model for CarryOverSetting.Source.
-type CarryOverSettingSource string
-
 // CatalogListResponse Wire envelope for “GET /api/v1/connectors/catalog“.
 //
 // Wrapped in “catalog“ (not a bare list) so future paging fields can
@@ -4893,11 +4809,7 @@ type ClassificationInForce struct {
 }
 
 // ClassificationListResponse The taxonomy and the stored entries of the caller's tenant and of the install.
-//
-// “enabled“ is “false“ while the “CUSTOM_POLICY“ and
-// “POLICY_CLASSIFICATION“ switches are off; then nothing is read and “entries“ is empty.
 type ClassificationListResponse struct {
-	Enabled bool                     `json:"enabled"`
 	Entries []ClassificationEntryOut `json:"entries"`
 
 	// Taxonomy The categories an entry may use, and the category of an unclassified operation.
@@ -7514,11 +7426,6 @@ type HTTPValidationError struct {
 // (:class:`SurfaceSummary`). Both have empty defaults so older response
 // decoders keep working; the handler always fills them.
 //
-// “sandbox_mode“ (#4622) is “"on"“ or “"off"“: whether this
-// instance lets a standing grant made in the web console cover a delete
-// by a service principal. “meho status“ prints one line when it is on.
-// The default “"off"“ keeps older response decoders working.
-//
 // “yolo_mode“ is “"on"“ or “"off"“: whether test mode
 // (“YOLO_MODE“, :mod:`meho_backplane.yolo_mode`) is on for this
 // install. With it on, one robot login approves waiting requests in the
@@ -7563,14 +7470,12 @@ type HealthResponse struct {
 	// Approvals The approval settings in force.
 	//
 	// ``custody`` is the state of the approval key: ``configured``,
-	// ``missing`` or ``malformed``. ``effective_posture`` says whether a
-	// second person must approve (``four_eyes_enforced``) or one operator
-	// may approve their own request (``single_operator_break_glass``).
+	// ``missing`` or ``malformed``.
 	// ``delegated_decision_posture`` says whether a decision made on
 	// someone else's instruction is allowed: ``lab_class_delegation_allowed``
 	// only while test mode (``YOLO_MODE``) is on, else
-	// ``production_own_hand_only``. The first two values come from
-	// :func:`meho_backplane.features.build_features_block`; all three are
+	// ``production_own_hand_only``. ``custody`` comes from
+	// :func:`meho_backplane.features.build_features_block`; both are
 	// state words only, never a key value. ``sign_in`` is the state of the
 	// approval client's own login flow in Keycloak
 	// (:mod:`meho_backplane.auth.approval_sign_in_flow`). ``sign_in_level``
@@ -7679,8 +7584,7 @@ type HealthResponse struct {
 	// and ``meho_status`` show the same checks as ``/ready`` — which a
 	// deployment may block at its ingress, and which hides its
 	// ``features`` block from callers without the metrics token.
-	Readiness   *ReadinessStatus `json:"readiness,omitempty"`
-	SandboxMode *string          `json:"sandbox_mode,omitempty"`
+	Readiness *ReadinessStatus `json:"readiness,omitempty"`
 
 	// SensorRunner Liveness of this process's sensor evaluation loop (#2763).
 	//
@@ -9549,14 +9453,11 @@ type PolicyExplainResponse struct {
 	Asker *ExplainAsker `json:"asker,omitempty"`
 
 	// Classification The values the call is checked with, and the classification entries that matched.
-	Classification *ExplainClassification `json:"classification,omitempty"`
-	ConnectorId    *string                `json:"connector_id"`
-	DecidedBy      *string                `json:"decided_by"`
-
-	// Engine off: the evaluator does not run. shadow: it runs, but today's checks decide.
-	Engine PolicyExplainResponseEngine `json:"engine"`
-	Error  *string                     `json:"error"`
-	Extras *map[string]interface{}     `json:"extras"`
+	Classification *ExplainClassification  `json:"classification,omitempty"`
+	ConnectorId    *string                 `json:"connector_id"`
+	DecidedBy      *string                 `json:"decided_by"`
+	Error          *string                 `json:"error"`
+	Extras         *map[string]interface{} `json:"extras"`
 
 	// File True when a policy file that is not imported was asked.
 	File *bool `json:"file,omitempty"`
@@ -9590,9 +9491,6 @@ type PolicyExplainResponse struct {
 
 // PolicyExplainResponseAnswer What MEHO does with the call now: run, wait or deny.
 type PolicyExplainResponseAnswer string
-
-// PolicyExplainResponseEngine off: the evaluator does not run. shadow: it runs, but today's checks decide.
-type PolicyExplainResponseEngine string
 
 // PolicyExplainResponseStatus defines model for PolicyExplainResponse.Status.
 type PolicyExplainResponseStatus string
@@ -14496,7 +14394,7 @@ type ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfi
 
 // RemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOpIdDeleteParams defines parameters for RemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOpIdDelete.
 type RemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOpIdDeleteParams struct {
-	// TenantId The tenant whose override to remove. Leave it out for the install-wide override. A tenant admin can name only their own tenant.
+	// TenantId The tenant whose override to remove. Leave it out for the install-wide override. Name only the tenant you act in.
 	TenantId *openapi_types.UUID `form:"tenant_id,omitempty" json:"tenant_id,omitempty"`
 
 	// Reason Why you remove it; written to the audit row. Required when the removal ends approval.
@@ -14872,15 +14770,6 @@ type GetSearchApiV1OperationsSearchGetParams struct {
 type GetDescriptorApiV1OperationsDescriptorIdGetParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
-
-// CarryOverApiV1PolicyCarryOverDryRunGetParams defines parameters for CarryOverApiV1PolicyCarryOverDryRunGet.
-type CarryOverApiV1PolicyCarryOverDryRunGetParams struct {
-	Scope         *CarryOverApiV1PolicyCarryOverDryRunGetParamsScope `form:"scope,omitempty" json:"scope,omitempty"`
-	Authorization *string                                            `json:"authorization,omitempty"`
-}
-
-// CarryOverApiV1PolicyCarryOverDryRunGetParamsScope defines parameters for CarryOverApiV1PolicyCarryOverDryRunGet.
-type CarryOverApiV1PolicyCarryOverDryRunGetParamsScope string
 
 // ListClassificationApiV1PolicyClassificationGetParams defines parameters for ListClassificationApiV1PolicyClassificationGet.
 type ListClassificationApiV1PolicyClassificationGetParams struct {
@@ -16584,9 +16473,6 @@ type EditUiEventSourcesSlugEditPostFormdataRequestBody = BodyEditUiEventSourcesS
 
 // CreateUiGrantsCreatePostFormdataRequestBody defines body for CreateUiGrantsCreatePost for application/x-www-form-urlencoded ContentType.
 type CreateUiGrantsCreatePostFormdataRequestBody = BodyCreateUiGrantsCreatePost
-
-// RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostFormdataRequestBody defines body for RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPost for application/x-www-form-urlencoded ContentType.
-type RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostFormdataRequestBody = BodyRenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPost
 
 // KbEditorPreviewUiKbEditorPreviewPostFormdataRequestBody defines body for KbEditorPreviewUiKbEditorPreviewPost for application/x-www-form-urlencoded ContentType.
 type KbEditorPreviewUiKbEditorPreviewPostFormdataRequestBody = BodyKbEditorPreviewUiKbEditorPreviewPost
@@ -19367,9 +19253,6 @@ type ClientInterface interface {
 	// GetDescriptorApiV1OperationsDescriptorIdGet request
 	GetDescriptorApiV1OperationsDescriptorIdGet(ctx context.Context, descriptorId openapi_types.UUID, params *GetDescriptorApiV1OperationsDescriptorIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// CarryOverApiV1PolicyCarryOverDryRunGet request
-	CarryOverApiV1PolicyCarryOverDryRunGet(ctx context.Context, params *CarryOverApiV1PolicyCarryOverDryRunGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
 	// ListClassificationApiV1PolicyClassificationGet request
 	ListClassificationApiV1PolicyClassificationGet(ctx context.Context, params *ListClassificationApiV1PolicyClassificationGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -20369,11 +20252,6 @@ type ClientInterface interface {
 	CreateUiGrantsCreatePostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	CreateUiGrantsCreatePostWithFormdataBody(ctx context.Context, body CreateUiGrantsCreatePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostWithBody request with any body
-	RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostWithFormdataBody(ctx context.Context, body RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RevokeUiGrantsKindGrantIdRevokePost request
 	RevokeUiGrantsKindGrantIdRevokePost(ctx context.Context, kind string, grantId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -23051,18 +22929,6 @@ func (c *Client) GetSearchApiV1OperationsSearchGet(ctx context.Context, params *
 
 func (c *Client) GetDescriptorApiV1OperationsDescriptorIdGet(ctx context.Context, descriptorId openapi_types.UUID, params *GetDescriptorApiV1OperationsDescriptorIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetDescriptorApiV1OperationsDescriptorIdGetRequest(c.Server, descriptorId, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) CarryOverApiV1PolicyCarryOverDryRunGet(ctx context.Context, params *CarryOverApiV1PolicyCarryOverDryRunGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCarryOverApiV1PolicyCarryOverDryRunGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -27563,30 +27429,6 @@ func (c *Client) CreateUiGrantsCreatePostWithBody(ctx context.Context, contentTy
 
 func (c *Client) CreateUiGrantsCreatePostWithFormdataBody(ctx context.Context, body CreateUiGrantsCreatePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCreateUiGrantsCreatePostRequestWithFormdataBody(c.Server, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostWithFormdataBody(ctx context.Context, body RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewRenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostRequestWithFormdataBody(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -38762,70 +38604,6 @@ func NewGetDescriptorApiV1OperationsDescriptorIdGetRequest(server string, descri
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
-	}
-
-	req, err := http.NewRequest("GET", queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	if params != nil {
-
-		if params.Authorization != nil {
-			var headerParam0 string
-
-			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
-			if err != nil {
-				return nil, err
-			}
-
-			req.Header.Set("authorization", headerParam0)
-		}
-
-	}
-
-	return req, nil
-}
-
-// NewCarryOverApiV1PolicyCarryOverDryRunGetRequest generates requests for CarryOverApiV1PolicyCarryOverDryRunGet
-func NewCarryOverApiV1PolicyCarryOverDryRunGetRequest(server string, params *CarryOverApiV1PolicyCarryOverDryRunGetParams) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/api/v1/policy/carry-over/dry-run")
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	if params != nil {
-		queryValues := queryURL.Query()
-
-		if params.Scope != nil {
-
-			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "scope", runtime.ParamLocationQuery, *params.Scope); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -53216,46 +52994,6 @@ func NewCreateUiGrantsCreatePostRequestWithBody(server string, contentType strin
 	return req, nil
 }
 
-// NewRenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostRequestWithFormdataBody calls the generic RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPost builder with application/x-www-form-urlencoded body
-func NewRenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostRequestWithFormdataBody(server string, body RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostFormdataRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	bodyStr, err := runtime.MarshalForm(body, nil)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = strings.NewReader(bodyStr.Encode())
-	return NewRenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostRequestWithBody(server, "application/x-www-form-urlencoded", bodyReader)
-}
-
-// NewRenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostRequestWithBody generates requests for RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPost with any type of body
-func NewRenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/ui/grants/service/renew-delete-grants")
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest("POST", queryURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Add("Content-Type", contentType)
-
-	return req, nil
-}
-
 // NewRevokeUiGrantsKindGrantIdRevokePostRequest generates requests for RevokeUiGrantsKindGrantIdRevokePost
 func NewRevokeUiGrantsKindGrantIdRevokePostRequest(server string, kind string, grantId openapi_types.UUID) (*http.Request, error) {
 	var err error
@@ -59129,9 +58867,6 @@ type ClientWithResponsesInterface interface {
 	// GetDescriptorApiV1OperationsDescriptorIdGetWithResponse request
 	GetDescriptorApiV1OperationsDescriptorIdGetWithResponse(ctx context.Context, descriptorId openapi_types.UUID, params *GetDescriptorApiV1OperationsDescriptorIdGetParams, reqEditors ...RequestEditorFn) (*GetDescriptorApiV1OperationsDescriptorIdGetResponse, error)
 
-	// CarryOverApiV1PolicyCarryOverDryRunGetWithResponse request
-	CarryOverApiV1PolicyCarryOverDryRunGetWithResponse(ctx context.Context, params *CarryOverApiV1PolicyCarryOverDryRunGetParams, reqEditors ...RequestEditorFn) (*CarryOverApiV1PolicyCarryOverDryRunGetResponse, error)
-
 	// ListClassificationApiV1PolicyClassificationGetWithResponse request
 	ListClassificationApiV1PolicyClassificationGetWithResponse(ctx context.Context, params *ListClassificationApiV1PolicyClassificationGetParams, reqEditors ...RequestEditorFn) (*ListClassificationApiV1PolicyClassificationGetResponse, error)
 
@@ -60131,11 +59866,6 @@ type ClientWithResponsesInterface interface {
 	CreateUiGrantsCreatePostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateUiGrantsCreatePostResponse, error)
 
 	CreateUiGrantsCreatePostWithFormdataBodyWithResponse(ctx context.Context, body CreateUiGrantsCreatePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*CreateUiGrantsCreatePostResponse, error)
-
-	// RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostWithBodyWithResponse request with any body
-	RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostResponse, error)
-
-	RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostWithFormdataBodyWithResponse(ctx context.Context, body RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostResponse, error)
 
 	// RevokeUiGrantsKindGrantIdRevokePostWithResponse request
 	RevokeUiGrantsKindGrantIdRevokePostWithResponse(ctx context.Context, kind string, grantId openapi_types.UUID, reqEditors ...RequestEditorFn) (*RevokeUiGrantsKindGrantIdRevokePostResponse, error)
@@ -63746,29 +63476,6 @@ func (r GetDescriptorApiV1OperationsDescriptorIdGetResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r GetDescriptorApiV1OperationsDescriptorIdGetResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-type CarryOverApiV1PolicyCarryOverDryRunGetResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	JSON200      *CarryOverDryRun
-	JSON422      *HTTPValidationError
-}
-
-// Status returns HTTPResponse.Status
-func (r CarryOverApiV1PolicyCarryOverDryRunGetResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r CarryOverApiV1PolicyCarryOverDryRunGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -69488,28 +69195,6 @@ func (r CreateUiGrantsCreatePostResponse) StatusCode() int {
 	return 0
 }
 
-type RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	JSON422      *HTTPValidationError
-}
-
-// Status returns HTTPResponse.Status
-func (r RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
 type RevokeUiGrantsKindGrantIdRevokePostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -73533,15 +73218,6 @@ func (c *ClientWithResponses) GetDescriptorApiV1OperationsDescriptorIdGetWithRes
 	return ParseGetDescriptorApiV1OperationsDescriptorIdGetResponse(rsp)
 }
 
-// CarryOverApiV1PolicyCarryOverDryRunGetWithResponse request returning *CarryOverApiV1PolicyCarryOverDryRunGetResponse
-func (c *ClientWithResponses) CarryOverApiV1PolicyCarryOverDryRunGetWithResponse(ctx context.Context, params *CarryOverApiV1PolicyCarryOverDryRunGetParams, reqEditors ...RequestEditorFn) (*CarryOverApiV1PolicyCarryOverDryRunGetResponse, error) {
-	rsp, err := c.CarryOverApiV1PolicyCarryOverDryRunGet(ctx, params, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseCarryOverApiV1PolicyCarryOverDryRunGetResponse(rsp)
-}
-
 // ListClassificationApiV1PolicyClassificationGetWithResponse request returning *ListClassificationApiV1PolicyClassificationGetResponse
 func (c *ClientWithResponses) ListClassificationApiV1PolicyClassificationGetWithResponse(ctx context.Context, params *ListClassificationApiV1PolicyClassificationGetParams, reqEditors ...RequestEditorFn) (*ListClassificationApiV1PolicyClassificationGetResponse, error) {
 	rsp, err := c.ListClassificationApiV1PolicyClassificationGet(ctx, params, reqEditors...)
@@ -76790,23 +76466,6 @@ func (c *ClientWithResponses) CreateUiGrantsCreatePostWithFormdataBodyWithRespon
 		return nil, err
 	}
 	return ParseCreateUiGrantsCreatePostResponse(rsp)
-}
-
-// RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostWithBodyWithResponse request with arbitrary body returning *RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostResponse
-func (c *ClientWithResponses) RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostResponse, error) {
-	rsp, err := c.RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostWithBody(ctx, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseRenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostResponse(rsp)
-}
-
-func (c *ClientWithResponses) RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostWithFormdataBodyWithResponse(ctx context.Context, body RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostResponse, error) {
-	rsp, err := c.RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostWithFormdataBody(ctx, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseRenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostResponse(rsp)
 }
 
 // RevokeUiGrantsKindGrantIdRevokePostWithResponse request returning *RevokeUiGrantsKindGrantIdRevokePostResponse
@@ -82660,39 +82319,6 @@ func ParseGetDescriptorApiV1OperationsDescriptorIdGetResponse(rsp *http.Response
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest OperationDescriptor
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON200 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
-		var dest HTTPValidationError
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON422 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseCarryOverApiV1PolicyCarryOverDryRunGetResponse parses an HTTP response from a CarryOverApiV1PolicyCarryOverDryRunGetWithResponse call
-func ParseCarryOverApiV1PolicyCarryOverDryRunGetResponse(rsp *http.Response) (*CarryOverApiV1PolicyCarryOverDryRunGetResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &CarryOverApiV1PolicyCarryOverDryRunGetResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest CarryOverDryRun
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -89964,32 +89590,6 @@ func ParseCreateUiGrantsCreatePostResponse(rsp *http.Response) (*CreateUiGrantsC
 	}
 
 	response := &CreateUiGrantsCreatePostResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
-		var dest HTTPValidationError
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON422 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseRenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostResponse parses an HTTP response from a RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostWithResponse call
-func ParseRenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostResponse(rsp *http.Response) (*RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &RenewDeleteGrantsUiGrantsServiceRenewDeleteGrantsPostResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

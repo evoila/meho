@@ -104,7 +104,7 @@ func newEditOpCmd() *cobra.Command {
 			"with `meho connector overrides --reduced-approval`.\n\n" +
 			"A reason never holds a secret. MEHO refuses a --reason that looks\n" +
 			"like a secret and writes nothing.\n\n" +
-			"When the backplane runs with CUSTOM_POLICY on, a change of --safety or\n" +
+			"A change of --safety or\n" +
 			"approval does not run at once. It waits until an admin approves it in\n" +
 			"the web console; a platform admin approves turning approval off. The\n" +
 			"command prints the approval request id. The other flags of the same\n" +
@@ -299,7 +299,7 @@ func isEmptyEditOpBody(b api.EditOpBody) bool {
 // enable-time advisories have a structured wire home); the decoded
 // JSON200 payload is returned for the caller to render. Non-200
 // surfaces as *httpResponseError for the caller to route through
-// renderHTTPStatus. With CUSTOM_POLICY on, a risk level / approval edit
+// renderHTTPStatus. A risk level / approval edit
 // answers 202: the edit waits for an admin's click in the web console,
 // and the decoded answer is returned as the second value. The op_id
 // segment may contain `:` and `/`

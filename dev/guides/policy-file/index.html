@@ -3995,9 +3995,12 @@ service agent is an agent login, a service login or a hosted agent run.</p>
   rules let every role that can reach that level run it, on every
   connector. A rule with <code>connectors</code> can only make that stricter.</li>
 <li>The part holds at most 200 rules. A file with more is refused.</li>
-<li>With the setting <code>CUSTOM_POLICY</code> on, the import plan (the preview and
-  the approval card) shows, for each role, the operations that a personal
-  agent would start to run at once (<code>runs_at_once</code>).
+<li>The import plan of a tenant's file (the preview and the approval card)
+  shows, for each role, with the setting <code>CUSTOM_POLICY</code> on or off, the operations that a personal
+  agent would start to run at once (<code>runs_at_once</code>). MEHO builds the list
+  by asking the gate, the same check a call goes through, for each
+  operation and each role: once with the file and once with the stored
+  policy.
   The list holds each operation that waits under the tenant's stored
   policy and runs at once under the file. MEHO reads the stored rules with
   the stored classifications, and the file's rules with the file's
@@ -4036,6 +4039,11 @@ service agent is an agent login, a service login or a hosted agent run.</p>
   again with "No change.", with or without stored bindings.</li>
 <li><code>meho policy diff</code> prints each rule the file adds, changes or removes,
   by name, and for each role the operations that start to run at once.</li>
+<li>A Keycloak write in the list has a note, in the plan (<code>note</code>) and as a
+  second line in <code>meho policy diff</code>: it can start to run in an ordinary
+  realm when the target's risk level allows it. In a protected realm
+  (MEHO's own login realm, <code>master</code>, the admin realm of the target) it
+  waits for a person.</li>
 <li>The install's file never holds <code>agents</code>. When a platform admin lowers
   the outer limit, the install's import plan lists each tenant with a rule
   above the new limit (<code>agents_above_limit</code>). Only a platform admin who
@@ -4051,9 +4059,9 @@ service agent is an agent login, a service login or a hosted agent run.</p>
   whose code leaves out one of its facts (every connector package
   operation today) reads no rule: it runs as with no rule.</li>
 </ul>
-<p>The <code>agents</code> part is accepted, shown in the plan and exported with the
-setting <code>CUSTOM_POLICY</code> on or off. The list of what runs at once needs the
-setting on. A click on a request asked with the setting in the other
+<p>The <code>agents</code> part is accepted, shown in the plan with the list of what
+runs at once, and exported with the setting <code>CUSTOM_POLICY</code> on or off. A
+click on a request asked with the setting in the other
 state stores nothing: ask again.</p>
 <h2 id="stricter-approvals">Stricter approvals<a class="headerlink" href="#stricter-approvals" title="Permanent link">&para;</a></h2>
 <p>The install's file and a tenant's file can make approval stricter, by
@@ -4307,6 +4315,12 @@ today's answer only.</p>
 <p>"Always wait" makes an operation wait for approval on every call. It is
 saved in two places: an admin's override with approval on, or a policy
 file entry with <code>always_wait: true</code>.</p>
+<p>Since release 0.50, an edit of one operation (in the web console or with
+<code>meho connector edit-op</code>) stores only a risk level: "approval on" is
+stored as a raise to <code>destructive</code>, and "approval off" stores nothing. So
+such an edit adds no "always wait" for the dry run to list. The upgrade to
+release 0.50 stores the edits of earlier releases the same way (database
+step 0206).</p>
 <p>The dry run lists every saved "always wait" and what changes for each
 setting if MEHO reads it as <code>destructive</code>. It only reads: it changes no
 setting and no answer, and it reads no setting switch. It writes only its

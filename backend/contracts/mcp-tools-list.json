@@ -4266,7 +4266,8 @@
             "enum": [
               "ok",
               "error",
-              "unavailable"
+              "unavailable",
+              "rate_limited"
             ],
             "type": "string"
           },

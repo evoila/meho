@@ -12,8 +12,9 @@ The cases are the checks next to the approve rule for the level: a change
 of rights, a change of a login's rights in MEHO's own login realm, and the
 minimum role of the operation. The web console window offers no Deny
 button to a person whose reject the server refuses, and says who may
-decide. The audit row of an attempt by a machine login names the rule and
-the kind of caller.
+decide, with the role that can really decide. The audit row of a refused
+attempt names the rule that refused, for an approve and for a reject. The
+row of an attempt by a machine login names the kind of caller too.
 
 Every refusal comes from the stored request and the login of the person:
 no test replaces the decision code.
@@ -32,10 +33,14 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.operations._validate import compute_params_hash
-from meho_backplane.operations.approval_queue import create_pending_request
+from meho_backplane.operations.approval_queue import ROLE_FLOOR_RULE, create_pending_request
 from meho_backplane.operations.grant_approval import (
+    RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL,
+    RIGHTS_CHANGE_PLATFORM_ADMIN_REJECT_REFUSAL,
     RIGHTS_CHANGE_REJECT_CONSOLE_ONLY,
     RIGHTS_CHANGE_REJECT_REFUSAL,
+    RIGHTS_CHANGE_RULE,
+    RIGHTS_OF_A_LOGIN_RULE,
     grant_facts,
     is_rights_change,
 )
@@ -124,13 +129,14 @@ def _approve(approver: Approver, door: str, request_id: uuid.UUID, params: dict[
     return approver.approve(door, request_id)
 
 
-def _assert_still_waits(request_id: uuid.UUID, door: str, decision: str) -> None:
-    """The request waits, no decision row exists, and the attempt has its own audit row."""
+def _assert_still_waits(request_id: uuid.UUID, door: str, decision: str, rule: str) -> None:
+    """The request waits, no decision row exists, and the attempt's own audit row names *rule*."""
     assert status_of(request_id) == "pending"
     assert decision_row(request_id) is None
     attempt = attempt_row(request_id, door, decision)
     assert attempt is not None
     assert attempt.caller_kind == _CALLER_KIND[door]
+    assert attempt.payload["approval_rule"] == rule
 
 
 # -- a change of rights -----------------------------------------------------------
@@ -157,11 +163,11 @@ def test_an_operator_refused_the_approve_of_a_change_of_rights_is_refused_the_re
 
     approved = _approve(operator, door, request_id, PARAMS)
     assert "Only an admin may approve it" in approved.text
-    _assert_still_waits(request_id, door, "approve")
+    _assert_still_waits(request_id, door, "approve", RIGHTS_CHANGE_RULE)
 
     rejected = operator.reject(door, request_id)
 
-    _assert_still_waits(request_id, door, "reject")
+    _assert_still_waits(request_id, door, "reject", RIGHTS_CHANGE_RULE)
     assert RIGHTS_CHANGE_REJECT_REFUSAL in rejected.text
     if door == "rest":
         assert rejected.status_code == 403
@@ -178,7 +184,7 @@ def test_an_admin_is_refused_the_reject_of_a_change_of_rights_over_rest() -> Non
 
     approved = _approve(admin, "rest", request_id, PARAMS)
     assert approved.status_code == 403
-    _assert_still_waits(request_id, "rest", "approve")
+    _assert_still_waits(request_id, "rest", "approve", RIGHTS_CHANGE_RULE)
 
     rejected = admin.reject("rest", request_id)
 
@@ -186,7 +192,7 @@ def test_an_admin_is_refused_the_reject_of_a_change_of_rights_over_rest() -> Non
     assert (
         rejected.json()["detail"] == f"rights_change_required: {RIGHTS_CHANGE_REJECT_CONSOLE_ONLY}"
     )
-    _assert_still_waits(request_id, "rest", "reject")
+    _assert_still_waits(request_id, "rest", "reject", RIGHTS_CHANGE_RULE)
 
 
 @pytest.mark.usefixtures("env")
@@ -237,16 +243,22 @@ def _grant_request() -> uuid.UUID:
 @pytest.mark.usefixtures("env")
 @pytest.mark.parametrize("door", _DOORS)
 def test_an_admin_refused_the_approve_of_a_grant_request_is_refused_the_reject(door: str) -> None:
-    """Only a platform admin decides a change of rights in MEHO's own login realm."""
+    """Only a platform admin decides a change of rights in MEHO's own login realm.
+
+    Over REST the rule for a change of rights refuses first (an admin
+    decides it in the web console). In the web console the rule for the
+    rights of a login refuses.
+    """
     request_id = _grant_request()
     admin = Approver("Admin")
+    rule = RIGHTS_CHANGE_RULE if door == "rest" else RIGHTS_OF_A_LOGIN_RULE
 
     _approve(admin, door, request_id, _GROUP_ADD_PARAMS)
-    _assert_still_waits(request_id, door, "approve")
+    _assert_still_waits(request_id, door, "approve", rule)
 
     rejected = admin.reject(door, request_id)
 
-    _assert_still_waits(request_id, door, "reject")
+    _assert_still_waits(request_id, door, "reject", rule)
     if door == "rest":
         assert rejected.status_code == 403
         assert (
@@ -301,6 +313,7 @@ def test_the_rest_reject_names_the_role_the_operation_needs() -> None:
     approved = _approve(operator, "rest", request_id, PARAMS)
     assert approved.status_code == 403
     assert approved.json()["detail"].startswith("role_floor_required: ")
+    _assert_still_waits(request_id, "rest", "approve", ROLE_FLOOR_RULE)
 
     rejected = operator.reject("rest", request_id)
 
@@ -309,7 +322,7 @@ def test_the_rest_reject_names_the_role_the_operation_needs() -> None:
     assert detail.startswith("role_floor_required: ")
     assert "may not reject" in detail
     assert "targets.register needs the tenant_admin role; your role is operator" in detail
-    _assert_still_waits(request_id, "rest", "reject")
+    _assert_still_waits(request_id, "rest", "reject", ROLE_FLOOR_RULE)
 
 
 @pytest.mark.usefixtures("env")
@@ -337,7 +350,20 @@ def test_the_console_reject_names_the_role_the_operation_needs() -> None:
         "You cannot reject this change: targets.register needs the tenant_admin role; "
         "your role is operator." in rejected.text
     )
-    _assert_still_waits(request_id, "console", "reject")
+    _assert_still_waits(request_id, "console", "reject", ROLE_FLOOR_RULE)
+
+
+@pytest.mark.usefixtures("env")
+def test_the_console_approve_names_the_role_the_operation_needs() -> None:
+    request_id = _admin_only_request()
+
+    approved = Approver("Operator").approve("console", request_id)
+
+    assert (
+        "You cannot approve this change: targets.register needs the tenant_admin role; "
+        "your role is operator." in approved.text
+    )
+    _assert_still_waits(request_id, "console", "approve", ROLE_FLOOR_RULE)
 
 
 @pytest.mark.usefixtures("env")
@@ -413,6 +439,58 @@ def test_an_operator_sees_no_deny_button_on_a_change_of_rights() -> None:
     assert not _has_deny(page.text)
     assert "Only an admin may approve it" in page.text
     assert 'data-deny-right="no"' in page.text
+
+
+@pytest.mark.usefixtures("env")
+@pytest.mark.parametrize("role", ["Operator", "Admin"])
+def test_the_window_of_a_grant_request_names_the_platform_admin(role: str) -> None:
+    """The page is read before any click: it names the role that can decide, and no other."""
+    request_id = _grant_request()
+
+    page = Approver(role).open(request_id)
+
+    assert page.status_code == 200, page.text
+    assert "A Platform Admin approves it in the web console" in page.text
+    assert "An admin approves it" not in page.text
+    assert "Only an admin may approve it" not in page.text
+    if role == "Operator":
+        assert RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL in page.text
+    else:
+        assert "A second person who is a platform admin must approve it" in page.text
+    assert not _has_deny(page.text)
+    assert 'data-deny-right="no"' in page.text
+    assert status_of(request_id) == "pending"
+
+
+@pytest.mark.usefixtures("env")
+def test_a_platform_admin_sees_both_buttons_on_a_grant_request() -> None:
+    """The person the window names can decide: the page offers Approve and Deny."""
+    request_id = _grant_request()
+
+    page = Approver("Platform Admin").open(request_id)
+
+    assert page.status_code == 200, page.text
+    assert "A Platform Admin approves it in the web console" in page.text
+    assert 'data-action="reject"' in page.text
+    assert 'data-deny-right="no"' not in page.text
+
+
+@pytest.mark.usefixtures("env")
+@pytest.mark.parametrize("door", _DOORS)
+def test_an_operator_refused_a_grant_request_reads_the_platform_admin(door: str) -> None:
+    """The refusal of the approve and of the reject names the role that can decide."""
+    request_id = _grant_request()
+    operator = Approver("Operator")
+
+    approved = _approve(operator, door, request_id, _GROUP_ADD_PARAMS)
+    assert RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL in approved.text
+    _assert_still_waits(request_id, door, "approve", RIGHTS_CHANGE_RULE)
+
+    rejected = operator.reject(door, request_id)
+
+    assert RIGHTS_CHANGE_PLATFORM_ADMIN_REJECT_REFUSAL in rejected.text
+    assert "Only an admin may" not in rejected.text
+    _assert_still_waits(request_id, door, "reject", RIGHTS_CHANGE_RULE)
 
 
 @pytest.mark.usefixtures("env")

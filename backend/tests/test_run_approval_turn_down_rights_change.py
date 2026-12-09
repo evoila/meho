@@ -8,8 +8,9 @@ turn it down, and the list stays pending. The cases here are the checks
 next to the approve rule for the level: an entry that is a change of
 rights, and an entry whose operation needs a higher role.
 
-Nobody approves a list with a change of rights. It can still be turned
-down, by an admin: the role that approves a change of rights.
+Nobody approves a list with a change of rights, so nobody turns it down:
+not an Operator, not an Admin and not a Platform Admin. The list stays
+pending and covers no call, until the add-on ends its run.
 """
 
 from __future__ import annotations
@@ -61,27 +62,44 @@ async def test_an_operator_may_not_turn_down_a_list_with_a_change_of_rights(
         await service.revoke(_person(), approval_id, "not now")
 
     assert f"entries[0] ({_WRITE_OP!r})" in turn_down.value.message
-    assert "Only an admin may turn down a run approval list" in turn_down.value.message
+    assert "nobody approves or turns down this list" in turn_down.value.message
     assert (await service.get(_TENANT_A, approval_id)).status == "pending"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("platform_admin", [False, True], ids=["admin", "platform-admin"])
-async def test_an_admin_turns_down_a_list_with_a_change_of_rights(
+async def test_an_admin_may_not_turn_down_a_list_with_a_change_of_rights(
     platform_admin: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Nobody approves such a list, so an admin can still end it."""
+    """An admin may not approve such a list, so an admin may not turn it down."""
     approval_id = await _request_rights_change_list(monkeypatch)
     service = RunApprovalService()
     admin = _admin(platform_admin=platform_admin)
 
     with pytest.raises(RunApprovalGroupError, match="rights_change_required"):
         await service.approve(admin, approval_id)
+    with pytest.raises(RunApprovalGroupError, match="rights_change_required") as turn_down:
+        await service.revoke(admin, approval_id, "not now")
 
-    turned_down = await service.revoke(admin, approval_id, "not now")
+    assert f"entries[0] ({_WRITE_OP!r})" in turn_down.value.message
+    assert "nobody approves or turns down this list" in turn_down.value.message
+    stored = await service.get(_TENANT_A, approval_id)
+    assert stored.status == "pending"
+    assert stored.revoked_by_sub is None
 
-    assert turned_down.status == "revoked"
-    assert turned_down.revoked_by_sub == admin.sub
+
+@pytest.mark.asyncio
+async def test_the_add_on_ends_a_list_that_nobody_may_turn_down(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The list is not stuck: the login that asked ends its run."""
+    approval_id = await _request_rights_change_list(monkeypatch)
+    service = RunApprovalService()
+
+    with pytest.raises(RunApprovalGroupError, match="rights_change_required"):
+        await service.revoke(_admin(), approval_id, None)
+
+    assert (await service.end(_operator(), approval_id)).status == "ended"
 
 
 @pytest.mark.asyncio

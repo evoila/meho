@@ -104,6 +104,7 @@ _ASKER_REFUSED = {
 #: The refusals, word for word or by the part that names the rule.
 _CONSOLE_ONLY = "Approve this change of rights in the web console."
 _ONLY_AN_ADMIN = "Only an admin may approve it."
+_ONLY_A_PLATFORM_ADMIN = "Only a Platform Admin may approve it."
 _PLATFORM_ADMIN = "A second person who is a platform admin must approve it"
 _WITH_A_TOKEN = "you asked for it with a token"
 _SIGN_IN = "it can change the sign-in that MEHO asks for before an approval"
@@ -335,13 +336,15 @@ def _expected(kind: _Kind, approver: _Approver) -> str:
         return _ONLY_AN_ADMIN if _ASKER_GETS[kind.name] == _ONLY_AN_ADMIN else _CONSOLE_ONLY
     if approver.name == "tenant-admin-web":
         return _PLATFORM_ADMIN if kind.name in _LOGIN_REALM_KINDS else _APPROVED
+    if approver.name == "operator-web":
+        # The refusal names the role that can decide the request.
+        return _ONLY_A_PLATFORM_ADMIN if kind.name in _LOGIN_REALM_KINDS else _ONLY_AN_ADMIN
     return {
         "tenant-admin-token": _CONSOLE_ONLY,
         "platform-admin-web": _APPROVED,
         # A platform admin approves as Platform Admin in every tenant, whatever the group.
         "platform-admin-with-an-operator-group-web": _APPROVED,
         "platform-admin-token": _CONSOLE_ONLY,
-        "operator-web": _ONLY_AN_ADMIN,
     }[approver.name]
 
 

@@ -204,6 +204,7 @@ from meho_backplane.operations.approved_reveal import (
 from meho_backplane.operations.grant_approval import (
     ASKED_IN_WEB_CONSOLE,
     RIGHTS_CHANGE_REFUSAL,
+    RIGHTS_CHANGE_RULE,
     asker_never_approves,
     check_grant_approval,
     check_rights_change_approval,
@@ -246,6 +247,7 @@ __all__ = [
     "EXPIRED_REASON_MESSAGES",
     "EXPIRY_OPERATOR_SUB",
     "MAX_REASON_LENGTH",
+    "ROLE_FLOOR_RULE",
     "ApprovalError",
     "ApprovalExpiredReason",
     "ApprovalGroupForbiddenError",
@@ -369,6 +371,11 @@ class ApproveDecision:
 
 #: The relations that count as the person's own change.
 _OWN_RELATIONS: Final[frozenset[str]] = frozenset({"own", "own_agent"})
+
+#: The rule of a refusal by the role the operation needs
+#: (:func:`_check_approver_role_floor`), as ``source:rule_id``. The audit row
+#: of the refused attempt names it.
+ROLE_FLOOR_RULE: Final[str] = "approve:operation_role"
 
 
 class ApprovalError(Exception):
@@ -689,6 +696,9 @@ class ApprovalRoleFloorError(UnauthorizedApprovalError):
     decision audit row is written. Subclasses
     :class:`UnauthorizedApprovalError`, so every handler of that error still
     answers 403; the decision routes catch this one first to show its text.
+    *rule* is the rule id of the check that refused. Every refusal has one,
+    and the audit row of the attempt names it
+    (:func:`refusal_rule_on_audit_row`).
 
     :func:`reject_request` raises it too (*decision* is ``reject``): a
     person who may not approve the request may not reject it.
@@ -701,6 +711,7 @@ class ApprovalRoleFloorError(UnauthorizedApprovalError):
         operator_sub: str,
         role: str,
         denial: str,
+        rule: str,
         decision: str = "approve",
     ) -> None:
         self.request_id = request_id
@@ -713,6 +724,7 @@ class ApprovalRoleFloorError(UnauthorizedApprovalError):
                 f"operator {operator_sub!r} may not {decision} approval_request "
                 f"{request_id}: {denial}"
             ),
+            rule=rule,
         )
 
 
@@ -742,7 +754,12 @@ class RightsChangeApprovalError(ApprovalRoleFloorError):
         decision: str = "approve",
     ) -> None:
         super().__init__(
-            request_id, operator_sub=operator_sub, role=role, denial=reason, decision=decision
+            request_id,
+            operator_sub=operator_sub,
+            role=role,
+            denial=reason,
+            rule=RIGHTS_CHANGE_RULE,
+            decision=decision,
         )
         self.reason_text = reason
 
@@ -4881,8 +4898,12 @@ def refusal_rule_on_audit_row() -> Iterator[None]:
     """Put the rule of a refused approve or reject on the audit row of the attempt.
 
     The audit row of the request takes every ``audit_*`` key. A refusal of
-    the approve rule, of the Reader check or of the machine login check
-    names its rule there as ``approval_rule``. The request stays pending.
+    :func:`check_may_decide` names its rule there as ``approval_rule``: the
+    machine login check, the Reader check, the rules for a change of rights
+    (:data:`~meho_backplane.operations.grant_approval.RIGHTS_CHANGE_RULE`,
+    :data:`~meho_backplane.operations.grant_approval.RIGHTS_OF_A_LOGIN_RULE`),
+    the approve rule and the role the operation needs
+    (:data:`ROLE_FLOOR_RULE`). The request stays pending.
     """
     try:
         yield
@@ -5180,6 +5201,7 @@ def _check_approver_role_floor(
             operator_sub=operator.sub,
             role=operator.tenant_role.value,
             denial=denial,
+            rule=ROLE_FLOOR_RULE,
             decision=decision,
         )
 

@@ -125,9 +125,13 @@ __all__ = [
     "HARMLESS_KEYS_ONLY",
     "PLATFORM_ADMIN_REASON_DEFAULT",
     "RIGHTS_CHANGE_CONSOLE_ONLY",
+    "RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL",
+    "RIGHTS_CHANGE_PLATFORM_ADMIN_REJECT_REFUSAL",
     "RIGHTS_CHANGE_REFUSAL",
     "RIGHTS_CHANGE_REJECT_CONSOLE_ONLY",
     "RIGHTS_CHANGE_REJECT_REFUSAL",
+    "RIGHTS_CHANGE_RULE",
+    "RIGHTS_OF_A_LOGIN_RULE",
     "GrantFacts",
     "approve_reads_call_facts",
     "asked_in_web_console",
@@ -140,6 +144,7 @@ __all__ = [
     "is_rights_change",
     "is_rights_change_op",
     "may_make_alone",
+    "needs_platform_admin",
     "nobody_approves_reason",
     "platform_admin_reason",
     "register_grant_op",
@@ -148,12 +153,26 @@ __all__ = [
     "register_platform_admin_approves",
     "register_rights_change_check",
     "register_rights_change_op",
+    "rights_change_approver_line",
 ]
 
 _log = structlog.get_logger(__name__)
 
+#: The rule of a refusal by :func:`check_rights_change_approval`, as
+#: ``source:rule_id``. The audit row of the refused attempt names it.
+RIGHTS_CHANGE_RULE: Final[str] = "approve:rights_change"
+
+#: The rule of a refusal by :func:`check_grant_approval`, as ``source:rule_id``.
+RIGHTS_OF_A_LOGIN_RULE: Final[str] = "approve:rights_of_a_login"
+
 #: The refusal of a rights-change approval by a person who is not an admin.
 RIGHTS_CHANGE_REFUSAL: Final[str] = "This is a change of rights. Only an admin may approve it."
+
+#: The same refusal for a change that only a platform admin decides
+#: (:func:`needs_platform_admin`).
+RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL: Final[str] = (
+    "This is a change of rights. Only a Platform Admin may approve it."
+)
 
 #: The refusal of a rights-change approval on the command line or over REST.
 RIGHTS_CHANGE_CONSOLE_ONLY: Final[str] = (
@@ -163,6 +182,11 @@ RIGHTS_CHANGE_CONSOLE_ONLY: Final[str] = (
 #: The refusal of a rights-change reject by a person who is not an admin.
 RIGHTS_CHANGE_REJECT_REFUSAL: Final[str] = (
     "This is a change of rights. Only an admin may approve or reject it."
+)
+
+#: The same refusal for a change that only a platform admin decides.
+RIGHTS_CHANGE_PLATFORM_ADMIN_REJECT_REFUSAL: Final[str] = (
+    "This is a change of rights. Only a Platform Admin may approve or reject it."
 )
 
 #: The refusal of a rights-change reject on the command line or over REST.
@@ -486,22 +510,25 @@ def check_rights_change_approval(
     web console (:func:`check_grant_approval`).
 
     A reject asks the same check (*decision* is ``reject``). The answer is
-    the same; only the words of the refusal say "reject".
+    the same; only the words of the refusal say "reject". The refusal of a
+    person who is not an admin names the role that can decide: a Platform
+    Admin when only a platform admin decides the request
+    (:func:`needs_platform_admin`), else an admin.
     """
     if not is_rights_change(request):
         return
     from meho_backplane.operations.approval_queue import RightsChangeApprovalError
 
     reject = decision == "reject"
-    needs_platform_admin = (
+    card_reason = (
         None if operator.platform_admin else _card_check(_PLATFORM_ADMIN_APPROVES, request)
     )
     if not operator.may_approve_rights_change():
-        reason = RIGHTS_CHANGE_REJECT_REFUSAL if reject else RIGHTS_CHANGE_REFUSAL
+        reason = _not_an_admin_refusal(request, reject=reject)
     elif not operator.web_session:
         reason = RIGHTS_CHANGE_REJECT_CONSOLE_ONLY if reject else RIGHTS_CHANGE_CONSOLE_ONLY
-    elif needs_platform_admin is not None:
-        reason = needs_platform_admin
+    elif card_reason is not None:
+        reason = card_reason
     else:
         return
     raise RightsChangeApprovalError(
@@ -511,6 +538,42 @@ def check_rights_change_approval(
         reason=reason,
         decision=decision,
     )
+
+
+def needs_platform_admin(request: ApprovalRequest) -> bool:
+    """True when only a platform admin decides the change of rights *request*.
+
+    That is a change in MEHO's own login realm
+    (:func:`_check_login_realm_approver`), and a request whose approval card
+    needs a platform admin (:func:`register_platform_admin_approves`).
+    """
+    if _card_check(_PLATFORM_ADMIN_APPROVES, request) is not None:
+        return True
+    facts = grant_facts(request)
+    return facts is not None and facts.login_realm
+
+
+def _not_an_admin_refusal(request: ApprovalRequest, *, reject: bool) -> str:
+    """The refusal of a person who is not an admin, with the role that can decide."""
+    if needs_platform_admin(request):
+        return (
+            RIGHTS_CHANGE_PLATFORM_ADMIN_REJECT_REFUSAL
+            if reject
+            else RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL
+        )
+    return RIGHTS_CHANGE_REJECT_REFUSAL if reject else RIGHTS_CHANGE_REFUSAL
+
+
+def rights_change_approver_line(request: ApprovalRequest) -> str | None:
+    """The line of the approval card that says who approves *request*.
+
+    ``None`` when *request* is not a change of rights. The role is the one
+    the refusal of :func:`check_rights_change_approval` names.
+    """
+    if not is_rights_change(request):
+        return None
+    who = "A Platform Admin" if needs_platform_admin(request) else "An admin"
+    return f"{who} approves it in the web console"
 
 
 def _same_login(first: str | None, second: str) -> bool:
@@ -681,6 +744,7 @@ def _refusal(
         operator_sub=operator.sub,
         role=operator.tenant_role.value,
         denial=denial,
+        rule=RIGHTS_OF_A_LOGIN_RULE,
         decision=decision,
     )
 

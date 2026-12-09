@@ -491,7 +491,7 @@
       {% if request.rights_change %}
         <div class="flex items-baseline justify-between gap-4" data-approval-rights-change>
           <dt class="shrink-0 text-subtle">Rights change</dt>
-          <dd class="text-right font-semibold">An admin approves it in the web console</dd>
+          <dd class="text-right font-semibold">{{ request.rights_change_approver }}</dd>
         </div>
       {% endif %}
       {#- A change in MEHO's own login realm that can give platform admin

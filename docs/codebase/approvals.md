@@ -1326,21 +1326,33 @@ model, or resume endpoint):
    `approval_group_required` or `self_approval_forbidden` (the approve
    rule, with the roles that may decide), `role_floor_required` (the role
    the operation needs) and `rights_change_required` (a change of
-   rights: "Only an admin may approve or reject it.", or over REST
-   "Reject this change of rights in the web console.").
+   rights: "Only an admin may approve or reject it.", "Only a Platform
+   Admin may approve or reject it." when only a platform admin decides
+   the request, or over REST "Reject this change of rights in the web
+   console.").
 
    **The web console window.** The request window asks the same function
    through `approve_right` (`operations/approval_rights.py`). When the
    answer is no, the Approve button is disabled, the window shows no Deny
    button and no Deny form, and a sentence says who may decide. The
    person who asked also reads the withdraw command
-   (`ui/templates/approvals/_modal.html`).
+   (`ui/templates/approvals/_modal.html`). The sentence and the card line
+   "Rights change" name the role that can decide: a Platform Admin when
+   only a platform admin decides the request (`needs_platform_admin` and
+   `rights_change_approver_line` in `operations/grant_approval.py`), else
+   an admin.
 
    **The audit row of a refused attempt.** A refused approve or reject
    writes no `approval.decision` row. The audit row of the HTTP request
    itself names the rule that refused, as `approval_rule` in its payload,
    next to its `caller_kind` (`refusal_rule_on_audit_row` in
-   `approval_queue.py`). The REST route check refuses a Reader before the
+   `approval_queue.py`). Every refusal of `check_may_decide` has a rule:
+   `floor:agent_never_approves` (a machine login), the rule of the approve
+   rule (for example `approve:reader_never`), `approve:rights_change`
+   (`check_rights_change_approval`), `approve:rights_of_a_login`
+   (`check_grant_approval`) and `approve:operation_role` (the role the
+   operation needs). `ApprovalRoleFloorError` cannot be built without a
+   rule. The REST route check refuses a Reader before the
    approve rule runs, so the three decision routes name the Reader rule
    there themselves (`_note_reader_rule` in `api/v1/approvals.py`).
 
@@ -1840,12 +1852,16 @@ approve?" sign (`approve_right`) give the same answer. The refusal is one
 sentence:
 
 - not an admin: "This is a change of rights. Only an admin may approve it."
+  When only a platform admin decides the request (a change in MEHO's own
+  login realm, or a card that needs a platform admin;
+  `needs_platform_admin`): "This is a change of rights. Only a Platform
+  Admin may approve it."
 - an admin on the command line or over REST (no web session): "This is a
   change of rights. Approve this change of rights in the web console."
   This holds also for another admin's request.
-- a reject gets the same two answers with the word "reject": "Only an
-  admin may approve or reject it." and "Reject this change of rights in
-  the web console."
+- a reject gets the same answers with the word "reject": "Only an
+  admin may approve or reject it.", "Only a Platform Admin may approve or
+  reject it." and "Reject this change of rights in the web console."
 
 The REST detail is `rights_change_required: <that sentence>`, and
 `may_approve_reason` is `rights_change`.
@@ -1931,7 +1947,8 @@ starts with that code and a colon. Every other text gets `approval_refused`.
 
 Run approvals (`RunApprovalService.approve`): a list with a rights-change
 operation is refused for everyone (`rights_change_required`): a run
-approval list never covers a change of rights. A list knows the operation
+approval list never covers a change of rights. The turn-down of such a
+pending list is refused for everyone too. A list knows the operation
 but not the realm, so every registered group or role operation counts.
 
 **An admin's own call in the web console waits like every other call.**

@@ -126,9 +126,11 @@ RIGHTS_CHANGE_IN_LIST = (
     "a person approves each call in the web console."
 )
 
-#: Why a person who is not an admin may not turn down a list with a change of rights.
+#: Why a run approval list with a change of rights cannot be turned down.
 RIGHTS_CHANGE_TURN_DOWN = (
-    "This is a change of rights. Only an admin may turn down a run approval list that holds one."
+    "This is a change of rights. A run approval list never covers it, so nobody "
+    "approves or turns down this list. It covers no call, and it ends when the "
+    "add-on ends its run or when it expires."
 )
 
 #: How long a run approval lasts when the request names no ``expires_at``.
@@ -397,39 +399,34 @@ async def _check_may_decide(
        the stricter entries of the stored policy files. So the person
        needs the role for the highest level in force of the list.
 
-    Nobody can approve a list with a change of rights, or with an entry
-    whose operation or target MEHO cannot find. Such a list can still be
-    turned down, by a person with the highest role: an admin for a change
-    of rights, and the role for ``destructive`` for an entry MEHO cannot
-    find.
+    Nobody can approve a list with a change of rights, so nobody can turn
+    it down. It stays pending and covers no call, until the add-on ends its
+    run or the list expires. Nobody can approve a list with an entry whose
+    operation or target MEHO cannot find either. That entry counts as
+    ``destructive`` in a turn-down, so only a person with the role for the
+    strictest level ends such a list.
     """
     _check_role_floors(operator, row)
-    _check_rights_changes(operator, row, decision=decision)
+    _check_rights_changes(row, decision=decision)
     await _check_approve_rule(session, operator, row, decision=decision)
 
 
-def _check_rights_changes(operator: Operator, row: RunApproval, *, decision: str) -> None:
-    """Refuse the list when an entry is a change of rights *operator* may not decide.
+def _check_rights_changes(row: RunApproval, *, decision: str) -> None:
+    """Refuse the list when an entry is a change of rights.
 
     A run approval list never covers a change of rights (a person approves
-    each call in the web console), so nobody approves such a list. Only an
-    admin turns it down
-    (:meth:`~meho_backplane.auth.operator.Operator.may_approve_rights_change`),
-    the role that approves a change of rights.
+    each call in the web console), so nobody approves such a list. The
+    turn-down gets the same answer, for every role: a person who may not
+    approve the list may not turn it down. *decision* sets only the words
+    of the refusal.
     """
+    reason = RIGHTS_CHANGE_IN_LIST if decision == "approve" else RIGHTS_CHANGE_TURN_DOWN
     for index, raw in enumerate(row.entries):
         entry = RunApprovalEntry.model_validate(raw)
-        if not is_rights_change_op(entry.op_id):
-            continue
-        if decision == "approve":
-            reason = RIGHTS_CHANGE_IN_LIST
-        elif not operator.may_approve_rights_change():
-            reason = RIGHTS_CHANGE_TURN_DOWN
-        else:
-            continue
-        raise RunApprovalGroupError(
-            f"rights_change_required: entries[{index}] ({entry.op_id!r}): {reason}"
-        )
+        if is_rights_change_op(entry.op_id):
+            raise RunApprovalGroupError(
+                f"rights_change_required: entries[{index}] ({entry.op_id!r}): {reason}"
+            )
 
 
 async def _check_approve_rule(

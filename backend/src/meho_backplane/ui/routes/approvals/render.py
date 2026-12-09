@@ -53,7 +53,11 @@ from meho_backplane.operations.approval_queue import (
     pending_chain_positions,
     result_state_of_envelope,
 )
-from meho_backplane.operations.grant_approval import is_rights_change, platform_admin_reason
+from meho_backplane.operations.grant_approval import (
+    is_rights_change,
+    platform_admin_reason,
+    rights_change_approver_line,
+)
 from meho_backplane.operations.people_behind import entries_of, people_behind_line
 from meho_backplane.operations.platform_admin_card import card_for_reader
 from meho_backplane.policy.routing import routing_enabled, who_can_approve
@@ -368,9 +372,13 @@ def _project_rights(row: ApprovalRequest) -> dict[str, Any]:
     ``platform_admin_reason`` is ``None`` unless the request is a change in
     MEHO's own login realm that can give platform admin rights
     (:func:`~meho_backplane.operations.grant_approval.platform_admin_reason`).
+    ``rights_change_approver`` is the line that names the role that approves
+    a change of rights, from the module that decides it
+    (:func:`~meho_backplane.operations.grant_approval.rights_change_approver_line`).
     """
     return {
         "rights_change": is_rights_change(row),
+        "rights_change_approver": rights_change_approver_line(row),
         "platform_admin_reason": platform_admin_reason(row),
         "who_can_approve": who_can_approve(row.approver_roles) if routing_enabled() else None,
     }

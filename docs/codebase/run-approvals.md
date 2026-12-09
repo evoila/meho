@@ -374,14 +374,16 @@ person who may not approve the list may not turn it down, the answer is
 403 (`approval_group_required: ...`, `role_floor_required: ...` or
 `rights_change_required: ...`), and the list stays pending.
 
-Nobody can approve two kinds of list. Such a list can still be turned
-down, by a person with the highest role:
+Nobody can approve two kinds of list:
 
-- An entry whose operation or target MEHO cannot find counts as
-  `destructive` here, so a person with the role for that level can turn
-  the list down.
-- A list with a change of rights is turned down only by an admin (an
-  Admin or a Platform Admin), the role that approves a change of rights.
+- A list with a change of rights. Nobody can turn it down either, also
+  not an Admin or a Platform Admin: the turn-down gets the answer of the
+  approve (`rights_change_required`). The list stays pending and covers
+  no call. It ends when the add-on ends its run (`.../{id}/end`) or at
+  `expires_at`.
+- A list with an entry whose operation or target MEHO cannot find. That
+  entry counts as `destructive` in a turn-down, so only a person with the
+  role for the strictest level ends such a list.
 
 Revoking an `approved` list stays open to every person with approvals
 access.

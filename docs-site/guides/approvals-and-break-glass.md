@@ -341,7 +341,9 @@ or protocol mapper, a change of a realm or a client, or turning a login
 on).
 
 When you may not approve such a change, MEHO answers "This is a change
-of rights. Only an admin may approve it." On the command line and over
+of rights. Only an admin may approve it." For a change that only a
+Platform Admin may approve, such as a change in MEHO's own login realm,
+it says "Only a Platform Admin may approve it." On the command line and over
 REST it answers "This is a change of rights. Approve this change of
 rights in the web console."
 
@@ -726,7 +728,8 @@ of rights. When the answer says "Approve this change of rights in the web
 console.", you approved on the command line or over REST: open the request
 on the Approvals page of the web console and approve it there. When the
 answer says "Only an admin may approve it.", you are not an admin in this
-tenant: ask an admin. No role, risk level or setting changes this
+tenant: ask an admin. When it says "Only a Platform Admin may approve
+it.", ask a Platform Admin. No role, risk level or setting changes this
 (see [Changes of rights](#changes-of-rights)).
 
 **The Approve button is greyed out in the console, and there is no Deny
@@ -740,7 +743,8 @@ check that refused: `approval_group_required` or
 `self_approval_forbidden` (the approve rule; the text names the roles
 that may decide), `role_floor_required` (the operation needs a higher
 role) or `rights_change_required` (a change of rights: only an admin,
-in the web console). The request stays pending. Ask a person who may
+in the web console; the text names a Platform Admin when only a Platform
+Admin may decide). The request stays pending. Ask a person who may
 approve it, or take back your own request with
 `meho approvals withdraw <id>`.
 

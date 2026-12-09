@@ -4771,6 +4771,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>A step counts as a read only when its own operation declares <code>effect="read"</code>, <code>changes_rights=False</code> and a <code>credential</code> that is not <code>write</code> or <code>mint</code>. Its name (<code>GET:</code> or <code>HEAD:</code>) does not decide. An imported operation as a step counts as a write step (Task #8018). The migration inventories declare their read steps, and a Reader runs them.</td>
+<td>In a connector package, declare <code>effect="read"</code>, <code>changes_rights=False</code> and the <code>credential</code> on every step that only reads. Otherwise MEHO counts that step as a write.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td><strong>Action needed.</strong> An imported operation whose facts nobody confirmed waits for a person on every call, and no grant covers it. A multi-step operation whose step is such an imported operation, or an operation MEHO does not have stored, waits too, also for a service login that a grant covered before. On a target marked high risk, a call of such an imported operation with no preview is refused.</td>
 <td>After the upgrade, confirm the facts of the groups of your imported connectors in the review drawer of the console (the step that confirms many groups at once).</td>
 </tr>

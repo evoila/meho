@@ -173,10 +173,14 @@ def asks_for_change(descriptor: EndpointDescriptor, params: dict[str, Any] | Non
     A ``safe`` read is not a change. An operation that declares the effect
     ``read`` is no change at any level (also a credential read), unless it
     changes rights or its params write a credential, by the code's rules or
-    by the row's stored facts (``changes_rights``, a ``credential`` that is
-    written or made): a Reader's call of it
-    gets the answer of its level. Every other operation is judged as above,
-    by its level and its class.
+    by the row's stored facts: a Reader's call of it gets the answer of its
+    level. Every other operation is judged as above, by its level and its
+    class.
+
+    The stored facts count at every level, also at ``safe``: ``changes_rights``,
+    and a credential that is written or made. For an imported operation the
+    credential kind comes from its op class, as in
+    :func:`~meho_backplane.operations.attribute_rules.facts_of`.
     """
     from meho_backplane.broadcast.events import resolve_op_class
     from meho_backplane.op_classes import is_credential_capable, is_safe_write
@@ -201,7 +205,7 @@ def asks_for_change(descriptor: EndpointDescriptor, params: dict[str, Any] | Non
         return True
     if is_rights_change_op(op_id) or params_write_credential(op_id, params):
         return True
-    return _steps_ask_for_change(descriptor)
+    return _stored_facts_change(descriptor) or _steps_ask_for_change(descriptor)
 
 
 #: The stored credential facts of a row that stores or makes a credential.
@@ -211,10 +215,19 @@ _CREDENTIAL_CHANGES: Final[frozenset[str]] = frozenset({"write", "mint"})
 def _stored_facts_change(descriptor: EndpointDescriptor) -> bool:
     """True when the row's stored facts say the call changes rights or stores or makes a credential.
 
-    A declared read is accepted only when these facts agree with it.
+    A declared read is accepted only when these facts agree with it. For an
+    imported operation the credential kind is the one of its op class, as the
+    level code reads it
+    (:func:`~meho_backplane.operations.attribute_rules.class_credential`).
     """
-    return getattr(descriptor, "changes_rights", None) is True or (
-        getattr(descriptor, "credential", None) in _CREDENTIAL_CHANGES
+    from meho_backplane.operations.attribute_rules import class_credential
+
+    if getattr(descriptor, "changes_rights", None) is True:
+        return True
+    if getattr(descriptor, "credential", None) in _CREDENTIAL_CHANGES:
+        return True
+    return descriptor.source_kind == "ingested" and class_credential(descriptor) in (
+        _CREDENTIAL_CHANGES
     )
 
 

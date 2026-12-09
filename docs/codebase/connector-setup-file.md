@@ -173,16 +173,19 @@ of value:
    login setup of the connector (`meho_connector_profile_stamp`). A key of
    the file with one of these names, anywhere and at any depth, stops the
    export. A key counts when it is a name exactly as stored. It also counts
-   when its letters and digits in lower case are those of a name, so
+   when its letters and digits in the folded form (see below) are those of
+   a name, so
    `access_code`, `Access-Code` and `ACCESSCODE` are the same name. A name
    with no letter or digit, such as `_`, counts only as itself. No name is
    left out.
 2. **The unique values of this install**, in any string or key of the
-   file, in upper or lower case. A value that is a UUID or has at least 16
+   file, in any case. A value that is a UUID or has at least 16
    characters counts as plain text, whatever stands next to it. A shorter
    value (for example a short login id) counts as a whole word: only a
    letter, a digit or an accent mark next to it joins it to a longer word,
-   in any script, so `ana` in `mañana` is part of a longer word. `-`, `/`, `.`, `_`, `:`,
+   in any script, so `ana` in `mañana` is part of a longer word. An accent
+   mark belongs to the sign before it: a mark between a space and the
+   value does not join the value to a word. `-`, `/`, `.`, `_`, `:`,
    a space and the start and end of the text are borders, and
    `/tenant-<id>` holds it. The values:
    - the address of each API file of the connector (`spec_provenance.uri`);
@@ -217,19 +220,24 @@ of value:
    an attribute is checked like any text.
 
 Every check compares a key or a text in two forms: as it is written to the
-file, and in one folded form, the composed form of Unicode (NFC). Names and
+file, and in one folded form: Unicode NFKC, then case folding. Names and
 values are folded by the same function (`_fold` in `setup_file.py`), so a
 letter written with a separate accent mark and the same letter written as
-one sign are the same. A hit in either form stops the export. A separate
-accent mark belongs to the letter before it, so it is never a word border.
+one sign are the same, a wide letter such as K (U+FF2B) is `k`, and upper and lower
+case are the same (`STRASSE` and `straße` both fold to `strasse`). A hit in
+either form stops the export. Word borders are checked in the form where
+the value was found. A separate accent mark belongs to the letter before
+it, so after a letter it is never a word border.
 
 A hit is refused with `422`. The answer names the place: a group or an
 operation by its number in the file, any other part by its name (for
 example `the connector part of the file`), and a key at the top of the file
 as `the file`. It also names the field, for example `The text path of
 operation 4 of the file holds the tenant id` or `The text key of group 2 of
-the file holds the id of a target`. When the refused key is the field's own
-name, it is a field name of the format, and the answer names no field: `In
+the file holds the id of a target`. When the refused key is a field name of the
+format (any key outside a free text, for example `product` of the
+connector part or the attribute `credential`), no person can correct it,
+and the answer names no field: `In
 operation 1 of the file, a field name of the setup file is a secret field
 name of the connector`. It also says that the connector cannot be exported
 as a setup file: MEHO keeps the secret field names of every login setup of

@@ -1424,7 +1424,7 @@ async def test_an_operation_that_moved_group_gets_the_rule_of_its_present_group(
     assert items["category"] == "inventory"
 
 
-# -- one folded form (NFC) and the text as written ------------------------------------------
+# -- one folded form (NFKC, then case folding) and the text as written ----------------------
 
 _U_COMPOSED = "\u00fc"
 _U_DECOMPOSED = "u\u0308"
@@ -1537,3 +1537,137 @@ async def test_a_text_without_a_value_of_the_install_still_exports(
     response = _get(client, tenant_id=tenant)
 
     assert response.status_code == 200, response.text
+
+
+#: The wide letter K: Unicode NFKC folds it to ``K``.
+_WIDE_K = "\uff2b"
+
+
+async def _secret_fields(tenant: uuid.UUID, *names: str) -> None:
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(IngestedAuthProfile)
+            .where(IngestedAuthProfile.tenant_id == tenant)
+            .values(secret_fields=list(names))
+        )
+        await session.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("place", ["quoted text", "nested key"])
+async def test_a_secret_named_field_with_a_compatibility_letter_stops_the_export(
+    client: TestClient, place: str
+) -> None:
+    """``api_Key`` written with the wide ``K`` is ``api_key`` once folded: a credential."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    key = f"api_{_WIDE_K}ey"
+    value = "".join(["plain", "-", "word", "-", "63"])
+    if place == "quoted text":
+        text = "Send " + json.dumps({key: value}, ensure_ascii=False) + " to the API."
+        await _set_description(tenant, "GET:/items", custom_description=text)
+        field = "custom_description"
+    else:
+        await _set_description(tenant, "GET:/items", llm_instructions={"steps": [{key: value}]})
+        field = "llm_instructions"
+
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", field, "what looks like a credential"
+    )
+    _holds_none(response, value, key, "/items")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "written"),
+    [("kennwort", f"{_WIDE_K}ennwort"), (f"{_WIDE_K}ennwort", "Kennwort")],
+    ids=["plain-name-wide-key", "wide-name-plain-key"],
+)
+async def test_a_secret_field_name_with_a_compatibility_letter_stops_the_export(
+    client: TestClient, stored: str, written: str
+) -> None:
+    """The stored name and the key differ only by a wide letter: the key is refused."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    await _secret_fields(tenant, stored)
+    value = "".join(["plain", "-", "word", "-", "64"])
+    await _set_description(tenant, "GET:/items", llm_instructions={"steps": {written: value}})
+
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "llm_instructions", KIND_SECRET_FIELD
+    )
+    _holds_none(response, value, "/items")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("login", "text"),
+    [
+        ("stra\u00dfe", "Ask STRASSE first."),
+        ("STRASSE", "Ask stra\u00dfe first."),
+        ("ana", "Ask \uff21\uff2e\uff21 first."),
+        ("ana", "Ask \u00b4ANA first."),
+    ],
+    ids=["sharp-s-id-upper-text", "upper-id-sharp-s-text", "wide-text", "accent-sign-before"],
+)
+async def test_a_short_login_id_in_another_case_or_compatibility_form_stops_the_export(
+    client: TestClient, login: str, text: str
+) -> None:
+    """Folded, ``straße`` and ``STRASSE`` are one word; an accent sign is not a letter."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    await _login_id(tenant, login)
+    await _set_description(tenant, "GET:/items", custom_description=text)
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "custom_description", "the login id of a person"
+    )
+    _holds_none(response, text, "/items")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("login", ["stra\u00dfe", "STRASSE"], ids=["sharp-s-id", "upper-id"])
+async def test_a_short_login_id_inside_a_longer_word_in_any_case_still_exports(
+    client: TestClient, login: str
+) -> None:
+    """Control: the folded id inside a longer folded word is part of that word."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    await _login_id(tenant, login)
+    await _set_description(
+        tenant, "GET:/items", custom_description="The HAUPTSTRASSE and the Hauptstra\u00dfe."
+    )
+
+    response = _get(client, tenant_id=tenant)
+
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "where"),
+    [("product", "the connector part of the file"), ("credential", "operation 1 of the file")],
+)
+async def test_a_field_name_of_the_format_inside_a_part_as_a_secret_field_cannot_be_exported(
+    client: TestClient, name: str, where: str
+) -> None:
+    """``product`` of the connector part and the attribute ``credential`` belong to the format."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    await _secret_fields(tenant, name)
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == (
+        f"In {where}, a field name of the setup file is a secret field name of the connector. "
+        "MEHO keeps the secret field names of every login setup of the connector, earlier "
+        "ones too, so a new name does not remove it. This connector cannot be exported as a "
+        "setup file."
+    )
+    _holds_none(response, name, "/items")

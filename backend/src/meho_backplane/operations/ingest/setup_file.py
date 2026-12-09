@@ -12,8 +12,8 @@ login id, a target, a credential or a secret path. Before it answers, it
 checks the file with one rule per kind of value
 (:func:`_check_no_install_values`). Every check compares a key or a text
 as it is written to the file and in one folded form (:func:`_fold`, Unicode
-NFC), and folds the names and values it looks for the same way; a hit in
-either form counts:
+NFKC, then case folding), and folds the names and values it looks for the
+same way; a hit in either form counts:
 
 * A key named as a secret field of the connector (its stored secret field
   names), checked by one walk over every key of the file at every depth,
@@ -23,9 +23,9 @@ either form counts:
 * The unique values of the install: the addresses of the API files, the
   tenant id, the ids and secret paths of the tenant's targets, and the
   login ids of the tenant's people and of the install rows of the
-  connector, in any string or key of the file, in upper or lower case. A
-  value that is a UUID or has at least :data:`_LONG_VALUE` characters
-  counts as plain text, whatever stands next to it. A shorter one counts
+  connector, in any string or key of the file. A value that is a UUID or
+  has at least :data:`_LONG_VALUE` characters counts as plain text,
+  whatever stands next to it. A shorter one counts
   as a whole word: only a letter, a digit or an accent mark next to it, in
   any script, joins it to a longer word, so ``/tenant-<id>`` holds it and
   ``mañana`` does not hold ``ana``.
@@ -427,14 +427,16 @@ async def _login_ids(session: AsyncSession, tenants: set[UUID], scope: Connector
 
 
 def _fold(text: str) -> str:
-    """*text* in the one folded form every check also compares: Unicode NFC.
+    """*text* in the one folded form every check also compares: Unicode NFKC, then case folding.
 
     A letter written with a separate accent mark and the same letter
-    written as one sign become the same. Every check compares a text both
-    as it is written to the file and in this form, and it folds the names
-    and values it looks for with this same function.
+    written as one sign become the same, a compatibility letter such as the
+    wide letter K (U+FF2B) becomes ``k``, and upper and lower case become one
+    (``STRASSE`` and ``straße`` both become ``strasse``). Every check
+    compares a text both as it is written to the file and in this form, and
+    it folds the names and values it looks for with this same function.
     """
-    return unicodedata.normalize("NFC", text)
+    return unicodedata.normalize("NFKC", text).casefold()
 
 
 def _both_forms(text: str) -> tuple[str, ...]:
@@ -444,8 +446,8 @@ def _both_forms(text: str) -> tuple[str, ...]:
 
 
 def _name_form(name: str) -> str:
-    """*name* in the letters-and-digits form of the secret field rule, folded, lower case."""
-    return "".join(c for c in _fold(name).casefold() if c.isalnum())
+    """*name* in the letters-and-digits form of the secret field rule, folded."""
+    return "".join(c for c in _fold(name) if c.isalnum())
 
 
 def _is_secret_field(key: str, names: set[str], forms: set[str]) -> bool:
@@ -551,20 +553,22 @@ def _key_paths(value: object, path: tuple[Any, ...] = ()) -> Iterable[tuple[tupl
 
 
 def _key_place(path: tuple[Any, ...]) -> tuple[str, str | None]:
-    """The place of the file and the top-level field of a key whose map sits at *path*.
+    """The place of the file and the free text of a key whose map sits at *path*.
 
-    A group or an operation is named by its number. The field is ``None``
-    for a key that is the field's own name (the key of a top part of the
-    file, or of a group or an operation).
+    A group or an operation is named by its number. The field is the free
+    text of a group or an operation that holds the key, which a person can
+    correct. It is ``None`` for every other key: a field name of the format,
+    which no person can correct.
     """
     if not path:
         return "the file", None
     section = str(path[0])
     if section in ("groups", "operations") and len(path) >= 2 and isinstance(path[1], int):
         label = "group" if section == "groups" else "operation"
-        field = str(path[2]) if len(path) >= 3 else None
+        texts = _GROUP_TEXT_FIELDS if section == "groups" else _OPERATION_TEXT_FIELDS
+        field = str(path[2]) if len(path) >= 3 and path[2] in texts else None
         return f"{label} {path[1] + 1} of the file", field
-    return f"the {section} part of the file", section
+    return f"the {section} part of the file", None
 
 
 def _check_no_secret_field_keys(content: Mapping[str, Any], names: set[str]) -> None:
@@ -667,7 +671,10 @@ def _holds(text: str, pattern: re.Pattern[str], joiners: frozenset[str] | None) 
         if joiners is None:
             return True
         start, end = match.start(), match.end()
-        joined_before = start > 0 and _joins(text[start - 1], joiners)
+        before = start
+        while before > 0 and unicodedata.category(text[before - 1]).startswith("M"):
+            before -= 1  # an accent mark belongs to the sign before it
+        joined_before = before > 0 and _joins(text[before - 1], joiners)
         joined_after = end < len(text) and _joins(text[end], joiners)
         if not joined_before and not joined_after:
             return True
@@ -701,16 +708,29 @@ def _field_kind(
     credential in any text, and MEHO's rule for secret-named fields on the
     whole value (so ``{"password": "..."}`` counts although neither its key
     nor its value does alone). A free text also: the names of targets as
-    whole words.
+    whole words. The rule for secret-named fields runs on the value as
+    written and folded (:func:`_folded`).
     """
     patterns = [*unique, *names] if free_text else list(unique)
     for found in _texts(value):
         kind = _found_kind(found, patterns)
         if kind is not None:
             return kind
-    if scrub_secret_fields(value, hide_numbers=True) != value:
-        return KIND_CREDENTIAL
+    for form in (value, _folded(value)):
+        if scrub_secret_fields(form, hide_numbers=True) != form:
+            return KIND_CREDENTIAL
     return None
+
+
+def _folded(value: object) -> object:
+    """*value* with every text and every key of a map in its folded form (:func:`_fold`)."""
+    if isinstance(value, str):
+        return _fold(value)
+    if isinstance(value, Mapping):
+        return {_fold(str(key)): _folded(inner) for key, inner in value.items()}
+    if isinstance(value, list | tuple):
+        return [_folded(inner) for inner in value]
+    return value
 
 
 def _places(content: Mapping[str, Any]) -> Iterable[tuple[str, Mapping[str, Any], tuple[str, ...]]]:
@@ -732,8 +752,13 @@ def _is_uuid(value: str) -> bool:
 
 
 def _value_pattern(value: str) -> re.Pattern[str]:
-    """The pattern of *value* in both of its forms (:func:`_both_forms`), in any case."""
-    return re.compile("|".join(re.escape(w) for w in _both_forms(value)), re.IGNORECASE)
+    """The pattern of *value* in both of its forms (:func:`_both_forms`).
+
+    It is searched in both forms of a text, so the folded value in the
+    folded text finds the value in any case. A hit is checked for word
+    borders in the text it was found in, never in another form of it.
+    """
+    return re.compile("|".join(re.escape(w) for w in _both_forms(value)))
 
 
 def _unique_joiners(value: str) -> frozenset[str] | None:

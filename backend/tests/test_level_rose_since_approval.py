@@ -20,6 +20,11 @@ approval and for an Operator's approval:
 * the target gets the "high risk" mark, so the call is ``destructive``: it
   is refused after either approval.
 
+The person who approved must also be one the approve rule lets approve the
+card's level by the policy at the time the call runs. With the policy entry
+"``caution``: Admin" stored after an Operator's approval, the agent's own
+wait, the requester's re-run and an approved step do not run.
+
 The made-up operations and helpers are the ones of
 ``test_approved_run_level_in_force.py``. All names and values are made up.
 """
@@ -27,14 +32,16 @@ The made-up operations and helpers are the ones of
 from __future__ import annotations
 
 import uuid
+from typing import Any
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from sqlalchemy import update
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor
+from meho_backplane.db.models import EndpointDescriptor, TenantPolicy
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations.approval_queue import (
     approve_request,
@@ -42,15 +49,16 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.composite import enforce_subop_policy
 from meho_backplane.operations.deny_reasons import LEVEL_ROSE_SINCE_APPROVAL
+from meho_backplane.policy.document import document_of, parse_policy_file
 from meho_backplane.settings import get_settings
 from tests import _composite_wait_audit_helpers as h
 from tests import test_approved_run_level_in_force as lv
 from tests._people_behind_helpers import give_known_person, give_service_a_known_person
 from tests.test_agent_grant_required import _grant, _operator, _reset_state, stub_embedding_service
-from tests.test_approved_run_level_in_force import _settings_env, op
+from tests.test_approved_run_level_in_force import _settings_env, client, op
 
 #: The fixtures of the shared module, used here by name.
-__all__ = ["_reset_state", "_settings_env", "op", "stub_embedding_service"]
+__all__ = ["_reset_state", "_settings_env", "client", "op", "stub_embedding_service"]
 
 _ROLES = pytest.mark.parametrize(
     "role", [TenantRole.OPERATOR, TenantRole.TENANT_ADMIN], ids=["operator", "admin"]
@@ -218,3 +226,84 @@ async def test_a_caution_step_s_level_rose_to_dangerous(
         in (result.extras["reason"])
     )
     assert _CAUTION_STEP_RUNS == []
+
+
+# --- The person who approved, by the policy at the time the call runs ----------------------
+
+_CAUTION_NEEDS_AN_ADMIN = "policy: v1\napprovals:\n  levels:\n    caution: Admin\n"
+_NOT_BY_THE_POLICY_NOW = (
+    "the person who approved it may not approve a 'caution' change by the policy now "
+    "(rule approve:stricter_level)"
+)
+
+
+async def _store_tenant_policy(text: str) -> None:
+    parsed = parse_policy_file(text.encode())
+    assert parsed.model is not None, parsed.mistakes
+    async with get_sessionmaker()() as session:
+        session.add(
+            TenantPolicy(tenant_id=lv._TENANT, document=document_of(parsed.model), set_by_sub="a")
+        )
+        await session.commit()
+
+
+@pytest.mark.usefixtures("op")
+async def test_the_agent_s_wait_runs_only_what_the_policy_now_lets_the_approver_approve() -> None:
+    await _grant(lv._OP, "needs-approval")
+    request_id = await lv._park(_operator())
+    await _approve(request_id, TenantRole.OPERATOR)
+    await _store_tenant_policy(_CAUTION_NEEDS_AN_ADMIN)
+
+    envelope = await lv._agent_wait(request_id)
+
+    assert envelope["status"] == "denied", envelope
+    assert _NOT_BY_THE_POLICY_NOW in envelope["extras"]["reason"]
+    assert lv._RUNS == []
+
+
+@pytest.mark.usefixtures("op")
+async def test_the_re_run_runs_only_what_the_policy_now_lets_the_approver_approve(
+    client: tuple[httpx.AsyncClient, Any],
+) -> None:
+    ac, key = client
+    lv._FAIL_FIRST.append(True)
+    request_id = await lv._park(lv._person("person-1"))
+    first = await ac.post(
+        f"/api/v1/approvals/{request_id}/approve",
+        json={"params": lv._PARAMS},
+        headers=lv._headers(key, lv._REVIEWER),
+    )
+    assert first.status_code == 200, first.text
+    assert len(lv._RUNS) == 1
+    await _store_tenant_policy(_CAUTION_NEEDS_AN_ADMIN)
+
+    response = await ac.post(
+        f"/api/v1/approvals/{request_id}/rerun", json={}, headers=lv._headers(key, "person-1")
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"].startswith("approval_rerun_needs_new_approval")
+    assert len(lv._RUNS) == 1
+
+
+async def test_an_approved_step_runs_only_what_the_policy_now_lets_the_approver_approve() -> None:
+    lv._STEP_RUNS.clear()
+    await lv._store_run()
+    target = await lv._seed_target()
+    person = lv._person("person-1")
+    await give_known_person(person)
+    first = await dispatch(
+        operator=person, connector_id=lv._CONNECTOR, op_id=lv._RUN, target=target, params={}
+    )
+    assert first.status == "awaiting_approval", first
+    request_id = uuid.UUID(first.extras["approval_request_id"])
+    await lv._approve(request_id)
+    await _store_tenant_policy(_CAUTION_NEEDS_AN_ADMIN)
+
+    result = await resume_dispatch_after_approval(
+        operator=lv._person(lv._REVIEWER), request=await lv._request(request_id), params=None
+    )
+
+    assert result.status == "denied", result
+    assert _NOT_BY_THE_POLICY_NOW in result.extras["reason"]
+    assert lv._STEP_RUNS == []

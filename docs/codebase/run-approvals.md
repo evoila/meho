@@ -199,7 +199,8 @@ approval up to `dangerous` (`run_step_wait_reason` in
 
 - a step that is not on the card, for example a step the operation does
   not declare or declared after the request, a listed operation under
-  another connector, a second call of an approved step with other params,
+  another connector, a second call of an approved step (the approved call
+  counts once, with the same connector, target and params),
   or a later step when the person approved only one earlier step. The card
   lists its steps when the request is made; a card with no list covers no
   step;

@@ -123,9 +123,9 @@ async def run_step_wait_reason(
     the reason MEHO stores for the wait: :data:`WAIT_REASON_PREFIX` and
     why. See the module text.
     """
-    why = await _keeps_own_approval(rows, caller, target, connector_id, params, verdict)
+    why = await _keeps_own_approval(rows, caller, target, connector_id, params, verdict, rule)
     if why is None and verdict is PermissionVerdict.NEEDS_APPROVAL:
-        why = await _not_covered(rule, rows, connector_id, params)
+        why = await _not_covered(rule, rows, connector_id, target, params)
     if why is None:
         return None
     _log.info("run_step_keeps_own_approval", op_id=rows[0].op_id, why=why)
@@ -139,6 +139,7 @@ async def _keeps_own_approval(
     connector_id: str,
     params: dict[str, Any] | None,
     verdict: PermissionVerdict,
+    rule: RuleStamp | None,
 ) -> str | None:
     """The rule by which a step keeps its own approval, whatever its policy answer; else ``None``.
 
@@ -152,7 +153,7 @@ async def _keeps_own_approval(
     if any(descriptor_credential_waits(row) for row in rows):
         return "every_call_waits"
     for row in rows:
-        why = await _own_approval_reason(row, caller, verdict)
+        why = await _own_approval_reason(row, caller, verdict, rule)
         if why is not None:
             return why
     for row in rows:
@@ -162,7 +163,10 @@ async def _keeps_own_approval(
 
 
 async def _own_approval_reason(
-    descriptor: EndpointDescriptor, caller: Operator, verdict: PermissionVerdict
+    descriptor: EndpointDescriptor,
+    caller: Operator,
+    verdict: PermissionVerdict,
+    stamp: RuleStamp | None,
 ) -> str | None:
     """The rule by which *descriptor* keeps its own approval; else ``None``.
 
@@ -185,20 +189,22 @@ async def _own_approval_reason(
         return "requires_approval"
     if _never_covered(descriptor):
         return "no_run_approval_covers_it"
-    if await _level_past_the_approver(descriptor, verdict):
+    if await _level_past_the_approver(descriptor, verdict, stamp):
         return "approver_may_not_approve_step_level"
     return None
 
 
 async def _level_past_the_approver(
-    descriptor: EndpointDescriptor, verdict: PermissionVerdict
+    descriptor: EndpointDescriptor, verdict: PermissionVerdict, stamp: RuleStamp | None
 ) -> bool:
     """True when the run's approver may not approve *descriptor*'s level.
 
     The person who approved the run is read off the decision of the
     approval that the run goes on under. For a step whose policy answer is
-    "wait", the one approve rule decides, with the recorded role and
-    relation and the stricter entries of the stored policy files
+    "wait", the one approve rule decides at the level in force (the higher
+    of the row's level and the level of the gate's rule *stamp*), with the
+    recorded role and relation and the stricter entries of the stored
+    policy files
     (:func:`~meho_backplane.operations.approved_run_rights.run_approver_may_approve_by_rule`);
     for any other step, the recorded high-risk mark
     (:func:`~meho_backplane.operations.approved_run_rights.run_approver_may_approve`).
@@ -210,6 +216,8 @@ async def _level_past_the_approver(
 
     level = descriptor.safety_level
     if verdict is PermissionVerdict.NEEDS_APPROVAL:
+        if stamp is not None and stamp.level is not None:
+            level = max(level, stamp.level, key=_level_rank)
         may = await run_approver_may_approve_by_rule(level, descriptor.op_id)
     else:
         may = await run_approver_may_approve(level)
@@ -240,6 +248,7 @@ async def _not_covered(
     rule: RuleStamp | None,
     rows: Sequence[EndpointDescriptor],
     connector_id: str,
+    target: Any,
     params: dict[str, Any] | None,
 ) -> str | None:
     """Why the run's approval does not cover a waiting step; ``None`` when it covers it.
@@ -261,7 +270,7 @@ async def _not_covered(
         level = max(level, rule.level, key=_level_rank)
     if level == "destructive":
         return "destructive"
-    return await run_card_covers(connector_id, rows[0].op_id, level, params)
+    return await run_card_covers(connector_id, rows[0].op_id, level, target, params)
 
 
 async def step_rule_rows(

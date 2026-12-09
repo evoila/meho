@@ -1185,7 +1185,10 @@ async def _gate_subop(
         resume_requester_var,
         rights_change_note,
     )
-    from meho_backplane.operations.approved_run_rights import approved_step_refusal_now
+    from meho_backplane.operations.approved_run_rights import (
+        approved_step_refusal_now,
+        spend_approved_call,
+    )
     from meho_backplane.operations.dispatcher import (
         HANDOFF_KEY_MISSING_REASON,
         _audit_denied_and_return,
@@ -1288,6 +1291,8 @@ async def _gate_subop(
             params=params,
         )
         if step_refusal is None:
+            # The approved call itself counts once in this run.
+            spend_approved_call()
             return _GoAhead.PERSON
         policy_token = policy_decision_var.set(PermissionVerdict.DENY.value)
         try:

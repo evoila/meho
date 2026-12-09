@@ -1054,9 +1054,10 @@ these holds:
 - No run approval covers it (the root shell mark).
 - The person who approved the run may not approve the step's level, read
   off the decision of the run's approval. For a step whose policy answer
-  is "wait", the one approve rule decides, with the role and the relation
-  the decision row records and the stricter entries of the stored policy
-  files (`run_approver_may_approve_by_rule` in
+  is "wait", the one approve rule decides at the step's level in force
+  (the higher of its row's level and the gate's level), with the role and
+  the relation the decision row records and the stricter entries of the
+  stored policy files (`run_approver_may_approve_by_rule` in
   `operations/approved_run_rights.py`); for any other step, the recorded
   `approver_may_approve_high_risk` (`run_approver_may_approve`).
 - It is a Keycloak write in MEHO's own login realm, in `master`, in the
@@ -1084,8 +1085,8 @@ when, in addition:
   (`run_card_covers` in `operations/approved_run_rights.py`). The card
   lists the steps it showed, by connector and operation (`card_steps` of
   the request's `proposed_effect`, written when the request is made). The
-  approved operation itself counts only for the call with the same
-  params. A step that the operation does not declare, declared after the
+  approved call itself counts once in a run, with the same connector,
+  target and params. A step that the operation does not declare, declared after the
   request, or names under another connector is not on the card. A card
   with no `card_steps` (a request made before this list) covers no step.
   When a person approved only one step of a run (that step's own
@@ -1142,6 +1143,15 @@ it is above the `safety_level` on the step's approval card, the step stops
 (rule `level_rose_since_approval`), with the same two rules as above: a
 rise to `destructive` always, a rise to `dangerous` when the person who
 approved may not approve that level.
+
+On both resume paths (the agent's own wait and the requester's re-run)
+and before an approved step clears, the person who approved is checked
+again by the policy now (`_approver_refusal` in
+`operations/approved_run_rights.py`): the one approve rule, with the role
+and the relation the decision audit row records and the stricter entries
+of the stored policy files, must let that person approve the card's
+level. Otherwise nothing runs, and a new approval is needed. A decision
+row with no recorded role skips this check.
 
 A direct call of a service login names the fixed rule too. With the switch
 on, when a fixed rule holds the call, MEHO adds `floor:<rule id>` to the

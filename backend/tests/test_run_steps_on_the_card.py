@@ -57,7 +57,7 @@ from meho_backplane.db.models import (
 from meho_backplane.operations import governed_subops
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import approve_request, create_pending_request
-from meho_backplane.operations.approved_run_rights import bind_approved_run
+from meho_backplane.operations.approved_run_rights import bind_approved_run, card_steps_of
 from meho_backplane.operations.call_level import call_level
 from meho_backplane.operations.composite import approved_run_var, enforce_subop_policy
 from meho_backplane.operations.governed_subops import GovernedSubopSurface
@@ -433,3 +433,57 @@ async def test_a_declared_step_raised_when_called_raises_the_operation(
     assert step_level.level == "dangerous"
     assert run_level.level == "dangerous"
     assert "step_raised_when_called" in run_level.reasons
+
+
+async def test_a_listed_child_raised_by_its_own_steps_is_checked_at_its_level_in_force(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The child is declared ``caution``; its own declared step makes it ``dangerous``.
+
+    An Operator approved the ``dangerous`` card; the stored entry "``dangerous``:
+    Admin" then holds, so the approve rule does not let the Operator approve
+    the child at its level in force.
+    """
+    inner = "vault.card.inner_step"
+    monkeypatch.setitem(
+        governed_subops._REGISTRY, _STEPS["caution"], GovernedSubopSurface(_CONNECTOR, (inner,))
+    )
+    await _store_row(_STEPS["caution"], "caution")
+    await _store_row(inner, "dangerous")
+    run = await _approved_run("operator", "dangerous")
+    parsed = parse_policy_file(b"policy: v1\napprovals:\n  levels:\n    dangerous: Admin\n")
+    assert parsed.model is not None, parsed.mistakes
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            TenantPolicy(tenant_id=_TENANT, document=document_of(parsed.model), set_by_sub="a")
+        )
+
+    result = await _step(run, _STEPS["caution"], "caution")
+
+    assert result is not None
+    assert result.status == "awaiting_approval"
+    await _assert_waits_with_rule(_STEPS["caution"], "approver_may_not_approve_step_level")
+
+
+def test_the_card_lists_a_step_once_for_each_connector(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two nested operations declare the same step on two connectors: both are on the card."""
+    monkeypatch.setitem(
+        governed_subops._REGISTRY,
+        "vault.composite.nest",
+        GovernedSubopSurface("hub-1.x", ("vault.nest.one", "vault.nest.two")),
+    )
+    monkeypatch.setitem(
+        governed_subops._REGISTRY,
+        "vault.nest.one",
+        GovernedSubopSurface("one-1.x", ("vault.nest.step",)),
+    )
+    monkeypatch.setitem(
+        governed_subops._REGISTRY,
+        "vault.nest.two",
+        GovernedSubopSurface("two-1.x", ("vault.nest.step",)),
+    )
+
+    steps = card_steps_of("vault.composite.nest")
+
+    assert ["one-1.x", "vault.nest.step"] in steps
+    assert ["two-1.x", "vault.nest.step"] in steps

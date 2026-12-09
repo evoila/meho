@@ -23,7 +23,8 @@ waits for its own approval (``not_on_the_approval_card``):
 * a step that the card does not list;
 * a step with a listed op id under another connector;
 * a step declared after the approval;
-* a second call of an approved step with other params;
+* a second call of an approved step with other params, and the same call
+  again on the same or another connector;
 * any step of an approval whose card lists no steps.
 
 All names and values are made up.
@@ -71,6 +72,10 @@ _ROLES = {
     "Admin": TenantRole.TENANT_ADMIN,
 }
 _NOT_ON_THE_CARD = f"{WAIT_REASON_PREFIX} (not_on_the_approval_card)"
+#: The rule on the child call's row in the run after the approval, by card level: a
+#: ``caution`` child runs at once for the person in the web console; a ``dangerous``
+#: child goes ahead under the approval.
+_CHILD_RULE = {"caution": "model:person_runs_caution", "dangerous": "gate:run"}
 
 #: Every step and child call that ran, in order.
 ran: list[str] = []
@@ -159,6 +164,25 @@ async def _register(
     for step in steps:
         level = "dangerous" if step == _STEP["dangerous"] else "caution"
         await h.store_step_rows(_CONNECTOR, (step,), level=level)
+    await h.register_composite(session, _RUN, "card_grid", module=__name__)
+
+
+async def _register_safe_run(session: AsyncSession, stub: AsyncMock) -> None:
+    """The run and its one declared step, the ``safe`` child: the run itself runs at once."""
+    await h.register_child(stub)
+    await register_typed_operation(
+        product="vault",
+        version="1.x",
+        impl_id="vault",
+        op_id=_CHILD,
+        handler=_child,
+        summary="The child call.",
+        description="The child call.",
+        parameter_schema={"type": "object"},
+        when_to_use=None,
+        safety_level="safe",
+        embedding_service=stub,
+    )
     await h.register_composite(session, _RUN, "card_grid", module=__name__)
 
 
@@ -267,6 +291,7 @@ async def test_one_approval_runs_every_step_on_the_card_once(
     assert [r.id for r in await _requests()] == [request.id]
     [child_row] = await h.rows(_CHILD)
     assert child_row.payload["result_status"] == "ok"
+    assert child_row.policy_rule == _CHILD_RULE[card]
     # The run after the approval runs as the person who approved, in the web console.
     assert child_row.caller_kind == "person"
 
@@ -361,21 +386,7 @@ async def test_a_step_s_own_approval_covers_only_the_call_the_person_saw(
     monkeypatch.setitem(
         governed_subops._REGISTRY, _RUN, GovernedSubopSurface(_CONNECTOR, (_CHILD,))
     )
-    await h.register_child(stub_embedding_service)
-    await register_typed_operation(
-        product="vault",
-        version="1.x",
-        impl_id="vault",
-        op_id=_CHILD,
-        handler=_child,
-        summary="The child call.",
-        description="The child call.",
-        parameter_schema={"type": "object"},
-        when_to_use=None,
-        safety_level="safe",
-        embedding_service=stub_embedding_service,
-    )
-    await h.register_composite(session, _RUN, "card_grid", module=__name__)
+    await _register_safe_run(session, stub_embedding_service)
     service = h.operator(sub=_SERVICE, principal_kind=PrincipalKind.SERVICE)
     await give_service_a_known_person(h.TENANT_ID, _SERVICE)
     steps = [_step(_OFF, "dangerous", name="vm-a"), _step(_OFF, "dangerous", name="vm-b")]
@@ -397,3 +408,37 @@ async def test_a_step_s_own_approval_covers_only_the_call_the_person_saw(
     row = await _request_row(second)
     assert row.payload["wait_reason"] == _NOT_ON_THE_CARD
     assert row.policy_rule == "model:waits_for_person"
+
+
+@pytest.mark.parametrize(
+    "connector_id", [_CONNECTOR, "vaultother-1.x"], ids=["same-connector", "another-connector"]
+)
+async def test_a_step_s_own_approval_covers_its_call_once(
+    monkeypatch: pytest.MonkeyPatch,
+    session: AsyncSession,
+    stub_embedding_service: AsyncMock,
+    connector_id: str,
+) -> None:
+    """The same call again, on the same or another connector, waits for its own approval."""
+    monkeypatch.setitem(
+        governed_subops._REGISTRY, _RUN, GovernedSubopSurface(_CONNECTOR, (_CHILD,))
+    )
+    await _register_safe_run(session, stub_embedding_service)
+    service = h.operator(sub=_SERVICE, principal_kind=PrincipalKind.SERVICE)
+    await give_service_a_known_person(h.TENANT_ID, _SERVICE)
+    again = [connector_id, _OFF, "dangerous", {"name": "vm-a"}]
+    steps = [_step(_OFF, "dangerous", name="vm-a"), again]
+    first = await dispatch(
+        operator=service, connector_id=_CONNECTOR, op_id=_RUN, target=None, params={"steps": steps}
+    )
+    assert first.status == "awaiting_approval", first.error
+    [own] = await _requests()
+
+    result = await _go_on(await _approve(own, TenantRole.TENANT_ADMIN), TenantRole.TENANT_ADMIN)
+
+    assert result.status == "awaiting_approval", result.error
+    assert ran == [_OFF]
+    _, second = await _requests()
+    assert (second.op_id, second.connector_id) == (_OFF, connector_id)
+    row = await _request_row(second)
+    assert row.payload["wait_reason"] == _NOT_ON_THE_CARD

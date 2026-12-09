@@ -4596,6 +4596,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>The Helm chart no longer has the keys <code>config.approvalAllowSelfApproval</code> and <code>sandboxMode.deleteGrantsFromApi</code>. MEHO reads neither setting for a decision, so without them every call gets the same answer and MEHO starts as before. Helm refuses a values file that still sets one of them ("additional properties ... not allowed"), and the upgrade does not run. Every other key stays and works as before, also <code>config.policy.classification</code>, <code>config.policy.engineShadow</code>, <code>config.policy.approverRouting</code>, <code>config.policy.customPolicy</code>, <code>sandboxMode.enabled</code>, <code>sandboxMode.confirmHost</code>, <code>config.freshSignInMaxAgeSeconds</code> and <code>config.approvalSignInLevel</code>.</td>
+<td>Remove <code>config.approvalAllowSelfApproval</code> and <code>sandboxMode.deleteGrantsFromApi</code> from your values file before the upgrade. Leave the other keys as they are.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>The stored result of a failed check run names the error by a short name and holds no error text. A check on the central runner keeps the error code and the error class, for example <code>connector_timeout: ConnectTimeout</code>. A failed call with a valid code and a class name that is too long keeps the code alone. A check on a remote runner keeps one name: the leading error code or class name of the runner's error. An error of the rule step keeps its class. For a stored rule that does not fit its form, the kept text holds an error code and the error class only, for example <code>extra_forbidden: ValidationError</code>: no path, no key and no message. A name is valid when it has at most 64 characters, only ASCII letters, digits and <code>_</code>, and does not start with a digit. A code that is not valid shows as <code>error</code>. A class name that is not valid is left out of <code>dispatch_error</code>, and the code stays; it shows as <code>error</code> only for a step that raises and for the rule step. See https://github.com/evoila/meho/blob/main/docs/codebase/sensor.md.</td>
 <td>None. To see the full error of a failed check, run its operation by hand: <code>meho operation call &lt;connector_id&gt; &lt;op_id&gt; --target &lt;name&gt;</code>.</td>
 </tr>
@@ -4653,6 +4658,11 @@ Rows of the next release are in this table at once.</p>
 <td><strong>v0.50.0</strong></td>
 <td><strong>Action needed.</strong> <code>replace_parent</code> moved to its own operation. <code>gh.composite.sub_issue_add</code> now only links an issue that has no parent. It refuses an issue that already has a parent, and the refusal names the new operation <code>gh.composite.sub_issue_move</code>, which moves an issue under another parent. When the issue is already under the parent the call names, the refusal says so and names no other operation. Its schema lists no <code>replace_parent</code> field: a call that sends it (any value) is refused by name as <code>invalid_params</code>, and the text names <code>gh.composite.sub_issue_move</code>. The move is <code>dangerous</code> and waits for a person's approval: it removes the link to the old parent, and MEHO cannot always make that link again. An agent grant or deny rule written for <code>gh.composite.sub_issue_add</code> does not cover <code>gh.composite.sub_issue_move</code>.</td>
 <td>Only a runbook, script or agent prompt that sent <code>replace_parent=true</code> switches: it calls <code>gh.composite.sub_issue_move</code> with the same parameters, without <code>replace_parent</code>. A caller that sent <code>replace_parent=false</code> keeps <code>gh.composite.sub_issue_add</code> and drops the field. An admin who has an agent grant or deny rule for <code>gh.composite.sub_issue_add</code> writes the same rule for <code>gh.composite.sub_issue_move</code>. No schema action.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td><code>GET /ready</code> and <code>GET /api/v1/health</code> no longer have the field <code>sandbox_mode</code>. <code>GET /ready</code> no longer has <code>features.policy</code>, <code>features.approval_queue.sandbox_mode</code> or <code>features.approval_queue.effective_posture</code>. <code>GET /api/v1/health</code> no longer has <code>approvals.effective_posture</code>, and <code>meho status</code> no longer prints a sandbox line. <code>GET /api/v1/policy/classification</code> no longer has the field <code>enabled</code>. Test mode keeps its own field <code>yolo_mode</code>.</td>
+<td>If a dashboard or a script reads one of these fields, remove that read. Read <code>yolo_mode</code> to see whether test mode is on.</td>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
@@ -4746,8 +4756,18 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>The carry-over dry run is gone: the command <code>meho policy carry-over</code> and the route <code>GET /api/v1/policy/carry-over/dry-run</code> no longer exist.</td>
+<td>Remove the command and the route from your scripts.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>The answer of <code>meho policy explain</code> (<code>POST /api/v1/policy/explain</code>) has no <code>evaluator</code> part. The policy gate alone gives the answer, and <code>today.reason</code> names the rule that decided. With <code>--file</code>, the gate decides with that file in the place of the stored policy. Nothing of the file is stored.</td>
 <td>If a script reads the <code>evaluator</code> part of the answer, change it to read <code>answer</code> and <code>today</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>The answer of <code>POST /api/v1/policy/explain</code> (<code>meho policy explain --json</code>) no longer has the field <code>engine</code>. The policy gate alone gives the answer.</td>
+<td>If a script reads the field <code>engine</code>, remove that read.</td>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
@@ -4841,6 +4861,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>The API, the MCP tools and the web console no longer ask the switches <code>CUSTOM_POLICY</code> and <code>POLICY_CLASSIFICATION</code>: what they showed only with a switch on is now on every install. The console menu has the Policy page. <code>search_operations</code> answers with <code>category</code> and <code>labels</code> on every hit and on the answer for one operation (<code>null</code> and empty while MEHO applies no classification), and lists the policy operations under the connector <code>policy-registry-1.x</code>. <code>meho_connector_edit_op</code> and <code>meho_connector_edit_group</code> take <code>category</code> and <code>labels</code>, and <code>meho_connector_review</code> answers with them. A change of <code>safety_level</code> or <code>requires_approval</code> of one operation over REST, with <code>meho connector edit-op</code> or with <code>meho_connector_edit_op</code>, now waits until an admin approves it in the web console (REST answers <code>202</code>). <code>meho connector remove-override</code> waits too: <code>DELETE /api/v1/connectors/{id}/operation-overrides/{op_id}</code> answers <code>202</code>, no longer <code>204</code>, and a request that names an override of another tenant gets <code>403</code>, also for a platform admin. <code>preview_operation</code> has no <code>policy_rule</code> and no <code>approvers</code> field.</td>
+<td>A script that edits the risk level or approval of an operation, or removes such an edit, must expect <code>202</code> and an approval request id, and a person must approve the request in the web console. To remove an override of a tenant, sign in to that tenant. Use <code>meho policy explain</code> to see the rule of a call and who may approve it.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>Migration <code>0200</code> adds two tables. With the setting <code>POLICY_ENGINE_SHADOW</code> or <code>CUSTOM_POLICY</code> on, MEHO stores the counts and each difference of the shadow run of the policy evaluator. The new read route <code>GET /api/v1/audit/policy-shadow</code> answers them, page by page. Three new metrics: <code>policy_shadow_compared_total</code>, <code>policy_shadow_failed_total</code> and <code>policy_shadow_store_failed_total</code>. Rows older than 30 days are removed.</td>
 <td>None. The migration runs when MEHO starts.</td>
 </tr>
@@ -4908,6 +4933,11 @@ Rows of the next release are in this table at once.</p>
 <td><strong>v0.50.0</strong></td>
 <td>With <code>RUNNER_CHECKS_ENABLED=true</code>, MEHO counts a refused runner result once, also with more than one MEHO process, and a runner tells MEHO about the batches it set aside, also after a restart. With <code>RUNNER_CHECKS_ENABLED</code> on, MEHO refuses a result whose runner time is more than 30 seconds later than MEHO's clock and names it in the answer; when every result of a batch is refused, MEHO answers HTTP 422 with the code <code>results_refused</code>. A batch that MEHO refuses 3 times with a client error that a retry does not change, over at least 5 minutes, goes to the <code>set-aside</code> folder inside the runner's spool folder. Migration <code>0196</code> adds the table <code>runner_refused_results</code>, the refused runner results that MEHO has counted. When MEHO answers a notice post 3 times in a row with a client error that a retry does not change, over at least 5 minutes, the runner drops those notices and logs <code>runner_set_aside_notices_dropped</code>; with <code>RUNNER_CHECKS_ENABLED</code> on, the clean-up job removes the rows of <code>runner_refused_results</code> after <code>RUNNER_CHECK_RESULTS_RETENTION_DAYS</code> (<code>0</code> keeps all). See https://evoila.github.io/meho/latest/guides/satellite-gateway/#checks-that-run-at-a-site.</td>
 <td>None. The migration runs at start. Update the runners after MEHO, so that each runner reports its set-aside batches.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>The install variable <code>MEHO_SANDBOX_DELETE_GRANTS_FROM_API</code> is gone; MEHO no longer reads it. The web console has no sandbox banner, and the grants page no longer shows delete grants or the form to renew them.</td>
+<td>Remove <code>MEHO_SANDBOX_DELETE_GRANTS_FROM_API</code> from the environment of the backplane, if you set it by hand.</td>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>

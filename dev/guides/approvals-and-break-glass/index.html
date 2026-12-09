@@ -3718,8 +3718,9 @@ AI tools and agents never approve. Approve and reject have no MCP tool.</p>
 <div class="admonition note">
 <p class="admonition-title">No break-glass switch since release 0.50</p>
 <p>One approve rule decides who may approve. The switch
-<code>config.approvalAllowSelfApproval</code> (<code>APPROVAL_ALLOW_SELF_APPROVAL</code>)
-no longer changes who may approve. An Operator approves their own
+<code>APPROVAL_ALLOW_SELF_APPROVAL</code>
+no longer changes who may approve, and the Helm chart no longer has
+the key <code>config.approvalAllowSelfApproval</code>. An Operator approves their own
 <code>safe</code>, <code>caution</code> and <code>dangerous</code> change; an Admin also their own
 <code>destructive</code> change.</p>
 </div>
@@ -4166,8 +4167,9 @@ file with an <code>approvals.levels</code> entry. A stricter role does not ask f
 a second person: a person who has that role, for example an Admin, can
 still approve their own request.</p>
 <h3 id="no-break-glass-flag-since-release-050">No break-glass flag since release 0.50<a class="headerlink" href="#no-break-glass-flag-since-release-050" title="Permanent link">&para;</a></h3>
-<p>The flag <code>config.approvalAllowSelfApproval</code>
-(<code>APPROVAL_ALLOW_SELF_APPROVAL</code>) no longer changes who may approve. The
+<p>The flag <code>APPROVAL_ALLOW_SELF_APPROVAL</code> no longer changes who may approve,
+and the Helm chart no longer has the key
+<code>config.approvalAllowSelfApproval</code>. The
 approve rule above lets one person approve their own change.</p>
 <h2 id="a-segregated-approver">A segregated approver<a class="headerlink" href="#a-segregated-approver" title="Permanent link">&para;</a></h2>
 <p>A different need is <strong>separation of duties</strong> — someone who may approve

@@ -7694,17 +7694,6 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#meho-policy-carry-over" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        meho policy carry-over
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#meho-policy-diff" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -15380,17 +15369,6 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#meho-policy-carry-over" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        meho policy carry-over
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#meho-policy-diff" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -19590,14 +19568,14 @@
 <li><code>--reduced-approval</code> — list only the operations a platform admin turned approval off for</li>
 </ul>
 <h3 id="meho-connector-remove-override"><code>meho connector remove-override</code><a class="headerlink" href="#meho-connector-remove-override" title="Permanent link">&para;</a></h3>
-<p>Remove one operator change to an operation's risk level or approval</p>
+<p>Ask to remove one operator change to an operation's risk level or approval</p>
 <div class="highlight"><pre><span></span><code>meho connector remove-override &lt;connector_id&gt; &lt;op_id&gt; [flags]
 </code></pre></div>
 <ul>
 <li><code>--backplane</code> — backplane URL to query (defaults to the URL recorded by the most recent <code>meho login</code>)</li>
 <li><code>--json</code> — emit machine-readable JSON to stdout instead of the human summary</li>
 <li><code>--reason</code> — why you remove it; written to the audit row and required when the removal ends approval</li>
-<li><code>--tenant</code> — the tenant whose change to remove (a UUID); leave it out for the install-wide change</li>
+<li><code>--tenant</code> — the tenant whose change to remove (a UUID); it must be the tenant you are signed in to; leave it out for the install-wide change</li>
 </ul>
 <h3 id="meho-connector-review"><code>meho connector review</code><a class="headerlink" href="#meho-connector-review" title="Permanent link">&para;</a></h3>
 <p>Show the per-group + per-op review payload for one connector</p>
@@ -21518,19 +21496,9 @@
 <li><code>--target</code> — target slug to dispatch against (required)</li>
 </ul>
 <h2 id="meho-policy"><code>meho policy</code><a class="headerlink" href="#meho-policy" title="Permanent link">&para;</a></h2>
-<p>Manage the policy file (validate / diff / import / export / history / explain / carry-over)</p>
+<p>Manage the policy file (validate / diff / import / export / history / explain)</p>
 <div class="highlight"><pre><span></span><code>meho policy
 </code></pre></div>
-<h3 id="meho-policy-carry-over"><code>meho policy carry-over</code><a class="headerlink" href="#meho-policy-carry-over" title="Permanent link">&para;</a></h3>
-<p>List every saved "always wait" and what changes if MEHO reads it as destructive</p>
-<div class="highlight"><pre><span></span><code>meho policy carry-over --dry-run [flags]
-</code></pre></div>
-<ul>
-<li><code>--backplane</code> — backplane URL to call (defaults to the URL recorded by the most recent <code>meho login</code>)</li>
-<li><code>--dry-run</code> — list the settings; change nothing (required)</li>
-<li><code>--json</code> — print the server's answer as JSON</li>
-<li><code>--scope</code> — tenant (your tenant's policy) or install (the whole install; platform admins only)</li>
-</ul>
 <h3 id="meho-policy-diff"><code>meho policy diff</code><a class="headerlink" href="#meho-policy-diff" title="Permanent link">&para;</a></h3>
 <p>Show what importing a policy file would change (dry run)</p>
 <div class="highlight"><pre><span></span><code>meho policy diff FILE [flags]
@@ -22193,7 +22161,7 @@
 <li><code>--connector-id</code> — exact connector id; globs are refused (required)</li>
 <li><code>--expires</code> — optional ISO 8601 UTC expiry</li>
 <li><code>--json</code> — emit raw ServiceGrantRead JSON</li>
-<li><code>--op-id</code> — exact operation id; globs are refused. A delete operation needs a delete grant: only in sandbox mode, by a tenant admin, with --expires within 30 days. REST and the CLI refuse it unless MEHO_SANDBOX_DELETE_GRANTS_FROM_API is on; the server decides (required)</li>
+<li><code>--op-id</code> — exact operation id; globs are refused. MEHO makes no grant for a delete operation; the server decides (required)</li>
 <li><code>--principal</code> — JWT sub of the service principal (required)</li>
 <li><code>--reason</code> — operator justification for this standing grant (required)</li>
 <li><code>--target</code> — target UUID (optional; targetless is not a wildcard)</li>

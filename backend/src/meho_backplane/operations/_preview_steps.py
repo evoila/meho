@@ -21,6 +21,14 @@ step gate makes it wait. That can say "waits" for a call that then does
 not need the step; it never says "runs at once" for a call whose step
 will wait.
 
+The preview does not know the params of a step either. A step whose
+operation checks its params (a Keycloak write: it waits in a protected
+realm) is asked with no params. When the policy lets the step run and
+only that check makes it wait, the step runs in an ordinary realm and
+waits in a protected one. The preview says "waits", and its reason says
+both cases in one line
+(:data:`~meho_backplane.operations.decide_call.REALM_NOT_KNOWN`).
+
 A listed step can itself be a multi-step operation with its own list.
 The check then goes into that list too, at every level.
 
@@ -159,13 +167,18 @@ async def preview_step_verdict(
 
     ``None`` also when the operation lists no steps. A denied step gives
     ``DENY``; else a step that waits gives ``NEEDS_APPROVAL``. The reason
-    names the steps. The steps come from :func:`_write_steps`. The kept rule
+    names the steps, and says both cases for a step that waits only in a
+    protected realm. The steps come from :func:`_write_steps`. The kept rule
     (:func:`~meho_backplane.policy.stamp.take_rule`) is then the rule of the
     step that decided: the denied step, or the first step that waits.
     *documents* are policy files to decide with in place of the stored ones
     (``meho policy explain --file``): the steps read them too.
     """
+    # Imported late: the decision code imports the modules that import this one.
+    from meho_backplane.operations.decide_call import REALM_NOT_KNOWN, REALM_RULE
+
     waiting: list[str] = []
+    realm_not_known: list[str] = []
     waiting_rule = None
     for step_op_id in _write_steps(op_id):
         verdict, reason = await _step_verdict(
@@ -178,18 +191,28 @@ async def preview_step_verdict(
         if verdict is PermissionVerdict.DENY:
             return verdict, f"the step {step_op_id} is denied: {reason or 'denied'}"
         if verdict is PermissionVerdict.NEEDS_APPROVAL:
-            if not waiting:
-                waiting_rule = take_rule()
-            waiting.append(step_op_id)
+            rule = take_rule()
+            if not waiting and not realm_not_known:
+                waiting_rule = rule
+            # Asked with no params: the policy lets the step run, the realm is not known.
+            if rule is not None and rule.label() == REALM_RULE:
+                realm_not_known.append(step_op_id)
+            else:
+                waiting.append(step_op_id)
     forget_rule()
-    if not waiting:
+    if not waiting and not realm_not_known:
         return None
     if waiting_rule is not None:
         keep_rule(waiting_rule)
-    return PermissionVerdict.NEEDS_APPROVAL, (
-        f"these steps have no grant: {', '.join(waiting)}. When the call "
-        "runs one of them, that step waits for approval"
-    )
+    lines: list[str] = []
+    if waiting:
+        lines.append(
+            f"these steps have no grant: {', '.join(waiting)}. When the call "
+            "runs one of them, that step waits for approval"
+        )
+    if realm_not_known:
+        lines.append(f"for the steps {', '.join(realm_not_known)}, {REALM_NOT_KNOWN}")
+    return PermissionVerdict.NEEDS_APPROVAL, ". ".join(lines)
 
 
 def agent_acts(operator: Operator) -> bool:

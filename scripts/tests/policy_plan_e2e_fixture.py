@@ -343,7 +343,7 @@ class FakeInstall:
         self.preview_status: dict[str, str] = {}
         #: The tenants of each login (default: the one made-up tenant).
         self.tenants: dict[str, set[str]] = {}
-        #: A value the preview shows as the only approver group.
+        #: A value explain shows as the only approver group.
         self.approvers_echo = ""
         #: The status every MCP preview answers with HTTP 200.
         self.mcp_preview_status = ""
@@ -662,12 +662,7 @@ class FakeInstall:
             "safety_level": level,
             "policy_verdict": verdict,
             "preview_hash": f"hash-{level}",
-            "approvers": self.approvers(level, self.column_of(login)) if answer == "wait" else [],
         }
-        if self.no_approvers:
-            del reply["approvers"]
-        elif self.approvers_echo and answer == "wait":
-            reply["approvers"] = [self.approvers_echo]
         return {**reply, **self.override.get("preview", {})}
 
     def call(
@@ -742,8 +737,10 @@ class FakeInstall:
             return {"status": "error"}
         answer = _answer(level, column)
         reply: dict[str, Any] = {"status": "ok", "answer": answer}
-        if answer == "wait":
+        if answer == "wait" and not self.no_approvers:
             groups = [f"MEHO-{g}" for g in self.approvers(level, column)]
+            if self.approvers_echo:
+                groups = [self.approvers_echo]
             reply["approvers"] = {"groups": groups, "rule": "default"}
         return reply
 

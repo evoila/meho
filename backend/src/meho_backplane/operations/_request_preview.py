@@ -641,6 +641,7 @@ async def _stop_of_the_call(
     connector_id: str,
     target: Any,
     params: dict[str, Any],
+    reveal_secret: bool,
     refuses_reveal: bool,
 ) -> dict[str, Any] | None:
     """What ends the preview of a call that asks for ``reveal_secret`` before the gate.
@@ -656,8 +657,11 @@ async def _stop_of_the_call(
     per-minute limit. Every other stop answers ``error``: when the reveal
     would be refused (*refuses_reveal*), with ``policy_verdict`` ``deny``
     and the text of that refusal as ``policy_reason``, else with the gate's
-    answer. ``None`` when the call would reach the gate and the session's
-    MCP profile, which the call checks in the gate, allows the target.
+    answer for this call: the two rules that raise the level of a call (a
+    reveal, *reveal_secret*, and a param that makes the call wait) apply
+    before the gate is asked, as in the call. ``None`` when the call would
+    reach the gate and the session's MCP profile, which the call checks in
+    the gate, allows the target.
     """
     # Imported lazily: the dispatcher imports this module at load time.
     from meho_backplane.operations.dispatcher import stop_before_gate
@@ -682,6 +686,10 @@ async def _stop_of_the_call(
         flat = {key: stop.result.extras[key] for key in _RATE_LIMITED_KEYS}
         return {**envelope, "status": "rate_limited", **flat}
     if not refuses_reveal:
+        # The level and the wait of this call, as the call gets them once
+        # the stop is repaired.
+        raise_descriptor_for_reveal(descriptor, reveal_secret=reveal_secret)
+        raise_descriptor_for_params(descriptor, params)
         with agent_no_grant_log_scope():
             governance = await _governance_fields(
                 operator=operator,
@@ -1186,6 +1194,7 @@ async def preview_dispatch(
             connector_id=connector_id,
             target=target,
             params=params,
+            reveal_secret=reveal_secret,
             refuses_reveal=refuses_reveal,
         )
         if stopped is not None:

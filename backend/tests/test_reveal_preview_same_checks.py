@@ -15,6 +15,12 @@ preview and the call with the same input, through REST and through MCP, for
 a person's token, an agent and a service login. It fails when the two give
 another status or another code. No check is replaced: the states are real
 (a real block, the real stop signal, real counters in an in-memory Valkey).
+Over MCP it also checks each preview against the output schema that
+``tools/list`` sends for the preview tool.
+
+A preview from the Operations page of the web console is not refused for the
+reveal. When an earlier check stops it, it still says the level and the wait
+of the call.
 """
 
 from __future__ import annotations
@@ -23,19 +29,28 @@ import time
 from collections.abc import Iterator
 from typing import Any, Final
 
+import jsonschema
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
+from meho_backplane import op_classes
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.principal_block import block_principal, reset_block_cache
 from meho_backplane.connectors.vault.ops_kv_read_hidden import READ_HIDDEN_OP_ID
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, AuditLog, Tenant
-from meho_backplane.operations import dispatch_limits, register_typed_operation, shutdown_drain
+from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor, Tenant
+from meho_backplane.operations import (
+    dispatch_limits,
+    register_typed_operation,
+    reset_dispatcher_caches,
+    shutdown_drain,
+)
 from meho_backplane.operations.audit_row_precheck import INDEX_TEXT_MAX_BYTES
+from meho_backplane.operations.meta_tools import call_operation, preview_operation
 from meho_backplane.settings import get_settings
 from tests._reveal_fetch_helpers import (
+    CONNECTOR_ID,
     PLAIN_OP,
     READ_OP,
     SECRET_VALUE,
@@ -43,9 +58,11 @@ from tests._reveal_fetch_helpers import (
     _plain_handler,
 )
 from tests._runner_enroll_fakes import FakeValkey
+from tests.mcp_test_fixtures import post_mcp
 from tests.test_reveal_preview_same_refusal import (
     _DOORS,
     _KINDS,
+    _PERSON,
     _REQUEST_KEYS,
     _as,
     _Caller,
@@ -206,6 +223,15 @@ def _limit_counters(store: _Valkey) -> dict[str, Any]:
     return {key: value for key, value in store.store.items() if ":dispatch:" in key}
 
 
+def _listed_preview_schema(client: TestClient) -> dict[str, Any]:
+    """The output schema of the preview tool, as ``tools/list`` sends it to the caller."""
+    response = post_mcp(client, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert response.status_code == 200, response.text
+    tools = {tool["name"]: tool for tool in response.json()["result"]["tools"]}
+    schema: dict[str, Any] = tools["preview_operation"]["outputSchema"]
+    return schema
+
+
 @_DOORS
 @_KINDS
 @pytest.mark.parametrize("case", list(_CASES))
@@ -219,12 +245,22 @@ async def test_the_preview_and_the_call_give_one_answer(
     case: str,
 ) -> None:
     op_id, params, expected = _CASES[case]
+    _Caller.operator = _as(kind)
+    # What a client checks the answer of the preview tool against.
+    listed_schema = _listed_preview_schema(client) if door == "mcp" else None
     _Caller.operator = await _prepare(case, _as(kind), valkey, monkeypatch)
     sent = {**params, "reveal_secret": True}
     counters = _limit_counters(valkey)
 
     preview = _send(client, door, "preview", op_id, sent)
 
+    if listed_schema is not None:
+        jsonschema.validate(
+            instance=preview,
+            schema=listed_schema,
+            cls=jsonschema.Draft202012Validator,
+            format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER,
+        )
     # A preview writes nothing and uses up nothing: it is not counted by the
     # per-minute limit and takes no slot. It shows no request and no value.
     assert await _audit_rows(op_id) == 0
@@ -254,3 +290,82 @@ async def test_the_preview_and_the_call_give_one_answer(
     if case == "reveal-refused":
         agent = kind is PrincipalKind.AGENT
         assert _answer(call)[2] == ("agent_reveal_refused" if agent else "reveal_console_only")
+
+
+#: An operation with a number param and a param that makes each call wait when it is set.
+_WAIT_OP: Final[str] = "vault.app.restart"
+
+#: Each case: the op, the wrong params that stop the call first, and the same
+#: params repaired. The repaired call with ``reveal_secret`` waits for approval.
+_PAGE_CASES: Final[dict[str, tuple[str, dict[str, Any], dict[str, Any]]]] = {
+    "the-reveal-makes-the-call-wait": (READ_OP, {}, {"path": "app/db"}),
+    "a-param-makes-the-call-wait": (
+        _WAIT_OP,
+        {"force": True, "count": "not a number"},
+        {"force": True, "count": 1},
+    ),
+}
+
+
+async def _store_as_a_plain_read(op_id: str) -> None:
+    """Store the row of *op_id* at the level of a plain read: ``safe``, no approval.
+
+    A call without ``reveal_secret`` then runs at once. Only the rule of a
+    reveal makes the call with the flag wait.
+    """
+    async with get_sessionmaker()() as session, session.begin():
+        await session.execute(
+            update(EndpointDescriptor)
+            .where(EndpointDescriptor.op_id == op_id)
+            .values(safety_level="safe", requires_approval=False)
+        )
+    reset_dispatcher_caches()
+
+
+@pytest.mark.parametrize("case", list(_PAGE_CASES))
+@pytest.mark.usefixtures("reads")
+async def test_a_stopped_preview_from_the_operations_page_says_that_the_call_waits(
+    valkey: _Valkey, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Wrong params stop a reveal on the Operations page. Its preview says that the call waits.
+
+    The page's reveal is not refused. The preview shows the params error of
+    the call, and beside it the level and the wait the call gets once the
+    params are right: the same fields the preview of the repaired call shows.
+    Without the flag, or without the marked param, the same call runs at once.
+    """
+    op_id, wrong, repaired = _PAGE_CASES[case]
+    await _register(_WAIT_OP, {"force": {"type": "boolean"}, "count": {"type": "integer"}})
+    monkeypatch.setitem(op_classes._WAIT_WHEN_SET, _WAIT_OP, frozenset({"force"}))
+    await _store_as_a_plain_read(READ_OP)
+    in_console = _PERSON.model_copy(update={"web_session": True})
+    plain = {key: value for key, value in repaired.items() if key != "force"}
+    runs_at_once = await preview_operation(
+        in_console, {"connector_id": CONNECTOR_ID, "op_id": op_id, "params": plain}
+    )
+    assert runs_at_once["requires_approval"] is False, runs_at_once
+    assert runs_at_once["policy_verdict"] == "auto-execute"
+
+    def _arguments(params: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "connector_id": CONNECTOR_ID,
+            "op_id": op_id,
+            "params": {**params, "reveal_secret": True},
+        }
+
+    preview = await preview_operation(in_console, _arguments(wrong), console_value_page=True)
+    call = await call_operation(in_console, _arguments(wrong), console_value_page=True)
+
+    assert (preview["status"], call["status"]) == ("error", "error"), (preview, call)
+    assert preview["extras"]["error_code"] == call["extras"]["error_code"] == "invalid_params"
+    assert preview["extras"]["validation_errors"] == call["extras"]["validation_errors"]
+    assert preview["requires_approval"] is True
+    assert preview["policy_verdict"] == "needs-approval"
+
+    good = await preview_operation(in_console, _arguments(repaired), console_value_page=True)
+    waited = await call_operation(in_console, _arguments(repaired), console_value_page=True)
+
+    assert waited["status"] == "awaiting_approval", waited
+    for field in ("safety_level", "requires_approval", "policy_verdict", "policy_reason"):
+        assert preview[field] == good[field], field
+    assert SECRET_VALUE not in str(preview)

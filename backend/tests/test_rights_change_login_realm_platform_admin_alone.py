@@ -37,6 +37,7 @@ from meho_backplane.operations._lookup import lookup_descriptor
 from meho_backplane.operations._validate import compute_params_hash, policy_gate
 from meho_backplane.operations.approval_queue import (
     ApprovalRoleFloorError,
+    ApprovePolicy,
     approve_request,
     create_pending_request,
 )
@@ -230,7 +231,7 @@ async def test_a_platform_admin_approves_their_own_request_from_the_console(
     request_id = await _park(write, _login())
     row = await _row(request_id)
     assert (row.proposed_effect or {})[ASKED_IN_WEB_CONSOLE] is True
-    assert approve_right(_login(), row).may_approve is True
+    assert approve_right(_login(), row, policy=ApprovePolicy()).may_approve is True
 
     await _approve(request_id, _login())
 
@@ -266,7 +267,9 @@ async def test_a_request_asked_with_a_token_is_never_approved_by_the_login_that_
     with pytest.raises(ApprovalRoleFloorError) as exc:
         await _approve(request_id, _login())
     assert "with a token" in exc.value.reason_text
-    assert approve_right(_login(), await _row(request_id)).may_approve is False
+    assert (
+        approve_right(_login(), await _row(request_id), policy=ApprovePolicy()).may_approve is False
+    )
     assert (await _row(request_id)).status == ApprovalRequestStatus.PENDING.value
 
     await _approve(request_id, _login("platform-admin-b"))

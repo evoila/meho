@@ -11,14 +11,17 @@
 
   "May I approve this?" sign (#1401, #3329)
     A pending request shows whether this person may approve it and why not
-    (``approve_right``, the same service checks as the approve). The
+    (``approve_right``, the function the approve and the reject ask). The
     **Approve** button is disabled (read-only) when the answer is no
     (``approve_blocked``); its ``aria-label`` carries the reason. An own
     change the person may not approve (``self_approval_blocked``) gets a
-    note that says who may approve it and where to ask. **Deny** stays enabled (withdrawing your
-    own request is not an escalation). The button state is UX only -- the
-    BFF re-checks server-side and 403s a forged approve, surfaced via
-    ``error_*``.
+    note that says who may approve it and where to ask. The server asks the
+    same checks for a reject as for an approve, so when the answer is no
+    the window shows no **Deny** button and no Deny confirm, and the note
+    says so (``data-deny-right="no"``). The person who asked reads how to
+    take the request back (``own_request``). The button state is UX only --
+    the BFF re-checks server-side and 403s a forged approve or reject,
+    surfaced via ``error_*``.
 
   CSRF (#1693 / #1754)
     Each decision is its own ``<form>`` carrying its OWN ``hx-headers``
@@ -112,9 +115,13 @@
                              true when nothing resolved.
     approve_right         -- ApproveRight (#3329): may_approve / reason / message /
                              self_approval -- whether this person may approve
-    approve_blocked       -- bool: the person may not approve; disable Approve
+    approve_blocked       -- bool: the person may not approve, and so may not
+                             reject; disable Approve and leave out Deny
+    own_request           -- bool: the person asked for this request (they
+                             can withdraw it)
     self_approval_blocked -- bool: the person may not approve their own change
-    self_approval_error   -- bool: the failed decision was a self-approval 403 —
+    self_approval_error   -- bool: the failed decision was a 403 for the
+                             person's own request (an approve or a reject) —
                              render the own-change banner, not the bare error
     fresh_sign_in_error   -- bool: the approve was refused because the session's
                              sign-in is too old, did not ask for the password, or
@@ -178,17 +185,29 @@
       </button>
     </div>
 
+    {#- A person who may not approve a request may not deny it: the server
+        asks the same checks for both. These two sentences say so, and tell
+        the person who asked how to take the request back. -#}
+    {% macro no_deny_sentence() -%}
+      <span data-deny-right="no">Deny follows the same checks as Approve, so you cannot deny this request either.</span>
+      {% if own_request %}
+        <span data-withdraw-hint>You asked for this request. To take it back, run <span class="font-mono">meho approvals withdraw {{ request.id }}</span>.</span>
+      {% endif %}
+    {%- endmacro %}
+
     {% if error_status %}
-      {# A recoverable decision failure (self-approval 403, already-decided
-         409, role 403) re-rendered this modal with the typed banner. #}
+      {# A recoverable decision failure (a refused own request 403,
+         already-decided 409, role 403) re-rendered this modal with the typed
+         banner. #}
       {% if self_approval_error %}
-        {# A refused self-approval: the text says who may approve the change
-           and where to ask. Warning, not error: another person can approve. #}
+        {# A refused approve or reject of the person's own request: the text
+           says who may decide and where to ask. Warning, not error: another
+           person can decide. #}
         <div class="alert alert-warning mt-4 items-start" role="alert" aria-live="assertive">
           <div class="text-sm">
-            <h4 class="font-semibold">You cannot approve your own request</h4>
+            <h4 class="font-semibold">You cannot approve or deny your own request</h4>
             <p class="mt-1 text-muted">
-              {{ error_message }} You may still deny it.
+              {{ error_message }} {{ no_deny_sentence() }}
             </p>
             {% if error_hint %}
               <p class="mt-1 text-muted" data-testid="approval-refusal-hint">{{ error_hint }}</p>
@@ -1027,16 +1046,16 @@
           requester. The text says who may approve the change and where to
           ask. Suppressed when the post-403 banner above already says it. -#}
       <div class="mt-3 rounded-box border border-base-300 bg-base-200/40 p-3 text-sm" role="note" data-approve-right="no" data-approve-reason="{{ approve_right.reason }}">
-        <h4 class="font-semibold">You requested this — you cannot approve it</h4>
-        <p class="mt-1 text-muted">{{ approve_right.message }}</p>
+        <h4 class="font-semibold">You requested this — you cannot approve or deny it</h4>
+        <p class="mt-1 text-muted">{{ approve_right.message }} {{ no_deny_sentence() }}</p>
       </div>
     {% elif request.status == "pending" and approve_blocked and not error_status %}
       {#- #3329: the person may not approve this request (wrong group, a role
           too low for the operation, no approvals access). The text is the one
-          the approve shows when it refuses. -#}
+          the approve shows when it refuses: it says who may decide. -#}
       <div class="mt-3 rounded-box border border-base-300 bg-base-200/40 p-3 text-sm" role="note" data-approve-right="no" data-approve-reason="{{ approve_right.reason }}">
-        <h4 class="font-semibold">You cannot approve this request</h4>
-        <p class="mt-1 text-muted">{{ approve_right.message }} You may still deny it.</p>
+        <h4 class="font-semibold">You cannot approve or deny this request</h4>
+        <p class="mt-1 text-muted">{{ approve_right.message }} {{ no_deny_sentence() }}</p>
       </div>
     {% elif request.status == "pending" and not approve_blocked %}
       {#- #3329: the person may approve. For an own change, say that the
@@ -1180,8 +1199,10 @@
       {# Phase 1 -- resting armers. ``type="button"``: the first click only sets
          the Alpine ``armed`` flag; it never posts. A blocked self-approval
          (#1401) Approve stays disabled and carries no armer, so it can never
-         reach an approve confirm state. #}
+         reach an approve confirm state. A person who may not approve may
+         not reject either, so the Deny armer is left out for them. #}
       <div class="flex items-end justify-end gap-2" x-show="armed === ''">
+        {% if not approve_blocked %}
         <button
           type="button"
           class="btn btn-md btn-error btn-outline flex-1 gap-1 sm:btn-sm sm:flex-none"
@@ -1191,6 +1212,7 @@
           {{ icon("ban", class="size-4") }}
           Deny
         </button>
+        {% endif %}
         {% if approve_needs_sign_in and not approve_blocked %}
         {# The sign-in is too old for an approval: the Approve button is the
            link to a new sign-in. The POST checks the sign-in again anyway. #}
@@ -1217,7 +1239,9 @@
 
       {# Phase 2 -- armed Deny confirm. Only the Confirm button posts; it carries
          the CSRF header echo, the shared reason, and the double-fire guard,
-         exactly as the single-click form did before. #}
+         exactly as the single-click form did before. NOT rendered when the
+         person may not reject: there is no armer above and no form here. #}
+      {% if not approve_blocked %}
       <div x-show="armed === 'reject'" x-cloak class="flex flex-col items-stretch gap-2">
         <p class="text-xs text-muted [overflow-wrap:anywhere]" data-approval-confirm="reject">
           This denial is terminal &mdash; the requester must re-file to try again.
@@ -1241,6 +1265,7 @@
           </form>
         </div>
       </div>
+      {% endif %}
 
       {# Phase 2 -- armed Approve confirm. NOT rendered when the person may not
          approve (#1401, #3329): with no approve armer above and no confirm block

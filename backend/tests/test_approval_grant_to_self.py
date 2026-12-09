@@ -35,6 +35,7 @@ from meho_backplane.operations._preview import PreviewContext, build_proposed_ef
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import (
     ApprovalRoleFloorError,
+    ApprovePolicy,
     approve_request,
     create_pending_request,
     refuse_resume_if_preview_changed,
@@ -433,9 +434,13 @@ async def test_the_approve_right_read_shows_the_same_answer() -> None:
     request_id = await _park(params, _grant())
     request = await _row(request_id)
 
-    in_console = approve_right(_person(_USER, platform_admin=True), request)
-    with_token = approve_right(_person(_USER, platform_admin=True, web=False), request)
-    not_admin = approve_right(_person(_USER, role=TenantRole.OPERATOR), request)
+    in_console = approve_right(_person(_USER, platform_admin=True), request, policy=ApprovePolicy())
+    with_token = approve_right(
+        _person(_USER, platform_admin=True, web=False), request, policy=ApprovePolicy()
+    )
+    not_admin = approve_right(
+        _person(_USER, role=TenantRole.OPERATOR), request, policy=ApprovePolicy()
+    )
 
     assert in_console.may_approve is True
     assert with_token.may_approve is False

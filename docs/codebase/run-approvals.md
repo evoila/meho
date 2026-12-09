@@ -340,10 +340,11 @@ Secret or cannot be read. The rule is the one of the standing grants
 
 ## Who may approve the list
 
-`RunApprovalService.approve` asks the one approve rule (`may_approve` in
-`policy/approve_rule.py`) for each entry (`_check_approver_group` in
-`operations/run_approvals.py`), so the person needs the role for the
-highest level in force of the list:
+`RunApprovalService.approve` asks one function, `_check_may_decide` in
+`operations/run_approvals.py`. For each entry it asks the role the
+operation needs, the rule for a change of rights, and the one approve
+rule (`may_approve` in `policy/approve_rule.py`), so the person needs the
+role for the highest level in force of the list:
 
 - **The level in force of an entry.** An entry that names a target
   (`target_id`) is checked with that target, resolved in the tenant of
@@ -367,13 +368,23 @@ highest level in force of the list:
   person behind it (`rights_change_required`).
 
 **Who may turn a pending list down.** `RunApprovalService.revoke` on a
-`pending` list asks the same approve rule before the state changes
-(`_check_approve_rule`): a person who may not approve the list may not
-turn it down, the answer is 403 `approval_group_required: ...`, and the
-list stays pending. An entry whose operation or target MEHO cannot find
-counts as `destructive` here, so a person with the role for that level
-can still turn the list down. Revoking an `approved` list stays open to
-every person with approvals access.
+`pending` list asks the same function as the approve
+(`_check_may_decide`), for every entry, before the state changes: a
+person who may not approve the list may not turn it down, the answer is
+403 (`approval_group_required: ...`, `role_floor_required: ...` or
+`rights_change_required: ...`), and the list stays pending.
+
+Nobody can approve two kinds of list. Such a list can still be turned
+down, by a person with the highest role:
+
+- An entry whose operation or target MEHO cannot find counts as
+  `destructive` here, so a person with the role for that level can turn
+  the list down.
+- A list with a change of rights is turned down only by an admin (an
+  Admin or a Platform Admin), the role that approves a change of rights.
+
+Revoking an `approved` list stays open to every person with approvals
+access.
 
 **When it is asked for.** An entry that names a target is checked with
 that target at the request too. A call that is `destructive` on its named

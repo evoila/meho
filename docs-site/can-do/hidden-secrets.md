@@ -45,16 +45,32 @@ REST and MCP never show a hidden value.
   console. The answer keeps every field. Each secret value is replaced
   by a placeholder, for example `[REDACTED:secret_value]`.
 - **A call with `reveal_secret` outside the web console does not run.**
-  On the command line, over REST or over MCP, such a call gets one
-  sentence with this rule and a link: the address of the web console. A
-  person runs the read there. This holds for every operation, also one
-  that changes something, and also with `async: true`. MEHO makes no
-  approval request for such a call.
-- **An agent login and a service login never get a value.** A service
-  login gets the sentence and the link, for a person to follow. An agent
-  gets a refusal that says to call again without `reveal_secret`, or to
-  ask a person. Automation uses an operation that takes a secret by its
-  place in Vault, so it never holds the value.
+  On the command line, over REST or over MCP, nothing runs, and MEHO
+  makes no approval request. This holds for every operation, also one
+  that changes something. A call that fails an earlier check, for
+  example a wrong parameter, gets the error of that check. For the
+  rest, the answer depends on the call:
+    - **A call that waits for its answer, to an operation that takes
+      the flag, from a person's token or a service login.** The answer
+      says `status: "denied"` with the reason code
+      `reveal_console_only`. It holds one sentence with this rule and
+      the address of the web console. A person runs the read there.
+    - **A call with the flag and `async: true`.** The answer holds no
+      address. REST answers HTTP 422 with the error code
+      `reveal_secret_with_async`. The command line sends its call over
+      REST and gets the same answer. MCP answers with an invalid params
+      error that has the same code as its reason. The text says to send
+      the call again without `reveal_secret`.
+    - **An operation that does not take the flag.** This is an
+      operation that never returns a value, for example
+      `vault.kv.read_hidden`. The answer holds no address. It says
+      `status: "error"` with the error code `invalid_params`.
+- **An agent login and a service login never get a value.** In the
+  first case above, a service login gets the sentence and the address,
+  for a person to follow. An agent gets a refusal with no address. It
+  says to call again without `reveal_secret`, or to ask a person.
+  Automation uses an operation that takes a secret by its place in
+  Vault, so it never holds the value.
 - **The console asks for a fresh sign-in.** In the web console, a person
   asks for the value on the Operations page or the Vault page. The
   console shows the value only when the person signed in again at most
@@ -69,11 +85,12 @@ REST and MCP never show a hidden value.
 - **The risk level decides the wait.** Whether a person must approve
   first follows from the risk level of the call, as for every other
   call. See [Approvals](approvals.md). Approving does not run the
-  operation. The person who asked then opens the value page of the
+  operation, and the approval itself shows no value. Only the person
+  who asked can get the value. That person opens the value page of the
   request, `/ui/secret-values/<id>`, and presses "Show value". The Vault
   page and the approval page link to it. This works once, and only for
   15 minutes after the approval. A second try is refused and shows no
-  value. The person who approved does not see the value.
+  value.
 - **No copy is kept.** MEHO stores no copy of the value. The page with
   the value tells every browser and proxy not to keep it: it says
   `Cache-Control: no-store`.

@@ -355,6 +355,47 @@ class OverlaySettingsTests(PackagingTestCase):
                 )
                 self.assert_usage_error(result, fragment)
 
+    def key_env(self) -> dict[str, str]:
+        key = self.shell.work / "release-cosign.pub"
+        key.write_text("fake public key\n")
+        return {
+            "MEHO_OVERLAY_IMAGE": OVERLAY,
+            "MEHO_OVERLAY_PUBLIC_KEY": str(key),
+            "MEHO_OVERLAY_LICENCE": OVERLAY_LICENCE,
+        }
+
+    def test_an_overlay_can_name_a_public_key_in_place_of_a_signer(self) -> None:
+        env = self.key_env()
+        result = self.shell.run_snippet(
+            self.SHOW + '; printf "%s\\n" "$IMAGE_KEY"',
+            env={"SIGNER_REF": "refs/tags/v0.36.0", **env},
+        )
+
+        self.assertEqual(0, result.returncode, self.output(result))
+        self.assertEqual(
+            [OVERLAY, f"the key in {env['MEHO_OVERLAY_PUBLIC_KEY']}", "", OVERLAY_LICENCE,
+             env["MEHO_OVERLAY_PUBLIC_KEY"]],
+            result.stdout.split("\n")[:5],
+        )  # fmt: skip
+
+    def test_a_public_key_with_a_signer_or_without_its_file_exits_2(self) -> None:
+        env = self.key_env()
+        cases = {
+            "cannot go with MEHO_OVERLAY_SIGNER": {**env, "MEHO_OVERLAY_SIGNER": OVERLAY_SIGNER},
+            "cannot go with MEHO_OVERLAY_SIGNER or MEHO_OVERLAY_OIDC_ISSUER": {
+                **env,
+                "MEHO_OVERLAY_OIDC_ISSUER": GITHUB_ISSUER,
+            },
+            "is not a file": {**env, "MEHO_OVERLAY_PUBLIC_KEY": "/nowhere/key.pub"},
+            "need MEHO_OVERLAY_IMAGE": {"MEHO_OVERLAY_PUBLIC_KEY": env["MEHO_OVERLAY_PUBLIC_KEY"]},
+        }
+        for fragment, case in cases.items():
+            with self.subTest(fragment=fragment):
+                result = self.shell.run_snippet(
+                    "read_image_settings", env={"SIGNER_REF": "refs/tags/v0.36.0", **case}
+                )
+                self.assert_usage_error(result, fragment)
+
     def test_the_script_checks_the_overlay_inputs_before_it_starts(self) -> None:
         cli = self.shell.work / "meho"
         cli.write_text("#!/bin/sh\n")
@@ -421,6 +462,42 @@ class SignatureTests(PackagingTestCase):
         self.assert_fails_once(
             result, f"{OVERLAY}@{MEHO}", f"no valid signature from {OVERLAY_SIGNER}"
         )
+
+    def key_env(self) -> dict[str, str]:
+        key = self.shell.work / "release-cosign.pub"
+        key.write_text("fake public key\n")
+        return {
+            "MEHO_OVERLAY_IMAGE": OVERLAY,
+            "MEHO_OVERLAY_PUBLIC_KEY": str(key),
+            "MEHO_OVERLAY_LICENCE": OVERLAY_LICENCE,
+        }
+
+    def test_an_overlay_signed_with_the_given_key_passes_without_the_log(self) -> None:
+        env = self.key_env()
+        key = env["MEHO_OVERLAY_PUBLIC_KEY"]
+
+        result = self.publish(OVERLAY, f"{OVERLAY}@{MEHO} key:{key} no-tlog\n", env)
+
+        self.assert_succeeds(result)
+        self.assertIn(f"is signed by the key in {key}", result.stdout)
+        self.assertIn(
+            f"cosign verify {OVERLAY}@{MEHO} --key {key} --insecure-ignore-tlog=true",
+            self.shell.calls(),
+        )
+
+    def test_an_overlay_signed_with_another_key_or_keyless_stops_the_build(self) -> None:
+        env = self.key_env()
+        key = env["MEHO_OVERLAY_PUBLIC_KEY"]
+        for case, signers in {
+            "another key": f"{OVERLAY}@{MEHO} key:/other.pub no-tlog\n",
+            "keyless": f"{OVERLAY}@{MEHO} {OVERLAY_SIGNER} {GITHUB_ISSUER}\n",
+        }.items():
+            with self.subTest(case=case):
+                result = self.publish(OVERLAY, signers, env)
+
+                self.assert_fails_once(
+                    result, f"{OVERLAY}@{MEHO}", f"no valid signature from the key in {key}"
+                )
 
     def test_an_overlay_signed_by_the_public_workflow_does_not_pass(self) -> None:
         result = self.publish(

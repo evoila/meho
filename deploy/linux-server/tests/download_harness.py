@@ -80,7 +80,8 @@ STUBS = {
         esac
         """),
     # cosign verify passes only for a line "<reference> <identity> <issuer>"
-    # of cosign_signers. cosign login keeps what it read on stdin.
+    # of cosign_signers; with a key the line is "<reference> key:<file>
+    # no-tlog". cosign login keeps what it read on stdin.
     "cosign": textwrap.dedent("""\
         case "$1" in
           verify)
@@ -89,6 +90,8 @@ STUBS = {
               case "$1" in
                 --certificate-identity) identity=$2; shift 2 ;;
                 --certificate-oidc-issuer) issuer=$2; shift 2 ;;
+                --key) identity="key:$2"; shift 2 ;;
+                --insecure-ignore-tlog=true) issuer=no-tlog; shift ;;
                 *) shift ;;
               esac
             done

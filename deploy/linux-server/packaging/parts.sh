@@ -9,20 +9,23 @@
 # REPO_ROOT, WORK, STAGE, VERSION, CHART_VERSION, IMAGE_TAG, SIGNER_REF,
 # WAIT_SECONDS, CLI_BINARY. This file sets HELM, CHART_DIGEST and
 # IMAGE_DIGEST, and read_image_settings sets IMAGE_REPOSITORY, IMAGE_SIGNER,
-# IMAGE_OIDC_ISSUER and IMAGE_LICENCE (the MEHO image, or an overlay image,
-# and its signer).
+# IMAGE_OIDC_ISSUER, IMAGE_KEY and IMAGE_LICENCE (the MEHO image, or an
+# overlay image, and its signer or the public key it is signed with).
 
 # read_image_settings: the MEHO image and its signer, or the overlay image
 # and its signer. Without MEHO_OVERLAY_IMAGE, the image is
-# ghcr.io/evoila/meho, signed by image.yml of this repository.
+# ghcr.io/evoila/meho, signed by image.yml of this repository. An overlay
+# image is checked either with a keyless signer (MEHO_OVERLAY_SIGNER) or with
+# a public key (MEHO_OVERLAY_PUBLIC_KEY), never with both.
 read_image_settings() {
     IMAGE_REPOSITORY=$MEHO_IMAGE_REPOSITORY
     IMAGE_SIGNER=$SIGNER_PREFIX/image.yml@$SIGNER_REF
     IMAGE_OIDC_ISSUER=$OIDC_ISSUER
+    IMAGE_KEY=""
     IMAGE_LICENCE=""
     if [[ -z ${MEHO_OVERLAY_IMAGE:-} ]]; then
-        [[ -z ${MEHO_OVERLAY_SIGNER:-}${MEHO_OVERLAY_OIDC_ISSUER:-}${MEHO_OVERLAY_LICENCE:-} ]] ||
-            usage_error "MEHO_OVERLAY_SIGNER, MEHO_OVERLAY_OIDC_ISSUER and MEHO_OVERLAY_LICENCE need MEHO_OVERLAY_IMAGE."
+        [[ -z ${MEHO_OVERLAY_SIGNER:-}${MEHO_OVERLAY_OIDC_ISSUER:-}${MEHO_OVERLAY_PUBLIC_KEY:-}${MEHO_OVERLAY_LICENCE:-} ]] ||
+            usage_error "MEHO_OVERLAY_SIGNER, MEHO_OVERLAY_OIDC_ISSUER, MEHO_OVERLAY_PUBLIC_KEY and MEHO_OVERLAY_LICENCE need MEHO_OVERLAY_IMAGE."
         return 0
     fi
     local normal licences source file
@@ -30,8 +33,15 @@ read_image_settings() {
     # A repository without a tag reads as <repository>:latest.
     [[ $normal == "$MEHO_OVERLAY_IMAGE latest -" ]] ||
         usage_error "MEHO_OVERLAY_IMAGE must be an image repository with its registry and without a tag, like registry.example.com/team/meho-overlay."
-    [[ -n ${MEHO_OVERLAY_SIGNER:-} ]] ||
-        usage_error "MEHO_OVERLAY_SIGNER must name the cosign identity that signed $MEHO_OVERLAY_IMAGE."
+    if [[ -n ${MEHO_OVERLAY_PUBLIC_KEY:-} ]]; then
+        [[ -z ${MEHO_OVERLAY_SIGNER:-}${MEHO_OVERLAY_OIDC_ISSUER:-} ]] ||
+            usage_error "MEHO_OVERLAY_PUBLIC_KEY cannot go with MEHO_OVERLAY_SIGNER or MEHO_OVERLAY_OIDC_ISSUER: give one way to check the signature."
+        [[ -f $MEHO_OVERLAY_PUBLIC_KEY ]] ||
+            usage_error "MEHO_OVERLAY_PUBLIC_KEY must name the file of the cosign public key; $MEHO_OVERLAY_PUBLIC_KEY is not a file."
+    else
+        [[ -n ${MEHO_OVERLAY_SIGNER:-} ]] ||
+            usage_error "MEHO_OVERLAY_SIGNER must name the cosign identity that signed $MEHO_OVERLAY_IMAGE (or give MEHO_OVERLAY_PUBLIC_KEY)."
+    fi
     read -r licences source <<<"${MEHO_OVERLAY_LICENCE:-}"
     [[ -n $licences && -n $source ]] ||
         usage_error "MEHO_OVERLAY_LICENCE must be \"<licence files> <source>\", like the lines of packaging/image-sources.txt."
@@ -40,8 +50,14 @@ read_image_settings() {
             usage_error "MEHO_OVERLAY_LICENCE names $file, which is not in LICENSES/ of the download."
     done
     IMAGE_REPOSITORY=$MEHO_OVERLAY_IMAGE
-    IMAGE_SIGNER=$MEHO_OVERLAY_SIGNER
+    IMAGE_SIGNER=${MEHO_OVERLAY_SIGNER:-}
     IMAGE_OIDC_ISSUER=${MEHO_OVERLAY_OIDC_ISSUER:-$OIDC_ISSUER}
+    if [[ -n ${MEHO_OVERLAY_PUBLIC_KEY:-} ]]; then
+        IMAGE_KEY=$MEHO_OVERLAY_PUBLIC_KEY
+        # For the messages: "signed by the key in <file>".
+        IMAGE_SIGNER="the key in $IMAGE_KEY"
+        IMAGE_OIDC_ISSUER=""
+    fi
     IMAGE_LICENCE="$licences $source"
 }
 
@@ -117,6 +133,14 @@ published() {
     PUBLISH_STATE="the chart $MEHO_CHART_REPOSITORY@$CHART_DIGEST has no valid signature from chart.yml@$SIGNER_REF"
     cosign_verify "$MEHO_CHART_REPOSITORY@$CHART_DIGEST" "$SIGNER_PREFIX/chart.yml@$SIGNER_REF" "$OIDC_ISSUER" ||
         return 1
+    if [[ -n ${IMAGE_KEY:-} ]]; then
+        PUBLISH_STATE="the image $IMAGE_REPOSITORY@$IMAGE_DIGEST has no valid signature from $IMAGE_SIGNER"
+        # A key signature has no entry in the public transparency log, so
+        # cosign must not look for one.
+        cosign verify "$IMAGE_REPOSITORY@$IMAGE_DIGEST" --key "$IMAGE_KEY" --insecure-ignore-tlog=true \
+            >/dev/null 2>"$WORK/cosign.log" || return 1
+        return 0
+    fi
     PUBLISH_STATE="the image $IMAGE_REPOSITORY@$IMAGE_DIGEST has no valid signature from $IMAGE_SIGNER (OIDC issuer $IMAGE_OIDC_ISSUER)"
     cosign_verify "$IMAGE_REPOSITORY@$IMAGE_DIGEST" "$IMAGE_SIGNER" "$IMAGE_OIDC_ISSUER" || return 1
 }

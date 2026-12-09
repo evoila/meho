@@ -56,10 +56,14 @@ An overlay image instead of ghcr.io/evoila/meho (all empty by default):
   MEHO_OVERLAY_IMAGE       The image repository, for example
                            registry.example.com/team/meho-overlay. Its tag
                            is MEHO_IMAGE_TAG.
-  MEHO_OVERLAY_SIGNER      Required with an overlay. The cosign certificate
-                           identity that signed it. No other signer passes.
+  MEHO_OVERLAY_SIGNER      The cosign certificate identity that signed it.
+                           No other signer passes.
   MEHO_OVERLAY_OIDC_ISSUER The OIDC issuer of that identity. Default:
                            https://token.actions.githubusercontent.com.
+  MEHO_OVERLAY_PUBLIC_KEY  In place of the two above, for an image signed
+                           with a key: the file of the cosign public key.
+                           The signature has no transparency log entry.
+                           An overlay needs MEHO_OVERLAY_SIGNER or this.
   MEHO_OVERLAY_LICENCE     Required with an overlay. Its line for
                            LICENSES/README.txt: "<licence files> <source>",
                            in the format of packaging/image-sources.txt.

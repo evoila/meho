@@ -16,10 +16,11 @@ import (
 // approveRightsHelp is the part of `meho approvals approve --help` that
 // explains who may approve (#3329). The server decides; the CLI only
 // shows its answer.
-const approveRightsHelp = "Who may approve: a MEHO-Admin may " +
-	"approve their own change. Then approve prints a self-approval line, and the audit " +
-	"log records the self-approval. Another person's dangerous or " +
-	"destructive change needs a MEHO-Admin. MEHO " +
+const approveRightsHelp = "Who may approve: an Operator approves up to dangerous, " +
+	"also their own change. An Admin and a Platform Admin approve every level. " +
+	"A stricter stored policy can ask for a higher role. When you approve your own " +
+	"change, approve prints a self-approval line, and the audit " +
+	"log records the self-approval. MEHO " +
 	"refuses an approval you may not make (403); approve then prints " +
 	"MEHO's reason as it is. meho approvals list and show say for each " +
 	"request whether you may approve it. " + approveWebHint

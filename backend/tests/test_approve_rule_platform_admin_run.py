@@ -31,16 +31,25 @@ from meho_backplane.policy.service import build_plan
 from . import _install_limits_helpers as h
 from ._agent_rules_helpers import FILE_NO_RULES, stored_tenant
 from ._install_limits_helpers import (
-    client_fixture,  # noqa: F401
-    embedding_fixture,  # noqa: F401
-    switch_on_fixture,  # noqa: F401
+    client_fixture,
+    embedding_fixture,
+    switch_on_fixture,
 )
 from ._oidc_jwt_helpers import make_rsa_keypair, mock_discovery_and_jwks, public_jwks
 from ._targets_helpers import (
-    _empty_connector_registry,  # noqa: F401
-    _isolated_jwks_cache,  # noqa: F401
-    _settings_env,  # noqa: F401
+    _empty_connector_registry,
+    _isolated_jwks_cache,
+    _settings_env,
 )
+
+__all__ = [
+    "_empty_connector_registry",
+    "_isolated_jwks_cache",
+    "_settings_env",
+    "client_fixture",
+    "embedding_fixture",
+    "switch_on_fixture",
+]
 
 
 def _tenant_admin_with_a_token() -> Operator:
@@ -50,7 +59,7 @@ def _tenant_admin_with_a_token() -> Operator:
         tenant_id=h.TENANT,
         tenant_role=TenantRole.TENANT_ADMIN,
         principal_kind=PrincipalKind.USER,
-        raw_jwt="header.payload.signature",
+        raw_jwt="<test-raw-jwt>",
     )
 
 

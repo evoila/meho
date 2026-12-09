@@ -141,6 +141,41 @@ async def test_the_card_names_the_call_that_its_target_makes_destructive() -> No
     assert "destructive" in (after.entries_that_wait or [])[0].reason
 
 
+_OPEN_RIGHTS_OP = "POST:/vcenter/vm/{vm}/permissions-open"
+
+
+@pytest.mark.asyncio
+async def test_the_card_names_a_call_that_leaves_out_a_fact_and_its_target_raises() -> None:
+    """An entry that leaves out a fact is checked at its level in force on its target too."""
+    async with get_sessionmaker()() as session:
+        session.add(
+            EndpointDescriptor(
+                product="vmware",
+                version="9.0",
+                impl_id="vmware-rest",
+                op_id=_OPEN_RIGHTS_OP,
+                method="POST",
+                source_kind="typed",
+                safety_level="caution",
+                requires_approval=True,
+                parameter_schema={},
+                tenant_id=None,
+                **{**confirmed_facts("POST"), "changes_rights": None},
+            )
+        )
+        await session.commit()
+    target = await _target("rights-box-05")
+    service = RunApprovalService()
+    entry = RunApprovalEntry(connector_id=_CONNECTOR, op_id=_OPEN_RIGHTS_OP, target_id=target.id)
+    read = await service.request(_operator(), _ask(entry))
+    await _mark_high_risk(target)
+
+    after = await service.get(read.tenant_id, read.id)
+
+    assert [note.op_id for note in after.entries_that_wait or []] == [_OPEN_RIGHTS_OP]
+    assert "destructive" in (after.entries_that_wait or [])[0].reason
+
+
 @pytest.mark.asyncio
 async def test_an_operator_may_not_turn_down_a_pending_run_that_needs_an_admin() -> None:
     await _seed_rights_op()

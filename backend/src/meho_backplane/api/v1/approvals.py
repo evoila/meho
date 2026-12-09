@@ -228,8 +228,14 @@ router = APIRouter(prefix="/api/v1/approvals", tags=["approvals"])
 _require_approvals_access = Depends(require_approvals_access)
 
 
-def _require_human_approver(operator: Operator = Depends(verify_jwt_and_bind)) -> Operator:
-    """Refuse a machine login on a decision route; the answer names the fixed rule."""
+async def _require_human_approver(operator: Operator = Depends(verify_jwt_and_bind)) -> Operator:
+    """Refuse a machine login on a decision route; the answer names the fixed rule.
+
+    The audit row of the refused attempt names that rule as ``approval_rule``.
+    An ``async def``, so the key reaches the audit row.
+    """
+    if not is_human_principal(operator):
+        structlog.contextvars.bind_contextvars(audit_approval_rule=NonHumanApprovalError.rule)
     ensure_human_principal(
         operator,
         remediation=f"{HUMAN_ONLY_REST_REMEDIATION} Rule: {NonHumanApprovalError.rule}.",

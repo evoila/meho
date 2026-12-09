@@ -67,14 +67,20 @@ async def wait_notes(
             op_id=entry.op_id,
         )
         stored_class = getattr(descriptor, "op_class", None) if descriptor is not None else None
-        if descriptor is not None and not leaves_out_a_fact(descriptor):
-            # With the target the entry names, so its "high risk" mark counts.
+        reason = None
+        if descriptor is not None:
+            # The level in force on the target the entry names, so its "high
+            # risk" mark counts, also for an entry that leaves out a fact.
             target = await _named_target(tenant_id, entry)
             reason = await cover_refusal_by_level(
                 tenant_id, entry.op_id, descriptor, target, cover="run approval"
-            ) or _reveal_note(entry.op_id, stored_class)
-        else:
-            reason = _wait_reason(entry.op_id, stored_class)
+            )
+        if reason is None:
+            reason = (
+                _reveal_note(entry.op_id, stored_class)
+                if descriptor is not None and not leaves_out_a_fact(descriptor)
+                else _wait_reason(entry.op_id, stored_class)
+            )
         if reason is None:
             continue
         notes.append(

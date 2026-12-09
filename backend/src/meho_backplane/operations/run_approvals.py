@@ -436,6 +436,17 @@ async def _check_approve_rule(
             )
 
 
+def _check_role_floors(operator: Operator, row: RunApproval) -> None:
+    """Refuse the list when *operator* is below the role floor of one of its entries.
+
+    The approve and the turn-down of a pending list both ask it.
+    """
+    for entry in row.entries:
+        denial = role_floor_denial(str(entry["op_id"]), operator.effective_tenant_role)
+        if denial is not None:
+            raise RunApprovalRoleFloorError(f"role_floor_required: {denial}")
+
+
 async def _load(
     session: AsyncSession, tenant_id: uuid.UUID, run_approval_id: uuid.UUID
 ) -> RunApproval:
@@ -613,10 +624,7 @@ class RunApprovalService:
                 raise RunApprovalConflictError(
                     f"run approval {row.id} is {status}; only a pending one can be approved"
                 )
-            for entry in row.entries:
-                denial = role_floor_denial(str(entry["op_id"]), operator.effective_tenant_role)
-                if denial is not None:
-                    raise RunApprovalRoleFloorError(f"role_floor_required: {denial}")
+            _check_role_floors(operator, row)
             await _check_approver_group(session, operator, row)
             row.approved_at = now
             row.approved_by_sub = operator.sub
@@ -648,6 +656,7 @@ class RunApprovalService:
             if status not in ("pending", "approved"):
                 raise RunApprovalConflictError(f"run approval {row.id} is already {status}")
             if status == "pending":
+                _check_role_floors(operator, row)
                 await _check_approve_rule(session, operator, row, decision="turn down")
             row.revoked_at = now
             row.revoked_by_sub = operator.sub

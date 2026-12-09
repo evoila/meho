@@ -2932,6 +2932,7 @@ async def reject_request(
     policy = await load_approve_policy(operator.tenant_id, session)
     with refusal_rule_on_audit_row():
         _check_approve_rule(operator, request, policy, decision="reject")
+        _check_approver_role_floor(operator, request)
     delegation = parse_delegation(reason)
     _check_delegated_allowed(delegation, request=request, operator=operator, decision="rejected")
 

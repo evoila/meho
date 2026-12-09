@@ -18,8 +18,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 import respx
@@ -38,11 +39,7 @@ from meho_backplane.operations._preview import (
 )
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations.approval_queue import ApprovePolicy, NonHumanApprovalError
-from meho_backplane.operations.approval_rights import (
-    ApproveRight,
-    ApproveRightReason,
-    approve_right,
-)
+from meho_backplane.operations.approval_rights import approve_right
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.operations.grant_approval import register_rights_change_op
 from meho_backplane.operations.typed_register import register_typed_operation
@@ -376,22 +373,24 @@ async def test_the_part_asks_the_approve_rule_at_the_level_in_force(
 async def test_the_check_finds_a_part_that_differs_from_the_approve(
     client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """When the part gives another answer than the approve, the comparison above fails."""
-    switches(monkeypatch, CUSTOM_POLICY="true", APPROVAL_ALLOW_SELF_APPROVAL="false")
+    """When the part gives another answer than the approve, the comparison above fails.
+
+    Both answers are real. The part comes from a call made with no stored
+    policy: an Operator may approve their own ``dangerous`` call. The approve
+    comes from the same call after the tenant stored an entry that asks for
+    an Admin at ``dangerous``: the approve rule refuses the Operator.
+    """
+    switches(monkeypatch, CUSTOM_POLICY="true")
     await register_levels(embedding)
-    key = make_rsa_keypair("kid-ownappr-broken")
-    refused = ApproveRight(
-        may_approve=False, reason=ApproveRightReason.WRONG_GROUP, rule=None, message="forced"
-    )
-    with (
-        patch(
-            "meho_backplane.policy.explain_own_approval.approve_right_any_status",
-            return_value=refused,
-        ),
-        respx.mock as r,
-    ):
+    key = make_rsa_keypair("kid-ownappr-differs")
+    with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
-        rows = await _rows(client, key, (OPERATOR_TOKEN,), (op("caution"),))
-    assert any(
-        "Operator, token / demo.vm.caution: web" in line for row in rows for line in agrees(row)
-    )
+        (before,) = await _rows(client, key, (OPERATOR_TOKEN,), (op("dangerous"),))
+        await _store_stricter_dangerous()
+        (after,) = await _rows(client, key, (OPERATOR_TOKEN,), (op("dangerous"),))
+    assert agrees(before) == []
+    assert agrees(after) == []
+    assert before.own is not None and before.own["web"]
+    assert not after.done["web"].accepted
+    mixed = replace(after, own=before.own)
+    assert any("Operator, token / demo.vm.dangerous: web" in line for line in agrees(mixed))

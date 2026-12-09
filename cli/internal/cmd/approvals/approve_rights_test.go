@@ -269,7 +269,7 @@ func TestSelfApprovalLineNeedsTheServerAnswer(t *testing.T) {
 
 // TestApproveHelpExplainsWhoMayApprove checks the --help texts.
 func TestApproveHelpExplainsWhoMayApprove(t *testing.T) {
-	for _, want := range []string{"a MEHO-Admin may approve their own change", "self-approval line", approveWebHint} {
+	for _, want := range []string{"an Operator approves up to dangerous", "An Admin and a Platform Admin approve every level", "self-approval line", approveWebHint} {
 		if !strings.Contains(newApproveCmd().Long, want) {
 			t.Errorf("approve --help is missing %q", want)
 		}

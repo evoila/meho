@@ -222,6 +222,10 @@ def test_a_machine_login_never_approves() -> None:
         )
     assert response.status_code == 403, response.text
     assert status_of(request_id) == "pending"
+    assert decision_row(request_id) is None
+    attempt = attempt_row(request_id, "rest")
+    assert attempt is not None
+    assert attempt.payload["approval_rule"] == "floor:agent_never_approves"
 
 
 @pytest.mark.usefixtures("env")
@@ -301,7 +305,7 @@ def test_a_reader_with_the_approver_flag_approves_nothing() -> None:
     request_id = _request("safe", "other_person")
     reader = Operator(
         sub=APPROVER,
-        raw_jwt=".".join(("header", "payload", "signature")),
+        raw_jwt="<test-raw-jwt>",
         tenant_id=TENANT,
         tenant_role=TenantRole.READ_ONLY,
         principal_kind=PrincipalKind.USER,

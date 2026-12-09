@@ -1178,7 +1178,6 @@ async def test_mcp_edit_tool_reports_an_unknown_risk_level_and_nothing_waits(
     field, and nothing waits. The same call with a known level waits.
     """
     from meho_backplane.mcp.handlers import handle_tools_call
-    from meho_backplane.mcp.tools import connector_admin  # noqa: F401  (registers the tool)
 
     await _register_for_rest(embedding)
     admin = _operator(uuid.uuid4(), platform_admin=True, auth_time=int(time.time())).model_copy(

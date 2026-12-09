@@ -47,7 +47,7 @@ func addApprovalLevelCheck(r *doctorReport, h *api.HealthResponse) {
 		warning = *a.SignInLevelWarning
 	}
 	r.add(authed(approvalLevelCheckName, doctorWarn, "", warning,
-		"fix the approval sign-in line above, or set APPROVAL_SIGN_IN_LEVEL "+
+		"fix the approval sign-in line above, or set APPROVAL_SIGN_IN_LEVEL (chart config.approvalSignInLevel) "+
 			"to auto or required; see "+approvalFlowDocs))
 }
 

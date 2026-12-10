@@ -3511,8 +3511,16 @@ passwords. This guide adds a new tenant to a running MEHO and lets its
 first people log in.</p>
 <div class="admonition warning">
 <p class="admonition-title">Each step waits for approval</p>
-<p>Every step that changes a Keycloak group or user runs at the
-<strong>dangerous</strong> risk level, so each one waits for approval.</p>
+<p>Every step that changes a Keycloak group or user is registered at
+the <strong>dangerous</strong> risk level, so each one waits for approval.</p>
+<p>A Keycloak target and a Vault target are <strong>high risk</strong> in MEHO: they
+are, or can be, MEHO's own login system and secret store. On a
+high-risk target MEHO raises a change of rights and a credential
+write to the <strong>destructive</strong> risk level. So the Keycloak steps and the
+Vault steps of this guide wait for a person, and only an <strong>Admin</strong>
+(<code>tenant_admin</code>) or a <strong>Platform Admin</strong> approves them. An Operator
+cannot approve them. The approval request says why:
+"Raised: the target is high risk".</p>
 <p>Two kinds of step get different approvers:</p>
 <ul>
 <li><strong>Create a group</strong> (Step 2): a MEHO-Admin
@@ -3537,9 +3545,10 @@ No setup below changes that.</p>
   interface.</li>
 <li><strong>A second person</strong> in your current tenant (an admin) approves it.</li>
 </ul>
-<p>The group operations stay at the dangerous risk level (decision
-record:
-<a href="https://github.com/evoila/meho/blob/main/docs/decisions/2026-10-28-tenant-groups-stay-dangerous.md">tenant groups stay at the dangerous risk level</a>).</p>
+<p>The group operations stay registered at the dangerous risk level
+(decision record:
+<a href="https://github.com/evoila/meho/blob/main/docs/decisions/2026-10-28-tenant-groups-stay-dangerous.md">tenant groups stay at the dangerous risk level</a>).
+The raise comes from the target, not from the operation.</p>
 </div>
 <h2 id="how-a-person-gets-a-tenant">How a person gets a tenant<a class="headerlink" href="#how-a-person-gets-a-tenant" title="Permanent link">&para;</a></h2>
 <p>MEHO has no "create tenant" command. A tenant is only a UUID in the
@@ -3578,7 +3587,8 @@ each change is approved and stored in the audit log.</p>
 <li>For the group step: a second person who can approve, unless you
   approve it yourself as in the box above. For the user and group
   member steps: an admin who is not the person who asked (in MEHO's own
-  login realm, a platform admin). Step 8 needs
+  login realm, a platform admin). For the Vault steps (Step 6): an
+  admin. Step 8 needs
   a <code>tenant_admin</code> approver in the new tenant too, because an approval
   belongs to one tenant. Step 8 explains the choices.</li>
 <li>This guide gives each person one tenant. For a person who works in
@@ -3651,7 +3661,8 @@ v0.39.0 on) sends that list, and MEHO then takes the tenant from the
 meho<span class="w"> </span>keycloak<span class="w"> </span>user<span class="w"> </span>create<span class="w"> </span>--target<span class="w"> </span>keycloak-main<span class="w"> </span>-f<span class="w"> </span>alice.json<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--password-secret-ref<span class="w"> </span>&lt;vault-path-of-the-password&gt;<span class="w"> </span>--temporary
 </code></pre></div>
-<p>This step waits for approval too (risk level <code>dangerous</code>). Creating a
+<p>This step waits for approval too (registered at <code>dangerous</code>, raised to
+<code>destructive</code> on the Keycloak target). Creating a
 user is a change of rights, so an admin (a tenant admin or a platform
 admin) approves it with a click in the web console. In MEHO's own login
 realm only a platform admin approves it. See
@@ -3681,8 +3692,11 @@ Vault permission error.</p>
 <a href="https://github.com/evoila/meho/blob/main/docs/cross-repo/connector-vault-tenant-policy.md">per-tenant Vault policies</a>.
 The steps below run that recipe through MEHO's Vault operations, so each
 write is approved and stored in the audit log. <code>vault-main</code> is your
-Vault target. Every identity write runs at the <strong>dangerous</strong> risk level,
-so the second person approves each one.</p>
+Vault target. Every identity write and every policy write is registered
+at the <strong>dangerous</strong> risk level. A Vault target is MEHO's own secret
+store, so it is high risk, and MEHO raises each of these writes to
+<strong>destructive</strong>: an Admin or a Platform Admin approves each one. An
+Operator cannot.</p>
 <ol>
 <li><strong>Check that the three shared policies exist.</strong> They are written
    once per site and shared by every tenant:</li>
@@ -3836,6 +3850,8 @@ on the write means the identity metadata or the group from Step 6 is
 missing for the approver, or the approver is not a <code>tenant_admin</code>. The
 same error on the read means the identity or group is missing for the
 reader.</p>
+<p>The test write stores a value in MEHO's own secret store, so MEHO
+raises it to <code>destructive</code> and only an Admin approves it.</p>
 <p>Delete the test secret afterwards. The delete runs at the <code>dangerous</code>
 risk level, so the same <code>tenant_admin</code> approver is needed again:</p>
 <div class="highlight"><pre><span></span><code>meho<span class="w"> </span>vault<span class="w"> </span>kv<span class="w"> </span>delete<span class="w"> </span>--target<span class="w"> </span>vault-main<span class="w"> </span>secret<span class="w"> </span>tenants/&lt;tenant-uuid&gt;/smoke-test<span class="w"> </span>--versions<span class="w"> </span><span class="m">1</span>

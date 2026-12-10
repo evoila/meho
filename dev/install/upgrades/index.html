@@ -5006,6 +5006,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>An Admin can mark a target as high risk, and a Platform Admin can take the mark off: the operations <code>targets.mark_high_risk</code> and <code>targets.unmark_high_risk</code>, the commands <code>meho targets mark-high-risk</code> and <code>meho targets unmark-high-risk</code>, and two buttons in the target edit window of the console. Both wait for approval. A take-off is refused for a mark that MEHO set and for a Keycloak target. The approval request of a call whose risk level was raised shows one more line: "Raised: the target is high risk" or "Raised: inside MEHO".</td>
+<td>Nothing to do. Mark the systems MEHO depends on that MEHO does not mark by itself, for example the cluster MEHO runs on.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>The TLS settings of a target (<code>verify_tls</code>, <code>tls_ca_pin</code>, <code>tls_server_name</code>) hold only for the target's own host and port. An <code>https</code> request to another host, for example a sign-in host, gets the normal certificate check of MEHO's trust store. On a Google Cloud target, Google's hosts get the normal certificate check too; the target's TLS settings do not apply to them. A failed certificate check on another host gets its own answer: its <code>extras</code> gain <code>port</code> and <code>verify_code</code> (the OpenSSL verify code), its reason is one of MEHO's fixed sentences, its <code>exception_message</code> is MEHO's own text, it has no <code>remediation_ca_pin</code> and no <code>remediation_last_resort</code>, and <code>host</code> is the host that failed, not the target's host.</td>
 <td>An install with a target whose TLS check is off or that has its own CA, and that signs in on a host under an internal CA, adds that CA to MEHO's trust store before the upgrade. A caller that reads <code>remediation_ca_pin</code> or <code>remediation_last_resort</code> reads them only for a failed check on the target's own host. Others: none.</td>
 </tr>

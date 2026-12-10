@@ -2360,6 +2360,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#mark-a-target-as-high-risk" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Mark a target as high risk
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#network-ports-and-account-rights-the-vmware-family" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3661,6 +3672,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#mark-a-target-as-high-risk" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Mark a target as high risk
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#network-ports-and-account-rights-the-vmware-family" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4428,6 +4450,29 @@ implementation version at dispatch time.</p>
 meho<span class="w"> </span>targets<span class="w"> </span>discover<span class="w"> </span>k8s<span class="w">           </span><span class="c1"># candidate systems a connector can see</span>
 <span class="w">                                    </span><span class="c1"># from an already-registered seed target</span>
 </code></pre></div>
+<h2 id="mark-a-target-as-high-risk">Mark a target as high risk<a class="headerlink" href="#mark-a-target-as-high-risk" title="Permanent link">&para;</a></h2>
+<p>Some systems matter more than others, for example the cluster MEHO runs
+on. Mark such a target as <strong>high risk</strong>. On a high-risk target, a call
+that changes rights, or that stores or makes a credential, waits for a
+person, and only an Admin or a Platform Admin approves it.</p>
+<p>MEHO marks its own components by itself: every Vault target, its own
+Keycloak and its own database. Every Keycloak target counts as high risk.</p>
+<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>targets<span class="w"> </span>mark-high-risk<span class="w"> </span>&lt;target-name&gt;
+meho<span class="w"> </span>targets<span class="w"> </span>unmark-high-risk<span class="w"> </span>&lt;target-name&gt;<span class="w"> </span>--reason<span class="w"> </span><span class="s2">"&lt;why the mark is not needed&gt;"</span>
+</code></pre></div>
+<ul>
+<li><strong>Set the mark:</strong> you need the <code>tenant_admin</code> role. An Admin or a
+  Platform Admin approves the request.</li>
+<li><strong>Take the mark off:</strong> only a Platform Admin may ask, and only a
+  Platform Admin approves, in the web console.</li>
+<li>Both requests wait for approval. Nothing changes before that. Each
+  command prints the id of the approval request.</li>
+<li>MEHO refuses a take-off for a mark that MEHO set, and for a Keycloak
+  target.</li>
+</ul>
+<p>In the web console, open the target, click "Edit", and use "Mark as high
+risk" or "Remove the mark". <code>meho targets list</code> and
+<code>meho targets describe</code> show the mark.</p>
 <h2 id="network-ports-and-account-rights-the-vmware-family">Network ports and account rights: the VMware family<a class="headerlink" href="#network-ports-and-account-rights-the-vmware-family" title="Permanent link">&para;</a></h2>
 <p>Open these ports from MEHO to the target, and give the target login at
 least these rights. These are the vendor's own role names and standard

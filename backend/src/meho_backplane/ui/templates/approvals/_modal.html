@@ -510,6 +510,14 @@
           <dd class="text-right [overflow-wrap:anywhere]">{{ request.get("platform_admin_reason") }}</dd>
         </div>
       {% endif %}
+      {#- The level of the call is above the level of its operation: the
+          card says why (a high-risk target, or an operation inside MEHO). -#}
+      {% if request.get("level_raised") %}
+        <div class="flex items-baseline justify-between gap-4" data-approval-level-raised>
+          <dt class="shrink-0 text-subtle">Risk level</dt>
+          <dd class="text-right [overflow-wrap:anywhere]">{{ request.get("level_raised") }}</dd>
+        </div>
+      {% endif %}
       {#- Who may approve a waiting request: the roles of the one approve
           rule and the role rules next to it, the list ``meho policy
           explain`` shows. When no role may, the refusal of the approve. -#}

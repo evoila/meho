@@ -278,8 +278,8 @@ def test_the_stored_failed_start_holds_no_token_code_or_cookie() -> None:
         "the nonce of the sign-in": challenge.binding_hash,
         "the random bytes of the challenge": challenge.server_random,
         "the nonce of the next card": shown_again.binding_hash,
-        "the client secret": str(settings.ui_keycloak_client_secret),
-        "the session key of the server": str(settings.ui_session_encryption_key),
+        "the client secret": settings.ui_keycloak_client_secret.get_secret_value(),
+        "the session key of the server": settings.ui_session_encryption_key.get_secret_value(),
         "the reason the person typed": "window agreed",
     }
     for name, value in not_stored.items():

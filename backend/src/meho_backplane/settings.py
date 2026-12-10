@@ -38,7 +38,7 @@ from functools import lru_cache
 from typing import Final
 from uuid import UUID
 
-from pydantic import BaseModel, Field, HttpUrl, ValidationInfo, field_validator
+from pydantic import BaseModel, Field, HttpUrl, SecretStr, ValidationInfo, field_validator
 from pydantic.config import JsonDict
 
 from meho_backplane.mcp_profile_config import ConnectorProfile, parse_connector_profiles
@@ -1013,7 +1013,10 @@ class Settings(BaseModel):
         leaves the pod environment only as the body of the POST to
         Keycloak's token endpoint in :mod:`meho_backplane.ui.auth.flow`
         — never logged, never surfaced in error bodies, never copied
-        into structlog context. Default ``""`` (unset) is fail-fast: the
+        into structlog context. The field is a :class:`~pydantic.SecretStr`,
+        so ``repr``, ``str``, the JSON dump and a log line show
+        ``**********``; only ``.get_secret_value()`` gives the value, and
+        only the login flow and the feature check call it. Default ``""`` (unset) is fail-fast: the
         BFF login flow rejects token-exchange attempts without an
         explicit secret rather than silently falling back to an empty
         body (which Keycloak would reject as ``invalid_client``, but the
@@ -1026,7 +1029,11 @@ class Settings(BaseModel):
         table. Initiative #337 (G10.0 Frontend chassis), Task #864.
         The chassis-locked decision #11 keeps tokens server-side; this
         key is the chassis-wide encryption seam that makes
-        "server-side" mean "ciphertext at rest". Default ``""`` is
+        "server-side" mean "ciphertext at rest". The field is a
+        :class:`~pydantic.SecretStr`: it prints as ``**********`` in
+        ``repr``, ``str``, the JSON dump and a log line, and each place
+        that builds a Fernet key from it calls ``.get_secret_value()``.
+        Default ``""`` is
         fail-fast: any session-store call raises
         :class:`~meho_backplane.ui.auth.session_store.EncryptionKeyMissingError`
         until the key is provisioned. Production deploys render this
@@ -2262,8 +2269,8 @@ class Settings(BaseModel):
     satellite_write_allowlist: str = ""
     ui_keycloak_client_id: str = ""
     ui_keycloak_approve_client_id: str = "meho-web-approve"
-    ui_keycloak_client_secret: str = ""
-    ui_session_encryption_key: str = ""
+    ui_keycloak_client_secret: SecretStr = SecretStr("")
+    ui_session_encryption_key: SecretStr = SecretStr("")
     # Dedicated custody key for encrypted credential-write approval handoffs.
     # Unlike the optional UI key this is required only when such an approval parks.
     approval_handoff_encryption_key: str = ""
@@ -3761,8 +3768,12 @@ def get_settings() -> Settings:
         ui_keycloak_approve_client_id=os.environ.get(
             "UI_KEYCLOAK_APPROVE_CLIENT_ID", "meho-web-approve"
         ).strip(),
-        ui_keycloak_client_secret=os.environ.get("UI_KEYCLOAK_CLIENT_SECRET", "").strip(),
-        ui_session_encryption_key=os.environ.get("UI_SESSION_ENCRYPTION_KEY", "").strip(),
+        ui_keycloak_client_secret=SecretStr(
+            os.environ.get("UI_KEYCLOAK_CLIENT_SECRET", "").strip()
+        ),
+        ui_session_encryption_key=SecretStr(
+            os.environ.get("UI_SESSION_ENCRYPTION_KEY", "").strip()
+        ),
         approval_handoff_encryption_key=os.environ.get(
             "APPROVAL_HANDOFF_ENCRYPTION_KEY", ""
         ).strip(),

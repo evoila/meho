@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 from fastapi import HTTPException
+from pydantic import SecretStr
 
 from meho_backplane.auth.operator import PrincipalKind, TenantRole
 from meho_backplane.ui.auth import revalidation
@@ -87,7 +88,7 @@ def window(monkeypatch: pytest.MonkeyPatch) -> Callable[[int], None]:
         settings = SimpleNamespace(
             ui_session_read_revalidation_seconds=seconds,
             keycloak_audience="meho",
-            ui_session_encryption_key="made-up-key",
+            ui_session_encryption_key=SecretStr("made-up-key"),
             audit_client_identity=False,
         )
         monkeypatch.setattr(revalidation, "get_settings", lambda: settings)

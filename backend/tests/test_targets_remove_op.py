@@ -12,10 +12,14 @@
   ``graph_node`` rows point at unless ``force`` is set.
 * **Role** -- like the REST route, only a ``tenant_admin`` login removes a
   target, for every caller; after approval, the approver's role counts.
-* **Policy** -- a person waits for a second person; an admin may approve
-  the own request; an agent login waits for a person; a service principal
+* **Policy** -- an Operator or an Admin may ask, and a Reader is refused;
+  every call waits until an Admin approves it; an Admin may approve the
+  own request, and an Operator approves neither the own request nor
+  another person's; an agent login waits for a person; a service principal
   waits, also with a stored row in the old delete-grant table, and cannot
   get a standing grant (422).
+* **Texts** -- the description and the agent instructions say who may ask,
+  who approves and when a person may approve the own request.
 * **Preview** -- names the target, its product and the ``graph_node`` count.
 * **Audit** -- every call writes a row with op id ``targets.remove``.
 """
@@ -56,6 +60,8 @@ from meho_backplane.delete_names import DELETE_SHAPED_OP_ID_PATTERNS
 from meho_backplane.main import app
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations.approval_queue import (
+    SelfApprovalForbiddenError,
+    UnauthorizedApprovalError,
     approve_request,
     resume_dispatch_after_approval,
 )
@@ -169,7 +175,7 @@ async def _audit_rows() -> list[AuditLog]:
 
 
 async def _run_approved(operator: Operator, target_id: uuid.UUID | str, **params: Any) -> Any:
-    """Run the op the way MEHO runs it after a second person approved it."""
+    """Run the op the way MEHO runs it after a person approved it."""
     return await dispatch(
         operator=operator,
         connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
@@ -354,6 +360,44 @@ async def test_a_person_waits_and_an_admin_may_approve_the_own_request() -> None
         await session.commit()
     assert approved.status == "approved"
     assert await _audit_rows()
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["own", "other"])
+async def test_an_operator_cannot_approve_a_removal(own: bool) -> None:
+    row = await _seed(f"operator-approves-{own}")
+    asker = _operator("op-asker", role=TenantRole.OPERATOR)
+    approver = asker if own else _operator("op-other", role=TenantRole.OPERATOR)
+
+    call = await call_operation(asker, _args(row.id))
+    assert call["status"] == "awaiting_approval", call
+    request_id = uuid.UUID(str(call["extras"]["approval_request_id"]))
+
+    async with get_sessionmaker()() as session:
+        with pytest.raises((UnauthorizedApprovalError, SelfApprovalForbiddenError)) as refused:
+            await approve_request(session, request_id, operator=approver)
+        request = await session.get(ApprovalRequest, request_id)
+    assert "Only an Admin or a Platform Admin may approve it." in str(refused.value)
+    assert request is not None
+    assert request.status == "pending"
+    assert await _is_removed(row.id) is False
+
+
+async def test_the_texts_say_who_may_ask_and_who_approves() -> None:
+    async with get_sessionmaker()() as session:
+        row = (
+            await session.execute(
+                select(EndpointDescriptor).where(EndpointDescriptor.op_id == TARGETS_REMOVE_OP_ID)
+            )
+        ).scalar_one()
+    instructions = row.llm_instructions
+    texts = " ".join([row.description, instructions["preconditions"], instructions["next_step"]])
+    assert "second person" not in texts
+    assert "An Operator or an Admin may ask." in row.description
+    assert "Every call waits until an Admin (`tenant_admin`) approves it" in row.description
+    assert "an Admin may approve their own request" in row.description
+    assert "An Operator or an Admin may ask; a Reader is refused." in instructions["preconditions"]
+    assert "an Operator's request needs an Admin" in instructions["next_step"]
+    assert "the approver's login, which needs the `tenant_admin` role" in instructions["next_step"]
 
 
 async def test_an_agent_login_waits_for_a_person() -> None:

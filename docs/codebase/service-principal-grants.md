@@ -672,7 +672,9 @@ Sandbox mode and delete grants are gone. On every install:
   or writes them.
 - The delete names are the built-in list `STANDING_GRANT_DELETE_PATTERNS`
   in `delete_names.py`. An install cannot change it.
-- `targets.remove` needs the `tenant_admin` role for every caller.
+- `targets.remove` runs only under a login with the `tenant_admin` role,
+  for every caller: every call waits, and it runs under the login of the
+  Admin who approves it.
 - The audit column `audit_log.sandbox_mode` records whether test mode
   (`YOLO_MODE`, see [test-mode.md](test-mode.md)) was on when the row was
   written. Test mode is the one switch for a test install.

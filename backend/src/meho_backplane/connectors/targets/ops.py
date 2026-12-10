@@ -441,17 +441,21 @@ async def register_targets_registry_operations(
 # the row is soft-deleted (``deleted_at`` is stamped) and stops resolving.
 # The system itself and the Vault secret the target points to stay.
 #
-# Role: like the REST route, only a ``tenant_admin`` login can remove a
-# target. The handler checks the login it runs under. A call that runs at
-# once runs under the caller; a call that runs after approval runs under the
-# person who approved it (``resume_dispatch_after_approval``).
+# Who may ask: an Operator or an Admin, as a person, an agent login or a
+# service login. A Reader is refused.
 #
-# Approval posture: ``safety_level="dangerous"`` + ``requires_approval=True``.
-# A person's call waits for a second person; an agent login is refused (the
-# ``dangerous`` default for agents); a service principal waits, and the
-# ``.remove`` name keeps a standing grant from covering it. This is stricter
-# than targets.register on purpose: a removal makes every later call against
+# Who approves: every call waits for a person. The level in force is
+# ``destructive`` (a removal cannot be undone, and it is a change of rights
+# inside MEHO), so by the one approve rule an Admin or a Platform Admin
+# approves it, and no standing grant covers it. An Admin may approve their
+# own request; an Operator's request needs an Admin. This is stricter than
+# targets.register on purpose: a removal makes every later call against
 # the target fail.
+#
+# Role at the run: like the REST route, only a ``tenant_admin`` login can
+# remove a target. The handler checks the login it runs under: the call
+# runs after approval, under the person who approved it
+# (``resume_dispatch_after_approval``).
 #
 # ``changes_rights=True``: like ``targets.update``, a removal changes what
 # MEHO may reach and with which login, so it is a change of rights inside
@@ -465,7 +469,8 @@ async def register_targets_registry_operations(
 _REMOVE_DESCRIPTION = (
     "Remove one target of your tenant by its UUID, with the delete service "
     "of REST `DELETE /api/v1/targets/{name}`. Only MEHO's record goes. "
-    "Needs `tenant_admin`; a second person approves each call."
+    "An Operator or an Admin may ask. Every call waits until an Admin "
+    "(`tenant_admin`) approves it; an Admin may approve their own request."
 )
 
 # The policy gate checks the floor for a person on every path, and the
@@ -481,7 +486,7 @@ _REMOVE_LLM_INSTRUCTIONS: dict[str, Any] = {
         "secret stay."
     ),
     "preconditions": (
-        "Needs the `tenant_admin` role; any other role is refused. "
+        "An Operator or an Admin may ask; a Reader is refused. "
         "Get the target's `id` from list_targets; do not pass a name. "
         "Preview the call first: the preview shows the target, its product "
         "and how many topology records point at it. When that count is not "
@@ -493,9 +498,10 @@ _REMOVE_LLM_INSTRUCTIONS: dict[str, Any] = {
     },
     "output_shape": "{'status': 'removed' | 'unchanged', 'target_id', 'name'}",
     "next_step": (
-        "The call waits until a second person approves it. It then runs "
-        "under that person's login, so that person needs `tenant_admin`. "
-        "After it runs, "
+        "Every call waits until an Admin approves it. It then runs under "
+        "the approver's login, which needs the `tenant_admin` role. An "
+        "Admin may approve their own request; an Operator's request needs "
+        "an Admin. After it runs, "
         "list_targets no longer shows the target. `unchanged` means there "
         "was nothing to remove in your tenant."
     ),

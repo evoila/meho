@@ -3,10 +3,21 @@
 
 """The answers of the seven delivery calls of the GitOps and cluster connectors.
 
-The seven calls carry no delete sign on the whole operation. A sync, a
-rollback and a refresh run under a standing grant and under a run
-approval, also with ``prune`` ``true``. The app set, the cluster apply,
-the job create and the command run wait for a person on every call.
+The seven calls carry no delete sign on the whole operation, and no call
+has a check of its ``prune`` value. So ``prune`` changes no answer:
+
+* A stand-in that has only the stored level of the built-in operation (as
+  an operation of a connector package that declares no facts): a sync, a
+  rollback and a refresh run under a standing grant and under a run
+  approval, with ``prune`` or without.
+* A stand-in that also has the declared facts of the built-in
+  ``argocd.app.sync`` and ``argocd.app.rollback`` (they cannot be undone,
+  and they have no preview of what else is affected): every call waits
+  for a person, with ``prune`` or without, also under a standing grant and
+  a run approval. This is the answer of the two built-in operations.
+
+The app set, the cluster apply, the job create and the command run wait
+for a person on every call.
 
 Each call goes the whole path: ``preview_operation`` and ``call_operation``,
 then the dispatcher and the real gate. Each operation is a stand-in on a
@@ -22,6 +33,7 @@ import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
@@ -30,6 +42,7 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ServicePrincipalGrant, Target
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
+from meho_backplane.operations.typed_register import register_typed_operation
 from tests._grant_rows import seed_grant_row
 from tests._hard_to_undo_helpers import (
     RUNS,
@@ -105,6 +118,53 @@ async def _register_the_seven() -> None:
             product=_PRODUCT,
             impl_id="deliver-api",
             safety_level=row["risk_level"],
+        )
+    await seed_target(_TARGET, product=_PRODUCT)
+
+
+#: The declared facts of a built-in row, as the approval table names them.
+_FACTS = (
+    "effect",
+    "deletes",
+    "cannot_be_undone",
+    "runs_caller_code",
+    "turns_off_safeguard",
+    "interrupts_service",
+    "credential",
+    "caller_address",
+    "changes_rights",
+)
+
+
+async def _recording_handler(target: Any, params: dict[str, Any]) -> dict[str, Any]:
+    del target
+    RUNS.append(params)
+    return {"done": True}
+
+
+async def _register_with_the_built_in_facts(*op_ids: str) -> None:
+    """Stand-ins with the stored level and the declared facts of the built-in rows."""
+    built_in = _built_in_rows()
+    embedding = AsyncMock()
+    embedding.encode_one.return_value = [0.1] * 384
+    embedding.encode.return_value = [[0.1] * 384]
+    embedding.dimension = 384
+    for op_id in op_ids:
+        row = built_in[op_id]
+        await register_typed_operation(
+            product=_PRODUCT,
+            version="1.0",
+            impl_id="deliver-api",
+            op_id=op_id,
+            handler=_recording_handler,
+            summary="Deliver an app.",
+            description="Delivers one app of a made-up product.",
+            parameter_schema={"type": "object"},
+            when_to_use=None,
+            safety_level=row["risk_level"],
+            requires_approval=True,
+            embedding_service=embedding,
+            **{fact: row[fact] for fact in _FACTS},
         )
     await seed_target(_TARGET, product=_PRODUCT)
 
@@ -246,3 +306,36 @@ async def test_every_answer_is_the_answer_of_main() -> None:
         assert _never_runs(await _answer(_agent(), op_id, params)), op_id
 
     assert all("delete_wait" not in card for card in await _cards())
+
+
+# ---------------------------------------------------------------------------
+# The built-in sync and rollback: every call waits
+# ---------------------------------------------------------------------------
+
+
+def test_the_built_in_sync_and_rollback_wait_on_every_call_in_the_approval_table() -> None:
+    built_in = _built_in_rows()
+    for op_id in (_SYNC, _ROLLBACK):
+        row = built_in[op_id]
+        assert row["connector_id"] == "argocd-api-3.x", op_id
+        assert row["cannot_be_undone"] is True, op_id
+        assert row["level_in_force"]["every_call_waits"] is True, op_id
+        assert set(row["answer"].values()) == {"wait"}, op_id
+        assert set(row["rule"].values()) == {"model:always_waits"}, op_id
+
+
+@pytest.mark.asyncio
+async def test_with_the_built_in_facts_a_sync_and_a_rollback_wait_also_under_a_cover() -> None:
+    """No standing grant and no run approval lets a prune run without a person."""
+    await _register_with_the_built_in_facts(_SYNC, _ROLLBACK)
+    await _seed_grants()
+    await _seed_run_approval()
+    waits = ("needs-approval", "awaiting_approval")
+    calls = [call for call in _DELETING + _PLAIN if call[0] in (_SYNC, _ROLLBACK)]
+    assert len(calls) == 6
+
+    for op_id, params in calls:
+        assert await _answer(_service(), op_id, params) == waits, (op_id, params)
+        assert await _answer(_service(), op_id, params, work_ref=_RUN) == waits, (op_id, params)
+        assert await _answer(_person(), op_id, params) == waits, (op_id, params)
+        assert await _answer(_agent(), op_id, params) == waits, (op_id, params)

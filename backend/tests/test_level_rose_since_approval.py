@@ -23,7 +23,9 @@ approval and for an Operator's approval:
 The person who approved must also be one the approve rule lets approve the
 card's level by the policy at the time the call runs. With the policy entry
 "``caution``: Admin" stored after an Operator's approval, the agent's own
-wait, the requester's re-run and an approved step do not run.
+wait, the requester's re-run and an approved step do not run. With a stored
+policy part that cannot be read, an Admin's approval does not cover the call
+either; the request stays approved.
 
 The made-up operations and helpers are the ones of
 ``test_approved_run_level_in_force.py``. All names and values are made up.
@@ -259,6 +261,44 @@ async def test_the_agent_s_wait_runs_only_what_the_policy_now_lets_the_approver_
     assert envelope["status"] == "denied", envelope
     assert _NOT_BY_THE_POLICY_NOW in envelope["extras"]["reason"]
     assert lv._RUNS == []
+
+
+async def _store_a_part_that_cannot_be_read() -> None:
+    """Write the tenant's policy row by hand: no route can store a part MEHO cannot read."""
+    async with get_sessionmaker()() as session:
+        session.add(
+            TenantPolicy(
+                tenant_id=lv._TENANT,
+                document={"approvals": {"levels": {"dangerous": 42}}},
+                set_by_sub="fixture",
+            )
+        )
+        await session.commit()
+
+
+@pytest.mark.usefixtures("op")
+async def test_while_the_policy_cannot_be_read_an_admins_approval_does_not_go_ahead() -> None:
+    """An Admin approved while the stored part was readable; it then cannot be read.
+
+    The approved call does not go ahead: only a Platform Admin's approval
+    covers a call while the stored part cannot be read. The request stays
+    approved.
+    """
+    await _grant(lv._OP, "needs-approval")
+    request_id = await lv._park(_operator())
+    await _approve(request_id, TenantRole.TENANT_ADMIN)
+    await _store_a_part_that_cannot_be_read()
+
+    stopped = await lv._agent_wait(request_id)
+
+    assert stopped["status"] == "denied", stopped
+    reason = stopped["extras"]["reason"]
+    assert "the person who approved it may not approve a 'caution' change by the policy now" in (
+        reason
+    )
+    assert "(rule approve:policy_not_readable)" in reason
+    assert lv._RUNS == []
+    assert (await lv._request(request_id)).status == "approved"
 
 
 @pytest.mark.usefixtures("op")

@@ -231,10 +231,12 @@ from meho_backplane.operations.uncertain_outcome import envelope_is_uncertain
 from meho_backplane.policy.approvals_part import (
     Role,
     Stricter,
+    not_readable_in,
     operation_rule_for,
     stricter_approvals,
 )
 from meho_backplane.policy.approve_rule import (
+    POLICY_NOT_READABLE_RULE,
     Relation,
     may_approve,
     roles_in_words,
@@ -253,6 +255,7 @@ __all__ = [
     "EXPIRED_REASON_MESSAGES",
     "EXPIRY_OPERATOR_SUB",
     "MAX_REASON_LENGTH",
+    "POLICY_NOT_READABLE_RULE",
     "ROLE_FLOOR_RULE",
     "ApprovalError",
     "ApprovalExpiredReason",
@@ -5016,6 +5019,10 @@ class ApprovePolicy:
             self._found[op_id] = found
         return found
 
+    def not_readable_in(self) -> str:
+        """The stored policies whose approvals part cannot be read, in words, or ``""``."""
+        return not_readable_in(self.install, self.tenant)
+
 
 async def load_approve_policy(
     tenant_id: uuid.UUID, session: AsyncSession | None = None
@@ -5140,8 +5147,14 @@ def approve_rule_refusal(
     """
     whose = "your own" if relation in _OWN_RELATIONS else "this"
     may = _MAY_DECIDE.get(decision, "approve it")
+    why = ""
+    if stricter.not_readable_in:
+        why = (
+            f"The stored policy of {stricter.not_readable_in} cannot be read, so every call "
+            "waits until a Platform Admin has stored the policy again. "
+        )
     return (
-        f"You cannot {decision} {whose} {level} change (rule {rule}). Only "
+        f"{why}You cannot {decision} {whose} {level} change (rule {rule}). Only "
         f"{_who_may_approve(level, relation, stricter)} may {may}. They find it on the "
         "Approvals page of the web interface."
     )

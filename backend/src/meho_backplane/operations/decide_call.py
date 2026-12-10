@@ -110,6 +110,7 @@ from meho_backplane.policy.approvals_part import Role, operation_rule_for
 from meho_backplane.policy.fixed_rules import fixed_rule_for
 from meho_backplane.policy.level import LevelInForce
 from meho_backplane.policy.model import (
+    POLICY_NOT_READABLE_WAITS,
     AgentLimits,
     Cover,
     ModelAnswer,
@@ -150,6 +151,10 @@ RULE_TEXTS: Final[dict[str, str]] = {
     "model:destructive_waits": "a destructive operation always waits for a person's approval",
     "model:always_waits": "every call of this operation waits for a person's approval",
     "model:operation_waits": "the policy file says this operation always waits for approval",
+    POLICY_NOT_READABLE_WAITS: (
+        "the stored policy of the install or of this tenant cannot be read, so every call "
+        "waits until a Platform Admin has stored the policy again"
+    ),
     "model:safe_runs": "a safe operation runs at once",
     "model:person_runs_caution": "a person in the web console runs a caution operation at once",
     "model:waits_for_person": "a person approves this call",
@@ -282,6 +287,15 @@ def _ask(inputs: _Inputs, column: str, cover: Cover | None = None) -> ModelAnswe
         inputs.op_rule,
         cover,
         always_waits=inputs.level.always_waits,
+    )
+
+
+def _policy_not_readable_text(op_rule: Any) -> str:
+    """The text of :data:`POLICY_NOT_READABLE_WAITS` that names the policy that cannot be read."""
+    where = getattr(op_rule, "not_readable", "") or "the install or of this tenant"
+    return (
+        f"the stored policy of {where} cannot be read, so every call waits until a Platform "
+        "Admin has stored the policy again"
     )
 
 
@@ -513,6 +527,7 @@ def _coverable(answer: ModelAnswer) -> bool:
         "model:destructive_waits",
         "model:always_waits",
         "model:operation_waits",
+        POLICY_NOT_READABLE_WAITS,
         REALM_RULE,
     )
 
@@ -572,6 +587,8 @@ async def _wait(facts: CallFacts, answer: ModelAnswer, inputs: _Inputs) -> CallD
     level = inputs.level
     # With no params only a call that the policy or a cover lets run waits by the realm rule.
     text = REALM_NOT_KNOWN if answer.rule == REALM_RULE and facts.params is None else None
+    if answer.rule == POLICY_NOT_READABLE_WAITS:
+        text = _policy_not_readable_text(inputs.op_rule)
     reason = _reason(answer.rule, level, text)
     if "credential_call" in level.reasons:
         reason = f"{reason}; {CREDENTIAL_WAIT_NOTE}"

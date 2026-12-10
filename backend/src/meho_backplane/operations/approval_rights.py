@@ -46,6 +46,7 @@ from enum import StrEnum
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.operations.approval_queue import (
+    POLICY_NOT_READABLE_RULE,
     ApprovalGroupForbiddenError,
     ApprovalRoleFloorError,
     ApproveDecision,
@@ -101,6 +102,9 @@ class ApproveRightReason(StrEnum):
     * ``cannot_tell`` — the stored approval card cannot be read, so MEHO
       cannot tell who may approve. Only the request window of the web
       console gives it (:func:`right_when_card_cannot_be_read`).
+    * ``policy_not_readable`` — a stored part of the policy cannot be read,
+      so only a Platform Admin may approve until a Platform Admin stores
+      the policy again.
     """
 
     OK = "ok"
@@ -112,6 +116,7 @@ class ApproveRightReason(StrEnum):
     NOT_A_PERSON = "not_a_person"
     NOT_PENDING = "not_pending"
     CANNOT_TELL = "cannot_tell"
+    POLICY_NOT_READABLE = "policy_not_readable"
 
 
 @dataclass(frozen=True)
@@ -147,6 +152,13 @@ def _allowed(decision: ApproveDecision) -> ApproveRight:
         message = "You may approve this change."
         reason = ApproveRightReason.OK
     return ApproveRight(may_approve=True, reason=reason, rule=decision, message=message)
+
+
+def _reason_of(rule: str | None, otherwise: ApproveRightReason) -> ApproveRightReason:
+    """``policy_not_readable`` for a refusal by that rule, else *otherwise*."""
+    if rule == POLICY_NOT_READABLE_RULE:
+        return ApproveRightReason.POLICY_NOT_READABLE
+    return otherwise
 
 
 def _refused(reason: ApproveRightReason, message: str) -> ApproveRight:
@@ -282,9 +294,9 @@ def _right(
     try:
         decision = check_may_decide(operator, request, policy)
     except SelfApprovalForbiddenError as exc:
-        return _refused(ApproveRightReason.OWN_CHANGE, exc.reason_text)
+        return _refused(_reason_of(exc.rule, ApproveRightReason.OWN_CHANGE), exc.reason_text)
     except ApprovalGroupForbiddenError as exc:
-        return _refused(ApproveRightReason.WRONG_GROUP, exc.reason_text)
+        return _refused(_reason_of(exc.rule, ApproveRightReason.WRONG_GROUP), exc.reason_text)
     except RightsChangeApprovalError as exc:
         return _refused(ApproveRightReason.RIGHTS_CHANGE, exc.reason_text)
     except ApprovalRoleFloorError as exc:

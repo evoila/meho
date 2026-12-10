@@ -361,8 +361,27 @@ with any state of the switch `CUSTOM_POLICY`.
   stricter roles by level of both files (the higher role wins), and
   `operation_rule_for(op_id, install_document, tenant_document)` the rule
   of one operation (the higher role; a preview when either file asks for
-  one). A stored part MEHO cannot read adds nothing and logs one warning
-  `policy_approvals_not_readable`.
+  one). A stored part MEHO cannot read (the model refuses it, or it names
+  a level, a role or an approver MEHO does not know) counts as the
+  strictest part there could be, and logs one warning
+  `policy_approvals_not_readable`. The readers say so on their own
+  (`Stricter.not_readable`, `OperationRule.not_readable`: "the install",
+  "this tenant", or both), never as "no part". `not_readable_in` gives
+  only that fact, for a caller that needs nothing else (the policy page,
+  explain). Every call of every
+  operation of the install, or of that tenant, waits
+  (`model:policy_not_readable_waits`). Only a Platform Admin may approve,
+  reject or turn down (`approve:policy_not_readable`); the lists and views
+  show such a request as not approvable (`may_approve_reason`
+  `policy_not_readable`), `meho policy explain` names the Platform Admins,
+  and the web console's policy page says that the stored policy cannot be
+  read and that a Platform Admin must store it again. While a stored part
+  cannot be read, an approved call goes ahead only on a Platform Admin's
+  approval: the check before an approved call goes ahead asks the same
+  approve rule (`approved_run_rights`). The way out: a Platform Admin imports a readable policy and
+  approves the import. `backend/tests/cross/test_policy_part_not_readable.py`
+  checks the call, the approve, the reject, a view, explain, the way out
+  and that no reader takes "cannot be read" for "no part".
 
 ## The policy model
 

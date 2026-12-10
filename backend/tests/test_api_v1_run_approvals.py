@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -27,7 +28,7 @@ from meho_backplane.auth.approval_sign_in import LEVEL_MISSING_REMEDIATION
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditLog, EndpointDescriptor
+from meho_backplane.db.models import AuditLog, EndpointDescriptor, TenantPolicy
 from meho_backplane.main import app
 from meho_backplane.mcp import registry as mcp_registry
 from meho_backplane.settings import get_settings
@@ -339,3 +340,52 @@ def test_entry_that_runs_a_root_command_is_refused(
     assert "a person approves each call" in detail
 
     _request(client, key)
+
+
+def _store_a_policy_that_cannot_be_read() -> None:
+    """Write the tenant's stored policy row by hand: no route can store a part MEHO cannot read."""
+
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            session.add(
+                TenantPolicy(
+                    tenant_id=_TENANT_A,
+                    document={"approvals": {"levels": {"dangerous": 42}}},
+                    set_by_sub="fixture",
+                )
+            )
+
+    asyncio.run(_do())
+
+
+def test_only_a_platform_admin_turns_down_a_run_while_the_stored_policy_cannot_be_read(
+    client: TestClient, key: Any
+) -> None:
+    run_approval_id = _request(client, key)
+    _store_a_policy_that_cannot_be_read()
+
+    admin = client.post(
+        f"{_BASE}/{run_approval_id}/revoke",
+        headers=_person(key, role=TenantRole.TENANT_ADMIN),
+        json={},
+    )
+    assert admin.status_code == 403, admin.text
+    assert "approve:policy_not_readable" in admin.text
+    assert "The stored policy of this tenant cannot be read" in admin.text
+    assert _status(client, key, run_approval_id) == "pending"
+
+    platform_token = mint_token(
+        key,
+        sub="platform-person",
+        tenant_role=TenantRole.TENANT_ADMIN.value,
+        tenant_id=str(_TENANT_A),
+        platform_admin=True,
+        fresh_sign_in=True,
+    )
+    turned_down = client.post(
+        f"{_BASE}/{run_approval_id}/revoke",
+        headers={"Authorization": f"Bearer {platform_token}"},
+        json={},
+    )
+    assert turned_down.status_code == 200, turned_down.text
+    assert turned_down.json()["status"] == "revoked"

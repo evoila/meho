@@ -250,10 +250,12 @@ def test_the_readers_take_the_stricter_of_install_and_tenant() -> None:
     )
 
 
-def test_a_stored_part_that_is_not_readable_adds_nothing() -> None:
+def test_a_stored_part_that_is_not_readable_counts_as_the_strictest_part() -> None:
     broken = {"approvals": {"levels": "Admin"}}
-    assert stricter_approvals(broken, None) == Stricter()
-    assert operation_rule_for("kb.create", broken, None) is None
+    assert stricter_approvals(broken, None) == Stricter(not_readable="the install")
+    rule = operation_rule_for("kb.create", broken, None)
+    assert rule is not None
+    assert (rule.approver, rule.not_readable) == ("Platform Admin", "the install")
 
 
 def test_the_diff_names_each_entry() -> None:

@@ -60,6 +60,7 @@ from meho_backplane.policy.limits import LIMIT_LEVELS, agent_limit
 __all__ = [
     "AGENT_COLUMNS",
     "CELL_LEVELS",
+    "POLICY_NOT_READABLE_WAITS",
     "ROLE_LIMITS",
     "AgentLimits",
     "CallerColumn",
@@ -81,6 +82,9 @@ Answer = Literal["run", "wait"]
 
 #: The caller columns that read the admin's agent rules.
 AGENT_COLUMNS: Final[tuple[AgentColumn, ...]] = ("personal_agent", "service_agent")
+
+#: The rule of a call that waits because a stored part of the policy cannot be read.
+POLICY_NOT_READABLE_WAITS: Final[str] = "model:policy_not_readable_waits"
 
 #: The levels an agent rule can let run. ``safe`` always runs, ``destructive`` always waits.
 CELL_LEVELS: Final[tuple[str, ...]] = ("caution", "dangerous")
@@ -169,6 +173,9 @@ def decide(
     *always_waits* is :attr:`~meho_backplane.policy.level.LevelInForce.always_waits`.
     It has no default: every caller must say it.
     """
+    if op_rule is not None and op_rule.not_readable:
+        # A stored part that cannot be read counts as the strictest part there could be.
+        return ModelAnswer("wait", POLICY_NOT_READABLE_WAITS)
     if level not in LEVELS or level == "destructive":
         return ModelAnswer("wait", "model:destructive_waits")
     if always_waits:

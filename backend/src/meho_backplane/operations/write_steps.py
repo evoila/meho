@@ -95,7 +95,7 @@ def is_write_step(connector_id: str, op_id: str) -> bool:
     return not is_declared_read(connector_id, op_id) or writes_a_credential(op_id)
 
 
-def declared_write_steps(op_id: str) -> list[WriteStep]:
+def declared_write_steps(op_id: str, call_connector_id: str | None = None) -> list[WriteStep]:
     """Every listed write step of *op_id*, at every level, each once per list.
 
     Every list declared for *op_id* counts
@@ -104,7 +104,10 @@ def declared_write_steps(op_id: str) -> list[WriteStep]:
     multi-step operation with its own lists (for example a host evacuation
     runs a VM migration, which runs a relocate step). Their steps are listed
     too. Each operation is expanded once, so a list that loops back cannot
-    run forever. Only a write step (:func:`is_write_step`) is on the answer.
+    run forever. Only a write step (:func:`is_write_step`) is on the answer:
+    a step that the connector of its list or *call_connector_id*, the
+    connector of the call, says is a write
+    (:data:`~meho_backplane.operations.governed_subops.STEP_CHECK_RULE`).
     """
     steps: list[WriteStep] = []
     seen: set[str] = {op_id}
@@ -116,7 +119,8 @@ def declared_write_steps(op_id: str) -> list[WriteStep]:
                     # A list that loops back to the operation itself.
                     continue
                 step = WriteStep(surface.connector_id, step_op_id)
-                if step not in steps and is_write_step(surface.connector_id, step_op_id):
+                checked_on = (surface.connector_id, call_connector_id or surface.connector_id)
+                if step not in steps and any(is_write_step(c, step_op_id) for c in checked_on):
                     steps.append(step)
                 if step_op_id not in seen:
                     # A step with its own lists: check their steps too.

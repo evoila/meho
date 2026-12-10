@@ -112,6 +112,13 @@ STRICTER_ANSWER_RULE: Final = (
 #: How two checks of one step on the same level count (with :data:`STRICTER_ANSWER_RULE`).
 SAME_LEVEL_RULE: Final = "On the same level, the check that waits on every call counts."
 
+#: How the two checks of one step count (with :data:`STRICTER_ANSWER_RULE`).
+STEP_CHECK_RULE: Final = (
+    "For each step, each connector gives its own answer with its own rule for a missing "
+    "row; the step counts as a write when either connector says write, its level is the "
+    "higher of the two, and it waits on every call when either says so."
+)
+
 
 def register_governed_subops(
     *,

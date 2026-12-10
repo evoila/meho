@@ -116,7 +116,7 @@ async def _step_verdict(
     from meho_backplane.operations.decide_call import machine_call
     from meho_backplane.operations.step_level import stricter_step_check
 
-    check, _ = await stricter_step_check(
+    [check, *_], _ = await stricter_step_check(
         operator.tenant_id,
         step.connector_id,
         connector_id or step.connector_id,
@@ -163,7 +163,7 @@ async def preview_step_verdict(
     waiting: list[str] = []
     realm_not_known: list[str] = []
     waiting_rule = None
-    for step in declared_write_steps(op_id):
+    for step in declared_write_steps(op_id, connector_id):
         step_op_id = step.op_id
         verdict, reason = await _step_verdict(
             operator=operator,
@@ -230,7 +230,10 @@ def has_steps_to_check(descriptor: EndpointDescriptor) -> bool:
 
     That is a listed write step, or a multi-step write that lists no steps.
     """
-    return bool(declared_write_steps(descriptor.op_id)) or _undeclared_write_composite(descriptor)
+    connector_id = connector_key(descriptor.product, descriptor.version, descriptor.impl_id)
+    return bool(
+        declared_write_steps(descriptor.op_id, connector_id)
+    ) or _undeclared_write_composite(descriptor)
 
 
 def _steps_not_declared_refusal(operator: Operator, descriptor: EndpointDescriptor) -> str | None:
@@ -290,7 +293,7 @@ async def agent_step_refusal(
     if agent_acts(operator) and _undeclared_write_composite(descriptor):
         return _steps_not_declared_refusal(operator, descriptor)
     refuse_denied_steps = get_settings().agent_grant_required == "on"
-    for step in declared_write_steps(op_id):
+    for step in declared_write_steps(op_id, connector_id):
         step_op_id = step.op_id
         verdict, reason = await _step_verdict(
             operator=operator, step=step, target=target, connector_id=connector_id
@@ -323,7 +326,7 @@ async def mark_step_lines_logged(
     of the resumed call does not write them again (#6314).
     """
     with agent_no_grant_already_logged():
-        for step in declared_write_steps(descriptor.op_id):
+        for step in declared_write_steps(descriptor.op_id, connector_id):
             await _step_verdict(
                 operator=operator, step=step, target=target, connector_id=connector_id
             )

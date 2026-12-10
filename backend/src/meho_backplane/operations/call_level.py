@@ -290,7 +290,7 @@ async def _declared_steps(
             row = step_gate_row(surface.connector_id, step_id)
             steps.append((step_id, Step(row, high_risk=high_risk, has_preview=preview, loops=True)))
             continue
-        check, own_approval = await stricter_step_check(
+        checks, own_approval = await stricter_step_check(
             tenant_id,
             surface.connector_id,
             connector_id,
@@ -300,7 +300,8 @@ async def _declared_steps(
             session=session,
             seen=seen,
         )
-        steps.append(
+        # One entry per connector: the rule for a missing row applies to each.
+        steps.extend(
             (
                 step_id,
                 Step(
@@ -312,6 +313,7 @@ async def _declared_steps(
                     checked=check.answer,
                 ),
             )
+            for check in checks
         )
         if own_approval:
             inner = await _declared_steps(

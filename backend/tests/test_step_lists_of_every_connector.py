@@ -149,7 +149,9 @@ async def _register_run(stub: AsyncMock, connector_id: str, **facts: Any) -> Non
     )
 
 
-async def _register_step(stub: AsyncMock, connector_id: str, op_id: str, level: str) -> None:
+async def _register_step(
+    stub: AsyncMock, connector_id: str, op_id: str, level: str, *, effect: str = "change"
+) -> None:
     """A stored row for a write step, registered as a connector package does."""
     product, version, impl_id = parse_connector_id(connector_id)
     await register_typed_operation(
@@ -166,7 +168,7 @@ async def _register_step(stub: AsyncMock, connector_id: str, op_id: str, level: 
         requires_approval=level == "destructive",
         when_to_use=None,
         embedding_service=stub,
-        **g._FACTS,
+        **{**g._FACTS, "effect": effect},
     )
 
 
@@ -405,3 +407,69 @@ async def test_no_steps_of_one_connector_does_not_cancel_the_list_of_another(
     for connector_id in (_NEW, _OLD):
         level = await call_level(g._TENANT, await _run_row(connector_id), None)
         assert level.level == "dangerous", (connector_id, level)
+
+
+# ---------------------------------------------------------------------------
+# Each connector gives its own answer (STEP_CHECK_RULE)
+# ---------------------------------------------------------------------------
+
+
+async def test_a_missing_row_on_the_call_s_connector_counts_for_a_built_in_operation(
+    stub_embedding_service: AsyncMock,
+) -> None:
+    """The step is stored at ``dangerous`` on the list's connector and has no row on the call's.
+
+    The operation is MEHO's own code, so a step with no stored row counts as
+    ``destructive``: the stored row on the other connector does not hide it.
+    """
+    register_governed_subops(composite_op_id=_RUN, connector_id=_NEW, sub_op_ids=(_STEP,))
+    await _register_step(stub_embedding_service, _NEW, _STEP, "dangerous")
+    product, version, impl_id = parse_connector_id(_OLD)
+    built_in = EndpointDescriptor(
+        product=product,
+        version=version,
+        impl_id=impl_id,
+        op_id=_RUN,
+        source_kind="composite",
+        handler_ref="meho_backplane.operations.composite:enforce_subop_policy",
+        safety_level="caution",
+        requires_approval=False,
+        parameter_schema={},
+        **g._FACTS,
+    )
+
+    level = await call_level(g._TENANT, built_in, None)
+
+    assert level.level == "destructive", level
+
+
+async def _change_then_tidy_on_old(
+    operator: Operator, target: Any, params: dict[str, Any], dispatch_child: Any
+) -> Any:
+    """The run makes a change of its own first, then runs its step on the old version."""
+    del params, dispatch_child
+    _RUNS.append((_OLD, "first change"))
+    return await _run_step(operator, target, _OLD, _STEP)
+
+
+async def test_an_agent_s_call_is_refused_before_its_first_change_when_one_connector_says_write(
+    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
+) -> None:
+    """The step is a read on the list's connector and a write on the call's connector."""
+    from tests.test_agent_grant_required import _grant, _operator, _switch
+
+    _switch(monkeypatch, "on")
+    register_governed_subops(composite_op_id=_RUN, connector_id=_NEW, sub_op_ids=(_STEP,))
+    monkeypatch.setitem(_HANDLERS, _OLD, _change_then_tidy_on_old)
+    await _register_run(stub_embedding_service, _OLD)
+    await _register_step(stub_embedding_service, _NEW, _STEP, "caution", effect="read")
+    await _register_step(stub_embedding_service, _OLD, _STEP, "caution")
+    agent = _operator()
+    await _grant(_RUN, "auto-execute")
+
+    result = await dispatch(operator=agent, connector_id=_OLD, op_id=_RUN, target=None, params={})
+
+    assert result.status == "denied", result
+    assert result.extras["reason_code"] == "agent_no_grant"
+    assert _STEP in result.error
+    assert _RUNS == []

@@ -203,8 +203,8 @@ async def stricter_step_check(
     machine: bool,
     session: AsyncSession | None = None,
     seen: frozenset[str] = frozenset(),
-) -> tuple[StepCheck, bool]:
-    """The stricter step check of a declared step, and whether it always waits.
+) -> tuple[list[StepCheck], bool]:
+    """The checks of a declared step, the stricter first, and whether it always waits.
 
     The step is checked on the connector its list names and on the
     connector of the call
@@ -212,8 +212,10 @@ async def stricter_step_check(
     The check with the higher level counts, and on the same level the check
     that waits on every call counts
     (:data:`~meho_backplane.operations.governed_subops.SAME_LEVEL_RULE`);
-    else the one on the list's connector. The flag is true only when the
-    step waits for its own approval on every connector it is checked on. The level walk of a
+    else the one on the list's connector. Each check keeps its own answer
+    and its own stored row (:data:`~meho_backplane.operations.governed_subops.STEP_CHECK_RULE`).
+    The flag is true only when the step waits for its own approval on every
+    connector it is checked on. The level walk of a
     multi-step operation and the preview of its steps both ask here.
     """
     checks = [
@@ -222,5 +224,7 @@ async def stricter_step_check(
         )
         for connector_id in dict.fromkeys((list_connector_id, call_connector_id))
     ]
-    check = max(checks, key=lambda found: (LEVELS.index(found.level), found.answer.always_waits))
-    return check, all(found.own_approval for found in checks)
+    checks.sort(
+        key=lambda found: (LEVELS.index(found.level), found.answer.always_waits), reverse=True
+    )
+    return checks, all(found.own_approval for found in checks)

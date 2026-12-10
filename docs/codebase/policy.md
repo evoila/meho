@@ -734,6 +734,11 @@ open row a call raises names `step_raised_when_called` on the operation.
   On the same level, the check that waits on every call counts
   (`SAME_LEVEL_RULE`).
 
+  For each step, each connector gives its own answer with its own rule for
+  a missing row; the step counts as a write when either connector says
+  write, its level is the higher of the two, and it waits on every call
+  when either says so (`STEP_CHECK_RULE`).
+
   One function checks a step on the two connectors
   (`stricter_step_check` in `operations/step_level.py`). The level in force
   of the operation and the preview of its steps both ask it. The approval

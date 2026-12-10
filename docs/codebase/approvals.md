@@ -7263,16 +7263,30 @@ What the agent waiter does:
   end).
 - **Per-call `fqdn`.** The agent's call may name a `fqdn` in its `target`
   dict: the virtual host the connector sends as the HTTP Host header and
-  the TLS server name. The park ran with it. After the saved target passed
-  the checks above, the waiter applies the same value to it again
-  (`apply_target_fqdn_override` in `operations/meta_tools.py`, the same
-  helper the name lookup of every call uses), in memory only, before the
-  preview is built again and before the run. So the approved call reaches
-  the same virtual host as the call that waited. A bare target name has no
-  override, so the stored `fqdn` is used. This holds for a direct request
-  and for a composite sub-op. Covered by
-  `test_direct_park_resume_keeps_the_per_call_fqdn`. The operator surfaces
-  run with the stored `fqdn`: the request row keeps no per-call value.
+  the TLS server name. The park ran with it. The waiter loads the
+  request's target by its saved id and compares that target's name with
+  the target name in the agent's call. Nothing is looked up by name.
+  - When the two names are the same, the waiter applies the call's `fqdn`
+    to that target (`apply_target_fqdn_override` in
+    `operations/meta_tools.py`), in memory only, after the checks above and
+    before the preview is built again and before the run. This holds for a
+    direct request and for a step on the target of the agent's call: the
+    parent runs again with that host, and so does its step.
+  - When the names differ, or one of them is missing, no host is copied.
+    The request runs with the stored `fqdn` of its own target. A bare
+    target name has no override either.
+  - A step's request (`composite_step`) with no recorded parent is not the
+    agent's own call. The waiter refuses it with `not_the_approved_call`,
+    on the target of the call and on any other target, and nothing runs.
+  Covered by `test_direct_park_resume_keeps_the_per_call_fqdn`,
+  `test_a_step_on_the_target_of_the_agents_call_runs_with_the_per_call_host`,
+  `test_a_step_resume_keeps_the_host_of_its_own_target` and
+  `test_a_step_request_with_no_recorded_parent_is_refused_by_the_agents_wait`
+  (they replace the run with a spy), and
+  `test_the_agents_wait_runs_the_approved_step_with_the_host_of_its_own_target`
+  (a real park, approval, wait and run).
+  The operator surfaces run with the stored `fqdn`: the request row keeps
+  no per-call value.
 - **Direct request (no `resume_parent`).** It runs the agent's original
   `call_arguments` again with two changes: the target is the one the row
   saved by id (the target name is not looked up again), and the

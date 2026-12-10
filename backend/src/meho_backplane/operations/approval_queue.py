@@ -152,6 +152,7 @@ from meho_backplane.operations._audit import (
 )
 from meho_backplane.operations._errors import (
     result_already_resumed,
+    result_denied,
     result_object_changed_since_approval,
     result_preview_changed_since_approval,
     result_release_changed_while_waiting,
@@ -313,6 +314,7 @@ __all__ = [
     "refuse_resume_if_parent_changed",
     "refuse_resume_if_preview_changed",
     "refuse_resume_if_release_changed",
+    "refuse_resume_if_step_has_no_parent",
     "refuse_resume_if_target_changed",
     "registered_level",
     "rehydrate_resume_target",
@@ -3863,6 +3865,25 @@ async def refuse_resume_if_target_changed(
         audit_payload={"target_id": str(request.target_id)},
     )
     return None, refusal
+
+
+async def refuse_resume_if_step_has_no_parent(
+    operator: Operator, request: ApprovalRequest
+) -> OperationResult | None:
+    """Refuse a step's request that records no parent, when the agent's wait would run it.
+
+    A step of a multi-step operation (``composite_step``) runs only by
+    running its parent again. With no recorded parent, the request is not
+    the agent's own call, so the run is refused with ``not_the_approved_call``
+    and recorded like the other refusals (:func:`_refuse_resume`).
+    """
+    from meho_backplane.operations.approved_run_rights import NOT_THE_APPROVED_CALL
+
+    if not request.composite_step or request.resume_parent or request.resume_parent_params_hash:
+        return None
+    why = "a step of a multi-step operation with no recorded parent is not the agent's own call"
+    refusal = result_denied(request.op_id, why, 0.0, reason_code=NOT_THE_APPROVED_CALL)
+    return await _refuse_resume(operator, request, refusal, audit_payload={})
 
 
 async def _refuse_resume(

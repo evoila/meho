@@ -52,8 +52,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane import op_classes
 from meho_backplane.auth.delegation import ACTOR_SUB_KEY
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor
+from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor, TenantPolicy
+from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import _preview, dispatch, governed_subops
 from meho_backplane.operations._errors import READ_SCOPE_DENIED_CODE
 from meho_backplane.operations._validate import compute_params_hash
@@ -71,6 +73,7 @@ from meho_backplane.operations.composite import (
     run_governed_subop,
 )
 from meho_backplane.operations.governed_subops import GovernedSubopSurface
+from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.run_step_rules import WAIT_REASON_PREFIX
 from meho_backplane.operations.service_read_scope_schemas import (
     ReadScopeEntry,
@@ -78,9 +81,11 @@ from meho_backplane.operations.service_read_scope_schemas import (
 )
 from meho_backplane.operations.service_read_scopes import ServiceReadScopeService
 from meho_backplane.operations.typed_register import register_typed_operation
+from meho_backplane.policy.document import document_of, parse_policy_file
 from tests import _composite_wait_audit_helpers as h
 from tests import _custom_policy_run_steps_helpers as c
 from tests._people_behind_helpers import give_known_person, give_service_a_known_person
+from tests._targets_helpers import _insert_target
 
 _RUN = "vault.composite.card_grid"
 _CONNECTOR = h.CONNECTOR_ID
@@ -899,6 +904,137 @@ async def test_an_approved_step_is_checked_as_the_service_login_that_asked(
     assert ran == []
 
 
+_HOST_CONNECTOR = "hostbox-1.x"
+_HOST_RUN = "hostbox.run"
+_HOST_STEP = "hostbox.step"
+_HOST_CHILD = "hostbox.child"
+
+#: The host each run of :func:`host_step_run` reached: ``("parent", fqdn)`` and ``("step", fqdn)``.
+hosts: list[tuple[str, Any]] = []
+
+
+async def host_step_run(
+    operator: Operator, target: Any, params: dict[str, Any], dispatch_child: DispatchChild
+) -> Any:
+    """The parent records its host; its ``dangerous`` step runs on the target ``step_on`` names."""
+    hosts.append(("parent", getattr(target, "fqdn", None)))
+    step_target = target
+    if params.get("step_on"):
+        async with get_sessionmaker()() as s:
+            step_target = (
+                await s.execute(select(TargetORM).where(TargetORM.name == params["step_on"]))
+            ).scalar_one()
+
+    async def _call() -> dict[str, Any]:
+        hosts.append(("step", getattr(step_target, "fqdn", None)))
+        return {"ok": True}
+
+    step = await run_governed_subop(
+        operator=operator,
+        connector_id=_HOST_CONNECTOR,
+        op_id=_HOST_STEP,
+        safety_level="dangerous",
+        requires_approval=False,
+        target=step_target,
+        params={"name": "vm-a"},
+        call=_call,
+    )
+    return step.stopped if step.stopped is not None else {"done": True}
+
+
+async def _register_host_run(session: AsyncSession, stub: AsyncMock) -> None:
+    """The run on the ``hostbox`` product, and its one declared ``safe`` step."""
+    register_connector_v2(product="hostbox", version="", impl_id="", cls=h.NoOpVaultConnector)
+    await register_typed_operation(
+        product="hostbox",
+        version="1.x",
+        impl_id="hostbox",
+        op_id=_HOST_CHILD,
+        handler=_child,
+        summary="The child call.",
+        description="The child call.",
+        parameter_schema={"type": "object"},
+        when_to_use=None,
+        safety_level="safe",
+        embedding_service=stub,
+    )
+    run = (
+        await session.execute(select(EndpointDescriptor).where(EndpointDescriptor.op_id == _RUN))
+    ).scalar_one()
+    session.add(
+        EndpointDescriptor(
+            **{
+                column.key: getattr(run, column.key)
+                for column in EndpointDescriptor.__table__.columns
+                if column.key not in {"id", "product", "impl_id", "op_id", "handler_ref"}
+            },
+            id=uuid4(),
+            product="hostbox",
+            impl_id="hostbox",
+            op_id=_HOST_RUN,
+            handler_ref=f"{__name__}.host_step_run",
+        )
+    )
+    await session.commit()
+
+
+@pytest.mark.parametrize(
+    ("step_on", "step_host"), [(None, "agent-call.invalid"), ("box-b", "b-stored.invalid")]
+)
+async def test_the_agents_wait_runs_the_approved_step_with_the_host_of_its_own_target(
+    monkeypatch: pytest.MonkeyPatch,
+    session: AsyncSession,
+    stub_embedding_service: AsyncMock,
+    step_on: str | None,
+    step_host: str,
+) -> None:
+    """A real park, approval, wait and run: no part of the run is replaced.
+
+    The agent's call names box-a with a per-call host. A step on box-a runs,
+    like its parent, with that host; a step on box-b runs with box-b's stored host.
+    """
+    from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
+
+    monkeypatch.setitem(
+        governed_subops._REGISTRY,
+        _HOST_RUN,
+        GovernedSubopSurface(_HOST_CONNECTOR, (_HOST_CHILD,)),
+    )
+    await _register_safe_run(session, stub_embedding_service)
+    await _register_host_run(session, stub_embedding_service)
+    for name in ("box-a", "box-b"):
+        await _insert_target(
+            tenant_id=h.TENANT_ID, name=name, product="hostbox", fqdn=f"{name[-1]}-stored.invalid"
+        )
+    service = h.operator(sub=_SERVICE, principal_kind=PrincipalKind.SERVICE)
+    await give_service_a_known_person(h.TENANT_ID, _SERVICE)
+    call = {
+        "connector_id": _HOST_CONNECTOR,
+        "op_id": _HOST_RUN,
+        "params": {"step_on": step_on} if step_on else {},
+        "target": {"name": "box-a", "fqdn": "agent-call.invalid"},
+    }
+    hosts.clear()
+    waiting = await call_operation(service, call)
+    assert waiting["status"] == "awaiting_approval", waiting
+    [own] = await _requests()
+    assert own.op_id == _HOST_STEP
+    await _approve(own, TenantRole.TENANT_ADMIN)
+    hosts.clear()
+
+    result = await _resume_approved_or_already_resumed(
+        operator=service,
+        call_arguments=call,
+        awaiting_envelope=waiting,
+        approval_request_id=own.id,
+    )
+
+    assert result["status"] == "ok", result
+    assert ("step", step_host) in hosts
+    if step_on is None:
+        assert hosts == [("parent", "agent-call.invalid"), ("step", "agent-call.invalid")]
+
+
 async def test_the_parent_of_an_approved_step_does_not_start_without_a_recorded_decision(
     monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
 ) -> None:
@@ -917,6 +1053,32 @@ async def test_the_parent_of_an_approved_step_does_not_start_without_a_recorded_
 
     assert result.status == "denied", result
     assert result.extras["reason_code"] == "approver_role_not_recorded"
+    assert parent_started == []
+    assert ran == []
+
+
+async def test_the_parent_of_an_approved_step_does_not_start_when_the_policy_refuses_the_approver(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
+) -> None:
+    """An Admin approved the step; then a stored policy lets only a Platform Admin approve it."""
+    approved = await _approved_step_request(monkeypatch, session, stub_embedding_service)
+    stricter = parse_policy_file(
+        b"policy: v1\napprovals:\n  levels:\n    dangerous: Platform Admin\n"
+    )
+    assert stricter.model is not None, stricter.mistakes
+    async with get_sessionmaker()() as s, s.begin():
+        s.add(
+            TenantPolicy(
+                tenant_id=h.TENANT_ID, document=document_of(stricter.model), set_by_sub="fixture"
+            )
+        )
+    parent_started.clear()
+    monkeypatch.setitem(resume_as, "again", True)
+
+    result = await _go_on(await h.request(approved.id), TenantRole.TENANT_ADMIN)
+
+    assert result.status == "denied", result
+    assert result.extras["reason_code"] == "approver_may_not_approve_now"
     assert parent_started == []
     assert ran == []
 

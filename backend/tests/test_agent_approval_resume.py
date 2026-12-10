@@ -1465,6 +1465,95 @@ async def test_a_step_resume_keeps_the_host_of_its_own_target(
     assert seen == [(step_target_id, "step-stored.invalid")]
 
 
+async def _resume_with_host_spy(
+    monkeypatch: pytest.MonkeyPatch, request: ApprovalRequest, call_target: Any
+) -> tuple[dict[str, Any], list[tuple[Any, Any]]]:
+    """Resume *request* in the agent's wait; the call names *call_target*.
+
+    The spy records the target (id and ``fqdn``) the run gets. A step's
+    parent hands that same target to its step.
+    """
+    import meho_backplane.operations.meta_tools as meta_tools_module
+    from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
+
+    seen: list[tuple[Any, Any]] = []
+
+    async def _spy(
+        _operator: Operator, arguments: dict[str, Any], *, resolved_target: Any = None
+    ) -> dict[str, Any]:
+        seen.append((getattr(resolved_target, "id", None), getattr(resolved_target, "fqdn", None)))
+        return {"status": "ok"}
+
+    monkeypatch.setattr(meta_tools_module, "call_operation_with_approval", _spy)
+    resumed = await _resume_approved_or_already_resumed(
+        operator=_make_operator(sub="agent-host-rule"),
+        call_arguments={
+            "connector_id": "apprestest-1.x",
+            "op_id": "apprestest.op",
+            "params": {"name": "same"},
+            "target": call_target,
+        },
+        awaiting_envelope={"op_id": "apprestest.op", "extras": {}},
+        approval_request_id=request.id,
+    )
+    return resumed, seen
+
+
+async def test_a_step_on_the_target_of_the_agents_call_runs_with_the_per_call_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The step waits on the target of the agent's call: the parent and its step get its host."""
+    target_id = await _persist_target("same-box", fqdn="same-stored.invalid")
+    params = {"name": "same"}
+    request = await _park_approved(
+        requester=_make_operator(sub="agent-host-rule"),
+        connector_id="apprestest-1.x",
+        op_id="apprestest.op",
+        params=params,
+        resume_parent={"op_id": "apprestest.op", "params": params},
+        target_id=target_id,
+    )
+
+    resumed, seen = await _resume_with_host_spy(
+        monkeypatch, request, {"name": "same-box", "fqdn": "agent-call.invalid"}
+    )
+
+    assert resumed == {"status": "ok"}
+    assert seen == [(target_id, "agent-call.invalid")]
+
+
+@pytest.mark.parametrize("on_the_call_target", [True, False])
+async def test_a_step_request_with_no_recorded_parent_is_refused_by_the_agents_wait(
+    monkeypatch: pytest.MonkeyPatch, on_the_call_target: bool
+) -> None:
+    """A step's request (``composite_step``) with no parent never runs as the agent's call."""
+    await _persist_target("call-box", fqdn="call-stored.invalid")
+    target_id = await _persist_target(
+        "call-box-2" if not on_the_call_target else "step-only", fqdn="step-stored.invalid"
+    )
+    request = await _park_approved(
+        requester=_make_operator(sub="agent-host-rule"),
+        connector_id="apprestest-1.x",
+        op_id="apprestest.op",
+        params={"name": "same"},
+        target_id=target_id,
+    )
+    async with get_sessionmaker()() as s:
+        row = await s.get(ApprovalRequest, request.id)
+        assert row is not None
+        row.composite_step = True
+        await s.commit()
+    call_name = "step-only" if on_the_call_target else "call-box"
+
+    resumed, seen = await _resume_with_host_spy(
+        monkeypatch, request, {"name": call_name, "fqdn": "agent-call.invalid"}
+    )
+
+    assert seen == []
+    assert resumed["status"] == "denied", resumed
+    assert resumed["extras"]["reason_code"] == "not_the_approved_call"
+
+
 async def test_credential_composite_subop_resume_uses_handoff_parent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

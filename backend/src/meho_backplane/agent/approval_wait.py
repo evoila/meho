@@ -453,6 +453,12 @@ async def _lost_claim_envelope(
 # code-quality-allow: about 65 of the lines are the docstring that records the
 # one-resumer claim, audit lineage and composite re-entry contracts; the body
 # is one linear load -> claim -> consume handoff -> re-dispatch -> store flow.
+def _is_the_call_target(resolved_target: Any, target_arg: Any) -> bool:
+    """True when *resolved_target* has the name of the target in the agent's call."""
+    name = target_arg.get("name") if isinstance(target_arg, dict) else target_arg
+    return bool(name) and name == getattr(resolved_target, "name", None)
+
+
 async def _resume_approved_or_already_resumed(
     *,
     operator: Operator,
@@ -537,6 +543,7 @@ async def _resume_approved_or_already_resumed(
         refuse_resume_if_parent_changed,
         refuse_resume_if_preview_changed,
         refuse_resume_if_release_changed,
+        refuse_resume_if_step_has_no_parent,
         refuse_resume_if_target_changed,
     )
     from meho_backplane.operations.meta_tools import apply_target_fqdn_override
@@ -603,15 +610,23 @@ async def _resume_approved_or_already_resumed(
                 approval_request_id=approval_request_id,
             )
         return target_refusal.model_dump(mode="json")
+    # A step's request with no recorded parent is not the agent's own call:
+    # the agent's wait refuses it, on any target.
+    step_refusal = await refuse_resume_if_step_has_no_parent(operator, request)
+    if step_refusal is not None:
+        if step_refusal.status == "already_resumed":
+            return await _lost_claim_envelope(
+                operator=operator,
+                original_envelope=awaiting_envelope,
+                approval_request_id=approval_request_id,
+            )
+        return step_refusal.model_dump(mode="json")
     # The agent's call may name a per-call ``fqdn`` (the virtual host the
-    # connector sends in the HTTP Host header and the TLS server name). The
-    # park ran with it, so the approved run must too. Applied after the
-    # stored settings were checked, in memory only, before the preview is
-    # built again and before the re-dispatch. Only for a request that is
-    # the agent's call itself: a step's request (with a parent on the row or
-    # a stored check value of one) names a target of its own, so the host of
-    # the agent's call is not copied onto it.
-    if request.resume_parent is None and not request.resume_parent_params_hash:
+    # connector sends in the HTTP Host header and the TLS server name). It
+    # applies, in memory only, when the request's target, loaded by its saved
+    # id, has the name of the target in the agent's call. Else the request
+    # runs with the stored host of its own target.
+    if _is_the_call_target(resolved_target, call_arguments.get("target")):
         apply_target_fqdn_override(resolved_target, call_arguments.get("target"))
 
     # #5024, checked again: the stop may have come during the lookups

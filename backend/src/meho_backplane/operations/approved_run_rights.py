@@ -645,17 +645,25 @@ async def approved_run_refusal(
     )
     if run is not None and run.parent is not None:
         # The parent of the approved step starts only when the card has its
-        # levels and the decision records the role of the person who
-        # approved; the one use of the approval stays with the step.
+        # levels, the decision records the role of the person who approved,
+        # and the approve rule lets that person approve the card's level by
+        # the policy at the run; the one use of the approval stays with the step.
         if not _is_the_call(run, call, *run.parent):
             why = "the call is not the parent the request records"
             return _refusal(run, why, new_approval=True, code=NOT_THE_APPROVED_CALL)
         if not _card_has_levels(run):
             why = "the approval card has no level, so it covers no call"
             return _refusal(run, why, new_approval=True, code=CARD_HAS_NO_LEVEL)
-        if await _approve_rule_now(run, run.approver_level, run.op_id) is None:
+        answer = await _approve_rule_now(run, run.approver_level, run.op_id)
+        if answer is None:
             why = "the decision does not record the role of the person who approved it"
             return _refusal(run, why, new_approval=True, code=APPROVER_ROLE_NOT_RECORDED)
+        if not answer[0]:
+            why = (
+                f"the person who approved it may not approve a {run.approver_level!r} change "
+                f"by the policy now (rule {answer[1]})"
+            )
+            return _refusal(run, why, new_approval=True, code=APPROVER_MAY_NOT_APPROVE_NOW)
         return None
     stop = await may_go_ahead(call)
     if stop is None:

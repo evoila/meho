@@ -100,10 +100,14 @@ class StepCheck(NamedTuple):
 
     @property
     def answer(self) -> LevelInForce:
-        """The check as an answer of the level code, at :attr:`level`."""
-        return LevelInForce(
-            self.level, (*self.in_force.reasons, *self.rules), self.in_force.always_waits
-        )
+        """The check as an answer of the level code, at :attr:`level`.
+
+        When a row the step rule reads raises the step above its level in
+        force, the answer names ``stored_step_level``.
+        """
+        raised = LEVELS.index(self.level) > LEVELS.index(self.in_force.level)
+        reasons = (*self.in_force.reasons, *self.rules, *(("stored_step_level",) if raised else ()))
+        return LevelInForce(self.level, reasons, self.in_force.always_waits)
 
 
 def _stand_in(row: EndpointDescriptor, stored: EndpointDescriptor | None, *, write: bool) -> None:

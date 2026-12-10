@@ -258,7 +258,7 @@ async def test_on_a_level_raised_while_the_own_approval_waits_stops_the_step(
     waiting = await _start_and_approve_first(session, stub_embedding_service, child=child)
     assert waiting.status == "awaiting_approval", waiting.error
     result = await _approve_own_and_go_on(raise_level=True)
-    assert _answer(result) == ("denied", "denied", "policy_denied"), result
+    assert _answer(result) == ("denied", "denied", "risk_raised"), result
     assert _RISEN in result.extras["reason"]
     assert c.ran == [h.STEP_A]
 
@@ -314,7 +314,7 @@ async def test_off_a_child_call_waits_and_is_checked_as_on_main(
     assert waiting.status == "awaiting_approval", waiting.error
     result = await _approve_own_and_go_on(raise_level=raise_level)
     if raise_level:
-        assert _answer(result) == ("denied", "denied", "policy_denied"), result
+        assert _answer(result) == ("denied", "denied", "risk_raised"), result
         assert _RISEN in result.extras["reason"]
         assert c.ran == [h.STEP_A]
     else:

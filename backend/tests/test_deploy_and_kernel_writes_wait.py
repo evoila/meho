@@ -70,6 +70,7 @@ from meho_backplane.operations.service_grants import (
 from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
 from meho_backplane.policy.store import connector_id_of
 from meho_backplane.settings import get_settings
+from tests._run_after_approval_helpers import as_the_asker
 from tests.test_credential_calls_always_wait import (
     _AGENT,
     _SERVICE,
@@ -358,7 +359,8 @@ async def test_a_step_of_an_approved_run_waits_under_a_grant(
     approved = approved_run_var.set(True)
     token = work_ref_var.set(_RUN)
     try:
-        result = await enforce_subop_policy(
+        result = await as_the_asker(
+            enforce_subop_policy,
             operator=operator,
             connector_id=connector_id_of(row),
             op_id=op_id,

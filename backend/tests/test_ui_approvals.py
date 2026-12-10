@@ -1251,7 +1251,7 @@ def test_self_approve_of_token_caution_with_web_click_is_allowed() -> None:
 
 
 def test_self_deny_is_allowed_server_side() -> None:
-    """An operator may deny their own request -- withdrawal is not an escalation."""
+    """An operator may deny their own request at a level the approve rule lets them approve."""
     _seed_tenant(_TENANT_A, "tenant-a")
     rid = _seed_request(tenant_id=_TENANT_A, principal_sub=_REVIEWER_SUB)
     session_id = _seed_session_sync(tenant_id=_TENANT_A, operator_sub=_REVIEWER_SUB)
@@ -1456,7 +1456,7 @@ def test_approver_read_only_cannot_self_approve_via_bff() -> None:
             )
 
     assert response.status_code == 200, response.text
-    assert "cannot approve your own request" in response.text.lower()
+    assert "cannot approve or deny your own request" in response.text.lower()
     assert _request_status(rid) == ApprovalRequestStatus.PENDING.value
     resume_mock.assert_not_awaited()
 

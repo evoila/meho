@@ -5,27 +5,30 @@
 
 The command line (``meho approvals list`` / ``show``, through the REST
 fields ``may_approve`` and ``may_approve_reason``) and the web interface
-(the sign and the Approve button in the request window) show, for each
-request, whether the person may approve it and why not.
+(the sign, the Approve button and the Deny button in the request window)
+show, for each request, whether the person may approve it and why not.
 
-:func:`approve_right` runs the same checks as
-:func:`~meho_backplane.operations.approval_queue.approve_request`, in the
-same order, so the sign never says something else than the approve does:
+:func:`approve_right` asks the function that
+:func:`~meho_backplane.operations.approval_queue.approve_request` and
+:func:`~meho_backplane.operations.approval_queue.reject_request` ask
+(:func:`~meho_backplane.operations.approval_queue.check_may_decide`), so
+the sign never says something else than the approve or the reject does:
 
 1. A machine login never approves (:func:`_check_reviewer_role`).
 2. A ``read_only`` person without the ``approver`` flag cannot decide.
    :func:`decide_refusal` gives these first two answers.
 3. Only a ``pending`` request can be approved.
-4. The role rules and the one approve rule (:func:`_check_approver_group`):
-   a change of rights only for an admin, with a click in the web
-   interface; then
+4. Who may decide (``check_may_decide``): a change of rights only for an
+   admin, with a click in the web interface; then
    :func:`~meho_backplane.policy.approve_rule.may_approve` with the
    person's role, the level in force, the person's relation to the request
-   and the stricter entries of the stored policy files. The caller loads
-   those files once
+   and the stricter entries of the stored policy files; then the role
+   floor of the operation. The caller loads the policy files once
    (:func:`~meho_backplane.operations.approval_queue.load_approve_policy`)
    and passes them for every request it asks about.
-5. The role floor of the operation (:func:`_check_approver_role_floor`).
+
+A person who may not approve a request may not reject it: the reject asks
+the same function. So the answer also says whether the person may reject.
 
 The answer is about the person and the request. It does not check what
 the approve checks at the moment of the click: the sign-in age, the
@@ -51,9 +54,8 @@ from meho_backplane.operations.approval_queue import (
     RightsChangeApprovalError,
     SelfApprovalForbiddenError,
     UnauthorizedApprovalError,
-    _check_approver_group,
-    _check_approver_role_floor,
     _check_reviewer_role,
+    check_may_decide,
 )
 from meho_backplane.policy.shadow import shadow_approval
 
@@ -64,6 +66,8 @@ __all__ = [
     "approve_right",
     "approve_right_any_status",
     "decide_refusal",
+    "refusal_when_change_cannot_run",
+    "right_when_card_cannot_be_read",
     "self_approval_confirmation",
 ]
 
@@ -94,6 +98,9 @@ class ApproveRightReason(StrEnum):
     * ``not_a_person`` — an AI tool or another machine login.
     * ``not_pending`` — the request is already decided, expired or
       withdrawn.
+    * ``cannot_tell`` — the stored approval card cannot be read, so MEHO
+      cannot tell who may approve. Only the request window of the web
+      console gives it (:func:`right_when_card_cannot_be_read`).
     """
 
     OK = "ok"
@@ -104,6 +111,7 @@ class ApproveRightReason(StrEnum):
     NO_APPROVAL_ACCESS = "no_approval_access"
     NOT_A_PERSON = "not_a_person"
     NOT_PENDING = "not_pending"
+    CANNOT_TELL = "cannot_tell"
 
 
 @dataclass(frozen=True)
@@ -161,22 +169,21 @@ def self_approval_confirmation(rule: ApproveDecision | None) -> str | None:
 
 
 def approve_right(
-    operator: Operator, request: ApprovalRequest, *, policy: ApprovePolicy | None = None
+    operator: Operator, request: ApprovalRequest, *, policy: ApprovePolicy
 ) -> ApproveRight:
     """Return whether *operator* may approve *request*, and why not.
 
-    Runs the checks of
-    :func:`~meho_backplane.operations.approval_queue.approve_request` in
-    the same order and turns each refusal into an answer. Raises nothing.
-    *policy* is the stored policy files
+    Asks :func:`~meho_backplane.operations.approval_queue.check_may_decide`,
+    as the approve and the reject do, and turns each refusal into an
+    answer. Raises nothing. A person who may not approve may not reject
+    either. *policy* is the stored policy files
     (:func:`~meho_backplane.operations.approval_queue.load_approve_policy`),
-    loaded once by the caller, so the answer matches the click; ``None``
-    means no stored file (the default table only). With the
+    loaded once by the caller, so the answer matches the click. The caller
+    must pass it: the files can hold stricter entries. With the
     ``POLICY_ENGINE_SHADOW`` switch on, the policy evaluator gives its own
     answer next to it and logs a difference
     (:func:`~meho_backplane.policy.shadow.shadow_approval`).
     """
-    policy = policy or ApprovePolicy()
     right = _right(operator, request, policy, check_pending=True)
     shadow_approval(
         operator, request, today=right.may_approve, stricter=policy.stricter(request.op_id)
@@ -185,7 +192,7 @@ def approve_right(
 
 
 def approve_right_any_status(
-    operator: Operator, request: ApprovalRequest, *, policy: ApprovePolicy | None = None
+    operator: Operator, request: ApprovalRequest, *, policy: ApprovePolicy
 ) -> ApproveRight:
     """Like :func:`approve_right`, but without the "still pending" check.
 
@@ -193,7 +200,49 @@ def approve_right_any_status(
     may approve a request also after it was decided: its decision message
     goes to the same people as its first message.
     """
-    return _right(operator, request, policy or ApprovePolicy(), check_pending=False)
+    return _right(operator, request, policy, check_pending=False)
+
+
+#: The refusals the approve gives before it reads anything of the request.
+_BEFORE_THE_REQUEST: frozenset[ApproveRightReason] = frozenset(
+    {
+        ApproveRightReason.NOT_A_PERSON,
+        ApproveRightReason.NO_APPROVAL_ACCESS,
+        ApproveRightReason.NOT_PENDING,
+    }
+)
+
+
+def refusal_when_change_cannot_run(right: ApproveRight, refusal: str) -> ApproveRight:
+    """The refusal *right* with the text *refusal*, for a request nobody can approve.
+
+    *right* is the answer of :func:`approve_right` for a person it refuses.
+    *refusal* is the reason of
+    :func:`~meho_backplane.operations.approval_deciders.who_may_decide`
+    when it names no role (the change cannot run any more, the deadline
+    has passed, or MEHO cannot tell): nobody can approve. So the sign shows it
+    and names no approver, where the refusal of the role check would send
+    the person to a role that cannot approve either. An answer that allows
+    the person stays as it is (the caller shows the refusal next to it: the
+    person can still reject). So does a refusal the approve gives before it
+    reads the request: a machine login, no approval access, a request that
+    is not pending. And so does a refusal that already holds *refusal*: the
+    approve itself says it to this person.
+    """
+    if right.may_approve or right.reason in _BEFORE_THE_REQUEST or refusal in right.message:
+        return right
+    return _refused(right.reason, refusal)
+
+
+def right_when_card_cannot_be_read(operator: Operator, refusal: str) -> ApproveRight:
+    """The refusal for a request whose stored approval card cannot be read.
+
+    The approve and the reject read the card, and they cannot read this
+    one. So nobody can approve the request, and nobody can reject it:
+    *refusal* says so and names no approver. A refusal the approve gives
+    before it reads the request stays (:func:`decide_refusal`).
+    """
+    return decide_refusal(operator) or _refused(ApproveRightReason.CANNOT_TELL, refusal)
 
 
 def decide_refusal(operator: Operator) -> ApproveRight | None:
@@ -231,8 +280,7 @@ def _right(
             f"This request is {request.status}. Only a pending request can be approved.",
         )
     try:
-        decision = _check_approver_group(operator, request, policy)
-        _check_approver_role_floor(operator, request)
+        decision = check_may_decide(operator, request, policy)
     except SelfApprovalForbiddenError as exc:
         return _refused(ApproveRightReason.OWN_CHANGE, exc.reason_text)
     except ApprovalGroupForbiddenError as exc:

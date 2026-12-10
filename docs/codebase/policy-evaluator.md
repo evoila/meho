@@ -17,8 +17,7 @@ Before the evaluator decides anything, it must prove that it gives
 today's answers. That is **shadow mode**:
 
 - Switch: `POLICY_ENGINE_SHADOW` (Helm `config.policy.engineShadow`).
-  **Off by default.** `/ready` shows it under
-  `features.policy.engine_shadow`.
+  **Off by default.** `/ready` does not show it.
 - With the switch **off**, the evaluator does not run.
 - With the switch **on**, the evaluator works out its own answer after
   today's checks. Each compare adds one to
@@ -439,7 +438,8 @@ no call to an outside system. The REST request itself is logged as
 Code: `policy/explain.py` (the work), `policy/explain_asker.py` (who
 asks), `policy/explain_models.py` (the answer),
 `policy/explain_own_approval.py` (may you approve your own request),
-`policy/who_approves.py` (who may approve; shared with the preview),
+`operations/approval_deciders.py` (who may approve: the one list, shared
+with the request window of the web console),
 `api/v1/policy.py` (the route), `cli/internal/cmd/policy/explain.go`.
 
 **Who asks.**
@@ -622,21 +622,27 @@ the switch off with answers recorded from main.
   that matches, least specific first, each with its place
   (`install:classifications[0]`, `tenant:classifications[2]`,
   `tenant:override`).
-- `approvers` (only when the answer is `wait`): the groups that may
-  approve another person's call, and the rule. The groups are MEHO group
-  kinds (`MEHO-<kind>`, from `policy/who_approves.py`), not the names of
-  the login groups of the install. Each login group of the install is
-  bound to one of these kinds. A change of rights: only
-  `MEHO-Admins` (`rights_change`). With `POLICY_APPROVER_ROUTING` on: the
-  routing entries that fit, the install's first
-  (`install:routing[0], tenant:routing[1]`), and `floor`, the install's
-  entry: a tenant's routing can only narrow it
-  ([policy.md](policy.md), "The install's routing is a floor"). For a
-  stored request, the install's routing as it is now, as at the approve
-  click; `category_not_stored` with no group when the click refuses the
-  request because its category is not known. Else today's rule
-  (`default`). For a caller who is not a tenant admin or a
-  platform admin, `rule` and `floor` are null.
+- `approvers` (only when the answer is `wait`): who may approve the
+  request the call would store, as a second person with a click in the
+  web console. `roles` are the roles that may, the lowest first
+  (`Operator`, `Admin`, `Platform Admin`). A Platform Admin is in every
+  list that names a role. `rule` is the rule that sets the lowest role,
+  for example `approve:operator_up_to_dangerous`, `approve:admin_all`,
+  `approve:stricter_level`, `approve:stricter_operation`,
+  `approve:rights_change`, `approve:rights_of_a_login` or
+  `approve:operation_role`. The list comes from the one approve rule and
+  the role rules next to it (`deciders_of` in
+  `operations/approval_deciders.py`; [approvals.md](approvals.md), "The
+  list of who may decide"), at the level in force of the call, the level
+  its approval card shows. The stored `routing` section plays no part.
+  An agent or service login with nobody known behind it needs an Admin
+  at every level. `roles` is empty in two cases, and `reason` says which:
+  no role may approve (the refusal the approve gives every person), or
+  the answer depends on the values of the call, which explain does not
+  have (a change of a login's or group's rights, a policy change whose
+  card says who decides). Every caller sees `rule`: it names a rule of
+  the approve rule, not a place in the policy. For a stored request
+  (`request_id`) the list is the one the request window shows.
 
 **A file that is not imported (`file`).** Needs a tenant admin (or a
 platform admin for `scope: install`) and `POLICY_CLASSIFICATION` (with it
@@ -650,12 +656,10 @@ classification, the floors), so today's gate and the evaluator both see
 the file. The steps of a multi-step operation are still checked with the
 stored policy.
 
-**A stored policy that is not valid.** A stored classification or a
-stored routing that is not valid gives 409 with one sentence that names
-it (`InvalidStoredPolicyError`; for the routing `invalid_routing` in
-`policy/who_approves.py`). A preview in that state still answers: with
-`POLICY_ENGINE_SHADOW` on, its `approvers` is `null` when the routing is
-not valid.
+**A stored policy that is not valid.** A stored classification that is
+not valid gives 409 with one sentence that names it
+(`InvalidStoredPolicyError`). A stored routing that is not valid does not
+stop explain: it reads no routing.
 
 ## How to read a shadow run
 
@@ -923,8 +927,7 @@ count (and a difference row) in one small transaction.
   `backend/tests/test_policy_explain_access.py`: who sees the policy, the
   made-up login and its grants, the approver groups of a stored request in
   both routing states, and a stored routing that is not valid.
-  `backend/tests/test_operations_request_preview.py`: the preview's
-  `policy_rule` and `approvers`. `cli/internal/cmd/policy/explain_test.go`.
+  `cli/internal/cmd/policy/explain_test.go`.
   `backend/tests/test_policy_explain_own_approval*.py`: `own_approval` and
   the real approve agree. `backend/tests/test_policy_explain_switch_off.py`:
   with `CUSTOM_POLICY` off the answer is the one of main.

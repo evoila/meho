@@ -4,8 +4,9 @@
 """The ``own_approval`` part of ``meho policy explain``.
 
 May the person who asked approve the request that their call makes? The
-answer is the one of the approve step: :func:`own_approval_view` builds
-that request in memory, as the park would store it, and asks
+answer is the one of the approve step: :func:`request_of_call` builds
+that request in memory, as the park would store it, and
+:func:`own_approval_view` asks
 :func:`~meho_backplane.operations.approval_rights.approve_right_any_status`
 about it. That is the check the approve sign and the approve itself run,
 in the same order: a machine login never approves, a change of rights only
@@ -52,9 +53,8 @@ Only with ``CUSTOM_POLICY`` on, and only for a call that waits.
 
 from __future__ import annotations
 
-import structlog
+from typing import Any
 
-from meho_backplane.auth.delegation import ACTOR_SUB_KEY
 from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus, EndpointDescriptor
 from meho_backplane.operations._validate import TOKEN_CALL_WAIT, waits_only_for_token_call
@@ -66,9 +66,7 @@ from meho_backplane.operations.grant_approval import (
     is_rights_change,
 )
 from meho_backplane.policy.explain_models import ExplainOwnApproval
-from meho_backplane.policy.routing import routing_enabled
 from meho_backplane.policy.switches import custom_policy_on
-from meho_backplane.policy.who_approves import Approvers
 from meho_backplane.settings import get_settings
 
 __all__ = ["DEPENDS_ON_VALUES", "own_approval_view", "request_of_call"]
@@ -81,8 +79,9 @@ def request_of_call(
     asker: Operator,
     descriptor: EndpointDescriptor,
     connector_id: str,
-    approvers: Approvers,
     level_in_force: str | None = None,
+    *,
+    people_behind: list[dict[str, Any]] | None = None,
 ) -> ApprovalRequest:
     """The request that *asker*'s call of *descriptor* would store, built in memory.
 
@@ -94,10 +93,10 @@ def request_of_call(
     ``safety_level``, and the level of the operation's own row in
     ``registered_level``. So the approve rule is asked at the level in
     force, as at the real approve.
-    The call has no parameters, as every explain question. *approvers* are
-    the groups the routing gives the call; the park stores them only while
-    routing is on, and never for a change of rights. Call it with the
-    call's actor bound, as the call has it.
+    The call has no parameters, as every explain question. *people_behind*
+    are the people behind an agent, service or runner login that asks
+    (:func:`~meho_backplane.operations.people_behind.find_people_behind`).
+    Call it with the call's actor bound, as the call has it.
     """
     from meho_backplane.operations.dispatcher import stamp_card_levels
 
@@ -115,37 +114,24 @@ def request_of_call(
         proposed_effect=effect,
         status=ApprovalRequestStatus.PENDING.value,
         rights_change=False,
+        people_behind=people_behind,
     )
     if is_rights_change(request):
         request.rights_change = True
         web = asker.web_session and is_human_principal(asker)
         request.proposed_effect = {**effect, ASKED_IN_WEB_CONSOLE: web}
-    elif routing_enabled():
-        request.approver_roles = [group.removeprefix("MEHO-") for group in approvers.groups]
-        request.approver_rule = approvers.rule
-        request.approver_category = descriptor.policy_category
-        request.approver_install_category = descriptor.policy_install_category
     return request
 
 
 def own_approval_view(
-    *,
-    asker: Operator,
-    me: bool,
-    descriptor: EndpointDescriptor,
-    connector_id: str,
-    approvers: Approvers,
-    policy: ApprovePolicy,
-    level_in_force: str | None = None,
+    *, asker: Operator, request: ApprovalRequest, policy: ApprovePolicy
 ) -> ExplainOwnApproval | None:
     """Whether *asker* may approve the request of their own call; ``None`` with the switch off.
 
-    Call it only for a call that waits. *policy* is the pair of policy
+    Call it only for a call that waits. *request* is the request the call
+    would store (:func:`request_of_call`), with the level in force on its
+    card; the approve rule is asked at it. *policy* is the pair of policy
     files explain decides with (the stored ones, or a file's).
-    *level_in_force* is the level the call decision worked out; the
-    approve rule is asked at it.
-    A question with groups unbinds the hosted agent of the caller's run,
-    as for the rest of the answer (*me* is ``False``).
     """
     if not custom_policy_on(get_settings()):
         return None
@@ -153,12 +139,9 @@ def own_approval_view(
     if refusal is not None:
         reason = (refusal.message, refusal.message)
         return ExplainOwnApproval.of(web=False, web_reason=reason, token=False, token_reason=reason)
-    if approve_reads_call_facts(descriptor.op_id):
+    if approve_reads_call_facts(request.op_id):
         reason = (DEPENDS_ON_VALUES, DEPENDS_ON_VALUES)
         return ExplainOwnApproval.of(web=None, web_reason=reason, token=None, token_reason=reason)
-    actor = {} if me else {ACTOR_SUB_KEY: None}
-    with structlog.contextvars.bound_contextvars(**actor):
-        request = request_of_call(asker, descriptor, connector_id, approvers, level_in_force)
     answers: dict[str, tuple[bool, tuple[str, str]]] = {}
     for way, web in (("web", True), ("token", False)):
         login = asker.model_copy(update={"web_session": web})

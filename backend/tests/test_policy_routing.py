@@ -49,7 +49,6 @@ from meho_backplane.policy.routing import (
     routes_from_documents,
     routing_mistakes,
     today_kinds,
-    who_can_approve,
 )
 from meho_backplane.policy.service import _routing_diff, build_plan, export_policy
 from meho_backplane.policy.validate import KnownOp, check_document
@@ -565,9 +564,7 @@ async def test_routing_on_and_classification_off_warns_on_a_category_entry() -> 
     assert await _import_warnings() == [
         f"`routing[0]` matches on `category`: {CATEGORY_WITHOUT_CLASSIFICATION}"
     ]
-    ready = build_features_block(get_settings())["policy"]
-    assert ready["approver_routing"] is True
-    assert ready["notes"] == [CATEGORY_WITHOUT_CLASSIFICATION]
+    assert "policy" not in build_features_block(get_settings())
 
 
 @pytest.mark.asyncio
@@ -584,9 +581,7 @@ async def test_no_category_warning_unless_routing_on_and_classification_off(
     get_settings.cache_clear()
 
     assert await _import_warnings() == []
-    ready = build_features_block(get_settings())["policy"]
-    assert ready["approver_routing"] is routing
-    assert ready["notes"] == []
+    assert "policy" not in build_features_block(get_settings())
 
 
 # ---------------------------------------------------------------------------
@@ -828,16 +823,3 @@ async def test_with_the_switch_off_stored_kinds_are_not_checked(
     approved = await _approve(request_id, _person(_OTHER))
 
     assert approved.status == ApprovalRequestStatus.APPROVED.value
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_who_can_approve_names_the_groups() -> None:
-    await _store_policy(_NETWORK_ONLY_ADMINS)
-    row = await _load(await _park("caution"))
-
-    assert who_can_approve(row.approver_roles) == "Members of MEHO-Admins."
-    assert who_can_approve(None) is None
-    assert who_can_approve([]) == (
-        "Nobody: no group may approve this change, so it waits until it expires."
-    )

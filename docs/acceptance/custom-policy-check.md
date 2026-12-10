@@ -11,6 +11,16 @@ policy sandbox test (the switch `CUSTOM_POLICY`). For each check it prints
 line, MCP or REST) and the audit row ids. The run is quick and the same
 each time.
 
+## Which installs it runs on
+
+The script runs only on an install of a release earlier than 0.50. At its
+start it reads two fields of `/ready`: `sandbox_mode` and
+`features.policy.custom_policy`. From release 0.50, `/ready` has neither
+field. On such an install the script reads `/ready` once and finds
+`sandbox_mode: unknown`. Then it stops with exit code 2 and runs no policy
+check:
+"refused: the install is not in sandbox mode (sandbox_mode: unknown)."
+
 ## Rules
 
 - It runs only on an install in sandbox mode

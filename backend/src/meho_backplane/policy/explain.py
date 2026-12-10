@@ -13,7 +13,10 @@ the call uses:
   The policy gate alone gives the answer.
 * **The classification**: every classification entry that matches the
   operation, with its place in the policy (``tenant:classifications[2]``).
-* **Who may approve**: :mod:`meho_backplane.policy.who_approves`.
+* **Who may approve**: the roles of the one list of who may decide
+  (:func:`~meho_backplane.operations.approval_deciders.deciders_of`), for
+  the request the call would store, at the level in force of the call. The
+  web console shows the same list for the same request.
 * **May the person who asked approve their own request** (only with
   ``CUSTOM_POLICY`` on): :mod:`meho_backplane.policy.explain_own_approval`.
 
@@ -27,8 +30,9 @@ Who asks:
 
 A policy file that is not imported (``file``) takes the place of the
 stored policy of its scope: the policy gate decides with it (its agent
-rules, its limits and its approvals part), and the classification and the
-routing are read from it. Nothing of the file is stored. A stored approval
+rules, its limits and its approvals part), the classification is read
+from it, and its stricter approve entries set who may approve. Nothing of
+the file is stored. A stored approval
 request (``request_id``) answers with the rule stored on it.
 
 The checks after the policy gate that can still refuse the call are asked
@@ -44,7 +48,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, Final, Literal
+from typing import Any, Final
 from uuid import UUID
 
 import structlog
@@ -53,9 +57,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.auth.delegation import ACTOR_SUB_KEY
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor, PermissionVerdict
+from meho_backplane.db.models import (
+    ApprovalRequest,
+    ApprovalRequestStatus,
+    EndpointDescriptor,
+    PermissionVerdict,
+)
+from meho_backplane.operations.approval_deciders import Deciders, deciders_of, who_may_decide
 from meho_backplane.operations.approval_queue import ApprovePolicy, load_approve_policy
 from meho_backplane.operations.decide_call import PolicyDocuments
+from meho_backplane.operations.grant_approval import deciders_read_call_facts
 from meho_backplane.policy.classification import (
     ClassificationEntry,
     OpCoordinates,
@@ -76,19 +87,12 @@ from meho_backplane.policy.explain_models import (
     ExplainToday,
     PolicyExplainResponse,
 )
-from meho_backplane.policy.explain_own_approval import own_approval_view
-from meho_backplane.policy.routing import (
-    DEFAULT_RULE,
-    RouteEntry,
-    _routes,
-    narrow,
-    routing_enabled,
-    stored_kinds,
+from meho_backplane.policy.explain_own_approval import (
+    DEPENDS_ON_VALUES,
+    own_approval_view,
+    request_of_call,
 )
-from meho_backplane.policy.routing import today_kinds as _today_kinds
-from meho_backplane.policy.routing_floor import CATEGORY_NOT_STORED, install_floor
 from meho_backplane.policy.service import builtin_install_document
-from meho_backplane.policy.shadow import shadow_enabled
 from meho_backplane.policy.stamp import forget_rule, keep_preview_rule, preview_rule_level
 from meho_backplane.policy.store import (
     _documents,
@@ -97,13 +101,6 @@ from meho_backplane.policy.store import (
     _stored_entries,
     classification_enabled,
     connector_id_of,
-)
-from meho_backplane.policy.who_approves import (
-    RIGHTS_CHANGE_RULE,
-    Approvers,
-    approvers_for,
-    approvers_from_routes,
-    invalid_routing,
 )
 
 __all__ = [
@@ -158,18 +155,16 @@ class CallQuestion:
 
 
 class _PolicyView:
-    """The classification entries, the taxonomy and the routing that apply to one tenant."""
+    """The classification entries and the taxonomy that apply to one tenant."""
 
     def __init__(
         self,
         entries: list[ClassificationEntry],
         documents: tuple[Mapping[str, Any] | None, Mapping[str, Any] | None],
-        routes: list[RouteEntry] | None,
     ) -> None:
         self.entries = entries
         self.documents = documents
         self.taxonomy = taxonomy_from_documents(*documents)
-        self.routes = routes
 
 
 def _file_entries(document: Mapping[str, Any], scope: Scope) -> list[ClassificationEntry]:
@@ -190,32 +185,22 @@ async def _policy_view(
     install, tenant = await _documents(session, tenant_id)
     install_doc = install.document if install is not None else None
     tenant_doc = tenant.document if tenant is not None else None
-    labels = {"install": "install", "tenant": "tenant"}
     if file_document is None:
         install_entries = _stored_entries(install_doc, "install", "The install's stored policy")
         tenant_entries = _stored_entries(
             tenant_doc, "tenant", f"The stored policy of tenant {tenant_id}"
         )
     elif file_scope == "install":
-        install_doc, labels["install"] = dict(file_document), FILE_LABEL
+        install_doc = dict(file_document)
         install_entries = _file_entries(file_document, "install")
         tenant_entries = _stored_entries(
             tenant_doc, "tenant", f"The stored policy of tenant {tenant_id}"
         )
     else:
-        tenant_doc, labels["tenant"] = dict(file_document), FILE_LABEL
+        tenant_doc = dict(file_document)
         install_entries = _stored_entries(install_doc, "install", "The install's stored policy")
         tenant_entries = _file_entries(file_document, "tenant")
-    routes = None
-    if routing_enabled():
-        try:
-            routes = [
-                *_routes(tenant_doc, labels["tenant"], install=False),
-                *_routes(install_doc, labels["install"], install=True),
-            ]
-        except ValueError as exc:
-            raise invalid_routing(exc) from exc
-    return _PolicyView([*install_entries, *tenant_entries], (install_doc, tenant_doc), routes)
+    return _PolicyView([*install_entries, *tenant_entries], (install_doc, tenant_doc))
 
 
 async def _coords(session: AsyncSession, row: EndpointDescriptor) -> OpCoordinates:
@@ -295,14 +280,9 @@ def _classification_view(
 # ---------------------------------------------------------------------------
 
 
-def _engine() -> Literal["off", "shadow"]:
-    return "shadow" if shadow_enabled() else "off"
-
-
 def _error(envelope: Mapping[str, Any], *, connector_id: str, op_id: str) -> PolicyExplainResponse:
     return PolicyExplainResponse(
         status="error",
-        engine=_engine(),
         connector_id=str(envelope.get("connector_id") or connector_id),
         op_id=op_id,
         error=str(envelope.get("error") or "The operation could not be resolved."),
@@ -316,15 +296,15 @@ async def _classify_for_explain(
     descriptor: EndpointDescriptor,
     file_document: Mapping[str, Any] | None,
     file_scope: Scope,
-) -> tuple[list[ClassificationEntry], list[RouteEntry] | None, PolicyDocuments | None]:
-    """The matching classification entries and the routing; with a file, also its values.
+) -> tuple[list[ClassificationEntry], PolicyDocuments | None]:
+    """The matching classification entries; with a file, also its values.
 
-    The third value is the pair of policy files the gate decides with when
+    The second value is the pair of policy files the gate decides with when
     a file was given: the file in the place of the stored policy of its
     scope. ``None`` without a file: the gate then reads the stored files.
     """
     if file_document is None and not classification_enabled():
-        return [], None, None
+        return [], None
     async with get_sessionmaker()() as session:
         view = await _policy_view(
             session, tenant_id=tenant_id, file_document=file_document, file_scope=file_scope
@@ -346,7 +326,7 @@ async def _classify_for_explain(
             builtin_install_document() if install_document is None else install_document,
             tenant_document,
         )
-    return matched, view.routes, documents
+    return matched, documents
 
 
 async def _resolve(
@@ -409,24 +389,47 @@ async def _gate_answer(
         keep_preview_rule(None)  # and its request row names no rule
 
 
-async def _approvers(
+async def _request_of_call(
     question: CallQuestion,
     descriptor: EndpointDescriptor,
     connector_id: str,
-    routes: list[RouteEntry] | None,
-) -> Approvers:
-    if question.file_document is None:
-        return await approvers_for(
-            tenant_id=question.asker.tenant_id, connector_id=connector_id, descriptor=descriptor
+    level_in_force: str | None,
+) -> ApprovalRequest:
+    """The request the call would store, built in memory, with the people behind the asker.
+
+    The people behind an agent, service or runner login are read as the
+    park reads them. A question with groups unbinds the hosted agent of
+    the caller's run, as for the rest of the answer.
+    """
+    from meho_backplane.operations.people_behind import find_people_behind
+
+    asker = question.asker
+    async with get_sessionmaker()() as session:
+        people_behind = await find_people_behind(
+            session,
+            tenant_id=asker.tenant_id,
+            sub=asker.sub,
+            client_id=asker.client_id,
+            kind=asker.principal_kind.value,
+            runner_id=asker.runner_id,
         )
-    return approvers_from_routes(
-        routes,
-        connector_id=connector_id,
-        op_id=descriptor.op_id,
-        level=descriptor.safety_level,
-        category=descriptor.policy_category,
-        install_category=descriptor.policy_install_category,
-    )
+    actor = {} if question.me else {ACTOR_SUB_KEY: None}
+    with structlog.contextvars.bound_contextvars(**actor):
+        return request_of_call(
+            asker, descriptor, connector_id, level_in_force, people_behind=people_behind
+        )
+
+
+def _approvers_of_call(request: ApprovalRequest, policy: ApprovePolicy) -> ExplainApprovers:
+    """Who may approve the request of a call that explain asks about.
+
+    Explain asks without the values of the call. Where the approve reads
+    facts that only the call has, the list depends on them, and the answer
+    says so instead of naming roles.
+    """
+    if deciders_read_call_facts(request.op_id):
+        return ExplainApprovers(roles=[], reason=DEPENDS_ON_VALUES)
+    return _approvers_view(deciders_of(request, policy))
 
 
 async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
@@ -437,7 +440,7 @@ async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
     if isinstance(resolved, PolicyExplainResponse):
         return resolved
     descriptor, connector_id, target = resolved
-    matched, routes, documents = await _classify_for_explain(
+    matched, documents = await _classify_for_explain(
         tenant_id=question.asker.tenant_id,
         descriptor=descriptor,
         file_document=question.file_document,
@@ -457,22 +460,16 @@ async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
     answer = _FROM_TODAY[today_verdict]
     approvers = own_approval = None
     if answer == "wait":
-        found = await _approvers(question, descriptor, connector_id, routes)
-        approvers = _approvers_view(found)
-        own_approval = own_approval_view(
-            asker=question.asker,
-            me=question.me,
-            descriptor=descriptor,
-            connector_id=connector_id,
-            approvers=found,
-            level_in_force=level_in_force,
-            policy=ApprovePolicy(*documents)
+        policy = (
+            ApprovePolicy(*documents)
             if documents is not None
-            else await load_approve_policy(question.asker.tenant_id),
+            else await load_approve_policy(question.asker.tenant_id)
         )
+        request = await _request_of_call(question, descriptor, connector_id, level_in_force)
+        approvers = _approvers_of_call(request, policy)
+        own_approval = own_approval_view(asker=question.asker, request=request, policy=policy)
     return PolicyExplainResponse(
         status="ok",
-        engine=_engine(),
         connector_id=connector_id,
         op_id=descriptor.op_id,
         target=question.target,
@@ -492,35 +489,24 @@ async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
     )
 
 
-def _approvers_view(found: Approvers) -> ExplainApprovers:
-    return ExplainApprovers(groups=list(found.groups), rule=found.rule, floor=found.floor)
-
-
-def _without_rule(approvers: ExplainApprovers | None) -> ExplainApprovers | None:
-    if approvers is None:
-        return None
-    return approvers.model_copy(update={"rule": None, "floor": None})
+def _approvers_view(found: Deciders) -> ExplainApprovers:
+    return ExplainApprovers(roles=list(found.roles), rule=found.rule, reason=found.refusal)
 
 
 def without_policy(response: PolicyExplainResponse) -> PolicyExplainResponse:
     """The answer for a caller who is not a tenant admin or a platform admin.
 
-    It keeps the answer, the reason, the risk level and who may approve.
-    The entries of the policy and their places in it are left out: the
-    matching classification entries with their category and labels, and the
-    routing entries (also the install's floor) that name the approvers. The reasons of
-    ``own_approval`` keep their sentence and the groups that may approve,
-    without the places of routing entries.
+    It keeps the answer, the reason, the risk level and who may approve,
+    with the rule of the approve rule that says so. The entries of the
+    policy and their places in it are left out: the matching classification
+    entries with their category and labels. The reasons of ``own_approval``
+    keep their sentence, without the places of policy entries.
     """
-    update: dict[str, Any] = {"approvers": _without_rule(response.approvers)}
+    update: dict[str, Any] = {}
     if response.classification is not None:
         update["classification"] = ExplainClassification(
             risk_level=response.classification.risk_level,
             requires_approval=response.classification.requires_approval,
-        )
-    if response.request is not None:
-        update["request"] = response.request.model_copy(
-            update={"approvers": _without_rule(response.request.approvers)}
         )
     if response.own_approval is not None:
         update["own_approval"] = response.own_approval.without_place()
@@ -532,41 +518,25 @@ def without_policy(response: PolicyExplainResponse) -> PolicyExplainResponse:
 # ---------------------------------------------------------------------------
 
 
-async def _request_approvers(
-    session: AsyncSession, request: ApprovalRequest, level: str | None
-) -> Approvers:
-    """The groups that may approve *request*: the ones the approve check uses.
+async def _deciders_of_request(session: AsyncSession, request: ApprovalRequest) -> Deciders:
+    """Who may decide the stored *request*, as the request window of the web console says it.
 
-    The groups stored on the request count only while the
-    ``POLICY_APPROVER_ROUTING`` switch is on, as in
-    :func:`~meho_backplane.policy.routing.routing_refusal`. With the switch
-    off, or with no stored groups, today's rule. With the switch on, the
-    install's routing as it is now narrows them, as at the approve click
-    (:func:`~meho_backplane.policy.routing_floor.install_floor`); ``floor``
-    is its entry that fits.
+    For a request that waits, the deadline check and the check that the
+    change can still run are asked first, as at the click. A request that
+    is decided is not asked them: nothing runs for it any more.
     """
-    from meho_backplane.operations.grant_approval import is_rights_change
-
-    if is_rights_change(request):
-        return Approvers(("MEHO-Admins",), RIGHTS_CHANGE_RULE)
-    kinds = stored_kinds(request.approver_roles) if routing_enabled() else None
-    rule = (request.approver_rule or "") if kinds is not None else DEFAULT_RULE
-    if kinds is None:
-        kinds = _today_kinds(level, request.op_id)
-    try:
-        floor = await install_floor(session, request)
-    except ValueError as exc:
-        raise invalid_routing(exc) from exc
-    if floor is None or floor.rule == DEFAULT_RULE:
-        return Approvers(tuple(f"MEHO-{kind}" for kind in kinds), rule)
-    if floor.rule == CATEGORY_NOT_STORED:
-        return Approvers((), CATEGORY_NOT_STORED)
-    narrowed = tuple(f"MEHO-{kind}" for kind in narrow(kinds, floor.kinds))
-    return Approvers(narrowed, rule, floor.rule)
+    policy = await load_approve_policy(request.tenant_id, session)
+    if request.status == ApprovalRequestStatus.PENDING.value:
+        return await who_may_decide(request, policy)
+    return deciders_of(request, policy)
 
 
 async def explain_request(*, tenant_id: UUID, request_id: UUID) -> PolicyExplainResponse:
-    """The rule stored on the approval request *request_id* of *tenant_id*.
+    """The rule stored on the approval request *request_id* of *tenant_id*, and who may approve it.
+
+    The approvers are the answer of
+    :func:`~meho_backplane.operations.approval_deciders.who_may_decide`, the
+    list the request window of the web console shows.
 
     Raises :class:`~meho_backplane.operations.approval_queue.ApprovalNotFoundError`
     when the tenant has no such request.
@@ -575,8 +545,9 @@ async def explain_request(*, tenant_id: UUID, request_id: UUID) -> PolicyExplain
 
     async with get_sessionmaker()() as session:
         request = await get_request(session, tenant_id=tenant_id, request_id=request_id)
-        effect = request.proposed_effect or {}
-        level = effect.get("safety_level")
+        # A stored card that cannot be read has no level; the list then names no role.
+        effect = request.proposed_effect
+        level = effect.get("safety_level") if isinstance(effect, dict) else None
         level = level if isinstance(level, str) else None
         stored = ExplainStoredRequest(
             request_id=request.id,
@@ -586,11 +557,10 @@ async def explain_request(*, tenant_id: UUID, request_id: UUID) -> PolicyExplain
             risk_level=level,
             policy_rule=dict(request.policy_rule) if request.policy_rule else None,
             policy_version=request.policy_version,
-            approvers=_approvers_view(await _request_approvers(session, request, level)),
+            approvers=_approvers_view(await _deciders_of_request(session, request)),
         )
     return PolicyExplainResponse(
         status="ok",
-        engine=_engine(),
         connector_id=stored.connector_id,
         op_id=stored.op_id,
         request=stored,

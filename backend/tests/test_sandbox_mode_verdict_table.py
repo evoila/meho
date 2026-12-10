@@ -247,11 +247,10 @@ async def test_verdict_table(monkeypatch: pytest.MonkeyPatch) -> None:
     # nothing, and MEHO makes none.
     assert on == off
 
-    # The setting that lets REST create delete grants changes no verdict.
+    # The removed install variable is not read: it changes no verdict.
     monkeypatch.setenv("MEHO_SANDBOX_DELETE_GRANTS_FROM_API", "true")
     turn_sandbox_mode_on(monkeypatch)
-    assert get_settings().sandbox_delete_grants_from_api is True
+    assert not hasattr(get_settings(), "sandbox_delete_grants_from_api")
     assert await _table() == on
     turn_sandbox_mode_off(monkeypatch)
-    assert get_settings().sandbox_delete_grants_from_api is True
     assert await _table() == off

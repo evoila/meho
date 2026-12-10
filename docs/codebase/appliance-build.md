@@ -97,7 +97,9 @@ the tests set it, as `install.sh` does.
    `/etc/apt/keyrings/meho-os-packages.gpg`, owned by `root:root` with
    mode 0644 (apt reads it as the user `_apt`). The build reads back that
    the package is installed, and owner, mode and sha256 of the keyring,
-   and stops when they differ. As an installed package it is upgraded by
+   and stops when they differ. The clean's check (step 4) reads it once
+   more, right before the power-off and the export: `build.sh` passes the
+   sha256 as `--os-packages-key-sha256`. As an installed package it is upgraded by
    the newer keyring package of a later OS-package file, which is how an
    installed appliance gets a new key ([RELEASING.md](../RELEASING.md),
    "Change the key"). The package comes from `os-packages-key.asc` (or
@@ -236,7 +238,11 @@ the tests set it, as `install.sh` does.
    `config.yaml`, `meho-pss.yaml`, the preset file,
    `/opt/meho/appliance/download/install.sh`,
    `/etc/cloud/cloud-init.disabled`, the two first-start scripts and their
-   two unit files, and the links that enable the units.
+   two unit files, and the links that enable the units. With
+   `--os-packages-key-sha256 <sum>` (which `build.sh` passes when the OVA
+   gets the key) it also needs `/etc/apt/keyrings/meho-os-packages.gpg`,
+   owned by root, mode 0644, with that sha256. A key that a step after the
+   first read-back changed or removed so stops the build before the export.
 6. **Power off:** `sync`, `systemctl poweroff`.
 
 ### `rewrite-ovf.sh <file.ovf> <product-section.xml> <version>`
@@ -418,7 +424,10 @@ is already gone, so the pods must stop first.
 that a Secret that survives the delete stops the script before anything
 else is removed, that a failed `admin-network none` leaves the VM on, and
 that the build's host name is replaced, and that the check names each
-kind of leftover and each missing keep.
+kind of leftover and each missing keep. With the key option, a changed,
+missing or wrongly-moded key stops the clean before the power-off. The
+owner part runs only on a real machine: in the tests the owner is that
+of the temporary root folder.
 `test_rewrite_ovf.py` runs the rewrite on the Ubuntu cloud image's own
 descriptor and parses the result. `test_build.py` runs `build.sh` against
 a stub `govc` that refuses `vm.info`, as vCenter does for a login without

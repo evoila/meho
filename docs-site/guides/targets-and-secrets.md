@@ -712,6 +712,34 @@ meho targets discover k8s           # candidate systems a connector can see
                                     # from an already-registered seed target
 ```
 
+## Mark a target as high risk
+
+Some systems matter more than others, for example the cluster MEHO runs
+on. Mark such a target as **high risk**. On a high-risk target, a call
+that changes rights, or that stores or makes a credential, waits for a
+person, and only an Admin or a Platform Admin approves it.
+
+MEHO marks its own components by itself: every Vault target, its own
+Keycloak and its own database. Every Keycloak target counts as high risk.
+
+```bash
+meho targets mark-high-risk <target-name>
+meho targets unmark-high-risk <target-name> --reason "<why the mark is not needed>"
+```
+
+- **Set the mark:** you need the `tenant_admin` role. An Admin or a
+  Platform Admin approves the request.
+- **Take the mark off:** only a Platform Admin may ask, and only a
+  Platform Admin approves, in the web console.
+- Both requests wait for approval. Nothing changes before that. Each
+  command prints the id of the approval request.
+- MEHO refuses a take-off for a mark that MEHO set, and for a Keycloak
+  target.
+
+In the web console, open the target, click "Edit", and use "Mark as high
+risk" or "Remove the mark". `meho targets list` and
+`meho targets describe` show the mark.
+
 ## Network ports and account rights: the VMware family
 
 Open these ports from MEHO to the target, and give the target login at

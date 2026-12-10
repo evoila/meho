@@ -378,6 +378,27 @@ cosign verify-blob \
 sha256sum -c SHA256SUMS
 ```
 
+**An urgent OS fix between MEHO releases** is a patch release
+(`x.y.Z+1`). It may change nothing in MEHO itself; the new OVA and
+OS-package file are the whole point:
+
+- Every appliance build installs the newest Ubuntu updates, so a new
+  build carries the fix. No code or build file has to change for it.
+- Never build the published release again: the upload refuses to
+  overwrite a file. The fix always gets a new tag.
+- Cut it like every release, with the runbook below, from `main`. When
+  `main` already holds MEHO changes that are not released, they ship with
+  it. Then choose the bump from those changes, as "Versioning" says.
+- Roll the CHANGELOG as in step 2, so the release notes say why this
+  release exists. Name the fix, for example under `### Security`: "The
+  appliance OVA and OS-package file carry the Ubuntu updates of
+  YYYY-MM-DD (fixes CVE-YYYY-NNNNN)."
+- The release test runs as for any release. Installed appliances get the
+  fix through the update, so the update must be tested too. Until "The
+  appliance release test" above includes the update from the previous
+  release, the release owner runs that update by hand, as that paragraph
+  says, before approving the publish job.
+
 **The release owner sets up** the signing key (made once in the release
 owner's own terminal, with the backup of the secret key in the release
 owner's own secret store; see "Set up the signing key once") and its
@@ -402,7 +423,9 @@ do not hand-edit version files:
 
 Choose the bump from what's in `[Unreleased]`:
 
-- **patch** (`x.y.Z`) — fixes / docs only.
+- **patch** (`x.y.Z`) — fixes / docs only. Also a release that only
+  brings OS fixes to the appliance (see "An urgent OS fix between MEHO
+  releases" under "Appliance release files").
 - **minor** (`x.Y.0`) — new features, new connectors, additive API.
 - **major** (`X.0.0`) — breaking-change-heavy (pre-1.0 we still ship
   breaking changes in minors with a migration recipe; see the CHANGELOG
@@ -860,7 +883,7 @@ that token as a bearer (see the verify command below):
     "agent_runtime":  {"configured": false, "missing_env": ["KEYCLOAK_ADMIN_URL", "..."], "docs": "..."},
     "ui_surface":     {"configured": false, "missing_env": ["UI_KEYCLOAK_CLIENT_ID", "..."], "docs": "..."},
     "audit_replay":   {"configured": true,  "capture_mode": "enforced", "missing_env": []},
-    "approval_queue": {"configured": false, "depends_on": "agent_runtime", "effective_posture": "four_eyes_enforced"},
+    "approval_queue": {"configured": false, "depends_on": "agent_runtime", "yolo_mode": "off"},
     "approval_custody": {"configured": false, "custody": "missing", "missing_env": ["APPROVAL_HANDOFF_ENCRYPTION_KEY"], "docs": "docs/codebase/approvals.md"},
     "vault_tenant_scope": {"configured": true, "missing_env": [], "docs": "docs/codebase/connectors-vault-tenant-scope.md"}
   }
@@ -906,11 +929,8 @@ Walk the gates in the order an operator hits them:
   **agent runtime** above is configured. The `/ready` block exposes
   `approval_queue.depends_on: "agent_runtime"` so operators know
   there is no second admin client to provision. The block also
-  surfaces `effective_posture` (#2087): `"four_eyes_enforced"` on the
-  default fail-closed posture, `"single_operator_break_glass"` when
-  the deploy set the emergency `APPROVAL_ALLOW_SELF_APPROVAL=true`
-  escape (see `docs/codebase/approvals.md` — the endorsed
-  single-operator answer is the MEHO-Admins group, not the flag).
+  shows `yolo_mode`: `"on"` only on a test install
+  (see `docs/codebase/test-mode.md`).
 
 - [ ] **Approval custody** (required wherever a credential-write
   operation may wait for approval). Set

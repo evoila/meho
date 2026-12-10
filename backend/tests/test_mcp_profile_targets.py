@@ -300,6 +300,27 @@ async def test_preview_on_a_target_of_the_profile_is_not_refused(
     assert _SENT == []
 
 
+@_OPS
+@pytest.mark.asyncio
+async def test_a_reveal_on_a_target_of_another_connector_gets_one_answer(
+    embedding: AsyncMock, op_id: str
+) -> None:
+    """The call refuses ``reveal_secret`` before it checks the profile. So does the preview."""
+    tenant_id = await _seed(embedding)
+    arguments = {**_args(op_id, "other-target"), "params": {"reveal_secret": True}}
+
+    preview = await preview_operation(_operator(tenant_id), arguments)
+    call = await call_operation(_operator(tenant_id), arguments)
+
+    assert call["status"] == "denied", call
+    assert call["extras"]["reason_code"] == "reveal_console_only"
+    assert (preview["status"], preview["policy_verdict"]) == ("error", "deny"), preview
+    assert (preview["error"], preview["extras"]) == (call["error"], call["extras"])
+    assert "fence-only" not in json.dumps(preview)
+    assert _SENT == []
+    assert await _approval_count() == 0
+
+
 @pytest.mark.asyncio
 async def test_a_target_without_a_connector_is_refused(embedding: AsyncMock) -> None:
     await _seed(embedding)

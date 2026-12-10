@@ -29,8 +29,8 @@ import pytest
 from sqlalchemy import select
 
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, TenantPolicy
-from meho_backplane.policy.explain import _request_approvers
+from meho_backplane.db.models import TenantPolicy
+from meho_backplane.policy.explain import explain_request
 from meho_backplane.policy.routing import RouteEntry, approver_set_for
 from meho_backplane.policy.routing_floor import (
     install_floor_refusal,
@@ -250,20 +250,10 @@ async def test_a_request_from_while_the_switch_was_off_keeps_the_older_rule(
     assert row.approver_roles is None
     async with get_sessionmaker()() as session:
         assert await install_floor_refusal(session, _person(_OTHER), row) is None
-    assert "MEHO-Operators" in (await _explain(request_id)).groups
+    explained = await explain_request(tenant_id=_TENANT_A, request_id=request_id)
+    assert explained.request is not None
+    assert "Operator" in explained.request.approvers.roles
     assert (await _approve(request_id, _person(_OTHER))).status == "approved"
-
-
-async def _from_before_the_category(request_id: uuid.UUID) -> None:
-    """Make the row look like one that started to wait before migration ``0173``."""
-    async with get_sessionmaker()() as session:
-        row = await session.get(ApprovalRequest, request_id)
-        assert row is not None
-        row.approver_roles = list(_ALL_APPROVING)
-        row.approver_rule = "tenant:routing[0]"
-        row.approver_category = ""
-        row.approver_install_category = ""
-        await session.commit()
 
 
 # ---------------------------------------------------------------------------
@@ -345,45 +335,3 @@ async def test_with_the_switch_off_the_install_diff_has_no_routing_floor(
 
     assert plan.diff is not None
     assert "routing_floor" not in plan.diff
-
-
-# ---------------------------------------------------------------------------
-# meho policy explain
-# ---------------------------------------------------------------------------
-
-
-async def _explain(request_id: uuid.UUID) -> Any:
-    row = await _load(request_id)
-    async with get_sessionmaker()() as session:
-        return await _request_approvers(session, row, "caution")
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_explain_of_a_stored_request_names_the_installs_floor() -> None:
-    await _store_policy(_NETWORK_ONLY_ADMINS)
-    await _store_policy(
-        _tenant_file({"match": {"category": "network"}, "approvers": ["Admins"]}),
-        tenant_id=_TENANT_A,
-    )
-    request_id = await _park("caution")
-
-    found = await _explain(request_id)
-
-    assert found.groups == ("MEHO-Admins",)
-    assert found.rule == "install:routing[0], tenant:routing[0]"
-    assert found.floor == "install:routing[0]"
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_explain_of_a_request_from_before_the_category_names_no_group() -> None:
-    await _store_policy(_NETWORK_ONLY_ADMINS)
-    request_id = await _park("caution")
-    await _from_before_the_category(request_id)
-
-    found = await _explain(request_id)
-
-    assert found.groups == ()
-    assert found.rule == "category_not_stored"
-    assert found.floor is None

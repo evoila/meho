@@ -38,9 +38,20 @@ can show it:
 - who may approve it;
 - the audit row: the rule that decided, and the kind of caller.
 
-A line passes only when every check it expects was made. An answer that
-does not show who may approve, or a request that does not show
-`may_approve`, is a failed line.
+Two ways in show who may approve. `meho policy explain` shows the list of
+roles for an answer that waits, the lowest first. The runner compares it
+with the roles of the case as it is: the same roles in the same order.
+Explain asks about a service login by its groups, so nobody is known
+behind that login: its case holds the roles of the plan's column
+`unknown_requester`. A "who approves" case reads
+`may_approve` of a waiting request, as the login of each role. A preview
+(MCP `preview_operation`) has no list of who may approve. So a preview
+line compares the answer and, where the case names them, the level in
+force, the rule and the registered level. It compares no list.
+
+A line passes only when every check it expects was made. An explain
+answer that waits and does not show who may approve, or a request that
+does not show `may_approve`, is a failed line.
 
 The cases hold every expected answer. The runner holds none.
 

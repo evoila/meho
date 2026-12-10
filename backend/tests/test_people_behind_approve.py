@@ -42,6 +42,7 @@ from meho_backplane.db.models import (
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import (
     ApprovalGroupForbiddenError,
+    ApprovePolicy,
     RightsChangeApprovalError,
     approve_request,
     create_pending_request,
@@ -154,10 +155,16 @@ async def _approve(request_id: uuid.UUID, approver: Operator) -> ApprovalRequest
 async def _surfaces_agree(request_id: uuid.UUID, approver: Operator) -> bool:
     """The "may I approve?" answers, web push and the policy evaluator; they must agree."""
     row = await _load(request_id)
-    right = approve_right(approver, row)
-    assert approve_right_any_status(approver, row).may_approve == right.may_approve
+    right = approve_right(approver, row, policy=ApprovePolicy())
+    assert (
+        approve_right_any_status(approver, row, policy=ApprovePolicy()).may_approve
+        == right.may_approve
+    )
     push_copy = push_snapshot(_TENANT, row)
-    assert approve_right_any_status(approver, push_copy).may_approve == right.may_approve
+    assert (
+        approve_right_any_status(approver, push_copy, policy=ApprovePolicy()).may_approve
+        == right.may_approve
+    )
     allowed, _ = may_approve(asker_of(approver), approval_ask_of(approver, row))
     assert allowed == right.may_approve
     return right.may_approve
@@ -175,7 +182,7 @@ async def test_the_person_who_registered_the_agent_approves_it_as_their_own_agen
     setter_up = _login(_SETTER_UP)
 
     assert await _surfaces_agree(request_id, setter_up)
-    assert approve_right(setter_up, await _load(request_id)).reason is (
+    assert approve_right(setter_up, await _load(request_id), policy=ApprovePolicy()).reason is (
         ApproveRightReason.OWN_CHANGE
     )
     decided = await _approve(request_id, setter_up)
@@ -421,7 +428,7 @@ async def test_a_scheduled_agent_counts_the_schedule_and_definition_people() -> 
         # Operator / own_agent = yes: the person behind counts, and approves.
         assert await _surfaces_agree(request_id, _login(person)), person
         assert (
-            approve_right(_login(person), await _load(request_id)).reason
+            approve_right(_login(person), await _load(request_id), policy=ApprovePolicy()).reason
             is ApproveRightReason.OWN_CHANGE
         )
     assert await _surfaces_agree(request_id, _login(_OTHER))
@@ -446,7 +453,7 @@ async def test_a_runbook_step_counts_who_started_and_handed_over_the_run() -> No
         # Operator / own_agent = yes: the person behind counts, and approves.
         assert await _surfaces_agree(request_id, _login(person)), person
         assert (
-            approve_right(_login(person), await _load(request_id)).reason
+            approve_right(_login(person), await _load(request_id), policy=ApprovePolicy()).reason
             is ApproveRightReason.OWN_CHANGE
         )
 
@@ -466,7 +473,7 @@ async def test_a_service_login_counts_the_giver_of_its_standing_grant() -> None:
 
     assert await _surfaces_agree(request_id, _login("grant-giver"))
     assert (
-        approve_right(_login("grant-giver"), await _load(request_id)).reason
+        approve_right(_login("grant-giver"), await _load(request_id), policy=ApprovePolicy()).reason
         is ApproveRightReason.OWN_CHANGE
     )
     assert await _surfaces_agree(request_id, _login(_OTHER))
@@ -488,7 +495,9 @@ async def test_a_runner_login_counts_its_owner() -> None:
 
     assert await _surfaces_agree(request_id, _login("runner-owner"))
     assert (
-        approve_right(_login("runner-owner"), await _load(request_id)).reason
+        approve_right(
+            _login("runner-owner"), await _load(request_id), policy=ApprovePolicy()
+        ).reason
         is ApproveRightReason.OWN_CHANGE
     )
 
@@ -525,6 +534,6 @@ async def test_a_step_that_waits_again_keeps_the_people_of_the_first_request() -
     assert (await _load(second_id)).people_behind == first.people_behind
     assert await _surfaces_agree(second_id, _login(_SETTER_UP))
     assert (
-        approve_right(_login(_SETTER_UP), await _load(second_id)).reason
+        approve_right(_login(_SETTER_UP), await _load(second_id), policy=ApprovePolicy()).reason
         is ApproveRightReason.OWN_CHANGE
     )

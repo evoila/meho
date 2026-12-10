@@ -536,6 +536,8 @@ def test_on_the_built_in_operations_only_rights_and_credential_writes_move(
         assert moved == {
             "policy.apply",
             "policy.classify",
+            "policy.op_edit",
+            "policy.op_remove_override",
             "secret.handoff.export",
             "secret.handoff.import",
             "secret.move",

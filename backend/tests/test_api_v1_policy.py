@@ -5,8 +5,8 @@
 
 * Who may call: no token 401; another role 403; the install's policy needs
   a platform admin; a machine principal cannot import.
-* With the ``POLICY_CLASSIFICATION`` switch off, the import is refused with
-  one sentence.
+* On a default install (no policy switch set), the import waits for an
+  admin's approval like on every install, and nothing is stored yet.
 * The preview shows the diff and writes nothing. The import over REST
   makes a request that waits; nothing changes yet. No admin approves it
   with a token; an admin approves it in the web console (also the
@@ -48,7 +48,6 @@ from meho_backplane.connectors.policy.apply import (
     IMPORT_NEEDS_PERSON,
     INSTALL_ASK_NEEDS_PLATFORM_ADMIN,
     POLICY_APPLY_OP_ID,
-    SWITCH_OFF_IMPORT,
     register_policy_apply_operation,
 )
 from meho_backplane.db.engine import get_sessionmaker
@@ -253,13 +252,25 @@ def test_a_machine_principal_cannot_import(client: TestClient) -> None:
     assert "human_principal_required" in resp.json()["detail"]
 
 
-def test_the_import_is_refused_with_the_switch_off(client: TestClient) -> None:
-    key = make_rsa_keypair("kid-pol-off")
+@pytest.mark.asyncio
+async def test_the_import_waits_on_a_default_install(
+    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no policy switch set, the import asks and waits; nothing is stored."""
+    for name in ("CUSTOM_POLICY", "POLICY_CLASSIFICATION"):
+        monkeypatch.delenv(name, raising=False)
+    get_settings.cache_clear()
+    await _setup(embedding)
+    key = make_rsa_keypair("kid-pol-default")
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         resp = _post(client, "import", _token(key), _FILE)
-    assert resp.status_code == 409
-    assert resp.json()["detail"] == SWITCH_OFF_IMPORT
+    assert resp.status_code == 202, resp.text
+    (request,) = await _requests()
+    assert request.id == uuid.UUID(resp.json()["approval_request_id"])
+    assert request.status == "pending"
+    assert request.rights_change is True
+    assert await _stored() is None
 
 
 # ---------------------------------------------------------------------------

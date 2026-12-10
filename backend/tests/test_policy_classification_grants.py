@@ -47,8 +47,6 @@ from meho_backplane.operations._validate import policy_gate
 from meho_backplane.operations.composite import approved_run_var, enforce_subop_policy
 from meho_backplane.operations.governed_subops import register_governed_subops
 from meho_backplane.operations.meta_tools import (
-    UnknownConnectorError,
-    call_operation,
     list_operation_groups,
 )
 from meho_backplane.operations.run_approval_schemas import RunApprovalEntry
@@ -284,7 +282,7 @@ async def _policy_rows() -> list[Any]:
 
 
 @pytest.mark.asyncio
-async def test_switch_on_then_off_removes_policy_classify(
+async def test_a_start_with_the_old_switch_off_keeps_policy_classify(
     embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A start with the switch on, then one with it off, on the same database."""
@@ -292,30 +290,19 @@ async def test_switch_on_then_off_removes_policy_classify(
     await register_policy_classify_operation(embedding_service=embedding)
     groups = await list_operation_groups(_admin(), {"connector_id": POLICY_REGISTRY_CONNECTOR_ID})
     assert [g["group_key"] for g in groups["groups"]] == ["policy"]
+    before = await _policy_rows()
+    assert before != []
 
     _switch(monkeypatch, False)
-    # Outside the start-up transaction (a registry check) nothing is removed.
-    await register_policy_classify_operation(embedding_service=embedding)
-    assert await _policy_rows() != []
-    # The start-up registration removes the rows.
+    # The start-up registration keeps the rows: the operation has no switch.
     async with get_sessionmaker()() as session:
         async with _bind_catalog_session(session):
             await register_policy_classify_operation(embedding_service=embedding)
         await session.commit()
 
-    assert await _policy_rows() == []
-    with pytest.raises(UnknownConnectorError):
-        await list_operation_groups(_admin(), {"connector_id": POLICY_REGISTRY_CONNECTOR_ID})
-    call = await call_operation(
-        _admin(),
-        {
-            "connector_id": POLICY_REGISTRY_CONNECTOR_ID,
-            "op_id": POLICY_CLASSIFY_OP_ID,
-            "params": {"match": {"connector": "vault-*"}, "category": "secrets"},
-        },
-    )
-    assert call["status"] != "awaiting_approval", call
-    assert call["status"] == "error", call
+    assert len(await _policy_rows()) == len(before)
+    groups = await list_operation_groups(_admin(), {"connector_id": POLICY_REGISTRY_CONNECTOR_ID})
+    assert [g["group_key"] for g in groups["groups"]] == ["policy"]
 
 
 # ---------------------------------------------------------------------------

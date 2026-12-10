@@ -1,18 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""``own_approval`` of ``meho policy explain`` with approver routing.
+"""``own_approval`` of ``meho policy explain`` next to a stored routing entry.
 
-* The whole explain answer for an Operator, a tenant admin and a platform
-  admin who asks with groups, compared with the expected answer
-  (``snapshots/policy_explain_own_approval_routing.json``). A caller who
-  is not a tenant admin or a platform admin reads the reasons without the
-  places of routing entries.
-* A change of rights for every call with a routing entry: it is not routed.
-* A tenant routing entry that refuses: the approve gives the reason of the
-  stored groups, not of the install's routing.
-* A question with groups from inside a hosted agent run asks as a login of
-  its own, not as the run.
+* A change of rights for every call with a routing entry: the entry plays
+  no part. Only an admin in the web console approves it.
 * A part built directly or read from JSON, with no text without the place:
   a caller who is not an admin reads a neutral reason, never the place.
 
@@ -23,8 +15,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from pathlib import Path
-from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -66,8 +56,6 @@ from ._targets_helpers import (
 )
 from ._vault_fakes import install_fake_vault
 
-_EXPECTED = Path(__file__).parent / "snapshots" / "policy_explain_own_approval_routing.json"
-
 
 @pytest.fixture(autouse=True)
 def _fresh_settings() -> Iterator[None]:
@@ -103,24 +91,6 @@ async def _routing(scope: str, approvers: list[str]) -> None:
         await session.commit()
 
 
-async def _case_e_answers(client: TestClient, key: Any) -> dict[str, Any]:
-    caution = op("caution")
-    answers = {
-        "operator": OPERATOR_TOKEN.ask(client, key, caution),
-        "tenant_admin": ADMIN_TOKEN.ask(client, key, caution),
-        "platform_admin_with_groups": PLATFORM_TOKEN.ask(
-            client, key, caution, groups=["Operators"]
-        ),
-    }
-    for caller in (OPERATOR_TOKEN, ADMIN_TOKEN):
-        row = await row_of(client, key, caller, caution)
-        assert agrees(row) == [] or caller is OPERATOR_TOKEN, (caller.name, row)
-        answers[f"{caller.sub} approve"] = {
-            way: [done.accepted, done.reason] for way, done in row.done.items()
-        }
-    return answers
-
-
 #: A platform admin whose role in the tenant is ``operator``: an admin for a
 #: change of rights, but in MEHO-Operators for the routing.
 _PLATFORM_OPERATOR = Caller(
@@ -152,9 +122,6 @@ async def test_case_f_a_change_of_rights_for_every_call_is_not_routed(
     assert (row.done["web"].accepted, row.done["token"].accepted) == (True, False)
 
 
-_TENANT_REFUSAL = "Only MEHO-Admins may approve this change{}. You are in MEHO-Operators."
-
-
 _PLACED = "Only MEHO-Admins may approve it (`install:routing[0]`). You are in MEHO-Operators."
 
 
@@ -173,7 +140,7 @@ def test_a_part_without_a_text_without_the_place_never_shows_the_place(
 ) -> None:
     switches(monkeypatch, CUSTOM_POLICY="true")
     part = _parts_with_a_place()[built]
-    answer = PolicyExplainResponse(status="ok", engine="off", answer="wait", own_approval=part)
+    answer = PolicyExplainResponse(status="ok", answer="wait", own_approval=part)
     monkeypatch.setattr(policy_api, "_explain", AsyncMock(return_value=answer))
     key = make_rsa_keypair(f"kid-ownappr-place-{built}")
     found = {}

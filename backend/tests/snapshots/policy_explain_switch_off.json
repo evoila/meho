@@ -2,12 +2,13 @@
   "Admin, token / caution": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -25,7 +26,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -46,11 +46,13 @@
   "Admin, token / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -68,7 +70,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -89,11 +90,12 @@
   "Admin, token / destructive": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -111,7 +113,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -149,7 +150,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -169,12 +169,13 @@
   "Admin, token / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -192,7 +193,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -229,7 +229,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -249,11 +248,13 @@
   "Admin, web console / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -271,7 +272,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -292,11 +292,12 @@
   "Admin, web console / destructive": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -314,7 +315,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -352,7 +352,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -372,12 +371,13 @@
   "Admin, web console / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -395,7 +395,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -416,12 +415,13 @@
   "Operator, token / caution": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -439,7 +439,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -460,11 +459,13 @@
   "Operator, token / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -482,7 +483,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -503,11 +503,12 @@
   "Operator, token / destructive": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -525,7 +526,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -563,7 +563,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -583,12 +582,13 @@
   "Operator, token / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -606,7 +606,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -643,7 +642,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -663,11 +661,13 @@
   "Operator, web console / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -685,7 +685,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -706,11 +705,12 @@
   "Operator, web console / destructive": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -728,7 +728,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -766,7 +765,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -786,12 +784,13 @@
   "Operator, web console / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -809,7 +808,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -830,12 +828,13 @@
   "Platform admin, token / caution": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -853,7 +852,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -874,11 +872,13 @@
   "Platform admin, token / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -896,7 +896,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -917,11 +916,12 @@
   "Platform admin, token / destructive": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -939,7 +939,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -977,7 +976,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -997,12 +995,13 @@
   "Platform admin, token / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1020,7 +1019,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1057,7 +1055,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1077,11 +1074,13 @@
   "Platform admin, web console / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1099,7 +1098,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1120,11 +1118,12 @@
   "Platform admin, web console / destructive": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -1142,7 +1141,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1180,7 +1178,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1200,12 +1197,13 @@
   "Platform admin, web console / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1223,7 +1221,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1244,12 +1241,12 @@
   "agent login / caution": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -1267,7 +1264,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1288,11 +1284,12 @@
   "agent login / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -1310,7 +1307,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1331,11 +1327,12 @@
   "agent login / destructive": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -1353,7 +1350,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1391,7 +1387,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1411,12 +1406,12 @@
   "agent login / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -1434,7 +1429,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1455,12 +1449,13 @@
   "hosted run, Admin, token / caution": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1478,7 +1473,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1499,11 +1493,13 @@
   "hosted run, Admin, token / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1521,7 +1517,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1542,12 +1537,13 @@
   "hosted run, Admin, token / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1565,7 +1561,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1586,12 +1581,13 @@
   "hosted run, Operator, token / caution": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1609,7 +1605,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1630,11 +1625,13 @@
   "hosted run, Operator, token / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1652,7 +1649,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1673,12 +1669,13 @@
   "hosted run, Operator, token / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1696,7 +1693,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1717,12 +1713,12 @@
   "service login / caution": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -1740,7 +1736,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1761,11 +1756,12 @@
   "service login / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -1783,7 +1779,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1804,11 +1799,12 @@
   "service login / destructive": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -1826,7 +1822,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1864,7 +1859,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,
@@ -1884,12 +1878,12 @@
   "service login / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -1907,7 +1901,6 @@
     },
     "connector_id": "demo-1.x",
     "decided_by": "today",
-    "engine": "off",
     "error": null,
     "extras": null,
     "file": false,

@@ -41,11 +41,32 @@ helpers that call it: `classification_enabled`, `shadow_enabled`,
 `routing_enabled`), never the settings or the environment. Whether
 `CUSTOM_POLICY` itself is on: `custom_policy_on(settings)`, or
 `custom_policy_on_in_environment()` for code that runs before the
-settings are loaded. `GET /ready`
-shows `features.policy.custom_policy`, and for each part whether it is
-on, by its own switch or by `CUSTOM_POLICY`. `GET /version` lists
+settings are loaded. `GET /version` lists
 `CUSTOM_POLICY` with the other switches that change what an agent sees.
 `backend/tests/cross/test_custom_policy_switch.py` checks all of this.
+
+The API, the MCP tools, the web console, the policy operations
+(`connectors/policy/`), the feature list (`features.py`) and the health
+answers read none of these switches, and they do not read the old sandbox
+mode. So on every install:
+
+- the console menu has the Policy page, and the classify page works;
+- the policy operations of the connector `policy-registry-1.x` are
+  registered (`connectors/policy/`);
+- a policy file may hold every part (also `limits` and `agents`), and
+  `meho policy import` asks for it;
+- `search_operations`, `meho_connector_edit_op`,
+  `meho_connector_edit_group` and `meho_connector_review` have the fields
+  `category` and `labels`;
+- `GET /ready` has no `features.policy` part, and no health answer has a
+  `sandbox_mode` field. Test mode has its own field `yolo_mode`
+  ([test-mode.md](test-mode.md)).
+
+The Helm chart keeps the keys of the four switches (`config.policy.*`)
+and of sandbox mode (`sandboxMode.enabled`, `sandboxMode.confirmHost`)
+while the policy and operations code still reads them. The same test file
+fails when a file of these parts imports `policy/switches.py` or
+`sandbox_mode.py`, also with a relative import.
 
 ## The file
 
@@ -75,7 +96,9 @@ routing:
   tenant. In the install's file it is the category list of every tenant.
   `taxonomy.default` is allowed only in the install's file. Each of the
   two replaces the built-in value when set, and the default must be one
-  of the categories (the built-in default is `other`).
+  of the categories (the built-in default is `other`). A category names
+  the area of work of an operation: a `routing` entry can match on it,
+  and agents and people see it. It never raises or lowers a risk level.
 - Each `classifications` entry has a `match` (at least one of `connector`,
   `group`, `op`; patterns as in
   [policy-classification.md](policy-classification.md)) and sets at least
@@ -117,8 +140,7 @@ routing:
   it."
 - `approvals` is a part of its own, in both files: see "Stricter
   approvals" below.
-- `risk_levels` (`policy/risk_levels.py`) is the one exception, and only
-  with the switch `CUSTOM_POLICY` on. The export writes the risk-level
+- `risk_levels` (`policy/risk_levels.py`) is the one exception. The export writes the risk-level
   edits of its scope (`OperationPolicyOverride` rows that set
   `safety_level` or `requires_approval`): a tenant's own rows, or the
   install-wide rows. Each item has the rule id `override:<row id>`, the
@@ -126,8 +148,7 @@ routing:
   set it and when. The import reads the part only to compare it: the same
   edits (in any order) change nothing, and any other part is refused with
   the line named. The stored document never holds the part.
-- So that an unchanged export always imports as "No change." (all with
-  `CUSTOM_POLICY` on):
+- So that an unchanged export always imports as "No change.":
   - The compare checks each value and its type: `requires_approval: 1`
     or `'true'` is not `true`.
   - The reason is compared with the stored text, character by character.
@@ -317,6 +338,18 @@ with any state of the switch `CUSTOM_POLICY`.
   `policy/named_actions.py`: `kb.create`, `kb.delete`, `kb.ingest`,
   `kb.import`, the ids of the knowledge writes). Any other id is refused,
   and the sentence names it. Each operation is listed once.
+- "Waits for every caller" holds for a direct call: a call of the
+  operation itself. A named operation that runs as a step of a multi-step
+  operation gets the answer "wait" too (`model:operation_waits`). With no
+  approval in the run, the step waits for its own approval. In a run
+  that goes on after a person's approval (of the multi-step operation, or
+  of an earlier step of the same run), the step gate (`_gate_subop` in
+  `operations/composite.py`) lets the step go ahead under that approval,
+  unless the step keeps its own approval (`_covered_by_approved_run`).
+  The operation rule is not a reason to keep it. A `destructive` step is
+  never covered, and a step that reads, writes or makes a credential
+  always waits for its own approval. The other rules are in
+  [run-approvals.md](run-approvals.md#the-steps-of-an-approved-multi-step-operation-with-custom_policy-on).
 - A tenant's entry may only be stricter than the install's entry for the
   same level or operation: a lower role, or `preview: false` where the
   install says `true`, is refused.
@@ -625,10 +658,12 @@ A hosted agent run asks twice, once for the caller and once for the run's
 agent in the `service_agent` column. The stricter answer wins.
 
 **An open row.** A typed or multi-step operation that leaves out one of
-the nine facts (`is_open_row`, `leaves_out_a_fact`). Every connector
-package operation is one today. For an open row, the code's approval mark,
-a credential op class, an address parameter or the root shell mark make
-the level at least `dangerous`. No agent rule counts for it: it reads the
+the nine facts (`is_open_row`, `leaves_out_a_fact`). For an open row,
+the code's approval mark, a credential op class, an address parameter or
+the root shell mark make
+the level at least `dangerous`. The approval flag that a classification
+entry gives (`risk: destructive` or "always wait") counts like the code's
+mark. No agent rule counts for it: it reads the
 default cells. A standing grant and a run approval cover it, and grant
 create checks it, exactly as before release 0.50.
 
@@ -715,7 +750,9 @@ same. `backend/tests/test_policy_small_team_parity.py` keeps the two
 copies equal, keeps the file's taxonomy equal to `DEFAULT_TAXONOMY`, and
 checks that storing the file changes no operation. For every registered
 operation it compares, with and without the file: the risk level, the
-wait, "always wait", the category, who may approve (`approvers_for`), and
+wait, "always wait", the category, who may approve (the roles of the one
+approve rule, `roles_that_may_approve`, with the stricter entries of the
+stored files), and
 the answer of `policy_gate` (run, wait or refuse, and the reason) for
 seven kinds of caller, with a standing grant, an agent grant and a run
 approval. It runs with `POLICY_CLASSIFICATION` and
@@ -926,17 +963,12 @@ or two connector patterns MEHO cannot compare). The key is
 there only while `POLICY_APPROVER_ROUTING` is on. Those entries
 stay stored, but where they are wider they do not count.
 
-`meho policy explain` shows the routing entries that fit (`rule`) and the
-install's entry (`floor`): "Install's floor: install:routing[0] (a
-tenant's routing can only narrow it)". For a waiting request
-(`--request`) the groups and the floor come from the install's routing
-as it is now, as at the click (`install_floor`). A request that the click
-refuses for its unknown category shows no group and the rule
-`category_not_stored`. The install's category is also not known when the
+`meho policy explain` reads no routing. Who may approve is the list of
+the one approve rule, as roles ([approvals.md](approvals.md), "The list
+of who may decide"). The install's category is not known when the
 install's classification entries give the operation two categories (an
 operation registered after the install's import can match two such
-entries). Then explain shows no group for the call too, and the click
-refuses it, when an install entry that matches on a `category` could fit.
+entries).
 
 **Two install categories: the rule** (decided on 17 November 2026).
 Nobody may approve such a change when any install entry that matches on a
@@ -1029,17 +1061,7 @@ it.
   the file and plans again. If the stored policy changed after the plan:
   "The policy changed after this import was planned. Run the preview
   again." Nothing is written then.
-- The approval card of an import planned with `CUSTOM_POLICY` on (of the
-  install's file or of a tenant's file) holds
-  `planned_with_custom_policy: true`, because the switch decides whether
-  the `limits` part of the install's file and the `agents` part of a
-  tenant's file are read. A card planned with the switch off has only the
-  keys it had before the switch existed, also in `meho_approvals_get` and
-  `meho_approvals_list`. A card without the field counts as planned with
-  the switch off; so does a card that waited during an upgrade. After the
-  approval, the run reads the switch again. When it is not the same as on
-  the card, the run writes nothing and gives the same sentence.
-- The stored card of a tenant import planned with `CUSTOM_POLICY` on
+- The stored card of a tenant import
   also holds `planned_with_install_limits`: the hash of the install's
   stored `limits` and `classifications` (`install_limits_sha256`). At the
   run after the approval, MEHO compares this recorded value with the
@@ -1057,21 +1079,15 @@ it.
   approval tools. It runs the card view first and then the filter of the
   parts only a platform admin reads (`card_without_tenant_parts`, which
   also empties `agents_above_limit` and drops its `Tenant <id>:`
-  warnings). The stored row never changes. The switch counts as it is at
-  the time of the read, not as it was when the import was asked. With
-  `CUSTOM_POLICY` off, every view shows the card without
-  `agents_above_limit` and its warnings, `planned_with_custom_policy` and
-  `planned_with_install_limits`; `runs_at_once` shows with any state of
-  the switch. A click on such a card with the switch
-  off writes no policy, and the stored card stays as it is (the switch is
-  not the same as on the card). A card
-  asked with the switch off has none of these parts, so it reads as
-  stored with the switch off and on. With it on, every view shows the
-  parts of the stored card, with two exceptions: no reader gets
+  warnings). The stored row never changes. No view reads the switch
+  `CUSTOM_POLICY`. Every view shows the parts of the stored card that the
+  filter above leaves, also `agents_above_limit` with its warnings when
+  the card holds them, with one exception: no reader gets
   `planned_with_install_limits` in any view (the REST approvals answers,
   `meho_approvals_get`, `meho_approvals_list`, `preview_operation`, the
   console detail page and the bell panel); it stays in the stored card,
-  where the run reads it. With any state of the switch, a person over
+  where the run reads it. Only a card that an earlier release stored can
+  hold `planned_with_custom_policy`, because no code writes it. A person over
   REST and in the console reads each role's whole `runs_at_once` list; every MCP
   answer (the approval tools and `preview_operation`, also for a person)
   and an agent or service login over REST get, for each role, `count`,
@@ -1098,13 +1114,13 @@ it.
 - The install's policy (`scope: install`) can only be imported by a
   platform admin, and runs only when a platform admin approves it.
 
-## Risk level and approval edits with `CUSTOM_POLICY` on
+## Risk level and approval edits
 
-With `CUSTOM_POLICY` on, an edit of an operation's risk level or approval
+This is the normal way on every install; there is no switch. An edit of
+an operation's risk level or approval
 with a token waits for an Admin's click in the web console. The removal of
 such an edit (an override) waits too, because removing a raise lowers the
-level. With the switch off, all of this is off and the routes work as
-before.
+level. Nothing is written before the click.
 
 - The edit is the operation `policy.op_edit`, the removal is
   `policy.op_remove_override`, on `policy-registry-1.x`
@@ -1143,7 +1159,7 @@ before.
   the edit checks now refuse the edit, or the override to remove is gone,
   it rolls back, writes nothing and
   says "The policy changed since this request was made. Send the edit
-  again." With the switch off at the click, it writes nothing.
+  again."
 - An ask that names an override of another tenant is refused before
   anything waits (`403` on REST).
 - The web console keeps its own path in this part.
@@ -1254,6 +1270,27 @@ rights through MEHO's login system, its secret store or its own policy.
 `level_in_force` gives these levels (see "The level in force"), and
 `decide_call` reads them for every call.
 
+An Admin sets the mark with `targets.mark_high_risk`, and only a Platform
+Admin takes it off with `targets.unmark_high_risk`. Both operations are
+`destructive`: every call waits for a person and needs a preview, and no
+grant covers it. A take-off is refused for a mark that MEHO set and for a
+Keycloak target. The rules, the checks and the ways in are in
+`docs/codebase/targets.md`, "Setting the mark and taking it off".
+
+The approval card of a call whose level was raised says why, in one line,
+for example "Raised: the target is high risk", "Raised: inside MEHO" or
+"Raised: the call cannot be undone". The card stores the level in force
+(`safety_level`) and the level of the operation's own row
+(`registered_level`), and no list of reasons. The line shows when the first
+is above the second. It also shows for a higher level that a tenant or the
+installation stored for the operation: that raise is in both levels, and
+the record names it (`raised_by_tenant`, `raised_by_install`). The reason is the one the policy decision recorded:
+the `approval.request` audit row keeps the reasons of the level in force in
+its `wait_reason`, and the console reads them from there
+(`recorded_level_reasons` in `operations/decide_call.py`,
+`ui/routes/approvals/raised_level.py`). So the card and the audit row
+always name the same reason.
+
 <!-- policy-plan:high-risk -->
 
 | Rule | Applies to | What moves | Level | Who sets it | Who takes it off |
@@ -1349,11 +1386,10 @@ import is human-only.
 |---|---|---|
 | `POST /api/v1/policy/validate` | `meho policy validate FILE` | mistakes and warnings |
 | `POST /api/v1/policy/import?preview=true` | `meho policy diff FILE` | mistakes and the diff; writes nothing |
-| `POST /api/v1/policy/import` | `meho policy import FILE` | 202 with the approval request; 200 "No change."; 422 with mistakes; 409 with the switch off |
+| `POST /api/v1/policy/import` | `meho policy import FILE` | 202 with the approval request; 200 "No change."; 422 with mistakes |
 | `GET /api/v1/policy/export` | `meho policy export [-o FILE]` | the stored policy as a file |
 | `GET /api/v1/policy/history` | `meho policy history` | the last 20 imported files, newest first |
 | `POST /api/v1/policy/explain` | `meho policy explain` | why a call runs, waits or is denied, and who may approve; with `CUSTOM_POLICY` on, also whether the person who asked may approve their own request (`own_approval`); runs nothing ([policy-evaluator.md](policy-evaluator.md)) |
-| `GET /api/v1/policy/carry-over/dry-run` | `meho policy carry-over --dry-run` | every saved "always wait" and what changes if MEHO reads it as `destructive`; writes only its audit row; an agent login gets 403 (`policy/carry_over.py`) |
 
 Code: `backend/src/meho_backplane/api/v1/policy.py`,
 `cli/internal/cmd/policy/`.
@@ -1378,17 +1414,10 @@ keys: parser, checks, import, export, the reader),
 `backend/tests/test_api_v1_policy_limits.py` (the same through the routes
 and `policy.apply`: a stored limit with the switch off, the approved run,
 the refusal sentences),
-`backend/tests/test_policy_carry_over_dry_run.py` (the dry run of the
-"always wait" carry-over: the list, steps at every level, the operations
-of a tenant), `backend/tests/test_policy_carry_over_dry_run_access.py`
-(who may run it, every table the same, an override keeps waiting),
-`backend/tests/test_policy_carry_over_dry_run_step_warning.py` (a step
-warning exactly when the step check makes the step wait, in both scopes),
 `backend/tests/test_api_v1_policy_install_limits.py` (the outer limit with
 `CUSTOM_POLICY` on: import, export and import again, who may ask and
 approve, the audit rows, a wrong part, a stored value MEHO cannot read,
 the approval table with no part, the switch turned off again),
 `backend/tests/test_api_v1_policy_install_limits_card.py` (the `limits`
-part on the approval card of an install import, and a run with the switch
-not the same as on the card),
-`cli/internal/cmd/policy/file_test.go`, `cli/internal/cmd/policy/carry_over_test.go`.
+part on the approval card of an install import),
+`cli/internal/cmd/policy/file_test.go`.

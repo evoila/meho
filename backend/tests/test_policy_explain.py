@@ -151,7 +151,7 @@ async def test_run_is_the_answer_of_the_gate(client: TestClient, embedding: Asyn
         mock_discovery_and_jwks(r, public_jwks(key))
         body = _ask(client, _token(key), **_groups(_SAFE, "Operators")).json()
     assert body["status"] == "ok", body
-    assert body["engine"] == "shadow"
+    assert "engine" not in body
     assert body["answer"] == "run"
     assert body["decided_by"] == "today"
     assert body["approvers"] is None
@@ -178,9 +178,9 @@ async def test_wait_names_who_may_approve(client: TestClient, embedding: AsyncMo
         web_call = _ask(client, _token(key), **_groups(_CAUTION, "Operators", via="web")).json()
     assert token_call["answer"] == "wait", token_call
     assert token_call["approvers"] == {
-        "groups": ["MEHO-Operators", "MEHO-Admins"],
-        "rule": "default",
-        "floor": None,
+        "roles": ["Operator", "Admin", "Platform Admin"],
+        "rule": "approve:operator_up_to_dangerous",
+        "reason": None,
     }
     assert "model:waits_for_person" in token_call["today"]["reason"]
     # The same person in the web interface runs a caution call at once.
@@ -199,7 +199,8 @@ async def test_a_destructive_call_waits_by_the_fixed_rule(
         mock_discovery_and_jwks(r, public_jwks(key))
         body = _ask(client, _token(key), **_groups(_DESTRUCTIVE, "Admins", via="web")).json()
     assert body["answer"] == "wait", body
-    assert body["approvers"]["groups"] == ["MEHO-Admins"]
+    assert body["approvers"]["roles"] == ["Admin", "Platform Admin"]
+    assert body["approvers"]["rule"] == "approve:admin_all"
     assert "model:destructive_waits" in body["today"]["reason"]
     assert body["classification"]["risk_level"] == "destructive"
 
@@ -239,13 +240,14 @@ async def test_with_the_switch_off_only_todays_answer(
             op_id=_CAUTION,
             me=True,
         ).json()
-    assert body["engine"] == "off"
+    assert "engine" not in body
     assert "evaluator" not in body
     assert body["answer"] == "wait"
     assert body["today"]["policy_verdict"] == "needs-approval"
     assert body["asker"]["me"] is True
-    # An operator sees who may approve, not the rule that says so.
-    assert body["approvers"]["rule"] is None
+    # An operator sees who may approve, and the rule of the approve rule that says so.
+    assert body["approvers"]["roles"] == ["Operator", "Admin", "Platform Admin"]
+    assert body["approvers"]["rule"] == "approve:operator_up_to_dangerous"
 
 
 @pytest.mark.asyncio
@@ -375,15 +377,18 @@ async def test_a_file_with_mistakes_is_422(client: TestClient, embedding: AsyncM
 
 
 @pytest.mark.asyncio
-async def test_a_file_needs_the_classification_switch(
+async def test_the_route_reads_no_switch_for_a_file_and_the_policy_code_answers(
     client: TestClient, embedding: AsyncMock
 ) -> None:
+    """The route asks no switch. While the policy code still reads the
+    classification switch, it refuses the file with its own sentence.
+    """
     await _setup(embedding)
     key = make_rsa_keypair("kid-expl-fileoff")
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         resp = _ask(client, _token(key), **_groups(_SAFE, "Operators", file=_WAIT_FILE))
-    assert resp.status_code == 409
+    assert resp.status_code == 422
     assert resp.json()["detail"] == FILE_NEEDS_CLASSIFICATION
 
 
@@ -423,7 +428,11 @@ async def test_a_request_answers_with_its_stored_rule(
     assert stored["status"] == "pending"
     assert stored["policy_rule"]["decided"] is True
     assert stored["policy_rule"]["rule_id"] == "waits_for_person"
-    assert stored["approvers"]["rule"] == "default"
+    assert stored["approvers"] == {
+        "roles": ["Operator", "Admin", "Platform Admin"],
+        "rule": "approve:operator_up_to_dangerous",
+        "reason": None,
+    }
     assert body["answer"] is None
     assert missing.status_code == 404
     assert mixed.status_code == 422

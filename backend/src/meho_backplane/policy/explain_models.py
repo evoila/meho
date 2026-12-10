@@ -39,24 +39,30 @@ class ExplainToday(_Frozen):
 
 
 class ExplainApprovers(_Frozen):
-    """The login groups that may approve another person's call, and the rule that says so."""
+    """The roles that may approve the request of the call, and the rule that says so.
 
-    groups: list[str]
+    The list of the one approve rule and the role rules next to it, for a
+    second person who approves with a click in the web console
+    (:func:`~meho_backplane.operations.approval_deciders.deciders_of`). The
+    web console shows the same list for the same request.
+    """
+
+    roles: list[str] = Field(
+        description="The roles that may approve, the lowest first: Operator, Admin, "
+        "Platform Admin. Empty when no role may approve it, and when the answer "
+        "depends on the values of the call; `reason` then says which."
+    )
     rule: str | None = Field(
         default=None,
-        description="default, rights_change, or the routing entries that fit, the install's "
-        "first, such as install:routing[0], tenant:routing[1]. category_not_stored when MEHO "
-        "does not know the category the install's policy gives the change (it gives it two "
-        "categories, or a waiting request started before MEHO stored it) and an install entry "
-        "that matches on a category could fit it; then no group may approve it. "
-        "Null for a caller who is not a tenant admin or a platform admin.",
+        description="The rule that sets the lowest role, such as "
+        "approve:operator_up_to_dangerous, approve:admin_all, approve:stricter_level, "
+        "approve:stricter_operation, approve:rights_change, approve:rights_of_a_login or "
+        "approve:operation_role. Null when `roles` is empty for another reason than a rule.",
     )
-    floor: str | None = Field(
+    reason: str | None = Field(
         default=None,
-        description="The install's routing entry that fits, such as install:routing[0]. It is "
-        "a floor: a tenant's routing can only narrow it. For a waiting request it is the "
-        "install's routing as it is now, as at the approve click. Null when no install entry "
-        "fits, and for a caller who is not a tenant admin or a platform admin.",
+        description="Why `roles` is empty: the refusal the approve gives every person, or "
+        "that the answer depends on the values of the call. Null when a role may approve.",
     )
 
 
@@ -184,9 +190,6 @@ class PolicyExplainResponse(_Frozen):
     """
 
     status: Literal["ok", "error"]
-    engine: Literal["off", "shadow"] = Field(
-        description="off: the evaluator does not run. shadow: it runs, but today's checks decide."
-    )
     connector_id: str | None = None
     op_id: str | None = None
     target: str | None = None

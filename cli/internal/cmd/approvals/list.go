@@ -67,12 +67,15 @@ func newListCmd() *cobra.Command {
 			"as the approve: yes; yes:own_change (your own change, " +
 			"which your role may approve: a " +
 			"self-approval); " +
-			"no:own_change; no:wrong_group (your role may not approve " +
+			"no:own_change (your own change, which your role may not " +
+			"approve at its level); no:wrong_group (your role may not approve " +
 			"this change at its level" +
-			"); no:role_too_low; no:rights_change (a change " +
-			"of rights: approve it in the web console); no:no_approval_access; " +
-			"no:not_a_person; no:not_routed (approver routing sends the " +
-			"change to other login groups). A request that is not pending shows -. " +
+			"); no:role_too_low (the operation needs a higher role than " +
+			"yours); no:rights_change (a change of rights: your role may not " +
+			"approve it, or it needs a click in the web console); " +
+			"no:no_approval_access (your role decides no approval request); " +
+			"no:not_a_person (only a person approves). " +
+			"A request that is not pending shows -. " +
 			"In --json the same answer is may_approve and " +
 			"may_approve_reason.",
 		Args:          cobra.NoArgs,

@@ -27,6 +27,7 @@ from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.policy.classify import (
+    CLASSIFY_NEEDS_APPROVAL,
     POLICY_CLASSIFY_OP_ID,
     policy_classify,
     register_policy_classify_operation,
@@ -40,6 +41,7 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.operations._lookup import lookup_descriptor
 from meho_backplane.operations.approval_queue import (
+    ApprovePolicy,
     RightsChangeApprovalError,
     approve_request,
     resume_dispatch_after_approval,
@@ -860,7 +862,7 @@ async def test_set_classification_refuses_a_conflict(
 
 
 @pytest.mark.asyncio
-async def test_policy_classify_with_the_switch_off(
+async def test_policy_classify_registers_with_the_old_switch_off(
     embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _switch(monkeypatch, False)
@@ -871,15 +873,11 @@ async def test_policy_classify_with_the_switch_off(
                 select(EndpointDescriptor).where(EndpointDescriptor.op_id == POLICY_CLASSIFY_OP_ID)
             )
         ).all()
-    assert rows == []
+    assert len(rows) == 1
+    # A run that no admin approved in the web console still writes nothing.
     with pytest.raises(ValueError) as refused:
         await policy_classify(_admin(), None, {"match": {"op": "a"}, "category": "network"})
-    assert str(refused.value) == (
-        "Classification is off on this MEHO. An admin can turn it on in one of two ways. "
-        "The POLICY_CLASSIFICATION setting turns on classification only. The CUSTOM_POLICY "
-        "setting turns on all three policy parts: classification, the policy evaluator and "
-        "approver routing."
-    )
+    assert str(refused.value) == CLASSIFY_NEEDS_APPROVAL
 
 
 @pytest.mark.asyncio
@@ -917,12 +915,13 @@ def test_a_classify_request_needs_an_admin_in_the_console() -> None:
         params={},
     )
     assert is_rights_change(request)
+    policy = ApprovePolicy()
     with pytest.raises(RightsChangeApprovalError):
-        check_rights_change_approval(_admin("admin-a"), request)
+        check_rights_change_approval(_admin("admin-a"), request, policy)
     with pytest.raises(RightsChangeApprovalError):
-        check_rights_change_approval(_admin("admin-b"), request)
-    check_rights_change_approval(_admin("admin-a", web=True), request)
-    check_rights_change_approval(_admin("admin-b", web=True), request)
+        check_rights_change_approval(_admin("admin-b"), request, policy)
+    check_rights_change_approval(_admin("admin-a", web=True), request, policy)
+    check_rights_change_approval(_admin("admin-b", web=True), request, policy)
     operator_b = Operator(
         sub="operator-b",
         tenant_id=_TENANT,
@@ -932,7 +931,7 @@ def test_a_classify_request_needs_an_admin_in_the_console() -> None:
         web_session=True,
     )
     with pytest.raises(RightsChangeApprovalError):
-        check_rights_change_approval(operator_b, request)
+        check_rights_change_approval(operator_b, request, policy)
 
 
 async def test_a_classify_call_with_a_token_waits_and_an_admin_in_the_console_approves_it(

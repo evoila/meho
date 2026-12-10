@@ -301,7 +301,7 @@ import ssl
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 import httpx
 import hvac.exceptions
@@ -537,6 +537,7 @@ from meho_backplane.operations.deny_reasons import (
 from meho_backplane.operations.dispatch_limits import (
     acquire_dispatch_slot,
     check_dispatch_rate_limit,
+    dispatch_slots_retry_after,
     release_dispatch_slot,
     resolve_dispatch_concurrency_cap,
     resolve_dispatch_rate_limit,
@@ -1439,13 +1440,12 @@ def _requester_runs_approved_call(operator: Operator) -> bool:
 
 
 async def _refuse_reveal(
+    result: OperationResult,
     *,
-    op_id: str,
     operator: Operator,
     descriptor: EndpointDescriptor,
     target: Any,
     params_hash: str,
-    started: float,
 ) -> OperationResult:
     """Refuse a ``reveal_secret: true`` call that does not come from a console value page.
 
@@ -1460,9 +1460,7 @@ async def _refuse_reveal(
     caller gets the audit failure error with ``execution_outcome:
     "not_started"`` (:func:`result_audit_commit_failed`) instead.
     """
-    duration_ms = _elapsed_ms(started)
-    code, text = reveal_refusal(operator)
-    result = result_denied(op_id, text, duration_ms, reason_code=code)
+    op_id, duration_ms = result.op_id, result.duration_ms
     try:
         receipt = await audit_safe(
             audit_id=uuid.uuid4(),
@@ -4565,6 +4563,152 @@ def _params_error(
     return None
 
 
+async def new_call_refusal(
+    op_id: str, operator: Operator, *, approved: bool = False
+) -> OperationResult | None:
+    """The first two checks of a new top-level call: a blocked login, a pod that stops.
+
+    The preview of a call that asks for ``reveal_secret`` runs them too.
+    """
+    blocked_result = await refuse_if_principal_blocked(
+        op_id,
+        operator.sub,
+        operator.tenant_id,
+        # After an approval: what the run that waited had sent.
+        earlier_sent=earlier_run_sent_a_request(op_id),
+        agent_name=agent_name_of_token(operator),
+    )
+    if blocked_result is not None:
+        _log.info("dispatch_refused_principal_blocked", op_id=op_id, operator_sub=operator.sub)
+        return blocked_result
+    if is_draining() and not approved:
+        _log.info("dispatch_refused_shutting_down", op_id=op_id, operator_sub=operator.sub)
+        return shutting_down_result(op_id)
+    return None
+
+
+class GateStop(NamedTuple):
+    """The check that stops a call before the policy gate, and its answer."""
+
+    kind: Literal["params", "audit_row", "rate", "concurrency", "reveal"]
+    result: OperationResult
+
+
+async def stop_before_gate(
+    *,
+    operator: Operator,
+    descriptor: EndpointDescriptor,
+    op_id: str,
+    params: dict[str, Any],
+    params_hash: str,
+    started: float,
+    reveal_refused: bool,
+    approved: bool = False,
+    preview: bool = False,
+) -> tuple[GateStop | None, str | None]:
+    """The checks of a call between the catalog choice and the policy gate.
+
+    One function for the call and for the preview of a call that asks for
+    ``reveal_secret``, so both give the same answer in the same order: wrong
+    params, an audit row that cannot be stored, the per-minute limit, the
+    limit on calls at the same time (#3500), and a reveal that does not come
+    from a console value page (*reveal_refused*). Returns the first check
+    that stops the call, and the key of the slot the call now holds (the
+    caller releases it). Writes no audit row.
+
+    The limits count top-level client requests only, not a step of a
+    multi-step operation and not a run after an approval (*approved*), which
+    was counted when it started to wait. A limit of 0 is off. A *preview*
+    is counted as one request by the per-minute limit, as the call is. It
+    takes no slot: it only reads the count of calls at the same time.
+    """
+    params_error = _params_error(descriptor, op_id, params, started, stored=approved)
+    if params_error is not None:
+        return GateStop("params", params_error), None
+    # Every path (direct, a step, a run after approval, runbook, scheduler,
+    # agent) comes through here: nothing is sent when the row cannot be stored.
+    problem = audit_row_problem(operator=operator, descriptor=descriptor, params_hash=params_hash)
+    if problem is not None:
+        _log.warning("dispatch_refused_audit_row_invalid", op_id=op_id, field=problem.field)
+        refused = result_audit_row_invalid(
+            op_id, problem.field, problem.reason, _elapsed_ms(started)
+        )
+        return GateStop("audit_row", refused), None
+    slot_key: str | None = None
+    if composite_depth_var.get() == COMPOSITE_DEPTH_TOP_LEVEL and not approved:
+        tenant_id, sub, settings = operator.tenant_id, operator.sub, get_settings()
+        limit = resolve_dispatch_rate_limit(settings, tenant_id)
+        retry = await check_dispatch_rate_limit(tenant_id, sub, limit)
+        kind: Literal["rate", "concurrency"] = "rate"
+        if retry is None:
+            kind, limit = "concurrency", resolve_dispatch_concurrency_cap(settings, tenant_id)
+            if preview:
+                retry = await dispatch_slots_retry_after(tenant_id, sub, limit)
+            else:
+                retry, slot_key = await acquire_dispatch_slot(
+                    tenant_id, sub, limit, settings.dispatch_concurrency_slot_ttl_seconds
+                )
+        if retry is not None:
+            limited = result_rate_limited(
+                op_id,
+                kind=kind,
+                limit=limit,
+                retry_after_seconds=retry,
+                duration_ms=_elapsed_ms(started),
+            )
+            return GateStop(kind, limited), None
+    if reveal_refused:
+        code, text = reveal_refusal(operator)
+        denied = result_denied(op_id, text, _elapsed_ms(started), reason_code=code)
+        return GateStop("reveal", denied), slot_key
+    return None, slot_key
+
+
+async def _audited_stop(
+    stop: GateStop,
+    *,
+    operator: Operator,
+    descriptor: EndpointDescriptor,
+    target: Any,
+    params: dict[str, Any],
+    params_hash: str,
+    approved: bool,
+) -> OperationResult:
+    """The answer of a call that :func:`stop_before_gate` stopped, with its audit row.
+
+    A call over a limit gets a ``rate_limited`` row. Wrong params get a row
+    only on a run that a person approved, with the approval as its decision.
+    """
+    result = stop.result
+    if stop.kind in ("rate", "concurrency"):
+        receipt = await audit_rejection_safe(
+            audit_id=uuid.uuid4(),
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params_hash=params_hash,
+            result_status="rate_limited",
+            duration_ms=result.duration_ms,
+        )
+        return with_audit_receipt(result, receipt)
+    if stop.kind != "params" or not approved:
+        return result
+    decision_token = policy_decision_var.set(PermissionVerdict.NEEDS_APPROVAL.value)
+    try:
+        return await _audit_error_and_return(
+            result,
+            audit_id=uuid.uuid4(),
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=result.duration_ms,
+        )
+    finally:
+        policy_decision_var.reset(decision_token)
+
+
 # code-quality-allow: 8-phase orchestrator -- phases stay linear so the
 # 8-numbered-steps contract in the module docstring stays grep-visible;
 # splitting would scatter structured-error returns + obscure never-raises.
@@ -4664,22 +4808,9 @@ async def dispatch(
                         preview_hash=preview_hash,
                         idempotency_key=idempotency_key,
                     )
-            blocked_result = await refuse_if_principal_blocked(
-                op_id,
-                operator.sub,
-                operator.tenant_id,
-                # After an approval: what the run that waited had sent.
-                earlier_sent=earlier_run_sent_a_request(op_id),
-                agent_name=agent_name_of_token(operator),
-            )
-            if blocked_result is not None:
-                _log.info(
-                    "dispatch_refused_principal_blocked", op_id=op_id, operator_sub=operator.sub
-                )
-                return blocked_result
-            if is_draining() and not _approved:
-                _log.info("dispatch_refused_shutting_down", op_id=op_id, operator_sub=operator.sub)
-                return shutting_down_result(op_id)
+            not_started = await new_call_refusal(op_id, operator, approved=_approved)
+            if not_started is not None:
+                return not_started
             caller_payload: dict[str, Any] = {}
             apply_caller_block(caller_payload, operator)
             with agent_no_grant_log_scope(new=True):
@@ -4867,113 +4998,30 @@ async def _dispatch_now(
     # journal entry: it decides whether the entry may keep the result.
     note_child_op_class(op_id, op_class)
     secret_read = op_class == "credential_read" or hides_secret_values(op_id)
-    params_error = _params_error(descriptor, op_id, params, started, stored=_approved)
-    if params_error is not None and _approved:
-        # A run that a person approved has an audit row, also when its
-        # params are refused now. A new call is refused with no row and
-        # nothing stored. The row records the approval as its decision.
-        decision_token = policy_decision_var.set(PermissionVerdict.NEEDS_APPROVAL.value)
-        try:
-            return await _audit_error_and_return(
-                params_error,
-                audit_id=uuid.uuid4(),
-                operator=operator,
-                descriptor=descriptor,
-                target=target,
-                params=params,
-                params_hash=params_hash,
-                duration_ms=params_error.duration_ms,
-            )
-        finally:
-            policy_decision_var.reset(decision_token)
-    if params_error is not None:
-        return params_error
-
-    # --- Step 3.4: the audit row must be storable ---------------------------
-    # Refuse a call whose audit row can never be stored, before anything is
-    # sent to the target and before an approval request is made. Every path
-    # (direct, a step of a multi-step operation, a call resumed after
-    # approval, runbook, scheduler, agent) comes through here.
-    audit_problem = audit_row_problem(
-        operator=operator, descriptor=descriptor, params_hash=params_hash
+    # --- Steps 3, 3.4, 3.5 and the reveal refusal: the checks before the gate.
+    # One function, shared with the preview of a ``reveal_secret`` call. The
+    # refusal of a reveal gets its row below, with the reveal choice bound.
+    stop, _dispatch_slot_key = await stop_before_gate(
+        operator=operator,
+        descriptor=descriptor,
+        op_id=op_id,
+        params=params,
+        params_hash=params_hash,
+        started=started,
+        reveal_refused=reveal_secret
+        and not may_return_secret_values(operator, console_value_page=console_value_page),
+        approved=_approved,
     )
-    if audit_problem is not None:
-        _log.warning(
-            "dispatch_refused_audit_row_invalid",
-            op_id=op_id,
-            field=audit_problem.field,
+    if stop is not None and stop.kind != "reveal":
+        return await _audited_stop(
+            stop,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            approved=_approved,
         )
-        return result_audit_row_invalid(
-            op_id, audit_problem.field, audit_problem.reason, _elapsed_ms(started)
-        )
-
-    # --- Step 3.5: dispatch limits (#3500) --------------------------------
-    # Per-principal rate limit + per-principal concurrent-op cap, enforced
-    # here so CLI, MCP and the REST dispatch route are all covered by one
-    # seam (they all funnel through this function). Applied to TOP-LEVEL
-    # client requests only: a composite's internal ``dispatch_child`` fan-out
-    # (``composite_depth_var > 0``) is one client request, not many, and
-    # counting it would both misattribute volume and risk a self-deadlock
-    # against the cap; an approval-resume (``_approved``) is the continuation
-    # of a request already counted at park time. Both are exempt. Every limit
-    # defaults to disabled (0), so an unconfigured tenant reaches Step 4
-    # unchanged with no Valkey round-trip. A rejection is audited
-    # synchronously (``result_status='rate_limited'``) before any vendor
-    # traffic and surfaced as a structured 429-shaped envelope.
-    _dispatch_slot_key: str | None = None
-    if composite_depth_var.get() == COMPOSITE_DEPTH_TOP_LEVEL and not _approved:
-        _limit_settings = get_settings()
-        _rate_limit = resolve_dispatch_rate_limit(_limit_settings, operator.tenant_id)
-        _rate_retry = await check_dispatch_rate_limit(operator.tenant_id, operator.sub, _rate_limit)
-        if _rate_retry is not None:
-            duration_ms = _elapsed_ms(started)
-            receipt = await audit_rejection_safe(
-                audit_id=uuid.uuid4(),
-                operator=operator,
-                descriptor=descriptor,
-                target=target,
-                params_hash=params_hash,
-                result_status="rate_limited",
-                duration_ms=duration_ms,
-            )
-            return with_audit_receipt(
-                result_rate_limited(
-                    op_id,
-                    kind="rate",
-                    limit=_rate_limit,
-                    retry_after_seconds=_rate_retry,
-                    duration_ms=duration_ms,
-                ),
-                receipt,
-            )
-        _conc_cap = resolve_dispatch_concurrency_cap(_limit_settings, operator.tenant_id)
-        _conc_retry, _dispatch_slot_key = await acquire_dispatch_slot(
-            operator.tenant_id,
-            operator.sub,
-            _conc_cap,
-            _limit_settings.dispatch_concurrency_slot_ttl_seconds,
-        )
-        if _conc_retry is not None:
-            duration_ms = _elapsed_ms(started)
-            receipt = await audit_rejection_safe(
-                audit_id=uuid.uuid4(),
-                operator=operator,
-                descriptor=descriptor,
-                target=target,
-                params_hash=params_hash,
-                result_status="rate_limited",
-                duration_ms=duration_ms,
-            )
-            return with_audit_receipt(
-                result_rate_limited(
-                    op_id,
-                    kind="concurrency",
-                    limit=_conc_cap,
-                    retry_after_seconds=_conc_retry,
-                    duration_ms=duration_ms,
-                ),
-                receipt,
-            )
 
     # --- Step 4: policy gate ---------------------------------------------
     # On the approval-queue resume path (``_approved``) a person already
@@ -5007,16 +5055,13 @@ async def _dispatch_now(
     # row only; the ``finally`` puts the caller's keys back.
     _audit_extras = snapshot_audit_extras()
     try:
-        if reveal_secret and not may_return_secret_values(
-            operator, console_value_page=console_value_page
-        ):
+        if stop is not None:
             return await _refuse_reveal(
-                op_id=op_id,
+                stop.result,
                 operator=operator,
                 descriptor=descriptor,
                 target=target,
                 params_hash=params_hash,
-                started=started,
             )
         # A credential read that shows the hidden values only on request
         # (vault.kv.read) waits for approval when the call asks for them, and

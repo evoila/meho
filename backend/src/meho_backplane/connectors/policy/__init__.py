@@ -5,8 +5,7 @@
 
 A synthetic connector package, like ``targets``: no vendor system backs
 it, and the wire connector id is ``policy-registry-1.x``. Importing it
-queues the registrar of ``policy.classify`` (which registers the
-operation only while the ``POLICY_CLASSIFICATION`` switch is on), records
+queues the registrar of ``policy.classify``, records
 that a person needs the ``tenant_admin`` role for it, marks every request
 of it as a change of rights, and marks it for approval on each call (no
 standing grant and no run approval covers it). Only a person asks for it,
@@ -24,8 +23,7 @@ the tenants whose stored policy the file affects. Only a platform admin
 reads those parts
 (:mod:`meho_backplane.connectors.policy.apply_card_readers`).
 
-With the ``CUSTOM_POLICY`` switch on, ``policy.op_edit`` and
-``policy.op_remove_override`` change the risk level or approval of one
+``policy.op_edit`` and ``policy.op_remove_override`` change the risk level or approval of one
 operation (:mod:`meho_backplane.connectors.policy.op_edit`). They follow
 the same rules as ``policy.classify``. Only a platform admin approves one
 that ends approval or changes the whole install.

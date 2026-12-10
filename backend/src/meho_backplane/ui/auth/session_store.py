@@ -300,7 +300,7 @@ def _get_fernet() -> Fernet:
         already operator-actionable.
     """
     global _FERNET_CACHE
-    key = get_settings().ui_session_encryption_key
+    key = get_settings().ui_session_encryption_key.get_secret_value()
     if not key:
         raise EncryptionKeyMissingError(
             "UI_SESSION_ENCRYPTION_KEY is not set; the operator-console "

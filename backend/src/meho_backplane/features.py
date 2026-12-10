@@ -307,9 +307,9 @@ def _ui_surface_block(settings: Settings) -> dict[str, Any]:
     missing: list[str] = []
     if not settings.ui_keycloak_client_id:
         missing.append("UI_KEYCLOAK_CLIENT_ID")
-    if not settings.ui_keycloak_client_secret:
+    if not settings.ui_keycloak_client_secret.get_secret_value():
         missing.append("UI_KEYCLOAK_CLIENT_SECRET")
-    if not settings.ui_session_encryption_key:
+    if not settings.ui_session_encryption_key.get_secret_value():
         missing.append("UI_SESSION_ENCRYPTION_KEY")
     return {
         "configured": not missing,

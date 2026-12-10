@@ -29,9 +29,11 @@ runs. So the approval card of the operation shows the level its steps are
 checked at, and one approval of that card covers them. This module reads no
 row, no mark and no classification of a step itself.
 
-The list of steps is the one for the connector of the call, and each step
-is checked on the connector of the list that names it. A step that waits
-for its own approval on every call does not count: no card covers it. Its
+Every list declared for the operation counts, and each step is checked on
+the connector of its list and on the connector of the call
+(:data:`~meho_backplane.operations.governed_subops.STRICTER_ANSWER_RULE`).
+A step that waits for its own approval on every call does not count: no
+card covers it. Its
 own declared steps still count. A step that is an operation already on the
 way to it is a loop, not a step with no stored row.
 
@@ -66,7 +68,7 @@ from meho_backplane.operations.attribute_rules import LEVELS, leaves_out_a_fact
 from meho_backplane.operations.caller_address import has_caller_address
 from meho_backplane.operations.governed_subops import governed_subops_for
 from meho_backplane.operations.write_steps import step_gate_row
-from meho_backplane.policy.level import LevelInForce, Step, level_in_force
+from meho_backplane.policy.level import LevelInForce, Step, level_in_force, of_a_package
 from meho_backplane.targets.high_risk import is_high_risk
 
 if TYPE_CHECKING:
@@ -300,21 +302,24 @@ async def _declared_steps(
             session=session,
             seen=seen,
         )
-        # One entry per connector: the rule for a missing row applies to each.
-        steps.extend(
-            (
-                step_id,
-                Step(
-                    check.row,
-                    high_risk=high_risk,
-                    has_preview=preview,
-                    stored=check.stored,
-                    own_approval=own_approval,
-                    checked=check.answer,
-                ),
+        # One entry per connector: the rule for a missing row applies to each,
+        # by the kind of the connector the check is made on.
+        for check in checks:
+            package = await _kind_on(session, check.row, connector_id, op_id)
+            steps.append(
+                (
+                    step_id,
+                    Step(
+                        check.row,
+                        high_risk=high_risk,
+                        has_preview=preview,
+                        stored=check.stored,
+                        own_approval=own_approval,
+                        checked=check.answer,
+                        package=package,
+                    ),
+                )
             )
-            for check in checks
-        )
         if own_approval:
             inner = await _declared_steps(
                 session,
@@ -327,6 +332,31 @@ async def _declared_steps(
             )
             steps.extend(inner or ())
     return steps
+
+
+async def _kind_on(
+    session: AsyncSession, row: EndpointDescriptor, connector_id: str, op_id: str
+) -> bool | None:
+    """Whether the check of *row* is made on the connector of a connector package.
+
+    ``None`` on *connector_id*, the connector of the call: the kind of the
+    operation that runs the call counts. On another connector, the kind of
+    *op_id* as that connector registered it; ``None`` when it has no row there.
+    """
+    if connector_key(row.product, row.version, row.impl_id) == connector_id:
+        return None
+    stored = await session.scalar(
+        select(EndpointDescriptor)
+        .where(
+            EndpointDescriptor.tenant_id.is_(None),
+            EndpointDescriptor.product == row.product,
+            EndpointDescriptor.version == row.version,
+            EndpointDescriptor.impl_id == row.impl_id,
+            EndpointDescriptor.op_id == op_id,
+        )
+        .limit(1)
+    )
+    return None if stored is None else of_a_package(stored)
 
 
 async def call_level(

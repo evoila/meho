@@ -9,10 +9,10 @@ grant on the operation alone does not let the steps run: a step without
 its own grant waits for approval. So the preview must not say "runs at
 once" only because the operation has a grant.
 
-The steps come from the list the connector registers for the operation
-(:mod:`~meho_backplane.operations.governed_subops`), for the connector of
-the call. Each step is checked on the connector its list names, which can
-be another connector than the one of the operation. That list has every
+The steps come from every list declared for the operation
+(:mod:`~meho_backplane.operations.governed_subops`). Each step is checked
+on the connector of its list and on the connector of the call, and the
+stricter answer counts. A list has every
 step the operation may run, reads too, and on some connectors more than
 one way to do the work. The preview cannot know which steps the call will
 run, because it never contacts the target. So it checks every listed step

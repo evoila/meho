@@ -473,3 +473,51 @@ async def test_an_agent_s_call_is_refused_before_its_first_change_when_one_conne
     assert result.extras["reason_code"] == "agent_no_grant"
     assert _STEP in result.error
     assert _RUNS == []
+
+
+async def test_a_missing_row_on_a_built_in_connector_counts_for_a_package_call(
+    stub_embedding_service: AsyncMock,
+) -> None:
+    """A package and MEHO's own code both list the step; only the package stores its row.
+
+    The call runs on the package. The check on the built-in connector, where
+    the step has no stored row, follows the rule of that connector:
+    ``destructive``. So the card says ``destructive``, and only an Admin
+    approves it.
+    """
+    from meho_backplane.connectors.inventory.source_register import SOURCE_ADAPTERS
+
+    built_in = "corepack-1.x"
+    register_governed_subops(composite_op_id=_RUN, connector_id=_NEW, sub_op_ids=(_STEP,))
+    register_governed_subops(composite_op_id=_RUN, connector_id=built_in, sub_op_ids=(_STEP,))
+    await _register_run(stub_embedding_service, _NEW)
+    await _register_step(stub_embedding_service, _NEW, _STEP, "dangerous")
+    product, version, impl_id = parse_connector_id(built_in)
+    await register_composite_operation(
+        product=product,
+        version=version,
+        impl_id=impl_id,
+        op_id=_RUN,
+        handler=SOURCE_ADAPTERS[0].handler,
+        summary="Made-up multi-step operation of MEHO's own code.",
+        description="Runs one step.",
+        parameter_schema={"type": "object"},
+        when_to_use=None,
+        safety_level="caution",
+        requires_approval=False,
+        embedding_service=stub_embedding_service,
+        **g._FACTS,
+    )
+    await give_service_a_known_person(g._TENANT, g._SERVICE)
+
+    first = await dispatch(
+        operator=g._service(), connector_id=_NEW, op_id=_RUN, target=None, params={}
+    )
+
+    assert first.status == "awaiting_approval", first.error
+    run_id = uuid.UUID(first.extras["approval_request_id"])
+    assert (await g._request(run_id)).proposed_effect["safety_level"] == "destructive"
+    with pytest.raises(ApprovalError):
+        await g._approve(run_id, TenantRole.OPERATOR)
+    await g._approve(run_id, TenantRole.TENANT_ADMIN)
+    assert (await g._request(run_id)).status == "approved"

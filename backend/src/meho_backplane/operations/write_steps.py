@@ -10,9 +10,11 @@ A multi-step operation declares the steps it may run
 that writes or makes a credential. Every shipped write step is checked at
 :data:`WRITE_STEP_LEVEL`.
 
-The list of an operation is the one for the connector of the call
+Every list declared for an operation counts
 (:func:`~meho_backplane.operations.governed_subops.governed_subops_for`),
-and each step is checked on the connector of the list that names it.
+and each step is checked on the connector of its list and on the
+connector of the call
+(:data:`~meho_backplane.operations.governed_subops.STRICTER_ANSWER_RULE`).
 
 One list and one row, read by:
 

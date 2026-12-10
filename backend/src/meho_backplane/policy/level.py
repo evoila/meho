@@ -50,7 +50,7 @@ The order:
 4. The highest level wins. A level that is not one of the four counts as
    ``destructive``. A declared step with no stored row counts as
    ``destructive`` too (``unknown_is_destructive``), with one exception: for
-   a multi-step operation of a connector package (:func:`_of_a_package`)
+   a multi-step operation of a connector package (:func:`of_a_package`)
    such a step counts at the level the step gate checks it at
    (:func:`_step_answer`), and at least as ``dangerous``. An operation that
    is ``dangerous`` with such a step, or that such a step raised, names
@@ -97,7 +97,7 @@ if TYPE_CHECKING:
 
     from meho_backplane.db.models import EndpointDescriptor
 
-__all__ = ["LevelInForce", "Override", "Step", "level_in_force"]
+__all__ = ["LevelInForce", "Override", "Step", "level_in_force", "of_a_package"]
 
 
 class Override(Protocol):
@@ -130,7 +130,10 @@ class Step:
     operation already on the way to it: the step list comes back to it.
     *checked* is the answer of the step when the caller worked it out: the
     level the step gate checks the step at. It then stands in place of the
-    answer of *row*.
+    answer of *row*. *package* says whether the step was checked on the
+    connector of a connector package; ``None`` means the connector of the
+    operation that runs the call. The rule for a step with no stored row
+    follows it.
     """
 
     row: EndpointDescriptor
@@ -142,6 +145,7 @@ class Step:
     own_approval: bool = field(default=False, kw_only=True)
     loops: bool = field(default=False, kw_only=True)
     checked: LevelInForce | None = field(default=None, kw_only=True)
+    package: bool | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -256,7 +260,7 @@ _UNKNOWN: Final = LevelInForce("destructive", ("unknown_is_destructive",))
 _STEP_RULES: Final = ("step_raised_when_called", "declared_write_step")
 
 
-def _of_a_package(row: EndpointDescriptor) -> bool:
+def of_a_package(row: EndpointDescriptor) -> bool:
     """True for a typed or multi-step operation whose handler is outside MEHO's own code.
 
     An imported operation, an operation of MEHO's own code and a row that
@@ -311,6 +315,11 @@ def _own_answer(step: Step) -> LevelInForce:
     return _answer(step.row, step.high_risk, step.overrides, step.steps, step.has_preview)
 
 
+def _kind(step: Step | None, package: bool) -> bool:
+    """Whether the rule of a package counts for *step*: its own connector's kind, else *package*."""
+    return package if step is None or step.package is None else step.package
+
+
 def _step_answers(
     steps: Sequence[tuple[str, Step | None]], *, package: bool, high_risk: bool
 ) -> list[tuple[str, Step | None, LevelInForce]]:
@@ -322,7 +331,8 @@ def _step_answers(
     answers = [
         (op_id, step, answer)
         for op_id, step in steps
-        if (answer := _step_answer(step, package=package, high_risk=high_risk)) is not None
+        if (answer := _step_answer(step, package=_kind(step, package), high_risk=high_risk))
+        is not None
     ]
     return sorted(
         answers,
@@ -354,7 +364,7 @@ def _answer(
             "imported_no_preview" if row.source_kind == "ingested" else "no_blast_radius_preview"
         )
     level = _raised_by_overrides(level, reasons, overrides)
-    package = _of_a_package(row)
+    package = of_a_package(row)
     step_row_missing = False
     set_by: LevelInForce | None = None
     for op_id, _step, step_answer in _step_answers(

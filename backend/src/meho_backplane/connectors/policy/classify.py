@@ -6,9 +6,10 @@
 A classification entry gives connectors, operation groups or operations
 (matched by pattern) a category or labels. An entry can also hold the
 "always wait" mark of an older release: it decides nothing, a new one is
-refused, and this operation can take it off. A
-category decides who may approve, so every such change is a change of
-rights:
+refused, and this operation can take it off. A category and labels are
+stored as data: who may approve a call comes from the one approve rule and
+the entries under ``approvals`` of the policy file. MEHO treats every such
+change as a change of rights:
 
 * every call waits, also an admin's own call in the web console: the
   operation is ``dangerous`` and always waits
@@ -200,7 +201,9 @@ GROUP_KEY = "policy"
 GROUP_WHEN_TO_USE = (
     "Change how MEHO classifies operations for your tenant: the category and free "
     "labels of connectors, operation groups and operations. "
-    "A category decides who may approve, so every change here is a change of rights: "
+    "A category and labels are stored as data: who may approve a call comes from the "
+    "one approve rule and the entries under approvals of the policy file. "
+    "MEHO treats every change here as a change of rights: "
     "a call with a token waits until a tenant admin approves it in the web console. "
     "Run the dry run first."
 )

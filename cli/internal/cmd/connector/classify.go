@@ -21,8 +21,10 @@ import (
 
 // classifyNote is the help text shared by every command that changes a
 // classification.
-const classifyNote = "A category decides who may approve, so a change of category\n" +
-	"or labels is a change of rights: it waits until\n" +
+const classifyNote = "A category and labels are stored as data. Who may approve a call\n" +
+	"comes from the one approve rule and the entries under `approvals` of\n" +
+	"the policy file. MEHO treats a change of category or labels as a\n" +
+	"change of rights: it waits until\n" +
 	"a tenant admin approves it in the web console.\n"
 
 // alwaysWaitNote says what the stored "always wait" mark does, and what

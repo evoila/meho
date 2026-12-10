@@ -3608,8 +3608,8 @@
 <h1 id="the-policy-file">The policy file<a class="headerlink" href="#the-policy-file" title="Permanent link">&para;</a></h1>
 <p>The policy file says which category each connector, operation group and
 operation is in, which labels it has, and which operations always wait
-for approval. It can also route approvals: for example, only
-MEHO-Admins approve network changes.</p>
+for approval. It can also make approval stricter: for example, a
+<code>dangerous</code> change then needs an Admin.</p>
 <p>You keep the policy as one file, <code>policy: v1</code>. You can:</p>
 <ul>
 <li><strong>validate</strong> a file and see every mistake,</li>
@@ -3702,11 +3702,12 @@ the default category. The install's file can set it with
 <code>taxonomy.default</code>. The built-in value is <code>other</code>.</p>
 <p>MEHO uses a category for three things:</p>
 <ul>
-<li><strong>Who may approve.</strong> A <code>routing</code> entry can match on a category. So the
-  category helps to decide who may approve a change that waits (see
+<li><strong>Routing entries.</strong> A <code>routing</code> entry can match on a category (see
   <a href="#who-approves-routing">Who approves: routing</a>). The install's routing
   is checked with the category that the install's file alone gives the
-  operation.</li>
+  operation. A category does not decide who may approve a change: the
+  one approve rule and the <code>approvals</code> part do (see
+  <a href="#stricter-approvals">Stricter approvals</a>).</li>
 <li><strong>What an agent sees.</strong> An agent sees the category and the labels in a
   <code>search_operations</code> hit and in the call contract of an operation.</li>
 <li><strong>What a person sees.</strong> A person sees the category on an approval
@@ -3740,51 +3741,65 @@ it at least as <code>dangerous</code>. So the call waits like a <code>dangerous<
 <a href="#which-login-group-is-which-team">Which login group is which team</a>).
 MEHO stores them, but it does not read them yet.</p>
 <h2 id="who-approves-routing">Who approves: routing<a class="headerlink" href="#who-approves-routing" title="Permanent link">&para;</a></h2>
-<p>The <code>routing</code> section says which login groups may approve a change that
-waits. It needs the setting <code>CUSTOM_POLICY</code> or <code>POLICY_APPROVER_ROUTING</code>
-(Helm <code>config.policy.approverRouting</code>), both off by default.
-Either setting turns on both parts: the bindings at sign-in (next section) and the routing at the
-click.</p>
+<div class="admonition warning">
+<p class="admonition-title">Routing does not limit who may approve</p>
+<p>One approve rule decides who may approve a change that waits (see
+<a href="../approvals-and-break-glass/#who-may-approve">Who may approve</a>). The
+<code>routing</code> section plays no part in it. With the default rule an
+Operator approves another person's <code>safe</code>, <code>caution</code> and <code>dangerous</code>
+change, also when a <code>routing</code> entry for that change names only
+<code>Admins</code>.</p>
+<p>To make an approval need an Admin, write a stricter entry under
+<code>approvals</code> (see <a href="#stricter-approvals">Stricter approvals</a>):</p>
+<div class="highlight"><pre><span></span><code><span class="nt">approvals</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">levels</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">dangerous</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Admin</span><span class="w">        </span><span class="c1"># every dangerous change needs an Admin</span>
+</code></pre></div>
+<p><code>meho policy explain</code> and the request window of the web console then
+name <code>Admin</code> and <code>Platform Admin</code> for a <code>dangerous</code> change.</p>
+</div>
+<p>The <code>routing</code> section names login group kinds for the changes that fit
+an entry. MEHO checks the section when you validate or import a file.
+With the setting <code>CUSTOM_POLICY</code> or <code>POLICY_APPROVER_ROUTING</code>
+(Helm <code>config.policy.approverRouting</code>) on, MEHO also stores the group
+kinds of the entries that fit on a change when it starts to wait. Both
+settings are off by default. Either setting also turns on the bindings
+at sign-in (next section).</p>
 <div class="highlight"><pre><span></span><code><span class="nt">routing</span><span class="p">:</span>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">match</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">category</span><span class="p">:</span><span class="w"> </span><span class="nv">network</span><span class="p p-Indicator">}</span>
 <span class="w">    </span><span class="nt">approvers</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">Operators</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">Admins</span><span class="p p-Indicator">]</span>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">match</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">connector</span><span class="p">:</span><span class="w"> </span><span class="s">"&lt;connector-id-pattern&gt;"</span><span class="p p-Indicator">,</span><span class="nt"> risk</span><span class="p">:</span><span class="w"> </span><span class="nv">destructive</span><span class="p p-Indicator">}</span>
 <span class="w">    </span><span class="nt">approvers</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">Admins</span><span class="p p-Indicator">]</span>
 </code></pre></div>
+<p>These entries store group kinds on the changes that fit. They do not
+change who may approve them: an Operator still approves another person's
+<code>dangerous</code> network change. An <code>approvals</code> entry makes it need an Admin:
+<code>levels</code> for every change of a risk level, <code>operations</code> for one
+operation.</p>
 <ul>
 <li><code>match</code> names a <code>category</code>, a <code>connector</code> (<code>*</code> is any text) and a
   <code>risk</code> level, or some of them. All that it names must fit.</li>
 <li><code>approvers</code> lists login group kinds: <code>Readers</code>, <code>Operators</code>, <code>Admins</code>.
-  A file may still use the old kinds <code>SA-Operators</code> and <code>Approvers</code>. Such
-  a kind matches only the people whose login token names that old group,
-  never every Operator or Reader. <code>SA-Operators</code> may approve only what an
-  Operator may approve. <code>Approvers</code> lets nobody approve: MEHO reads its
-  members as Readers.</li>
-<li>In each file, the first entry that fits wins. When no entry fits, the
-  same people as today may approve.</li>
-<li><strong>The install's routing is a floor.</strong> A tenant can make it narrower,
-  never wider (see below).</li>
-<li>Routing only makes the list shorter. A group never approves more than it
-  may today: for example, Operators never approve another
-  person's <code>dangerous</code> or <code>destructive</code> change.</li>
-<li>MEHO refuses an entry that asks a group that may approve none of its
-  changes, and an entry that leaves a risk level that nobody may approve.</li>
-<li>Only Admins approve an operation that needs the admin role, for example
-  registering a target. MEHO refuses an entry that fits such an operation
-  and does not ask Admins.</li>
-<li>A change of rights (for example a policy import) is not routed. Another
-  admin approves it, as today.</li>
+  A file may still use the old kinds <code>SA-Operators</code> and <code>Approvers</code>.</li>
+<li>In each file, the first entry that fits is the one MEHO stores.</li>
+<li>The stored groups do not decide who may approve, and the web console
+  does not show them. The request window shows "Who can approve" by the
+  one approve rule.</li>
+<li><strong>The install's routing is a floor for a tenant's file.</strong> A tenant's
+  entry can be narrower, never wider (see below).</li>
+<li>MEHO refuses an entry that names a group that may approve none of the
+  changes it fits, and an entry that leaves a risk level with no group
+  that may approve it.</li>
+<li>MEHO refuses an entry that fits an operation that needs the admin
+  role, for example registering a target, and does not name <code>Admins</code>.</li>
+<li>A change of rights (for example a policy import) is not routed.</li>
 </ul>
-<p>When a change starts to wait, MEHO stores the groups that may approve it.
-The approvals page shows "Who can approve", and the <strong>For you</strong> tab lists
-the changes you may approve. A person outside the stored groups gets one
-sentence that names who may approve. A change that started to wait before
-the setting was on keeps today's rule.</p>
 <h3 id="the-installs-routing-is-a-floor">The install's routing is a floor<a class="headerlink" href="#the-installs-routing-is-a-floor" title="Permanent link">&para;</a></h3>
-<p>When the install's file says "changes of category X are approved by group
-A", a tenant can only narrow that. The people who may approve in the
-tenant are always some of the people the install allows. For a category
-that the install does not route, the tenant is free.</p>
+<p>This is a check of the file, at validate and at import. When the
+install's file names group A for the changes of category X, a tenant's
+file can only narrow that. The groups a tenant's entry names are always
+some of the groups the install's entry names. For a category that the
+install does not route, the tenant is free.</p>
 <p>Example. The install's file says:</p>
 <div class="highlight"><pre><span></span><code><span class="nt">routing</span><span class="p">:</span>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">match</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">category</span><span class="p">:</span><span class="w"> </span><span class="nv">network</span><span class="p p-Indicator">}</span>
@@ -3803,8 +3818,9 @@ MEHO refuses the tenant's file when an entry:</p>
 a category of its own. The install's routing for the operation still
 applies: MEHO uses the category that the install's file alone gives the
 operation for the install's entries, and the tenant's category for the
-tenant's entries. So the people who may approve are always some of the
-people the install allows, whatever category the tenant chooses.</p>
+tenant's entries. So the groups stored on a change are always some of
+the groups the install's entry names, whatever category the tenant
+chooses.</p>
 <p>How MEHO decides: an entry is narrower when every group it names is also
 in the install's entry. A tenant entry is checked against every install
 entry that can fit the same change. Two entries cannot fit the same change
@@ -3827,34 +3843,23 @@ matched by its full path or its group attribute, counts as the group kind
 its binding gives it. So the tenant's <code>bindings</code> decide who is in a kind:
 when the tenant binds one more login group to <code>Admins</code>, its people count
 as Admins for the install's routing too.</p>
-<p>When a change waits, the install's entry counts first, then the tenant's.
-A person must be in both. At the approve click MEHO checks the install's
-file as it is then, with the install's category of the operation. So a tenant entry stored before this rule, or an
-install file that changed later, cannot widen anything. The approval
-card, the "may approve" sign and the push messages use the install's file
-as it is then too, so they show what the click decides. The audit row of
-the approval names the install entry that counted (<code>approver_floor</code>). A
-step of a multi-step operation waits for the same people as a direct call
-of the same operation. When the install's
+<p>When a change starts to wait, the install's entry counts first, then the
+tenant's: MEHO stores the groups that both name. At the approve click
+MEHO does not read the <code>routing</code> section and does not read the stored
+groups. The click is decided by the one approve rule, with the person's
+role, the level of the change and the stricter <code>approvals</code> entries of
+the install's file and the tenant's file as they are at the click. The
+"may approve" sign and the row "Who can approve" in the request window
+use the same rule, so they show what the click decides. When the install's
 file changes, <code>meho policy diff --scope install</code> lists the tenants whose
-routing no longer fits. Their entries stay, but where they are wider they
-do not count. <code>meho policy export</code> of a tenant writes a
-<code># Has no effect where wider:</code> comment above each such entry.</p>
-<p>When the install's own file gives an operation two categories, nobody may
-approve a change of it if an install entry that matches on a category
-could fit it. This holds also when no entry names either category. Give
-the operation one category in the install's file, reject the waiting
-request, and start the call again.</p>
-<p>MEHO also does not know the install's category of a waiting change that
-started to wait while <code>CUSTOM_POLICY</code> and <code>POLICY_CLASSIFICATION</code> were
-off, once you turn one of them on. The same rule holds: nobody may approve it if an install entry
-that matches on a category could fit it. Reject it and start the call
-again. While both stay off, an entry that matches on a category
-fits no change, so the other install entries decide.</p>
+routing no longer fits. Their entries stay. <code>meho policy export</code> of a
+tenant writes a <code># Has no effect where wider:</code> comment above each such
+entry.</p>
 <p>MEHO ships a starting file, "separated duties"
-(<code>deploy/policy-profiles/separated-duties.yaml</code>): identity and secret
-changes only Admins approve, network and storage changes only
-Admins.</p>
+(<code>deploy/policy-profiles/separated-duties.yaml</code>). Its <code>routing</code> entries
+name <code>Admins</code> for identity, secret, network and storage changes. As
+said above, these entries alone do not make such a change need an
+Admin: add an <code>approvals</code> entry for that.</p>
 <h2 id="which-login-group-is-which-team">Which login group is which team<a class="headerlink" href="#which-login-group-is-which-team" title="Permanent link">&para;</a></h2>
 <p>A tenant's file can say which login group is which team, in <code>bindings</code>.
 A binding gives a group one of the three group kinds (<code>Readers</code>,
@@ -3892,9 +3897,7 @@ and <code>Readers</code>.</p>
   <code>meho policy export</code> shows them as a comment (see below).</li>
 <li>A shipped binding counts only when it agrees with the login. MEHO does
   not read an <code>approver</code> claim, and no shipped group gives that right.
-  So a shipped binding on its own gives or takes no right to approve.
-  Approver routing by category can still make the list of people who may
-  approve a change shorter.</li>
+  So a shipped binding on its own gives or takes no right to approve.</li>
 <li>The self-approval group (the setting <code>JWT_SELF_APPROVER_GROUP</code>) can be
   a group that is not in <code>JWT_ROLE_GROUPS</code>. Then a person can be in it
   and in one role group. The old self-approval group counts as <code>Operators</code>.
@@ -4123,9 +4126,10 @@ risk level or for one operation:</p>
 <span class="w">      </span><span class="nt">preview</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">             </span><span class="c1"># the approval card must show a preview</span>
 </code></pre></div>
 <ul>
-<li>In the new approve rule (<code>policy/approve_rule.py</code>), which no decision
-  uses in this version, an Operator may approve <code>safe</code>, <code>caution</code> and
-  <code>dangerous</code> by default, and an Admin or a Platform Admin every level. A
+<li>The approve, the reject and the run approvals ask the one approve rule
+  (<code>policy/approve_rule.py</code>). In it an Operator may approve <code>safe</code>,
+  <code>caution</code> and <code>dangerous</code> by default, and an Admin or a Platform Admin
+  every level. A
   Reader approves nothing. A request with nobody known behind it needs the
   higher of two roles: the role for its own level and the role for
   <code>destructive</code>.</li>
@@ -4297,14 +4301,8 @@ meho<span class="w"> </span>policy<span class="w"> </span>explain<span class="w"
 <li><code>--file</code> asks with a policy file that is not imported. The file takes
   the place of your stored policy. It needs <code>CUSTOM_POLICY</code> or <code>POLICY_CLASSIFICATION</code>.</li>
 <li><code>--request</code> shows the rule stored on an approval request, and the
-  groups that may approve it. The groups stored on the request count only
-  while <code>CUSTOM_POLICY</code> or <code>POLICY_APPROVER_ROUTING</code> is on. With routing
-  on, the install's routing as it is now narrows them, as at the approve
-  click. With both off, explain
-  shows today's groups, the same groups the approve check uses.</li>
-<li>With routing on, "Who may approve" names the routing entries that fit,
-  the install's first. "Install's floor" names the install's entry: a
-  tenant's routing can only narrow it.</li>
+  roles that may approve it. It is the list the request window of the web
+  console shows for that request.</li>
 </ul>
 <p>Good to know:</p>
 <ul>
@@ -4335,9 +4333,16 @@ meho<span class="w"> </span>policy<span class="w"> </span>explain<span class="w"
     login may do the write.</li>
 <li><code>idempotency_key</code>: another waiting call holds the same idempotency
     key.</li>
-<li>Who may approve is a list of <strong>MEHO group kinds</strong> (<code>MEHO-Operators</code>,
-  <code>MEHO-Admins</code>, ...). These are not the names of the login groups of
-  your install. Each login group is bound to one of these kinds.</li>
+<li>Who may approve is a list of <strong>roles</strong>, the lowest first: <code>Operator</code>,
+  <code>Admin</code>, <code>Platform Admin</code>. It comes from the one approve rule and the
+  stricter <code>approvals</code> entries of your stored policy files, at the level
+  the call counts as (a raise can lift it above the operation's own
+  level). The rule in brackets is the rule that sets the lowest role.
+  The <code>routing</code> section plays no part. An agent or service login with
+  nobody known behind it needs an Admin at every level.</li>
+<li>For some operations the answer depends on the values of the call, for
+  example a change of a login's rights. explain asks without the values,
+  so it names no role there and says so.</li>
 <li>explain works with <code>CUSTOM_POLICY</code> and <code>POLICY_ENGINE_SHADOW</code> off. It
   then shows today's
   answer only.</li>
@@ -4348,7 +4353,7 @@ meho<span class="w"> </span>policy<span class="w"> </span>explain<span class="w"
 <p>An example answer, for a person with a token who asks for a <code>caution</code>
 operation that a file makes always wait:</p>
 <div class="highlight"><pre><span></span><code>Answer: wait (today's checks decide)
-Who may approve: MEHO-Operators, MEHO-Admins (rule: default)
+Who may approve: Operator, Admin, Platform Admin (rule: approve:operator_up_to_dangerous)
 Today: needs-approval: &lt;today's reason&gt;
 Risk level: caution, always waits: yes, category: compute
   matched file:classifications[0]

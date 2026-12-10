@@ -260,7 +260,11 @@ def _at_or_below(level: str, limit: str) -> bool:
 
 
 def _relation_kind(column: str) -> str:
-    return {"person": "other_person"}.get(column, "any_agent")
+    """The relation of a second person to the request explain is asked about.
+
+    Explain asks about a service login by its groups: nobody is known behind it.
+    """
+    return {"person": "other_person", "service_agent": "unknown_requester"}.get(column, "any_agent")
 
 
 #: The openssl settings of :func:`make_ca`: no questions, and the parts of a CA

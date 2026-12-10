@@ -40,7 +40,10 @@ can show it:
 
 Two ways in show who may approve. `meho policy explain` shows the list of
 roles for an answer that waits, the lowest first. The runner compares it
-with the roles of the case as it is: the same roles in the same order. A "who approves" case reads
+with the roles of the case as it is: the same roles in the same order.
+Explain asks about a service login by its groups, so nobody is known
+behind that login: its case holds the roles of the plan's column
+`unknown_requester`. A "who approves" case reads
 `may_approve` of a waiting request, as the login of each role. A preview
 (MCP `preview_operation`) has no list of who may approve. So a preview
 line compares the answer and, where the case names them, the level in

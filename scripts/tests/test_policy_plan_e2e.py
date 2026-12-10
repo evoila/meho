@@ -1251,7 +1251,17 @@ class RunnerTest(_RunsTheRunner, unittest.TestCase):
         every = ["Operator", "Admin", "Platform Admin"]
         self.assertEqual(expected["default_policy:dangerous:person"], every)
         self.assertEqual(expected["default_policy:destructive:person"], every[1:])
-        self.assertEqual(expected["default_policy:caution:service_agent"], every)
+        # Explain asks about a service login with no known person behind it:
+        # the plan's column ``unknown_requester``, where an Operator may not approve.
+        self.assertEqual(expected["default_policy:caution:service_agent"], every[1:])
+
+    def test_the_answer_for_a_service_login_with_nobody_behind_it_passes(self) -> None:
+        code, text, _, lines = self.run_runner(edit=_no_params)
+        self.assertEqual(code, 0, text)
+        by_cell = {x["cell"]: x for x in _waits(lines, "explain")}
+        line = by_cell["default_policy:caution:service_agent"]
+        self.assertEqual(line["result"], "pass", line)
+        self.assertEqual(line["got"]["approvers"], ["Admin", "Platform Admin"])
 
     def test_another_list_of_approvers_fails_the_explain_line(self) -> None:
         self.install.approvers_echo = "Reader"

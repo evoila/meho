@@ -96,11 +96,13 @@ GROUP_OF_ROLE: dict[str, str] = {
 }
 
 #: The relation between the approver and the request that each kind of
-#: caller's request has for an approver who is someone else.
+#: caller's request has for an approver who is someone else, as explain is
+#: asked. Explain asks about a service login by its groups: a made-up login
+#: with no known person behind it.
 _OTHER_RELATION: dict[str, str] = {
     "person": "other_person",
     "personal_agent": "any_agent",
-    "service_agent": "any_agent",
+    "service_agent": "unknown_requester",
 }
 
 

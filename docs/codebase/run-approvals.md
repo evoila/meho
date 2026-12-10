@@ -222,9 +222,10 @@ These steps wait for their own approval:
 - a step whose own level the person who approved may not approve by the
   one approve rule, with the stricter entries of the policy files.
 
-In a run after an approval, the rules of a step that keeps its own approval
-hold also when the step's policy answer lets it run at once, and the stored
-reason of the wait names the rule.
+In a run after an approval, each step and child call is judged as the one
+who asked for the run, whoever pressed the button. The rules of a step that
+keeps its own approval hold also when the step's policy answer lets it run
+at once, and the stored reason of the wait names the rule.
 Details: [approvals.md](approvals.md#steps-of-an-approved-multi-step-operation).
 
 ## Never covered: a call a person approves one by one

@@ -163,6 +163,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_reveal_secret_texts.py",
     # Topology populators, declarative rules and the fail-closed discovery guard.
     "tests/cross/test_topology_populator_and_rule_guards.py",
+    # Places that let a call go ahead under an approval, read from every module in the package.
+    "tests/cross/test_go_ahead_under_an_approval.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

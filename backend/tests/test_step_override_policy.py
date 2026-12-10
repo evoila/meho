@@ -50,6 +50,7 @@ from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.op_policy import apply_step_policy
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import get_settings
+from tests._run_after_approval_helpers import as_the_asker
 from tests._step_lists import own_step_lists
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000005712")
@@ -147,7 +148,8 @@ async def _requests() -> list[ApprovalRequest]:
 
 async def _step(caller: str) -> str | None:
     """Run the step gate for ``_OP`` declared ``safe``; ``None`` means the step runs."""
-    result = await enforce_subop_policy(
+    result = await as_the_asker(
+        enforce_subop_policy,
         operator=_operator(caller),
         connector_id=_CONNECTOR,
         op_id=_OP,
@@ -253,7 +255,8 @@ async def test_a_resume_waits_again_at_a_step_with_the_override_flag(embedding: 
     dispatch_token = composite_dispatch_var.set((_COMPOSITE, {}))
     scope_token = composite_resume_scope_var.set(("stepovr.other.step", "hash"))
     try:
-        result = await enforce_subop_policy(
+        result = await as_the_asker(
+            enforce_subop_policy,
             operator=_operator("service"),
             connector_id=_CONNECTOR,
             op_id=_OP,
@@ -296,7 +299,8 @@ async def test_the_preview_shows_the_answer_of_the_step_gate(
         operator=_operator(caller), op_id=_COMPOSITE, connector_id=_CONNECTOR, target=None
     )
     # The preview checks a write step as ``dangerous`` without the flag.
-    gate = await enforce_subop_policy(
+    gate = await as_the_asker(
+        enforce_subop_policy,
         operator=_operator(caller),
         connector_id=_CONNECTOR,
         op_id=_OP,
@@ -351,7 +355,8 @@ async def test_the_preview_checks_the_step_with_the_values_of_the_step_gate(
         operator=_operator(caller), op_id=_COMPOSITE, connector_id=_CONNECTOR, target=None
     )
     # The preview checks a write step as ``dangerous`` without the flag.
-    await enforce_subop_policy(
+    await as_the_asker(
+        enforce_subop_policy,
         operator=_operator(caller),
         connector_id=_CONNECTOR,
         op_id=_OP,

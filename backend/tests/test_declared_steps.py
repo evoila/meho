@@ -77,12 +77,13 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     before = registered_governed_subop_surfaces()
     yield
     reset_governed_subop_registry()
-    for op_id, surface in before.items():
-        register_governed_subops(
-            composite_op_id=op_id,
-            connector_id=surface.connector_id,
-            sub_op_ids=surface.sub_op_ids,
-        )
+    for op_id, surfaces in before.items():
+        for surface in surfaces:
+            register_governed_subops(
+                composite_op_id=op_id,
+                connector_id=surface.connector_id,
+                sub_op_ids=surface.sub_op_ids,
+            )
     get_settings.cache_clear()
 
 
@@ -141,25 +142,25 @@ def step_rule_problems(rows: list[EndpointDescriptor]) -> list[str]:
     messages = [
         f"{row.op_id} calls other operations but declares no steps"
         for row in rows
-        if _takes_dispatch_child(row) and governed_subops_for(row.op_id) is None
+        if _takes_dispatch_child(row) and not governed_subops_for(row.op_id)
     ]
     for row in rows:
-        surface = governed_subops_for(row.op_id)
-        if surface is None:
-            continue
-        if surface.connector_id != _connector_id(row):
-            messages.append(f"{row.op_id} declares its steps under {surface.connector_id}")
-        if _takes_dispatch_child(row):
-            # An operation of its own connector that the handler's module names is a step.
-            for named in sorted(_named_op_ids(row) - set(surface.sub_op_ids) - {row.op_id}):
-                if (_connector_id(row), named) in known:
-                    messages.append(f"{row.op_id} names {named} but does not declare it")
-        for step in surface.sub_op_ids:
-            step_row = known.get((surface.connector_id, step))
-            if step_row is None:
-                messages.append(f"{row.op_id} declares {step}, which is no registered operation")
-            elif row.effect == "read" and not is_declared_read(surface.connector_id, step):
-                messages.append(f"{row.op_id} is a declared read but declares the step {step}")
+        for surface in governed_subops_for(row.op_id):
+            if surface.connector_id != _connector_id(row):
+                messages.append(f"{row.op_id} declares its steps under {surface.connector_id}")
+            if _takes_dispatch_child(row):
+                # An operation of its own connector that the handler's module names is a step.
+                for named in sorted(_named_op_ids(row) - set(surface.sub_op_ids) - {row.op_id}):
+                    if (_connector_id(row), named) in known:
+                        messages.append(f"{row.op_id} names {named} but does not declare it")
+            for step in surface.sub_op_ids:
+                step_row = known.get((surface.connector_id, step))
+                if step_row is None:
+                    messages.append(
+                        f"{row.op_id} declares {step}, which is no registered operation"
+                    )
+                elif row.effect == "read" and not is_declared_read(surface.connector_id, step):
+                    messages.append(f"{row.op_id} is a declared read but declares the step {step}")
     return messages
 
 
@@ -180,10 +181,13 @@ async def test_the_rule_fails_when_one_declaration_is_taken_out() -> None:
         if op_id != adapter.op_id
     }
     reset_governed_subop_registry()
-    for op_id, surface in others.items():
-        register_governed_subops(
-            composite_op_id=op_id, connector_id=surface.connector_id, sub_op_ids=surface.sub_op_ids
-        )
+    for op_id, surfaces in others.items():
+        for surface in surfaces:
+            register_governed_subops(
+                composite_op_id=op_id,
+                connector_id=surface.connector_id,
+                sub_op_ids=surface.sub_op_ids,
+            )
 
     assert step_rule_problems(rows) == [
         f"{adapter.op_id} calls other operations but declares no steps"
@@ -237,7 +241,7 @@ def test_a_multi_step_read_asks_for_a_change_only_by_its_steps(
     register_governed_subops(composite_op_id=op_id, connector_id="stepbox-1.x", sub_op_ids=(step,))
 
     assert asks_for_change(_composite_read(op_id), {}) is asks
-    assert governed_subops_for(op_id) == GovernedSubopSurface("stepbox-1.x", (step,))
+    assert governed_subops_for(op_id) == (GovernedSubopSurface("stepbox-1.x", (step,)),)
 
 
 def test_a_step_list_of_another_connector_makes_a_read_a_change() -> None:
@@ -436,7 +440,7 @@ async def test_a_reader_and_a_readers_agent_run_every_migration_inventory(
     """The gate lets the call run at once; the handler then fails on the made-up source."""
     await _built_in_rows()
     for adapter in SOURCE_ADAPTERS:
-        assert governed_subops_for(adapter.op_id) is not None, adapter.op_id
+        assert governed_subops_for(adapter.op_id), adapter.op_id
         target = await _seed_target(adapter.product)
         result = await dispatch(
             operator=_reader(kind),

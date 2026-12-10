@@ -1873,9 +1873,9 @@ def apply_target_fqdn_override(resolved_target: Any, target_arg: Any) -> None:
 
     Shared by the name lookup of every call (:func:`_resolve_target_or_error`)
     and by the agent waiter's resume after approval, which loads the target
-    by the id the approval row saved and then applies the override of the
-    agent's original call again, so the approved call reaches the same
-    virtual host as the call that waited for approval.
+    by the id the approval row saved. The waiter applies the override of the
+    agent's original call to the agent's own call, and to a step whose
+    target has the call's target name as its name or one of its aliases.
     """
     if resolved_target is None or not isinstance(target_arg, dict):
         return

@@ -43,7 +43,6 @@ from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, OperationPolicyOverride
 from meho_backplane.main import app
-from meho_backplane.operations.approved_run_rights import run_approver_may_approve
 from tests import _composite_wait_audit_helpers as h
 from tests import _custom_policy_run_steps_helpers as c
 from tests._custom_policy_run_steps_helpers import Step
@@ -228,11 +227,23 @@ async def test_a_step_whose_own_level_is_dangerous_after_an_approval(
     await _assert(_BIG, child=child, waits=waits)
 
 
-@pytest.mark.parametrize(
-    ("level", "may"),
-    [("safe", True), ("caution", True), ("dangerous", False), ("destructive", False)],
-)
-async def test_with_no_bound_approval_only_a_low_level_counts_as_approved(
-    level: str, may: bool
+async def test_a_safe_step_with_no_stored_level_above_it_runs_at_once_for_a_person(
+    client: tuple[httpx.AsyncClient, Any],
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
 ) -> None:
-    assert await run_approver_may_approve(level) is may
+    """The step declares ``safe`` and its stored row is ``safe`` too.
+
+    A person asked for the run, and that person's own ``safe`` call runs at
+    once, so the step runs at once in the run after the approval.
+    """
+    await c.register(session, stub_embedding_service, _GROW, child=False, stored=True)
+    first = await h.run(c.run_op(child=False), h.operator(sub="person-probe-1"))
+    assert first.status == "awaiting_approval", first.error
+
+    response = await c.approve_with_token(
+        client[0], client[1], UUID(first.extras["approval_request_id"])
+    )
+
+    assert response.json()["dispatch_status"] == "ok", response.text
+    await c.assert_went_ahead(_GROW, child=False)

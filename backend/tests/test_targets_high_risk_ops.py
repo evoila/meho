@@ -66,6 +66,7 @@ from meho_backplane.db.models import (
     AuditLog,
     EndpointDescriptor,
     ServicePrincipalGrant,
+    TenantPolicy,
 )
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
@@ -79,11 +80,16 @@ from meho_backplane.operations.approval_queue import (
     composite_resume_binding,
     resume_dispatch_after_approval,
 )
+from meho_backplane.operations.approved_run_rights import (
+    approved_call_refusal_on,
+    bind_approved_run,
+)
 from meho_backplane.operations.change_reason import REASON_HOLDS_SECRET
 from meho_backplane.operations.grant_approval import RIGHTS_CHANGE_CONSOLE_ONLY
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
 from meho_backplane.operations.role_floors import has_requester_check, role_floor_for
 from meho_backplane.operations.service_grants import cover_refusal_by_level
+from meho_backplane.policy.document import document_of, parse_policy_file
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.high_risk import is_high_risk
 from tests._grant_rows import seed_grant_row
@@ -756,6 +762,59 @@ async def test_a_target_that_changed_while_the_call_waited_is_not_changed(
     assert refused.payload["result_status"] == result.extras["error_code"]
     assert refused.payload["op_id"] == op_id
     assert result.audit_id == refused.id
+
+
+async def test_the_check_on_the_target_asks_the_approve_rule_of_the_policy_at_the_run() -> None:
+    """The check of an approved call on its target, asked directly with the target row.
+
+    No real run reaches this state: the target's mark is on the approval
+    card, so the state check refuses a target that changed while the call
+    waited, before the handler runs
+    (test_a_target_that_changed_while_the_call_waited_is_not_changed). This
+    test asks approved_call_refusal_on itself: an Admin approved the set, the
+    target got its mark, and then a stored policy lets only a Platform Admin
+    approve a destructive change.
+    """
+    row = await _seed("checked-on-its-target")
+    asker = _agent(TenantRole.OPERATOR)
+    request_id = await _park(asker, _MARK, row.id)
+    async with get_sessionmaker()() as session:
+        await approve_request(session, request_id, operator=_admin())
+        await session.commit()
+    await _set(row.id, "high_risk", True)
+    await _set(row.id, "high_risk_source", "admin")
+
+    async def _check() -> Any:
+        async with get_sessionmaker()() as session:
+            request = await session.get(ApprovalRequest, request_id)
+        assert request is not None
+        with bind_approved_run(request):
+            return await approved_call_refusal_on(
+                operator=asker,
+                requester_runs=True,
+                descriptor=await _descriptor(_MARK),
+                connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
+                target=await _row(row.id),
+                params={"target_id": str(row.id)},
+            )
+
+    assert await _check() is None
+    stricter = parse_policy_file(
+        b"policy: v1\napprovals:\n  levels:\n    destructive: Platform Admin\n"
+    )
+    assert stricter.model is not None, stricter.mistakes
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            TenantPolicy(
+                tenant_id=_TENANT_ID, document=document_of(stricter.model), set_by_sub="fixture"
+            )
+        )
+
+    refusal = await _check()
+
+    assert refusal is not None
+    assert refusal.code == "approver_may_not_approve_now"
+    assert await _mark_of(row.id) == (True, "admin")
 
 
 async def test_an_executed_call_writes_an_audit_row_that_names_the_target() -> None:

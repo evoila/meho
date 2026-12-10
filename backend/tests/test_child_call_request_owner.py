@@ -414,21 +414,15 @@ async def further_child(target: Any, params: dict[str, Any]) -> dict[str, Any]:
     return {"done": True}
 
 
-async def _approve_and_run(row: ApprovalRequest, sub: str) -> OperationResult:
-    admin = _person(sub, TenantRole.TENANT_ADMIN)
-    approved = await _approve(row.id, admin)
-    return await resume_dispatch_after_approval(operator=admin, request=approved, params=None)
-
-
 async def test_further_child_of_an_old_first_request_is_never_checked_with_another_role(
     monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock, session: AsyncSession
 ) -> None:
-    """A first request without the starter's record: the further child never uses the Admin's role.
+    """A first request without the starter's record: its child call is refused.
 
     An Admin approves and re-runs the first step of an Operator's run. The
-    child's card then holds the Admin's record, which is not the row's own.
-    So the further child's checks are of the starter's own record, or they
-    refuse with "ask again". They never check the starter with the Admin's role.
+    request has no readable record of who asked, so the child call cannot be
+    judged as the one who asked: it is refused, the answer asks for a new
+    request, and the starter is never checked with the Admin's role.
     """
     from meho_backplane.operations import secondary_target_policy as stp
     from meho_backplane.operations.typed_register import register_typed_operation
@@ -488,22 +482,8 @@ async def test_further_child_of_an_old_first_request_is_never_checked_with_anoth
     resumed = await resume_dispatch_after_approval(
         operator=admin, request=await h.request(first_id), params=None
     )
-    assert resumed.status == "awaiting_approval", resumed.error
-    [mid] = [row for row in await c.requests() if row.op_id == _MID_RUN]
-    assert mid.principal_sub == _PERSON_SUB
-
-    ran_mid = await _approve_and_run(mid, "admin-other-6")
-    further = [row for row in await c.requests() if row.op_id == _FURTHER.op_id]
-    if further:
-        record = (further[0].proposed_effect.get("permission_preflight") or {}).get("requester")
-        if record is not None and record["sub"] == _PERSON_SUB:
-            assert record["tenant_role"] == TenantRole.OPERATOR.value
-        ran = await _approve_and_run(further[0], "admin-third-7")
-        outcome = f"{ran.status} {ran.error} {_REFUSALS}"
-    else:
-        outcome = f"{ran_mid.status} {ran_mid.error}"
-
+    assert resumed.status == "denied", resumed
+    assert resumed.extras["reason_code"] == "requester_record_missing"
+    assert "with a new request" in str(resumed.error)
+    assert [row for row in await c.requests() if row.op_id == _MID_RUN] == []
     assert (_PERSON_SUB, TenantRole.TENANT_ADMIN.value) not in roles
-    assert "ask again" in outcome or (
-        _REFUSALS == [None] and (_PERSON_SUB, TenantRole.OPERATOR.value) in roles
-    ), outcome

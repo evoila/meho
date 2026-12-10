@@ -277,7 +277,7 @@ async def test_a_child_call_waits_and_is_checked_as_on_main(
     assert waiting.status == "awaiting_approval", waiting.error
     result = await _approve_own_and_go_on(raise_level=raise_level)
     if raise_level:
-        assert _answer(result) == ("denied", "denied", "policy_denied"), result
+        assert _answer(result) == ("denied", "denied", "risk_raised"), result
         assert _RISEN in result.extras["reason"]
         assert c.ran == [h.STEP_A]
     else:

@@ -152,6 +152,7 @@ from meho_backplane.operations._audit import (
 )
 from meho_backplane.operations._errors import (
     result_already_resumed,
+    result_denied,
     result_object_changed_since_approval,
     result_preview_changed_since_approval,
     result_release_changed_while_waiting,
@@ -309,6 +310,7 @@ __all__ = [
     "refuse_resume_if_parent_changed",
     "refuse_resume_if_preview_changed",
     "refuse_resume_if_release_changed",
+    "refuse_resume_if_step_has_no_parent",
     "refuse_resume_if_target_changed",
     "registered_level",
     "rehydrate_resume_target",
@@ -2323,7 +2325,7 @@ async def create_pending_request(
     # The steps the card shows: one approval covers these steps and no other.
     from meho_backplane.operations.approved_run_rights import with_card_steps
 
-    proposed_effect = with_card_steps(proposed_effect, op_id)
+    proposed_effect = with_card_steps(proposed_effect, op_id, connector_id)
 
     # RFC 8693 ``act`` (#1481): the agent principal acting on the human
     # subject's behalf on a delegated run, read from the same
@@ -3800,6 +3802,27 @@ async def refuse_resume_if_target_changed(
     return None, refusal
 
 
+async def refuse_resume_if_step_has_no_parent(
+    operator: Operator, request: ApprovalRequest
+) -> OperationResult | None:
+    """Refuse a step's request that records no parent, when the agent's wait would run it.
+
+    A step of a multi-step operation (``composite_step``) runs only by
+    running its parent again. With no recorded parent, the request is not
+    the agent's own call, so the run is refused with ``not_the_approved_call``
+    and recorded like the other refusals (:func:`_refuse_resume`).
+    """
+    from meho_backplane.operations.approved_run_rights import NOT_THE_APPROVED_CALL
+
+    if not request.composite_step or request.resume_parent or request.resume_parent_params_hash:
+        return None
+    why = "a step of a multi-step operation with no recorded parent is not the agent's own call"
+    refusal = result_denied(request.op_id, why, 0.0, reason_code=NOT_THE_APPROVED_CALL)
+    return await _refuse_resume(
+        operator, request, refusal, audit_payload={"reason_code": NOT_THE_APPROVED_CALL}
+    )
+
+
 async def _refuse_resume(
     operator: Operator,
     request: ApprovalRequest,
@@ -4128,8 +4151,10 @@ def _with_caller_kind(
     """Store the requester's kind of caller on the card.
 
     The approval card shows it. A re-park on behalf of an earlier requester
-    keeps that requester's kind: *operator* is then the reviewer. The kind
-    only records who asked; no check reads it.
+    keeps that requester's kind: *operator* is then the reviewer. In the run
+    after the approval, the steps and child calls are judged as the
+    requester with this kind
+    (:func:`~meho_backplane.operations.secondary_target_policy.run_step_caller`).
     """
     if not caller_record_on():
         return proposed_effect
@@ -4427,7 +4452,7 @@ async def _dispatch_resume_with_bound_context(
         with (
             structlog.contextvars.bound_contextvars(**_run_audit_context(request, rerun_attempt)),
             bind_approved_requester(request),
-            bind_approved_run(request),
+            bind_approved_run(request, parent=resume_parent),
             restored_connector_limit(request.allowed_connectors),
             # Each step of the run also checks the person who asked.
             checking_logins_for_steps(request.principal_sub, request.tenant_id),
@@ -5276,9 +5301,12 @@ def _check_destructive_preview_binding(request: ApprovalRequest) -> None:
     refuses to park one without a *verified* binding, so this is the
     fail-closed re-verification at the decision point — an unbound
     destructive row can never be approved into execution. Non-destructive
-    requests are unaffected (they legitimately carry no binding).
+    requests are unaffected (they legitimately carry no binding). A card with
+    no ``registered_level`` is read by its ``safety_level``, the row's level
+    of such a card.
     """
-    if registered_level(request) == "destructive" and not request.preview_hash:
+    level = registered_level(request) or _request_safety_level(request)
+    if level == "destructive" and not request.preview_hash:
         raise PreviewBindingMissingError(request.id)
 
 
@@ -5289,11 +5317,9 @@ def registered_level(request: ApprovalRequest) -> str | None:
     call: who may approve reads it (:func:`approval_risk_level`).
     ``registered_level`` is the level of the operation's row with the stored
     raises of an edit: the preview binding reads it, here and when the call
-    was stored. A card made before the two keys has only ``safety_level``,
-    which then was the row's level.
+    was stored. ``None`` when the card has no ``registered_level``.
     """
-    effect = request.proposed_effect or {}
-    level = effect.get("registered_level", effect.get("safety_level"))
+    level = (request.proposed_effect or {}).get("registered_level")
     return level if isinstance(level, str) else None
 
 

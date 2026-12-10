@@ -443,13 +443,15 @@ async def apply_effective_policy(
 
 
 async def apply_step_policy(
-    *, tenant_id: UUID | None, step: EndpointDescriptor
+    *, tenant_id: UUID | None, step: EndpointDescriptor, session: AsyncSession | None = None
 ) -> EndpointDescriptor:
     """Apply the override rows to *step*.
 
     *step* is the in-memory row of a write step of a multi-step operation,
     built from the step's declared risk level and approval flag. The step
     gate and the step preview both call this, so they give the same answer.
+    *session* is a database session to read with; without one the function
+    opens its own.
 
     The override rows of the step's operation (install-wide plus the
     tenant's, :func:`load_overrides`) apply like for a direct call
@@ -463,9 +465,11 @@ async def apply_step_policy(
     flag, the same as :func:`_with_floors` gives it to a called operation.
     Its risk level stays as it is.
     """
+    if session is None:
+        async with get_sessionmaker()() as own:
+            return await apply_step_policy(tenant_id=tenant_id, step=step, session=own)
     key = OpKey.of(step)
-    async with get_sessionmaker()() as session:
-        overrides = (await load_overrides(session, tenant_id=tenant_id, keys=[key])).get(key, [])
+    overrides = (await load_overrides(session, tenant_id=tenant_id, keys=[key])).get(key, [])
     policy = EffectivePolicy(
         safety_level=step.safety_level, requires_approval=step.requires_approval
     )

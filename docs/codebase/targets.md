@@ -458,11 +458,15 @@ everything of the two operations by itself when it is imported.
 - **MEHO's policy for the target.** The dispatcher asks the policy gate
   with the target of the call, and that is empty here. So the check before
   the wait (`_before_wait_check`) asks the gate again with the found
-  target, and refuses the call when the gate refuses it. An approved run
-  asks again for the login that asked (`_refuse_if_asker_may_not_now`,
-  with `approved_run_refusal`). So a rule for one target counts, for
-  example an agent grant that refuses the operation on it, also when the
-  grant was made while the call waited.
+  target, and refuses the call when the gate refuses it. The one check of
+  the approved call runs in the dispatcher, once, on the call as it was
+  approved. The approved run then checks the call again on the found target
+  (`_refuse_if_asker_may_not_now`, with `approved_call_refusal_on`): the
+  rights of the login that asked on that target, and the level of the call
+  on that target against the approval. It does not take a second use of the
+  approval. So a rule for one target counts, for example an agent grant that
+  refuses the operation on it, also when the grant was made while the call
+  waited.
 - **An id that names no target the caller may see.** The preview answers
   `ok`, shows no target, and says "no live target with this id in your
   tenant". It holds no "what else is affected" block, so a call with its

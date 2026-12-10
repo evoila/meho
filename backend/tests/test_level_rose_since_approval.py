@@ -34,7 +34,7 @@ from sqlalchemy import update
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, TenantPolicy
+from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor, TenantPolicy
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations.approval_queue import (
     approve_request,
@@ -192,3 +192,45 @@ async def test_an_approved_step_runs_only_what_the_policy_now_lets_the_approver_
     assert result.status == "denied", result
     assert _NOT_BY_THE_POLICY_NOW in result.extras["reason"]
     assert lv._STEP_RUNS == []
+
+
+@pytest.mark.usefixtures("op")
+async def test_a_rise_is_checked_by_the_policy_at_the_level_it_rose_to() -> None:
+    """A rise is checked by the policy at the level it rose to.
+
+    An Admin approves a ``caution`` card. Then the entry "``dangerous``: Platform
+    Admin" is stored and the operation rises to ``dangerous``: the call does not run.
+    """
+    await _grant(lv._OP, "needs-approval")
+    request_id = await lv._park(_operator())
+    await lv._assert_card_says_caution(request_id)
+    await _approve(request_id, TenantRole.TENANT_ADMIN)
+    await _store_tenant_policy("policy: v1\napprovals:\n  levels:\n    dangerous: Platform Admin\n")
+    await _raise(lv._OP, "dangerous")
+
+    envelope = await lv._agent_wait(request_id)
+
+    assert envelope["status"] == "denied", envelope
+    assert "may not approve a 'dangerous' change by the policy now" in envelope["extras"]["reason"]
+    assert lv._RUNS == []
+
+
+@pytest.mark.usefixtures("op")
+async def test_a_card_with_no_registered_level_covers_no_call() -> None:
+    """An Admin approved it; the card's ``registered_level`` is gone when the call runs."""
+    await _grant(lv._OP, "needs-approval")
+    request_id = await lv._park(_operator())
+    await _approve(request_id, TenantRole.TENANT_ADMIN)
+    async with get_sessionmaker()() as session:
+        request = await session.get(ApprovalRequest, request_id)
+        assert request is not None
+        effect = dict(request.proposed_effect or {})
+        effect.pop("registered_level")
+        request.proposed_effect = effect
+        await session.commit()
+
+    envelope = await lv._agent_wait(request_id)
+
+    assert envelope["status"] == "denied", envelope
+    assert envelope["extras"]["reason_code"] == "card_has_no_level"
+    assert lv._RUNS == []

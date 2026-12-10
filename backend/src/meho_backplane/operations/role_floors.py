@@ -25,7 +25,9 @@ there as well:
   (:mod:`~meho_backplane.operations.approved_run_rights`).
 
 A caller with the Reader role (``read_only``) cannot ask for a change at
-all (:func:`reader_change_denial`). This holds for every kind of login in
+all (:func:`reader_change_denial`). A Platform Admin counts as an Admin in
+every tenant, also when their group there is Readers, so they can ask.
+This holds for every kind of login in
 a new call, and in a re-run of an approved request by the requester
 (``POST /api/v1/approvals/{id}/rerun``), checked with the role in the
 caller's token at the re-run. The REST, MCP and console doors give the
@@ -269,8 +271,8 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
     The operation's own stored facts must say no change
     (:func:`~meho_backplane.operations.declared_effects.says_no_change`: the
     effect ``read``, ``changes_rights`` false, and a declared credential that
-    is not ``write`` or ``mint``), its list must be registered under its own
-    connector, and each step on the list must be a declared read of that
+    is not ``write`` or ``mint``), each of its lists must be registered under
+    its own connector, and each step on a list must be a declared read of that
     connector
     (:func:`~meho_backplane.operations.declared_effects.is_declared_read`:
     the effect ``read`` and stored facts that say no change). A step with
@@ -279,13 +281,14 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
     ends. A step that was never registered, or declares no effect, counts
     as a change.
     """
+    from meho_backplane.operations._lookup import connector_key
     from meho_backplane.operations.declared_effects import is_declared_read, says_no_change
     from meho_backplane.operations.governed_subops import governed_subops_for
 
     if descriptor.source_kind != "composite":
         return False
-    surface = governed_subops_for(descriptor.op_id)
-    if surface is None:
+    lists = governed_subops_for(descriptor.op_id)
+    if not lists:
         return False
     if not says_no_change(
         getattr(descriptor, "effect", None),
@@ -293,9 +296,11 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
         getattr(descriptor, "credential", None),
     ):
         return True
-    connector_id = f"{descriptor.impl_id}-{descriptor.version}"
+    # Every declared list counts (the stricter answer): a list under another
+    # connector than the call's own counts as a change.
+    connector_id = connector_key(descriptor.product, descriptor.version, descriptor.impl_id)
     seen = {descriptor.op_id}
-    pending = [surface]
+    pending = list(lists)
     while pending:
         surface = pending.pop(0)
         if surface.connector_id != connector_id:
@@ -306,9 +311,7 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
             if step in seen:
                 continue
             seen.add(step)
-            inner = governed_subops_for(step)
-            if inner is not None:
-                pending.append(inner)
+            pending.extend(governed_subops_for(step))
     return False
 
 
@@ -318,13 +321,15 @@ def reader_change_denial(
     """The deny reason when a Reader asks for a change, or ``None``.
 
     The text starts with :data:`READER_CHANGE_CODE`, so the audit row of
-    the refusal names this rule.
+    the refusal names this rule. The role is the one every role check
+    reads (:attr:`~meho_backplane.auth.operator.Operator.effective_tenant_role`):
+    a Platform Admin counts as an Admin in every tenant, so this check
+    never refuses them.
     """
-    if operator.tenant_role is not TenantRole.READ_ONLY:
+    role = operator.effective_tenant_role
+    if role is not TenantRole.READ_ONLY:
         return None
-    sentence = reader_change_refusal(
-        operator.tenant_role, is_change=asks_for_change(descriptor, params)
-    )
+    sentence = reader_change_refusal(role, is_change=asks_for_change(descriptor, params))
     return None if sentence is None else f"{READER_CHANGE_CODE}: {sentence}"
 
 

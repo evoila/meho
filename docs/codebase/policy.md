@@ -402,7 +402,12 @@ mark of the call's target (`is_high_risk`).
    for each declared call. The register of steps names no target for a
    call, and a call may go to another target, so the table counts each
    call on a high-risk target. A
-   declared step with no row in the tenant counts as `destructive`. When
+   declared step with no row in the tenant counts as `destructive`. In a
+   multi-step operation of a connector package it counts as `dangerous`
+   (`step_row_missing_in_package`; see "A declared step with no stored
+   row" in the plan below). A step that is an operation already on the
+   way to it (a loop in the step lists) counts as `destructive`, with or
+   without a stored row. When
    every call of a step waits for a person, every call of the operation
    waits too (`step_always_waits:<op_id>`).
 4. The highest level wins. A level that is not one of the four counts as
@@ -645,6 +650,89 @@ the root shell mark make
 the level at least `dangerous`. No agent rule counts for it: it reads the
 default cells. A standing grant and a run approval cover it, and grant
 create checks it, exactly as before release 0.50.
+
+**A write step.** A multi-step operation that declares a write step counts
+at least as `dangerous`. A write step is a declared step that is not a
+declared read, or that writes or makes a credential (`is_write_step` in
+`operations/write_steps.py`). The step gate checks every shipped write step
+at `dangerous` (`WRITE_STEP_LEVEL`), whatever the stored row of the step
+says. So the approval card, the preview and the check of each step show the
+same level, and one approval of the card covers its steps: no step waits
+for a second approval because its level is above the card. An operation
+that such a step raised names the step (`highest_step:<operation id>`) and
+`declared_write_step`. Read steps raise nothing: an operation whose steps
+are all declared reads keeps its level. The level never goes down by this
+rule. `backend/tests/test_write_step_card_level.py` runs a call and its
+approval, and `test_no_built_in_operation_rises_by_a_declared_write_step`
+in `backend/tests/cross/test_approval_table_snapshot.py` pins that no
+built-in operation rises by it.
+
+**The card shows what the steps are checked at.** One function gives the
+level a step is checked at: `step_check` in `operations/step_level.py`. The
+step gate calls it when the step runs (`_gate_subop` in
+`operations/composite.py`), and `call_level` calls it for each declared
+step of the operation, on the target of the call. The level code reads no
+row, no mark and no classification of a step itself. The check, in the
+order of the step gate:
+
+1. the row of the step, built in memory (`step_gate_row`);
+2. the override rows of the step's operation (`apply_step_policy`), so an
+   override row that raises a step raises the card, also for a step with no
+   stored row;
+3. the rows the step rule reads: the row of the step itself;
+4. the level in force of the row, with the stored facts of the step's
+   operation and the step's own declared steps (`call_level`).
+
+The level of the check is the highest of these (`checked_level` in
+`operations/run_step_rules.py`). Before a step runs, nobody knows what its
+handler will declare for it. Then the stored row of the step's operation
+stands in: its level, its approval flag and its parameter schema. A write
+step, and a step with no stored row, counts at least at `dangerous`. So
+where MEHO cannot tell, the card gets the higher level. A stored step whose
+open row a call raises names `step_raised_when_called` on the operation.
+
+- **Two or more lists for one operation id.** A step list is looked up by
+  operation id, and MEHO keeps every list that a connector declared for it
+  (`governed_subops_for(op_id)`), in every order of registration. For
+  example, a package can register the list of an operation only under one
+  of two versions of its product. The one rule
+  (the module text of `operations/governed_subops.py`):
+
+  > When two or more connectors declare steps for the same operation id,
+  > MEHO cannot tell which list a call runs, so it counts the stricter
+  > answer: the steps of every declared list count for the call, each step
+  > is checked on the connector of the call and on the connector its list
+  > names, and the higher level counts. A step is left off the card as
+  > 'waits for its own approval' only when it waits on every connector it
+  > is checked on. A declaration that an operation has no steps counts only
+  > when no connector declared a list for that operation id; it never
+  > cancels a list.
+
+  On the same level, the check that waits on every call counts.
+
+  For each step, each connector gives its own answer with its own rule for
+  a missing row; the step counts as a write when either connector says
+  write, its level is the higher of the two, and it waits on every call
+  when either says so.
+
+  One function checks a step on the two connectors
+  (`stricter_step_check` in `operations/step_level.py`). The level in force
+  of the operation and the preview of its steps both ask it. The approval
+  card lists each step under the connector of its list and under the
+  connector of the call (`card_steps_of`), the two connectors the step is
+  checked on, so one approval covers the step on the connector it runs on.
+- **A step that waits for its own approval on every call does not count.**
+  That is a credential step, and a step that its own connector marked "a
+  person approves each call". No card covers such a step, so counting it
+  would make the run wait twice, for the card and for the step. This holds
+  with and without a stored row for the step, at every stored level. The
+  declared steps of such a step still count.
+
+`meho operation preview` prints the level in force, and names the
+registered level next to it when the two differ.
+`backend/tests/test_card_level_is_the_step_gate_level.py` and
+`backend/tests/test_card_level_one_step_check.py` run these cases through
+a call, its approval and the run after it.
 
 **The two covers.** A live standing grant and a live run approval cover a
 waiting call of a service login by level only: up to `dangerous`, never
@@ -1027,7 +1115,8 @@ gives the test cases that run on a test install
 `backend/tests/test_policy_level.py` runs each cell of the table of the
 level of an imported operation through `level_in_force`, and each row of the
 table of an imported operation with no preview through `level_in_force` and
-`decide`.
+`decide`. `backend/tests/test_policy_level_step_no_row.py` runs each row of
+the table of a declared step with no stored row through `level_in_force`.
 
 **The default policy.** The answer by risk level and kind of caller. A cell
 marked "an admin may change it" is one that an admin may set to `run`.
@@ -1149,6 +1238,52 @@ call of it waits for a person. A row stored as `destructive` stays
 Without a preview, every call of an operation stored below `destructive` and raised to `destructive` by its facts waits for a person, also when an admin lets agents run `dangerous` calls, and no standing grant or run approval lets it run. An Operator, an Admin or a Platform Admin approves it, as for any `dangerous` call. When the operation gets a preview, it is `destructive`. An operation stored as `destructive` stays `destructive`, and MEHO refuses its call without a preview.
 
 <!-- end policy-plan:imported-no-preview -->
+
+**A declared step with no stored row.** A multi-step operation names the
+steps it may run. A tenant can have no stored row for one of them: a
+connector package ships rows for its operations, not for each step. The
+operation gets the highest of its own level and its steps. In a multi-step
+operation of a connector package (its handler is outside MEHO's own code),
+such a step counts as `dangerous`, and the level names the reason
+`step_row_missing_in_package`. In an imported operation it counts as
+`destructive` (`unknown_is_destructive`). So does such a step in an operation
+of MEHO's own code. `backend/tests/test_policy_level_step_no_row.py` runs
+every row through `level_in_force`, and
+`backend/tests/test_step_with_no_stored_row.py` runs a call and its approval.
+
+The table holds for a target that is not high risk. In a package operation
+the step counts with the row the step gate checks it with (`step_gate_row`
+in `operations/write_steps.py`): it names the step's connector and declares
+no fact. So the rules for every row count for it too:
+
+- On a high-risk target the step counts as `destructive`: it does not
+  declare `changes_rights`, and "not declared" counts as yes.
+- A raise of the install or the tenant for the step's operation counts, and
+  so does a policy rule (a classification) that raises the step.
+- The step's own declared steps count. A step with no stored row below a
+  step with no stored row counts as `destructive`: the row of the upper step
+  names no handler, so MEHO cannot tell that it is a package operation.
+- A step that waits for its own approval on every call does not count; its
+  own declared steps still do.
+
+<!-- policy-plan:step-no-stored-row -->
+
+| Operation with a declared step that has no stored row | Level in force | Reason |
+| --- | --- | --- |
+| a multi-step operation of a connector package, registered at `safe` | `dangerous` | `step_row_missing_in_package` |
+| a multi-step operation of a connector package, registered at `caution` | `dangerous` | `step_row_missing_in_package` |
+| a multi-step operation of a connector package, registered at `dangerous` | `dangerous` | `step_row_missing_in_package` |
+| a multi-step operation of a connector package, registered at `destructive` | `destructive` | none |
+| an imported operation, stored at `safe` | `destructive` | `unknown_is_destructive` |
+| an imported operation, stored at `caution` | `destructive` | `unknown_is_destructive` |
+| an imported operation, stored at `dangerous` | `destructive` | `unknown_is_destructive` |
+| an imported operation, stored at `destructive` | `destructive` | none |
+
+In a multi-step operation of a connector package, a declared step that has no stored row counts as `dangerous`. The operation gets the highest of its own level and its steps, so an operation registered at `destructive` stays `destructive`. In an imported operation, a declared step that has no stored row counts as `destructive`. A Reader cannot run such an operation.
+
+Source: The project owner's decision of 9 December 2026.
+
+<!-- end policy-plan:step-no-stored-row -->
 
 **An operation that leaves out a fact.** A connector package operation may
 leave out a fact; almost every one leaves out the six newer facts today. An

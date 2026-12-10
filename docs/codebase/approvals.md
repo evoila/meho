@@ -1054,7 +1054,21 @@ second approval, up to `dangerous`. One function decides it for both
 places: `run_step_wait_reason` in `operations/run_step_rules.py`. The step
 gate (`composite._gate_subop`) and the dispatcher's child-call block ask
 it, only in a run that goes on after a person's approval. It is the same
-on every install.
+on every install. Both places judge a step and a child
+call as the one who asked for the run, whoever pressed the button
+(`run_step_caller` in `operations/secondary_target_policy.py`): the policy
+gate and the step rule read the requester, always rebuilt from the card's
+record with the kind of session the request records (`caller_kind`: the web
+console, a token, an agent), also when that person approved it. So a step
+that may run at once is one the requester may run alone, the way they
+asked. A request with no readable record of who asked, or of that kind of
+session, refuses every step of the run, also the approved step itself
+(`requester_record_missing`); the answer asks for a new request. The audit
+row still names the person who pressed the button. In the run after an
+approval, the step gate decides at the level of its step check: the level
+in force, at least the level of the step; a level name
+that is not one of the four counts as `destructive`. In any other run the
+gate works out the level itself, with the acting agent of a hosted agent run.
 
 A step keeps its own approval, whatever its policy answer, when one of
 these holds:
@@ -1070,14 +1084,6 @@ these holds:
   "always ask" mark (`op_policy.has_plain_mark`): for example an override
   row, install-wide or of the caller's tenant.
 - No run approval covers it (the root shell mark).
-- The person who approved the run may not approve the step's level, read
-  off the decision of the run's approval. For a step whose policy answer
-  is "wait", the one approve rule decides at the step's level in force
-  (the higher of its row's level and the gate's level), with the role and
-  the relation the decision row records and the stricter entries of the
-  stored policy files (`run_approver_may_approve_by_rule` in
-  `operations/approved_run_rights.py`); for any other step, the recorded
-  `approver_may_approve_high_risk` (`run_approver_may_approve`).
 - It is a Keycloak write in MEHO's own login realm, in `master`, in the
   target's admin realm, or in a realm MEHO cannot read
   (`grant_cover_check.grant_cover_refusal`, the check of a direct call).
@@ -1101,22 +1107,37 @@ when, in addition:
 - its level in force is not `destructive`: a run approval never covers
   `destructive`, and a step has no bound preview;
 - it is on the card of the approval the run goes on under
-  (`run_card_covers` in `operations/approved_run_rights.py`). The card
+  (`may_go_ahead` in `operations/approved_run_rights.py`). The card
   lists the steps it showed, by connector and operation (`card_steps` of
   the request's `proposed_effect`, written when the request is made). The
   approved call itself counts once in a run, with the same connector,
-  target and params. A step that the operation does not declare, declared after the
+  target and params, compared with the stored params hash. Another operation goes ahead under the
+  approval only when it is the parent the request records (`resume_parent`:
+  its operation and params, as the resume re-enters it after its check value
+  matched), on the approved connector and target; its approved step is
+  checked when the run reaches it. The parent starts only when the card has
+  its levels (`card_has_no_level`) and the request has a recorded decision
+  (`approver_role_not_recorded`). A step that the operation does not declare, declared after the
   request, or names under another connector is not on the card. A card
   with no `card_steps` (a request made before this list) covers no step.
   When a person approved only one step of a run (that step's own
   request), its card holds that exact call and the steps it declares, and
   no other step of the run;
 - its level is not above the card's level, or the rule for a level that
-  rose covers it (`_rise_covered` in `operations/approved_run_rights.py`):
-  a rise to `caution` is covered, a rise to `dangerous` only when the
-  decision audit row records that the person who approved may approve it
-  (`approver_may_approve_high_risk`), and a rise to `destructive` never.
-  The resume asks the same rule.
+  rose covers it (`_rise_covered` in `operations/approved_run_rights.py`,
+  the one place of this rule): a rise to `caution` is covered, a rise to
+  `dangerous` only when the decision audit row records that the person who
+  approved may approve it (`approver_may_approve_high_risk`; a row without
+  the key counts as no), and a rise to `destructive` never. A level name
+  that is not one of the four counts as `destructive`. The resume asks the
+  same rule. A card without its `safety_level` and its `registered_level`,
+  or with a name that is not one of the four, covers no call
+  (`card_has_no_level`);
+- the person who approved may approve the step's level in force (the
+  higher of its row's level and the gate's level) by the one approve rule
+  now, with the role and the relation the decision row records and the
+  stricter entries of the stored policy files. A decision row with no
+  recorded role counts as no (`approver_role_not_recorded`).
 
 The reason MEHO stores for such a wait (the `wait_reason` of the step's
 `approval.request` audit row) names the rule:
@@ -1125,7 +1146,8 @@ own approval (not_on_the_approval_card)`. A fixed rule is named as
 `floor:<rule id>`; the other reasons are `requires_approval`,
 `no_run_approval_covers_it`, `approver_may_not_approve_step_level`,
 `login_realm_needs_platform_admin`, `every_call_waits`, `destructive`,
-`level_above_the_approval` and `no_approval_of_the_run`.
+`level_above_the_approval`, `card_has_no_level`,
+`approver_role_not_recorded` and `no_approval_of_the_run`.
 
 The step gate builds the step's row in memory from the level and the
 approval flag that the handler passes for the step. It does not read the
@@ -1158,12 +1180,15 @@ approved may not approve that level.
 
 On both resume paths (the agent's own wait and the requester's re-run)
 and before an approved step clears, the person who approved is checked
-again by the policy now (`_approver_refusal` in
+again by the policy now (`may_go_ahead` in
 `operations/approved_run_rights.py`): the one approve rule, with the role
 and the relation the decision audit row records and the stricter entries
 of the stored policy files, must let that person approve the card's
-level. Otherwise nothing runs, and a new approval is needed. A decision
-row with no recorded role skips this check.
+level and the level of the call now, each on its own: a policy entry holds
+for one level. Otherwise nothing runs, and a new approval is needed. A
+decision row with no recorded role counts as no: nothing runs, and the
+answer says that the decision does not record the role
+(`approver_role_not_recorded`).
 
 One exception: a credential read that the run sent at once before the
 wait, and that a resume sends again, is sent again with no new wait, so
@@ -1219,7 +1244,9 @@ the person approves the step, the multi-step run goes on with this step
 cleared; when the person rejects it, the run ends and the step never runs.
 A child call (`dispatch_child`) that waits is its own request. When a
 person approves it, only the child runs, and the multi-step run does not
-go on. An operation that writes or makes a credential always has the
+go on. The agent's own wait for such a child request runs nothing: its
+call of the operation that led to the child is not the approved call, and
+it is refused (`not_the_approved_call`). An operation that writes or makes a credential always has the
 approval flag: MEHO turns it on when the operation is looked up and when
 an API description is ingested, also when the connector registered it
 without the flag. A step of a multi-step operation whose operation writes
@@ -1300,7 +1327,8 @@ model, or resume endpoint):
    - the level in force of the call (`approval_risk_level`: the card's
      `safety_level`). A card with no level, with a value that is not one
      of the four level names, or with no `registered_level` key (a card
-     made before release 0.50) counts as `destructive`;
+     made before release 0.50) counts as `destructive`. Such a card covers
+     no call when it runs (`card_has_no_level`);
    - the relation of the approver to the request (`approval_relation`):
      their own, their own agent's (one of the people behind the login
      that asked), any agent's, another person's, or nobody known behind
@@ -1425,10 +1453,13 @@ than the card's `safety_level` (for example the target got the "high
 risk" mark after the approval), nothing runs and the call needs a new
 approval. As for the operation's own level, a rise to `dangerous` still
 runs when the person who approved may approve that level. The refusal names the rule `level_rose_since_approval`, and so
-does its audit row. A card with no `safety_level` skips this check. An
-approved step of a multi-step operation gets the same checks before it
-clears. When a person runs an approved call from an approvals surface,
-the call runs as that person.
+does its audit row. A card with no `safety_level` covers no call
+(`card_has_no_level`). An approved step of a multi-step operation gets the
+same checks before it clears. When a person runs an approved call from an
+approvals surface, the call runs as that person; its steps and child calls
+are judged as the one who asked. Every refusal of the approved call
+carries its code, on the first run (the `reason_code` of the result and
+of the audit row) and in the 409 answer of a re-run.
 MEHO does not read the role of the login that asked again then, because
 it has no newer token of that login. A role lowered while the request
 waits counts at a re-run. To stop a login at once, block it.
@@ -2831,9 +2862,16 @@ There is no MCP tool for it; the agent working surface is unchanged.
 | A new call of the caller, made now, would not be refused: no `deny` grant, a grant when the grant switch is `on` (also for the steps of a multi-step operation), a role that meets the operation's floor, an agent login MEHO has not revoked (`approved_run_rights.py`, the same checks as every approved run). | 403 `approval_rerun_refused` (`rights_refused`) |
 | The risk level did not go up to `destructive`, and not to `dangerous` past what the person who approved may approve. | 409 `approval_rerun_needs_new_approval` (`risk_raised`) |
 | The level in force of the call now (the same function as for a new call, with the target's "high risk" mark) did not rise above the `safety_level` on the approval card to `destructive`, and not to `dangerous` past what the person who approved may approve. | 409 `approval_rerun_needs_new_approval` (`level_rose_since_approval`) |
+| The decision of the approval records the role of the person who approved. | 409 `approval_rerun_needs_new_approval` (`approver_role_not_recorded`) |
+| The one approve rule, with the policy files now, lets the person who approved approve the card's level and the level of the call now. | same (`approver_may_not_approve_now`) |
+| The approval card has its `safety_level` and its `registered_level`. | same (`card_has_no_level`) |
+| The call is the approved one and runs once. | same (`not_the_approved_call`, `approved_call_used`) |
+| The request has a readable record of the agent that asked. | same (`requester_record_missing`) |
+| MEHO finds the operation of the request. | same (`operation_not_found`) |
 
 The operation, connector and target always come from the request, so the
-caller cannot change them. A refused re-run runs nothing.
+caller cannot change them. A refused re-run runs nothing. The `detail` of a 409 names the code in brackets, for example
+`approval request <id> cannot run again (card_has_no_level): ...`.
 
 **Credential writes.** MEHO keeps their params only in the one-time
 encrypted custody (`execution_handle`), and the first run deletes it. A
@@ -7008,16 +7046,31 @@ What the agent waiter does:
   end).
 - **Per-call `fqdn`.** The agent's call may name a `fqdn` in its `target`
   dict: the virtual host the connector sends as the HTTP Host header and
-  the TLS server name. The park ran with it. After the saved target passed
-  the checks above, the waiter applies the same value to it again
-  (`apply_target_fqdn_override` in `operations/meta_tools.py`, the same
-  helper the name lookup of every call uses), in memory only, before the
-  preview is built again and before the run. So the approved call reaches
-  the same virtual host as the call that waited. A bare target name has no
-  override, so the stored `fqdn` is used. This holds for a direct request
-  and for a composite sub-op. Covered by
-  `test_direct_park_resume_keeps_the_per_call_fqdn`. The operator surfaces
-  run with the stored `fqdn`: the request row keeps no per-call value.
+  the TLS server name. The park ran with it. The waiter loads the
+  request's target by its saved id. Nothing is looked up by name.
+  - The agent's own call (a request with no recorded parent) runs with the
+    call's `fqdn`, also when the call names its target by an alias. The
+    waiter applies it to the loaded target (`apply_target_fqdn_override`
+    in `operations/meta_tools.py`), in memory only, after the checks above
+    and before the preview is built again and before the run.
+  - A step with a recorded parent runs with the call's `fqdn` when its
+    target has the call's target name as its name or one of its aliases:
+    the parent runs again with that host, and so does its step. Any other
+    step runs with the stored `fqdn` of its own target.
+  - A bare target name has no override, so the stored `fqdn` is used.
+  - A step's request (`composite_step`) with no recorded parent is not the
+    agent's own call. The waiter refuses it with `not_the_approved_call`,
+    on the target of the call and on any other target, and nothing runs.
+  Covered by `test_direct_park_resume_keeps_the_per_call_fqdn`,
+  `test_a_step_on_the_target_of_the_agents_call_runs_with_the_per_call_host`,
+  `test_a_step_resume_keeps_the_host_of_its_own_target` and
+  `test_a_step_request_with_no_recorded_parent_is_refused_by_the_agents_wait`
+  (they replace the run with a spy), and by
+  `test_the_agents_wait_runs_the_approved_step_with_the_host_of_its_own_target`
+  and `test_a_direct_call_by_an_alias_keeps_the_per_call_host_after_the_approval`
+  (a real park, approval, wait and run).
+  The operator surfaces run with the stored `fqdn`: the request row keeps
+  no per-call value.
 - **Direct request (no `resume_parent`).** It runs the agent's original
   `call_arguments` again with two changes: the target is the one the row
   saved by id (the target name is not looked up again), and the

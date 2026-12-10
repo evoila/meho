@@ -569,9 +569,9 @@ again. On the first run (an approvals surface, or the agent's own wait in
   the card (`proposed_effect.safety_level`) with the operation's level
   now. A raise to `destructive` refuses the run. A raise to `dangerous`
   refuses it when the person who approved may not approve that level
-  (the decision audit row records `approver_may_approve_high_risk`; when
-  the key is there, its value decides). A card with no stamped level is
-  refused when the operation is `destructive` now.
+  (the decision audit row records `approver_may_approve_high_risk`; a row
+  without the key counts as no). A card without its stamped levels
+  covers no call (`card_has_no_level`).
 
 A re-run of a failed approved call (`POST /api/v1/approvals/{id}/rerun`,
 `operations/approval_rerun.py`) checks these and also the caller's role

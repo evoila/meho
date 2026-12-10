@@ -2549,8 +2549,10 @@ type AuditClassCountsRequest struct {
 //     “Operator.name“ since G0.15-T3; HTTP-chassis rows remain
 //     None pending a separate fix to bind “name“ to contextvars in
 //     “verify_jwt_and_bind“.
-//   - “sandbox_mode“ ← “audit_log.sandbox_mode“ (whether test mode was
-//     on; the column keeps its old name)
+//   - “sandbox_mode“ ← “audit_log.sandbox_mode“ (the column keeps its
+//     old name). A row written since release 0.50: whether test mode was
+//     on. A row written by an older release: whether the old sandbox mode
+//     was on.
 //   - “actor_sub“ ← “audit_log.actor_sub“: the agent that acted
 //     for the person in “principal_sub“, in a run the person started.
 //     “None“ when nobody acted for another login.
@@ -4814,7 +4816,7 @@ type CheckSourceKind string
 
 // ClassificationEditBody One edit: the match and the values it sets. Set at least one value.
 type ClassificationEditBody struct {
-	// AlwaysWait true: every call of a matched operation waits for approval. false: back to the operation's own value, never below it. false is refused when the install's policy makes a matched operation always wait.
+	// AlwaysWait The stored "always wait" mark of the entry. It decides nothing: no call waits because of it. true is refused, unless the stored entry already has the mark. false takes the mark off, and is refused when the install's policy sets the mark on a matched operation. To make every direct call of an operation wait, name the operation under `approvals.operations` of the policy file.
 	AlwaysWait *bool `json:"always_wait"`
 
 	// Category A category of the taxonomy, for example network or storage.
@@ -4825,6 +4827,9 @@ type ClassificationEditBody struct {
 
 	// Match What an entry matches. Every field given must match.
 	Match ClassificationMatch `json:"match"`
+
+	// Risk Always refused: a classification entry sets no risk level. Use a raise of the operation's level instead.
+	Risk *string `json:"risk"`
 }
 
 // ClassificationEntryOut One stored entry. “ref“ names it, for example “tenant:classifications[0]“.
@@ -4965,6 +4970,7 @@ type ConfirmVerifyResponseAnswer string
 
 // ConnectorClassificationBody The values for one whole connector. Set at least one.
 type ConnectorClassificationBody struct {
+	// AlwaysWait The stored "always wait" mark of the entry. It decides nothing: no call waits because of it. true is refused, unless the stored entry already has the mark. false takes the mark off, and is refused when the install's policy sets the mark on a matched operation. To make every direct call of an operation wait, name the operation under `approvals.operations` of the policy file.
 	AlwaysWait *bool `json:"always_wait"`
 
 	// Category A category of the taxonomy, for example network or storage.
@@ -4972,6 +4978,9 @@ type ConnectorClassificationBody struct {
 
 	// Labels Free key=value text. Replaces the labels of this entry.
 	Labels *map[string]string `json:"labels"`
+
+	// Risk Always refused: a classification entry sets no risk level. Use a raise of the operation's level instead.
+	Risk *string `json:"risk"`
 }
 
 // ConnectorListItem One row in the “GET /api/v1/connectors“ response.

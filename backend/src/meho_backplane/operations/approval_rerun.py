@@ -154,6 +154,13 @@ class RerunRefusal(StrEnum):
     MULTI_STEP_RUN = "multi_step_run"
     RISK_RAISED = "risk_raised"
     LEVEL_ROSE = "level_rose_since_approval"
+    APPROVER_ROLE_NOT_RECORDED = "approver_role_not_recorded"
+    APPROVER_MAY_NOT_APPROVE_NOW = "approver_may_not_approve_now"
+    CARD_HAS_NO_LEVEL = "card_has_no_level"
+    NOT_THE_APPROVED_CALL = "not_the_approved_call"
+    APPROVED_CALL_USED = "approved_call_used"
+    REQUESTER_RECORD_MISSING = "requester_record_missing"
+    OPERATION_NOT_FOUND = "operation_not_found"
 
 
 _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
@@ -180,6 +187,20 @@ _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
         "the risk level of this call rose since it was approved, so the approval does not cover it "
         "(rule level_rose_since_approval)"
     ),
+    RerunRefusal.APPROVER_ROLE_NOT_RECORDED: (
+        "the decision does not record the role of the person who approved it, so the approval "
+        "does not cover it"
+    ),
+    RerunRefusal.APPROVER_MAY_NOT_APPROVE_NOW: (
+        "the person who approved it may not approve the call by the policy now"
+    ),
+    RerunRefusal.CARD_HAS_NO_LEVEL: "the approval card has no level, so it covers no call",
+    RerunRefusal.NOT_THE_APPROVED_CALL: "the call is not the one the person approved",
+    RerunRefusal.APPROVED_CALL_USED: "the approval of this call was used in this run",
+    RerunRefusal.REQUESTER_RECORD_MISSING: (
+        "the approval request has no readable record of the agent that asked"
+    ),
+    RerunRefusal.OPERATION_NOT_FOUND: "MEHO does not find the operation of the request",
 }
 
 
@@ -213,8 +234,8 @@ class RerunNeedsNewApprovalError(ApprovalError):
 
     def __init__(self, request_id: uuid.UUID, reason: RerunRefusal) -> None:
         super().__init__(
-            f"approval request {request_id} cannot run again: {_REFUSAL_MESSAGES[reason]}. "
-            "Make a new request and get it approved"
+            f"approval request {request_id} cannot run again ({reason.value}): "
+            f"{_REFUSAL_MESSAGES[reason]}. Make a new request and get it approved"
         )
         self.request_id = request_id
         self.reason = reason
@@ -525,8 +546,8 @@ async def _rights_refusal(
 
     The steps of a multi-step operation are checked too, while
     ``AGENT_GRANT_REQUIRED`` is ``on``, so a refused step refuses the re-run
-    before MEHO takes it. An operation MEHO does not know is left to the
-    run, which refuses it.
+    before MEHO takes it. An operation MEHO does not find refuses the re-run
+    (``operation_not_found``).
     """
     from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
     from meho_backplane.operations.wait_when_set import raise_descriptor_for_call
@@ -540,7 +561,14 @@ async def _rights_refusal(
         op_id=request.op_id,
     )
     if descriptor is None:
-        return None
+        why = RerunRefusal.OPERATION_NOT_FOUND
+        return await _refuse(
+            operator,
+            request,
+            RerunNeedsNewApprovalError(request.id, why),
+            code=why.value,
+            status=_CONFLICT_STATUS_CODE,
+        )
     # The rules of this call, as the dispatcher applies them to its row.
     raise_descriptor_for_call(descriptor, params, reveal_secret=reveal_secret)
     with _acting_agent(request), bind_approved_run(request):
@@ -562,8 +590,8 @@ async def _rights_refusal(
                 target=target,
             )
     if refusal is not None and refusal.new_approval:
-        # A refusal with its own rule id names it; the others are ``risk_raised``.
-        why = RerunRefusal(refusal.rule or RerunRefusal.RISK_RAISED.value)
+        # Each refusal names its code where it refuses.
+        why = RerunRefusal(refusal.code)
         return await _refuse(
             operator,
             request,

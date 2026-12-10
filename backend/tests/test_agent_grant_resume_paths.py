@@ -45,7 +45,7 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.composite import enforce_subop_policy
 from meho_backplane.operations.declared_effects import record_declared_effect
-from meho_backplane.operations.deny_reasons import AGENT_GRANT_DENIED, POLICY_DENIED
+from meho_backplane.operations.deny_reasons import AGENT_GRANT_DENIED
 from meho_backplane.operations.governed_subops import register_governed_subops
 from tests._composite_wait_audit_helpers import register_composite, store_step_rows
 from tests._people_behind_helpers import give_known_person
@@ -277,7 +277,7 @@ async def test_agent_call_with_no_record_on_the_card_is_refused_when_on(
     result = await _resume(request_id, _reviewer())
 
     assert result.status == "denied", result
-    assert result.extras["reason_code"] == POLICY_DENIED
+    assert result.extras["reason_code"] == "requester_record_missing"
     assert "The agent must ask again" in result.error
     assert _MULTI_RUNS == []
 

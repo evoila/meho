@@ -61,6 +61,7 @@ from meho_backplane.operations.typed_register import (
     register_typed_operation,
 )
 from meho_backplane.settings import get_settings
+from tests._run_after_approval_helpers import as_the_asker
 from tests._step_lists import own_step_lists
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000006271")
@@ -320,7 +321,8 @@ def _no_step_lists() -> Iterator[None]:
 
 async def _step_status() -> str | None:
     """Run the step gate for ``_OP`` as a ``caution`` step; ``None`` means it runs."""
-    result = await enforce_subop_policy(
+    result = await as_the_asker(
+        enforce_subop_policy,
         operator=_service(),
         connector_id=_CONNECTOR,
         op_id=_OP,

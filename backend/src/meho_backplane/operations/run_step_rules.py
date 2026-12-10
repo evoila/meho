@@ -12,7 +12,11 @@ of a multi-step operation
 (:func:`~meho_backplane.operations.composite._gate_subop`) and the
 child-call block of the dispatcher (``_dispatch_now``). They ask it only
 in a run that goes on after a person's approval. Nothing that waited for
-its own approval before this rule runs under it.
+its own approval before this rule runs under it. Both places judge the
+step as the one who asked for the run
+(:func:`~meho_backplane.operations.secondary_target_policy.run_step_caller`),
+whoever pressed the button: a step that may run at once is one the
+requester may run alone.
 
 A step keeps its own approval, whatever its policy answer, when one of
 these holds (:func:`_keeps_own_approval`):
@@ -27,10 +31,6 @@ these holds (:func:`_keeps_own_approval`):
 * it is marked ``requires_approval`` for another reason than the plain
   "always ask" mark, for example an override row;
 * no run approval covers it (the root shell mark);
-* the person who approved the run may not approve the step's level, read
-  off the decision audit row. For a step whose policy answer is "wait" the
-  one approve rule decides, with the role and the relation the row records
-  and the stricter entries of the stored policy files;
 * it is a Keycloak write in a protected realm (MEHO's own login realm,
   ``master``, the target's admin realm), the check of a direct call
   (:func:`~meho_backplane.operations.grant_cover_check.grant_cover_refusal`).
@@ -46,11 +46,8 @@ when, in addition (:func:`_not_covered`):
   "always wait";
 * with ``CUSTOM_POLICY`` off, it is not marked ``requires_approval``;
 * its level in force is not ``destructive``;
-* it is on the card of the approval the run goes on under (a step the
-  card listed when it was made, by connector and operation, or the
-  approved call itself with the same params), and its level is not above
-  the card's level, or the rule for a rise of the approved call covers it
-  (:func:`~meho_backplane.operations.approved_run_rights.run_card_covers`).
+* the one check of a call under an approval lets it go ahead
+  (:func:`~meho_backplane.operations.approved_run_rights.may_go_ahead`).
 """
 
 from __future__ import annotations
@@ -118,12 +115,13 @@ async def run_step_wait_reason(
     *verdict* is the step's policy answer (run or wait), *rule* the rule
     its policy gate kept (:func:`~meho_backplane.policy.stamp.take_rule`),
     with the level in force. *rows* are the step's rows
-    (:func:`step_rule_rows`), *caller* the operator the step runs as, and
+    (:func:`step_rule_rows`), *caller* the one who asked for the run
+    (:func:`~meho_backplane.operations.secondary_target_policy.run_step_caller`), and
     *target*, *connector_id* and *params* the step's call. The answer is
     the reason MEHO stores for the wait: :data:`WAIT_REASON_PREFIX` and
     why. See the module text.
     """
-    why = await _keeps_own_approval(rows, caller, target, connector_id, params, verdict, rule)
+    why = await _keeps_own_approval(rows, caller, target, connector_id, params)
     if why is None and verdict is PermissionVerdict.NEEDS_APPROVAL:
         why = await _not_covered(rule, rows, connector_id, target, params)
     if why is None:
@@ -138,8 +136,6 @@ async def _keeps_own_approval(
     target: Any,
     connector_id: str,
     params: dict[str, Any] | None,
-    verdict: PermissionVerdict,
-    rule: RuleStamp | None,
 ) -> str | None:
     """The rule by which a step keeps its own approval, whatever its policy answer; else ``None``.
 
@@ -153,7 +149,7 @@ async def _keeps_own_approval(
     if any(descriptor_credential_waits(row) for row in rows):
         return "every_call_waits"
     for row in rows:
-        why = await _own_approval_reason(row, caller, verdict, rule)
+        why = await _own_approval_reason(row, caller)
         if why is not None:
             return why
     for row in rows:
@@ -162,12 +158,7 @@ async def _keeps_own_approval(
     return None
 
 
-async def _own_approval_reason(
-    descriptor: EndpointDescriptor,
-    caller: Operator,
-    verdict: PermissionVerdict,
-    stamp: RuleStamp | None,
-) -> str | None:
+async def _own_approval_reason(descriptor: EndpointDescriptor, caller: Operator) -> str | None:
     """The rule by which *descriptor* keeps its own approval; else ``None``.
 
     A fixed rule is named first (``floor:<rule id>``): a change of rights or
@@ -175,10 +166,9 @@ async def _own_approval_reason(
     credential, an address the caller gives, ``destructive`` and a delete.
     A step of a run is never the caller's own click in the web console.
     Then the approval flag set for another reason than the plain "always
-    ask" mark, then a rule no run approval covers (the root shell mark),
-    then a level the run's approver may not approve.
+    ask" mark, then a rule no run approval covers (the root shell mark).
     """
-    # Imported here: these modules import the dispatcher, which imports this module.
+    # Imported here: run_approval_gate imports the dispatcher, which imports this module.
     from meho_backplane.operations.run_approval_gate import _never_covered
 
     rule = fixed_rule_for(descriptor, caller.model_copy(update={"web_session": False}))
@@ -189,42 +179,7 @@ async def _own_approval_reason(
         return "requires_approval"
     if _never_covered(descriptor):
         return "no_run_approval_covers_it"
-    if await _level_past_the_approver(descriptor, verdict, stamp):
-        return "approver_may_not_approve_step_level"
     return None
-
-
-async def _level_past_the_approver(
-    descriptor: EndpointDescriptor, verdict: PermissionVerdict, stamp: RuleStamp | None
-) -> bool:
-    """True when the run's approver may not approve *descriptor*'s level.
-
-    The person who approved the run is read off the decision of the
-    approval that the run goes on under. For a step whose policy answer is
-    "wait", the one approve rule decides at the level in force (the higher
-    of the row's level and the level of the gate's rule *stamp*), with the
-    recorded role and relation and the stricter entries of the stored
-    policy files
-    (:func:`~meho_backplane.operations.approved_run_rights.run_approver_may_approve_by_rule`);
-    for any other step, the recorded high-risk mark
-    (:func:`~meho_backplane.operations.approved_run_rights.run_approver_may_approve`).
-    """
-    from meho_backplane.operations.approved_run_rights import (
-        run_approver_may_approve,
-        run_approver_may_approve_by_rule,
-    )
-
-    level = descriptor.safety_level
-    if verdict is PermissionVerdict.NEEDS_APPROVAL:
-        if stamp is not None and stamp.level is not None:
-            level = max(level, stamp.level, key=_level_rank)
-        may = await run_approver_may_approve_by_rule(level, descriptor.op_id)
-    else:
-        may = await run_approver_may_approve(level)
-    if may:
-        return False
-    _log.info("run_step_waits_for_step_level", op_id=descriptor.op_id, level=level)
-    return True
 
 
 async def _only_plain_mark(descriptor: EndpointDescriptor, caller: Operator) -> bool:
@@ -256,7 +211,7 @@ async def _not_covered(
     With ``CUSTOM_POLICY`` off a step marked ``requires_approval`` keeps its
     own approval too.
     """
-    from meho_backplane.operations.approved_run_rights import run_card_covers
+    from meho_backplane.operations.approved_run_rights import CallUnderApproval, may_go_ahead
 
     never = _NEVER_COVERED_RULES.get(rule.rule_id) if rule is not None else None
     if never is not None:
@@ -270,7 +225,17 @@ async def _not_covered(
         level = max(level, rule.level, key=_level_rank)
     if level == "destructive":
         return "destructive"
-    return await run_card_covers(connector_id, rows[0].op_id, level, target, params)
+    stop = await may_go_ahead(
+        CallUnderApproval(
+            connector_id=connector_id,
+            op_id=rows[0].op_id,
+            target=target,
+            params=params or {},
+            row_level=level,
+            level=level,
+        )
+    )
+    return stop.code if stop is not None else None
 
 
 async def step_rule_rows(

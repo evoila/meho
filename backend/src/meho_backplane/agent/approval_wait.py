@@ -450,6 +450,13 @@ async def _lost_claim_envelope(
     )
 
 
+def _is_the_call_target(resolved_target: Any, target_arg: Any) -> bool:
+    """True when the target name in the agent's call is *resolved_target*'s name or an alias."""
+    name = target_arg.get("name") if isinstance(target_arg, dict) else target_arg
+    aliases = getattr(resolved_target, "aliases", None) or ()
+    return bool(name) and name in (getattr(resolved_target, "name", None), *aliases)
+
+
 # code-quality-allow: about 65 of the lines are the docstring that records the
 # one-resumer claim, audit lineage and composite re-entry contracts; the body
 # is one linear load -> claim -> consume handoff -> re-dispatch -> store flow.
@@ -511,12 +518,14 @@ async def _resume_approved_or_already_resumed(
     request was made, fails closed with a ``denied`` envelope: the refusal
     takes the one-resumer claim, drops the stored run input, writes one
     audit row and is stored as the run result, like the release refusal.
-    A per-call ``fqdn`` in the agent's original ``target`` dict is
-    applied to that loaded target again
-    (:func:`~meho_backplane.operations.meta_tools.apply_target_fqdn_override`),
-    as it was for the call that parked, so the approved call reaches the
-    same virtual host; the stored settings are checked first, and the row
-    is never changed. A request with a preview hash must still build the same preview
+    A per-call ``fqdn`` in the agent's original ``target`` dict is applied
+    to that loaded target
+    (:func:`~meho_backplane.operations.meta_tools.apply_target_fqdn_override`)
+    for the agent's own call, and for a step whose target has the call's
+    target name as its name or one of its aliases; any other step runs with
+    the stored host of its own target. The stored settings are checked
+    first, and the row is never changed. A request with a preview hash must
+    still build the same preview
     (:func:`~meho_backplane.operations.approval_queue.refuse_resume_if_preview_changed`);
     else the run is refused and the refusal is stored as its result.
 
@@ -537,6 +546,7 @@ async def _resume_approved_or_already_resumed(
         refuse_resume_if_parent_changed,
         refuse_resume_if_preview_changed,
         refuse_resume_if_release_changed,
+        refuse_resume_if_step_has_no_parent,
         refuse_resume_if_target_changed,
     )
     from meho_backplane.operations.meta_tools import apply_target_fqdn_override
@@ -603,12 +613,27 @@ async def _resume_approved_or_already_resumed(
                 approval_request_id=approval_request_id,
             )
         return target_refusal.model_dump(mode="json")
+    # A step's request with no recorded parent is not the agent's own call:
+    # the agent's wait refuses it, on any target.
+    step_refusal = await refuse_resume_if_step_has_no_parent(operator, request)
+    if step_refusal is not None:
+        if step_refusal.status == "already_resumed":
+            return await _lost_claim_envelope(
+                operator=operator,
+                original_envelope=awaiting_envelope,
+                approval_request_id=approval_request_id,
+            )
+        return step_refusal.model_dump(mode="json")
     # The agent's call may name a per-call ``fqdn`` (the virtual host the
-    # connector sends in the HTTP Host header and the TLS server name). The
-    # park ran with it, so the approved run must too. Applied after the
-    # stored settings were checked, in memory only, before the preview is
-    # built again and before the re-dispatch.
-    apply_target_fqdn_override(resolved_target, call_arguments.get("target"))
+    # connector sends in the HTTP Host header and the TLS server name). It
+    # applies, in memory only, to the agent's own call (a request with no
+    # recorded parent), and to a step whose target, loaded by its saved id,
+    # has the name of the target in the agent's call as its name or as one of
+    # its aliases. Any other step runs with the stored host of its own target.
+    target_arg = call_arguments.get("target")
+    own_call = request.resume_parent is None and not request.resume_parent_params_hash
+    if own_call or _is_the_call_target(resolved_target, target_arg):
+        apply_target_fqdn_override(resolved_target, target_arg)
 
     # #5024, checked again: the stop may have come during the lookups
     # above. The claim and the custody row come next, so this is the last
@@ -711,7 +736,7 @@ async def _redispatch_approved(
             # Each step of the run also checks the person who asked.
             checking_logins_for_steps(request.principal_sub, request.tenant_id),
             # The rights of who asked are checked again for the run.
-            bind_approved_run(request),
+            bind_approved_run(request, parent=resume_parent),
             composite_resume_binding(
                 subop_op_id=request.op_id,
                 subop_params_hash=request.params_hash,

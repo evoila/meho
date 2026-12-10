@@ -490,9 +490,11 @@ async def test_trace_of_an_approved_call_belongs_to_the_agent_that_asked(
     """A person approves and runs the call; the agent that asked reads its trace."""
     from meho_backplane.api.v1.audit import _load_trace_for
     from meho_backplane.auth.operator import PrincipalKind
-    from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
-    from meho_backplane.operations._preview import AGENT_REQUESTER_RECORD_KEY
-    from meho_backplane.operations.approval_queue import _dispatch_resume_with_bound_context
+    from meho_backplane.db.models import ApprovalRequest
+    from meho_backplane.operations.approval_queue import (
+        _dispatch_resume_with_bound_context,
+        approve_request,
+    )
 
     tenant_id = uuid.uuid4()
     async with get_sessionmaker()() as s:
@@ -518,41 +520,35 @@ async def test_trace_of_an_approved_call_belongs_to_the_agent_that_asked(
         parameter_schema={"type": "object"},
         when_to_use=None,
         embedding_service=stub_embedding_service,
+        requires_approval=True,
         # A high-risk target: the made-up operation declares no change of rights.
         changes_rights=False,
     )
-    request = ApprovalRequest(
-        id=uuid.uuid4(),
-        tenant_id=tenant_id,
-        run_id=None,
-        principal_sub="agent-1",
-        principal_kind="agent",
-        op_id="vault.kv.list",
-        connector_id="vault-1.x",
-        target_id=None,
-        params_hash="0" * 64,
-        params={},
-        # The record of the agent that asked, as a park stores it.
-        proposed_effect={
-            AGENT_REQUESTER_RECORD_KEY: {
-                "sub": "agent-1",
-                "principal_kind": "agent",
-                "client_id": None,
-                "tenant_role": "operator",
-                "act": None,
-            }
-        },
-        status=ApprovalRequestStatus.APPROVED.value,
-        reviewed_by="person-approver",
-        created_at=datetime.now(UTC),
-        expires_at=datetime.now(UTC),
+    agent = _make_operator(tenant_id).model_copy(
+        update={"sub": "agent-1", "principal_kind": PrincipalKind.AGENT}
     )
-    approver = _make_operator(tenant_id).model_copy(update={"sub": "person-approver"})
+    parked = await dispatch(
+        operator=agent,
+        connector_id="vault-1.x",
+        op_id="vault.kv.list",
+        target=_FakeTarget(),
+        params={},
+    )
+    assert parked.status == "awaiting_approval", parked.error
+    request_id = uuid.UUID(parked.extras["approval_request_id"])
+    approver = _make_operator(tenant_id).model_copy(
+        update={"sub": "person-approver", "tenant_role": TenantRole.TENANT_ADMIN}
+    )
+    async with get_sessionmaker()() as s:
+        await approve_request(s, request_id, operator=approver, params={})
+        await s.commit()
+        request = await s.get(ApprovalRequest, request_id)
+    assert request is not None
 
     result = await _dispatch_resume_with_bound_context(
         operator=approver,
         request=request,
-        resolved_target=_FakeTarget(),
+        resolved_target=_FakeTarget(request.target_id),
         effective_params={},
     )
 

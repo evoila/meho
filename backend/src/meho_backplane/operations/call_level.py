@@ -64,7 +64,7 @@ if TYPE_CHECKING:
 
     from meho_backplane.db.models import OperationPolicyOverride
 
-__all__ = ["as_registered", "call_level", "is_open_row", "with_stored_facts"]
+__all__ = ["LevelInForce", "as_registered", "call_level", "is_open_row", "with_stored_facts"]
 
 
 class _AsRegistered:

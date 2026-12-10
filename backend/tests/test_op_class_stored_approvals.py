@@ -42,7 +42,10 @@ from meho_backplane.db.models import (
 from meho_backplane.flight_recorder.config import reset_flight_recorder_config_cache_for_testing
 from meho_backplane.operations import dispatcher, reset_dispatcher_caches
 from meho_backplane.operations._audit import work_ref_var
-from meho_backplane.operations.approval_queue import _dispatch_resume_with_bound_context
+from meho_backplane.operations.approval_queue import (
+    _dispatch_resume_with_bound_context,
+    approve_request,
+)
 from meho_backplane.operations.approved_reveal import is_write_reveal
 from meho_backplane.operations.ingest.safety_floors import _FLOORS
 from meho_backplane.operations.reducer import SECRET_REVEAL_CONTEXT_KEY
@@ -276,14 +279,24 @@ async def test_approved_run_of_a_stored_credential_mint_keeps_no_copy(
     assert parked.status == "awaiting_approval", (parked.status, parked.error)
     async with get_sessionmaker()() as session:
         (request,) = (await session.execute(select(ApprovalRequest))).scalars().all()
+    admin = operator(tenant_id=tenant_id).model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN}
+    )
+    async with get_sessionmaker()() as session:
+        await approve_request(session, request.id, operator=admin, params={})
+        await session.commit()
+        approved = await session.get(ApprovalRequest, request.id)
+    assert approved is not None
+    target = Target()
+    target.id = approved.target_id
     Clients.answer = [{"name": "client-1", "token": MADE_UP_VALUE}]
     _RecordingReducer.contexts = []
     monkeypatch.setattr(dispatcher, "_DEFAULT_REDUCER", _RecordingReducer())
 
     result = await _dispatch_resume_with_bound_context(
         operator=operator(tenant_id=tenant_id),
-        request=request,
-        resolved_target=Target(),
+        request=approved,
+        resolved_target=target,
         effective_params={},
     )
 

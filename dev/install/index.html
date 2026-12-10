@@ -4062,6 +4062,24 @@ rule of the example above (public addresses on port 443) covers them.</p>
 <p>What a notification carries, and what leaves your network:
 <a href="../guides/phone-and-laptop/#what-leaves-your-network">MEHO on your phone and laptop</a>.</p>
 <h3 id="step-3-install-the-chart">Step 3 — Install the chart<a class="headerlink" href="#step-3-install-the-chart" title="Permanent link">&para;</a></h3>
+<p>First choose the temporary password of the first Admin login, <code>admin</code>,
+so you never have to read it back from the cluster. Use at least 16
+characters, with no space at the start or the end. The prompt does not
+show what you type:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>get<span class="w"> </span>namespace<span class="w"> </span>meho<span class="w"> </span>&gt;/dev/null<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="o">||</span><span class="w"> </span>kubectl<span class="w"> </span>create<span class="w"> </span>namespace<span class="w"> </span>meho
+<span class="nb">printf</span><span class="w"> </span><span class="s1">'Temporary password of admin (16 or more characters): '</span><span class="p">;</span><span class="w"> </span><span class="nv">IFS</span><span class="o">=</span><span class="w"> </span><span class="nb">read</span><span class="w"> </span>-rs<span class="w"> </span>ADMIN_PASSWORD<span class="p">;</span><span class="w"> </span><span class="nb">echo</span>
+<span class="nb">printf</span><span class="w"> </span><span class="s1">'%s'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$ADMIN_PASSWORD</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="p">|</span><span class="w"> </span>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>create<span class="w"> </span>secret<span class="w"> </span>generic<span class="w"> </span>meho-core-first-login<span class="w"> </span><span class="se">\</span>
+<span class="w">      </span>--from-literal<span class="o">=</span><span class="nv">admin_username</span><span class="o">=</span>admin<span class="w"> </span>--from-file<span class="o">=</span><span class="nv">admin_password</span><span class="o">=</span>/dev/stdin
+<span class="nb">unset</span><span class="w"> </span>ADMIN_PASSWORD
+kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>label<span class="w"> </span>secret<span class="w"> </span>meho-core-first-login<span class="w"> </span>meho.evoila.com/managed-by<span class="o">=</span>core-bootstrap
+</code></pre></div>
+<p>The install keeps this Secret. At the first sign-in, the login system
+asks for a new password and an authenticator code. If the password is
+too short or has a space at an end, the install stops and says so. Then
+delete the Secret, run this block again, and install again. If you skip
+this block, the install makes a random password in the same Secret
+(Step 5 says how to copy it).</p>
 <p>The chart is published as an OCI artefact. Install:</p>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>--install<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--version<span class="w"> </span>&lt;chart-version&gt;<span class="w"> </span><span class="se">\</span>
@@ -4184,15 +4202,17 @@ of <code>meho login</code> is valid (10 minutes).</p>
 <ul>
 <li><strong>A one-time code app</strong> on your phone, for example FreeOTP, Google
   Authenticator or Microsoft Authenticator.</li>
-<li><strong>The admin's login.</strong> The install made one Admin login with a
-  temporary password (<code>admin</code>, in <code>MEHO-Admins</code> and
-  <code>MEHO-Platform-Admins</code>). It is in the Secret <code>meho-core-first-login</code>.</li>
+<li><strong>The admin's login.</strong> The install made one Admin login, <code>admin</code>
+  (in <code>MEHO-Admins</code> and <code>MEHO-Platform-Admins</code>), with the temporary
+  password you set in Step 3.</li>
 <li><strong>An email address, a first name and a last name</strong> for the admin.</li>
 <li><strong>A safe place</strong> for a new password and for twelve recovery codes,
   for example your own key store.</li>
 </ul>
-<p>Read the admin's user name, and copy the password to the clipboard so it
-does not show on screen:</p>
+<p>Only if you skipped the password block of Step 3: the install made a
+random password in the Secret <code>meho-core-first-login</code>. Read the admin's
+user name, and copy the password to the clipboard so it does not show on
+screen:</p>
 <div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>meho-core-first-login<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.admin_username}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="p">;</span><span class="w"> </span><span class="nb">echo</span>
 <span class="c1"># macOS</span>

@@ -63,6 +63,7 @@ meho addon pair <name> [flags]
 - `--contract-version` — contract version the add-on speaks (required; MEHO speaks version 1 today)
 - `--json` — emit the whole PairAddonResult JSON, with client_secret, instead of the human summary
 - `--min-backplane-version` — oldest MEHO contract version the add-on accepts (required)
+- `--operations` — let the add-on use operations (its login gets the operator role)
 - `--owner-sub` — OIDC sub of the pairing's owner (defaults to the caller)
 
 ### `meho addon show`

@@ -36,9 +36,9 @@ An add-on becomes a governed peer over a **versioned pairing contract**.
 Four things follow from a successful pairing:
 
 - **Identity.** The add-on gets its own scoped service principal from
-  Keycloak. Everything it does is authorized as that identity — it starts
-  with no blanket access, and every plane below attributes work back to
-  the one pairing.
+  Keycloak. Everything it does is authorized as that identity, and every
+  plane below attributes work back to the one pairing. See
+  [Operations access](#operations-access) for what the login may do.
 - **A negotiated version.** Contract versions are monotonic integers. At
   pair time both directions are pinned — the backplane refuses an add-on
   too old for it, and an add-on refuses a backplane too old for it — and
@@ -66,6 +66,27 @@ Four things follow from a successful pairing:
 Pairing and unpairing are reversible and audited, and a paired add-on's
 health shows in the `pairings` field of `GET /api/v1/health` and of
 `meho_status`.
+
+## Operations access
+
+When you pair an add-on, you choose whether it may use operations.
+
+- `meho addon pair <name>`: **no operations** (the default). The add-on
+  login has the Reader role. The add-on can send its heartbeat, declare
+  what it offers, read its own events and read health. Nothing else.
+- `meho addon pair <name> --operations`: **operations**. The add-on login
+  has the Operator role. The add-on can also search, preview and call
+  operations, read stored results, read targets and topology, and ask for
+  a run approval. A read runs inside its read scope. Every change waits
+  for a person unless a standing grant or a run approval covers it. The
+  add-on can never approve, reject or make a grant.
+
+A paired add-on reaches only a short list of routes. Every other route
+answers 403, also with operations access. `meho addon show` and
+`meho addon list` show the choice.
+
+To change the choice, unpair the add-on and pair it again with the other
+choice. The add-on then gets a new client secret.
 
 ## The two add-ons
 

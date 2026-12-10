@@ -826,7 +826,7 @@ on one of these routers has no matching CLI verb in that reference.
   `policy_gate` (`connector_id` param).
 - `operations/dispatcher.py` / `operations/composite.py` — pass
   `connector_id` into `policy_gate`.
-- `settings.py` — `service_grant_delete_shaped_patterns`.
+- `delete_names.py` — `DELETE_SHAPED_OP_ID_PATTERNS`, the built-in list of delete names.
 
 ## Known limitations
 

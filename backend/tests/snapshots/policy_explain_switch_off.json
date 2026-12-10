@@ -2,12 +2,13 @@
   "Admin, token / caution": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -45,11 +46,13 @@
   "Admin, token / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -87,11 +90,12 @@
   "Admin, token / destructive": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -165,12 +169,13 @@
   "Admin, token / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -243,11 +248,13 @@
   "Admin, web console / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -285,11 +292,12 @@
   "Admin, web console / destructive": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -363,12 +371,13 @@
   "Admin, web console / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -406,12 +415,13 @@
   "Operator, token / caution": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -449,11 +459,13 @@
   "Operator, token / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -491,11 +503,12 @@
   "Operator, token / destructive": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -569,12 +582,13 @@
   "Operator, token / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -647,11 +661,13 @@
   "Operator, web console / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -689,11 +705,12 @@
   "Operator, web console / destructive": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -767,12 +784,13 @@
   "Operator, web console / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -810,12 +828,13 @@
   "Platform admin, token / caution": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -853,11 +872,13 @@
   "Platform admin, token / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -895,11 +916,12 @@
   "Platform admin, token / destructive": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -973,12 +995,13 @@
   "Platform admin, token / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1051,11 +1074,13 @@
   "Platform admin, web console / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1093,11 +1118,12 @@
   "Platform admin, web console / destructive": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -1171,12 +1197,13 @@
   "Platform admin, web console / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1214,12 +1241,12 @@
   "agent login / caution": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -1257,11 +1284,12 @@
   "agent login / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -1299,11 +1327,12 @@
   "agent login / destructive": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -1377,12 +1406,12 @@
   "agent login / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -1420,12 +1449,13 @@
   "hosted run, Admin, token / caution": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1463,11 +1493,13 @@
   "hosted run, Admin, token / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1505,12 +1537,13 @@
   "hosted run, Admin, token / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1548,12 +1581,13 @@
   "hosted run, Operator, token / caution": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1591,11 +1625,13 @@
   "hosted run, Operator, token / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1633,12 +1669,13 @@
   "hosted run, Operator, token / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Operator",
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": "default"
+      "rule": "approve:operator_up_to_dangerous"
     },
     "asker": {
       "groups": [],
@@ -1676,12 +1713,12 @@
   "service login / caution": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -1719,11 +1756,12 @@
   "service login / dangerous": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -1761,11 +1799,12 @@
   "service login / destructive": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],
@@ -1839,12 +1878,12 @@
   "service login / safe-marked": {
     "answer": "wait",
     "approvers": {
-      "floor": null,
-      "groups": [
-        "MEHO-Operators",
-        "MEHO-Admins"
+      "reason": null,
+      "roles": [
+        "Admin",
+        "Platform Admin"
       ],
-      "rule": null
+      "rule": "approve:admin_all"
     },
     "asker": {
       "groups": [],

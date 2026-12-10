@@ -434,7 +434,8 @@ def test_only_the_decision_of_a_call_imports_the_new_model() -> None:
     The one approve rule (``approve_rule``) decides who may approve, in the
     approve of a request, of a run approval and in the shadow and explain rule,
     and in the check of the person who approved, when the run goes on after an
-    approval.
+    approval. The list of who may decide a request (``approval_deciders``),
+    which explain and the web console show, asks it too.
     """
     users = sorted(
         str(path.relative_to(_SRC))
@@ -443,6 +444,7 @@ def test_only_the_decision_of_a_call_imports_the_new_model() -> None:
         if _imports(path) & _NEW_MODEL
     )
     assert users == [
+        "operations/approval_deciders.py",
         "operations/approval_queue.py",
         "operations/approved_run_rights.py",
         "operations/call_level.py",

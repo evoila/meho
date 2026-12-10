@@ -260,7 +260,11 @@ def _at_or_below(level: str, limit: str) -> bool:
 
 
 def _relation_kind(column: str) -> str:
-    return {"person": "other_person"}.get(column, "any_agent")
+    """The relation of a second person to the request explain is asked about.
+
+    Explain asks about a service login by its groups: nobody is known behind it.
+    """
+    return {"person": "other_person", "service_agent": "unknown_requester"}.get(column, "any_agent")
 
 
 #: The openssl settings of :func:`make_ca`: no questions, and the parts of a CA
@@ -343,8 +347,12 @@ class FakeInstall:
         self.preview_status: dict[str, str] = {}
         #: The tenants of each login (default: the one made-up tenant).
         self.tenants: dict[str, set[str]] = {}
-        #: A value explain shows as the only approver group.
+        #: A value explain shows as the only role that may approve.
         self.approvers_echo = ""
+        #: A role explain leaves out of its list of who may approve.
+        self.approvers_without = ""
+        #: Explain names the roles in the other order: the highest first.
+        self.approvers_reversed = False
         #: The status every MCP preview answers with HTTP 200.
         self.mcp_preview_status = ""
         #: The lookup at the end shows the requests without their id.
@@ -530,8 +538,14 @@ class FakeInstall:
                 return level
         return next((lvl for op, lvl in RULE_OPS.values() if op == op_id), None)
 
-    def approvers(self, level: str, column: str) -> list[str]:
-        return cases_module._approvers(PLAN, level, _relation_kind(column))
+    def approver_roles(self, level: str, column: str) -> list[str]:
+        """The roles explain names for a request at *level*: the plan's, the lowest first."""
+        relation = _relation_kind(column)
+        return [
+            row["role"]
+            for row in PLAN["approve"]
+            if row["level"] == level and row[relation] == "yes"
+        ]
 
     def decide(self, level: str, column: str, login: str, op_id: str) -> tuple[str, str]:
         """The answer and its rule: the plan's cell, with the fake's own rule names.
@@ -738,10 +752,12 @@ class FakeInstall:
         answer = _answer(level, column)
         reply: dict[str, Any] = {"status": "ok", "answer": answer}
         if answer == "wait" and not self.no_approvers:
-            groups = [f"MEHO-{g}" for g in self.approvers(level, column)]
+            roles = [r for r in self.approver_roles(level, column) if r != self.approvers_without]
+            if self.approvers_reversed:
+                roles.reverse()
             if self.approvers_echo:
-                groups = [self.approvers_echo]
-            reply["approvers"] = {"groups": groups, "rule": "default"}
+                roles = [self.approvers_echo]
+            reply["approvers"] = {"roles": roles, "rule": None}
         return reply
 
     def approval(self, request: str, reader: str) -> tuple[int, Any]:

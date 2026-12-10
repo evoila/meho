@@ -4269,7 +4269,7 @@ meho policy diff FILE [flags]
 
 Say if a call runs, waits or is denied, and why.
 
-Who may approve is a list of MEHO group kinds (MEHO-<kind>), not the names of the login groups of your install.
+Who may approve is a list of roles (Operator, Admin, Platform Admin), the same list the web console shows on the request.
 
 ```
 meho policy explain [CONNECTOR_ID OP_ID] [flags]
@@ -5491,6 +5491,17 @@ meho targets list [flags]
 - `--limit` — max targets per page (1..500, server default 100 when omitted)
 - `--product`, `-p` — filter by product slug (exact match)
 
+### `meho targets mark-high-risk`
+
+Ask to mark a target as high risk (waits for approval)
+
+```
+meho targets mark-high-risk <name, alias or id> [flags]
+```
+
+- `--backplane` — backplane URL the target lives in (defaults to the URL recorded by `meho login`)
+- `--json` — emit the full OperationResult envelope as JSON
+
 ### `meho targets outside-folder`
 
 List targets whose secret path is outside the tenant's folder
@@ -5513,6 +5524,18 @@ meho targets probe <name, alias or id> [flags]
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit machine-readable JSON to stdout instead of the human summary
+
+### `meho targets unmark-high-risk`
+
+Ask to take the high risk mark off a target (waits for a Platform Admin)
+
+```
+meho targets unmark-high-risk <name, alias or id> [flags]
+```
+
+- `--backplane` — backplane URL the target lives in (defaults to the URL recorded by `meho login`)
+- `--json` — emit the full OperationResult envelope as JSON
+- `--reason` — why the mark is taken off, in plain words (required; never a secret)
 
 ### `meho targets update`
 

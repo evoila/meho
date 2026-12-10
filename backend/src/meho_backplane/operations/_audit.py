@@ -48,6 +48,7 @@ from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog, EndpointDescriptor
 from meho_backplane.operations._errors import status_code_for_result
+from meho_backplane.operations.audit_changed_target import changed_target_id
 from meho_backplane.operations.audit_row_safe import (
     AUDIT_FULL_ROW_LOST_TOTAL,
     AUDIT_TEXT_CHANGED_TOTAL,
@@ -877,7 +878,9 @@ async def write_audit_row(
         handle_metadata=handle_metadata,
     )
     payload = _add_handler_extras_and_error(dict(core), descriptor, error_extras)
-    target_id = _resolve_target_id(target)
+    # A handler can name the target it changed: that row comes before the
+    # target of the call.
+    target_id = changed_target_id() or _resolve_target_id(target)
     parent_audit_id = parent_audit_id_var.get()
     # The session this row belongs to (#4672): the agent run's id inside
     # MEHO's own agent loop (G11.4-T5 #1074), else the ``Mcp-Session-Id``

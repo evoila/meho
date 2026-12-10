@@ -178,9 +178,9 @@ async def test_wait_names_who_may_approve(client: TestClient, embedding: AsyncMo
         web_call = _ask(client, _token(key), **_groups(_CAUTION, "Operators", via="web")).json()
     assert token_call["answer"] == "wait", token_call
     assert token_call["approvers"] == {
-        "groups": ["MEHO-Operators", "MEHO-Admins"],
-        "rule": "default",
-        "floor": None,
+        "roles": ["Operator", "Admin", "Platform Admin"],
+        "rule": "approve:operator_up_to_dangerous",
+        "reason": None,
     }
     assert "model:waits_for_person" in token_call["today"]["reason"]
     # The same person in the web interface runs a caution call at once.
@@ -199,7 +199,8 @@ async def test_a_destructive_call_waits_by_the_fixed_rule(
         mock_discovery_and_jwks(r, public_jwks(key))
         body = _ask(client, _token(key), **_groups(_DESTRUCTIVE, "Admins", via="web")).json()
     assert body["answer"] == "wait", body
-    assert body["approvers"]["groups"] == ["MEHO-Admins"]
+    assert body["approvers"]["roles"] == ["Admin", "Platform Admin"]
+    assert body["approvers"]["rule"] == "approve:admin_all"
     assert "model:destructive_waits" in body["today"]["reason"]
     assert body["classification"]["risk_level"] == "destructive"
 
@@ -244,8 +245,9 @@ async def test_with_the_switch_off_only_todays_answer(
     assert body["answer"] == "wait"
     assert body["today"]["policy_verdict"] == "needs-approval"
     assert body["asker"]["me"] is True
-    # An operator sees who may approve, not the rule that says so.
-    assert body["approvers"]["rule"] is None
+    # An operator sees who may approve, and the rule of the approve rule that says so.
+    assert body["approvers"]["roles"] == ["Operator", "Admin", "Platform Admin"]
+    assert body["approvers"]["rule"] == "approve:operator_up_to_dangerous"
 
 
 @pytest.mark.asyncio
@@ -426,7 +428,11 @@ async def test_a_request_answers_with_its_stored_rule(
     assert stored["status"] == "pending"
     assert stored["policy_rule"]["decided"] is True
     assert stored["policy_rule"]["rule_id"] == "waits_for_person"
-    assert stored["approvers"]["rule"] == "default"
+    assert stored["approvers"] == {
+        "roles": ["Operator", "Admin", "Platform Admin"],
+        "rule": "approve:operator_up_to_dangerous",
+        "reason": None,
+    }
     assert body["answer"] is None
     assert missing.status_code == 404
     assert mixed.status_code == 422

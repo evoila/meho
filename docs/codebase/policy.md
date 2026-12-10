@@ -836,7 +836,9 @@ same. `backend/tests/test_policy_small_team_parity.py` keeps the two
 copies equal, keeps the file's taxonomy equal to `DEFAULT_TAXONOMY`, and
 checks that storing the file changes no operation. For every registered
 operation it compares, with and without the file: the risk level, the
-wait, "always wait", the category, who may approve (`approvers_for`), and
+wait, "always wait", the category, who may approve (the roles of the one
+approve rule, `roles_that_may_approve`, with the stricter entries of the
+stored files), and
 the answer of `policy_gate` (run, wait or refuse, and the reason) for
 seven kinds of caller, with a standing grant, an agent grant and a run
 approval. It runs with `POLICY_CLASSIFICATION` and
@@ -1047,17 +1049,12 @@ or two connector patterns MEHO cannot compare). The key is
 there only while `POLICY_APPROVER_ROUTING` is on. Those entries
 stay stored, but where they are wider they do not count.
 
-`meho policy explain` shows the routing entries that fit (`rule`) and the
-install's entry (`floor`): "Install's floor: install:routing[0] (a
-tenant's routing can only narrow it)". For a waiting request
-(`--request`) the groups and the floor come from the install's routing
-as it is now, as at the click (`install_floor`). A request that the click
-refuses for its unknown category shows no group and the rule
-`category_not_stored`. The install's category is also not known when the
+`meho policy explain` reads no routing. Who may approve is the list of
+the one approve rule, as roles ([approvals.md](approvals.md), "The list
+of who may decide"). The install's category is not known when the
 install's classification entries give the operation two categories (an
 operation registered after the install's import can match two such
-entries). Then explain shows no group for the call too, and the click
-refuses it, when an install entry that matches on a `category` could fit.
+entries).
 
 **Two install categories: the rule** (decided on 17 November 2026).
 Nobody may approve such a change when any install entry that matches on a
@@ -1359,6 +1356,27 @@ always waits, and only an Admin or a Platform Admin approves it. So an agent can
 rights through MEHO's login system, its secret store or its own policy.
 `level_in_force` gives these levels (see "The level in force"), and
 `decide_call` reads them for every call.
+
+An Admin sets the mark with `targets.mark_high_risk`, and only a Platform
+Admin takes it off with `targets.unmark_high_risk`. Both operations are
+`destructive`: every call waits for a person and needs a preview, and no
+grant covers it. A take-off is refused for a mark that MEHO set and for a
+Keycloak target. The rules, the checks and the ways in are in
+`docs/codebase/targets.md`, "Setting the mark and taking it off".
+
+The approval card of a call whose level was raised says why, in one line,
+for example "Raised: the target is high risk", "Raised: inside MEHO" or
+"Raised: the call cannot be undone". The card stores the level in force
+(`safety_level`) and the level of the operation's own row
+(`registered_level`), and no list of reasons. The line shows when the first
+is above the second. It also shows for a higher level that a tenant or the
+installation stored for the operation: that raise is in both levels, and
+the record names it (`raised_by_tenant`, `raised_by_install`). The reason is the one the policy decision recorded:
+the `approval.request` audit row keeps the reasons of the level in force in
+its `wait_reason`, and the console reads them from there
+(`recorded_level_reasons` in `operations/decide_call.py`,
+`ui/routes/approvals/raised_level.py`). So the card and the audit row
+always name the same reason.
 
 <!-- policy-plan:high-risk -->
 

@@ -20,11 +20,13 @@ console's background run are replaced, so only the decision is checked.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import timedelta
+from html import unescape
 from types import SimpleNamespace
 from typing import Any, Final
 
@@ -155,6 +157,19 @@ def store_tenant_policy(text: str) -> None:
             session.add(TenantPolicy(tenant_id=TENANT, document=document_of(model), set_by_sub="a"))
 
     asyncio.run(_do())
+
+
+def window_row(page: str, mark: str) -> str | None:
+    """The text of the row of the request window that carries the attribute *mark*, or ``None``."""
+    found = re.search(rf"<div[^>]*{mark}[^>]*>.*?<dd[^>]*>(.*?)</dd>", page, re.DOTALL)
+    return " ".join(unescape(found.group(1)).split()) if found else None
+
+
+def window_sign(page: str) -> str:
+    """The text of the note of the request window that says whether the person may approve."""
+    found = re.search(r"<div[^>]*data-approve-right=[^>]*>(.*?)</div>", page, re.DOTALL)
+    assert found is not None, "the window has no approve sign"
+    return " ".join(unescape(re.sub(r"<[^>]+>", " ", found.group(1))).split())
 
 
 def status_of(request_id: uuid.UUID) -> str:

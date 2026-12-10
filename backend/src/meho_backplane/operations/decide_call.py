@@ -91,6 +91,7 @@ approval card (:func:`~meho_backplane.policy.stamp.keep_rule`).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from typing import Any, Final, NamedTuple, cast
 
@@ -104,7 +105,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.operations._preview import has_blast_radius_preview
 from meho_backplane.operations.call_level import call_level, is_open_row, with_stored_facts
-from meho_backplane.operations.role_floors import role_floor_denial
+from meho_backplane.operations.role_floors import asker_floor_denial, role_floor_denial
 from meho_backplane.policy.approvals_part import Role, operation_rule_for
 from meho_backplane.policy.fixed_rules import fixed_rule_for
 from meho_backplane.policy.level import LevelInForce
@@ -132,6 +133,7 @@ __all__ = [
     "decide_call",
     "machine_call",
     "model_role",
+    "recorded_level_reasons",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -289,6 +291,25 @@ def _reason(rule: str, level: LevelInForce, text: str | None = None) -> str:
     return f"{text} (level in force: {level.level}; {', '.join(level.reasons)}; rule {rule})"
 
 
+#: The part of a wait reason that :func:`_reason` writes.
+_LEVEL_PART: Final[re.Pattern[str]] = re.compile(
+    r"\(level in force: [a-z]+; (?P<reasons>[^;()]*); rule "
+)
+
+
+def recorded_level_reasons(wait_reason: str | None) -> tuple[str, ...]:
+    """The ids of the rules that set the level, read back from a stored wait reason.
+
+    The policy decision writes them into the wait reason (:func:`_reason`),
+    and the audit row of the request keeps that text. Empty for a text with
+    no such part.
+    """
+    found = _LEVEL_PART.search(wait_reason or "")
+    if found is None:
+        return ()
+    return tuple(part.strip() for part in found.group("reasons").split(",") if part.strip())
+
+
 def _card_level(level: LevelInForce | None) -> str | None:
     """The level in force for the approval card, or ``None`` when the gate gave no level.
 
@@ -400,7 +421,7 @@ def _person_role_floor(facts: CallFacts) -> str | None:
     operator = facts.operator
     if not is_human_principal(operator):
         return None
-    denial = role_floor_denial(facts.descriptor.op_id, operator.tenant_role)
+    denial = asker_floor_denial(facts.descriptor.op_id, operator)
     if denial is None:
         return None
     _log.info(

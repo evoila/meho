@@ -961,6 +961,25 @@ class UploadTests(ReleaseFilesCase):
                 self.assertIn("SHA256SUMS does not list", result.stderr)
                 self.assertEqual([], list(self.store.rglob("*.ova")))
 
+    def test_a_mistyped_checksum_line_stops_the_upload(self) -> None:
+        enterprise = f"meho-appliance-enterprise-{VERSION}.ova"
+        (self.release / enterprise).write_bytes(b"enterprise ova\n")
+        sums = self.release / "SHA256SUMS"
+        # The public lines are right; the enterprise line has a digest one
+        # sign too short, which sha256sum --check alone skips.
+        sums.write_text(sums.read_text() + f"{'0' * 63}  {enterprise}\n")
+
+        result = subprocess.run(
+            [str(UPLOAD), VERSION, str(self.release), "enterprise"],
+            env={**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "STORE": str(self.store),
+                 "GCLOUD_LOG": str(self.log), "MEHO_RELEASE_BUCKET": "release-files"},
+            capture_output=True, text=True, timeout=60, check=False,
+        )  # fmt: skip
+
+        self.assertEqual(1, result.returncode)
+        self.assertIn("does not match SHA256SUMS", result.stderr)
+        self.assertEqual([], list(self.store.rglob("*.ova")))
+
     def test_a_missing_file_stops_the_upload(self) -> None:
         (self.release / "SHA256SUMS.cosign.bundle").unlink()
 

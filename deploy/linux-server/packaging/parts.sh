@@ -73,7 +73,8 @@ add_scripts() {
     install -m 0644 "$LINUX_SERVER_DIR"/lib/*.sh "$STAGE/lib/"
     install -m 0644 "$LINUX_SERVER_DIR/storage/local-path-storage.yaml" "$STAGE/storage/"
     install -m 0644 "$LINUX_SERVER_DIR/values-single-node.yaml" "$STAGE/chart/"
-    ok "install.sh, meho-host, lib/, storage/ and chart/values-single-node.yaml"
+    install -m 0644 "$LINUX_SERVER_DIR/../appliance/firststart/banner.sh" "$STAGE/appliance/"
+    ok "install.sh, meho-host, lib/, storage/, chart/values-single-node.yaml and appliance/banner.sh"
     name_overlay_image "$STAGE/chart/values-single-node.yaml"
 }
 

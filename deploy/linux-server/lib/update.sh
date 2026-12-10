@@ -405,11 +405,21 @@ install_os_packages() {
 # target networks line is the one of the install (print_target_networks_line
 # in lib/core.sh), with the list that use_install_answers read from the
 # record.
-# refresh_console_banner: the banner shows the connector packages of the
-# install record, but meho-banner.service writes it only at boot. An update
-# that needs no restart writes the record, so it writes the banner again.
+# refresh_console_banner <download folder>: the banner shows the connector
+# packages of the install record, but meho-banner.service writes it only at
+# boot. An update that needs no restart writes the record, so it installs
+# the banner script of the download (an older appliance's script has no
+# connector line) and writes the banner again.
 refresh_console_banner() {
-    [[ -x ${HOST_ROOT}${APPLIANCE_BANNER} ]] || return 0
+    local banner=${HOST_ROOT}${APPLIANCE_BANNER} docs_ref
+    [[ -x $banner ]] || return 0
+    # Keep the commit build.sh wrote: the boot-menu steps it links to are
+    # those of this appliance, not of the download.
+    docs_ref=$(sed -n 's/^readonly DOCS_REF=//p' "$banner")
+    [[ $docs_ref =~ ^[0-9a-f]{40}$ ]] || docs_ref=main
+    sed "s/^readonly DOCS_REF=main\$/readonly DOCS_REF=$docs_ref/" "$1/$APPLIANCE_BANNER_FILE" >"$banner.new"
+    chmod 0755 "$banner.new"
+    mv "$banner.new" "$banner"
     if systemctl start meho-banner.service; then
         ok "the console banner shows the new install"
     else

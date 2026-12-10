@@ -115,7 +115,7 @@ main() {
     registry_login "$WORK/registry-login" regctl cosign
     name=$(download_name "$VERSION")
     STAGE=$WORK/$name
-    mkdir -p "$STAGE"/{lib,storage,rke2,images,chart,bin,LICENSES}
+    mkdir -p "$STAGE"/{lib,storage,rke2,images,chart,bin,LICENSES,appliance}
 
     step "Build $name.tar"
     add_scripts

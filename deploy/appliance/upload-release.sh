@@ -90,13 +90,14 @@ main() {
         [[ -f $dir/$file ]] || fail "$dir/$file is missing." "run the build and the signing steps first."
     done
     # sha256sum --check checks only the files SHA256SUMS lists; a file it
-    # does not list would be published without a checksum.
+    # does not list would be published without a checksum. --strict: it
+    # skips a line it cannot read, so a mistyped entry would pass too.
     for file in "${files[@]}"; do
         [[ $file == SHA256SUMS.cosign.bundle ]] ||
             awk -v name="$file" '$2 == name || $2 == "*" name { found = 1 } END { exit !found }' "$dir/SHA256SUMS" ||
             fail "SHA256SUMS does not list $file." "make the checksums again from the files you upload."
     done
-    (cd "$dir" && sha256sum --check --quiet SHA256SUMS) ||
+    (cd "$dir" && sha256sum --check --strict --quiet SHA256SUMS) ||
         fail "A file does not match SHA256SUMS." "make the checksums again from the files you upload."
 
     local dest=gs://$bucket/$version

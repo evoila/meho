@@ -15,8 +15,8 @@ names in :data:`REMOVED_VARIABLES`:
   some calls could wait less, than the install expects. The message names
   the variable and the upgrade note, and says: take the variable out, then
   start again. Any other value, also ``false``, passes with the warning.
-  A start that stops still writes the warning of every other name that is
-  set.
+  A start that stops first writes the warning of every name that is set,
+  also of the name that stops it.
 
 This is the one place in MEHO that names these variables. A test fails
 when another file under ``meho_backplane`` names one of them.
@@ -128,12 +128,12 @@ def check_removed_variables(environ: Mapping[str, str] | None = None) -> list[st
     :data:`REMOVED_VARIABLES`. Raises :class:`RemovedVariableError` when a
     name of :data:`STOPS_WHEN_TRUE` is set to a true value
     (:func:`~meho_backplane.settings.parse_bool_env`). The message names
-    every such name. Every other name that is set gets its warning first,
-    so a start that stops still says what replaces each of them.
+    every such name. Every name that is set gets its warning first, also a
+    name that stops the start, so the log says what replaces each of them.
     """
     env = os.environ if environ is None else environ
     stops = [name for name in STOPS_WHEN_TRUE if parse_bool_env(env.get(name))]
-    found = [name for name in REMOVED_VARIABLES if name in env and name not in stops]
+    found = [name for name in REMOVED_VARIABLES if name in env]
     for name in found:
         _log.warning(
             "removed_install_variable", variable=name, note=removed_variable_sentence(name)

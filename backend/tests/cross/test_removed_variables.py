@@ -9,7 +9,8 @@
 * A start with a removed variable set writes one warning for each one, and
   MEHO starts.
 * A start with one of the three stopping variables set to a true value
-  stops, and the message names the variable and the upgrade notes.
+  stops, and the message names the variable and the upgrade notes. Before
+  it stops, it writes the warning of every variable that is set.
 * The five policy operations are registered on every install.
 """
 
@@ -228,7 +229,9 @@ def test_a_stopping_variable_set_to_a_true_value_stops_the_start(name: str, valu
     assert f"upgrade note of release 0.50.0 for {name}" in message
     assert "take the variable out of the install settings, then start again" in message
     assert STOPS_WHEN_TRUE[name] in message
-    assert _warnings(logs) == []
+    (entry,) = _warnings(logs)
+    assert (entry["variable"], entry["log_level"]) == (name, "warning")
+    assert entry["note"] == removed_variable_sentence(name)
 
 
 @pytest.mark.parametrize("name", sorted(STOPS_WHEN_TRUE))
@@ -256,7 +259,7 @@ def test_two_stopping_variables_are_both_named() -> None:
     assert "POLICY_CLASSIFICATION is set" not in message
 
 
-def test_a_start_that_stops_still_warns_about_every_other_set_variable() -> None:
+def test_a_start_that_stops_first_warns_about_every_set_variable() -> None:
     env = {
         "CUSTOM_POLICY": "true",
         "POLICY_CLASSIFICATION": "false",
@@ -267,12 +270,15 @@ def test_a_start_that_stops_still_warns_about_every_other_set_variable() -> None
         check_removed_variables(env)
     found = _warnings(logs)
     assert [(entry["variable"], entry["log_level"]) for entry in found] == [
+        ("CUSTOM_POLICY", "warning"),
         ("POLICY_CLASSIFICATION", "warning"),
         ("MEHO_SANDBOX_MODE", "warning"),
         ("MCP_REVEAL_FETCH", "warning"),
     ]
-    assert found[1]["note"] == removed_variable_sentence("MEHO_SANDBOX_MODE")
-    assert "test mode (YOLO_MODE" in str(found[1]["note"])
+    assert [entry["note"] for entry in found] == [
+        removed_variable_sentence(str(entry["variable"])) for entry in found
+    ]
+    assert "test mode (YOLO_MODE" in str(found[2]["note"])
     message = str(stopped.value)
     assert "CUSTOM_POLICY is set to a true value" in message
     assert "POLICY_CLASSIFICATION is set" not in message
@@ -340,7 +346,7 @@ def test_the_app_does_not_start_with_a_stopping_variable_on(
     assert UPGRADE_NOTES_URL in message
 
 
-def test_the_app_that_does_not_start_prints_the_warning_of_another_set_variable(
+def test_the_app_that_does_not_start_prints_the_warning_of_every_set_variable(
     monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("CUSTOM_POLICY", "true")
@@ -350,9 +356,13 @@ def test_the_app_that_does_not_start_prints_the_warning_of_another_set_variable(
     with pytest.raises(RemovedVariableError) as stopped, TestClient(app):
         pass
     assert "CUSTOM_POLICY is set to a true value" in str(stopped.value)
-    (entry,) = _printed_warnings(capfd.readouterr().out)
-    assert (entry["variable"], entry["level"]) == ("MEHO_SANDBOX_MODE", "warning")
-    assert entry["note"] == removed_variable_sentence("MEHO_SANDBOX_MODE")
+    found = _printed_warnings(capfd.readouterr().out)
+    assert [(entry["variable"], entry["level"]) for entry in found] == [
+        ("CUSTOM_POLICY", "warning"),
+        ("MEHO_SANDBOX_MODE", "warning"),
+    ]
+    assert found[0]["note"] == removed_variable_sentence("CUSTOM_POLICY")
+    assert found[1]["note"] == removed_variable_sentence("MEHO_SANDBOX_MODE")
 
 
 # ---------------------------------------------------------------------------

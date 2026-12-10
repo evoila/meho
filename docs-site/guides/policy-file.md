@@ -567,9 +567,10 @@ approvals:
       preview: true             # the approval card must show a preview
 ```
 
-- In the new approve rule (`policy/approve_rule.py`), which no decision
-  uses in this version, an Operator may approve `safe`, `caution` and
-  `dangerous` by default, and an Admin or a Platform Admin every level. A
+- The approve, the reject and the run approvals ask the one approve rule
+  (`policy/approve_rule.py`). In it an Operator may approve `safe`,
+  `caution` and `dangerous` by default, and an Admin or a Platform Admin
+  every level. A
   Reader approves nothing. A request with nobody known behind it needs the
   higher of two roles: the role for its own level and the role for
   `destructive`.

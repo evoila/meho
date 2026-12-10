@@ -21,6 +21,9 @@ readonly OS_PACKAGES_WORK_DIR=/var/tmp
 # Ubuntu writes this file when an installed package needs a restart of the
 # machine, for example a new kernel.
 readonly REBOOT_REQUIRED_FILE=/run/reboot-required
+# The appliance's console banner (deploy/appliance/firststart/banner.sh).
+# A form-2 machine does not have it.
+readonly APPLIANCE_BANNER=/opt/meho/appliance/firststart/banner.sh
 readonly RKE2_VERSION_RE='^v([0-9]+)\.([0-9]+)\.([0-9]+)\+rke2r[0-9]+$'
 readonly MEHO_VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
 
@@ -402,6 +405,18 @@ install_os_packages() {
 # target networks line is the one of the install (print_target_networks_line
 # in lib/core.sh), with the list that use_install_answers read from the
 # record.
+# refresh_console_banner: the banner shows the connector packages of the
+# install record, but meho-banner.service writes it only at boot. An update
+# that needs no restart writes the record, so it writes the banner again.
+refresh_console_banner() {
+    [[ -x ${HOST_ROOT}${APPLIANCE_BANNER} ]] || return 0
+    if systemctl start meho-banner.service; then
+        ok "the console banner shows the new install"
+    else
+        warn "The console banner shows the new install only after the next restart."
+    fi
+}
+
 print_update_result() {
     printf '\ninstall.sh: MEHO %s is installed on %s. Before this run: MEHO %s.\n' "$MEHO_VERSION" "$1" "$2"
     printf '  Console:               https://%s/ui/\n' "$1"

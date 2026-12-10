@@ -547,6 +547,43 @@ class ConnectorPackagesTests(PackagingTestCase):
         self.assertEqual("\n", result.stdout)
         self.assertNotIn("get-file", self.shell.calls())
 
+    def version_file(self, env: dict[str, str]) -> str:
+        """The VERSION file that write_version_file writes after the list is read."""
+        stage = self.shell.work / "stage"
+        stage.mkdir(exist_ok=True)
+        result = self.shell.run_snippet(
+            "read_connector_packages; write_version_file",
+            env={
+                "IMAGE_REPOSITORY": OVERLAY,
+                "IMAGE_DIGEST": MEHO,
+                "WORK": str(self.shell.work),
+                "STAGE": str(stage),
+                "VERSION": "0.36.0",
+                "IMAGE_TAG": "v0.36.0",
+                "CHART_VERSION": "0.36.0",
+                **env,
+            },
+        )
+        self.assert_succeeds(result)
+        return (stage / "VERSION").read_text()
+
+    def test_the_version_file_has_the_line_only_with_an_overlay(self) -> None:
+        self.shell.answer(
+            "connector_packages_json",
+            '{"packages": [{"name": "vmware-connectors", "version": "0.2.0", "folders": []},'
+            ' {"name": "nsx", "version": "1.0.0", "folders": []}]}',
+        )
+
+        overlay = self.version_file({"MEHO_OVERLAY_IMAGE": OVERLAY}).splitlines()
+        public = self.version_file({}).splitlines()
+
+        self.assertEqual(
+            ["CONNECTOR_PACKAGES=vmware-connectors 0.2.0, nsx 1.0.0"],
+            [line for line in overlay if line.startswith("CONNECTOR_PACKAGES")],
+        )
+        self.assertEqual([], [line for line in public if line.startswith("CONNECTOR_PACKAGES")])
+        self.assertIn("MEHO_VERSION=0.36.0", public)
+
     def test_an_overlay_without_a_readable_list_stops(self) -> None:
         for case, content in {
             "no file": None,

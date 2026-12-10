@@ -32,6 +32,8 @@ from update_harness import (
 )
 
 HINT = "run 'meho-host support-bundle' and send the file to support."
+APPLIANCE_BANNER = "/opt/meho/appliance/firststart/banner.sh"
+BANNER_START = "systemctl start meho-banner.service"
 
 
 class FindInstallTests(InstallTestCase):
@@ -246,6 +248,24 @@ class UpdateFlowTests(UpdateTestCase):
         self.assertEqual("v1.37.1+rke2r1", record["rke2_version"])
         self.assertEqual(UPDATE_DATE, record["installed_at"])
         self.assertEqual(before["options"], record["options"])
+
+    def test_on_the_appliance_the_update_writes_the_console_banner_again(self) -> None:
+        self.machine.host_file(APPLIANCE_BANNER, "#!/bin/sh\n")
+        self.machine.host_path(APPLIANCE_BANNER).chmod(0o755)
+        version = self.machine.download / "VERSION"
+        version.write_text(version.read_text() + "CONNECTOR_PACKAGES=vmware-connectors 0.3.0\n")
+
+        self.assert_succeeds(self.machine.run("--confirm-backup"))
+
+        record = json.loads(self.host_text(INSTALL_RECORD))
+        self.assertEqual("vmware-connectors 0.3.0", record["connector_packages"])
+        calls = self.machine.calls()
+        self.assertLess(calls.index(HELM_UPGRADE), calls.index(BANNER_START))
+
+    def test_a_linux_server_has_no_banner_to_write(self) -> None:
+        self.assert_succeeds(self.machine.run("--confirm-backup"))
+
+        self.assertNotIn(BANNER_START, self.machine.calls())
 
     def test_the_images_the_manifests_and_the_commands_are_replaced(self) -> None:
         self.machine.host_file("/var/lib/rancher/rke2/server/manifests/local-path-storage.yaml", "")

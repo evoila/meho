@@ -16,7 +16,8 @@ hand the fields to an ESXi host, and the boot menu, with each appliance's
 own password, is the way back in after a lost password. See "Ways in
 without the wizard" below.
 
-`banner.sh` writes the console banner at every boot: the console address,
+`banner.sh` writes the console banner at every boot, and an update writes
+it again after the install record: the console address,
 the appliance's address, evoila's connector packages in it (or "none"),
 the one-time files, and a warning before the
 `admin` password expires. While first start is not done, the banner shows
